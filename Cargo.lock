@@ -413,6 +413,11 @@ version = "0.1.0"
 [[package]]
 name = "cc-host"
 version = "0.1.0"
+dependencies = [
+ "cc-core",
+ "cc-tools",
+ "serde_json",
+]
 
 [[package]]
 name = "cc-ingest"
