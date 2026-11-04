@@ -37,6 +37,7 @@ struct Scripted {
     records: Mutex<Vec<StepRecord>>,
     refuse_records: bool,
     cancel_on_model: Option<Cancel>,
+    hang: bool,
 }
 
 impl Scripted {
@@ -54,6 +55,9 @@ impl Performer for Scripted {
     async fn model(&self, _call: ModelCall, tokens: TokenSink<'_>) -> Result<ModelReply, Failure> {
         if let Some(c) = &self.cancel_on_model {
             c.cancel();
+        }
+        if self.hang {
+            std::future::pending::<()>().await;
         }
         let next = self.replies.lock().map(|mut r| r.pop()).ok().flatten();
         let text = next.unwrap_or_else(|| Ok("{}".into()))?;
@@ -222,4 +226,124 @@ fn the_hosts_future_is_send_for_the_apps_runtime() {
     let host = Host::new();
     let fut = host.run(input(), &p, |_f| {}, &cancel);
     assert_send(&fut);
+}
+
+#[test]
+fn cancelling_during_a_long_model_call_stops_the_run_within_a_second() {
+    let cancel = Cancel::new();
+    let mut p = Scripted::new(vec![Ok(GOOD.into())]);
+    p.hang = true;
+    let remote = cancel.clone();
+    let switch = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        remote.cancel();
+    });
+    let t0 = std::time::Instant::now();
+    let (outcome, frames, _) = run(&p, input(), &cancel);
+    assert!(t0.elapsed() < std::time::Duration::from_secs(1));
+    assert_eq!(outcome, Outcome::Stopped { effects_done: 2 });
+    assert!(matches!(
+        frames.last(),
+        Some(Frame::Ended {
+            ending: Ending::Stopped,
+            ..
+        })
+    ));
+    assert!(switch.join().is_ok());
+}
+
+/// Two read tools asked in one round; each yields once mid-call, so calls in flight overlap when the
+/// cap allows.
+#[derive(Default)]
+struct Overlapping {
+    replies: Mutex<Vec<String>>,
+    in_flight: std::sync::atomic::AtomicUsize,
+    most: std::sync::atomic::AtomicUsize,
+}
+
+struct YieldOnce(bool);
+
+impl Future for YieldOnce {
+    type Output = ();
+    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.0 {
+            Poll::Ready(())
+        } else {
+            self.0 = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    }
+}
+
+impl Performer for Overlapping {
+    async fn model(&self, _call: ModelCall, _tokens: TokenSink<'_>) -> Result<ModelReply, Failure> {
+        let text = self
+            .replies
+            .lock()
+            .map(|mut r| r.pop())
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        Ok(ModelReply {
+            text,
+            meter: Meter::default(),
+        })
+    }
+
+    async fn tool(&self, _call: ToolCall, _book: &HandleBook) -> Result<ToolResult, Failure> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let now = self.in_flight.fetch_add(1, SeqCst) + 1;
+        self.most.fetch_max(now, SeqCst);
+        YieldOnce(false).await;
+        self.in_flight.fetch_sub(1, SeqCst);
+        Ok(ToolResult {
+            text: "{0} found".into(),
+            shown: vec![cc_core::Shown {
+                kind: HandleKind::Evidence,
+                key: "doc-1:10-40".into(),
+            }],
+            meter: Meter::default(),
+        })
+    }
+
+    fn record(&self, _step: &StepRecord) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
+fn most_in_flight(host: Host) -> (usize, Outcome) {
+    let mut replies = vec![
+        r#"{"step":"call_tools","calls":[{"name":"evidence","args":{"edge":"E1"},"why":"a"},{"name":"evidence","args":{"edge":"E2"},"why":"b"}]}"#.to_string(),
+        GOOD.to_string(),
+    ];
+    replies.reverse();
+    let p = Overlapping {
+        replies: Mutex::new(replies),
+        ..Default::default()
+    };
+    let mut i = input();
+    i.tools = vec![cc_core::ToolOffer {
+        name: "evidence".into(),
+        description: "The evidence behind an edge.".into(),
+        schema: serde_json::json!({
+            "type": "object",
+            "properties": { "edge": { "type": "string" } },
+            "required": ["edge"],
+            "additionalProperties": false
+        }),
+    }];
+    let outcome = block_on(host.run(i, &p, |_f| {}, &Cancel::new()));
+    (p.most.load(std::sync::atomic::Ordering::SeqCst), outcome)
+}
+
+#[test]
+fn a_rounds_calls_run_side_by_side_within_the_cap() {
+    let (most, outcome) = most_in_flight(Host::with_in_flight(2));
+    assert_eq!(most, 2);
+    assert!(
+        matches!(outcome, Outcome::Delivered { ref verification, .. } if verification.verified)
+    );
+    let (most, _) = most_in_flight(Host::with_in_flight(1));
+    assert_eq!(most, 1);
 }

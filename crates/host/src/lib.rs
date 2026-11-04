@@ -3,18 +3,23 @@
 //!
 //! [`Host::run`] drives a [`cc_core::Run`]: it asks the core for effects, performs each through a
 //! [`Performer`], streams [`Frame`]s, meters every effect, and feeds the results back until the core
-//! gives its outcome. The composition roots implement [`Performer`] over `models`, `tools` and `graph`.
+//! gives its outcome. A turn's model and tool effects are independent, so they run side by side, at
+//! most [`Host::in_flight`] at once. Cancelling stops the run between effects, and also wakes and
+//! abandons a model or tool call still in flight.
 //!
 //! `Performer` is a generic trait whose methods return `impl Future + Send`: implementers write plain
-//! `async fn`, nothing is boxed, and the host's own future stays `Send` for the app's runtime. It is
-//! not dyn-compatible; a root that must choose a performer at run time wraps the choice in an enum.
+//! `async fn`, and the host's own future stays `Send` for the app's runtime. It is not
+//! dyn-compatible; a root that must choose a performer at run time wraps the choice in an enum. The
+//! host needs no async runtime of its own.
 //!
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Harness/Agent-Loop.md ("The
 //! core and the host", "Streaming").
 
 use std::future::Future;
-use std::sync::Arc;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
 use std::time::Instant;
 
 use cc_core::{
@@ -24,9 +29,15 @@ use cc_core::{
 use cc_tools::{ToolCall, ToolResult};
 use serde_json::Value;
 
-/// Cancels a run between effects. Clones share one switch.
+/// Cancels a run. Clones share one switch; cancelling wakes any call the run is waiting on.
 #[derive(Debug, Clone, Default)]
-pub struct Cancel(Arc<AtomicBool>);
+pub struct Cancel(Arc<CancelInner>);
+
+#[derive(Debug, Default)]
+struct CancelInner {
+    flag: AtomicBool,
+    waiting: Mutex<Vec<Waker>>,
+}
 
 impl Cancel {
     pub fn new() -> Self {
@@ -34,11 +45,118 @@ impl Cancel {
     }
 
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.0.flag.store(true, Ordering::SeqCst);
+        let wakers = match self.0.waiting.lock() {
+            Ok(mut w) => std::mem::take(&mut *w),
+            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+        };
+        for w in wakers {
+            w.wake();
+        }
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.0.flag.load(Ordering::SeqCst)
+    }
+
+    fn wake_on_cancel(&self, waker: &Waker) {
+        if let Ok(mut w) = self.0.waiting.lock()
+            && !w.iter().any(|x| x.will_wake(waker))
+        {
+            w.push(waker.clone());
+        }
+    }
+}
+
+/// Runs `fut` until it is done or the run is cancelled, whichever comes first.
+struct UntilCancelled<'c, F> {
+    fut: F,
+    cancel: &'c Cancel,
+}
+
+impl<F: Future + Unpin> Future for UntilCancelled<'_, F> {
+    type Output = Option<F::Output>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        if this.cancel.is_cancelled() {
+            return Poll::Ready(None);
+        }
+        this.cancel.wake_on_cancel(cx.waker());
+        if this.cancel.is_cancelled() {
+            return Poll::Ready(None);
+        }
+        Pin::new(&mut this.fut).poll(cx).map(Some)
+    }
+}
+
+type Pending<'a> = Pin<Box<dyn Future<Output = EffectResult> + Send + 'a>>;
+
+/// Runs effects side by side, at most `cap` at once, and gives their results in the order asked.
+struct SideBySide<'a> {
+    futures: Vec<Option<Pending<'a>>>,
+    results: Vec<Option<EffectResult>>,
+    started: usize,
+    active: Vec<usize>,
+    cap: usize,
+}
+
+impl<'a> SideBySide<'a> {
+    fn new(futures: Vec<Pending<'a>>, cap: usize) -> Self {
+        SideBySide {
+            results: futures.iter().map(|_| None).collect(),
+            futures: futures.into_iter().map(Some).collect(),
+            started: 0,
+            active: Vec::new(),
+            cap: cap.max(1),
+        }
+    }
+
+    fn start_more(&mut self) {
+        while self.active.len() < self.cap && self.started < self.futures.len() {
+            self.active.push(self.started);
+            self.started += 1;
+        }
+    }
+}
+
+impl Future for SideBySide<'_> {
+    type Output = Vec<EffectResult>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        this.start_more();
+        let mut i = 0;
+        while i < this.active.len() {
+            let idx = this.active[i];
+            let ready = match this.futures.get_mut(idx).and_then(Option::as_mut) {
+                Some(f) => match f.as_mut().poll(cx) {
+                    Poll::Ready(r) => {
+                        this.results[idx] = Some(r);
+                        true
+                    }
+                    Poll::Pending => false,
+                },
+                None => true,
+            };
+            if ready {
+                this.futures[idx] = None;
+                this.active.remove(i);
+                this.start_more();
+            } else {
+                i += 1;
+            }
+        }
+        if this.active.is_empty() && this.started >= this.futures.len() {
+            Poll::Ready(
+                std::mem::take(&mut this.results)
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+            )
+        } else {
+            Poll::Pending
+        }
     }
 }
 
@@ -77,16 +195,33 @@ pub trait Performer {
 }
 
 /// Drives runs. Holds no state between runs.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Host;
+#[derive(Debug, Clone, Copy)]
+pub struct Host {
+    /// The most model and tool calls one run has in flight at once.
+    pub in_flight: usize,
+}
+
+impl Default for Host {
+    /// Four calls in flight (an assumption, to be measured against the host pool).
+    fn default() -> Self {
+        Host { in_flight: 4 }
+    }
+}
 
 impl Host {
     pub fn new() -> Self {
-        Host
+        Self::default()
     }
 
-    /// Runs a task to its outcome, streaming frames. Ends `stopped` between effects once `cancel` is
-    /// set, and `over budget` once the run's wall time passes its ceiling.
+    /// A host with at most `in_flight` calls in flight at once (at least one).
+    pub fn with_in_flight(in_flight: usize) -> Self {
+        Host {
+            in_flight: in_flight.max(1),
+        }
+    }
+
+    /// Runs a task to its outcome, streaming frames. Ends `stopped` once `cancel` is set, between
+    /// effects or during a call, and `over budget` once the run's wall time passes its ceiling.
     pub async fn run<P, F>(
         &self,
         input: RunInput,
@@ -126,20 +261,18 @@ impl Host {
                 Next::Done(outcome) => break outcome,
                 Next::Effects(effects) => effects,
             };
-            let mut results = Vec::new();
+            let elapsed = millis_since(started);
+            if elapsed >= ceiling {
+                let mut spent = run.spent();
+                spent.millis = spent.millis.max(elapsed);
+                break 'run Outcome::OverBudget {
+                    ceiling: Ceiling::Minutes,
+                    spent,
+                };
+            }
+            // Frames and records in the order asked; calls gathered to run side by side.
+            let mut calls: Vec<&Effect> = Vec::new();
             for effect in &effects {
-                if cancel.is_cancelled() {
-                    break 'run Outcome::Stopped { effects_done: done };
-                }
-                let elapsed = millis_since(started);
-                if elapsed >= ceiling {
-                    let mut spent = run.spent();
-                    spent.millis = spent.millis.max(elapsed);
-                    break 'run Outcome::OverBudget {
-                        ceiling: Ceiling::Minutes,
-                        spent,
-                    };
-                }
                 match effect {
                     Effect::Emit(frame) => frames(frame.clone()),
                     Effect::Record(step) => {
@@ -147,59 +280,44 @@ impl Host {
                             break 'run Outcome::Failed { failure };
                         }
                     }
-                    Effect::Model {
-                        id,
-                        role,
-                        system,
-                        prompt,
-                        schema,
-                    } => {
-                        let call = ModelCall {
-                            id: *id,
-                            role: *role,
-                            system: system.clone(),
-                            prompt: prompt.clone(),
-                            schema: schema.clone(),
-                        };
-                        let t0 = Instant::now();
-                        let mut sink = |t: &str| {
-                            frames(Frame::Token {
-                                effect: *id,
-                                text: t.to_string(),
-                            })
-                        };
-                        let reply = performer.model(call, &mut sink).await;
-                        results.push(match reply {
-                            Ok(mut reply) => {
-                                reply.meter = metered(reply.meter, 1, t0);
-                                EffectResult::Model { id: *id, reply }
-                            }
-                            Err(failure) => EffectResult::Failed { id: *id, failure },
-                        });
-                    }
                     Effect::Tool { id, name, args } => {
                         frames(Frame::ToolCalled {
                             effect: *id,
                             name: name.clone(),
                             summary: summary(args),
                         });
-                        let call = ToolCall {
-                            id: *id,
-                            name: name.clone(),
-                            args: args.clone(),
-                        };
-                        let t0 = Instant::now();
-                        results.push(match performer.tool(call, run.book()).await {
-                            Ok(mut output) => {
-                                output.meter = metered(output.meter, 0, t0);
-                                EffectResult::Tool { id: *id, output }
-                            }
-                            Err(failure) => EffectResult::Failed { id: *id, failure },
-                        });
+                        calls.push(effect);
                     }
+                    Effect::Model { .. } => calls.push(effect),
                 }
-                done += 1;
+                if !matches!(effect, Effect::Tool { .. } | Effect::Model { .. }) {
+                    done += 1;
+                }
             }
+            let results = if calls.is_empty() {
+                Vec::new()
+            } else {
+                let n = u32::try_from(calls.len()).unwrap_or(u32::MAX);
+                let sink = Mutex::new(&mut frames);
+                let book = run.book();
+                let pending: Vec<Pending<'_>> = calls
+                    .into_iter()
+                    .filter_map(|e| perform(e, performer, book, &sink))
+                    .collect();
+                let together = SideBySide::new(pending, self.in_flight);
+                match (UntilCancelled {
+                    fut: together,
+                    cancel,
+                })
+                .await
+                {
+                    Some(results) => {
+                        done += n;
+                        results
+                    }
+                    None => break 'run Outcome::Stopped { effects_done: done },
+                }
+            };
             run.feed(results.clone());
             log.turns.push(Turn { effects, results });
         };
@@ -209,6 +327,74 @@ impl Host {
         });
         log.outcome = Some(outcome.clone());
         (outcome, log)
+    }
+}
+
+/// The future that performs one model or tool effect and meters it.
+fn perform<'a, P, F>(
+    effect: &'a Effect,
+    performer: &'a P,
+    book: &'a HandleBook,
+    frames: &'a Mutex<&mut F>,
+) -> Option<Pending<'a>>
+where
+    P: Performer + Sync,
+    F: FnMut(Frame) + Send,
+{
+    match effect {
+        Effect::Model {
+            id,
+            role,
+            system,
+            prompt,
+            schema,
+        } => {
+            let call = ModelCall {
+                id: *id,
+                role: *role,
+                system: system.clone(),
+                prompt: prompt.clone(),
+                schema: schema.clone(),
+            };
+            let id = *id;
+            Some(Box::pin(async move {
+                let t0 = Instant::now();
+                let mut sink = |t: &str| {
+                    if let Ok(mut f) = frames.lock() {
+                        (*f)(Frame::Token {
+                            effect: id,
+                            text: t.to_string(),
+                        });
+                    }
+                };
+                match performer.model(call, &mut sink).await {
+                    Ok(mut reply) => {
+                        reply.meter = metered(reply.meter, 1, t0);
+                        EffectResult::Model { id, reply }
+                    }
+                    Err(failure) => EffectResult::Failed { id, failure },
+                }
+            }))
+        }
+        Effect::Tool { id, name, args } => {
+            let call = ToolCall {
+                id: *id,
+                name: name.clone(),
+                args: args.clone(),
+            };
+            let id = *id;
+            Some(Box::pin(async move {
+                let t0 = Instant::now();
+                match performer.tool(call, book).await {
+                    Ok(mut output) => {
+                        output.meter = metered(output.meter, 0, t0);
+                        EffectResult::Tool { id, output }
+                    }
+                    Err(failure) => EffectResult::Failed { id, failure },
+                }
+            }))
+        }
+        Effect::Emit(_) | Effect::Record(_) => None,
     }
 }
 
