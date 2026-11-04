@@ -399,3 +399,11 @@ async fn write_ndjson(socket: &mut TcpStream, lines: &[String]) -> std::io::Resu
     socket.write_all(b"0\r\n\r\n").await?;
     socket.shutdown().await
 }
+
+/// `http://127.0.0.1:<port>` where nothing listens: a port bound and released at once.
+pub fn unused_local_url() -> std::io::Result<String> {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    Ok(format!("http://127.0.0.1:{port}"))
+}

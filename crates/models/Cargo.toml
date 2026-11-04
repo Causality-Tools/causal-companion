@@ -11,3 +11,12 @@ publish = false
 workspace = true
 
 [dependencies]
+cc-catalogue = { path = "../catalogue" }
+cc-egress = { path = "../egress" }
+serde.workspace = true
+serde_json.workspace = true
+futures-util.workspace = true
+
+[dev-dependencies]
+cc-egress = { path = "../egress", features = ["test-support"] }
+tokio = { workspace = true, features = ["rt", "macros"] }

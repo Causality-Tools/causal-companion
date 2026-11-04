@@ -1,4 +1,552 @@
 //! The model-host port: the Ollama client, the host pool and measured abilities. The only crate that
-//! talks to a model host.
+//! talks to a model host, and only through the egress gateway ([`cc_egress::Gateway`]): it opens no
+//! socket itself.
 //!
-//! Specified on the Causal Companion wiki: Product/Code-Layout.md.
+//! The client uses Ollama's own API (`/api/version`, `/api/tags`, `/api/show`, `/api/ps`,
+//! `/api/chat`), never its OpenAI-compatible one. Every chat call sets `options.num_ctx`.
+//!
+//! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Models/Model-Hosts.md.
+
+mod error;
+mod pool;
+
+pub use error::ModelsError;
+pub use pool::{Abilities, MIN_READING_CONTEXT, Pool, Role, is_remote_model};
+
+use cc_egress::{
+    EgressError, Gateway, HostPort, Method, OutboundRequest, OutboundResponse, Purpose,
+    StreamingResponse,
+};
+use futures_util::{Stream, StreamExt};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+/// A model host the person added.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostConfig {
+    /// A short stable id, such as `spark-2`.
+    pub id: String,
+    /// Where it answers, such as `http://100.79.174.118:31434`.
+    pub base_url: String,
+    /// The person marked it as allowed to read Private material.
+    pub trusted_for_private: bool,
+}
+
+impl HostConfig {
+    /// The exact `host:port` the egress gateway allows for this host.
+    pub fn host_port(&self) -> Result<HostPort, ModelsError> {
+        Ok(HostPort::from_url(&self.base_url)?)
+    }
+}
+
+/// Who said a chat message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Speaker {
+    System,
+    User,
+    Assistant,
+    Tool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatMessage {
+    pub role: Speaker,
+    pub content: String,
+}
+
+impl ChatMessage {
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: Speaker::User,
+            content: content.into(),
+        }
+    }
+
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self {
+            role: Speaker::Assistant,
+            content: content.into(),
+        }
+    }
+}
+
+/// One chat call.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatRequest {
+    pub model: String,
+    /// Sent as the first message when set.
+    pub system: Option<String>,
+    pub messages: Vec<ChatMessage>,
+    /// A JSON Schema the answer must keep to (Ollama's `format`).
+    pub format: Option<Value>,
+    pub think: bool,
+    /// The context size, always set: never Ollama's default. Zero is refused.
+    pub num_ctx: u32,
+}
+
+impl ChatRequest {
+    /// The `/api/chat` body.
+    pub fn body(&self) -> Value {
+        let mut messages = Vec::new();
+        if let Some(s) = &self.system {
+            messages.push(json!({"role": "system", "content": s}));
+        }
+        for m in &self.messages {
+            messages.push(json!(m));
+        }
+        let mut body = json!({
+            "model": self.model,
+            "messages": messages,
+            "stream": true,
+            "think": self.think,
+            "options": {"num_ctx": self.num_ctx},
+        });
+        if let Some(f) = &self.format {
+            body["format"] = f.clone();
+        }
+        body
+    }
+}
+
+/// What one call cost.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub tokens_in: u32,
+    pub tokens_out: u32,
+    pub total_ms: u64,
+    pub load_ms: u64,
+}
+
+/// One piece of a streamed chat answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatFrame {
+    Thinking(String),
+    Token(String),
+    /// The last frame: the whole answer text and what it cost.
+    Done {
+        text: String,
+        usage: Usage,
+    },
+}
+
+/// A whole chat answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChatReply {
+    pub text: String,
+    pub thinking: String,
+    pub usage: Usage,
+}
+
+/// A streamed chat answer: a [`Stream`] of [`ChatFrame`]s ending with [`ChatFrame::Done`].
+pub struct ChatStream {
+    inner: Pin<Box<dyn Stream<Item = Result<ChatFrame, ModelsError>> + Send>>,
+}
+
+impl ChatStream {
+    /// Reads the stream to its end.
+    pub async fn reply(mut self) -> Result<ChatReply, ModelsError> {
+        let mut reply = ChatReply::default();
+        while let Some(frame) = self.inner.next().await {
+            match frame? {
+                ChatFrame::Thinking(t) => reply.thinking.push_str(&t),
+                ChatFrame::Token(_) => {}
+                ChatFrame::Done { text, usage } => {
+                    reply.text = text;
+                    reply.usage = usage;
+                }
+            }
+        }
+        Ok(reply)
+    }
+}
+
+impl Stream for ChatStream {
+    type Item = Result<ChatFrame, ModelsError>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.get_mut().inner.as_mut().poll_next(cx)
+    }
+}
+
+/// A model on a host (`/api/tags`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub name: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub digest: String,
+    #[serde(default)]
+    pub details: ModelFamily,
+}
+
+/// The family, size and quantisation Ollama reports.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelFamily {
+    #[serde(default)]
+    pub family: String,
+    #[serde(default)]
+    pub parameter_size: String,
+    #[serde(default)]
+    pub quantization_level: String,
+}
+
+/// A model's details (`/api/show`): what its host declares, before it is measured.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelDetails {
+    pub context_length: Option<u32>,
+    pub capabilities: Vec<String>,
+    pub family: ModelFamily,
+    pub license: Option<String>,
+}
+
+/// A model loaded on a host now (`/api/ps`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoadedModel {
+    pub name: String,
+    #[serde(default)]
+    pub size_vram: u64,
+    #[serde(default)]
+    pub context_length: Option<u32>,
+}
+
+/// Ollama's own API on one host, through the egress gateway.
+#[derive(Clone)]
+pub struct OllamaClient {
+    gateway: Gateway,
+    host: HostConfig,
+    base: String,
+    project: Option<String>,
+}
+
+impl OllamaClient {
+    pub fn new(gateway: Gateway, host: HostConfig) -> Self {
+        let base = host.base_url.trim_end_matches('/').to_string();
+        Self {
+            gateway,
+            host,
+            base,
+            project: None,
+        }
+    }
+
+    /// The same client, recording its calls against a project in the outbound log.
+    pub fn for_project(mut self, project: Option<String>) -> Self {
+        self.project = project;
+        self
+    }
+
+    pub fn host(&self) -> &HostConfig {
+        &self.host
+    }
+
+    /// Ollama's version; anything that does not answer as Ollama is refused.
+    pub async fn version(&self) -> Result<String, ModelsError> {
+        let resp = self.call(Method::Get, "/api/version", None).await?;
+        let v: Value = serde_json::from_slice(&resp.body).map_err(|_| self.not_ollama())?;
+        v["version"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| self.not_ollama())
+    }
+
+    /// The models on the host.
+    pub async fn tags(&self) -> Result<Vec<ModelInfo>, ModelsError> {
+        #[derive(Deserialize)]
+        struct Tags {
+            #[serde(default)]
+            models: Vec<ModelInfo>,
+        }
+        let resp = self.call(Method::Get, "/api/tags", None).await?;
+        let t: Tags = self.parse(&resp.body)?;
+        Ok(t.models)
+    }
+
+    /// The models loaded now.
+    pub async fn ps(&self) -> Result<Vec<LoadedModel>, ModelsError> {
+        #[derive(Deserialize)]
+        struct Ps {
+            #[serde(default)]
+            models: Vec<LoadedModel>,
+        }
+        let resp = self.call(Method::Get, "/api/ps", None).await?;
+        let p: Ps = self.parse(&resp.body)?;
+        Ok(p.models)
+    }
+
+    /// A model's details.
+    pub async fn show(&self, model: &str) -> Result<ModelDetails, ModelsError> {
+        let resp = self
+            .call(Method::Post, "/api/show", Some(json!({ "model": model })))
+            .await
+            .map_err(|e| self.missing_model(e, model))?;
+        let v: Value = self.parse(&resp.body)?;
+        let info = &v["model_info"];
+        let arch = info["general.architecture"].as_str().unwrap_or("");
+        let context_length = info[format!("{arch}.context_length")]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok());
+        Ok(ModelDetails {
+            context_length,
+            capabilities: v["capabilities"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c.as_str().map(str::to_string))
+                .collect(),
+            family: serde_json::from_value(v["details"].clone()).unwrap_or_default(),
+            license: v["license"].as_str().map(str::to_string),
+        })
+    }
+
+    /// A streamed chat call. Refused before sending when `num_ctx` is zero or the model is
+    /// served remotely.
+    pub async fn chat(&self, req: &ChatRequest) -> Result<ChatStream, ModelsError> {
+        if req.num_ctx == 0 {
+            return Err(ModelsError::NoContextSet {
+                model: req.model.clone(),
+            });
+        }
+        if is_remote_model(&req.model) {
+            return Err(ModelsError::RemoteModelRefused {
+                model: req.model.clone(),
+            });
+        }
+        let out =
+            OutboundRequest::post_json(self.url("/api/chat"), Purpose::ModelCall, &req.body())
+                .for_project(self.project.clone());
+        let resp = self.gateway.stream(out).await.map_err(|e| self.egress(e))?;
+        if !resp.is_success() {
+            let status = resp.status;
+            let body = resp.collect().await.map_err(|e| self.egress(e))?;
+            return Err(self.missing_model(self.refused(status, &body), &req.model));
+        }
+        Ok(ChatStream {
+            inner: Box::pin(frames(resp, self.host.id.clone(), self.clone())),
+        })
+    }
+
+    /// Reads a whole chat answer.
+    pub async fn chat_reply(&self, req: &ChatRequest) -> Result<ChatReply, ModelsError> {
+        self.chat(req).await?.reply().await
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+
+    async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<OutboundResponse, ModelsError> {
+        let out = match body {
+            Some(b) => OutboundRequest::post_json(self.url(path), Purpose::ModelCall, &b),
+            None => OutboundRequest::get(self.url(path), Purpose::ModelCall),
+        };
+        let out = OutboundRequest { method, ..out }.for_project(self.project.clone());
+        let resp = self.gateway.send(out).await.map_err(|e| self.egress(e))?;
+        if resp.is_success() {
+            Ok(resp)
+        } else {
+            Err(self.refused(resp.status, &resp.body))
+        }
+    }
+
+    fn parse<T: serde::de::DeserializeOwned>(&self, body: &[u8]) -> Result<T, ModelsError> {
+        serde_json::from_slice(body).map_err(|e| ModelsError::BadAnswer {
+            host: self.host.id.clone(),
+            detail: e.to_string(),
+        })
+    }
+
+    fn egress(&self, e: EgressError) -> ModelsError {
+        match e {
+            EgressError::Unreachable { .. } | EgressError::TimedOut { .. } => {
+                ModelsError::HostUnreachable {
+                    host: self.host.id.clone(),
+                    address: self.base.clone(),
+                }
+            }
+            other => ModelsError::Egress(other),
+        }
+    }
+
+    fn not_ollama(&self) -> ModelsError {
+        ModelsError::NotOllama {
+            address: self.base.clone(),
+        }
+    }
+
+    fn refused(&self, status: u16, body: &[u8]) -> ModelsError {
+        let said = serde_json::from_slice::<Value>(body)
+            .ok()
+            .and_then(|v| v["error"].as_str().map(str::to_string))
+            .unwrap_or_else(|| String::from_utf8_lossy(body).chars().take(200).collect());
+        ModelsError::HostRefused {
+            host: self.host.id.clone(),
+            status,
+            said,
+        }
+    }
+
+    /// Ollama answers 404 "model … not found" for a model it does not hold.
+    fn missing_model(&self, e: ModelsError, model: &str) -> ModelsError {
+        match &e {
+            ModelsError::HostRefused {
+                status: 404, said, ..
+            } if said.contains("not found") => ModelsError::ModelMissing {
+                model: model.to_string(),
+                host: self.host.id.clone(),
+            },
+            _ => e,
+        }
+    }
+}
+
+/// One NDJSON frame from `/api/chat`.
+#[derive(Deserialize)]
+struct Frame {
+    #[serde(default)]
+    message: Option<FrameMessage>,
+    #[serde(default)]
+    done: bool,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    prompt_eval_count: u32,
+    #[serde(default)]
+    eval_count: u32,
+    #[serde(default)]
+    total_duration: u64,
+    #[serde(default)]
+    load_duration: u64,
+}
+
+#[derive(Deserialize)]
+struct FrameMessage {
+    #[serde(default)]
+    content: String,
+    #[serde(default)]
+    thinking: Option<String>,
+}
+
+struct Parse {
+    body: StreamingResponse,
+    host: String,
+    client: OllamaClient,
+    buf: Vec<u8>,
+    text: String,
+    pending: VecDeque<ChatFrame>,
+    done: bool,
+    ended: bool,
+}
+
+impl Parse {
+    fn bad(&self, detail: impl Into<String>) -> ModelsError {
+        ModelsError::BadAnswer {
+            host: self.host.clone(),
+            detail: detail.into(),
+        }
+    }
+
+    fn take_line(&mut self, line: &[u8]) -> Result<(), ModelsError> {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            return Ok(());
+        }
+        let f: Frame = serde_json::from_slice(line).map_err(|e| self.bad(e.to_string()))?;
+        if let Some(said) = f.error {
+            return Err(ModelsError::HostRefused {
+                host: self.host.clone(),
+                status: 200,
+                said,
+            });
+        }
+        if let Some(m) = f.message {
+            if let Some(t) = m.thinking.filter(|t| !t.is_empty()) {
+                self.pending.push_back(ChatFrame::Thinking(t));
+            }
+            if !m.content.is_empty() {
+                self.text.push_str(&m.content);
+                self.pending.push_back(ChatFrame::Token(m.content));
+            }
+        }
+        if f.done {
+            self.done = true;
+            self.pending.push_back(ChatFrame::Done {
+                text: std::mem::take(&mut self.text),
+                usage: Usage {
+                    tokens_in: f.prompt_eval_count,
+                    tokens_out: f.eval_count,
+                    total_ms: f.total_duration / 1_000_000,
+                    load_ms: f.load_duration / 1_000_000,
+                },
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Turns the body's chunks into frames, across chunk boundaries.
+fn frames(
+    body: StreamingResponse,
+    host: String,
+    client: OllamaClient,
+) -> impl Stream<Item = Result<ChatFrame, ModelsError>> + Send {
+    let state = Parse {
+        body,
+        host,
+        client,
+        buf: Vec::new(),
+        text: String::new(),
+        pending: VecDeque::new(),
+        done: false,
+        ended: false,
+    };
+    futures_util::stream::unfold(state, |mut s| async move {
+        loop {
+            if let Some(f) = s.pending.pop_front() {
+                return Some((Ok(f), s));
+            }
+            if s.done || s.ended {
+                return None;
+            }
+            if let Some(i) = s.buf.iter().position(|b| *b == b'\n') {
+                let line: Vec<u8> = s.buf.drain(..=i).collect();
+                if let Err(e) = s.take_line(&line) {
+                    s.ended = true;
+                    return Some((Err(e), s));
+                }
+                continue;
+            }
+            match s.body.next().await {
+                Some(Ok(chunk)) => s.buf.extend_from_slice(&chunk),
+                Some(Err(e)) => {
+                    s.ended = true;
+                    let err = s.client.egress(e);
+                    return Some((Err(err), s));
+                }
+                None => {
+                    let rest = std::mem::take(&mut s.buf);
+                    if let Err(e) = s.take_line(&rest) {
+                        s.ended = true;
+                        return Some((Err(e), s));
+                    }
+                    if !s.done {
+                        s.ended = true;
+                        let err = s.bad("the answer stopped before the model finished");
+                        return Some((Err(err), s));
+                    }
+                }
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests;

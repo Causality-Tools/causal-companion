@@ -500,6 +500,14 @@ version = "0.1.0"
 [[package]]
 name = "cc-models"
 version = "0.1.0"
+dependencies = [
+ "cc-catalogue",
+ "cc-egress",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "cc-office"
