@@ -15,3 +15,14 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+cc-catalogue = { path = "../../crates/catalogue" }
+cc-keychain = { path = "../../crates/keychain" }
+cc-store = { path = "../../crates/store" }
+clap = { version = "4.6", features = ["derive"] }
+dirs = "7"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+cc-keychain = { path = "../../crates/keychain", features = ["mock"] }
