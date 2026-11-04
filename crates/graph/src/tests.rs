@@ -226,6 +226,14 @@ fn the_walks_answer_from_one_snapshot() {
     let r = g.resolve("Ada", 1).expect("resolve");
     assert!(r.stopped_at_budget);
 
+    let e = g
+        .edge(&ada, "DECIDED", &delay)
+        .expect("edge")
+        .expect("there");
+    assert_eq!(e.reason.as_str(), "she signed the memo");
+    assert_eq!(e.evidence_ids.len(), 1);
+    assert_eq!(g.edge(&delay, "DECIDED", &ada).expect("edge"), None);
+
     let n = g.neighbourhood(&delay, &[], 10).expect("neighbourhood");
     assert_eq!(n.items.len(), 3);
     assert!(

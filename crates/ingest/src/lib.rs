@@ -200,6 +200,8 @@ pub enum IngestError {
     NotAFolder(PathBuf),
     #[error("the folder could not be read: {0}")]
     Io(#[from] std::io::Error),
+    #[error("more than one document ends with {path}")]
+    AmbiguousPath { path: String, matches: Vec<String> },
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -221,6 +223,14 @@ impl Catalogued for IngestError {
                 "ingest/io",
                 "The folder could not be read.",
                 "Check the app may read it (System Settings, Privacy and Security, Files and Folders), then try again.",
+            ),
+            IngestError::AmbiguousPath { path, matches } => Entry::new(
+                "ingest/ambiguous-path",
+                format!(
+                    "More than one document ends with {path}: {}.",
+                    matches.join(", ")
+                ),
+                "Give more of the path, so that only one matches.",
             ),
             IngestError::Store(e) => e.entry(),
         }
@@ -694,6 +704,26 @@ pub fn documents(store: &ProjectStore) -> Result<Vec<Document>> {
             })
         })
         .collect()
+}
+
+/// A document by its path in the project, or by the end of its path (`minutes.docx`, `notes/memo.md`)
+/// when only one document's path ends that way. `None` when none does.
+pub fn document_by_path(store: &ProjectStore, path: &str) -> Result<Option<Document>> {
+    let wanted = path.trim().trim_start_matches("./").replace('\\', "/");
+    let docs = documents(store)?;
+    if let Some(d) = docs.iter().find(|d| d.path == wanted) {
+        return Ok(Some(d.clone()));
+    }
+    let tail = format!("/{wanted}");
+    let found: Vec<&Document> = docs.iter().filter(|d| d.path.ends_with(&tail)).collect();
+    match found.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some((*one).clone())),
+        many => Err(IngestError::AmbiguousPath {
+            path: wanted,
+            matches: many.iter().map(|d| d.path.clone()).collect(),
+        }),
+    }
 }
 
 /// A document's parsed text, or `None` when it has none.

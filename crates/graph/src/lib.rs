@@ -504,6 +504,17 @@ impl<'s> Graph<'s> {
         rows.first().map(node_from).transpose()
     }
 
+    /// One edge by its ends and type.
+    pub fn edge(&self, from: &NodeId, kind: &str, to: &NodeId) -> Result<Option<Edge>> {
+        let rows = self.store.db().rows(
+            &format!(
+                "SELECT {EDGE_COLS} FROM graph_edge e WHERE e.from_id = ? AND e.type = ? AND e.to_id = ?"
+            ),
+            &[from.as_str().into(), kind.into(), to.as_str().into()],
+        )?;
+        rows.first().map(|r| edge_from(r, 0)).transpose()
+    }
+
     /// Which nodes a name means: every top-ranked candidate (exact, then starts with, then contains),
     /// never just the first.
     pub fn resolve(&self, name: &str, budget: usize) -> Result<Walked<Node>> {
