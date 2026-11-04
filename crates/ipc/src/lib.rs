@@ -114,6 +114,13 @@ pub enum TurnFrame {
         step: u32,
         words: String,
         role: Option<String>,
+        /// The model that runs this step, and its host, when the step calls a model.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        host: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     Token { effect: u32, text: String },
@@ -162,6 +169,51 @@ pub struct AnswerView {
     pub claims: Vec<ClaimView>,
     pub caveats: Vec<String>,
     pub verification: VerificationView,
+    /// What "How this answer was made" shows beyond the claims and the verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub made: Option<MadeView>,
+}
+
+/// One check behind an answer (files opened, sensitivity, internet access, sources) and its result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckView {
+    pub name: String,
+    pub passed: bool,
+    pub words: String,
+}
+
+/// What the run read for an answer. Targeted reading names every part it skipped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadingView {
+    /// One line in plain words, such as "Read in full: everything the question rests on."
+    pub words: String,
+    pub in_full: Vec<String>,
+    pub in_parts: Vec<String>,
+    pub searched_only: Vec<String>,
+    pub not_read: Vec<String>,
+}
+
+/// Who answered: a model and its host, by role.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswererView {
+    pub role: String,
+    pub model: String,
+    pub host: String,
+}
+
+/// What "How this answer was made" shows beyond the claims and the verdict.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MadeView {
+    pub checks: Vec<CheckView>,
+    pub reading: ReadingView,
+    pub answered_by: Vec<AnswererView>,
+    /// The harness tree's hash.
+    pub harness: String,
 }
 
 /// A node in a slice of the graph.

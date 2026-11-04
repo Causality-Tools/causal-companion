@@ -18,10 +18,31 @@ export const events = {
 
 /* Types */
 /**  An answer as the thread shows it. */
-export type AnswerView = {
+export type AnswerView = AnswerView_Serialize | AnswerView_Deserialize;
+
+/**  An answer as the thread shows it. */
+export type AnswerView_Deserialize = {
 	claims: ClaimView[],
 	caveats: string[],
 	verification: VerificationView,
+	/**  What "How this answer was made" shows beyond the claims and the verdict. */
+	made?: MadeView | null,
+};
+
+/**  An answer as the thread shows it. */
+export type AnswerView_Serialize = {
+	claims: ClaimView[],
+	caveats: string[],
+	verification: VerificationView,
+	/**  What "How this answer was made" shows beyond the claims and the verdict. */
+	made?: MadeView,
+};
+
+/**  Who answered: a model and its host, by role. */
+export type AnswererView = {
+	role: string,
+	model: string,
+	host: string,
 };
 
 /**  What the app says about itself. */
@@ -32,6 +53,13 @@ export type AppInfo = {
 
 /**  The approval class a card asks under. */
 export type ApprovalClassView = "A" | "B" | "C";
+
+/**  One check behind an answer (files opened, sensitivity, internet access, sources) and its result. */
+export type CheckView = {
+	name: string,
+	passed: boolean,
+	words: string,
+};
 
 /**  One source of a claim: the document and span it rests on, with the snippet. */
 export type CitationView = {
@@ -131,6 +159,15 @@ export type HostView = {
 	models: ModelView[],
 };
 
+/**  What "How this answer was made" shows beyond the claims and the verdict. */
+export type MadeView = {
+	checks: CheckView[],
+	reading: ReadingView,
+	answeredBy: AnswererView[],
+	/**  The harness tree's hash. */
+	harness: string,
+};
+
 /**  One model on a host, with its measured abilities in words. */
 export type ModelView = {
 	name: string,
@@ -171,6 +208,16 @@ export type ProjectSummary_Serialize = {
 	mapped: boolean,
 };
 
+/**  What the run read for an answer. Targeted reading names every part it skipped. */
+export type ReadingView = {
+	/**  One line in plain words, such as "Read in full: everything the question rests on." */
+	words: string,
+	inFull: string[],
+	inParts: string[],
+	searchedOnly: string[],
+	notRead: string[],
+};
+
 /**  Sent once the app's window is ready. */
 export type Ready = {
 	version: string,
@@ -180,10 +227,14 @@ export type Ready = {
 export type TurnFrame = TurnFrame_Serialize | TurnFrame_Deserialize;
 
 /**  One frame of a turn, sent over the turn's channel as it happens. */
-export type TurnFrame_Deserialize = { kind: "stepStarted"; step: number; words: string; role?: string | null } | { kind: "token"; effect: number; text: string } | { kind: "toolCall"; effect: number; name: string; summary: string } | { kind: "approvalNeeded"; effect: number; tool: string; class: ApprovalClassView; words: string } | { kind: "verified"; verification: VerificationView } | { kind: "outcome"; ending: Ending; words: string };
+export type TurnFrame_Deserialize = { kind: "stepStarted"; step: number; words: string; role?: string | null; 
+/**  The model that runs this step, and its host, when the step calls a model. */
+model?: string | null; host?: string | null } | { kind: "token"; effect: number; text: string } | { kind: "toolCall"; effect: number; name: string; summary: string } | { kind: "approvalNeeded"; effect: number; tool: string; class: ApprovalClassView; words: string } | { kind: "verified"; verification: VerificationView } | { kind: "outcome"; ending: Ending; words: string };
 
 /**  One frame of a turn, sent over the turn's channel as it happens. */
-export type TurnFrame_Serialize = { kind: "stepStarted"; step: number; words: string; role: string | null } | { kind: "token"; effect: number; text: string } | { kind: "toolCall"; effect: number; name: string; summary: string } | { kind: "approvalNeeded"; effect: number; tool: string; class: ApprovalClassView; words: string } | { kind: "verified"; verification: VerificationView } | { kind: "outcome"; ending: Ending; words: string };
+export type TurnFrame_Serialize = { kind: "stepStarted"; step: number; words: string; role: string | null; 
+/**  The model that runs this step, and its host, when the step calls a model. */
+model?: string; host?: string } | { kind: "token"; effect: number; text: string } | { kind: "toolCall"; effect: number; name: string; summary: string } | { kind: "approvalNeeded"; effect: number; tool: string; class: ApprovalClassView; words: string } | { kind: "verified"; verification: VerificationView } | { kind: "outcome"; ending: Ending; words: string };
 
 /**  The verifier's verdict, counted. */
 export type VerificationView = {
