@@ -148,3 +148,19 @@ button { font: inherit; color: inherit; }
 .evidence li { display: flex; flex-direction: column; }
 .evidence .cite { vertical-align: baseline; font-size: 12px; text-align: left; }
 .evidence q { color: var(--muted); font-size: 12px; }
+
+/* The Codex */
+.codex, .codex-page { padding: 12px 16px; overflow-y: auto; font-size: 14px; }
+.codex-folder h3 { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin: 12px 0 4px; }
+.codex-folder ul { list-style: none; margin: 0; padding: 0; }
+.codex-folder li { display: flex; align-items: baseline; gap: 6px; }
+.codex-entry { background: none; border: 0; padding: 4px 0; cursor: pointer; text-align: left; color: var(--text); }
+.codex-entry:hover { color: var(--accent); }
+.codex-back { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font-size: 13px; }
+.codex-page h2 { font-size: 17px; margin: 10px 0 4px; }
+.codex-description { margin: 0 0 4px; }
+.codex-meta { margin: 0 0 8px; font-size: 12px; color: var(--muted); }
+.codex-stale { border: 1px solid var(--fail-line); background: var(--fail-bg); color: var(--fail); border-radius: 6px; padding: 6px 10px; font-size: 13px; }
+.codex-body h3, .codex-body h4, .codex-body h5 { margin: 14px 0 4px; }
+.codex-body blockquote { margin: 8px 0; padding-left: 10px; border-left: 3px solid var(--line); color: var(--muted); }
+.codex-body pre, .codex-raw { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; white-space: pre-wrap; font-size: 12px; }

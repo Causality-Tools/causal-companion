@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { commands, type AppInfo, type Checked, type CitationView, type Failure, type GraphSlice } from "./bindings";
+import { commands, type AppInfo, type Checked, type CitationView, type CodexTree, type Failure, type GraphSlice } from "./bindings";
 import { CheckNotice } from "./views/CheckNotice";
+import { CodexView } from "./views/CodexView";
 import { CountJob } from "./views/CountJob";
 import { DocumentView } from "./views/DocumentView";
 import { FailureNotice } from "./views/FailureNotice";
@@ -11,6 +12,7 @@ import { Thread } from "./views/Thread";
 
 // The window draws what the core hands it and holds view state only (ADR 0044).
 const NO_GRAPH: GraphSlice = { nodes: [], edges: [] };
+const NO_CODEX: CodexTree = { folders: [] };
 
 // Projects and turns arrive with the Phase 2 commands; until then the rail and the thread are empty.
 export function App() {
@@ -75,7 +77,7 @@ export function App() {
             {tab === "graph" ? (
               <GraphView slice={NO_GRAPH} onSelectNode={ignore} onSelectEdge={ignore} onOpenEvidence={setCited} />
             ) : null}
-            {tab === "codex" ? <p className="empty side-empty">No Codex pages yet</p> : null}
+            {tab === "codex" ? <CodexView tree={NO_CODEX} page={null} onOpenPage={ignore} onBack={ignore} /> : null}
             {tab === "jobs" ? <CountJob /> : null}
           </>
         )}
