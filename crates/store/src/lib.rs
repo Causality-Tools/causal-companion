@@ -73,12 +73,12 @@ impl Catalogued for StoreError {
         match self {
             StoreError::WrongKey => Entry::new(
                 "store/wrong-key",
-                "Your data could not be unlocked with this key.",
-                "Check that you are signed in to this Mac as the person who made it, then open the app again.",
+                "This computer's key does not open this file; the file may be damaged.",
+                "Restore the project from an export, or use your recovery code if the data came from another computer.",
             ),
             StoreError::NewerThanApp { .. } => Entry::new(
                 "store/newer-than-app",
-                "This file was saved by a newer version of the app.",
+                "This file was written by a newer version of the app.",
                 "Update the app to open this project.",
             ),
             StoreError::NoSuchProject(_) => Entry::new(
@@ -101,15 +101,15 @@ impl Catalogued for StoreError {
                 "The app read its own data wrongly.",
                 "Nothing was changed. Report it with the steps that led to it.",
             ),
-            StoreError::Io(_) => Entry::new(
+            StoreError::Io(io) => Entry::new(
                 "store/io",
-                "The app could not read or write its files.",
-                "Check there is free space on the disk and that the data folder can be written to, then try again.",
+                format!("The app could not read or write its files ({io})."),
+                "Check the disk has space and the data folder can be written to, then try again.",
             ),
-            StoreError::Database(_) => Entry::new(
+            StoreError::Database(why) => Entry::new(
                 "store/database",
-                "The database refused the operation.",
-                "Nothing was changed. Try again; if it happens again, report it with the steps that led to it.",
+                format!("The project's file refused the change ({why})."),
+                "Try again; if it keeps happening, restore the project from an export.",
             ),
         }
     }

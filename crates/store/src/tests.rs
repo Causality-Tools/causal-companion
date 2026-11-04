@@ -266,7 +266,7 @@ fn store_failures_have_their_words() {
     assert_eq!(e.problem, "store/newer-than-app");
     assert_eq!(
         e.words(),
-        "This file was saved by a newer version of the app. Update the app to open this project."
+        "This file was written by a newer version of the app. Update the app to open this project."
     );
     let e = StoreError::ProjectInUse {
         holder: "the harness command".into(),
