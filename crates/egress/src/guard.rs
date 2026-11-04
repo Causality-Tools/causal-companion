@@ -1,0 +1,308 @@
+//! The SSRF guard and the mode check: what may leave, and where to.
+//!
+//! - Public addresses only. A name is resolved and every address it resolves to must be public.
+//! - Configured model hosts are the one exception, by exact host and port.
+//! - The same check runs again inside the connection's own name lookup, so a name that changes
+//!   its answer between the check and the connection is still refused.
+
+use crate::{EgressConfig, EgressError, HostPort, Mode, Purpose};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::{Arc, RwLock};
+
+/// Marker carried by the connection's lookup error when it refuses a private address.
+pub(crate) const REFUSED_MARKER: &str = "egress guard refused a private address";
+
+/// What the mode check found: whether the target is a configured model host, or must be public.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admission {
+    ModelHost,
+    NeedsPublic,
+}
+
+impl Admission {
+    pub(crate) fn reason(self) -> &'static str {
+        match self {
+            Admission::ModelHost => "configured model host",
+            Admission::NeedsPublic => "public address",
+        }
+    }
+}
+
+/// The mode check: may a call of this purpose go to this target under this configuration?
+/// Pure: it does no lookup. A target that must be public is checked by [`check_public`].
+pub fn admit(
+    cfg: &EgressConfig,
+    purpose: Purpose,
+    target: &HostPort,
+) -> Result<Admission, EgressError> {
+    let model_host = cfg.model_hosts.contains(target);
+    let blocked = || EgressError::BlockedByMode {
+        mode: cfg.mode,
+        purpose,
+        host: target.to_string(),
+    };
+    match (cfg.mode, purpose) {
+        // Offline: nothing past this machine, only a model host on it.
+        (Mode::Offline, Purpose::ModelCall) if model_host && target.is_loopback() => {
+            Ok(Admission::ModelHost)
+        }
+        (Mode::Offline, _) => Err(blocked()),
+        // Model calls go to configured model hosts only, in every mode.
+        (_, Purpose::ModelCall) if model_host => Ok(Admission::ModelHost),
+        (_, Purpose::ModelCall) => Err(EgressError::NotAModelHost {
+            host: target.to_string(),
+        }),
+        // Search and page reads need Web search on.
+        (Mode::Standard, Purpose::Search | Purpose::PageRead) => Err(blocked()),
+        (_, _) if model_host => Ok(Admission::ModelHost),
+        (_, _) => Ok(Admission::NeedsPublic),
+    }
+}
+
+/// Resolves a target that must be public and refuses it if any address is not.
+pub async fn check_public(target: &HostPort) -> Result<Vec<SocketAddr>, EgressError> {
+    let private = || EgressError::PrivateAddress {
+        host: target.to_string(),
+    };
+    if let Some(ip) = target.ip() {
+        return if is_public(ip) {
+            Ok(vec![SocketAddr::new(ip, target.port)])
+        } else {
+            Err(private())
+        };
+    }
+    if target.is_loopback() {
+        return Err(private());
+    }
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((target.host.as_str(), target.port))
+        .await
+        .map_err(|_| EgressError::NotFound {
+            host: target.to_string(),
+        })?
+        .collect();
+    if addrs.is_empty() {
+        return Err(EgressError::NotFound {
+            host: target.to_string(),
+        });
+    }
+    if addrs.iter().any(|a| !is_public(a.ip())) {
+        return Err(private());
+    }
+    Ok(addrs)
+}
+
+/// The connection's own name lookup: the guard again, at connect time.
+pub(crate) struct GuardedResolver {
+    pub(crate) cfg: Arc<RwLock<EgressConfig>>,
+}
+
+impl reqwest::dns::Resolve for GuardedResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_ascii_lowercase();
+        let model_host_name = self
+            .cfg
+            .read()
+            .map(|c| c.model_hosts.iter().any(|h| h.host == host))
+            .unwrap_or(false);
+        Box::pin(async move {
+            let addrs: Vec<SocketAddr> =
+                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            if !model_host_name && addrs.iter().any(|a| !is_public(a.ip())) {
+                let refused =
+                    std::io::Error::new(std::io::ErrorKind::PermissionDenied, REFUSED_MARKER);
+                return Err(Box::new(refused) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+/// Whether an address is on the public internet: not this machine, not a private network, not
+/// link-local, not reserved.
+pub fn is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_public_v4(v4),
+        IpAddr::V6(v6) => is_public_v6(v6),
+    }
+}
+
+fn is_public_v4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    let not_public = ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || ip.is_documentation()
+        || o[0] == 0
+        // Shared address space 100.64.0.0/10: carrier NAT and tailnets.
+        || (o[0] == 100 && (o[1] & 0xc0) == 64)
+        // Protocol assignments 192.0.0.0/24.
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+        // Benchmarking 198.18.0.0/15.
+        || (o[0] == 198 && (o[1] & 0xfe) == 18)
+        // Reserved 240.0.0.0/4.
+        || o[0] >= 240;
+    !not_public
+}
+
+fn is_public_v6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_public_v4(v4);
+    }
+    let s = ip.segments();
+    // 6to4 embeds an IPv4 address: it must be public too.
+    if s[0] == 0x2002 {
+        let v4 = Ipv4Addr::new((s[1] >> 8) as u8, s[1] as u8, (s[2] >> 8) as u8, s[2] as u8);
+        return is_public_v4(v4);
+    }
+    let not_public = ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        // Unique local fc00::/7, link-local fe80::/10, old site-local fec0::/10.
+        || (s[0] & 0xfe00) == 0xfc00
+        || (s[0] & 0xffc0) == 0xfe80
+        || (s[0] & 0xffc0) == 0xfec0
+        // Documentation 2001:db8::/32, Teredo 2001::/32, NAT64 64:ff9b::/96.
+        || (s[0] == 0x2001 && (s[1] == 0x0db8 || s[1] == 0))
+        || (s[0] == 0x64 && s[1] == 0xff9b)
+        // IPv4-compatible ::a.b.c.d (deprecated).
+        || s[..6] == [0, 0, 0, 0, 0, 0];
+    !not_public
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn only_public_addresses_are_public() {
+        for public in [
+            "93.184.215.14",
+            "1.1.1.1",
+            "2606:4700:4700::1111",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(is_public(ip(public)), "{public}");
+        }
+        for private in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.79.174.118",
+            "0.0.0.0",
+            "255.255.255.255",
+            "224.0.0.1",
+            "198.18.0.1",
+            "192.0.2.1",
+            "::1",
+            "::",
+            "fe80::1",
+            "fd00::1",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+            "2002:7f00:1::",
+            "64:ff9b::a00:1",
+            "2001:db8::1",
+        ] {
+            assert!(!is_public(ip(private)), "{private}");
+        }
+    }
+
+    fn cfg(mode: Mode, hosts: &[&str]) -> EgressConfig {
+        EgressConfig {
+            mode,
+            model_hosts: hosts.iter().map(|h| HostPort::parse(h).unwrap()).collect(),
+        }
+    }
+
+    fn hp(s: &str) -> HostPort {
+        HostPort::parse(s).unwrap()
+    }
+
+    #[test]
+    fn offline_allows_only_a_model_call_to_a_model_host_on_this_machine() {
+        let c = cfg(Mode::Offline, &["localhost:11434", "100.79.174.118:31434"]);
+        assert_eq!(
+            admit(&c, Purpose::ModelCall, &hp("localhost:11434")),
+            Ok(Admission::ModelHost)
+        );
+        assert!(matches!(
+            admit(&c, Purpose::ModelCall, &hp("100.79.174.118:31434")),
+            Err(EgressError::BlockedByMode { .. })
+        ));
+        assert!(matches!(
+            admit(&c, Purpose::UpdateCheck, &hp("example.org:443")),
+            Err(EgressError::BlockedByMode { .. })
+        ));
+    }
+
+    #[test]
+    fn standard_allows_model_hosts_updates_and_downloads_but_not_the_web() {
+        let c = cfg(Mode::Standard, &["100.79.174.118:31434"]);
+        assert_eq!(
+            admit(&c, Purpose::ModelCall, &hp("100.79.174.118:31434")),
+            Ok(Admission::ModelHost)
+        );
+        // Exact host and port: another port on the same host is not a model host.
+        assert!(matches!(
+            admit(&c, Purpose::ModelCall, &hp("100.79.174.118:22")),
+            Err(EgressError::NotAModelHost { .. })
+        ));
+        assert_eq!(
+            admit(&c, Purpose::UpdateCheck, &hp("example.org:443")),
+            Ok(Admission::NeedsPublic)
+        );
+        assert_eq!(
+            admit(&c, Purpose::Download, &hp("example.org:443")),
+            Ok(Admission::NeedsPublic)
+        );
+        for p in [Purpose::Search, Purpose::PageRead] {
+            assert!(matches!(
+                admit(&c, p, &hp("example.org:443")),
+                Err(EgressError::BlockedByMode { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn web_on_adds_search_and_page_reads() {
+        let c = cfg(Mode::WebOn, &[]);
+        for p in [Purpose::Search, Purpose::PageRead] {
+            assert_eq!(
+                admit(&c, p, &hp("example.org:443")),
+                Ok(Admission::NeedsPublic)
+            );
+        }
+        assert!(matches!(
+            admit(&c, Purpose::ModelCall, &hp("example.org:443")),
+            Err(EgressError::NotAModelHost { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_private_literal_or_this_machine_is_refused_before_connecting() {
+        for t in [
+            "127.0.0.1:80",
+            "169.254.169.254:80",
+            "localhost:8080",
+            "[::1]:80",
+        ] {
+            assert!(
+                matches!(
+                    check_public(&hp(t)).await,
+                    Err(EgressError::PrivateAddress { .. })
+                ),
+                "{t}"
+            );
+        }
+        assert!(check_public(&hp("93.184.215.14:443")).await.is_ok());
+    }
+}

@@ -1,0 +1,202 @@
+//! The gateway end to end, against the stub server on 127.0.0.1.
+
+use crate::testing::{ChatScript, StubServer};
+use crate::*;
+use futures_util::StreamExt;
+
+fn gateway(mode: Mode, hosts: Vec<HostPort>) -> (Gateway, MemorySink) {
+    let (log, sink) = OutboundLog::memory();
+    let gw = Gateway::new(
+        EgressConfig {
+            mode,
+            model_hosts: hosts,
+        },
+        log,
+    )
+    .unwrap();
+    (gw, sink)
+}
+
+#[tokio::test]
+async fn a_configured_model_host_is_reached_and_logged_without_its_body() {
+    let stub = StubServer::start().await.unwrap();
+    stub.respond(
+        "/api/version",
+        200,
+        "application/json",
+        r#"{"version":"0.40.13"}"#,
+    );
+    let (gw, sink) = gateway(Mode::Standard, vec![stub.host_port()]);
+
+    let req = OutboundRequest {
+        method: Method::Post,
+        url: format!("{}/api/version?q=secret-query", stub.url()),
+        headers: vec![],
+        body: b"the confidential paragraph".to_vec(),
+        purpose: Purpose::ModelCall,
+        project: Some("p-1".into()),
+    };
+    let resp = gw.send(req).await.unwrap();
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.text(), r#"{"version":"0.40.13"}"#);
+
+    let entries = sink.entries();
+    assert_eq!(entries.len(), 1);
+    let e = &entries[0];
+    assert_eq!(e.decision, Decision::Allowed);
+    assert_eq!(e.reason, "configured model host");
+    assert_eq!(e.host, stub.host_port().to_string());
+    assert_eq!(e.bytes_out, 26);
+    assert_eq!(e.project.as_deref(), Some("p-1"));
+    assert_eq!(verify_chain(&entries), Ok(()));
+    // The redaction rule: no body, no path, no query.
+    let line = serde_json::to_string(e).unwrap();
+    for leaked in ["confidential", "secret-query", "/api/version"] {
+        assert!(!line.contains(leaked), "{leaked} in {line}");
+    }
+}
+
+#[tokio::test]
+async fn this_machine_on_another_port_is_refused_and_the_refusal_logged() {
+    let stub = StubServer::start().await.unwrap();
+    stub.respond("/", 200, "text/plain", "hello");
+    // Configured on a different port: exact host and port only.
+    let other = HostPort::new("127.0.0.1", stub.host_port().port.wrapping_add(1));
+    let (gw, sink) = gateway(Mode::WebOn, vec![other]);
+
+    let err = gw
+        .send(OutboundRequest::get(stub.url(), Purpose::PageRead))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, EgressError::PrivateAddress { .. }), "{err:?}");
+    assert!(stub.requests().is_empty(), "nothing reached the host");
+    let entries = sink.entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].decision, Decision::Blocked);
+    assert_eq!(entries[0].reason, "egress/private-address");
+}
+
+#[tokio::test]
+async fn nothing_is_sent_when_the_log_cannot_be_written() {
+    let stub = StubServer::start().await.unwrap();
+    stub.respond("/api/tags", 200, "application/json", "{}");
+    let (gw, sink) = gateway(Mode::Standard, vec![stub.host_port()]);
+    sink.fail_writes(true);
+
+    let err = gw
+        .send(OutboundRequest::get(
+            format!("{}/api/tags", stub.url()),
+            Purpose::ModelCall,
+        ))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, EgressError::LogUnavailable { .. }), "{err:?}");
+    assert!(stub.requests().is_empty(), "the call was not made");
+}
+
+#[tokio::test]
+async fn a_redirect_is_checked_again_and_refused_into_the_private_network() {
+    let stub = StubServer::start().await.unwrap();
+    stub.redirect("/start", "http://10.0.0.5/admin");
+    let (gw, sink) = gateway(Mode::Standard, vec![stub.host_port()]);
+
+    let err = gw
+        .send(OutboundRequest::get(
+            format!("{}/start", stub.url()),
+            Purpose::Download,
+        ))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, EgressError::PrivateAddress { .. }), "{err:?}");
+    let entries = sink.entries();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].decision, Decision::Allowed);
+    assert_eq!(entries[1].decision, Decision::Blocked);
+    assert_eq!(entries[1].host, "10.0.0.5:80");
+}
+
+#[tokio::test]
+async fn a_redirect_within_the_model_host_is_followed() {
+    let stub = StubServer::start().await.unwrap();
+    stub.redirect("/old", "/new");
+    stub.respond("/new", 200, "text/plain", "moved");
+    let (gw, _) = gateway(Mode::Standard, vec![stub.host_port()]);
+    let resp = gw
+        .send(OutboundRequest::get(
+            format!("{}/old", stub.url()),
+            Purpose::ModelCall,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.text(), "moved");
+}
+
+#[tokio::test]
+async fn offline_refuses_a_page_read_and_says_why() {
+    let (gw, sink) = gateway(Mode::Offline, vec![]);
+    let err = gw
+        .send(OutboundRequest::get(
+            "https://example.org/page",
+            Purpose::PageRead,
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Blocked: reading a web page to example.org:443 is not allowed while the app is set to Offline. \
+         Switch to Standard or Web search on if you want it to go out."
+    );
+    assert_eq!(sink.entries()[0].decision, Decision::Blocked);
+}
+
+#[tokio::test]
+async fn a_scripted_chat_streams_ndjson_frames() {
+    let stub = StubServer::ollama("stub:1b").await.unwrap();
+    stub.script_chat(ChatScript::answer("Hello there").with_thinking("hmm"));
+    let (gw, _) = gateway(Mode::Standard, vec![stub.host_port()]);
+
+    let req = OutboundRequest::post_json(
+        format!("{}/api/chat", stub.url()),
+        Purpose::ModelCall,
+        &serde_json::json!({"model": "stub:1b", "messages": []}),
+    );
+    let mut stream = gw.stream(req).await.unwrap();
+    assert_eq!(stream.status, 200);
+    let mut all = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        all.extend_from_slice(&chunk.unwrap());
+    }
+    let text = String::from_utf8(all).unwrap();
+    let frames: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(frames.len(), 4, "{text}");
+    assert_eq!(frames[0]["message"]["thinking"], "hmm");
+    assert_eq!(frames[1]["message"]["content"], "Hello ");
+    assert_eq!(frames[3]["done"], true);
+    assert_eq!(stub.requests()[0].json()["model"], "stub:1b");
+}
+
+#[tokio::test]
+async fn a_closed_port_is_reported_as_not_answering() {
+    // Bind and drop to find a port nobody listens on.
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let hp = HostPort::new("127.0.0.1", port);
+    let (gw, _) = gateway(Mode::Standard, vec![hp.clone()]);
+    let err = gw
+        .send(OutboundRequest::get(
+            format!("http://{hp}/api/version"),
+            Purpose::ModelCall,
+        ))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, EgressError::Unreachable { .. }), "{err:?}");
+    assert_eq!(
+        err.to_string(),
+        format!("{hp} is not answering. Check it is running and that this computer can reach it.")
+    );
+}

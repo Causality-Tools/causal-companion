@@ -10,4 +10,23 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# `testing::StubServer`: a local HTTP server with canned responses and a scripted Ollama chat.
+test-support = []
+
 [dependencies]
+cc-catalogue = { path = "../catalogue" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+hmac.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+url.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+tokio = { workspace = true, features = ["rt", "net", "io-util", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "sync", "time"] }

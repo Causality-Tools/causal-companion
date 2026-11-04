@@ -1,4 +1,602 @@
 //! The egress gateway: egress modes, the SSRF guard, the outbound log and the proxy for sandboxed code.
 //! The only crate that opens a socket.
 //!
-//! Specified on the Causal Companion wiki: Product/Code-Layout.md.
+//! Every call goes through [`Gateway::send`] or [`Gateway::stream`], which in order:
+//! 1. reads the address and finds its exact `host:port`;
+//! 2. checks the egress mode allows a call of that [`Purpose`] there ([`guard::admit`]);
+//! 3. for anything but a configured model host, resolves the name and refuses any address that is
+//!    not public ([`guard::check_public`]), and checks again inside the connection's own lookup;
+//! 4. writes the decision to the [`OutboundLog`], refusing the call if it cannot;
+//! 5. makes the call. A redirect (GET and HEAD only) goes back through steps 1 to 4.
+//!
+//! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Security/Sensitivity-and-Egress.md.
+
+mod error;
+#[cfg(test)]
+mod gateway_tests;
+pub mod guard;
+mod log;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
+
+pub use bytes::Bytes;
+pub use error::EgressError;
+pub use log::{
+    Decision, GENESIS, JsonlFileSink, LogEntry, LogSink, MemorySink, OutboundLog, verify_chain,
+};
+
+use futures_util::{Stream, StreamExt};
+use guard::Admission;
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::net::IpAddr;
+use std::pin::Pin;
+use std::sync::{Arc, RwLock};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+/// Redirects followed for GET and HEAD before giving up, each checked again.
+pub const MAX_REDIRECTS: usize = 5;
+
+/// What may leave this computer. Ordered from narrowest to widest, so the narrower of two
+/// settings (app, project, chat, task) is the smaller: `a.min(b)`.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mode {
+    /// Nothing past this machine: only a model host on it.
+    Offline,
+    /// Configured model hosts, the update check and agreed downloads. The default.
+    #[default]
+    Standard,
+    /// Standard, plus search engines and page reads.
+    WebOn,
+}
+
+impl Mode {
+    /// The name the person sees.
+    pub fn words(self) -> &'static str {
+        match self {
+            Mode::Offline => "Offline",
+            Mode::Standard => "Standard",
+            Mode::WebOn => "Web search on",
+        }
+    }
+}
+
+/// Why a call is made: the mode decides by purpose, and the log records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Purpose {
+    ModelCall,
+    Search,
+    PageRead,
+    Download,
+    UpdateCheck,
+}
+
+impl Purpose {
+    /// The purpose in plain words, as part of a sentence.
+    pub fn words(self) -> &'static str {
+        match self {
+            Purpose::ModelCall => "a model call",
+            Purpose::Search => "a web search",
+            Purpose::PageRead => "reading a web page",
+            Purpose::Download => "a download",
+            Purpose::UpdateCheck => "the update check",
+        }
+    }
+}
+
+/// The HTTP methods the app uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Method {
+    Get,
+    Head,
+    Post,
+    Put,
+    Delete,
+}
+
+impl Method {
+    fn to_reqwest(self) -> reqwest::Method {
+        match self {
+            Method::Get => reqwest::Method::GET,
+            Method::Head => reqwest::Method::HEAD,
+            Method::Post => reqwest::Method::POST,
+            Method::Put => reqwest::Method::PUT,
+            Method::Delete => reqwest::Method::DELETE,
+        }
+    }
+}
+
+/// An exact `host:port`. Hosts are kept in lower case, IPv6 without brackets.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct HostPort {
+    pub host: String,
+    pub port: u16,
+}
+
+impl HostPort {
+    pub fn new(host: impl AsRef<str>, port: u16) -> Self {
+        let host = host
+            .as_ref()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase();
+        Self { host, port }
+    }
+
+    /// Reads `host:port`, or a URL such as `http://localhost:11434` (the scheme's port when none
+    /// is given).
+    pub fn parse(s: &str) -> Result<Self, EgressError> {
+        if s.contains("://") {
+            return Self::from_url(s);
+        }
+        Self::from_url(&format!("http://{s}"))
+    }
+
+    /// The exact `host:port` a URL reaches.
+    pub fn from_url(url: &str) -> Result<Self, EgressError> {
+        let parsed = parse_url(url)?;
+        Self::of(&parsed)
+    }
+
+    fn of(url: &url::Url) -> Result<Self, EgressError> {
+        let host = url.host_str().ok_or_else(|| EgressError::InvalidAddress {
+            detail: "it has no host".into(),
+        })?;
+        let port = url
+            .port_or_known_default()
+            .ok_or_else(|| EgressError::InvalidAddress {
+                detail: "it has no port".into(),
+            })?;
+        Ok(Self::new(host, port))
+    }
+
+    /// The address, when the host is written as one.
+    pub fn ip(&self) -> Option<IpAddr> {
+        self.host.parse().ok()
+    }
+
+    /// Whether the host is this machine: `localhost`, a `.localhost` name or a loopback address.
+    pub fn is_loopback(&self) -> bool {
+        self.host == "localhost"
+            || self.host.ends_with(".localhost")
+            || self.ip().is_some_and(|ip| ip.is_loopback())
+    }
+}
+
+impl fmt::Display for HostPort {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.host.contains(':') {
+            write!(f, "[{}]:{}", self.host, self.port)
+        } else {
+            write!(f, "{}:{}", self.host, self.port)
+        }
+    }
+}
+
+fn parse_url(url: &str) -> Result<url::Url, EgressError> {
+    let parsed = url::Url::parse(url).map_err(|e| EgressError::InvalidAddress {
+        detail: e.to_string(),
+    })?;
+    match parsed.scheme() {
+        "http" | "https" => Ok(parsed),
+        other => Err(EgressError::InvalidAddress {
+            detail: format!("`{other}` addresses are not used"),
+        }),
+    }
+}
+
+/// The gateway's settings: the egress mode and the configured model hosts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EgressConfig {
+    pub mode: Mode,
+    /// Model hosts, by exact host and port: the one exception to "public addresses only".
+    pub model_hosts: Vec<HostPort>,
+}
+
+/// One outbound call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboundRequest {
+    pub method: Method,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    /// Empty for no body. Never logged: only its size and HMAC are.
+    pub body: Vec<u8>,
+    pub purpose: Purpose,
+    /// The project the call is made for, recorded in the log.
+    pub project: Option<String>,
+}
+
+impl OutboundRequest {
+    /// A GET with no headers, for no project.
+    pub fn get(url: impl Into<String>, purpose: Purpose) -> Self {
+        Self {
+            method: Method::Get,
+            url: url.into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            purpose,
+            project: None,
+        }
+    }
+
+    /// A POST of a JSON body, for no project.
+    pub fn post_json(url: impl Into<String>, purpose: Purpose, body: &serde_json::Value) -> Self {
+        Self {
+            method: Method::Post,
+            url: url.into(),
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: serde_json::to_vec(body).unwrap_or_default(),
+            purpose,
+            project: None,
+        }
+    }
+
+    /// The same call, recorded against a project.
+    pub fn for_project(mut self, project: Option<String>) -> Self {
+        self.project = project;
+        self
+    }
+}
+
+/// A whole response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboundResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Bytes,
+}
+
+impl OutboundResponse {
+    pub fn is_success(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+
+    /// The body as text, with anything that is not UTF-8 replaced.
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+}
+
+/// The body chunks of a streamed response.
+pub type ByteStream = Pin<Box<dyn Stream<Item = Result<Bytes, EgressError>> + Send + 'static>>;
+
+/// A streamed response: its status and headers, and a [`Stream`] of body chunks.
+pub struct StreamingResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    body: ByteStream,
+}
+
+impl StreamingResponse {
+    pub fn is_success(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+
+    /// Reads the rest of the body.
+    pub async fn collect(mut self) -> Result<Bytes, EgressError> {
+        let mut all = Vec::new();
+        while let Some(chunk) = self.body.next().await {
+            all.extend_from_slice(&chunk?);
+        }
+        Ok(Bytes::from(all))
+    }
+}
+
+impl Stream for StreamingResponse {
+    type Item = Result<Bytes, EgressError>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.get_mut().body.as_mut().poll_next(cx)
+    }
+}
+
+struct Inner {
+    cfg: Arc<RwLock<EgressConfig>>,
+    log: OutboundLog,
+    client: reqwest::Client,
+}
+
+/// The one way out. Clones share the configuration, the log and the connection pool.
+#[derive(Clone)]
+pub struct Gateway {
+    inner: Arc<Inner>,
+}
+
+impl Gateway {
+    pub fn new(config: EgressConfig, log: OutboundLog) -> Result<Self, EgressError> {
+        // rustls on ring; installing it twice is harmless.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let cfg = Arc::new(RwLock::new(config));
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .dns_resolver(Arc::new(guard::GuardedResolver { cfg: cfg.clone() }))
+            .connect_timeout(Duration::from_secs(10))
+            .user_agent(concat!("causal-companion/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|e| EgressError::Setup {
+                detail: e.to_string(),
+            })?;
+        Ok(Self {
+            inner: Arc::new(Inner { cfg, log, client }),
+        })
+    }
+
+    /// The current settings.
+    pub fn config(&self) -> EgressConfig {
+        self.inner.cfg.read().map(|c| c.clone()).unwrap_or_default()
+    }
+
+    pub fn set_mode(&self, mode: Mode) {
+        if let Ok(mut c) = self.inner.cfg.write() {
+            c.mode = mode;
+        }
+    }
+
+    /// Allows a model host by its exact host and port.
+    pub fn allow_model_host(&self, host: HostPort) {
+        if let Ok(mut c) = self.inner.cfg.write()
+            && !c.model_hosts.contains(&host)
+        {
+            c.model_hosts.push(host);
+        }
+    }
+
+    pub fn remove_model_host(&self, host: &HostPort) {
+        if let Ok(mut c) = self.inner.cfg.write() {
+            c.model_hosts.retain(|h| h != host);
+        }
+    }
+
+    pub fn log(&self) -> &OutboundLog {
+        &self.inner.log
+    }
+
+    /// Makes a call and reads the whole response.
+    pub async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, EgressError> {
+        let (host, resp) = self.execute(&req).await?;
+        let status = resp.status().as_u16();
+        let headers = headers_of(&resp);
+        let body = resp.bytes().await.map_err(|e| transfer(&host, &e))?;
+        Ok(OutboundResponse {
+            status,
+            headers,
+            body,
+        })
+    }
+
+    /// Makes a call and streams the response body.
+    pub async fn stream(&self, req: OutboundRequest) -> Result<StreamingResponse, EgressError> {
+        let (host, resp) = self.execute(&req).await?;
+        let status = resp.status().as_u16();
+        let headers = headers_of(&resp);
+        let host_words = host.to_string();
+        let body = resp
+            .bytes_stream()
+            .map(move |r| r.map_err(|e| transfer(&host_words, &e)));
+        Ok(StreamingResponse {
+            status,
+            headers,
+            body: Box::pin(body),
+        })
+    }
+
+    /// The decision, the log entry and the call, following redirects through the guard again.
+    async fn execute(
+        &self,
+        req: &OutboundRequest,
+    ) -> Result<(HostPort, reqwest::Response), EgressError> {
+        let mut url = parse_url(&req.url)?;
+        let mut hops = 0;
+        loop {
+            let target = HostPort::of(&url)?;
+            self.admit_and_log(req, &target).await?;
+            let resp = self.perform(req, &url, &target).await?;
+            let follows =
+                resp.status().is_redirection() && matches!(req.method, Method::Get | Method::Head);
+            let location = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            match location {
+                Some(loc) if follows => {
+                    hops += 1;
+                    if hops > MAX_REDIRECTS {
+                        return Err(EgressError::TooManyRedirects {
+                            host: target.to_string(),
+                        });
+                    }
+                    url = url.join(&loc).map_err(|e| EgressError::InvalidAddress {
+                        detail: e.to_string(),
+                    })?;
+                    if !matches!(url.scheme(), "http" | "https") {
+                        return Err(EgressError::InvalidAddress {
+                            detail: format!("a redirect to a `{}` address", url.scheme()),
+                        });
+                    }
+                }
+                _ => return Ok((target, resp)),
+            }
+        }
+    }
+
+    async fn admit_and_log(
+        &self,
+        req: &OutboundRequest,
+        target: &HostPort,
+    ) -> Result<(), EgressError> {
+        let cfg = self.config();
+        let decided = match guard::admit(&cfg, req.purpose, target) {
+            Ok(Admission::NeedsPublic) => guard::check_public(target)
+                .await
+                .map(|_| Admission::NeedsPublic),
+            other => other,
+        };
+        let draft = |decision, reason: String| log::Draft {
+            project: req.project.clone(),
+            purpose: req.purpose,
+            method: req.method,
+            host: target.to_string(),
+            body: &req.body,
+            decision,
+            reason,
+        };
+        match decided {
+            Ok(admission) => {
+                self.inner
+                    .log
+                    .record(draft(Decision::Allowed, admission.reason().into()))?;
+                Ok(())
+            }
+            Err(refusal) => {
+                // A refusal that cannot be logged is reported as the log failure: the person
+                // must hear that the record is broken.
+                self.inner
+                    .log
+                    .record(draft(Decision::Blocked, refusal.entry_problem().into()))?;
+                Err(refusal)
+            }
+        }
+    }
+
+    async fn perform(
+        &self,
+        req: &OutboundRequest,
+        url: &url::Url,
+        target: &HostPort,
+    ) -> Result<reqwest::Response, EgressError> {
+        let mut builder = self
+            .inner
+            .client
+            .request(req.method.to_reqwest(), url.clone());
+        for (k, v) in &req.headers {
+            builder = builder.header(k.as_str(), v.as_str());
+        }
+        if !req.body.is_empty() {
+            builder = builder.body(req.body.clone());
+        }
+        builder.send().await.map_err(|e| {
+            let host = target.to_string();
+            let detail = chain(&e);
+            if detail.contains(guard::REFUSED_MARKER) {
+                EgressError::PrivateAddress { host }
+            } else if e.is_timeout() {
+                EgressError::TimedOut { host }
+            } else if e.is_connect() {
+                EgressError::Unreachable { host, detail }
+            } else {
+                EgressError::Transfer { host, detail }
+            }
+        })
+    }
+}
+
+impl EgressError {
+    fn entry_problem(&self) -> &'static str {
+        use cc_catalogue::Catalogued;
+        self.entry().problem
+    }
+}
+
+fn headers_of(resp: &reqwest::Response) -> Vec<(String, String)> {
+    resp.headers()
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.to_string(),
+                String::from_utf8_lossy(v.as_bytes()).into_owned(),
+            )
+        })
+        .collect()
+}
+
+fn transfer(host: &impl ToString, e: &reqwest::Error) -> EgressError {
+    if e.is_timeout() {
+        EgressError::TimedOut {
+            host: host.to_string(),
+        }
+    } else {
+        EgressError::Transfer {
+            host: host.to_string(),
+            detail: chain(e),
+        }
+    }
+}
+
+/// An error and its sources, joined.
+fn chain(e: &dyn std::error::Error) -> String {
+    let mut out = e.to_string();
+    let mut source = e.source();
+    while let Some(s) = source {
+        out.push_str(": ");
+        out.push_str(&s.to_string());
+        source = s.source();
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cc_catalogue::Catalogued;
+
+    #[test]
+    fn the_narrower_mode_wins() {
+        assert_eq!(Mode::WebOn.min(Mode::Offline), Mode::Offline);
+        assert_eq!(Mode::Standard.min(Mode::WebOn), Mode::Standard);
+        assert_eq!(Mode::default(), Mode::Standard);
+    }
+
+    #[test]
+    fn host_ports_are_exact_and_normalised() {
+        assert_eq!(
+            HostPort::parse("http://LocalHost:11434/api").unwrap(),
+            HostPort::new("localhost", 11434)
+        );
+        assert_eq!(HostPort::parse("https://example.org").unwrap().port, 443);
+        assert_eq!(HostPort::parse("[::1]:80").unwrap().to_string(), "[::1]:80");
+        assert!(HostPort::parse("[::1]:80").unwrap().is_loopback());
+        assert!(matches!(
+            HostPort::parse("ftp://example.org"),
+            Err(EgressError::InvalidAddress { .. })
+        ));
+    }
+
+    #[test]
+    fn the_words_the_person_sees() {
+        let e = EgressError::BlockedByMode {
+            mode: Mode::Standard,
+            purpose: Purpose::PageRead,
+            host: "example.org:443".into(),
+        };
+        assert_eq!(e.entry().problem, "egress/blocked-by-mode");
+        assert_eq!(
+            e.to_string(),
+            "Blocked: reading a web page to example.org:443 is not allowed while the app is set to Standard. \
+             Turn on Web search for this chat if you want it to go out."
+        );
+        let e = EgressError::LogUnavailable {
+            detail: "disk full".into(),
+        };
+        assert_eq!(
+            e.to_string(),
+            "Nothing was sent: the record of what leaves this computer could not be written (disk full). \
+             Check there is free disk space and that the app's data folder can be written, then try again."
+        );
+        let e = EgressError::PrivateAddress {
+            host: "10.0.0.5:80".into(),
+        };
+        assert!(
+            e.to_string().starts_with(
+                "Blocked: 10.0.0.5:80 points into this computer or your private network"
+            )
+        );
+    }
+}

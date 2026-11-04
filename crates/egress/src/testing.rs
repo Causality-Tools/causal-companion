@@ -1,0 +1,401 @@
+//! Test support (feature `test-support`): a small HTTP server on 127.0.0.1.
+//!
+//! - Canned responses by path: [`StubServer::respond`], [`StubServer::respond_json`],
+//!   [`StubServer::redirect`].
+//! - A scripted Ollama: `POST /api/chat` streams NDJSON frames from a queue of [`ChatScript`]s,
+//!   one per call. [`StubServer::ollama`] also answers `/api/version`, `/api/tags`, `/api/show`
+//!   and `/api/ps` for one model.
+//! - Every request is recorded ([`StubServer::requests`]) so a test can check what was sent.
+//!
+//! It is reached through the [`crate::Gateway`] like any host: add [`StubServer::host_port`] as a
+//! configured model host, or the SSRF guard refuses 127.0.0.1.
+
+use crate::HostPort;
+use serde_json::{Value, json};
+use std::collections::{HashMap, VecDeque};
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+/// A canned response.
+#[derive(Debug, Clone)]
+pub struct Canned {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// One scripted answer from `/api/chat`.
+#[derive(Debug, Clone, Default)]
+pub struct ChatScript {
+    /// Streamed first, as `message.thinking`.
+    pub thinking: Option<String>,
+    /// Streamed one frame each, as `message.content`.
+    pub tokens: Vec<String>,
+    /// Reported on the final frame as `prompt_eval_count` and `eval_count`.
+    pub tokens_in: u32,
+    pub tokens_out: u32,
+    /// When set, the call answers with this HTTP status and `{"error": …}` instead.
+    pub error: Option<(u16, String)>,
+    /// When set, these lines are sent as they are, instead of frames built from the fields above.
+    pub raw_lines: Option<Vec<String>>,
+}
+
+impl ChatScript {
+    /// An answer streamed a word at a time.
+    pub fn answer(text: &str) -> Self {
+        let mut tokens = Vec::new();
+        let mut word = String::new();
+        for c in text.chars() {
+            word.push(c);
+            if c == ' ' {
+                tokens.push(std::mem::take(&mut word));
+            }
+        }
+        if !word.is_empty() {
+            tokens.push(word);
+        }
+        let tokens_out = tokens.len() as u32;
+        Self {
+            tokens,
+            tokens_in: 42,
+            tokens_out,
+            ..Self::default()
+        }
+    }
+
+    /// The same answer, thinking first.
+    pub fn with_thinking(mut self, thinking: &str) -> Self {
+        self.thinking = Some(thinking.to_string());
+        self
+    }
+
+    /// An HTTP error with Ollama's `{"error": …}` body.
+    pub fn error(status: u16, message: &str) -> Self {
+        Self {
+            error: Some((status, message.to_string())),
+            ..Self::default()
+        }
+    }
+
+    /// Lines sent exactly as given, for malformed streams.
+    pub fn raw(lines: &[&str]) -> Self {
+        Self {
+            raw_lines: Some(lines.iter().map(|l| l.to_string()).collect()),
+            ..Self::default()
+        }
+    }
+
+    fn lines(&self, model: &str) -> Vec<String> {
+        if let Some(raw) = &self.raw_lines {
+            return raw.clone();
+        }
+        let frame = |content: &str, thinking: Option<&str>| {
+            let mut message = json!({"role": "assistant", "content": content});
+            if let Some(t) = thinking {
+                message["thinking"] = json!(t);
+            }
+            json!({"model": model, "created_at": "2026-11-04T00:00:00Z", "message": message, "done": false})
+                .to_string()
+        };
+        let mut lines = Vec::new();
+        if let Some(t) = &self.thinking {
+            lines.push(frame("", Some(t)));
+        }
+        for t in &self.tokens {
+            lines.push(frame(t, None));
+        }
+        lines.push(
+            json!({
+                "model": model,
+                "created_at": "2026-11-04T00:00:01Z",
+                "message": {"role": "assistant", "content": ""},
+                "done": true,
+                "done_reason": "stop",
+                "total_duration": 1_500_000_000u64,
+                "load_duration": 100_000_000u64,
+                "prompt_eval_count": self.tokens_in,
+                "prompt_eval_duration": 200_000_000u64,
+                "eval_count": self.tokens_out,
+                "eval_duration": 1_200_000_000u64
+            })
+            .to_string(),
+        );
+        lines
+    }
+}
+
+/// A request the stub received.
+#[derive(Debug, Clone)]
+pub struct Recorded {
+    pub method: String,
+    pub path: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Recorded {
+    /// The body as JSON, or `null`.
+    pub fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap_or(Value::Null)
+    }
+}
+
+#[derive(Default)]
+struct State {
+    canned: HashMap<String, Canned>,
+    chats: VecDeque<ChatScript>,
+    chat_model: String,
+    requests: Vec<Recorded>,
+}
+
+/// A local HTTP server for tests. Stops when dropped.
+pub struct StubServer {
+    addr: SocketAddr,
+    state: Arc<Mutex<State>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl StubServer {
+    /// Starts an empty stub on 127.0.0.1 and a free port, on the current Tokio runtime.
+    pub async fn start() -> std::io::Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let state = Arc::new(Mutex::new(State {
+            chat_model: "stub".into(),
+            ..State::default()
+        }));
+        let shared = state.clone();
+        let task = tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let state = shared.clone();
+                tokio::spawn(async move {
+                    let _ = serve(socket, state).await;
+                });
+            }
+        });
+        Ok(Self { addr, state, task })
+    }
+
+    /// A stub Ollama holding one model: version `0.40.13`, the model in `/api/tags` and
+    /// `/api/ps`, and `/api/show` with a 32,768-token context and thinking, tools and completion.
+    pub async fn ollama(model: &str) -> std::io::Result<Self> {
+        let s = Self::start().await?;
+        s.with_state(|st| st.chat_model = model.to_string());
+        s.respond_json("/api/version", 200, &json!({"version": "0.40.13"}));
+        let details =
+            json!({"family": "stub", "parameter_size": "1B", "quantization_level": "Q4_K_M"});
+        s.respond_json(
+            "/api/tags",
+            200,
+            &json!({"models": [{
+                "name": model, "model": model, "size": 1_000_000_000u64,
+                "digest": "sha256:0123456789abcdef", "modified_at": "2026-11-04T00:00:00Z",
+                "details": details
+            }]}),
+        );
+        s.respond_json(
+            "/api/ps",
+            200,
+            &json!({"models": [{"name": model, "model": model, "size": 1_000_000_000u64,
+                "digest": "sha256:0123456789abcdef", "size_vram": 1_000_000_000u64,
+                "context_length": 8192, "expires_at": "2026-11-04T01:00:00Z"}]}),
+        );
+        s.respond_json(
+            "/api/show",
+            200,
+            &json!({
+                "license": "Apache-2.0",
+                "details": details,
+                "model_info": {"general.architecture": "stub", "stub.context_length": 32768},
+                "capabilities": ["completion", "tools", "thinking"]
+            }),
+        );
+        Ok(s)
+    }
+
+    /// `http://127.0.0.1:<port>`.
+    pub fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    pub fn host_port(&self) -> HostPort {
+        HostPort::new(self.addr.ip().to_string(), self.addr.port())
+    }
+
+    pub fn respond(&self, path: &str, status: u16, content_type: &str, body: impl Into<Vec<u8>>) {
+        let canned = Canned {
+            status,
+            headers: vec![("content-type".into(), content_type.into())],
+            body: body.into(),
+        };
+        self.with_state(|s| s.canned.insert(path.to_string(), canned));
+    }
+
+    pub fn respond_json(&self, path: &str, status: u16, body: &Value) {
+        self.respond(path, status, "application/json", body.to_string());
+    }
+
+    /// A `302 Found` to `location`.
+    pub fn redirect(&self, path: &str, location: &str) {
+        let canned = Canned {
+            status: 302,
+            headers: vec![("location".into(), location.into())],
+            body: Vec::new(),
+        };
+        self.with_state(|s| s.canned.insert(path.to_string(), canned));
+    }
+
+    /// Queues the next `/api/chat` answer.
+    pub fn script_chat(&self, script: ChatScript) {
+        self.with_state(|s| s.chats.push_back(script));
+    }
+
+    /// Every request received so far.
+    pub fn requests(&self) -> Vec<Recorded> {
+        self.with_state(|s| s.requests.clone())
+    }
+
+    fn with_state<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
+        let mut guard = match self.state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        f(&mut guard)
+    }
+}
+
+impl Drop for StubServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Result<()> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let head_end = loop {
+        let n = socket.read(&mut chunk).await?;
+        if n == 0 {
+            return Ok(());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i;
+        }
+        if buf.len() > 1 << 20 {
+            return Ok(());
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
+    let mut lines = head.split("\r\n");
+    let mut first = lines.next().unwrap_or("").split(' ');
+    let method = first.next().unwrap_or("").to_string();
+    let target = first.next().unwrap_or("/");
+    let path = target.split('?').next().unwrap_or("/").to_string();
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        .collect();
+    let length: usize = headers
+        .iter()
+        .find(|(k, _)| k == "content-length")
+        .and_then(|(_, v)| v.parse().ok())
+        .unwrap_or(0);
+    let mut body = buf[head_end + 4..].to_vec();
+    while body.len() < length {
+        let n = socket.read(&mut chunk).await?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+
+    let (canned, chat, model) = {
+        let mut st = match state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        st.requests.push(Recorded {
+            method: method.clone(),
+            path: path.clone(),
+            headers,
+            body,
+        });
+        let canned = st.canned.get(&path).cloned();
+        let chat = if canned.is_none() && path == "/api/chat" {
+            Some(st.chats.pop_front())
+        } else {
+            None
+        };
+        (canned, chat, st.chat_model.clone())
+    };
+
+    match (canned, chat) {
+        (Some(c), _) => write_whole(&mut socket, c.status, &c.headers, &c.body).await,
+        (None, Some(Some(script))) => match &script.error {
+            Some((status, message)) => {
+                let body = json!({ "error": message }).to_string();
+                write_whole(&mut socket, *status, &json_type(), body.as_bytes()).await
+            }
+            None => write_ndjson(&mut socket, &script.lines(&model)).await,
+        },
+        (None, Some(None)) => {
+            let body = json!({"error": "the stub has no scripted answer left"}).to_string();
+            write_whole(&mut socket, 500, &json_type(), body.as_bytes()).await
+        }
+        (None, None) => {
+            let body = json!({ "error": format!("the stub has nothing at {path}") }).to_string();
+            write_whole(&mut socket, 404, &json_type(), body.as_bytes()).await
+        }
+    }
+}
+
+fn json_type() -> Vec<(String, String)> {
+    vec![("content-type".into(), "application/json".into())]
+}
+
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        302 => "Found",
+        404 => "Not Found",
+        500 => "Internal Server Error",
+        _ => "Status",
+    }
+}
+
+async fn write_whole(
+    socket: &mut TcpStream,
+    status: u16,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> std::io::Result<()> {
+    let mut head = format!("HTTP/1.1 {status} {}\r\n", reason(status));
+    for (k, v) in headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str(&format!(
+        "content-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    ));
+    socket.write_all(head.as_bytes()).await?;
+    socket.write_all(body).await?;
+    socket.shutdown().await
+}
+
+/// Streams NDJSON lines as HTTP chunks, one frame per chunk, as Ollama does.
+async fn write_ndjson(socket: &mut TcpStream, lines: &[String]) -> std::io::Result<()> {
+    let head = "HTTP/1.1 200 OK\r\ncontent-type: application/x-ndjson\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n";
+    socket.write_all(head.as_bytes()).await?;
+    for line in lines {
+        let data = format!("{line}\n");
+        socket
+            .write_all(format!("{:x}\r\n{data}\r\n", data.len()).as_bytes())
+            .await?;
+        socket.flush().await?;
+    }
+    socket.write_all(b"0\r\n\r\n").await?;
+    socket.shutdown().await
+}
