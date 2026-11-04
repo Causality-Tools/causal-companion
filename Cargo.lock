@@ -350,6 +350,14 @@ dependencies = [
 [[package]]
 name = "cc-approvals"
 version = "0.1.0"
+dependencies = [
+ "cc-catalogue",
+ "hex",
+ "hmac",
+ "serde",
+ "sha2",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "cc-catalogue"
@@ -474,6 +482,15 @@ dependencies = [
 [[package]]
 name = "cc-tools"
 version = "0.1.0"
+dependencies = [
+ "cc-approvals",
+ "cc-catalogue",
+ "cc-core",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "cesu8"
