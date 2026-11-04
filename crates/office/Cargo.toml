@@ -11,3 +11,9 @@ publish = false
 workspace = true
 
 [dependencies]
+serde.workspace = true
+thiserror.workspace = true
+cc-catalogue = { path = "../catalogue" }
+
+[dev-dependencies]
+serde_json.workspace = true

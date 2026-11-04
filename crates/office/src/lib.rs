@@ -1,3 +1,206 @@
 //! Word and PowerPoint: read, create, update, tracked changes and citation anchors.
 //!
-//! Specified on the Causal Companion wiki: Product/Code-Layout.md.
+//! These are the types the writer and the anchor reader work over. A [`DocumentDraft`] is what the
+//! agent writes: sections of paragraphs, each paragraph carrying the [`Anchor`]s that tie its claims to
+//! their evidence. In Word an anchor is a hidden bookmark, and a custom XML part maps each anchor to its
+//! evidence spans. When the file comes back, each anchor is found [`AnchorState::Standing`],
+//! [`AnchorState::Edited`] or [`AnchorState::Gone`].
+//!
+//! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Experience/Outputs.md
+//! ("Citation anchors"), ADR 0058.
+
+use std::collections::BTreeSet;
+
+use cc_catalogue::{Catalogued, Entry};
+use serde::{Deserialize, Serialize};
+
+/// A document the agent writes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentDraft {
+    pub title: String,
+    pub sections: Vec<Section>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Section {
+    pub heading: String,
+    pub paragraphs: Vec<Paragraph>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Paragraph {
+    pub text: String,
+    pub anchors: Vec<Anchor>,
+}
+
+/// Ties a claim's text to its evidence. Its id is the bookmark's name and is unique in the document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Anchor {
+    pub id: String,
+    pub evidence: Vec<EvidenceRef>,
+}
+
+/// One evidence span: the document, the span's character offsets and a hash of its snippet. The map
+/// holds no document text beyond the hash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvidenceRef {
+    pub doc: String,
+    pub start: u64,
+    pub end: u64,
+    pub snippet_hash: String,
+}
+
+/// What became of an anchor when the file came back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum AnchorState {
+    /// The anchored text is unchanged: the claim still stands on its evidence.
+    Standing { id: String },
+    /// The anchored text changed: "edited by you; check the source".
+    Edited { id: String },
+    /// The anchor was deleted: the claim is no longer tracked.
+    Gone { id: String },
+}
+
+impl AnchorState {
+    pub fn id(&self) -> &str {
+        match self {
+            AnchorState::Standing { id }
+            | AnchorState::Edited { id }
+            | AnchorState::Gone { id } => id,
+        }
+    }
+}
+
+impl DocumentDraft {
+    /// Every anchor in reading order.
+    pub fn anchors(&self) -> impl Iterator<Item = &Anchor> {
+        self.sections
+            .iter()
+            .flat_map(|s| s.paragraphs.iter())
+            .flat_map(|p| p.anchors.iter())
+    }
+
+    /// Checks the draft can be written: anchor ids are non-empty and unique, and every anchor cites at
+    /// least one span whose end is not before its start.
+    pub fn validate(&self) -> Result<(), OfficeError> {
+        let mut seen = BTreeSet::new();
+        for a in self.anchors() {
+            if a.id.trim().is_empty() || !seen.insert(a.id.as_str()) {
+                return Err(OfficeError::BadAnchor { id: a.id.clone() });
+            }
+            if a.evidence.is_empty() || a.evidence.iter().any(|e| e.end < e.start) {
+                return Err(OfficeError::BadAnchor { id: a.id.clone() });
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum OfficeError {
+    #[error("not a Word file")]
+    NotAWordFile,
+    #[error("the file is damaged: {part}")]
+    Damaged { part: String },
+    #[error("the template could not be read")]
+    TemplateUnreadable,
+    #[error("anchor {id} is malformed")]
+    BadAnchor { id: String },
+    #[error("the file has no anchor map")]
+    NoAnchorMap,
+}
+
+impl Catalogued for OfficeError {
+    fn entry(&self) -> Entry {
+        match self {
+            OfficeError::NotAWordFile => Entry::new(
+                "office/not-a-word-file",
+                "This file is not a Word document.",
+                "Choose a .docx file.",
+            ),
+            OfficeError::Damaged { part } => Entry::new(
+                "office/damaged",
+                format!("This Word document is damaged and could not be read ({part})."),
+                "Open it in Word, save a copy, and try the copy.",
+            ),
+            OfficeError::TemplateUnreadable => Entry::new(
+                "office/template-unreadable",
+                "The template could not be read, so the document was not written.",
+                "Choose another template, or write the document without one.",
+            ),
+            OfficeError::BadAnchor { id } => Entry::new(
+                "office/bad-anchor",
+                format!(
+                    "A citation in the draft is malformed (anchor \"{id}\"), so the document was not written."
+                ),
+                "Ask again: the agent will write the draft afresh.",
+            ),
+            OfficeError::NoAnchorMap => Entry::new(
+                "office/no-anchor-map",
+                "This document has no citations the app can follow: it was not written here, or its citations were removed.",
+                "Its claims cannot be checked against their sources. Ask the agent to draft it again to get them back.",
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn draft(anchors: Vec<Anchor>) -> DocumentDraft {
+        DocumentDraft {
+            title: "The delay".into(),
+            sections: vec![Section {
+                heading: "Cause".into(),
+                paragraphs: vec![Paragraph {
+                    text: "The delivery was missed.".into(),
+                    anchors,
+                }],
+            }],
+        }
+    }
+
+    fn anchor(id: &str) -> Anchor {
+        Anchor {
+            id: id.into(),
+            evidence: vec![EvidenceRef {
+                doc: "doc-1".into(),
+                start: 10,
+                end: 40,
+                snippet_hash: "ab12".into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn a_draft_with_unique_anchors_validates_and_a_repeated_one_does_not() {
+        assert_eq!(draft(vec![anchor("a1"), anchor("a2")]).validate(), Ok(()));
+        assert_eq!(
+            draft(vec![anchor("a1"), anchor("a1")]).validate(),
+            Err(OfficeError::BadAnchor { id: "a1".into() })
+        );
+        let mut empty = anchor("a3");
+        empty.evidence.clear();
+        assert!(draft(vec![empty]).validate().is_err());
+    }
+
+    #[test]
+    fn anchor_states_round_trip_and_name_their_anchor() {
+        let s = AnchorState::Edited { id: "a1".into() };
+        let json = serde_json::to_string(&s).expect("serialises");
+        assert_eq!(json, r#"{"state":"edited","id":"a1"}"#);
+        assert_eq!(s.id(), "a1");
+    }
+
+    #[test]
+    fn an_office_failure_reads_in_plain_words() {
+        let e = OfficeError::NotAWordFile.entry();
+        assert_eq!(e.problem, "office/not-a-word-file");
+        assert_eq!(
+            e.words(),
+            "This file is not a Word document. Choose a .docx file."
+        );
+    }
+}
