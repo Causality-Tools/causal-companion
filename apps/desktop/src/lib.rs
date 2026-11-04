@@ -43,6 +43,16 @@ pub fn ipc() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
         .commands(collect_commands![app_info, count_to])
         .events(collect_events![Ready])
+        // The views' types, exported ahead of the commands that will carry them (Phase 2), so the
+        // window can be built against them now.
+        .typ::<cc_ipc::ProjectSummary>()
+        .typ::<cc_ipc::HostView>()
+        .typ::<cc_ipc::TurnFrame>()
+        .typ::<cc_ipc::AnswerView>()
+        .typ::<cc_ipc::GraphSlice>()
+        .typ::<cc_ipc::CodexTree>()
+        .typ::<cc_ipc::CodexPageView>()
+        .typ::<cc_ipc::Failure>()
 }
 
 /// Writes the window's TypeScript, generated from the IPC surface, to `path`.

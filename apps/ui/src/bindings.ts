@@ -17,11 +17,81 @@ export const events = {
 };
 
 /* Types */
+/**  An answer as the thread shows it. */
+export type AnswerView = {
+	claims: ClaimView[],
+	caveats: string[],
+	verification: VerificationView,
+};
+
 /**  What the app says about itself. */
 export type AppInfo = {
 	name: string,
 	version: string,
 };
+
+/**  The approval class a card asks under. */
+export type ApprovalClassView = "A" | "B" | "C";
+
+/**  One source of a claim: the document and span it rests on, with the snippet. */
+export type CitationView = {
+	doc: string,
+	start: number,
+	end: number,
+	snippet: string,
+};
+
+/**  One claim of an answer, its sources, and whether the verifier backed it. */
+export type ClaimView = {
+	text: string,
+	citations: CitationView[],
+	supported: boolean,
+};
+
+/**  One page in the Codex's tree. */
+export type CodexEntryView = {
+	path: string,
+	title: string,
+};
+
+/**  One folder of the Codex (Reference, Practice, a casebook) and its pages. */
+export type CodexFolderView = {
+	name: string,
+	pages: CodexEntryView[],
+};
+
+/**  One Codex page to read. */
+export type CodexPageView = CodexPageView_Serialize | CodexPageView_Deserialize;
+
+/**  One Codex page to read. */
+export type CodexPageView_Deserialize = {
+	path: string,
+	title: string,
+	bodyMd: string,
+	/**  The run that wrote it, if the agent did. */
+	writtenByRun?: string | null,
+	/**  When it was last written, as an ISO 8601 date and time. */
+	asOf: string,
+};
+
+/**  One Codex page to read. */
+export type CodexPageView_Serialize = {
+	path: string,
+	title: string,
+	bodyMd: string,
+	/**  The run that wrote it, if the agent did. */
+	writtenByRun: string | null,
+	/**  When it was last written, as an ISO 8601 date and time. */
+	asOf: string,
+};
+
+/**  The Codex as its side panel lists it. */
+export type CodexTree = {
+	folders: CodexFolderView[],
+};
+
+/**  How a turn ended, in one word. */
+export type Ending = "delivered" | "overBudget" | "stopped" | "failed";
 
 /**  A failure as the window shows it: the catalogue's problem type, plain words and the next step. */
 export type Failure = {
@@ -30,15 +100,97 @@ export type Failure = {
 	nextStep: string,
 };
 
+/**  An edge in a slice of the graph. Every edge carries its reason. */
+export type GraphEdgeView = {
+	id: string,
+	from: string,
+	to: string,
+	kind: string,
+	reason: string,
+};
+
+/**  A node in a slice of the graph. */
+export type GraphNodeView = {
+	id: string,
+	label: string,
+	kind: string,
+};
+
+/**  The part of the graph a view shows. */
+export type GraphSlice = {
+	nodes: GraphNodeView[],
+	edges: GraphEdgeView[],
+};
+
+/**  A model host and what it was measured to hold. */
+export type HostView = {
+	id: string,
+	baseUrl: string,
+	reachable: boolean,
+	trustedForPrivate: boolean,
+	models: ModelView[],
+};
+
+/**  One model on a host, with its measured abilities in words. */
+export type ModelView = {
+	name: string,
+	/**  The roles the pool routes to it. */
+	roles: string[],
+	/**  Measured abilities, such as "structured output" or "32k context". */
+	abilities: string[],
+};
+
 /**  One frame of a long job's progress, sent over a channel. */
 export type Progress = {
 	done: number,
 	total: number,
 };
 
+/**  A project in the list. */
+export type ProjectSummary = ProjectSummary_Serialize | ProjectSummary_Deserialize;
+
+/**  A project in the list. */
+export type ProjectSummary_Deserialize = {
+	id: string,
+	name: string,
+	/**  The folder the project reads, if it has one. */
+	folder?: string | null,
+	documents: number,
+	/**  Whether the folder has been mapped into the graph. */
+	mapped: boolean,
+};
+
+/**  A project in the list. */
+export type ProjectSummary_Serialize = {
+	id: string,
+	name: string,
+	/**  The folder the project reads, if it has one. */
+	folder: string | null,
+	documents: number,
+	/**  Whether the folder has been mapped into the graph. */
+	mapped: boolean,
+};
+
 /**  Sent once the app's window is ready. */
 export type Ready = {
 	version: string,
+};
+
+/**  One frame of a turn, sent over the turn's channel as it happens. */
+export type TurnFrame = TurnFrame_Serialize | TurnFrame_Deserialize;
+
+/**  One frame of a turn, sent over the turn's channel as it happens. */
+export type TurnFrame_Deserialize = { kind: "stepStarted"; step: number; words: string; role?: string | null } | { kind: "token"; effect: number; text: string } | { kind: "toolCall"; effect: number; name: string; summary: string } | { kind: "approvalNeeded"; effect: number; tool: string; class: ApprovalClassView; words: string } | { kind: "verified"; verification: VerificationView } | { kind: "outcome"; ending: Ending; words: string };
+
+/**  One frame of a turn, sent over the turn's channel as it happens. */
+export type TurnFrame_Serialize = { kind: "stepStarted"; step: number; words: string; role: string | null } | { kind: "token"; effect: number; text: string } | { kind: "toolCall"; effect: number; name: string; summary: string } | { kind: "approvalNeeded"; effect: number; tool: string; class: ApprovalClassView; words: string } | { kind: "verified"; verification: VerificationView } | { kind: "outcome"; ending: Ending; words: string };
+
+/**  The verifier's verdict, counted. */
+export type VerificationView = {
+	/**  Every claim backed by what the run was shown. Deterministic, never a model's opinion. */
+	verified: boolean,
+	supported: number,
+	unsupported: number,
 };
 
 /* Tauri Specta runtime */
