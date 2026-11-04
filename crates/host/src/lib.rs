@@ -280,7 +280,7 @@ impl Host {
                             break 'run Outcome::Failed { failure };
                         }
                     }
-                    Effect::Tool { id, name, args } => {
+                    Effect::Tool { id, name, args, .. } => {
                         frames(Frame::ToolCalled {
                             effect: *id,
                             name: name.clone(),
@@ -288,9 +288,12 @@ impl Host {
                         });
                         calls.push(effect);
                     }
-                    Effect::Model { .. } => calls.push(effect),
+                    Effect::Model { .. } | Effect::Ask { .. } => calls.push(effect),
                 }
-                if !matches!(effect, Effect::Tool { .. } | Effect::Model { .. }) {
+                if !matches!(
+                    effect,
+                    Effect::Tool { .. } | Effect::Model { .. } | Effect::Ask { .. }
+                ) {
                     done += 1;
                 }
             }
@@ -376,7 +379,7 @@ where
                 }
             }))
         }
-        Effect::Tool { id, name, args } => {
+        Effect::Tool { id, name, args, .. } => {
             let call = ToolCall {
                 id: *id,
                 name: name.clone(),
@@ -391,6 +394,16 @@ where
                         EffectResult::Tool { id, output }
                     }
                     Err(failure) => EffectResult::Failed { id, failure },
+                }
+            }))
+        }
+        // No approver yet: every ask is answered as unattended, so the run stops needing approval.
+        Effect::Ask { id, .. } => {
+            let id = *id;
+            Some(Box::pin(async move {
+                EffectResult::Asked {
+                    id,
+                    answer: cc_core::Answer::Unattended,
                 }
             }))
         }

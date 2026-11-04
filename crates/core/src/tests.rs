@@ -30,6 +30,7 @@ fn input(kind: TaskKind) -> RunInput {
         ],
         tools: vec![],
         limits: Limits::default(),
+        orientation: None,
     }
 }
 
@@ -60,11 +61,21 @@ fn drive(input: RunInput, replies: &[&str]) -> RunLog {
     })
 }
 
-/// As [`drive`], answering each tool effect with `tool(name, args)`.
+/// As [`drive`], answering each tool effect with `tool(name, args)`; every ask is allowed.
 fn drive_with(
     input: RunInput,
     replies: &[&str],
     tool: impl Fn(&str, &serde_json::Value) -> ToolOutput,
+) -> RunLog {
+    drive_full(input, replies, tool, |_| Answer::Allowed)
+}
+
+/// As [`drive_with`], answering each ask with `ask(tool)`.
+fn drive_full(
+    input: RunInput,
+    replies: &[&str],
+    tool: impl Fn(&str, &serde_json::Value) -> ToolOutput,
+    ask: impl Fn(&str) -> Answer,
 ) -> RunLog {
     let mut run = Run::start(input.clone());
     let mut log = RunLog::new(input);
@@ -82,9 +93,13 @@ fn drive_with(
                         Effect::Model { id, .. } => {
                             Some(reply(*id, replies.next().copied().unwrap_or("{}")))
                         }
-                        Effect::Tool { id, name, args } => Some(EffectResult::Tool {
+                        Effect::Tool { id, name, args, .. } => Some(EffectResult::Tool {
                             id: *id,
                             output: tool(name, args),
+                        }),
+                        Effect::Ask { id, tool, .. } => Some(EffectResult::Asked {
+                            id: *id,
+                            answer: ask(tool),
                         }),
                         Effect::Emit(_) | Effect::Record(_) => None,
                     })
@@ -273,4 +288,6 @@ fn a_step_with_no_reason_records_no_reason_given() {
     assert_eq!(r.after, Some(1));
 }
 
+mod approvals;
+mod parts;
 mod tool_loop;

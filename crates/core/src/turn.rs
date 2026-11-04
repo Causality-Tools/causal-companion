@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::delivery::{Claim, Delivery, DraftSection, claim_schema};
+use crate::effect::ToolClass;
+use crate::handle::Handle;
 use crate::run::TaskKind;
 
 /// A tool offered to the run: its name, a short description and the JSON Schema of its arguments.
@@ -15,6 +17,9 @@ pub struct ToolOffer {
     pub name: String,
     pub description: String,
     pub schema: Value,
+    /// Whether the tool asks before it runs. Read tools are class A and never ask.
+    #[serde(default)]
+    pub class: ToolClass,
 }
 
 /// A call the model asked for, before it is checked.
@@ -249,6 +254,69 @@ fn article(word: &str) -> &'static str {
     }
 }
 
+/// The run's plan, a typed step before the tool rounds. Its words are the reason the steps after it
+/// carry in the work graph.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plan {
+    /// How the run will go about the task, in a sentence or two.
+    pub approach: String,
+    /// The names, facts and questions to look for.
+    pub look_for: Vec<String>,
+    /// The tools it means to use.
+    pub tools: Vec<String>,
+}
+
+/// The schema of the plan step.
+pub fn plan_schema(tools: &[ToolOffer]) -> Value {
+    let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+    json!({
+        "type": "object",
+        "properties": {
+            "approach": { "type": "string" },
+            "look_for": { "type": "array", "items": { "type": "string" } },
+            "tools": { "type": "array", "items": { "type": "string", "enum": names } }
+        },
+        "required": ["approach", "look_for", "tools"],
+        "additionalProperties": false
+    })
+}
+
+pub(crate) fn parse_plan(text: &str) -> Result<Plan, String> {
+    serde_json::from_str(text.trim()).map_err(|e| e.to_string())
+}
+
+/// One note a part reader made: a statement and the handles in its part that back it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Note {
+    pub text: String,
+    pub cites: Vec<Handle>,
+}
+
+/// What a part reader hands back: its notes and the gaps it saw.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartNotes {
+    pub notes: Vec<Note>,
+    #[serde(default)]
+    pub gaps: Vec<String>,
+}
+
+/// The schema of a part reader's notes.
+pub fn notes_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "notes": { "type": "array", "items": claim_schema() },
+            "gaps": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["notes", "gaps"],
+        "additionalProperties": false
+    })
+}
+
+pub(crate) fn parse_notes(text: &str) -> Result<PartNotes, String> {
+    serde_json::from_str(text.trim()).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,6 +331,7 @@ mod tests {
                 "required": ["node"],
                 "additionalProperties": false
             }),
+            class: ToolClass::A,
         }]
     }
 

@@ -16,6 +16,7 @@ fn offer(name: &str, arg: &str) -> ToolOffer {
             "required": [arg],
             "additionalProperties": false
         }),
+        class: ToolClass::A,
     }
 }
 
@@ -72,6 +73,7 @@ fn tools(name: &str, _args: &Value) -> ToolOutput {
     }
 }
 
+pub(super) const PLAN: &str = r#"{"approach":"Find the delay, then what led to it and who decided.","look_for":["the delay","who decided"],"tools":["resolve","neighbourhood"]}"#;
 const ROUND_1: &str = r#"{"step":"call_tools","calls":[{"name":"resolve","args":{"name":"the delay"},"why":"find the delay"}]}"#;
 const ROUND_2: &str = r#"{"step":"call_tools","calls":[{"name":"neighbourhood","args":{"node":"N1"},"why":"what led to it"},{"name":"guess","args":{},"why":"a hunch"}]}"#;
 const FIRST: &str = r#"{"step":"final_answer","claims":[
@@ -87,7 +89,7 @@ const SECOND: &str = r#"{"step":"final_answer","claims":[
 fn demo() -> RunLog {
     drive_with(
         demo_input(),
-        &[ROUND_1, ROUND_2, FIRST, REPAIR_CALL, SECOND],
+        &[PLAN, ROUND_1, ROUND_2, FIRST, REPAIR_CALL, SECOND],
         tools,
     )
 }
@@ -113,6 +115,7 @@ fn two_tool_rounds_a_delivery_and_one_repair_end_with_the_unbacked_claim_as_a_ca
         verification,
         dropped,
         cut_short,
+        ..
     }) = &log.outcome
     else {
         panic!("expected a delivery, got {:?}", log.outcome);
@@ -143,11 +146,17 @@ fn two_tool_rounds_a_delivery_and_one_repair_end_with_the_unbacked_claim_as_a_ca
 #[test]
 fn every_prompt_differs_shows_handles_never_keys_and_carries_its_corrections() {
     let log = demo();
-    let p = prompts(&log);
-    assert_eq!(p.len(), 5);
-    for (i, (a, _)) in p.iter().enumerate() {
+    let all = prompts(&log);
+    assert_eq!(all.len(), 6);
+    let (plan, p) = (&all[0], &all[1..]);
+    assert!(plan.0.starts_with("Tools you may call:"));
+    assert_eq!(plan.1["required"], json!(["approach", "look_for", "tools"]));
+    assert!(p[0].0.contains(
+        "Your plan: Find the delay, then what led to it and who decided.\nLook for: the delay; who decided"
+    ));
+    for (i, (a, _)) in all.iter().enumerate() {
         assert!(!a.contains("n-miss|CAUSED"), "prompt {i} shows a raw key");
-        for (b, _) in &p[i + 1..] {
+        for (b, _) in &all[i + 1..] {
             assert_ne!(a, b, "the same prompt was asked twice");
         }
     }
@@ -204,6 +213,7 @@ fn the_loop_streams_its_steps_and_records_each_calls_reason() {
     assert_eq!(
         started,
         [
+            "Planning",
             "Looking into it",
             "Using resolve",
             "Looking into it",
@@ -299,7 +309,7 @@ fn calls_past_the_cap_in_a_round_do_not_run_and_the_model_is_told() {
     let mut i = demo_input();
     i.limits.calls_per_round = 1;
     let two = r#"{"step":"call_tools","calls":[{"name":"resolve","args":{"name":"a"},"why":"a"},{"name":"resolve","args":{"name":"b"},"why":"b"}]}"#;
-    let log = drive_with(i, &[two, SECOND], tools);
+    let log = drive_with(i, &[PLAN, two, SECOND], tools);
     let calls = log
         .turns
         .iter()
@@ -307,7 +317,45 @@ fn calls_past_the_cap_in_a_round_do_not_run_and_the_model_is_told() {
         .filter(|e| matches!(e, Effect::Tool { .. }))
         .count();
     assert_eq!(calls, 1);
-    assert!(prompts(&log)[1].0.contains(
+    assert!(prompts(&log)[2].0.contains(
         "Only the first 1 calls ran; ask for the others in the next step if you still need them."
     ));
+}
+
+#[test]
+fn the_case_index_orients_the_plan_within_its_budget_and_the_plan_gives_the_reasons() {
+    let mut i = demo_input();
+    i.orientation = Some(
+        "Reference: the project overview\nCasebook: the delay\nCasebook: the board's decisions"
+            .into(),
+    );
+    i.limits.orientation_chars = 52;
+    let log = drive_with(
+        i,
+        &[PLAN, ROUND_1, ROUND_2, FIRST, REPAIR_CALL, SECOND],
+        tools,
+    );
+    let all = prompts(&log);
+    let plan = &all[0].0;
+    assert!(plan.contains(
+        "What this project holds (orientation only: it shows where to look and is never a source to cite):\nReference: the project overview\nCasebook: the delay\n(The index is cut here: 32 more characters are not shown. Use the tools to look further.)"
+    ));
+    assert!(
+        all[1..]
+            .iter()
+            .all(|(p, _)| !p.contains("Casebook: the delay"))
+    );
+    let reasons: Vec<&str> = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Record(r) if r.operation == Operation::Investigate => Some(r.reason.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        reasons[0],
+        "the plan: Find the delay, then what led to it and who decided."
+    );
 }

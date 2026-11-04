@@ -1,10 +1,16 @@
 //! A run: the state machine that asks effects and is fed their results, and its replayable log.
 //!
-//! The machine, in the order its operations apply: the budget; model steps that either call read tools
-//! (rounds capped, calls per round capped, bad calls answered with a correction) or deliver; the
-//! verifier; one repair round naming each dropped claim; and the outcome, where a claim still not
-//! backed becomes a caveat. Orient, route, plan and reading in parts come next, behind the same
-//! `start`, `next` and `feed`.
+//! The machine, in the order its operations apply (Agent-Loop.md):
+//! 1. **Budget**, before every model or tool effect.
+//! 2. **Orient**: the project's case index, within its own budget, in the prompts until there is a plan.
+//! 3. **Plan**: a typed step before the tool rounds, whose words are the reason of the steps after it.
+//! 4. **Read**: the material in full when it fits one reading; otherwise in parts, each part an
+//!    independent part-reader effect whose notes keep only that part's handles.
+//! 5. **Investigate** and **act**: model steps that call tools or deliver; a tool whose class asks waits
+//!    for the person's answer first.
+//! 6. **Deliver**, **verify** and one **repair** round; a claim still not backed becomes a caveat.
+//!
+//! Route (System One) and compaction come next, behind the same `start`, `next` and `feed`.
 
 use serde::{Deserialize, Serialize};
 
@@ -12,18 +18,22 @@ use cc_catalogue::Catalogued;
 
 use crate::delivery::{Delivery, Dropped, Verification, drop_unsupported, verify};
 use crate::effect::{
-    Effect, EffectId, EffectResult, Failure, Frame, Meter, Operation, Role, StepRecord, ToolOutput,
+    Answer, Effect, EffectId, EffectResult, Failure, Frame, Meter, Operation, Role, StepRecord,
+    ToolClass, ToolOutput,
 };
 use crate::error::CoreError;
-use crate::handle::{HandleBook, HandleKind};
+use crate::handle::{Handle, HandleBook, HandleKind};
 use crate::ledger::Ledger;
 use crate::turn::{
-    AskedCall, Reply, ToolOffer, check_call, delivery_step, parse_reply, turn_schema,
+    AskedCall, Plan, Reply, ToolOffer, check_call, delivery_step, notes_schema, parse_notes,
+    parse_plan, parse_reply, plan_schema, turn_schema,
 };
 
 const ANSWER_SYSTEM: &str = include_str!("../prompts/answer.md");
 const DRAFT_SYSTEM: &str = include_str!("../prompts/draft.md");
 const REPAIR: &str = include_str!("../prompts/repair.md");
+const PLAN_SYSTEM: &str = include_str!("../prompts/plan.md");
+const PART_READER_SYSTEM: &str = include_str!("../prompts/part_reader.md");
 
 /// How many replies running may fail their schema before the run fails: one retry.
 const REPLY_ATTEMPTS: u8 = 2;
@@ -113,10 +123,13 @@ pub struct RunInput {
     pub tools: Vec<ToolOffer>,
     #[serde(default)]
     pub limits: Limits,
+    /// The project's case index (the Codex's index text), to orient the run. Never evidence.
+    #[serde(default)]
+    pub orientation: Option<String>,
 }
 
 impl RunInput {
-    /// A task with the default budget and limits, no material and no tools.
+    /// A task with the default budget and limits, no material, no tools and no orientation.
     pub fn new(kind: TaskKind, text: &str) -> Self {
         RunInput {
             task: Task {
@@ -127,26 +140,82 @@ impl RunInput {
             material: Vec::new(),
             tools: Vec::new(),
             limits: Limits::default(),
+            orientation: None,
         }
     }
 }
 
-/// The loop's own caps, part of the pinned core: how many rounds of tool calls, how many calls in one
-/// round, and how many rounds the repair may use.
+/// The loop's own caps, part of the pinned core.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Limits {
     pub tool_rounds: u32,
     pub calls_per_round: u32,
     pub repair_rounds: u32,
+    /// The most of the case index a prompt carries, in characters; the rest is cut, and the prompt
+    /// says so.
+    pub orientation_chars: u32,
+    /// The most material one reading holds, in characters: the answering model's measured usable
+    /// context, set by the composition root. More is read in parts of at most this size.
+    pub read_chars: u32,
+    /// Whether the run plans before its tool rounds (when it has tools).
+    pub plan: bool,
 }
 
 impl Default for Limits {
-    /// Starting values (an assumption, to be measured): 6 rounds of at most 4 calls, 1 repair round.
+    /// Starting values (an assumption, to be measured): 6 rounds of at most 4 calls, 1 repair round,
+    /// 4,000 characters of index, 24,000 characters a reading, and a plan.
     fn default() -> Self {
         Limits {
             tool_rounds: 6,
             calls_per_round: 4,
             repair_rounds: 1,
+            orientation_chars: 4_000,
+            read_chars: 24_000,
+            plan: true,
+        }
+    }
+}
+
+/// What the run read, for "How this answer was made". Material is named by its key; the composition
+/// root maps keys to the documents the person knows.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reading {
+    /// Read whole, in one reading.
+    pub in_full: Vec<String>,
+    /// Read in full by part readers.
+    pub in_parts: Vec<String>,
+    /// Reached only through the tools, not in the material the run started from.
+    pub searched_only: Vec<String>,
+    /// In a part whose reader failed.
+    pub not_read: Vec<String>,
+    pub parts: u32,
+    pub parts_read: u32,
+}
+
+impl Reading {
+    /// What was read, in one line of plain words.
+    pub fn words(&self) -> String {
+        let read = if self.parts > 0 {
+            if self.parts_read == self.parts {
+                format!("Read in full, in {} parts side by side.", self.parts)
+            } else {
+                format!(
+                    "Read {} of {} parts; {} could not be read, so the answer rests on less than everything.",
+                    self.parts_read,
+                    self.parts,
+                    self.parts - self.parts_read
+                )
+            }
+        } else if self.in_full.is_empty() {
+            "No material came with the task.".to_string()
+        } else {
+            "Read in full: everything the task rests on.".to_string()
+        };
+        match self.searched_only.len() {
+            0 => read,
+            1 => format!("{read} The tools reached 1 more source."),
+            n => format!("{read} The tools reached {n} more sources."),
         }
     }
 }
@@ -157,12 +226,13 @@ impl Default for Limits {
 pub enum Outcome {
     /// The delivery, holding only claims that stand; each claim the verifier dropped is listed in
     /// `dropped` and became a caveat. `cut_short` names the ceiling that stopped the repair round, if
-    /// one did: the delivery is then the first one, as checked.
+    /// one did: the delivery is then the first one, as checked. `reading` says what was read.
     Delivered {
         delivery: Delivery,
         verification: Verification,
         dropped: Vec<Dropped>,
         cut_short: Option<Ceiling>,
+        reading: Reading,
     },
     /// A ceiling was reached before any delivery; none is written.
     OverBudget {
@@ -175,6 +245,11 @@ pub enum Outcome {
     },
     Failed {
         failure: Failure,
+    },
+    /// A tool needed the person's yes and nobody could give it, as in an unattended run.
+    NeedsApproval {
+        tool: String,
+        words: String,
     },
 }
 
@@ -194,6 +269,7 @@ impl Outcome {
             Outcome::OverBudget { .. } => Ending::OverBudget,
             Outcome::Stopped { .. } => Ending::Stopped,
             Outcome::Failed { .. } => Ending::Failed,
+            Outcome::NeedsApproval { .. } => Ending::NeedsApproval,
         }
     }
 
@@ -225,12 +301,19 @@ impl Outcome {
             ),
             Outcome::Stopped { .. } => "Stopped, with what was done so far kept.".to_string(),
             Outcome::Failed { failure } => format!("{} {}", failure.message, failure.next_step),
+            Outcome::NeedsApproval { tool, .. } => format!(
+                "Stopped: {tool} needs your approval, and nobody was there to give it. Run the task where you can approve it."
+            ),
         }
     }
 }
 
 /// What the core asks next.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "made once a step and moved straight out; boxing the outcome would only add noise"
+)]
 pub enum Next {
     Effects(Vec<Effect>),
     Done(Outcome),
@@ -243,17 +326,54 @@ struct Repair {
     brief: String,
 }
 
+/// One part of the material, for a reading in parts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Part {
+    lines: Vec<String>,
+    handles: Vec<Handle>,
+    keys: Vec<String>,
+    /// The part reader's notes, once read.
+    notes: Option<String>,
+}
+
+/// A checked call and the ask that allowed it, if its class asks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Checked {
+    call: AskedCall,
+    approval: Option<EffectId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum Purpose {
+    Plan,
+    Step,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 enum Phase {
+    /// The plan step.
+    Plan,
+    /// Reading the material in parts.
+    ReadParts,
+    AwaitingParts {
+        parts: Vec<(EffectId, usize)>,
+        pending: Vec<Effect>,
+    },
     /// The next model step: tool calls or the delivery.
     Think,
     AwaitingModel {
         model: EffectId,
+        purpose: Purpose,
         pending: Vec<Effect>,
     },
-    /// Checked calls, ready to go out as tool effects.
+    /// Checked calls, ready to go out: asks first for those whose class asks.
     CallTools {
-        calls: Vec<AskedCall>,
+        calls: Vec<Checked>,
+    },
+    AwaitingAsks {
+        asks: Vec<(EffectId, AskedCall)>,
+        ready: Vec<Checked>,
+        pending: Vec<Effect>,
     },
     AwaitingTools {
         calls: Vec<(EffectId, AskedCall)>,
@@ -277,9 +397,16 @@ pub struct Run {
     input: RunInput,
     book: HandleBook,
     ledger: Ledger,
+    /// The material, rendered with handles, when it is read in full.
     material: Vec<String>,
+    /// The material's parts, when it is read in parts.
+    parts: Vec<Part>,
     notes: Vec<String>,
     corrections: Vec<String>,
+    records: Vec<StepRecord>,
+    plan: Option<Plan>,
+    planned: bool,
+    searched: Vec<String>,
     spent: Meter,
     effects: u32,
     step: u32,
@@ -290,30 +417,59 @@ pub struct Run {
     phase: Phase,
 }
 
+fn rendered(h: &Handle, m: &Material) -> String {
+    match m.kind {
+        HandleKind::Page => format!("[{h}] (orientation) {}", m.text),
+        _ => format!("[{h}] {}", m.text),
+    }
+}
+
 impl Run {
-    /// Starts a run: mints a handle for each piece of material and enters it in the ledger.
+    /// Starts a run. Material that fits one reading is shown whole and enters the ledger; more is cut
+    /// into parts at item boundaries, never inside an item, to be read side by side.
     pub fn start(input: RunInput) -> Run {
         let mut book = HandleBook::new();
         let mut ledger = Ledger::new();
-        let material = input
+        let items: Vec<(Handle, String, String)> = input
             .material
             .iter()
             .map(|m| {
                 let h = book.mint(m.kind, &m.key);
-                ledger.show(h.clone());
-                match m.kind {
-                    HandleKind::Page => format!("[{h}] (orientation) {}", m.text),
-                    _ => format!("[{h}] {}", m.text),
-                }
+                let line = rendered(&h, m);
+                (h, m.key.clone(), line)
             })
             .collect();
+        let total: usize = items.iter().map(|(_, _, l)| l.chars().count() + 1).sum();
+        let limit = usize::try_from(input.limits.read_chars)
+            .unwrap_or(usize::MAX)
+            .max(1);
+        let (material, parts) = if total <= limit {
+            for (h, _, _) in &items {
+                ledger.show(h.clone());
+            }
+            (items.into_iter().map(|(_, _, l)| l).collect(), Vec::new())
+        } else {
+            (Vec::new(), cut_into_parts(items, limit))
+        };
+        let phase = if input.limits.plan && !input.tools.is_empty() {
+            Phase::Plan
+        } else if !parts.is_empty() {
+            Phase::ReadParts
+        } else {
+            Phase::Think
+        };
         Run {
             input,
             book,
             ledger,
             material,
+            parts,
             notes: Vec::new(),
             corrections: Vec::new(),
+            records: Vec::new(),
+            plan: None,
+            planned: false,
+            searched: Vec::new(),
             spent: Meter::default(),
             effects: 0,
             step: 0,
@@ -321,7 +477,7 @@ impl Run {
             rounds: 0,
             unreadable: 0,
             repair: None,
-            phase: Phase::Think,
+            phase,
         }
     }
 
@@ -344,6 +500,38 @@ impl Run {
         &self.input
     }
 
+    /// The run's plan, once made.
+    pub fn plan(&self) -> Option<&Plan> {
+        self.plan.as_ref()
+    }
+
+    /// What the run has read so far.
+    pub fn reading(&self) -> Reading {
+        let mut r = Reading {
+            searched_only: self.searched.clone(),
+            ..Reading::default()
+        };
+        if self.parts.is_empty() {
+            r.in_full = self.input.material.iter().map(|m| m.key.clone()).collect();
+        } else {
+            r.parts = count(self.parts.len());
+            for p in &self.parts {
+                if p.notes.is_some() {
+                    r.parts_read += 1;
+                    r.in_parts.extend(p.keys.iter().cloned());
+                } else {
+                    r.not_read.extend(p.keys.iter().cloned());
+                }
+            }
+        }
+        r
+    }
+
+    fn next_id(&mut self) -> EffectId {
+        self.effects += 1;
+        EffectId(self.effects)
+    }
+
     /// The effects needed next, or the outcome. Asking again before feeding asks the same effects.
     #[allow(
         clippy::should_implement_trait,
@@ -351,30 +539,37 @@ impl Run {
     )]
     pub fn next(&mut self) -> Next {
         match std::mem::replace(&mut self.phase, Phase::Think) {
-            Phase::Finished { outcome } => self.finish(outcome),
-            Phase::Closing { outcome } => self.finish(outcome),
-            phase @ (Phase::AwaitingModel { .. } | Phase::AwaitingTools { .. }) => {
+            Phase::Finished { outcome } | Phase::Closing { outcome } => self.finish(outcome),
+            phase @ (Phase::AwaitingModel { .. }
+            | Phase::AwaitingTools { .. }
+            | Phase::AwaitingAsks { .. }
+            | Phase::AwaitingParts { .. }) => {
                 let pending = match &phase {
-                    Phase::AwaitingModel { pending, .. } | Phase::AwaitingTools { pending, .. } => {
-                        pending.clone()
-                    }
+                    Phase::AwaitingModel { pending, .. }
+                    | Phase::AwaitingTools { pending, .. }
+                    | Phase::AwaitingAsks { pending, .. }
+                    | Phase::AwaitingParts { pending, .. } => pending.clone(),
                     _ => Vec::new(),
                 };
                 self.phase = phase;
                 Next::Effects(pending)
             }
-            Phase::Think => match self.input.budget.reached(&self.spent) {
-                Some(c) => self.over_budget(c),
-                None => Next::Effects(self.model_step()),
-            },
-            Phase::CallTools { calls } => match self.input.budget.reached(&self.spent) {
-                Some(c) => self.over_budget(c),
-                None => Next::Effects(self.tool_round(calls)),
-            },
             Phase::Checked {
                 delivery,
                 verification,
             } => Next::Effects(self.after_check(delivery, verification)),
+            other => {
+                if let Some(c) = self.input.budget.reached(&self.spent) {
+                    return self.over_budget(c);
+                }
+                let effects = match other {
+                    Phase::Plan => self.plan_step(),
+                    Phase::ReadParts => self.read_parts(),
+                    Phase::CallTools { calls } => self.call_tools(calls),
+                    _ => self.model_step(),
+                };
+                Next::Effects(effects)
+            }
         }
     }
 
@@ -418,6 +613,7 @@ impl Run {
             verification,
             dropped,
             cut_short,
+            reading: self.reading(),
         }
     }
 
@@ -432,31 +628,130 @@ impl Run {
         !self.input.tools.is_empty() && self.rounds < self.allowed_rounds()
     }
 
-    fn model_step(&mut self) -> Vec<Effect> {
+    /// The step's reason: the plan's words when there is a plan.
+    fn reason(&self, fallback: &str) -> String {
+        match &self.plan {
+            Some(p) if !p.approach.trim().is_empty() => format!("the plan: {}", p.approach.trim()),
+            _ => fallback.to_string(),
+        }
+    }
+
+    fn with_records(&mut self, mut effects: Vec<Effect>) -> Vec<Effect> {
+        let mut out: Vec<Effect> = self.records.drain(..).map(Effect::Record).collect();
+        out.append(&mut effects);
+        out
+    }
+
+    fn plan_step(&mut self) -> Vec<Effect> {
         self.step += 1;
         self.model_step = self.step;
-        self.effects += 1;
-        let id = EffectId(self.effects);
+        let id = self.next_id();
+        let mut p = self.tools_section();
+        p.push_str(&self.orientation_section());
+        p.push_str(&format!("Task: {}\n", self.input.task.text));
+        p.push_str(&self.material_line());
+        p.push_str(&self.corrections_section());
+        self.corrections.clear();
+        p.push('\n');
+        p.push_str(&self.input.budget.left_in_words(&self.spent));
+        let effects = vec![
+            Effect::Emit(Frame::StepStarted {
+                step: self.step,
+                operation: Operation::Plan,
+                role: Some(Role::Planner),
+                words: Operation::Plan.words().to_string(),
+            }),
+            Effect::Record(StepRecord::new(
+                self.step,
+                Operation::Plan,
+                Some(Role::Planner),
+                "a plan first, so every step after it has a reason",
+            )),
+            Effect::Model {
+                id,
+                role: Role::Planner,
+                system: PLAN_SYSTEM.to_string(),
+                prompt: p,
+                schema: Some(plan_schema(&self.input.tools)),
+            },
+        ];
+        let effects = self.with_records(effects);
+        self.phase = Phase::AwaitingModel {
+            model: id,
+            purpose: Purpose::Plan,
+            pending: effects.clone(),
+        };
+        effects
+    }
+
+    /// One part-reader effect for each part, side by side.
+    fn read_parts(&mut self) -> Vec<Effect> {
+        self.step += 1;
+        let n = self.parts.len();
+        let mut effects = vec![Effect::Emit(Frame::StepStarted {
+            step: self.step,
+            operation: Operation::Read,
+            role: Some(Role::PartReader),
+            words: format!("Reading the material in {n} parts"),
+        })];
+        let mut record = StepRecord::new(
+            self.step,
+            Operation::Read,
+            Some(Role::PartReader),
+            &self.reason("the material is too big for one reading"),
+        );
+        record.after = (self.model_step > 0).then_some(self.model_step);
+        effects.push(Effect::Record(record));
+        let mut asked = Vec::new();
+        for i in 0..n {
+            let id = self.next_id();
+            let mut prompt = format!("Task: {}\n\nPart {} of {n}:\n", self.input.task.text, i + 1);
+            for line in &self.parts[i].lines {
+                prompt.push_str(line);
+                prompt.push('\n');
+            }
+            effects.push(Effect::Model {
+                id,
+                role: Role::PartReader,
+                system: PART_READER_SYSTEM.to_string(),
+                prompt,
+                schema: Some(notes_schema()),
+            });
+            asked.push((id, i));
+        }
+        let effects = self.with_records(effects);
+        self.phase = Phase::AwaitingParts {
+            parts: asked,
+            pending: effects.clone(),
+        };
+        effects
+    }
+
+    fn model_step(&mut self) -> Vec<Effect> {
+        self.step += 1;
+        let after = self.model_step;
+        self.model_step = self.step;
+        let id = self.next_id();
         let may_call = self.may_call();
         let (operation, words, reason) = match (&self.repair, may_call) {
             (Some(_), _) => (
                 Operation::Investigate,
                 "Repairing the claims nothing backed",
-                "the verifier left claims unsupported",
+                "the verifier left claims unsupported".to_string(),
             ),
             (None, true) => (
                 Operation::Investigate,
                 Operation::Investigate.words(),
-                if self.rounds == 0 {
+                self.reason(if self.rounds == 0 {
                     "the task needs material read first"
                 } else {
                     "the tools' results may leave gaps"
-                },
+                }),
             ),
             (None, false) => (
                 Operation::Deliver,
                 Operation::Deliver.words(),
-                "what the task rests on has been read",
+                self.reason("what the task rests on has been read"),
             ),
         };
         let system = match self.input.task.kind {
@@ -465,6 +760,8 @@ impl Run {
         };
         let prompt = self.render_prompt(may_call);
         self.corrections.clear();
+        let mut record = StepRecord::new(self.step, operation, Some(Role::Planner), &reason);
+        record.after = (after > 0).then_some(after).or(record.after);
         let effects = vec![
             Effect::Emit(Frame::StepStarted {
                 step: self.step,
@@ -472,12 +769,7 @@ impl Run {
                 role: Some(Role::Planner),
                 words: words.to_string(),
             }),
-            Effect::Record(StepRecord::new(
-                self.step,
-                operation,
-                Some(Role::Planner),
-                reason,
-            )),
+            Effect::Record(record),
             Effect::Model {
                 id,
                 role: Role::Planner,
@@ -490,16 +782,72 @@ impl Run {
                 )),
             },
         ];
+        let effects = self.with_records(effects);
         self.phase = Phase::AwaitingModel {
             model: id,
+            purpose: Purpose::Step,
             pending: effects.clone(),
         };
         effects
     }
 
-    fn tool_round(&mut self, calls: Vec<AskedCall>) -> Vec<Effect> {
+    fn class_of(&self, tool: &str) -> ToolClass {
+        self.input
+            .tools
+            .iter()
+            .find(|t| t.name == tool)
+            .map(|t| t.class)
+            .unwrap_or_default()
+    }
+
+    /// Calls whose class asks, and that have no answer yet, go to the person first; the rest run.
+    fn call_tools(&mut self, calls: Vec<Checked>) -> Vec<Effect> {
+        let (to_ask, ready): (Vec<Checked>, Vec<Checked>) = calls
+            .into_iter()
+            .partition(|c| c.approval.is_none() && self.class_of(&c.call.name).asks());
+        if to_ask.is_empty() {
+            return self.tool_round(ready);
+        }
         self.step += 1;
-        let names: Vec<&str> = calls.iter().map(|c| c.name.as_str()).collect();
+        let names: Vec<&str> = to_ask.iter().map(|c| c.call.name.as_str()).collect();
+        let mut effects = vec![Effect::Emit(Frame::StepStarted {
+            step: self.step,
+            operation: Operation::Act,
+            role: None,
+            words: format!("Asking before {}", names.join(", ")),
+        })];
+        let mut asks = Vec::new();
+        for c in to_ask {
+            let id = self.next_id();
+            let class = self.class_of(&c.call.name);
+            let words = ask_words(&c.call);
+            effects.push(Effect::Emit(Frame::ApprovalNeeded {
+                effect: id,
+                tool: c.call.name.clone(),
+                class,
+                words: words.clone(),
+            }));
+            effects.push(Effect::Ask {
+                id,
+                tool: c.call.name.clone(),
+                args: c.call.args.clone(),
+                class,
+                words,
+            });
+            asks.push((id, c.call));
+        }
+        let effects = self.with_records(effects);
+        self.phase = Phase::AwaitingAsks {
+            asks,
+            ready,
+            pending: effects.clone(),
+        };
+        effects
+    }
+
+    fn tool_round(&mut self, calls: Vec<Checked>) -> Vec<Effect> {
+        self.step += 1;
+        let names: Vec<&str> = calls.iter().map(|c| c.call.name.as_str()).collect();
         let mut effects = vec![Effect::Emit(Frame::StepStarted {
             step: self.step,
             operation: Operation::Read,
@@ -507,19 +855,20 @@ impl Run {
             words: format!("Using {}", names.join(", ")),
         })];
         let mut asked = Vec::new();
-        for call in calls {
-            self.effects += 1;
-            let id = EffectId(self.effects);
-            let mut record = StepRecord::new(self.step, Operation::Read, None, &call.why);
+        for c in calls {
+            let id = self.next_id();
+            let mut record = StepRecord::new(self.step, Operation::Read, None, &c.call.why);
             record.after = Some(self.model_step);
             effects.push(Effect::Record(record));
             effects.push(Effect::Tool {
                 id,
-                name: call.name.clone(),
-                args: call.args.clone(),
+                name: c.call.name.clone(),
+                args: c.call.args.clone(),
+                approval: c.approval,
             });
-            asked.push((id, call));
+            asked.push((id, c.call));
         }
+        let effects = self.with_records(effects);
         self.phase = Phase::AwaitingTools {
             calls: asked,
             pending: effects.clone(),
@@ -557,6 +906,7 @@ impl Run {
             }),
             Effect::Record(record),
         ];
+        let effects = self.with_records(effects);
         self.phase = if verification.verified || self.repair.is_some() {
             let outcome = self.delivered(delivery, &verification, None);
             self.repair = None;
@@ -581,14 +931,78 @@ impl Run {
             self.spent.add(r.meter());
         }
         match std::mem::replace(&mut self.phase, Phase::Think) {
-            Phase::AwaitingModel { model, .. } => {
+            Phase::AwaitingModel { model, purpose, .. } => {
                 let reply = results.into_iter().find(|r| r.id() == model);
-                self.phase = match reply {
-                    Some(EffectResult::Model { reply, .. }) => self.read_reply(&reply.text),
-                    Some(EffectResult::Failed { failure, .. }) => self.failed_step(failure),
-                    Some(EffectResult::Tool { .. }) | None => {
-                        failed(CoreError::MissingResult { effect: model.0 })
+                self.phase = match (reply, purpose) {
+                    (Some(EffectResult::Model { reply, .. }), Purpose::Plan) => {
+                        self.read_plan(&reply.text)
                     }
+                    (Some(EffectResult::Model { reply, .. }), Purpose::Step) => {
+                        self.read_reply(&reply.text)
+                    }
+                    (Some(EffectResult::Failed { failure, .. }), _) => self.failed_step(failure),
+                    _ => failed(CoreError::MissingResult { effect: model.0 }),
+                };
+            }
+            Phase::AwaitingParts { parts, .. } => {
+                for (id, i) in parts {
+                    match results.iter().find(|r| r.id() == id) {
+                        Some(EffectResult::Model { reply, .. }) => self.read_part(i, &reply.text),
+                        Some(_) => {}
+                        None => {
+                            self.phase = failed(CoreError::MissingResult { effect: id.0 });
+                            return;
+                        }
+                    }
+                }
+                self.phase = Phase::Think;
+            }
+            Phase::AwaitingAsks {
+                asks, mut ready, ..
+            } => {
+                for (id, call) in asks {
+                    let answer = results.iter().find_map(|r| match r {
+                        EffectResult::Asked { id: got, answer } if *got == id => Some(answer),
+                        _ => None,
+                    });
+                    let mut record = StepRecord::new(self.step, Operation::Act, None, "");
+                    record.after = Some(self.model_step);
+                    match answer {
+                        Some(Answer::Allowed) => {
+                            record.reason = format!("{} allowed by the person", call.name);
+                            ready.push(Checked {
+                                call,
+                                approval: Some(id),
+                            });
+                        }
+                        Some(Answer::Refused { words }) => {
+                            record.reason = format!("{} refused: {words}", call.name);
+                            let said = words.trim().trim_end_matches('.');
+                            self.notes.push(format!(
+                                "You were not allowed to run {}({}). The person said: {said}. Take another way if there is one.",
+                                call.name, call.args
+                            ));
+                        }
+                        Some(Answer::Unattended) => {
+                            self.phase = Phase::Finished {
+                                outcome: Outcome::NeedsApproval {
+                                    words: ask_words(&call),
+                                    tool: call.name,
+                                },
+                            };
+                            return;
+                        }
+                        None => {
+                            self.phase = failed(CoreError::MissingResult { effect: id.0 });
+                            return;
+                        }
+                    }
+                    self.records.push(record);
+                }
+                self.phase = if ready.is_empty() {
+                    Phase::Think
+                } else {
+                    Phase::CallTools { calls: ready }
                 };
             }
             Phase::AwaitingTools { calls, .. } => {
@@ -596,6 +1010,7 @@ impl Run {
                     let args = call.args.to_string();
                     match results.iter().find(|r| r.id() == *id) {
                         Some(EffectResult::Tool { output, .. }) => {
+                            self.note_searched(output);
                             let text = render_output(&mut self.book, &mut self.ledger, output);
                             self.notes.push(format!("{}({args}):\n{text}", call.name));
                         }
@@ -603,7 +1018,7 @@ impl Run {
                             self.notes
                                 .push(format!("{}({args}) failed: {}", call.name, failure.message));
                         }
-                        Some(EffectResult::Model { .. }) | None => {
+                        Some(_) | None => {
                             self.phase = failed(CoreError::MissingResult { effect: id.0 });
                             return;
                         }
@@ -612,6 +1027,75 @@ impl Run {
                 self.phase = Phase::Think;
             }
             other => self.phase = other,
+        }
+    }
+
+    /// Keeps the keys a tool reached that were not in the material: "searched only".
+    fn note_searched(&mut self, output: &ToolOutput) {
+        for s in &output.shown {
+            let in_material = self.input.material.iter().any(|m| m.key == s.key);
+            if !in_material && s.kind != HandleKind::Page && !self.searched.contains(&s.key) {
+                self.searched.push(s.key.clone());
+            }
+        }
+    }
+
+    /// A part reader's notes: each note keeps only the handles in its own part, and those enter the
+    /// ledger; nothing else from the part does. An unreadable reply leaves the part not read.
+    fn read_part(&mut self, i: usize, text: &str) {
+        let Ok(notes) = parse_notes(text) else {
+            return;
+        };
+        let Some(part) = self.parts.get(i) else {
+            return;
+        };
+        let own: Vec<Handle> = part.handles.clone();
+        let mut lines = Vec::new();
+        for note in notes.notes {
+            let cites: Vec<Handle> = note.cites.into_iter().filter(|h| own.contains(h)).collect();
+            if cites.is_empty() {
+                continue;
+            }
+            self.ledger.show_all(cites.iter().cloned());
+            let cited: Vec<&str> = cites.iter().map(Handle::as_str).collect();
+            lines.push(format!("- {} [{}]", note.text.trim(), cited.join(", ")));
+        }
+        for gap in notes.gaps.iter().filter(|g| !g.trim().is_empty()) {
+            lines.push(format!("- Not in this part: {}", gap.trim()));
+        }
+        if let Some(part) = self.parts.get_mut(i) {
+            part.notes = Some(lines.join("\n"));
+        }
+    }
+
+    /// A plan, or after two replies that do not fit, no plan: the plan guides, it never blocks.
+    fn read_plan(&mut self, text: &str) -> Phase {
+        match parse_plan(text) {
+            Ok(plan) => {
+                self.plan = Some(plan);
+                self.planned = true;
+                self.unreadable = 0;
+            }
+            Err(words) => {
+                self.unreadable += 1;
+                if self.unreadable < REPLY_ATTEMPTS {
+                    self.corrections.push(format!(
+                        "Your last reply did not fit the form. The check said: {words}. Reply again with JSON that fits the schema."
+                    ));
+                    return Phase::Plan;
+                }
+                self.planned = true;
+                self.unreadable = 0;
+                let mut record =
+                    StepRecord::new(self.step, Operation::Plan, Some(Role::Planner), "");
+                record.reason = "no plan: the planner's replies did not fit the form".into();
+                self.records.push(record);
+            }
+        }
+        if self.parts.is_empty() {
+            Phase::Think
+        } else {
+            Phase::ReadParts
         }
     }
 
@@ -651,7 +1135,10 @@ impl Run {
                 let mut calls = Vec::new();
                 for call in asked.into_iter().take(cap) {
                     match check_call(&self.input.tools, &call) {
-                        Ok(()) => calls.push(call),
+                        Ok(()) => calls.push(Checked {
+                            call,
+                            approval: None,
+                        }),
                         Err(words) => self.corrections.push(words),
                     }
                 }
@@ -680,18 +1167,91 @@ impl Run {
         }
     }
 
+    fn tools_section(&self) -> String {
+        let mut p = String::from("Tools you may call:\n");
+        for t in &self.input.tools {
+            p.push_str(&format!(
+                "- {}: {} Arguments: {}\n",
+                t.name, t.description, t.schema
+            ));
+        }
+        p.push('\n');
+        p
+    }
+
+    /// The case index, within its budget, until there is a plan; a cut is said in so many words.
+    fn orientation_section(&self) -> String {
+        let Some(index) = self.input.orientation.as_deref().map(str::trim) else {
+            return String::new();
+        };
+        if index.is_empty() || self.planned {
+            return String::new();
+        }
+        let limit = usize::try_from(self.input.limits.orientation_chars).unwrap_or(usize::MAX);
+        let total = index.chars().count();
+        let mut p = String::from(
+            "What this project holds (orientation only: it shows where to look and is never a source to cite):\n",
+        );
+        if total <= limit {
+            p.push_str(index);
+        } else {
+            let cut: String = index.chars().take(limit).collect();
+            let cut = match cut.rfind('\n') {
+                Some(at) if at > 0 => cut[..at].to_string(),
+                _ => cut,
+            };
+            let rest = total - cut.chars().count();
+            p.push_str(&cut);
+            p.push_str(&format!(
+                "\n(The index is cut here: {rest} more characters are not shown. Use the tools to look further.)"
+            ));
+        }
+        p.push_str("\n\n");
+        p
+    }
+
+    /// One line on how the material will be read, for the plan step.
+    fn material_line(&self) -> String {
+        if !self.parts.is_empty() {
+            format!(
+                "\nThe material is too big for one reading: it will be read in {} parts, side by side.\n",
+                self.parts.len()
+            )
+        } else if self.material.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\nThe material ({} items) fits one reading and will be read in full.\n",
+                self.material.len()
+            )
+        }
+    }
+
+    fn corrections_section(&self) -> String {
+        if self.corrections.is_empty() {
+            return String::new();
+        }
+        let mut p = String::from("\n");
+        for c in &self.corrections {
+            p.push_str(c);
+            p.push('\n');
+        }
+        p
+    }
+
     /// The prompt, rebuilt from state in a fixed order, from what changes least to what changes most:
-    /// the tools, the task, the material, the tools' results, the repair, corrections, then what is
-    /// left of the rounds and the budget, in words.
+    /// the tools, orientation (until there is a plan), the plan, the task, the material or the parts'
+    /// notes, the tools' results, the repair, corrections, then what is left, in words.
     fn render_prompt(&self, may_call: bool) -> String {
         let mut p = String::new();
         if may_call {
-            p.push_str("Tools you may call:\n");
-            for t in &self.input.tools {
-                p.push_str(&format!(
-                    "- {}: {} Arguments: {}\n",
-                    t.name, t.description, t.schema
-                ));
+            p.push_str(&self.tools_section());
+        }
+        p.push_str(&self.orientation_section());
+        if let Some(plan) = &self.plan {
+            p.push_str(&format!("Your plan: {}\n", plan.approach.trim()));
+            if !plan.look_for.is_empty() {
+                p.push_str(&format!("Look for: {}\n", plan.look_for.join("; ")));
             }
             p.push('\n');
         }
@@ -701,6 +1261,24 @@ impl Run {
             for m in &self.material {
                 p.push_str(m);
                 p.push('\n');
+            }
+        }
+        if !self.parts.is_empty() {
+            let n = self.parts.len();
+            p.push_str(&format!(
+                "\nThe material was read in {n} parts; what each part's reader noted:\n"
+            ));
+            for (i, part) in self.parts.iter().enumerate() {
+                match &part.notes {
+                    Some(notes) if notes.is_empty() => {
+                        p.push_str(&format!("Part {} of {n}: nothing that bears on the task.\n", i + 1));
+                    }
+                    Some(notes) => p.push_str(&format!("Part {} of {n}:\n{notes}\n", i + 1)),
+                    None => p.push_str(&format!(
+                        "Part {} of {n} could not be read: say that the answer rests on less than everything.\n",
+                        i + 1
+                    )),
+                }
             }
         }
         if !self.notes.is_empty() {
@@ -714,13 +1292,7 @@ impl Run {
             p.push('\n');
             p.push_str(&r.brief);
         }
-        if !self.corrections.is_empty() {
-            p.push('\n');
-            for c in &self.corrections {
-                p.push_str(c);
-                p.push('\n');
-            }
-        }
+        p.push_str(&self.corrections_section());
         p.push('\n');
         if may_call {
             let left = self.allowed_rounds().saturating_sub(self.rounds);
@@ -736,6 +1308,46 @@ impl Run {
         }
         p.push_str(&self.input.budget.left_in_words(&self.spent));
         p
+    }
+}
+
+/// Packs the material into parts of at most `limit` characters, in order, at item boundaries. An item
+/// bigger than a part is a part of its own: long material is never cut.
+fn cut_into_parts(items: Vec<(Handle, String, String)>, limit: usize) -> Vec<Part> {
+    let mut parts: Vec<Part> = Vec::new();
+    let mut size = 0;
+    for (h, key, line) in items {
+        let len = line.chars().count() + 1;
+        let start_new = match parts.last() {
+            None => true,
+            Some(_) => size + len > limit,
+        };
+        if start_new {
+            parts.push(Part {
+                lines: Vec::new(),
+                handles: Vec::new(),
+                keys: Vec::new(),
+                notes: None,
+            });
+            size = 0;
+        }
+        if let Some(part) = parts.last_mut() {
+            part.lines.push(line);
+            part.handles.push(h);
+            part.keys.push(key);
+        }
+        size += len;
+    }
+    parts
+}
+
+/// What an approval card says: the tool, its exact arguments and why.
+fn ask_words(call: &AskedCall) -> String {
+    let why = call.why.trim();
+    if why.is_empty() {
+        format!("Use {} with {}.", call.name, call.args)
+    } else {
+        format!("Use {} with {}. Why: {why}.", call.name, call.args)
     }
 }
 

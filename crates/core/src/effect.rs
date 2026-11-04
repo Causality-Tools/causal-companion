@@ -52,6 +52,25 @@ impl Operation {
     }
 }
 
+/// When a tool asks before it runs (ADR 0033). This mirrors `cc-approvals`' `ApprovalClass`, which the
+/// core cannot depend on; the host maps one to the other.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToolClass {
+    /// Internal reads: never ask.
+    #[default]
+    A,
+    /// Outbound or with side effects: ask on every call.
+    B,
+    /// Destructive or irreversible: always ask, in the native dialog.
+    C,
+}
+
+impl ToolClass {
+    pub fn asks(self) -> bool {
+        self != ToolClass::A
+    }
+}
+
 /// Names one model or tool effect within a run, so its result can be fed back to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -70,10 +89,21 @@ pub enum Effect {
         schema: Option<Value>,
     },
     /// A tool call from the run's closed set, with typed arguments that use handles, never keys.
+    /// `approval` names the ask that allowed it, for a tool whose class asks.
     Tool {
         id: EffectId,
         name: String,
         args: Value,
+        approval: Option<EffectId>,
+    },
+    /// Asks the person before a tool whose class asks: an approval card, or for class C the native
+    /// dialog. The run waits for the answer.
+    Ask {
+        id: EffectId,
+        tool: String,
+        args: Value,
+        class: ToolClass,
+        words: String,
     },
     /// A frame for the window's step list.
     Emit(Frame),
@@ -85,7 +115,9 @@ impl Effect {
     /// The id a result must carry, for the effects that have one.
     pub fn id(&self) -> Option<EffectId> {
         match self {
-            Effect::Model { id, .. } | Effect::Tool { id, .. } => Some(*id),
+            Effect::Model { id, .. } | Effect::Tool { id, .. } | Effect::Ask { id, .. } => {
+                Some(*id)
+            }
             Effect::Emit(_) | Effect::Record(_) => None,
         }
     }
@@ -161,11 +193,28 @@ pub enum EffectResult {
         id: EffectId,
         output: ToolOutput,
     },
-    /// The effect failed, or its approval was denied: the failure in its catalogue words.
+    /// The effect failed: the failure in its catalogue words.
     Failed {
         id: EffectId,
         failure: Failure,
     },
+    /// The person's answer to an ask.
+    Asked {
+        id: EffectId,
+        answer: Answer,
+    },
+}
+
+/// The answer to an ask. The signed approval itself stays with the host, which hands it to the tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "answer", rename_all = "snake_case")]
+pub enum Answer {
+    Allowed,
+    Refused {
+        words: String,
+    },
+    /// Nobody can answer: an unattended run, such as the headless command.
+    Unattended,
 }
 
 impl EffectResult {
@@ -173,7 +222,8 @@ impl EffectResult {
         match self {
             EffectResult::Model { id, .. }
             | EffectResult::Tool { id, .. }
-            | EffectResult::Failed { id, .. } => *id,
+            | EffectResult::Failed { id, .. }
+            | EffectResult::Asked { id, .. } => *id,
         }
     }
 
@@ -182,7 +232,7 @@ impl EffectResult {
         match self {
             EffectResult::Model { reply, .. } => reply.meter,
             EffectResult::Tool { output, .. } => output.meter,
-            EffectResult::Failed { .. } => Meter::default(),
+            EffectResult::Failed { .. } | EffectResult::Asked { .. } => Meter::default(),
         }
     }
 }
@@ -195,6 +245,7 @@ pub enum Ending {
     OverBudget,
     Stopped,
     Failed,
+    NeedsApproval,
 }
 
 /// One frame of a turn for the window's step list.
@@ -217,6 +268,7 @@ pub enum Frame {
     ApprovalNeeded {
         effect: EffectId,
         tool: String,
+        class: ToolClass,
         words: String,
     },
     Verified {
