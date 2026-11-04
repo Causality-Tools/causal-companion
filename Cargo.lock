@@ -427,8 +427,12 @@ version = "0.1.0"
 name = "cc-ipc"
 version = "0.1.0"
 dependencies = [
+ "cc-catalogue",
  "serde",
+ "serde_json",
  "specta",
+ "specta-serde",
+ "specta-typescript",
 ]
 
 [[package]]

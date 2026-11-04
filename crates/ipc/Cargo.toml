@@ -13,3 +13,9 @@ workspace = true
 [dependencies]
 serde.workspace = true
 specta.workspace = true
+cc-catalogue = { path = "../catalogue" }
+
+[dev-dependencies]
+serde_json.workspace = true
+specta-serde = "0.0.13"
+specta-typescript = "0.0.13"

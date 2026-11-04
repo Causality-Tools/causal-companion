@@ -31,3 +31,256 @@ pub struct Failure {
     pub message: String,
     pub next_step: String,
 }
+
+impl From<cc_catalogue::Entry> for Failure {
+    fn from(e: cc_catalogue::Entry) -> Self {
+        Failure {
+            problem: e.problem.to_string(),
+            message: e.message,
+            next_step: e.next_step,
+        }
+    }
+}
+
+/// A project in the list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSummary {
+    pub id: String,
+    pub name: String,
+    /// The folder the project reads, if it has one.
+    pub folder: Option<String>,
+    pub documents: u32,
+    /// Whether the folder has been mapped into the graph.
+    pub mapped: bool,
+}
+
+/// A model host and what it was measured to hold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HostView {
+    pub id: String,
+    pub base_url: String,
+    pub reachable: bool,
+    pub trusted_for_private: bool,
+    pub models: Vec<ModelView>,
+}
+
+/// One model on a host, with its measured abilities in words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelView {
+    pub name: String,
+    /// The roles the pool routes to it.
+    pub roles: Vec<String>,
+    /// Measured abilities, such as "structured output" or "32k context".
+    pub abilities: Vec<String>,
+}
+
+/// The approval class a card asks under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum ApprovalClassView {
+    A,
+    B,
+    C,
+}
+
+/// How a turn ended, in one word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum Ending {
+    Delivered,
+    OverBudget,
+    Stopped,
+    Failed,
+}
+
+/// The verifier's verdict, counted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct VerificationView {
+    /// Every claim backed by what the run was shown. Deterministic, never a model's opinion.
+    pub verified: bool,
+    pub supported: u32,
+    pub unsupported: u32,
+}
+
+/// One frame of a turn, sent over the turn's channel as it happens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TurnFrame {
+    #[serde(rename_all = "camelCase")]
+    StepStarted {
+        step: u32,
+        words: String,
+        role: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Token { effect: u32, text: String },
+    #[serde(rename_all = "camelCase")]
+    ToolCall {
+        effect: u32,
+        name: String,
+        summary: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ApprovalNeeded {
+        effect: u32,
+        tool: String,
+        class: ApprovalClassView,
+        words: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Verified { verification: VerificationView },
+    #[serde(rename_all = "camelCase")]
+    Outcome { ending: Ending, words: String },
+}
+
+/// One source of a claim: the document and span it rests on, with the snippet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CitationView {
+    pub doc: String,
+    pub start: u32,
+    pub end: u32,
+    pub snippet: String,
+}
+
+/// One claim of an answer, its sources, and whether the verifier backed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaimView {
+    pub text: String,
+    pub citations: Vec<CitationView>,
+    pub supported: bool,
+}
+
+/// An answer as the thread shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerView {
+    pub claims: Vec<ClaimView>,
+    pub caveats: Vec<String>,
+    pub verification: VerificationView,
+}
+
+/// A node in a slice of the graph.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphNodeView {
+    pub id: String,
+    pub label: String,
+    pub kind: String,
+}
+
+/// An edge in a slice of the graph. Every edge carries its reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphEdgeView {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub kind: String,
+    pub reason: String,
+}
+
+/// The part of the graph a view shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphSlice {
+    pub nodes: Vec<GraphNodeView>,
+    pub edges: Vec<GraphEdgeView>,
+}
+
+/// One page in the Codex's tree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexEntryView {
+    pub path: String,
+    pub title: String,
+}
+
+/// One folder of the Codex (Reference, Practice, a casebook) and its pages.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexFolderView {
+    pub name: String,
+    pub pages: Vec<CodexEntryView>,
+}
+
+/// The Codex as its side panel lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexTree {
+    pub folders: Vec<CodexFolderView>,
+}
+
+/// One Codex page to read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexPageView {
+    pub path: String,
+    pub title: String,
+    pub body_md: String,
+    /// The run that wrote it, if the agent did.
+    pub written_by_run: Option<String>,
+    /// When it was last written, as an ISO 8601 date and time.
+    pub as_of: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cc_catalogue::{Catalogued, Entry};
+
+    struct Planted;
+    impl Catalogued for Planted {
+        fn entry(&self) -> Entry {
+            Entry::new(
+                "ipc/planted",
+                "The planted thing failed.",
+                "Plant it again.",
+            )
+        }
+    }
+
+    #[test]
+    fn a_failure_carries_the_catalogue_words() {
+        let f: Failure = Planted.entry().into();
+        assert_eq!(f.problem, "ipc/planted");
+        assert_eq!(f.message, "The planted thing failed.");
+        assert_eq!(f.next_step, "Plant it again.");
+    }
+
+    #[test]
+    fn a_turn_frame_is_tagged_by_kind_in_camel_case() {
+        let f = TurnFrame::Outcome {
+            ending: Ending::OverBudget,
+            words: "Stopped.".into(),
+        };
+        let json = serde_json::to_string(&f).expect("serialises");
+        assert_eq!(
+            json,
+            r#"{"kind":"outcome","ending":"overBudget","words":"Stopped."}"#
+        );
+    }
+
+    /// Every type here exports to TypeScript (no 64-bit integers, which the bindings refuse), so
+    /// registering them in the app later cannot fail.
+    #[test]
+    fn every_view_exports_to_typescript() {
+        let types = specta::Types::default()
+            .register::<ProjectSummary>()
+            .register::<HostView>()
+            .register::<TurnFrame>()
+            .register::<AnswerView>()
+            .register::<GraphSlice>()
+            .register::<CodexTree>()
+            .register::<CodexPageView>()
+            .register::<Failure>();
+        let ts = specta_typescript::Typescript::default().export(&types, specta_serde::Format);
+        let ts = ts.expect("the views export to TypeScript");
+        assert!(ts.contains("TurnFrame"));
+        assert!(ts.contains("reason: string"));
+    }
+}
