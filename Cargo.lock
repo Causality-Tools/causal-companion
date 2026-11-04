@@ -406,6 +406,11 @@ version = "0.1.0"
 [[package]]
 name = "cc-extract"
 version = "0.1.0"
+dependencies = [
+ "cc-catalogue",
+ "cc-graph",
+ "serde_json",
+]
 
 [[package]]
 name = "cc-graph"

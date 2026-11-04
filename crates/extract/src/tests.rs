@@ -1,0 +1,132 @@
+//! Story S046 (validation part): quotes found in the text become evidence; every drop is counted.
+
+use super::*;
+
+const TEXT: &str = "On 1 March 2026 Ada Byron decided to delay the launch.\nThe parts  arrived late, which caused the delay.";
+
+fn passage() -> Passage<'static> {
+    Passage {
+        doc_id: "doc_1",
+        start: 1000,
+        text: TEXT,
+    }
+}
+
+#[test]
+fn a_good_answer_becomes_nodes_and_edges_with_evidence_spans() {
+    let raw = r#"{
+      "entities": [
+        {"type": "PERSON", "name": "Ada Byron", "quote": "Ada Byron"},
+        {"type": "EVENT", "name": "the delay", "occurred_at": "2026-03-01", "quote": "decided to delay the launch"},
+        {"type": "EVENT", "name": "late parts", "quote": "The parts arrived late"}
+      ],
+      "relations": [
+        {"from": "Ada Byron", "type": "DECIDED", "to": "The Delay", "reason": "she made the call", "quote": "Ada Byron decided to delay"},
+        {"from": "late parts", "type": "CAUSED", "to": "the delay", "reason": "the text says so", "quote": "which caused the delay"}
+      ]
+    }"#;
+    let (nodes, edges, drops) = validate(raw, &passage(), &Ontology::base());
+    assert!(drops.is_empty(), "{drops:?}");
+    assert_eq!(nodes.len(), 3);
+    assert_eq!(edges.len(), 2);
+    let ada = &nodes[0].evidence[0];
+    assert_eq!(
+        (ada.doc_id.as_str(), ada.start, ada.end),
+        ("doc_1", 1016, 1025)
+    );
+    assert_eq!(&TEXT[16..25], "Ada Byron");
+    assert_eq!(nodes[1].occurred_at.as_deref(), Some("2026-03-01"));
+    // The quote with doubled spaces in the text is found tolerantly, and the snippet is the text's own.
+    assert_eq!(nodes[2].evidence[0].snippet, "The parts  arrived late");
+    assert_eq!(edges[0].to, NodeId::of("EVENT", "the delay"));
+    assert_eq!(edges[0].reason.as_str(), "she made the call");
+    assert!(!edges[0].deterministic);
+}
+
+#[test]
+fn everything_that_does_not_hold_is_dropped_with_its_reason() {
+    let raw = r#"{
+      "entities": [
+        {"type": "PERSON", "name": "Ada Byron", "quote": "Ada Byron"},
+        {"type": "PERSON", "name": "ada  byron", "quote": "Ada"},
+        {"type": "WIDGET", "name": "a widget", "quote": "launch"},
+        {"type": "EVENT", "name": "an invented event", "quote": "the board resigned"},
+        {"type": "EVENT", "name": "  ", "quote": "launch"},
+        {"type": "EVENT", "quote": "launch"}
+      ],
+      "relations": [
+        {"from": "Ada Byron", "type": "DECIDED", "to": "nobody", "reason": "r", "quote": "Ada"},
+        {"from": "Ada Byron", "type": "DECIDED", "to": "Ada Byron", "reason": "r", "quote": "Ada"},
+        {"from": "Ada Byron", "type": "LIKES", "to": "Ada Byron", "reason": "r", "quote": "Ada"},
+        {"from": "Ada Byron", "type": "DECIDED", "to": "Ada Byron", "reason": "   ", "quote": "Ada"}
+      ]
+    }"#;
+    let (nodes, edges, drops) = validate(raw, &passage(), &Ontology::base());
+    assert_eq!(nodes.len(), 1);
+    assert!(edges.is_empty());
+    let counts = count_drops(&drops);
+    let want: BTreeMap<&str, usize> = [
+        ("duplicate", 1),
+        ("type-not-allowed", 2),
+        ("quote-not-found", 1),
+        ("empty-name", 1),
+        ("not-the-schema", 1),
+        ("dangling-end", 1),
+        ("self-loop", 1),
+        ("empty-reason", 1),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(counts, want);
+    assert_eq!(drops.len(), 9, "every item is either kept or dropped");
+}
+
+#[test]
+fn an_answer_that_is_not_json_is_one_counted_drop() {
+    for raw in ["not json", "[]", r#"{"entities": []}"#] {
+        let (n, e, d) = validate(raw, &passage(), &Ontology::base());
+        assert!(n.is_empty() && e.is_empty());
+        assert_eq!(
+            d,
+            [Drop {
+                item: "the whole answer".into(),
+                reason: DropReason::NotTheSchema
+            }]
+        );
+    }
+}
+
+#[test]
+fn quotes_are_found_exactly_or_tolerantly_and_never_invented() {
+    assert_eq!(find_quote("abc déf ghi", "déf"), Some((4, 7, "déf".into())));
+    assert_eq!(
+        find_quote("He said \u{201C}no\u{201D} twice", "said \"NO\""),
+        Some((3, 12, "said \u{201C}no\u{201D}".into()))
+    );
+    assert_eq!(find_quote("abc", "  "), None);
+    assert_eq!(find_quote("abc", "abd"), None);
+}
+
+#[test]
+fn the_schema_and_prompts_name_the_ontology() {
+    let s = extraction_schema();
+    assert_eq!(s["required"], json!(["entities", "relations"]));
+    let closed = extraction_schema_for(&Ontology::base());
+    let types = &closed["properties"]["entities"]["items"]["properties"]["type"]["enum"];
+    assert_eq!(types.as_array().map(Vec::len), Some(10));
+    let user = prompts::user(&passage(), &Ontology::base());
+    assert!(
+        user.contains("PERSON") && user.contains("CAUSED") && user.contains("Ada Byron decided")
+    );
+    assert!(prompts::SYSTEM.contains("quote"));
+}
+
+#[test]
+fn a_drop_has_its_words() {
+    let e = DropReason::QuoteNotFound.entry();
+    assert_eq!(e.problem, "extract/quote-not-found");
+    assert_eq!(
+        e.words(),
+        "The model quoted words that are not in the document. It was left out of the map and counted on the document's extraction page."
+    );
+}

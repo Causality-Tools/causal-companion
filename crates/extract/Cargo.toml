@@ -11,3 +11,6 @@ publish = false
 workspace = true
 
 [dependencies]
+cc-catalogue = { path = "../catalogue" }
+cc-graph = { path = "../graph" }
+serde_json.workspace = true

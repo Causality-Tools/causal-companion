@@ -1,3 +1,390 @@
 //! Graph extraction: prompts, output schemas and the type allowlist.
 //!
-//! Specified on the Causal Companion wiki: Product/Code-Layout.md.
+//! A model reads a passage under [`extraction_schema`] and answers with things and links, each with a
+//! quote. [`validate`] keeps only what holds: a type the ontology allows, a reason, and a quote found in
+//! the passage's own text, whose place becomes the evidence span. Everything else is dropped and counted
+//! with its reason; nothing is dropped silently.
+//!
+//! Specified on the Causal Companion wiki: Product/Knowledge/Ingest.md (Extraction), Causal-Graph.md.
+
+use cc_catalogue::{Catalogued, Entry};
+use cc_graph::{NewEdge, NewEvidence, NewNode, NodeId, Ontology, Reason, normalise};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The prompts, as files under `crates/extract/prompts/`.
+pub mod prompts {
+    use super::Passage;
+    use cc_graph::Ontology;
+
+    /// The system prompt for an extraction pass.
+    pub const SYSTEM: &str = include_str!("../prompts/system.md");
+    const USER: &str = include_str!("../prompts/user.md");
+
+    /// The user prompt for one passage, listing the types the ontology allows.
+    pub fn user(passage: &Passage<'_>, ontology: &Ontology) -> String {
+        USER.replace(
+            "{{node_types}}",
+            &ontology.node_types().collect::<Vec<_>>().join(", "),
+        )
+        .replace(
+            "{{edge_types}}",
+            &ontology.edge_types().collect::<Vec<_>>().join(", "),
+        )
+        .replace("{{text}}", passage.text)
+    }
+}
+
+/// The passage a model read: a document's id, where the passage starts in the document's parsed text
+/// (in characters), and its text. Evidence spans are placed in the document from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Passage<'a> {
+    pub doc_id: &'a str,
+    pub start: usize,
+    pub text: &'a str,
+}
+
+/// The JSON schema an extraction answer is held to (sent as the model call's `format`).
+pub fn extraction_schema() -> Value {
+    schema(json!({ "type": "string" }), json!({ "type": "string" }))
+}
+
+/// The schema with the ontology's types as closed lists, so a small model cannot name another type.
+pub fn extraction_schema_for(ontology: &Ontology) -> Value {
+    schema(
+        json!({ "type": "string", "enum": ontology.node_types().collect::<Vec<_>>() }),
+        json!({ "type": "string", "enum": ontology.edge_types().collect::<Vec<_>>() }),
+    )
+}
+
+fn schema(node_type: Value, edge_type: Value) -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "entities": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "type": node_type,
+                        "name": { "type": "string" },
+                        "occurred_at": { "type": "string" },
+                        "quote": { "type": "string" }
+                    },
+                    "required": ["type", "name", "quote"]
+                }
+            },
+            "relations": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "from": { "type": "string" },
+                        "type": edge_type,
+                        "to": { "type": "string" },
+                        "reason": { "type": "string" },
+                        "quote": { "type": "string" }
+                    },
+                    "required": ["from", "type", "to", "reason", "quote"]
+                }
+            }
+        },
+        "required": ["entities", "relations"]
+    })
+}
+
+/// Why an item was dropped. Each is counted on the document's extraction page.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DropReason {
+    /// The answer, or this item, was not in the schema's shape.
+    NotTheSchema,
+    /// A type outside the project's ontology.
+    TypeNotAllowed(String),
+    EmptyName,
+    /// A link with no reason.
+    EmptyReason,
+    /// The quote is not in the passage's text.
+    QuoteNotFound,
+    /// A link whose end names no thing recorded from this passage.
+    DanglingEnd(String),
+    SelfLoop,
+    Duplicate,
+}
+
+impl DropReason {
+    /// A stable key for counting drops by kind.
+    pub fn key(&self) -> &'static str {
+        match self {
+            DropReason::NotTheSchema => "not-the-schema",
+            DropReason::TypeNotAllowed(_) => "type-not-allowed",
+            DropReason::EmptyName => "empty-name",
+            DropReason::EmptyReason => "empty-reason",
+            DropReason::QuoteNotFound => "quote-not-found",
+            DropReason::DanglingEnd(_) => "dangling-end",
+            DropReason::SelfLoop => "self-loop",
+            DropReason::Duplicate => "duplicate",
+        }
+    }
+}
+
+impl Catalogued for DropReason {
+    fn entry(&self) -> Entry {
+        let next = "It was left out of the map and counted on the document's extraction page.";
+        let (problem, message) = match self {
+            DropReason::NotTheSchema => (
+                "extract/not-the-schema",
+                "The model's answer was not in the shape asked for.".to_string(),
+            ),
+            DropReason::TypeNotAllowed(t) => (
+                "extract/type-not-allowed",
+                format!("The model named a type, {t}, that this project does not use."),
+            ),
+            DropReason::EmptyName => (
+                "extract/empty-name",
+                "The model named something without a name.".to_string(),
+            ),
+            DropReason::EmptyReason => (
+                "extract/empty-reason",
+                "The model gave a link with no reason.".to_string(),
+            ),
+            DropReason::QuoteNotFound => (
+                "extract/quote-not-found",
+                "The model quoted words that are not in the document.".to_string(),
+            ),
+            DropReason::DanglingEnd(name) => (
+                "extract/dangling-end",
+                format!("The model linked to {name}, which it did not record from this passage."),
+            ),
+            DropReason::SelfLoop => (
+                "extract/self-loop",
+                "The model linked something to itself.".to_string(),
+            ),
+            DropReason::Duplicate => (
+                "extract/duplicate",
+                "The model gave the same thing twice.".to_string(),
+            ),
+        };
+        Entry::new(problem, message, next)
+    }
+}
+
+/// One dropped item: what it was, in brief, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Drop {
+    pub item: String,
+    pub reason: DropReason,
+}
+
+/// Drops counted by kind, in a stable order.
+pub fn count_drops(drops: &[Drop]) -> BTreeMap<&'static str, usize> {
+    let mut out = BTreeMap::new();
+    for d in drops {
+        *out.entry(d.reason.key()).or_insert(0) += 1;
+    }
+    out
+}
+
+/// Finds a quote in the text: exactly, or else ignoring differences of spacing, case and curly quotes.
+/// Returns the span in characters and the text's own words there.
+pub fn find_quote(text: &str, quote: &str) -> Option<(usize, usize, String)> {
+    let quote = quote.trim();
+    if quote.is_empty() {
+        return None;
+    }
+    if let Some(b) = text.find(quote) {
+        let start = text[..b].chars().count();
+        return Some((start, start + quote.chars().count(), quote.to_string()));
+    }
+    // Tolerant: fold both, keeping each folded character's place in the original.
+    let (folded, places) = fold(text);
+    let (q, _) = fold(quote);
+    let q: String = q.into_iter().collect();
+    let hay: String = folded.iter().collect();
+    let byte = hay.find(q.trim())?;
+    let first = hay[..byte].chars().count();
+    let n = q.trim().chars().count();
+    let (start_b, _) = places[first];
+    let (last_b, last_len) = places[first + n - 1];
+    let snippet = &text[start_b..last_b + last_len];
+    let start = text[..start_b].chars().count();
+    Some((start, start + snippet.chars().count(), snippet.to_string()))
+}
+
+/// Folds text for matching: whitespace runs become one space, curly quotes straight, letters lower case.
+/// Each folded character keeps the byte place and length of the original character it came from.
+fn fold(text: &str) -> (Vec<char>, Vec<(usize, usize)>) {
+    let mut out = Vec::new();
+    let mut places = Vec::new();
+    let mut in_space = false;
+    for (b, c) in text.char_indices() {
+        if c.is_whitespace() {
+            if !in_space {
+                out.push(' ');
+                places.push((b, c.len_utf8()));
+            }
+            in_space = true;
+            continue;
+        }
+        in_space = false;
+        let len = c.len_utf8();
+        let c = match c {
+            '\u{2018}' | '\u{2019}' => '\'',
+            '\u{201C}' | '\u{201D}' => '"',
+            '\u{2013}' | '\u{2014}' => '-',
+            other => other,
+        };
+        for l in c.to_lowercase() {
+            out.push(l);
+            places.push((b, len));
+        }
+    }
+    (out, places)
+}
+
+fn text_field<'v>(v: &'v Value, key: &str) -> Option<&'v str> {
+    v.get(key).and_then(Value::as_str)
+}
+
+fn brief(v: &Value) -> String {
+    let s = v.to_string();
+    if s.chars().count() > 120 {
+        format!("{}…", s.chars().take(120).collect::<String>())
+    } else {
+        s
+    }
+}
+
+/// Checks a model's extraction answer against the passage and the ontology. Keeps what holds, with each
+/// quote's place as its evidence span, and drops the rest with a reason.
+pub fn validate(
+    raw: &str,
+    passage: &Passage<'_>,
+    ontology: &Ontology,
+) -> (Vec<NewNode>, Vec<NewEdge>, Vec<Drop>) {
+    let mut nodes: Vec<NewNode> = Vec::new();
+    let mut edges: Vec<NewEdge> = Vec::new();
+    let mut drops = Vec::new();
+    let answer: Value = match serde_json::from_str(raw) {
+        Ok(v @ Value::Object(_)) => v,
+        _ => {
+            drops.push(Drop {
+                item: "the whole answer".into(),
+                reason: DropReason::NotTheSchema,
+            });
+            return (nodes, edges, drops);
+        }
+    };
+    let list = |key: &str| answer.get(key).and_then(Value::as_array).cloned();
+    let (Some(entities), Some(relations)) = (list("entities"), list("relations")) else {
+        drops.push(Drop {
+            item: "the whole answer".into(),
+            reason: DropReason::NotTheSchema,
+        });
+        return (nodes, edges, drops);
+    };
+    let evidence = |quote: &str| {
+        find_quote(passage.text, quote).map(|(s, e, snippet)| NewEvidence {
+            doc_id: passage.doc_id.to_string(),
+            start: passage.start + s,
+            end: passage.start + e,
+            snippet,
+        })
+    };
+
+    // Things first; links may name only things kept from this passage.
+    let mut by_name: BTreeMap<String, NodeId> = BTreeMap::new();
+    let mut seen: BTreeSet<NodeId> = BTreeSet::new();
+    for item in &entities {
+        let drop = |reason| Drop {
+            item: brief(item),
+            reason,
+        };
+        let (Some(kind), Some(name), Some(quote)) = (
+            text_field(item, "type"),
+            text_field(item, "name"),
+            text_field(item, "quote"),
+        ) else {
+            drops.push(drop(DropReason::NotTheSchema));
+            continue;
+        };
+        if !ontology.allows_node(kind) {
+            drops.push(drop(DropReason::TypeNotAllowed(kind.to_string())));
+            continue;
+        }
+        if normalise(name).is_empty() {
+            drops.push(drop(DropReason::EmptyName));
+            continue;
+        }
+        let Some(ev) = evidence(quote) else {
+            drops.push(drop(DropReason::QuoteNotFound));
+            continue;
+        };
+        let mut node = NewNode::new(kind, name.trim()).with_evidence(ev);
+        if let Some(when) = text_field(item, "occurred_at").filter(|w| !w.trim().is_empty()) {
+            node = node.occurred_at(when.trim());
+        }
+        let id = node.id();
+        if !seen.insert(id.clone()) {
+            drops.push(drop(DropReason::Duplicate));
+            continue;
+        }
+        by_name.entry(normalise(name)).or_insert(id);
+        nodes.push(node);
+    }
+
+    let mut seen_edges: BTreeSet<(NodeId, String, NodeId)> = BTreeSet::new();
+    for item in &relations {
+        let drop = |reason| Drop {
+            item: brief(item),
+            reason,
+        };
+        let (Some(from), Some(kind), Some(to), Some(reason), Some(quote)) = (
+            text_field(item, "from"),
+            text_field(item, "type"),
+            text_field(item, "to"),
+            text_field(item, "reason"),
+            text_field(item, "quote"),
+        ) else {
+            drops.push(drop(DropReason::NotTheSchema));
+            continue;
+        };
+        if !ontology.allows_edge(kind) {
+            drops.push(drop(DropReason::TypeNotAllowed(kind.to_string())));
+            continue;
+        }
+        let Ok(reason) = Reason::new(reason.trim()) else {
+            drops.push(drop(DropReason::EmptyReason));
+            continue;
+        };
+        let ends = [from, to].map(|n| by_name.get(&normalise(n)).cloned());
+        let [Some(from_id), Some(to_id)] = ends else {
+            let missing = if ends[0].is_none() { from } else { to };
+            drops.push(drop(DropReason::DanglingEnd(missing.to_string())));
+            continue;
+        };
+        if from_id == to_id {
+            drops.push(drop(DropReason::SelfLoop));
+            continue;
+        }
+        let Some(ev) = evidence(quote) else {
+            drops.push(drop(DropReason::QuoteNotFound));
+            continue;
+        };
+        if !seen_edges.insert((from_id.clone(), kind.to_string(), to_id.clone())) {
+            drops.push(drop(DropReason::Duplicate));
+            continue;
+        }
+        edges.push(NewEdge {
+            from: from_id,
+            kind: kind.to_string(),
+            to: to_id,
+            reason,
+            deterministic: false,
+            evidence: vec![ev],
+        });
+    }
+    (nodes, edges, drops)
+}
+
+#[cfg(test)]
+mod tests;
