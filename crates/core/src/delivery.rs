@@ -65,6 +65,14 @@ impl Delivery {
         }
     }
 
+    pub fn caveats_mut(&mut self) -> &mut Vec<String> {
+        match self {
+            Delivery::Answer { caveats, .. }
+            | Delivery::Document { caveats, .. }
+            | Delivery::Change { caveats, .. } => caveats,
+        }
+    }
+
     /// Reads a model's `final_answer` reply. The error is the validator's words, for a retry prompt.
     pub fn parse_answer(text: &str) -> Result<Delivery, String> {
         #[derive(Deserialize)]
@@ -100,7 +108,7 @@ impl Delivery {
     }
 }
 
-fn claim_schema() -> Value {
+pub(crate) fn claim_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
@@ -204,6 +212,76 @@ impl Verification {
     pub fn unsupported(&self) -> usize {
         self.claims.len() - self.supported()
     }
+}
+
+impl Unsupported {
+    /// Why, in plain words, for a caveat or a repair prompt.
+    pub fn words(self) -> &'static str {
+        match self {
+            Unsupported::NoCitation => "it cited nothing",
+            Unsupported::NotShown => "it cited a source the run was never shown",
+            Unsupported::CodexPage => "it cited a Codex page, which orients but is not evidence",
+            Unsupported::RawKey | Unsupported::PagePath | Unsupported::NotAHandle => {
+                "it cited something that is not a source"
+            }
+        }
+    }
+}
+
+/// A claim the verifier dropped, with why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dropped {
+    pub claim: Claim,
+    pub problems: Vec<Problem>,
+}
+
+impl Dropped {
+    /// The caveat a dropped claim becomes.
+    pub fn caveat(&self) -> String {
+        let why = self
+            .problems
+            .first()
+            .map(|p| p.why.words())
+            .unwrap_or("nothing read backs it");
+        format!(
+            "Left out because nothing read backs it ({why}): {}",
+            self.claim.text.trim()
+        )
+    }
+}
+
+/// Splits a checked delivery: the claims that stand stay, and each claim that does not leaves the
+/// delivery and becomes a caveat in plain words.
+pub fn drop_unsupported(
+    delivery: &Delivery,
+    verification: &Verification,
+) -> (Delivery, Vec<Dropped>) {
+    let mut checks = verification.claims.iter();
+    let mut dropped = Vec::new();
+    let mut keep = |claim: &Claim| match checks.next() {
+        Some(check) if !check.supported() => {
+            dropped.push(Dropped {
+                claim: claim.clone(),
+                problems: check.problems.clone(),
+            });
+            false
+        }
+        _ => true,
+    };
+    let mut kept = delivery.clone();
+    match &mut kept {
+        Delivery::Answer { claims, .. } | Delivery::Change { claims, .. } => {
+            claims.retain(&mut keep)
+        }
+        Delivery::Document { sections, .. } => {
+            for s in sections.iter_mut() {
+                s.claims.retain(&mut keep);
+            }
+        }
+    }
+    let caveats: Vec<String> = dropped.iter().map(Dropped::caveat).collect();
+    kept.caveats_mut().extend(caveats);
+    (kept, dropped)
 }
 
 /// Checks every claim: a claim stands only if it cites at least one handle and every handle it cites
@@ -328,6 +406,24 @@ mod tests {
         assert!(v.claims[0].supported());
         assert!(!v.claims[1].supported());
         assert_eq!(v.unsupported(), 1);
+    }
+
+    #[test]
+    fn dropped_claims_leave_the_delivery_and_become_caveats() {
+        let d = answer(vec![
+            claim("Backed.", &["ev_1"]),
+            claim("Made up.", &["ev_8"]),
+        ]);
+        let v = verify(&d, &ledger(&["ev_1"]));
+        let (kept, dropped) = drop_unsupported(&d, &v);
+        assert_eq!(kept.claims().len(), 1);
+        assert_eq!(dropped[0].claim.text, "Made up.");
+        assert_eq!(
+            kept.caveats(),
+            [
+                "Left out because nothing read backs it (it cited a source the run was never shown): Made up."
+            ]
+        );
     }
 
     #[test]
