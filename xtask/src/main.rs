@@ -3,10 +3,18 @@
 //! - `cargo xtask gate`   format, lints, dependency owners, licences, scans, tests, the window's checks
 //! - `cargo xtask deps`   dependency owners and licences, from `cargo metadata`
 //! - `cargo xtask scan`   domain-blindness, the source rules, and the core's no-I/O rule
+//! - `cargo xtask supply` RustSec advisories and crate sources (`cargo deny check advisories
+//!   sources`, configured in `deny.toml`), then `cargo vet` (the store in `supply-chain/`)
 //!
-//! Specified on the wiki: Product/Code-Layout.md (The gate, Dependency direction).
-//! `cargo-deny` and `cargo-vet` are named there; until they are installed, `deps` checks owners and
-//! licences itself.
+//! Specified on the wiki: Product/Code-Layout.md (The gate, Dependency direction),
+//! Product/Security/Supply-Chain.md, ADR 0060. `deps` checks owners and licences itself.
+//!
+//! **Adding a crate.** `cargo vet` fails the gate for any crate no audit covers, and the gate prints
+//! the exact commands. First run `cargo vet` (with the network: it fetches the imported audit sets
+//! and may already cover the crate, updating `supply-chain/imports.lock`); then, for each crate still
+//! listed, `cargo vet add-exemption <crate> <version>`. Commit `supply-chain/` with the change, and
+//! name a native or pre-1.0 crate on Supply-Chain.md. Advisories: when the network is down, the
+//! cached RustSec database is used and the gate says so; with no cached copy it fails.
 
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,8 +29,9 @@ fn main() -> ExitCode {
         Some("gate") => gate(&root),
         Some("deps") => deps(&root),
         Some("scan") => scan(&root),
+        Some("supply") => supply(&root),
         _ => {
-            eprintln!("usage: cargo xtask <gate|deps|scan>");
+            eprintln!("usage: cargo xtask <gate|deps|scan|supply>");
             return ExitCode::from(2);
         }
     };
@@ -58,6 +67,10 @@ fn gate(root: &Path) -> Result<(), String> {
         run(root, "cargo", &args, false)
     })?;
     step("dependency owners and licences", || deps(root))?;
+    step(
+        "supply chain: cargo-deny advisories and sources, cargo-vet",
+        || supply(root),
+    )?;
     step("domain-blindness and source rules", || scan(root))?;
     step("tests", || {
         run(root, "cargo", &["test", "--workspace", "--quiet"], true)
@@ -307,6 +320,156 @@ fn licence_fits(expr: &str) -> Fit {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Supply chain: cargo-deny (advisories, sources) and cargo-vet
+// ---------------------------------------------------------------------------------------------
+
+fn supply(root: &Path) -> Result<(), String> {
+    deny(root).map_err(|e| format!("cargo-deny: {e}"))?;
+    vet(root).map_err(|e| format!("cargo-vet: {e}"))
+}
+
+/// Captures a command's output; `Err` only when it cannot be started.
+fn capture(dir: &Path, cmd: &str, args: &[&str]) -> Result<std::process::Output, String> {
+    Command::new(cmd)
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .map_err(|e| format!("could not start `{cmd} {}`: {e}", args.join(" ")))
+}
+
+/// Fails with how to install a cargo subcommand when it is missing.
+fn require_tool(root: &Path, tool: &str) -> Result<(), String> {
+    let installed = capture(root, "cargo", &[tool, "--version"]).is_ok_and(|o| o.status.success());
+    if installed {
+        Ok(())
+    } else {
+        Err(format!(
+            "`cargo {tool}` is not installed: install it with `cargo install --locked cargo-{tool}`"
+        ))
+    }
+}
+
+fn print_output(out: &std::process::Output) {
+    eprintln!("{}", String::from_utf8_lossy(&out.stdout));
+    eprintln!("{}", String::from_utf8_lossy(&out.stderr));
+}
+
+const DENY_CHECK: &[&str] = &["deny", "check", "advisories", "sources"];
+const DENY_CHECK_OFFLINE: &[&str] = &["deny", "--offline", "check", "advisories", "sources"];
+
+fn deny(root: &Path) -> Result<(), String> {
+    require_tool(root, "deny")?;
+    let out = capture(root, "cargo", DENY_CHECK)?;
+    if out.status.success() {
+        return Ok(());
+    }
+    // A failure is either a finding or a database that could not be fetched. Fetching on its
+    // own tells them apart.
+    let fetched = capture(root, "cargo", &["deny", "fetch", "db"])?;
+    if fetched.status.success() {
+        print_output(&out);
+        return Err(format!(
+            "`cargo {}` found a problem (above): upgrade or replace the crate, or ignore the advisory in deny.toml with its id and a reason",
+            DENY_CHECK.join(" ")
+        ));
+    }
+    if !advisory_db_cached() {
+        print_output(&fetched);
+        return Err(
+            "the RustSec advisory database could not be fetched and no copy is cached: \
+                    connect to the network once and run the gate again"
+                .into(),
+        );
+    }
+    println!(
+        "   note: the advisory database could not be updated (offline?); using the cached copy"
+    );
+    let offline = capture(root, "cargo", DENY_CHECK_OFFLINE)?;
+    if offline.status.success() {
+        Ok(())
+    } else {
+        print_output(&offline);
+        Err(format!(
+            "`cargo {}` found a problem (above)",
+            DENY_CHECK_OFFLINE.join(" ")
+        ))
+    }
+}
+
+/// Whether cargo-deny has a RustSec database cached (`$CARGO_HOME/advisory-dbs`).
+fn advisory_db_cached() -> bool {
+    let cargo_home = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")));
+    let Some(dir) = cargo_home.map(|h| h.join("advisory-dbs")) else {
+        return false;
+    };
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("advisory-db"))
+    })
+}
+
+const VET_CHECK: &[&str] = &["vet", "--locked", "--frozen", "--output-format", "json"];
+
+/// `cargo vet` against the committed store, without the network.
+fn vet(root: &Path) -> Result<(), String> {
+    require_tool(root, "vet")?;
+    let out = capture(root, "cargo", VET_CHECK)?;
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    if out.status.success() && report["conclusion"] == "success" {
+        let count = |k: &str| report[k].as_array().map_or(0, Vec::len);
+        println!(
+            "   {} crates audited, {} partly, {} exempted",
+            count("vetted_fully"),
+            count("vetted_partially"),
+            count("vetted_with_exemptions")
+        );
+        return Ok(());
+    }
+    // The JSON report lists every crate; the words below name the ones that matter.
+    if report["failures"].as_array().is_none_or(Vec::is_empty) {
+        print_output(&out);
+    } else {
+        eprintln!("{}", String::from_utf8_lossy(&out.stderr));
+    }
+    Err(vet_failure_words(&report))
+}
+
+/// What to do about a failed `cargo vet`, with the exact commands for each unvetted crate.
+fn vet_failure_words(report: &Value) -> String {
+    let failures: Vec<(&str, &str)> = report["failures"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| Some((f["name"].as_str()?, f["version"].as_str()?)))
+        .collect();
+    if failures.is_empty() {
+        let message = report["error"]["message"]
+            .as_str()
+            .or_else(|| report["conclusion"].as_str())
+            .unwrap_or("it failed without a report");
+        return format!(
+            "`cargo {}` failed: {message} (details above; `cargo vet fmt` fixes a store that is not formatted)",
+            VET_CHECK.join(" ")
+        );
+    }
+    let mut words = format!(
+        "{} crate(s) not vetted. First run `cargo vet` with the network: imported audits may already \
+         cover them (it updates supply-chain/imports.lock). For each crate still listed, record it with:",
+        failures.len()
+    );
+    for (name, version) in failures {
+        words.push_str(&format!("\n    cargo vet add-exemption {name} {version}"));
+    }
+    words.push_str(
+        "\n  then commit supply-chain/, and name a native or pre-1.0 crate on Supply-Chain.md.",
+    );
+    words
+}
+
+// ---------------------------------------------------------------------------------------------
 // Source scans
 // ---------------------------------------------------------------------------------------------
 
@@ -491,6 +654,24 @@ mod tests {
 
     fn words() -> Vec<String> {
         vec!["tender".to_string()]
+    }
+
+    #[test]
+    fn a_vet_failure_names_the_exact_command_for_each_crate() {
+        let report = json!({
+            "conclusion": "fail (vetting)",
+            "failures": [
+                {"name": "new-crate", "version": "1.2.3", "missing_criteria": ["safe-to-deploy"]}
+            ]
+        });
+        let words = vet_failure_words(&report);
+        assert!(
+            words.contains("cargo vet add-exemption new-crate 1.2.3"),
+            "{words}"
+        );
+        assert!(words.starts_with("1 crate(s) not vetted"), "{words}");
+        let broken = json!({"error": {"message": "the store has consistency errors"}});
+        assert!(vet_failure_words(&broken).contains("the store has consistency errors"));
     }
 
     #[test]

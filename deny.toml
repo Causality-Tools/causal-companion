@@ -1,0 +1,21 @@
+# cargo-deny, run by `cargo xtask gate` as `cargo deny check advisories sources`.
+# Licences and owner rules are checked by `cargo xtask deps` (xtask/src/main.rs); bans may move here later.
+# Specified on the wiki: Product/Security/Supply-Chain.md, ADR 0060.
+
+[graph]
+all-features = true
+
+[advisories]
+# RustSec advisories fail the gate. An advisory may be ignored only with its id and a reason.
+ignore = [
+    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained, not vulnerable: a build-time macro under specta, pinned for spike S2" },
+    { id = "RUSTSEC-2024-0370", reason = "proc-macro-error is unmaintained, not vulnerable: a build-time macro under Tauri's Linux GTK stack" },
+]
+yanked = "deny"
+
+[sources]
+# crates.io only; a git dependency must be named here, pinned in Cargo.lock.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
