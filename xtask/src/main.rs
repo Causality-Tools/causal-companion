@@ -127,8 +127,8 @@ const OWNED: &[(&str, &[&str])] = &[
     ("ort", &["cc-local-models"]),
     ("tokenizers", &["cc-local-models"]),
     ("rmcp", &["cc-extensions"]),
-    ("keyring", &["causal-companion"]),
-    ("security-framework", &["causal-companion"]),
+    ("keyring", &["cc-keychain"]),
+    ("security-framework", &["cc-keychain"]),
     ("tauri", &["causal-companion"]),
     ("tauri-specta", &["causal-companion"]),
 ];
