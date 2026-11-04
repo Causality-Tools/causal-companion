@@ -18,6 +18,7 @@ const ENDING: Record<Ending, string> = {
   overBudget: "Stopped at its budget",
   stopped: "Stopped",
   failed: "Failed",
+  needsApproval: "Waiting for your approval",
 };
 
 /** Who runs a step, in words: its role, then its model and host when it calls one. */

@@ -183,7 +183,9 @@ export type CodexTree_Serialize = {
 };
 
 /**  How a turn ended, in one word. */
-export type Ending = "delivered" | "overBudget" | "stopped" | "failed";
+export type Ending = "delivered" | "overBudget" | "stopped" | "failed" | 
+/**  The run needs an approval it does not have (no approver present, as in the headless command). */
+"needsApproval";
 
 /**  A failure as the window shows it: the catalogue's problem type, plain words and the next step. */
 export type Failure = {

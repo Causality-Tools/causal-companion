@@ -120,6 +120,8 @@ pub enum Ending {
     OverBudget,
     Stopped,
     Failed,
+    /// The run needs an approval it does not have (no approver present, as in the headless command).
+    NeedsApproval,
 }
 
 /// The verifier's verdict, counted.
