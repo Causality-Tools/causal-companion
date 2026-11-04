@@ -13,7 +13,7 @@ export type GraphViewProps = {
 
 type SimNode = SimulationNodeDatum & { id: string };
 type Placed = Record<string, { x: number; y: number }>;
-type Selection = { node: string } | { edge: string } | null;
+export type GraphSelection = { node: string } | { edge: string } | null;
 
 // Ideas ported from causality-tools' Graph Bloom (2D d3-force): the layout freezes two seconds after the slice
 // changes, settles without animation under reduced motion, scales positions (never marks or labels) to fit, and
@@ -22,7 +22,7 @@ const SIZE = 340;
 const LABELLED = 8;
 const KINDS = 6;
 
-function reducedMotion(): boolean {
+export function reducedMotion(): boolean {
   return typeof window.matchMedia !== "function" || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
@@ -33,7 +33,7 @@ function radius(degree: number): number {
 /** The project's graph in 2D: nodes coloured by kind, each connection carrying its reason. Read-only. */
 export function GraphView({ slice, onSelectNode, onSelectEdge, onOpenEvidence }: GraphViewProps) {
   const [placed, setPlaced] = useState<Placed>({});
-  const [sel, setSel] = useState<Selection>(null);
+  const [sel, setSel] = useState<GraphSelection>(null);
   const last = useRef<Placed>({});
 
   useEffect(() => {
@@ -164,33 +164,54 @@ export function GraphView({ slice, onSelectNode, onSelectEdge, onOpenEvidence }:
           </li>
         ))}
       </ul>
-      <div className="graph-detail" aria-live="polite">
-        {selNode !== null ? (
-          <>
-            <h3>{label[selNode]}</h3>
-            <p className="muted">{slice.nodes.find((n) => n.id === selNode)?.kind}</p>
-            {edges.filter(touching).length === 0 ? <p className="muted">No connections in this view.</p> : null}
-            <ul className="connections">
-              {edges.filter(touching).map((e) => (
-                <li key={e.id}>
-                  <span>{words(e)}</span>
-                  <span className="reason">Why: {e.reason}</span>
-                  <Evidence edge={e} onOpen={onOpenEvidence} />
-                </li>
-              ))}
-            </ul>
-          </>
-        ) : selEdge ? (
-          <>
-            <h3>{words(selEdge)}</h3>
-            <p className="reason">Why: {selEdge.reason}</p>
-            <Evidence edge={selEdge} onOpen={onOpenEvidence} />
-          </>
-        ) : (
-          <p className="muted">Choose a node or a connection to see why it is there.</p>
-        )}
-      </div>
+      <GraphDetail slice={slice} sel={sel} onOpenEvidence={onOpenEvidence} />
     </section>
+  );
+}
+
+/** What a selection means in words: a node's connections or one connection, each with its reason and evidence. */
+export function GraphDetail({
+  slice,
+  sel,
+  onOpenEvidence,
+}: {
+  slice: GraphSlice;
+  sel: GraphSelection;
+  onOpenEvidence: (citation: CitationView) => void;
+}) {
+  const label = Object.fromEntries(slice.nodes.map((n) => [n.id, n.label]));
+  const edges = slice.edges.filter((e) => e.from in label && e.to in label);
+  const words = (e: GraphEdgeView) => `${label[e.from]} ${e.kind} ${label[e.to]}`;
+  const selNode = sel && "node" in sel ? sel.node : null;
+  const selEdge = sel && "edge" in sel ? edges.find((e) => e.id === sel.edge) ?? null : null;
+  const touching = edges.filter((e) => selNode !== null && (e.from === selNode || e.to === selNode));
+  return (
+    <div className="graph-detail" aria-live="polite">
+      {selNode !== null ? (
+        <>
+          <h3>{label[selNode]}</h3>
+          <p className="muted">{slice.nodes.find((n) => n.id === selNode)?.kind}</p>
+          {touching.length === 0 ? <p className="muted">No connections in this view.</p> : null}
+          <ul className="connections">
+            {touching.map((e) => (
+              <li key={e.id}>
+                <span>{words(e)}</span>
+                <span className="reason">Why: {e.reason}</span>
+                <Evidence edge={e} onOpen={onOpenEvidence} />
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : selEdge ? (
+        <>
+          <h3>{words(selEdge)}</h3>
+          <p className="reason">Why: {selEdge.reason}</p>
+          <Evidence edge={selEdge} onOpen={onOpenEvidence} />
+        </>
+      ) : (
+        <p className="muted">Choose a node or a connection to see why it is there.</p>
+      )}
+    </div>
   );
 }
 

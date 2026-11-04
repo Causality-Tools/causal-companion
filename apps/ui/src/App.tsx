@@ -5,7 +5,7 @@ import { CodexView } from "./views/CodexView";
 import { CountJob } from "./views/CountJob";
 import { DocumentView } from "./views/DocumentView";
 import { FailureNotice } from "./views/FailureNotice";
-import { GraphView } from "./views/GraphView";
+import { GraphPanel } from "./views/GraphPanel";
 import { SideTabs, type SideTab } from "./views/SideTabs";
 import { ProjectRail } from "./views/ProjectRail";
 import { Thread } from "./views/Thread";
@@ -75,7 +75,7 @@ export function App() {
           <>
             <SideTabs tab={tab} onTab={setTab} />
             {tab === "graph" ? (
-              <GraphView slice={NO_GRAPH} onSelectNode={ignore} onSelectEdge={ignore} onOpenEvidence={setCited} />
+              <GraphPanel slice={NO_GRAPH} onSelectNode={ignore} onSelectEdge={ignore} onOpenEvidence={setCited} />
             ) : null}
             {tab === "codex" ? <CodexView tree={NO_CODEX} page={null} onOpenPage={ignore} onBack={ignore} /> : null}
             {tab === "jobs" ? <CountJob /> : null}

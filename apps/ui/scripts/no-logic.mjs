@@ -16,6 +16,7 @@ const ALLOWED_IMPORTS = [/^\.\.?\//, /^react$/, /^react\/jsx-runtime$/, /^react-
 // draws, with no network and no storage of their own.
 const VETTED_IMPORTS = [
   /^d3-force$/, // the 2D graph's layout (ADR 0051, Graph Bloom); ISC, with d3-dispatch, d3-quadtree, d3-timer
+  /^react-force-graph-3d$/, // the 3D toggle (ADR 0051 names it); MIT, bringing three.js; its HTML tooltips stay off
 ];
 
 function files(dir) {
