@@ -7,8 +7,8 @@ use std::io::{Cursor, Read, Write};
 
 use cc_catalogue::Catalogued;
 use cc_office::{
-    Anchor, AnchorState, ClaimInput, DocumentDraft, EvidenceRef, OfficeError, Paragraph, Section,
-    Span, read_anchors, write_docx,
+    Anchor, AnchorState, ClaimInput, DocumentDraft, EvidenceRef, OfficeError, Paragraph,
+    ParagraphTarget, Revision, Section, Span, read_anchors, replace_paragraph_tracked, write_docx,
 };
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -529,4 +529,127 @@ fn a_draft_with_no_anchors_reads_back_with_none() {
     };
     let docx = write_docx(&d, None).expect("writes");
     assert_eq!(read_anchors(&docx), Ok(vec![]));
+}
+
+const WHEN: &str = "2026-11-04T23:50:00Z";
+
+/// The common start and end of two strings: what a change left exactly as it was.
+fn common_edges(a: &str, b: &str) -> (usize, usize) {
+    let head = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
+    let tail = a
+        .bytes()
+        .rev()
+        .zip(b.bytes().rev())
+        .take_while(|(x, y)| x == y)
+        .count()
+        .min(a.len().min(b.len()) - head);
+    (head, tail)
+}
+
+#[test]
+fn a_claim_replaced_is_a_tracked_deletion_and_insertion_by_the_agent() {
+    let docx = write_docx(&draft(), None).expect("writes");
+    let updated = replace_paragraph_tracked(
+        &docx,
+        &ParagraphTarget::Anchor("a1".into()),
+        "The supplier missed the April delivery & said so.",
+        &Revision::agent(WHEN),
+    )
+    .expect("updates");
+    let before = parts(&docx);
+    let after = parts(&updated);
+    // Every other part is exactly as it was.
+    for (name, body) in &before {
+        if name != "word/document.xml" {
+            assert_eq!(&after[name], body, "{name} changed");
+        }
+    }
+    let (old, new) = (&before["word/document.xml"], &after["word/document.xml"]);
+    elements(new);
+    // Outside the changed paragraph, the document is the same, byte for byte.
+    let p_start = old
+        .find(r#"<w:p><w:bookmarkStart w:id="1""#)
+        .expect("the paragraph");
+    let p_end = p_start + old[p_start..].find("</w:p>").expect("its end") + "</w:p>".len();
+    let (head, tail) = common_edges(old, new);
+    assert!(head >= p_start && tail >= old.len() - p_end);
+    assert!(new.contains(&format!(
+        r#"<w:del w:id="5" w:author="Causal Companion" w:date="{WHEN}"><w:r><w:delText xml:space="preserve">The supplier missed the March delivery.</w:delText></w:r></w:del>"#
+    )));
+    assert!(new.contains(&format!(
+        r#"<w:ins w:id="6" w:author="Causal Companion" w:date="{WHEN}"><w:r><w:t xml:space="preserve">The supplier missed the April delivery &amp; said so.</w:t></w:r></w:ins></w:p>"#
+    )));
+    // Read as the final text, the paragraph says the new thing; the claim's anchor now reads edited.
+    let text = document_text(new);
+    assert_eq!(text[2], "The supplier missed the April delivery & said so.");
+    let states = read_anchors(&updated).expect("reads");
+    assert_eq!(states[0], AnchorState::Edited { id: "a1".into() });
+    assert!(
+        states[1..]
+            .iter()
+            .all(|s| matches!(s, AnchorState::Standing { .. }))
+    );
+}
+
+#[test]
+fn someone_elses_tracked_changes_are_never_accepted_or_rejected() {
+    let theirs_ins = r#"<w:ins w:id="90" w:author="Them" w:date="2026-01-01T00:00:00Z">"#;
+    let theirs_del = r#"<w:del w:id="91" w:author="Them" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>removed by them</w:delText></w:r></w:del>"#;
+    let docx = write_docx(&draft(), None).expect("writes");
+    let marked = edited(&docx, "word/document.xml", |x| {
+        x.replace(
+            r#"<w:r><w:t xml:space="preserve">A plain line with no claim.</w:t></w:r>"#,
+            &format!(
+                r#"<w:r><w:t xml:space="preserve">A plain </w:t></w:r>{theirs_ins}<w:r><w:t>added by them</w:t></w:r></w:ins>{theirs_del}"#
+            ),
+        )
+    });
+    let updated = replace_paragraph_tracked(
+        &marked,
+        &ParagraphTarget::Index(4),
+        "A new line.",
+        &Revision::agent(WHEN),
+    )
+    .expect("updates");
+    let new = &parts(&updated)["word/document.xml"];
+    elements(new);
+    // Their deletion is kept byte for byte; their insertion is kept, with the agent's deletion inside.
+    assert!(new.contains(theirs_del));
+    assert!(new.contains(&format!(
+        r#"{theirs_ins}<w:del w:id="93" w:author="Causal Companion" w:date="{WHEN}"><w:r><w:delText>added by them</w:delText></w:r></w:del></w:ins>"#
+    )));
+    assert!(new.contains(r#"<w:delText xml:space="preserve">A plain </w:delText>"#));
+    assert_eq!(document_text(new)[4], "A new line.");
+}
+
+#[test]
+fn an_empty_paragraph_can_be_filled_and_a_missing_one_is_refused() {
+    let docx = write_docx(&draft(), None).expect("writes");
+    let with_empty = edited(&docx, "word/document.xml", |x| {
+        x.replacen("<w:body>", "<w:body><w:p/>", 1)
+    });
+    let updated = replace_paragraph_tracked(
+        &with_empty,
+        &ParagraphTarget::Index(0),
+        "An opening line.",
+        &Revision::agent(WHEN),
+    )
+    .expect("updates");
+    let new = &parts(&updated)["word/document.xml"];
+    assert!(new.contains(&format!(
+        r#"<w:body><w:p><w:ins w:id="5" w:author="Causal Companion" w:date="{WHEN}"><w:r><w:t xml:space="preserve">An opening line.</w:t></w:r></w:ins></w:p>"#
+    )));
+    for target in [
+        ParagraphTarget::Anchor("nope".into()),
+        ParagraphTarget::Index(99),
+    ] {
+        let e = replace_paragraph_tracked(&docx, &target, "x", &Revision::agent(WHEN))
+            .expect_err("not found");
+        assert_eq!(
+            e,
+            OfficeError::ParagraphNotFound {
+                target: target.to_string()
+            }
+        );
+    }
 }

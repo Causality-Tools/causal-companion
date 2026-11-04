@@ -1,8 +1,12 @@
-//! Writes a sample `.docx` to the path given, for checking by hand that Word and other readers open it:
+//! Writes a sample `.docx` to the path given, and beside it a copy with one paragraph replaced as a
+//! tracked change, for checking by hand that Word and other readers open them:
 //! `cargo run -p cc-office --example write_sample -- /tmp/sample.docx`, then open it, or
 //! `textutil -convert txt -stdout /tmp/sample.docx` on a Mac.
 
-use cc_office::{ClaimInput, DocumentDraft, EvidenceRef, read_anchors, write_docx};
+use cc_office::{
+    ClaimInput, DocumentDraft, EvidenceRef, ParagraphTarget, Revision, read_anchors,
+    replace_paragraph_tracked, write_docx,
+};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = std::env::args()
@@ -35,6 +39,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::write(&out, &bytes)?;
     println!("wrote {} bytes to {out}", bytes.len());
     for state in read_anchors(&bytes)? {
+        println!("  {state:?}");
+    }
+    // The same file with the last claim's paragraph replaced as a tracked change, beside it.
+    let changed = replace_paragraph_tracked(
+        &bytes,
+        &ParagraphTarget::Anchor("claim-3".into()),
+        "The board chose to wait a fortnight.",
+        &Revision::agent("2026-11-04T23:50:00Z"),
+    )?;
+    let changed_out = format!("{}-changed.docx", out.trim_end_matches(".docx"));
+    std::fs::write(&changed_out, &changed)?;
+    println!("wrote {} bytes to {changed_out}", changed.len());
+    for state in read_anchors(&changed)? {
         println!("  {state:?}");
     }
     Ok(())

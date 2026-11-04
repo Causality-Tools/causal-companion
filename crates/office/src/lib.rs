@@ -19,7 +19,7 @@ mod answer;
 mod docx;
 
 pub use answer::{ClaimInput, SectionInput};
-pub use docx::{read_anchors, write_docx};
+pub use docx::{ParagraphTarget, Revision, read_anchors, replace_paragraph_tracked, write_docx};
 
 /// A document the agent writes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +171,8 @@ pub enum OfficeError {
     TemplateNotYetSupported,
     #[error("the document could not be put together: {part}")]
     NotWritten { part: String },
+    #[error("{target} was not found in the document")]
+    ParagraphNotFound { target: String },
 }
 
 impl Catalogued for OfficeError {
@@ -214,6 +216,11 @@ impl Catalogued for OfficeError {
                     "The Word document could not be put together ({part}), so nothing was written."
                 ),
                 "Try again. If it happens again, ask the agent to write the draft afresh.",
+            ),
+            OfficeError::ParagraphNotFound { target } => Entry::new(
+                "office/paragraph-not-found",
+                format!("The change was not made: {target} is not in the document any more."),
+                "The file may have changed since it was read. Ask again and the agent will read it afresh.",
             ),
         }
     }
@@ -303,6 +310,16 @@ mod tests {
             w.words(),
             "The Word document could not be put together (word/document.xml), so nothing was written. \
              Try again. If it happens again, ask the agent to write the draft afresh."
+        );
+        let p = OfficeError::ParagraphNotFound {
+            target: "the claim \"claim-2\"".into(),
+        }
+        .entry();
+        assert_eq!(p.problem, "office/paragraph-not-found");
+        assert_eq!(
+            p.words(),
+            "The change was not made: the claim \"claim-2\" is not in the document any more. \
+             The file may have changed since it was read. Ask again and the agent will read it afresh."
         );
     }
 }

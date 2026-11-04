@@ -20,10 +20,10 @@ use crate::{AnchorState, OfficeError};
 const PART_LIMIT: u64 = 256 * 1024 * 1024;
 
 /// One anchor as the map lists it.
-struct Mapped {
-    id: String,
-    bookmark: String,
-    text_hash: String,
+pub(crate) struct Mapped {
+    pub(crate) id: String,
+    pub(crate) bookmark: String,
+    pub(crate) text_hash: String,
 }
 
 /// Reads the anchors of a `.docx` written by [`crate::write_docx`] and reports each one as standing
@@ -50,7 +50,10 @@ pub fn read_anchors(docx: &[u8]) -> Result<Vec<AnchorState>, OfficeError> {
 }
 
 /// One part's text, `None` when the package has no such part.
-fn part(zip: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> Result<Option<String>, OfficeError> {
+pub(crate) fn part(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+    name: &str,
+) -> Result<Option<String>, OfficeError> {
     let damaged = || OfficeError::Damaged {
         part: name.to_string(),
     };
@@ -71,7 +74,9 @@ fn part(zip: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> Result<Option<String
 }
 
 /// The main document part, from the package relationships; refuses a package that is not Word's.
-fn main_document_part(zip: &mut ZipArchive<Cursor<&[u8]>>) -> Result<String, OfficeError> {
+pub(crate) fn main_document_part(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+) -> Result<String, OfficeError> {
     let types = part(zip, "[Content_Types].xml")?.ok_or(OfficeError::NotAWordFile)?;
     let rels = part(zip, "_rels/.rels")?.ok_or(OfficeError::NotAWordFile)?;
     let target = elements(&rels, "Relationship")
@@ -104,7 +109,9 @@ fn main_document_part(zip: &mut ZipArchive<Cursor<&[u8]>>) -> Result<String, Off
 }
 
 /// The citation map: the first custom XML part whose root is in the map's namespace.
-fn citation_map(zip: &mut ZipArchive<Cursor<&[u8]>>) -> Result<Vec<Mapped>, OfficeError> {
+pub(crate) fn citation_map(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+) -> Result<Vec<Mapped>, OfficeError> {
     let mut candidates: Vec<String> = zip
         .file_names()
         .filter_map(Result::ok)
@@ -167,7 +174,7 @@ fn parse_map(text: &str) -> Result<Option<Vec<Mapped>>, ()> {
     Ok(is_map.map(|_| mapped))
 }
 
-fn in_ns(ns: &ResolveResult<'_>, want: &str) -> bool {
+pub(crate) fn in_ns(ns: &ResolveResult<'_>, want: &str) -> bool {
     matches!(ns, ResolveResult::Bound(n) if n.0 == want)
 }
 
@@ -262,7 +269,7 @@ fn bookmarked_text(
 }
 
 /// An element's attributes by local name, values unescaped.
-fn attributes(e: &BytesStart<'_>) -> Result<HashMap<String, String>, ()> {
+pub(crate) fn attributes(e: &BytesStart<'_>) -> Result<HashMap<String, String>, ()> {
     let mut out = HashMap::new();
     for a in e.attributes() {
         let a = a.map_err(|_| ())?;
