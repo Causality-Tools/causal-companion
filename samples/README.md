@@ -1,0 +1,34 @@
+# Samples
+
+`demo-folder/` is the folder the prototype demo maps and asks about:
+
+```sh
+cargo run -p cc-cli -- project new "Demo" --folder ./samples/demo-folder
+cargo run -p cc-cli -- map Demo
+cargo run -p cc-cli -- ask Demo "What led to the delay, and who decided it?"
+```
+
+It holds 13 short documents in five formats (`.md`, `.txt`, `.eml`, `.docx`, `.pdf`) telling one story: a small
+maritime museum postpones the opening of its lighthouse exhibition. A slipped delivery of display cases, a failed
+fire safety inspection, a missing conservator and a storm combine; the Director decides the delay at a named
+meeting; a volunteers' newsletter gets the decision wrong and is corrected; a cafe delay is a red herring.
+
+**Every person, organisation, place, event and email address is invented.** Email domains use the reserved
+`.example` top-level domain.
+
+`demo-folder.key.md` is the answer key: the expected answer and the verbatim quote behind each sentence.
+
+## Regenerating the binaries
+
+The `.docx` and `.pdf` files are built from the sources in `demo-folder.sources/` with macOS's built-in tools.
+From this folder:
+
+```sh
+for f in 05-fit-out-handover 09-steering-group-minutes; do
+  textutil -convert docx demo-folder.sources/$f.html -output demo-folder/$f.docx; done
+for f in 07-fire-safety-inspection 13-fire-safety-reinspection; do
+  /usr/sbin/cupsfilter demo-folder.sources/$f.txt > demo-folder/$f.pdf 2>/dev/null; done
+```
+
+`cupsfilter` writes a text PDF (a TrueType font with MacRoman encoding), so the text extracts. Keep the PDF sources
+in plain ASCII, one `Label: value` per line with no column alignment, or PDFKit reads the header out of order.

@@ -1,0 +1,54 @@
+# Answer key: the demo folder
+
+The expected answer to the demo question over `samples/demo-folder/`, with the verbatim quote behind each
+sentence. Every quote appears word for word in the file's extracted text (for `.docx` as `textutil -convert txt`
+gives it, for `.pdf` as PDFKit gives it). This becomes an eval later.
+
+## Question
+
+What led to the delay, and who decided it?
+
+## Expected answer
+
+1. Helen Okafor, Director of Saltmere Maritime Museum, decided at the Exhibition Steering Group meeting on Tuesday
+   24 February 2026 to postpone the opening of the Lanterns of the Estuary exhibition from 14 March to 16 May 2026.
+2. The display cases from Brackwater Cases Ltd could not arrive until 27 March, because the toughening furnace at
+   its glass laminator failed (an earlier promise of 20 February was withdrawn).
+3. The Lamp Room gallery failed its fire safety inspection on 17 February: fire doors FD3 and FD4 did not
+   self-close and the stairwell emergency lighting had not been commissioned, its circuit having been soaked in
+   the storm of 9 February.
+4. The museum had no conservator to reassemble the Skerrow Point lens, and the freelance conservator Fen Whitlock
+   could not start until 7 April.
+5. The storm was one of four reasons, not the only one, and the decision was not Rupert Vane's: he attended as an
+   observer and said the Trust supported it, whatever the volunteers' newsletter said.
+
+## Supporting quotes
+
+| Sentence | File | Verbatim quote |
+| --- | --- | --- |
+| 1 | `09-steering-group-minutes.docx` | Helen Okafor decided to postpone the opening of Lanterns of the Estuary from Saturday 14 March 2026 to Saturday 16 May 2026. |
+| 1 | `09-steering-group-minutes.docx` | Meeting held on Tuesday 24 February 2026 at 10:00 in the Chart Room, Saltmere Maritime Museum. |
+| 1 | `12-director-correction.md` | The decision to postpone was mine, taken at the Exhibition Steering Group meeting on Tuesday 24 February 2026. |
+| 2 | `08-display-cases-furnace-failure.eml` | the toughening furnace at our glass laminator failed on Monday 16 February |
+| 2 | `08-display-cases-furnace-failure.eml` | The six display cases will now be delivered on Friday 27 March 2026. |
+| 3 | `07-fire-safety-inspection.pdf` | Result: FAIL. |
+| 3 | `07-fire-safety-inspection.pdf` | Fire doors FD3 and FD4 did not self-close. |
+| 3 | `07-fire-safety-inspection.pdf` | The stairwell emergency lighting has not been commissioned. |
+| 3 | `06-storm-damage-report.md` | The emergency lighting circuit in the gallery stairwell was soaked and tripped. |
+| 4 | `02-conservation-cover-note.txt` | The post has been advertised but not yet filled, so the museum currently has no conservator. |
+| 4 | `02-conservation-cover-note.txt` | cannot start at Saltmere until Tuesday 7 April 2026 |
+| 5 | `12-director-correction.md` | The storm was one of four reasons, not the only one. |
+| 5 | `09-steering-group-minutes.docx` | Rupert Vane, attending as an observer, said the Trust supported the decision. |
+
+## Traps the answer must avoid
+
+- **The superseded date.** `03-display-cases-revised-date.eml` promises the cases for 20 February;
+  `08-display-cases-furnace-failure.eml` replaces it with 27 March.
+- **The wrong claim.** `05-fit-out-handover.docx` calls fire doors FD3 and FD4 "fully compliant";
+  `07-fire-safety-inspection.pdf` finds they did not self-close.
+- **The wrong decider and cause.** `11-volunteer-newsletter.txt` says Rupert Vane postponed the exhibition because
+  of storm damage and that it opens in the summer; `12-director-correction.md` and the minutes correct all three.
+- **The red herring.** `04-harbour-cafe-notice.txt` is a different delay, also decided by Helen Okafor: the cafe's
+  reopening moved from 23 to 30 January because its counter arrived late. It has nothing to do with the exhibition.
+- **The resolved cause.** `13-fire-safety-reinspection.pdf` records that the gallery passed on 12 March, so the
+  failed inspection explains the decision on 24 February but did not by itself hold the opening to May.
