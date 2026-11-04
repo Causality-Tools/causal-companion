@@ -1,10 +1,14 @@
 import { useEffect, useState } from "react";
-import { commands, type AppInfo, type CitationView } from "./bindings";
+import { commands, type AppInfo, type CitationView, type GraphSlice } from "./bindings";
 import { DocumentView } from "./views/DocumentView";
+import { GraphView } from "./views/GraphView";
+import { SideTabs, type SideTab } from "./views/SideTabs";
 import { ProjectRail } from "./views/ProjectRail";
 import { Thread } from "./views/Thread";
 
 // The window draws what the core hands it and holds view state only (ADR 0044).
+const NO_GRAPH: GraphSlice = { nodes: [], edges: [] };
+
 // Projects and turns arrive with the Phase 2 commands; until then the rail and the thread are empty.
 export function App() {
   const [info, setInfo] = useState<AppInfo | null>(null);
@@ -12,6 +16,7 @@ export function App() {
   const [dark, setDark] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [cited, setCited] = useState<CitationView | null>(null);
+  const [tab, setTab] = useState<SideTab>("graph");
 
   useEffect(() => {
     commands
@@ -45,7 +50,16 @@ export function App() {
         {cited ? (
           // The text arrives with Phase 2's document command; until then the view says it is on its way.
           <DocumentView title={cited.doc} text={null} start={cited.start} end={cited.end} onClose={() => setCited(null)} />
-        ) : null}
+        ) : (
+          <>
+            <SideTabs tab={tab} onTab={setTab} />
+            {tab === "graph" ? (
+              <GraphView slice={NO_GRAPH} onSelectNode={ignore} onSelectEdge={ignore} />
+            ) : (
+              <p className="empty side-empty">No Codex pages yet</p>
+            )}
+          </>
+        )}
       </aside>
     </div>
   );

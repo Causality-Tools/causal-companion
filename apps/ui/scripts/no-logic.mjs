@@ -12,6 +12,11 @@ const FORBIDDEN = [
   [/dangerouslySetInnerHTML|\.innerHTML\b|\.outerHTML\b/, "writes raw HTML"],
 ];
 const ALLOWED_IMPORTS = [/^\.\.?\//, /^react$/, /^react\/jsx-runtime$/, /^react-dom(\/client)?$/];
+// Named exceptions (ADR 0027), each vetted and named here one by one: packages that only compute what a view
+// draws, with no network and no storage of their own.
+const VETTED_IMPORTS = [
+  /^d3-force$/, // the 2D graph's layout (ADR 0051, Graph Bloom); ISC, with d3-dispatch, d3-quadtree, d3-timer
+];
 
 function files(dir) {
   return readdirSync(dir).flatMap((n) => {
@@ -30,7 +35,7 @@ for (const f of files(SRC)) {
       for (const [re, why] of FORBIDDEN) if (re.test(line)) problems.push(`${rel}:${i + 1}: ${why}`);
     }
     const m = line.match(/^\s*import\s.*?from\s+["']([^"']+)["']/) ?? line.match(/^\s*import\s+["']([^"']+)["']/);
-    if (m && !isBindings && !isTest && !ALLOWED_IMPORTS.some((re) => re.test(m[1]))) {
+    if (m && !isBindings && !isTest && ![...ALLOWED_IMPORTS, ...VETTED_IMPORTS].some((re) => re.test(m[1]))) {
       problems.push(`${rel}:${i + 1}: imports ${m[1]}; the window imports only React and its own files, and reaches the core only through ./bindings`);
     }
   });
