@@ -1,0 +1,249 @@
+//! Runs driven end to end with scripted results: determinism, replay, retries, budgets and failures.
+
+use cc_catalogue::Catalogued;
+
+use crate::*;
+
+fn input(kind: TaskKind) -> RunInput {
+    RunInput {
+        task: Task {
+            kind,
+            text: "What led to the delay?".into(),
+        },
+        budget: Budget::default(),
+        material: vec![
+            Material {
+                kind: HandleKind::Evidence,
+                key: "doc-1:120-180".into(),
+                text: "The supplier missed the March delivery.".into(),
+            },
+            Material {
+                kind: HandleKind::Edge,
+                key: "n-a|CAUSED|n-b".into(),
+                text: "The missed delivery caused the delay.".into(),
+            },
+            Material {
+                kind: HandleKind::Page,
+                key: "reference/overview.md".into(),
+                text: "An overview of the project.".into(),
+            },
+        ],
+    }
+}
+
+fn reply(id: EffectId, text: &str) -> EffectResult {
+    EffectResult::Model {
+        id,
+        reply: ModelReply {
+            text: text.into(),
+            meter: Meter {
+                calls: 1,
+                tokens: 500,
+                millis: 1200,
+            },
+        },
+    }
+}
+
+fn model_id(effects: &[Effect]) -> EffectId {
+    effects.iter().find_map(Effect::id).expect("a model effect")
+}
+
+/// Drives a run, answering each model effect with the next scripted reply; returns the log.
+fn drive(input: RunInput, replies: &[&str]) -> RunLog {
+    let mut run = Run::start(input.clone());
+    let mut log = RunLog::new(input);
+    let mut replies = replies.iter();
+    loop {
+        match run.next() {
+            Next::Done(outcome) => {
+                log.outcome = Some(outcome);
+                return log;
+            }
+            Next::Effects(effects) => {
+                let results: Vec<EffectResult> = effects
+                    .iter()
+                    .filter_map(Effect::id)
+                    .map(|id| reply(id, replies.next().copied().unwrap_or("{}")))
+                    .collect();
+                run.feed(results.clone());
+                log.turns.push(Turn { effects, results });
+            }
+        }
+    }
+}
+
+const GOOD: &str = r#"{"claims":[{"text":"The supplier missed the March delivery, which caused the delay.","cites":["ev_1","E1"]}],"caveats":[]}"#;
+
+#[test]
+fn the_same_input_asks_byte_identical_effects() {
+    let mut a = Run::start(input(TaskKind::Answer));
+    let mut b = Run::start(input(TaskKind::Answer));
+    let (ea, eb) = (a.next(), b.next());
+    let ja = serde_json::to_string(&ea).expect("effects serialise");
+    let jb = serde_json::to_string(&eb).expect("effects serialise");
+    assert_eq!(ja, jb);
+    assert!(ja.contains("[ev_1] The supplier missed"));
+    assert!(ja.contains("[P1] (orientation)"));
+    assert!(ja.contains("Budget left: 40 model calls"));
+}
+
+#[test]
+fn an_answer_run_delivers_verified_and_its_log_replays_from_json() {
+    let log = drive(input(TaskKind::Answer), &[GOOD]);
+    let Some(Outcome::Delivered { verification, .. }) = &log.outcome else {
+        panic!("expected a delivery, got {:?}", log.outcome);
+    };
+    assert!(verification.verified);
+
+    let json = serde_json::to_string(&log).expect("the log serialises");
+    let back: RunLog = serde_json::from_str(&json).expect("the log reads back");
+    assert_eq!(back, log);
+    assert_eq!(replay(&back), Ok(log.outcome.clone().expect("an outcome")));
+}
+
+#[test]
+fn a_replay_that_asks_other_effects_is_refused() {
+    let mut log = drive(input(TaskKind::Answer), &[GOOD]);
+    log.input.task.text = "Something else?".into();
+    let e = replay(&log).expect_err("the prompt changed");
+    assert_eq!(e, CoreError::ReplayMismatch { turn: 0 });
+    assert_eq!(e.entry().problem, "core/replay-mismatch");
+}
+
+#[test]
+fn a_claim_citing_a_codex_page_or_an_unseen_handle_is_not_verified() {
+    let bad = r#"{"claims":[{"text":"Overview says so.","cites":["P1"]},{"text":"Also this.","cites":["ev_7"]}],"caveats":[]}"#;
+    let log = drive(input(TaskKind::Answer), &[bad]);
+    let Some(Outcome::Delivered { verification, .. }) = &log.outcome else {
+        panic!("expected a delivery");
+    };
+    assert!(!verification.verified);
+    assert_eq!(
+        verification.claims[0].problems[0].why,
+        Unsupported::CodexPage
+    );
+    assert_eq!(
+        verification.claims[1].problems[0].why,
+        Unsupported::NotShown
+    );
+}
+
+#[test]
+fn an_unreadable_delivery_is_retried_once_with_the_validators_words_then_fails() {
+    let mut run = Run::start(input(TaskKind::Answer));
+    let Next::Effects(first) = run.next() else {
+        panic!("effects expected");
+    };
+    run.feed(vec![reply(model_id(&first), "not json")]);
+    let Next::Effects(second) = run.next() else {
+        panic!("a retry expected");
+    };
+    let retry = serde_json::to_string(&second).expect("serialises");
+    assert!(retry.contains("did not fit the form"));
+    run.feed(vec![reply(model_id(&second), "still not json")]);
+    let Next::Done(Outcome::Failed { failure }) = run.next() else {
+        panic!("a failure expected");
+    };
+    assert_eq!(failure.problem, "core/delivery-unreadable");
+    assert!(
+        failure
+            .message
+            .starts_with("The model's final answer did not fit its form")
+    );
+}
+
+#[test]
+fn a_draft_run_delivers_a_document() {
+    let doc = r#"{"title":"The delay","sections":[{"heading":"Cause","claims":[{"text":"The delivery was missed.","cites":["ev_1"]}]}],"caveats":[]}"#;
+    let log = drive(input(TaskKind::Draft), &[doc]);
+    assert!(matches!(
+        log.outcome,
+        Some(Outcome::Delivered {
+            delivery: Delivery::Document { .. },
+            ref verification
+        }) if verification.verified
+    ));
+}
+
+#[test]
+fn a_run_past_a_ceiling_ends_over_budget_with_no_delivery() {
+    let mut i = input(TaskKind::Answer);
+    i.budget.calls = 1;
+    let log = drive(i, &["not json"]);
+    assert!(matches!(
+        log.outcome,
+        Some(Outcome::OverBudget {
+            ceiling: Ceiling::Calls,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_failed_model_call_ends_the_run_with_its_words() {
+    let mut run = Run::start(input(TaskKind::Answer));
+    let Next::Effects(e) = run.next() else {
+        panic!("effects expected");
+    };
+    let failure = Failure {
+        problem: "models/host-lost".into(),
+        message: "The model host stopped answering.".into(),
+        next_step: "Check the host is on.".into(),
+    };
+    run.feed(vec![EffectResult::Failed {
+        id: model_id(&e),
+        failure: failure.clone(),
+    }]);
+    assert_eq!(run.next(), Next::Done(Outcome::Failed { failure }));
+}
+
+#[test]
+fn feeding_without_the_awaited_result_fails_visibly() {
+    let mut run = Run::start(input(TaskKind::Answer));
+    let _ = run.next();
+    run.feed(vec![]);
+    let Next::Done(Outcome::Failed { failure }) = run.next() else {
+        panic!("a failure expected");
+    };
+    assert_eq!(failure.problem, "core/missing-result");
+    assert_eq!(
+        failure.message,
+        "The run stopped because a step's result never came back."
+    );
+}
+
+#[test]
+fn a_tool_output_shows_handles_never_keys_and_enters_the_ledger() {
+    let mut book = HandleBook::new();
+    let mut ledger = Ledger::new();
+    let out = ToolOutput {
+        text: "{0} supplier --CAUSED--> {1} delay ({2}) {{literal}}".into(),
+        shown: vec![
+            Shown {
+                kind: HandleKind::Node,
+                key: "n-a".into(),
+            },
+            Shown {
+                kind: HandleKind::Node,
+                key: "n-b".into(),
+            },
+            Shown {
+                kind: HandleKind::Edge,
+                key: "n-a|CAUSED|n-b".into(),
+            },
+        ],
+        meter: Meter::default(),
+    };
+    let text = render_output(&mut book, &mut ledger, &out);
+    assert_eq!(text, "N1 supplier --CAUSED--> N2 delay (E1) {literal}");
+    assert!(ledger.contains(&Handle::parse("E1")));
+    assert_eq!(ledger.len(), 3);
+}
+
+#[test]
+fn a_step_with_no_reason_records_no_reason_given() {
+    let r = StepRecord::new(2, Operation::Act, None, "  ");
+    assert_eq!(r.reason, NO_REASON);
+    assert_eq!(r.after, Some(1));
+}

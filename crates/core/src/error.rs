@@ -1,0 +1,40 @@
+//! The core's failures, each with its catalogue entry.
+
+use cc_catalogue::{Catalogued, Entry};
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CoreError {
+    /// The host fed a turn without the result the core was waiting for.
+    #[error("the result of effect {effect} was not handed back")]
+    MissingResult { effect: u32 },
+    /// The model's delivery could not be read twice running.
+    #[error("the delivery could not be read: {words}")]
+    DeliveryUnreadable { words: String },
+    /// A logged run asked different effects when replayed.
+    #[error("the replay differs from the log at turn {turn}")]
+    ReplayMismatch { turn: usize },
+}
+
+impl Catalogued for CoreError {
+    fn entry(&self) -> Entry {
+        match self {
+            CoreError::MissingResult { .. } => Entry::new(
+                "core/missing-result",
+                "The run stopped because a step's result never came back.",
+                "Ask again. If it keeps happening, report it with the run's log.",
+            ),
+            CoreError::DeliveryUnreadable { words } => Entry::new(
+                "core/delivery-unreadable",
+                format!(
+                    "The model's final answer did not fit its form twice running, so the run stopped. The check said: {words}"
+                ),
+                "Ask again, or choose a stronger model for this role.",
+            ),
+            CoreError::ReplayMismatch { turn } => Entry::new(
+                "core/replay-mismatch",
+                format!("Replaying this run asked for different steps at turn {turn}."),
+                "Something in the harness changed since the run was logged. Compare the two before trusting either.",
+            ),
+        }
+    }
+}

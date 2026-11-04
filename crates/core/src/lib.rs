@@ -2,4 +2,35 @@
 //! ledger and the verifier. It does no I/O: no async runtime, file, socket, process, clock, random
 //! source or environment.
 //!
-//! Specified on the Causal Companion wiki: Product/Code-Layout.md.
+//! A host drives a [`Run`]: [`Run::next`] asks effects or gives the outcome, the host performs the
+//! effects, and [`Run::feed`] hands their results back. The same input and results always ask the
+//! same effects, so every run's [`RunLog`] is a replay test.
+//!
+//! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Harness/Agent-Loop.md,
+//! Product/Harness/Reading-and-Citations.md.
+
+mod delivery;
+mod effect;
+mod error;
+mod handle;
+mod ledger;
+mod run;
+
+pub use delivery::{
+    Claim, ClaimCheck, Delivery, DraftSection, Problem, Unsupported, Verification,
+    final_answer_schema, final_document_schema, verify,
+};
+pub use effect::{
+    Effect, EffectId, EffectResult, Ending, Failure, Frame, Meter, ModelReply, NO_REASON,
+    Operation, Role, Shown, StepRecord, ToolOutput,
+};
+pub use error::CoreError;
+pub use handle::{BookRow, Handle, HandleBook, HandleKind, Written};
+pub use ledger::Ledger;
+pub use run::{
+    Budget, Ceiling, Material, Next, Outcome, Run, RunInput, RunLog, Task, TaskKind, Turn,
+    render_output, replay,
+};
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,264 @@
+//! What the core asks the host to do (effects), what the host hands back (effect results), the frames
+//! the window's step list shows and the step records the work graph keeps.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::handle::{Handle, HandleKind};
+
+/// The model roles. This mirrors `cc-models`' `Role`, which the core cannot depend on; the composition
+/// root maps one to the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Planner,
+    PartReader,
+    Extractor,
+    Summariser,
+    Checker,
+}
+
+/// The operations of a run, in the order they apply (Agent-Loop.md, "A run, operation by operation").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Operation {
+    Budget,
+    Orient,
+    Route,
+    Plan,
+    Read,
+    Investigate,
+    Act,
+    Deliver,
+    Verify,
+    Record,
+}
+
+impl Operation {
+    /// The step's name as the step list shows it.
+    pub fn words(self) -> &'static str {
+        match self {
+            Operation::Budget => "Checking the budget",
+            Operation::Orient => "Finding its bearings",
+            Operation::Route => "Choosing how to work",
+            Operation::Plan => "Planning",
+            Operation::Read => "Reading",
+            Operation::Investigate => "Looking into the gaps",
+            Operation::Act => "Acting",
+            Operation::Deliver => "Writing the answer",
+            Operation::Verify => "Checking every source",
+            Operation::Record => "Recording the steps",
+        }
+    }
+}
+
+/// Names one model or tool effect within a run, so its result can be fed back to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct EffectId(pub u32);
+
+/// What the core asks the host to do. Effects returned together are independent of one another.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "effect", rename_all = "snake_case")]
+pub enum Effect {
+    /// A model call: a role, a system prompt, the rendered prompt and, for a typed step, its schema.
+    Model {
+        id: EffectId,
+        role: Role,
+        system: String,
+        prompt: String,
+        schema: Option<Value>,
+    },
+    /// A tool call from the run's closed set, with typed arguments that use handles, never keys.
+    Tool {
+        id: EffectId,
+        name: String,
+        args: Value,
+    },
+    /// A frame for the window's step list.
+    Emit(Frame),
+    /// A work-graph step to keep.
+    Record(StepRecord),
+}
+
+impl Effect {
+    /// The id a result must carry, for the effects that have one.
+    pub fn id(&self) -> Option<EffectId> {
+        match self {
+            Effect::Model { id, .. } | Effect::Tool { id, .. } => Some(*id),
+            Effect::Emit(_) | Effect::Record(_) => None,
+        }
+    }
+}
+
+/// What one effect cost, measured by the host.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Meter {
+    pub calls: u32,
+    pub tokens: u64,
+    pub millis: u64,
+}
+
+impl Meter {
+    pub fn add(&mut self, other: Meter) {
+        self.calls = self.calls.saturating_add(other.calls);
+        self.tokens = self.tokens.saturating_add(other.tokens);
+        self.millis = self.millis.saturating_add(other.millis);
+    }
+}
+
+/// A model's reply: its full text and what it cost.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelReply {
+    pub text: String,
+    pub meter: Meter,
+}
+
+/// One thing a tool output showed, by its key. The core mints its handle and adds it to the ledger.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shown {
+    pub kind: HandleKind,
+    pub key: String,
+}
+
+/// A tool's output, compact and paged (20 lines a page). Where the text should name a shown thing it
+/// writes `{n}`, the place of that thing in `shown`; `{{` and `}}` are literal braces. The core
+/// replaces each `{n}` with the thing's handle, so a raw key never reaches a model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolOutput {
+    pub text: String,
+    pub shown: Vec<Shown>,
+    pub meter: Meter,
+}
+
+/// A failure in the words the person sees: a catalogue entry made owned so it can be logged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failure {
+    pub problem: String,
+    pub message: String,
+    pub next_step: String,
+}
+
+impl From<cc_catalogue::Entry> for Failure {
+    fn from(e: cc_catalogue::Entry) -> Self {
+        Failure {
+            problem: e.problem.to_string(),
+            message: e.message,
+            next_step: e.next_step,
+        }
+    }
+}
+
+/// What the host hands back for a model or tool effect.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum EffectResult {
+    Model {
+        id: EffectId,
+        reply: ModelReply,
+    },
+    Tool {
+        id: EffectId,
+        output: ToolOutput,
+    },
+    /// The effect failed, or its approval was denied: the failure in its catalogue words.
+    Failed {
+        id: EffectId,
+        failure: Failure,
+    },
+}
+
+impl EffectResult {
+    pub fn id(&self) -> EffectId {
+        match self {
+            EffectResult::Model { id, .. }
+            | EffectResult::Tool { id, .. }
+            | EffectResult::Failed { id, .. } => *id,
+        }
+    }
+
+    /// What the effect cost; a failure costs a call and nothing else the core can see.
+    pub fn meter(&self) -> Meter {
+        match self {
+            EffectResult::Model { reply, .. } => reply.meter,
+            EffectResult::Tool { output, .. } => output.meter,
+            EffectResult::Failed { .. } => Meter::default(),
+        }
+    }
+}
+
+/// How a run ended, in one word, for frames and summaries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ending {
+    Delivered,
+    OverBudget,
+    Stopped,
+    Failed,
+}
+
+/// One frame of a turn for the window's step list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "frame", rename_all = "snake_case")]
+pub enum Frame {
+    StepStarted {
+        step: u32,
+        operation: Operation,
+        role: Option<Role>,
+        words: String,
+    },
+    /// Model tokens as they stream; sent by the host, never asked by the core.
+    Token { effect: EffectId, text: String },
+    ToolCalled {
+        effect: EffectId,
+        name: String,
+        summary: String,
+    },
+    ApprovalNeeded {
+        effect: EffectId,
+        tool: String,
+        words: String,
+    },
+    Verified {
+        verified: bool,
+        supported: u32,
+        unsupported: u32,
+    },
+    /// The run's last frame; sent by the host with the outcome.
+    Ended { ending: Ending, words: String },
+}
+
+/// A work-graph step: what ran, after which step, why, and what it used. The reason is never empty:
+/// a step with none is recorded as "no reason given".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepRecord {
+    pub step: u32,
+    pub operation: Operation,
+    pub role: Option<Role>,
+    /// The step this one came after (a `LED_TO` edge), if any.
+    pub after: Option<u32>,
+    pub reason: String,
+    /// What the step used (`USED` edges): nodes, edges and evidence it was shown or cited.
+    pub used: Vec<Handle>,
+}
+
+/// The reason recorded when none was given.
+pub const NO_REASON: &str = "no reason given";
+
+impl StepRecord {
+    pub fn new(step: u32, operation: Operation, role: Option<Role>, reason: &str) -> Self {
+        let reason = if reason.trim().is_empty() {
+            NO_REASON.to_string()
+        } else {
+            reason.trim().to_string()
+        };
+        StepRecord {
+            step,
+            operation,
+            role,
+            after: step.checked_sub(1).filter(|s| *s > 0),
+            reason,
+            used: Vec::new(),
+        }
+    }
+}
