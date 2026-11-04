@@ -11,3 +11,9 @@ publish = false
 workspace = true
 
 [dependencies]
+cc-catalogue = { path = "../catalogue" }
+cc-store = { path = "../store" }
+thiserror.workspace = true
+
+[dev-dependencies]
+cc-store = { path = "../store", features = ["test-support"] }
