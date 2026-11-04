@@ -1,0 +1,278 @@
+//! The Codex's writers, each owning the paths it writes and replaces, and the pages written from rows:
+//! a source page per document and an extraction page per extracted document.
+
+use std::collections::BTreeMap;
+
+use cc_ingest::{DocState, Document};
+
+use crate::{Basis, Codex, Page, Result, SECTION_BUDGET};
+
+/// Who writes a page. Each writer owns its paths: it writes and deletes only those, so one writer
+/// can never overwrite or clear another's pages. Exactly one writer builds `index.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Writer {
+    /// `index.md` alone.
+    Index,
+    /// `documents/<id>/source.md`, from ingest's rows.
+    Sources,
+    /// `documents/<id>/extraction.md`, from what the map stored and dropped.
+    Extraction,
+    /// `overview.md`, `timeline.md`, `figures.md`, `entities/` and `themes/`: the wiki run.
+    Wiki,
+    /// `brief.md`.
+    Brief,
+    /// `answers/`: verified answers.
+    Answers,
+    /// `outputs/`: documents the agent wrote or changed.
+    Outputs,
+    /// `research/`: lines of inquiry.
+    Research,
+    /// `chapters/`: chapter digests.
+    Chapters,
+    /// `harness/`: how the harness worked here.
+    Harness,
+}
+
+impl Writer {
+    /// Whether this writer owns a path.
+    pub fn owns(self, path: &str) -> bool {
+        let under = |prefix: &str| {
+            path.strip_prefix(prefix)
+                .is_some_and(|rest| !rest.is_empty())
+        };
+        let document_page = |name: &str| {
+            path.strip_prefix("documents/")
+                .and_then(|rest| rest.strip_suffix(name))
+                .and_then(|id| id.strip_suffix('/'))
+                .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+        };
+        match self {
+            Writer::Index => path == crate::INDEX_PATH,
+            Writer::Sources => document_page("source.md"),
+            Writer::Extraction => document_page("extraction.md"),
+            Writer::Wiki => {
+                matches!(path, "overview.md" | "timeline.md" | "figures.md")
+                    || under("entities/")
+                    || under("themes/")
+            }
+            Writer::Brief => path == "brief.md",
+            Writer::Answers => under("answers/"),
+            Writer::Outputs => under("outputs/"),
+            Writer::Research => under("research/"),
+            Writer::Chapters => under("chapters/"),
+            Writer::Harness => under("harness/"),
+        }
+    }
+
+    /// The writer's name in plain words.
+    pub fn words(self) -> &'static str {
+        match self {
+            Writer::Index => "case index writer",
+            Writer::Sources => "source page writer",
+            Writer::Extraction => "extraction page writer",
+            Writer::Wiki => "wiki writer",
+            Writer::Brief => "brief writer",
+            Writer::Answers => "answer writer",
+            Writer::Outputs => "output writer",
+            Writer::Research => "research writer",
+            Writer::Chapters => "chapter writer",
+            Writer::Harness => "harness writer",
+        }
+    }
+}
+
+/// What the map holds from one document, as lines ready to list (a node's name and type, a link's
+/// ends and type). Gathered by the caller from `graph` until it can answer by document.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Extracted {
+    pub nodes: Vec<String>,
+    pub links: Vec<String>,
+}
+
+/// The rows a source page is written from: a document as ingest lists it and the size of its text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceRow {
+    pub document: Document,
+    /// Characters of parsed text, when any was read.
+    pub chars: Option<usize>,
+    /// Pages of parsed text, when any was read.
+    pub pages: Option<usize>,
+    /// What the map holds from it, when known.
+    pub extracted: Option<Extracted>,
+}
+
+/// The rows an extraction page is written from: what extraction stored for a document and what it
+/// dropped, counted by reason.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExtractionRow {
+    pub doc_id: String,
+    pub path: String,
+    pub nodes_written: usize,
+    pub links_written: usize,
+    /// Drops by reason, as the extractor counts them.
+    pub dropped: BTreeMap<String, usize>,
+}
+
+/// A source page's path.
+pub(crate) fn source_path(doc_id: &str) -> String {
+    format!("documents/{doc_id}/source.md")
+}
+
+/// An extraction page's path.
+pub(crate) fn extraction_path(doc_id: &str) -> String {
+    format!("documents/{doc_id}/extraction.md")
+}
+
+fn listed(out: &mut String, what: &str, lines: &[String]) {
+    out.push_str(&format!("- {}:\n", count(lines.len(), what)));
+    for l in lines.iter().take(SECTION_BUDGET) {
+        out.push_str(&format!("  - {l}\n"));
+    }
+    if lines.len() > SECTION_BUDGET {
+        out.push_str(&format!(
+            "  - … and {} more, not shown.\n",
+            lines.len() - SECTION_BUDGET
+        ));
+    }
+}
+
+fn count(n: usize, what: &str) -> String {
+    if n == 1 {
+        format!("1 {what}")
+    } else {
+        format!("{n} {what}s")
+    }
+}
+
+/// A source page's body, from its rows alone.
+pub(crate) fn source_body(row: &SourceRow) -> String {
+    let d = &row.document;
+    let mut out = format!("# {}\n\n", d.path);
+    let kind = if d.kind.is_empty() {
+        "a file with no extension".to_string()
+    } else {
+        format!("a .{} file", d.kind)
+    };
+    out.push_str(&format!("- Kind: {kind}.\n"));
+    match &d.date {
+        Some(date) => out.push_str(&format!("- Date: {date}.\n")),
+        None => out.push_str("- Date: none stated.\n"),
+    }
+    match (row.chars, row.pages) {
+        (Some(c), Some(p)) => out.push_str(&format!(
+            "- Size: {} of text, {}.\n",
+            count(c, "character"),
+            count(p, "page")
+        )),
+        (Some(c), None) => out.push_str(&format!("- Size: {} of text.\n", count(c, "character"))),
+        _ => out.push_str("- Size: no text was read.\n"),
+    }
+    let problem = d.problem.as_deref();
+    let read = match d.state {
+        DocState::Parsed => "- Read: in full.\n".to_string(),
+        DocState::ReadInPart => format!(
+            "- Read: in part, because {}.\n",
+            problem.unwrap_or("not all of it could be read")
+        ),
+        DocState::Unreadable => format!(
+            "- Read: not read, because {}.\n",
+            problem.unwrap_or("no parser could read it")
+        ),
+        DocState::Missing => {
+            "- Read: its file is gone; the text as last read is kept.\n".to_string()
+        }
+    };
+    out.push_str(&read);
+    out.push_str("\n## Taken into the map\n\n");
+    match &row.extracted {
+        Some(x) => {
+            listed(&mut out, "node", &x.nodes);
+            listed(&mut out, "link", &x.links);
+        }
+        None if d.state == DocState::Unreadable => {
+            out.push_str("Nothing: it was not read.\n");
+        }
+        None => {
+            out.push_str("Not listed yet: the map cannot yet say what came from each document.\n")
+        }
+    }
+    out
+}
+
+/// An extraction page's body, from its rows alone.
+pub(crate) fn extraction_body(row: &ExtractionRow) -> String {
+    let mut out = format!("# What was taken from {}\n\n", row.path);
+    out.push_str(&format!(
+        "- Written to the map: {} and {}.\n",
+        count(row.nodes_written, "node"),
+        count(row.links_written, "link")
+    ));
+    let total: usize = row.dropped.values().sum();
+    if total == 0 {
+        out.push_str("- Dropped: nothing.\n");
+    } else {
+        out.push_str(&format!(
+            "- Dropped: {}, by reason:\n",
+            count(total, "item")
+        ));
+        for (reason, n) in &row.dropped {
+            out.push_str(&format!("  - {}: {n}\n", reason.replace('_', " ")));
+        }
+    }
+    out
+}
+
+impl Codex<'_> {
+    /// Writes a source page for every row, including documents that were not read, and deletes the
+    /// source pages of documents no longer listed. Returns how many pages it wrote.
+    pub fn write_sources(&self, run: &str, rows: &[SourceRow]) -> Result<usize> {
+        let mut keep = Vec::new();
+        for row in rows {
+            let d = &row.document;
+            let path = source_path(&d.id);
+            self.write(
+                Writer::Sources,
+                &Page {
+                    path: path.clone(),
+                    title: d.path.clone(),
+                    description: format!(
+                        "What {} is, whether it was read, and what the map took from it.",
+                        d.path
+                    ),
+                    body_md: source_body(row),
+                    written_by_run: run.to_string(),
+                    as_of: String::new(),
+                    basis: Basis::Document(d.id.clone()),
+                    stale: None,
+                },
+            )?;
+            keep.push(path);
+        }
+        self.clear(Writer::Sources, &keep)?;
+        Ok(keep.len())
+    }
+
+    /// Writes an extraction page for each document extracted. Pages of documents not in `rows` are
+    /// kept: extraction runs document by document. Returns how many pages it wrote.
+    pub fn write_extraction(&self, run: &str, rows: &[ExtractionRow]) -> Result<usize> {
+        for row in rows {
+            self.write(
+                Writer::Extraction,
+                &Page {
+                    path: extraction_path(&row.doc_id),
+                    title: format!("Extraction of {}", row.path),
+                    description: format!(
+                        "What extraction wrote to the map from {} and what it dropped, with why.",
+                        row.path
+                    ),
+                    body_md: extraction_body(row),
+                    written_by_run: run.to_string(),
+                    as_of: String::new(),
+                    basis: Basis::Document(row.doc_id.clone()),
+                    stale: None,
+                },
+            )?;
+        }
+        Ok(rows.len())
+    }
+}

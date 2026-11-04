@@ -2,7 +2,7 @@
 //! is found, corrections for bad handles, "not in this project", and no raw key outside `{n}`.
 
 use super::*;
-use cc_codex::{CaseFacts, Page};
+use cc_codex::{CaseFacts, Page, Writer};
 use cc_core::{EffectId, Ledger, render_output};
 use cc_graph::{NewEdge, NewEvidence, NewNode, Reason};
 use cc_store::testing::{TempDir, temp_project};
@@ -105,14 +105,18 @@ fn fixture(name: &str) -> Fixture {
 
     let codex = Codex::new(&store).expect("codex");
     codex
-        .write(&Page {
-            path: "entities/ada-byron.md".into(),
-            title: "Ada Byron".into(),
-            description: "Who she is and what she decided".into(),
-            body_md: "Ada Byron decided the delay.\n\nSee the memo.".into(),
-            written_by_run: "run-1".into(),
-            as_of: "fp-1".into(),
-        })
+        .write(
+            Writer::Wiki,
+            &Page {
+                path: "entities/ada-byron.md".into(),
+                title: "Ada Byron".into(),
+                description: "Who she is and what she decided".into(),
+                body_md: "Ada Byron decided the delay.\n\nSee the memo.".into(),
+                written_by_run: "run-1".into(),
+                as_of: "fp-1".into(),
+                ..Page::default()
+            },
+        )
         .expect("page");
     keys.push("entities/ada-byron.md".into());
     Fixture {
@@ -463,7 +467,7 @@ fn codex_serves_the_index_a_list_a_page_and_a_search() {
 
     let codex = Codex::new(&fx.store).expect("codex");
     codex
-        .write_index(&CaseFacts::default(), "run-1", "fp-1")
+        .write_index(&CaseFacts::default(), "run-1")
         .expect("index");
     let (out, _) = fx.ok("codex", json!({"op": "index"}));
     let index_check = out.clone();

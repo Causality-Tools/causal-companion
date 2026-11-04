@@ -12,7 +12,12 @@ workspace = true
 
 [dependencies]
 cc-catalogue = { path = "../catalogue" }
+cc-graph = { path = "../graph" }
+cc-ingest = { path = "../ingest" }
 cc-store = { path = "../store" }
+hex.workspace = true
+pulldown-cmark.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

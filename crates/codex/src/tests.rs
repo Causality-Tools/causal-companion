@@ -11,6 +11,7 @@ fn page(path: &str, title: &str, body: &str) -> Page {
         body_md: body.into(),
         written_by_run: "run_1".into(),
         as_of: "fp_abc".into(),
+        ..Page::default()
     }
 }
 
@@ -18,23 +19,17 @@ fn page(path: &str, title: &str, body: &str) -> Page {
 fn pages_are_written_read_listed_and_searched() {
     let (_t, store) = temp_project("codex").expect("project");
     let codex = Codex::new(&store).expect("codex");
-    codex
-        .write(&page(
-            "entities/ada-byron.md",
-            "Ada Byron",
-            "Ada decided to delay the launch.",
-        ))
-        .expect("write");
-    codex
-        .write(&page(
-            "sources/minutes.md",
-            "Minutes",
-            "The board met on 1 March.",
-        ))
-        .expect("write");
+    let ada = page(
+        "entities/ada-byron.md",
+        "Ada Byron",
+        "Ada decided to delay the launch.",
+    );
+    codex.write(Writer::Wiki, &ada).expect("write");
+    let minutes = page("answers/minutes.md", "Minutes", "The board met on 1 March.");
+    codex.write(Writer::Answers, &minutes).expect("write");
     let mut again = page("entities/ada-byron.md", "Ada Byron", "Ada signed the memo.");
     again.written_by_run = "run_2".into();
-    codex.write(&again).expect("rewrite");
+    codex.write(Writer::Wiki, &again).expect("rewrite");
 
     assert_eq!(
         codex.page("entities/ada-byron.md").expect("page"),
@@ -48,7 +43,7 @@ fn pages_are_written_read_listed_and_searched() {
             .iter()
             .map(|p| p.path.as_str())
             .collect::<Vec<_>>(),
-        ["entities/ada-byron.md", "sources/minutes.md"]
+        ["answers/minutes.md", "entities/ada-byron.md"]
     );
     let hits = codex.search("memo", 10).expect("search");
     assert_eq!(hits.len(), 1);
@@ -64,16 +59,16 @@ fn a_page_needs_a_good_path_and_its_fields() {
     for bad in ["/abs.md", "../up.md", "a//b.md", "no-extension", ""] {
         assert!(
             matches!(
-                codex.write(&page(bad, "T", "b")),
+                codex.write(Writer::Wiki, &page(bad, "T", "b")),
                 Err(CodexError::BadPath(_))
             ),
             "{bad}"
         );
     }
-    let mut p = page("a.md", "T", "b");
+    let mut p = page("entities/a.md", "T", "b");
     p.description = " ".into();
     assert!(matches!(
-        codex.write(&p),
+        codex.write(Writer::Wiki, &p),
         Err(CodexError::EmptyField("description"))
     ));
     let e = CodexError::EmptyField("description").entry();
@@ -88,7 +83,10 @@ fn the_case_index_is_built_from_rows_byte_stable_and_discloses_truncation() {
     let (_t, store) = temp_project("codex-index").expect("project");
     let codex = Codex::new(&store).expect("codex");
     codex
-        .write(&page("entities/ada-byron.md", "Ada Byron", "x"))
+        .write(
+            Writer::Wiki,
+            &page("entities/ada-byron.md", "Ada Byron", "x"),
+        )
         .expect("write");
     let facts = CaseFacts {
         brief: Some("What led to the delay?".into()),
@@ -124,13 +122,305 @@ fn the_case_index_is_built_from_rows_byte_stable_and_discloses_truncation() {
     assert!(a.contains("- `entities/ada-byron.md`: Ada Byron. About Ada Byron.\n"));
     assert!(a.contains("It is not evidence"));
     // Written as index.md, and never listed in itself.
-    codex
-        .write_index(&facts, "run_2", "fp_abc")
-        .expect("write index");
+    codex.write_index(&facts, "run_2").expect("write index");
     let again = codex.index(&facts).expect("index after");
     assert_eq!(a, again);
     assert_eq!(
         codex.page(INDEX_PATH).expect("page").map(|p| p.body_md),
         Some(a)
     );
+}
+
+// ---- Slice 2: writers, pages from rows, the case index, staleness, blocks ----
+
+use cc_graph::NewNode;
+use cc_store::testing::TempDir;
+use std::path::Path;
+
+fn put(root: &Path, rel: &str, text: &[u8]) {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().expect("parent")).expect("dirs");
+    std::fs::write(p, text).expect("write");
+}
+
+/// A mapped project: a Markdown memo with a date line, and a file no parser reads.
+fn mapped(name: &str) -> (TempDir, TempDir, ProjectStore) {
+    let folder = TempDir::new(&format!("{name}-folder")).expect("folder");
+    put(
+        folder.path(),
+        "notes/memo.md",
+        b"# Memo\n\nAda Byron decided to delay the launch.\n",
+    );
+    put(folder.path(), "bad.txt", &[0xff, 0xfe, 0x00, 0x41]);
+    let (dir, store) = temp_project(name).expect("project");
+    cc_ingest::map_folder(folder.path(), &store, |_| {}).expect("map");
+    (folder, dir, store)
+}
+
+#[test]
+fn each_writer_writes_and_clears_only_its_own_pages() {
+    assert!(Writer::Sources.owns("documents/doc_1/source.md"));
+    assert!(!Writer::Sources.owns("documents/doc_1/extraction.md"));
+    assert!(!Writer::Sources.owns("documents/a/b/source.md"));
+    assert!(!Writer::Sources.owns("documents//source.md"));
+    assert!(Writer::Extraction.owns("documents/doc_1/extraction.md"));
+    assert!(Writer::Index.owns("index.md"));
+    assert!(!Writer::Wiki.owns("index.md"));
+    assert!(Writer::Wiki.owns("entities/ada.md"));
+    assert!(Writer::Wiki.owns("overview.md"));
+    assert!(!Writer::Answers.owns("answers/"));
+
+    let (_t, store) = temp_project("codex-writers").expect("project");
+    let codex = Codex::new(&store).expect("codex");
+    let e = codex
+        .write(Writer::Sources, &page("entities/ada.md", "Ada", "x"))
+        .expect_err("not its page");
+    assert!(matches!(e, CodexError::NotYours { .. }));
+    assert_eq!(e.entry().problem, "codex/not-yours");
+    assert_eq!(
+        e.entry().words(),
+        "A page could not be saved at entities/ada.md: the source page writer writes only its own pages. \
+         The page was not saved. Report it with the run that wrote it."
+    );
+    assert!(codex.page("entities/ada.md").expect("read").is_none());
+
+    codex
+        .write(Writer::Wiki, &page("entities/ada.md", "Ada", "x"))
+        .expect("wiki");
+    for id in ["doc_a", "doc_b"] {
+        codex
+            .write(
+                Writer::Sources,
+                &page(&format!("documents/{id}/source.md"), id, "x"),
+            )
+            .expect("source");
+    }
+    let kept = vec!["documents/doc_a/source.md".to_string()];
+    assert_eq!(codex.clear(Writer::Sources, &kept).expect("clear"), 1);
+    assert_eq!(
+        codex
+            .list()
+            .expect("list")
+            .iter()
+            .map(|p| p.path.as_str())
+            .collect::<Vec<_>>(),
+        ["documents/doc_a/source.md", "entities/ada.md"],
+        "the wiki's page is never the source writer's to delete"
+    );
+}
+
+#[test]
+fn source_and_extraction_pages_are_written_from_rows_and_an_unreadable_file_gets_one() {
+    let (_f, _t, store) = mapped("codex-sources");
+    let codex = Codex::new(&store).expect("codex");
+    let rows = gather_sources(&store).expect("rows");
+    assert_eq!(codex.write_sources("run_map", &rows).expect("write"), 2);
+    let memo = cc_ingest::doc_id("notes/memo.md");
+    let page = codex
+        .page(&format!("documents/{memo}/source.md"))
+        .expect("read")
+        .expect("page");
+    assert_eq!(page.title, "notes/memo.md");
+    assert_eq!(page.written_by_run, "run_map");
+    assert_eq!(page.basis, Basis::Document(memo.clone()));
+    assert_eq!(page.stale, None);
+    assert_eq!(
+        page.body_md,
+        "# notes/memo.md\n\n- Kind: a .md file.\n- Date: none stated.\n\
+         - Size: 47 characters of text, 1 page.\n- Read: in full.\n\n## Taken into the map\n\n\
+         Not listed yet: the map cannot yet say what came from each document.\n"
+    );
+    let bad = codex
+        .page(&format!(
+            "documents/{}/source.md",
+            cc_ingest::doc_id("bad.txt")
+        ))
+        .expect("read")
+        .expect("an unreadable file still has its page");
+    assert!(
+        bad.body_md
+            .contains("- Size: no text was read.\n- Read: not read, because "),
+        "{}",
+        bad.body_md
+    );
+    assert!(bad.body_md.contains("Nothing: it was not read.\n"));
+
+    let mut dropped = std::collections::BTreeMap::new();
+    dropped.insert("quote_not_found".to_string(), 2);
+    dropped.insert("type_not_allowed".to_string(), 1);
+    let row = ExtractionRow {
+        doc_id: memo.clone(),
+        path: "notes/memo.md".into(),
+        nodes_written: 2,
+        links_written: 1,
+        dropped,
+    };
+    codex.write_extraction("run_x", &[row]).expect("extraction");
+    let page = codex
+        .page(&format!("documents/{memo}/extraction.md"))
+        .expect("read")
+        .expect("page");
+    assert_eq!(
+        page.body_md,
+        "# What was taken from notes/memo.md\n\n- Written to the map: 2 nodes and 1 link.\n\
+         - Dropped: 3 items, by reason:\n  - quote not found: 2\n  - type not allowed: 1\n"
+    );
+    assert_eq!(page.written_by_run, "run_x");
+}
+
+#[test]
+fn the_case_index_gathers_rows_and_the_same_rows_give_the_same_bytes() {
+    let (_f, _t, store) = mapped("codex-case-index");
+    let codex = Codex::new(&store).expect("codex");
+    let facts = CaseFacts {
+        brief: Some("What led to the delay?".into()),
+        ..gather_case_facts(&store).expect("facts")
+    };
+    assert_eq!(facts.documents_listed, 2);
+    assert_eq!(facts.documents_read, 1);
+    assert_eq!(facts.not_read.len(), 1);
+    assert!(facts.not_read[0].starts_with("bad.txt: "));
+    assert_eq!(facts.never_extracted, ["notes/memo.md"]);
+    assert_eq!(facts.graph_nodes, None, "an empty map has not been built");
+
+    let first = codex.write_index(&facts, "run_1").expect("index");
+    assert!(
+        first
+            .body_md
+            .contains("### Never extracted\n\n- notes/memo.md\n")
+    );
+    assert!(first.body_md.contains("### Chapters\n\nNo chapters yet"));
+    assert!(
+        first
+            .body_md
+            .contains("- The map has not been built yet.\n")
+    );
+    // A run that only answers leaves the same rows, so the index is untouched: same bytes, first stamp.
+    let again = codex
+        .write_index(&gather_and(&store, &facts), "run_2")
+        .expect("again");
+    assert_eq!(again.body_md, first.body_md);
+    assert_eq!(again.written_by_run, "run_1");
+    assert_eq!(
+        codex.page(INDEX_PATH).expect("read").expect("page").stale,
+        None
+    );
+}
+
+fn gather_and(store: &ProjectStore, facts: &CaseFacts) -> CaseFacts {
+    CaseFacts {
+        brief: facts.brief.clone(),
+        ..gather_case_facts(store).expect("facts")
+    }
+}
+
+#[test]
+fn a_page_is_stale_when_the_rows_it_was_written_from_change() {
+    let (folder, _t, store) = mapped("codex-stale");
+    let codex = Codex::new(&store).expect("codex");
+    let mut p = page("entities/ada.md", "Ada", "x");
+    p.basis = Basis::Graph;
+    codex.write(Writer::Wiki, &p).expect("write");
+    codex
+        .write_sources("run_map", &gather_sources(&store).expect("rows"))
+        .expect("sources");
+    let facts = gather_case_facts(&store).expect("facts");
+    codex.write_index(&facts, "run_1").expect("index");
+    let memo_page = format!("documents/{}/source.md", cc_ingest::doc_id("notes/memo.md"));
+    assert!(
+        codex
+            .list()
+            .expect("list")
+            .iter()
+            .all(|p| p.stale.is_none())
+    );
+
+    // The map changes: the graph page and the source pages go stale; the index too.
+    Graph::new(&store)
+        .expect("graph")
+        .add_node(NewNode::new("PERSON", "Ada Byron"))
+        .expect("node");
+    let read = codex.page("entities/ada.md").expect("read").expect("page");
+    assert_eq!(
+        read.stale.as_deref(),
+        Some("The map has changed since this page was written.")
+    );
+    let listed = codex.list().expect("list");
+    let stale = |path: &str| {
+        listed
+            .iter()
+            .find(|p| p.path == path)
+            .and_then(|p| p.stale.clone())
+    };
+    assert_eq!(
+        stale(&memo_page).as_deref(),
+        Some(
+            "Its document, or the map extracted from the documents, has changed since this page was written."
+        )
+    );
+    assert_eq!(
+        stale(INDEX_PATH).as_deref(),
+        Some("The project's documents, map or pages have changed since this index was built.")
+    );
+    // Rewritten from the rows now, each is current again.
+    codex.write(Writer::Wiki, &p).expect("rewrite");
+    assert_eq!(
+        codex
+            .page("entities/ada.md")
+            .expect("read")
+            .expect("page")
+            .stale,
+        None
+    );
+
+    // The document itself goes: its source page says so.
+    std::fs::remove_file(folder.path().join("notes/memo.md")).expect("remove");
+    cc_ingest::map_folder(folder.path(), &store, |_| {}).expect("remap");
+    let read = codex.page(&memo_page).expect("read").expect("page");
+    assert!(
+        read.stale.is_some(),
+        "a document that changed state makes its page stale"
+    );
+}
+
+#[test]
+fn a_body_becomes_typed_blocks_and_never_html() {
+    let md = "# Title\n\nA *short* paragraph\nover two lines with `code`.\n\n## Part\n\n\
+              - first [link](https://example.org)\n- second\n\n> a quote\n\n```\nfn x() {}\n```\n\n\
+              <script>alert(1)</script>\n\n| a | b |\n|---|---|\n| 1 | 2 |\n";
+    assert_eq!(
+        blocks(md),
+        [
+            Block::Heading {
+                level: 1,
+                text: "Title".into()
+            },
+            Block::Paragraph {
+                text: "A short paragraph over two lines with code.".into()
+            },
+            Block::Heading {
+                level: 2,
+                text: "Part".into()
+            },
+            Block::ListItem {
+                text: "first link".into()
+            },
+            Block::ListItem {
+                text: "second".into()
+            },
+            Block::Quote {
+                text: "a quote".into()
+            },
+            Block::Code {
+                text: "fn x() {}".into()
+            },
+            Block::Paragraph {
+                text: "a | b".into()
+            },
+            Block::Paragraph {
+                text: "1 | 2".into()
+            },
+        ]
+    );
+    assert!(blocks("").is_empty());
 }

@@ -6,13 +6,26 @@
 //!
 //! Specified on the Causal Companion wiki: Product/Knowledge/Codex.md.
 
+mod blocks;
+mod gather;
+mod writer;
+
+pub use blocks::{Block, blocks};
+pub use gather::{gather_case_facts, gather_sources};
+pub use writer::{Extracted, ExtractionRow, SourceRow, Writer};
+
 use cc_catalogue::{Catalogued, Entry};
+use cc_graph::{Graph, GraphError};
+use cc_ingest::IngestError;
 use cc_store::{Migrations, ProjectStore, Row, StoreError, Val};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 
 /// The Codex's own migrations. Append a step; never edit one.
 pub const MIGRATIONS: Migrations = (
     "codex",
-    &["CREATE TABLE codex_page (
+    &[
+        "CREATE TABLE codex_page (
             path TEXT PRIMARY KEY CHECK (length(path) > 0 AND substr(path, 1, 1) <> '/'),
             title TEXT NOT NULL CHECK (length(trim(title)) > 0),
             description TEXT NOT NULL CHECK (length(trim(description)) > 0),
@@ -23,7 +36,9 @@ pub const MIGRATIONS: Migrations = (
         );
         CREATE VIRTUAL TABLE codex_fts USING fts5(
             path UNINDEXED, title, description, body_md, tokenize = 'unicode61 remove_diacritics 2'
-        );"],
+        );",
+        "ALTER TABLE codex_page ADD COLUMN basis TEXT NOT NULL DEFAULT 'none';",
+    ],
 );
 
 /// The case index's path.
@@ -38,8 +53,14 @@ pub enum CodexError {
     BadPath(String),
     #[error("a page had no {0}")]
     EmptyField(&'static str),
+    #[error("the {writer} may not write {path}")]
+    NotYours { writer: &'static str, path: String },
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error(transparent)]
+    Graph(#[from] GraphError),
+    #[error(transparent)]
+    Ingest(#[from] IngestError),
 }
 
 impl Catalogued for CodexError {
@@ -57,15 +78,58 @@ impl Catalogued for CodexError {
                 format!("A page could not be saved because it had no {f}."),
                 "The page was not saved. Report it with the run that wrote it.",
             ),
+            CodexError::NotYours { writer, path } => Entry::new(
+                "codex/not-yours",
+                format!(
+                    "A page could not be saved at {path}: the {writer} writes only its own pages."
+                ),
+                "The page was not saved. Report it with the run that wrote it.",
+            ),
             CodexError::Store(e) => e.entry(),
+            CodexError::Graph(e) => e.entry(),
+            CodexError::Ingest(e) => e.entry(),
         }
     }
 }
 
 pub type Result<T> = std::result::Result<T, CodexError>;
 
+/// What rows a page was written from, so a later read can tell whether they have changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Basis {
+    /// Not written from rows the Codex can check (a run's own record); never reported stale by rows.
+    #[default]
+    None,
+    /// The project's map: its nodes and edges.
+    Graph,
+    /// One document's row, and the map extracted from it.
+    Document(String),
+    /// What the case index is built from: the documents, the map and the other pages.
+    Index,
+}
+
+impl Basis {
+    fn to_text(&self) -> String {
+        match self {
+            Basis::None => "none".into(),
+            Basis::Graph => "graph".into(),
+            Basis::Document(id) => format!("document:{id}"),
+            Basis::Index => "index".into(),
+        }
+    }
+    fn parse(s: &str) -> Self {
+        match s {
+            "graph" => Basis::Graph,
+            "index" => Basis::Index,
+            s => s
+                .strip_prefix("document:")
+                .map_or(Basis::None, |id| Basis::Document(id.to_string())),
+        }
+    }
+}
+
 /// One Codex page.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Page {
     /// Relative, ending in `.md`, such as `entities/ada-byron.md`.
     pub path: String,
@@ -75,8 +139,14 @@ pub struct Page {
     pub body_md: String,
     /// The run that wrote it.
     pub written_by_run: String,
-    /// What the page describes as of: the graph's fingerprint, or the run it reflects.
+    /// What the page describes as of. For a page with a [`Basis`], the fingerprint of its rows when it
+    /// was written, set by [`Codex::write`]; otherwise the run it reflects.
     pub as_of: String,
+    /// The rows it was written from.
+    pub basis: Basis,
+    /// Read back only: plain words saying the page is out of date and why, when its rows have changed.
+    /// Ignored when writing.
+    pub stale: Option<String>,
 }
 
 /// A page as a list shows it.
@@ -87,6 +157,8 @@ pub struct PageSummary {
     pub description: String,
     pub written_by_run: String,
     pub as_of: String,
+    /// Plain words saying the page is out of date and why, when it is.
+    pub stale: Option<String>,
 }
 
 /// A page a search found, with the matching words marked `[` `]` in its snippet.
@@ -128,6 +200,8 @@ pub struct CaseFacts {
     pub failed_runs: Vec<RunLine>,
     pub checks_never_run: Vec<String>,
     pub last_output: Option<String>,
+    /// The chapters, each with its size, so a planner can choose what to read.
+    pub chapters: Vec<String>,
 }
 
 /// A project's Codex, over its store.
@@ -142,14 +216,26 @@ impl<'s> Codex<'s> {
         Ok(Self { store })
     }
 
-    /// Writes a page, replacing any at its path, and indexes it for search.
-    pub fn write(&self, page: &Page) -> Result<()> {
+    /// Writes a page as `by`, replacing any at its path, and indexes it for search. A writer may write
+    /// only under its own prefix ([`Writer::owns`]). A page with a [`Basis`] has its `as_of` set to the
+    /// fingerprint of those rows now, so a later read can say when they have changed.
+    pub fn write(&self, by: Writer, page: &Page) -> Result<()> {
         check_path(&page.path)?;
+        if !by.owns(&page.path) {
+            return Err(CodexError::NotYours {
+                writer: by.words(),
+                path: page.path.clone(),
+            });
+        }
+        let as_of = match page.basis {
+            Basis::None => page.as_of.clone(),
+            ref basis => Marks::new(self.store).mark(basis)?.unwrap_or_default(),
+        };
         for (name, value) in [
             ("title", &page.title),
             ("description", &page.description),
             ("run", &page.written_by_run),
-            ("as-of mark", &page.as_of),
+            ("as-of mark", &as_of),
         ] {
             if value.trim().is_empty() {
                 return Err(CodexError::EmptyField(name));
@@ -157,19 +243,20 @@ impl<'s> Codex<'s> {
         }
         self.store.db().tx(|tx| -> Result<()> {
             tx.exec(
-                "INSERT INTO codex_page (path, title, description, body_md, written_by_run, as_of)
-                 VALUES (?, ?, ?, ?, ?, ?)
+                "INSERT INTO codex_page (path, title, description, body_md, written_by_run, as_of, basis)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT (path) DO UPDATE SET title = excluded.title,
                      description = excluded.description, body_md = excluded.body_md,
                      written_by_run = excluded.written_by_run, as_of = excluded.as_of,
-                     written_at = datetime('now')",
+                     basis = excluded.basis, written_at = datetime('now')",
                 &[
                     page.path.as_str().into(),
                     page.title.as_str().into(),
                     page.description.as_str().into(),
                     page.body_md.as_str().into(),
                     page.written_by_run.as_str().into(),
-                    page.as_of.as_str().into(),
+                    as_of.as_str().into(),
+                    page.basis.to_text().into(),
                 ],
             )?;
             tx.exec(
@@ -189,36 +276,79 @@ impl<'s> Codex<'s> {
         })
     }
 
-    /// One page, or `None` when there is none at that path.
+    /// One page, or `None` when there is none at that path, marked stale when its rows have changed.
     pub fn page(&self, path: &str) -> Result<Option<Page>> {
         let rows = self.store.db().rows(
-            "SELECT path, title, description, body_md, written_by_run, as_of FROM codex_page WHERE path = ?",
+            "SELECT path, title, description, body_md, written_by_run, as_of, basis
+             FROM codex_page WHERE path = ?",
             &[path.into()],
         )?;
         let Some(r) = rows.first() else {
             return Ok(None);
         };
+        let basis = Basis::parse(r.text(6)?);
+        let as_of = r.text(5)?.to_string();
+        let stale = Marks::new(self.store).stale(&basis, &as_of)?;
         Ok(Some(Page {
             path: r.text(0)?.to_string(),
             title: r.text(1)?.to_string(),
             description: r.text(2)?.to_string(),
             body_md: r.text(3)?.to_string(),
             written_by_run: r.text(4)?.to_string(),
-            as_of: r.text(5)?.to_string(),
+            as_of,
+            basis,
+            stale,
         }))
     }
 
-    /// Every page, by path.
+    /// Every page, by path, each marked stale when its rows have changed.
     pub fn list(&self) -> Result<Vec<PageSummary>> {
+        let mut marks = Marks::new(self.store);
+        self.rows_listed()?
+            .into_iter()
+            .map(|(mut p, basis)| {
+                p.stale = marks.stale(&basis, &p.as_of)?;
+                Ok(p)
+            })
+            .collect()
+    }
+
+    /// Every page with its basis, by path, without the staleness check.
+    fn rows_listed(&self) -> Result<Vec<(PageSummary, Basis)>> {
         self.store
             .db()
             .rows(
-                "SELECT path, title, description, written_by_run, as_of FROM codex_page ORDER BY path",
+                "SELECT path, title, description, written_by_run, as_of, basis FROM codex_page ORDER BY path",
                 &[],
             )?
             .iter()
-            .map(summary_from)
+            .map(|r| Ok((summary_from(r)?, Basis::parse(r.text(5)?))))
             .collect()
+    }
+
+    /// Deletes the pages `by` owns that are not in `keep`, and returns how many it deleted. A writer
+    /// never deletes another writer's pages.
+    pub fn clear(&self, by: Writer, keep: &[String]) -> Result<usize> {
+        let gone: Vec<String> = self
+            .rows_listed()?
+            .into_iter()
+            .map(|(p, _)| p.path)
+            .filter(|p| by.owns(p) && !keep.contains(p))
+            .collect();
+        self.store.db().tx(|tx| -> Result<()> {
+            for path in &gone {
+                tx.exec(
+                    "DELETE FROM codex_page WHERE path = ?",
+                    &[path.as_str().into()],
+                )?;
+                tx.exec(
+                    "DELETE FROM codex_fts WHERE path = ?",
+                    &[path.as_str().into()],
+                )?;
+            }
+            Ok(())
+        })?;
+        Ok(gone.len())
     }
 
     /// Full-text search over titles, descriptions and bodies, best first. Each word of the query is
@@ -255,8 +385,9 @@ impl<'s> Codex<'s> {
     /// facts and pages always give the same bytes; every list stops at its budget and says what it left out.
     pub fn index(&self, facts: &CaseFacts) -> Result<String> {
         let pages: Vec<PageSummary> = self
-            .list()?
+            .rows_listed()?
             .into_iter()
+            .map(|(p, _)| p)
             .filter(|p| p.path != INDEX_PATH)
             .collect();
         let mut out = String::from(
@@ -323,6 +454,13 @@ impl<'s> Codex<'s> {
                 .collect::<Vec<_>>(),
             "No run failed.",
         );
+        out.push_str("\n## Chapters\n");
+        section(
+            &mut out,
+            "Chapters",
+            &facts.chapters,
+            "No chapters yet: the project has not been divided into parts.",
+        );
         out.push_str("\n## Pages\n");
         section(
             &mut out,
@@ -336,18 +474,32 @@ impl<'s> Codex<'s> {
         Ok(out)
     }
 
-    /// Builds the case index and writes it as the page `index.md`.
-    pub fn write_index(&self, facts: &CaseFacts, run: &str, as_of: &str) -> Result<Page> {
+    /// Builds the case index and writes it as the page `index.md`, the one page [`Writer::Index`]
+    /// owns. When the same rows give the same bytes, the page is left as it was, so a run that only
+    /// answers does not change it.
+    pub fn write_index(&self, facts: &CaseFacts, run: &str) -> Result<Page> {
+        let body = self.index(facts)?;
+        let mark = Marks::new(self.store)
+            .mark(&Basis::Index)?
+            .unwrap_or_default();
+        if let Some(old) = self.page(INDEX_PATH)?
+            && old.body_md == body
+            && old.as_of == mark
+        {
+            return Ok(old);
+        }
         let page = Page {
             path: INDEX_PATH.into(),
             title: "Case index".into(),
             description: "What the project holds and what is not known, built from its records."
                 .into(),
-            body_md: self.index(facts)?,
+            body_md: body,
             written_by_run: run.into(),
-            as_of: as_of.into(),
+            as_of: mark,
+            basis: Basis::Index,
+            stale: None,
         };
-        self.write(&page)?;
+        self.write(Writer::Index, &page)?;
         Ok(page)
     }
 }
@@ -391,7 +543,114 @@ fn summary_from(r: &Row) -> Result<PageSummary> {
         description: r.text(2)?.to_string(),
         written_by_run: r.text(3)?.to_string(),
         as_of: r.text(4)?.to_string(),
+        stale: None,
     })
+}
+
+/// The fingerprints of the rows pages are written from, read once per call and kept.
+struct Marks<'s> {
+    store: &'s ProjectStore,
+    graph: Option<String>,
+    documents: Option<HashMap<String, String>>,
+}
+
+impl<'s> Marks<'s> {
+    fn new(store: &'s ProjectStore) -> Self {
+        Marks {
+            store,
+            graph: None,
+            documents: None,
+        }
+    }
+
+    fn graph(&mut self) -> Result<String> {
+        if let Some(g) = &self.graph {
+            return Ok(g.clone());
+        }
+        let g = Graph::new(self.store)?.fingerprint()?;
+        self.graph = Some(g.clone());
+        Ok(g)
+    }
+
+    /// Each document's row as one string: what its source page states.
+    fn documents(&mut self) -> Result<&HashMap<String, String>> {
+        if self.documents.is_none() {
+            let rows = cc_ingest::documents(self.store)?
+                .into_iter()
+                .map(|d| {
+                    let row = format!(
+                        "{}\0{}\0{}\0{:?}\0{}\0{}",
+                        d.path,
+                        d.kind,
+                        d.sha256,
+                        d.state,
+                        d.problem.unwrap_or_default(),
+                        d.date.unwrap_or_default()
+                    );
+                    (d.id, row)
+                })
+                .collect();
+            self.documents = Some(rows);
+        }
+        Ok(self.documents.get_or_insert_with(HashMap::new))
+    }
+
+    /// The fingerprint of a basis's rows now, or `None` when they are gone (a document no longer listed).
+    fn mark(&mut self, basis: &Basis) -> Result<Option<String>> {
+        let mut h = Sha256::new();
+        match basis {
+            Basis::None => return Ok(None),
+            Basis::Graph => return self.graph().map(Some),
+            Basis::Document(id) => {
+                let Some(row) = self.documents()?.get(id).cloned() else {
+                    return Ok(None);
+                };
+                h.update(row.as_bytes());
+                h.update([1]);
+                h.update(self.graph()?.as_bytes());
+            }
+            Basis::Index => {
+                let mut docs: Vec<(String, String)> = self
+                    .documents()?
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                docs.sort();
+                for (id, row) in docs {
+                    h.update(id.as_bytes());
+                    h.update(row.as_bytes());
+                    h.update([1]);
+                }
+                h.update(self.graph()?.as_bytes());
+                for (p, _) in (Codex { store: self.store }).rows_listed()? {
+                    if p.path != INDEX_PATH {
+                        for part in [&p.path, &p.title, &p.description] {
+                            h.update(part.as_bytes());
+                            h.update([0]);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(Some(hex::encode(h.finalize())[..16].to_string()))
+    }
+
+    /// Plain words saying why a page written as of `as_of` from `basis` is out of date, if it is.
+    fn stale(&mut self, basis: &Basis, as_of: &str) -> Result<Option<String>> {
+        let words = match (basis, self.mark(basis)?) {
+            (Basis::None, _) => None,
+            (_, Some(now)) if now == as_of => None,
+            (Basis::Graph, _) => Some("The map has changed since this page was written."),
+            (Basis::Document(_), None) => Some("Its document is no longer in the project."),
+            (Basis::Document(_), Some(_)) => Some(
+                "Its document, or the map extracted from the documents, has changed since this page was written.",
+            ),
+            (Basis::Index, _) => Some(
+                "The project's documents, map or pages have changed since this index was built.",
+            ),
+        };
+        Ok(words.map(str::to_string))
+    }
 }
 
 #[cfg(test)]
