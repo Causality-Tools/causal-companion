@@ -340,3 +340,41 @@ fn dates_are_read_in_the_common_forms() {
         assert_eq!(parse_date(s).as_deref(), want, "{s}");
     }
 }
+
+#[test]
+fn the_walk_skips_links_and_deep_folders_and_never_writes_a_source() {
+    let f = folder();
+    let deep: String = (0..=MAX_DEPTH).map(|i| format!("d{i}/")).collect();
+    write(f.path(), &format!("{deep}too-deep.txt"), b"never read");
+    std::os::unix::fs::symlink(f.path().join("minutes.txt"), f.path().join("link.txt"))
+        .expect("link");
+    let hashes = |root: &Path| {
+        let mut files = Vec::new();
+        walk(root, root, 0, &mut files).expect("walk");
+        files
+            .iter()
+            .map(|(p, rel)| {
+                (
+                    rel.clone(),
+                    hex::encode(Sha256::digest(std::fs::read(p).expect("read"))),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = hashes(f.path());
+    assert!(
+        before
+            .iter()
+            .all(|(rel, _)| rel != "link.txt" && !rel.ends_with("too-deep.txt"))
+    );
+    {
+        let (_t, store) = temp_project("untouched").expect("project");
+        let report = map_folder(f.path(), &store, |_| {}).expect("map");
+        assert_eq!(report.files_seen, before.len());
+    }
+    assert_eq!(
+        hashes(f.path()),
+        before,
+        "mapping and dropping the project left every source as it was"
+    );
+}
