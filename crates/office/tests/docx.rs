@@ -1,0 +1,451 @@
+//! The Word writer and the anchor reader, tested on the package itself: every part parses, every
+//! relationship lands on a part, every part has a content type, and edits made to the XML of a written
+//! file produce each anchor state.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Cursor, Read, Write};
+
+use cc_catalogue::Catalogued;
+use cc_office::{
+    Anchor, AnchorState, DocumentDraft, EvidenceRef, OfficeError, Paragraph, Section, read_anchors,
+    write_docx,
+};
+use quick_xml::Reader;
+use quick_xml::events::Event;
+use zip::ZipArchive;
+use zip::write::SimpleFileOptions;
+
+const TRICKY: &str = "Costs < budget & \"quoted\" 'single' \u{2014} the café's \u{1F30D} line";
+
+fn anchor(id: &str, doc: &str) -> Anchor {
+    Anchor {
+        id: id.into(),
+        evidence: vec![EvidenceRef {
+            doc: doc.into(),
+            start: 10,
+            end: 40,
+            snippet_hash: format!("hash-of-{id}"),
+        }],
+    }
+}
+
+fn draft() -> DocumentDraft {
+    DocumentDraft {
+        title: "What led to the delay".into(),
+        sections: vec![
+            Section {
+                heading: "Cause".into(),
+                paragraphs: vec![
+                    Paragraph {
+                        text: "The supplier missed the March delivery.".into(),
+                        anchors: vec![anchor("a1", "doc-1")],
+                    },
+                    Paragraph {
+                        text: TRICKY.into(),
+                        anchors: vec![anchor("a2", "doc-2 & <more>")],
+                    },
+                    Paragraph {
+                        text: "A plain line with no claim.".into(),
+                        anchors: vec![],
+                    },
+                ],
+            },
+            Section {
+                heading: "Decision".into(),
+                paragraphs: vec![Paragraph {
+                    text: "The board decided to wait.\tThen it said so.\nIn writing.".into(),
+                    anchors: vec![anchor("a3", "doc-3"), anchor("a4", "doc-4")],
+                }],
+            },
+        ],
+    }
+}
+
+fn parts(docx: &[u8]) -> BTreeMap<String, String> {
+    let mut zip = ZipArchive::new(Cursor::new(docx)).expect("a zip");
+    let mut out = BTreeMap::new();
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i).expect("an entry");
+        let mut s = String::new();
+        f.read_to_string(&mut s).expect("text");
+        out.insert(f.name().expect("a name").into_owned(), s);
+    }
+    out
+}
+
+fn rezip(parts: &BTreeMap<String, String>) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, body) in parts {
+        zip.start_file(name.as_str(), SimpleFileOptions::default())
+            .expect("starts");
+        zip.write_all(body.as_bytes()).expect("writes");
+    }
+    zip.finish().expect("finishes").into_inner()
+}
+
+/// Rewrites one part of a written file.
+fn edited(docx: &[u8], part: &str, f: impl FnOnce(&str) -> String) -> Vec<u8> {
+    let mut p = parts(docx);
+    let body = f(&p[part]);
+    p.insert(part.to_string(), body);
+    rezip(&p)
+}
+
+/// Parses a whole part; returns each element's (name, attributes) in order.
+fn elements(xml: &str) -> Vec<(String, BTreeMap<String, String>)> {
+    let mut r = Reader::from_str(xml);
+    let mut out = Vec::new();
+    loop {
+        match r.read_event().expect("the XML parses") {
+            Event::Start(e) | Event::Empty(e) => {
+                let attrs = e
+                    .attributes()
+                    .map(|a| {
+                        let a = a.expect("an attribute");
+                        (
+                            a.key.into_inner().to_string(),
+                            a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                                .expect("a value")
+                                .into_owned(),
+                        )
+                    })
+                    .collect();
+                out.push((e.name().into_inner().to_string(), attrs));
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The document's text: each paragraph's `w:t`, `w:tab` and `w:br`, one line per paragraph.
+fn document_text(xml: &str) -> Vec<String> {
+    let mut r = Reader::from_str(xml);
+    let (mut lines, mut line, mut in_t) = (Vec::new(), String::new(), false);
+    loop {
+        match r.read_event().expect("parses") {
+            Event::Start(e) if e.name().into_inner() == "w:t" => in_t = true,
+            Event::End(e) if e.name().into_inner() == "w:t" => in_t = false,
+            Event::Empty(e) if e.name().into_inner() == "w:tab" => line.push('\t'),
+            Event::Empty(e) if e.name().into_inner() == "w:br" => line.push('\n'),
+            Event::End(e) if e.name().into_inner() == "w:p" => {
+                lines.push(std::mem::take(&mut line))
+            }
+            Event::Text(t) if in_t => line.push_str(&t.xml10_content()),
+            Event::GeneralRef(g) if in_t => match g.resolve_char_ref().expect("a char") {
+                Some(c) => line.push(c),
+                None => line.push_str(
+                    quick_xml::escape::resolve_predefined_entity(&g.into_inner()).expect("known"),
+                ),
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    lines
+}
+
+#[test]
+fn the_package_has_every_part_and_every_part_parses() {
+    let docx = write_docx(&draft(), None).expect("writes");
+    let p = parts(&docx);
+    let names: BTreeSet<&str> = p.keys().map(String::as_str).collect();
+    for want in [
+        "[Content_Types].xml",
+        "_rels/.rels",
+        "word/document.xml",
+        "word/styles.xml",
+        "word/settings.xml",
+        "word/_rels/document.xml.rels",
+        "docProps/core.xml",
+        "docProps/app.xml",
+        "customXml/causal-companion-citations.xml",
+        "customXml/itemProps1.xml",
+        "customXml/_rels/causal-companion-citations.xml.rels",
+    ] {
+        assert!(names.contains(want), "missing {want}");
+    }
+    for body in p.values() {
+        assert!(!elements(body).is_empty());
+    }
+}
+
+#[test]
+fn every_relationship_lands_on_a_part_and_every_part_has_a_content_type() {
+    let p = parts(&write_docx(&draft(), None).expect("writes"));
+    let types = elements(&p["[Content_Types].xml"]);
+    let defaults: BTreeSet<&str> = types
+        .iter()
+        .filter(|(n, _)| n == "Default")
+        .map(|(_, a)| a["Extension"].as_str())
+        .collect();
+    let overrides: BTreeSet<&str> = types
+        .iter()
+        .filter(|(n, _)| n == "Override")
+        .map(|(_, a)| a["PartName"].trim_start_matches('/'))
+        .collect();
+    for name in p.keys() {
+        let ext = name.rsplit('.').next().unwrap_or("");
+        assert!(
+            overrides.contains(name.as_str()) || defaults.contains(ext),
+            "{name} has no content type"
+        );
+    }
+    for o in &overrides {
+        assert!(p.contains_key(*o), "content type for a missing part {o}");
+    }
+    let mut seen = Vec::new();
+    for (rels, body) in p.iter().filter(|(n, _)| n.ends_with(".rels")) {
+        // `a/_rels/b.xml.rels` describes `a/b.xml`; its targets are relative to `a/`.
+        let base = rels.split("_rels/").next().unwrap_or("");
+        for (_, a) in elements(body).iter().filter(|(n, _)| n == "Relationship") {
+            let mut path: Vec<&str> = base.split('/').filter(|s| !s.is_empty()).collect();
+            for seg in a["Target"].split('/') {
+                match seg {
+                    ".." => {
+                        path.pop();
+                    }
+                    s => path.push(s),
+                }
+            }
+            let target = path.join("/");
+            assert!(p.contains_key(&target), "{rels} points at missing {target}");
+            seen.push(target);
+        }
+    }
+    assert!(seen.contains(&"customXml/causal-companion-citations.xml".to_string()));
+    assert!(seen.contains(&"customXml/itemProps1.xml".to_string()));
+}
+
+#[test]
+fn the_title_headings_and_paragraphs_are_written_in_order_with_their_styles() {
+    let p = parts(&write_docx(&draft(), None).expect("writes"));
+    let text = document_text(&p["word/document.xml"]);
+    assert_eq!(
+        text,
+        vec![
+            "What led to the delay",
+            "Cause",
+            "The supplier missed the March delivery.",
+            TRICKY,
+            "A plain line with no claim.",
+            "Decision",
+            "The board decided to wait.\tThen it said so.\nIn writing.",
+        ]
+    );
+    let styles: Vec<String> = elements(&p["word/document.xml"])
+        .into_iter()
+        .filter(|(n, _)| n == "w:pStyle")
+        .map(|(_, a)| a["w:val"].clone())
+        .collect();
+    assert_eq!(styles, ["Title", "Heading1", "Heading1"]);
+    let defined: BTreeSet<String> = elements(&p["word/styles.xml"])
+        .into_iter()
+        .filter(|(n, _)| n == "w:style")
+        .map(|(_, a)| a["w:styleId"].clone())
+        .collect();
+    for s in ["Normal", "Title", "Heading1", "Heading2"] {
+        assert!(defined.contains(s), "style {s} is not defined");
+    }
+}
+
+#[test]
+fn each_claim_is_wrapped_in_a_hidden_bookmark_and_mapped_to_its_evidence() {
+    let p = parts(&write_docx(&draft(), None).expect("writes"));
+    let doc = elements(&p["word/document.xml"]);
+    let starts: Vec<&str> = doc
+        .iter()
+        .filter(|(n, _)| n == "w:bookmarkStart")
+        .map(|(_, a)| a["w:name"].as_str())
+        .collect();
+    assert_eq!(starts, ["_cc_1", "_cc_2", "_cc_3", "_cc_4"]);
+    let ends = doc.iter().filter(|(n, _)| n == "w:bookmarkEnd").count();
+    assert_eq!(ends, 4);
+    let map = elements(&p["customXml/causal-companion-citations.xml"]);
+    let anchors: Vec<(&str, &str)> = map
+        .iter()
+        .filter(|(n, _)| n == "anchor")
+        .map(|(_, a)| (a["id"].as_str(), a["bookmark"].as_str()))
+        .collect();
+    assert_eq!(
+        anchors,
+        [
+            ("a1", "_cc_1"),
+            ("a2", "_cc_2"),
+            ("a3", "_cc_3"),
+            ("a4", "_cc_4")
+        ]
+    );
+    let docs: Vec<&str> = map
+        .iter()
+        .filter(|(n, _)| n == "evidence")
+        .map(|(_, a)| a["doc"].as_str())
+        .collect();
+    assert_eq!(docs, ["doc-1", "doc-2 & <more>", "doc-3", "doc-4"]);
+    // The map holds no document text, only hashes.
+    assert!(!p["customXml/causal-companion-citations.xml"].contains("supplier"));
+}
+
+#[test]
+fn a_file_just_written_reads_back_with_every_anchor_standing() {
+    let docx = write_docx(&draft(), None).expect("writes");
+    let states = read_anchors(&docx).expect("reads");
+    let ids = ["a1", "a2", "a3", "a4"];
+    assert_eq!(
+        states,
+        ids.map(|id| AnchorState::Standing { id: id.into() })
+    );
+}
+
+#[test]
+fn the_same_draft_writes_the_same_bytes() {
+    assert_eq!(write_docx(&draft(), None), write_docx(&draft(), None));
+}
+
+#[test]
+fn changed_text_inside_a_bookmark_reads_as_edited() {
+    let docx = write_docx(&draft(), None).expect("writes");
+    let changed = edited(&docx, "word/document.xml", |x| {
+        x.replace("March delivery", "April delivery")
+    });
+    let states = read_anchors(&changed).expect("reads");
+    assert_eq!(states[0], AnchorState::Edited { id: "a1".into() });
+    assert_eq!(states[1], AnchorState::Standing { id: "a2".into() });
+}
+
+#[test]
+fn a_deleted_bookmark_reads_as_gone() {
+    let docx = write_docx(&draft(), None).expect("writes");
+    let changed = edited(&docx, "word/document.xml", |x| {
+        x.replace(r#"<w:bookmarkStart w:id="2" w:name="_cc_2"/>"#, "")
+            .replace(r#"<w:bookmarkEnd w:id="2"/>"#, "")
+    });
+    let states = read_anchors(&changed).expect("reads");
+    assert_eq!(states[1], AnchorState::Gone { id: "a2".into() });
+    assert_eq!(states[0], AnchorState::Standing { id: "a1".into() });
+}
+
+#[test]
+fn a_bookmark_whose_end_was_lost_is_not_vouched_for() {
+    let docx = write_docx(&draft(), None).expect("writes");
+    let changed = edited(&docx, "word/document.xml", |x| {
+        x.replace(r#"<w:bookmarkEnd w:id="1"/>"#, "")
+    });
+    let states = read_anchors(&changed).expect("reads");
+    assert_eq!(states[0], AnchorState::Edited { id: "a1".into() });
+}
+
+#[test]
+fn what_word_does_on_save_leaves_an_unchanged_claim_standing() {
+    // Word renumbers bookmark ids, splits runs, adds proofing marks, can stretch a bookmark past the
+    // paragraph mark, writes character references, and renames custom XML parts to item<n>.xml.
+    let docx = write_docx(&draft(), None).expect("writes");
+    let mut p = parts(&docx);
+    let doc = p["word/document.xml"]
+        .replace(r#"w:id="1""#, r#"w:id="17""#)
+        .replace(
+            "The supplier missed the March delivery.",
+            r#"The supplier </w:t></w:r><w:proofErr w:type="spellStart"/><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">missed the March</w:t></w:r><w:r><w:t xml:space="preserve"> deliv&#101;ry."#,
+        )
+        .replace(
+            r#"<w:bookmarkEnd w:id="17"/></w:p><w:p>"#,
+            r#"</w:p><w:p><w:bookmarkEnd w:id="17"/>"#,
+        );
+    p.insert("word/document.xml".into(), doc);
+    let map = p
+        .remove("customXml/causal-companion-citations.xml")
+        .expect("map");
+    p.insert("customXml/item1.xml".into(), map);
+    let states = read_anchors(&rezip(&p)).expect("reads");
+    assert_eq!(states[0], AnchorState::Standing { id: "a1".into() });
+    assert!(
+        states
+            .iter()
+            .all(|s| matches!(s, AnchorState::Standing { .. }))
+    );
+}
+
+#[test]
+fn several_anchors_on_one_paragraph_share_its_text() {
+    let docx = write_docx(&draft(), None).expect("writes");
+    let changed = edited(&docx, "word/document.xml", |x| {
+        x.replace("In writing.", "In writing, later.")
+    });
+    let states = read_anchors(&changed).expect("reads");
+    assert_eq!(states[2], AnchorState::Edited { id: "a3".into() });
+    assert_eq!(states[3], AnchorState::Edited { id: "a4".into() });
+}
+
+#[test]
+fn a_file_that_is_not_word_is_refused_in_plain_words() {
+    assert_eq!(read_anchors(b"not a zip"), Err(OfficeError::NotAWordFile));
+    let docx = write_docx(&draft(), None).expect("writes");
+    let deck = edited(&docx, "[Content_Types].xml", |x| {
+        x.replace(
+            "wordprocessingml.document.main",
+            "presentationml.presentation.main",
+        )
+    });
+    assert_eq!(read_anchors(&deck), Err(OfficeError::NotAWordFile));
+    let mut p = parts(&docx);
+    p.remove("word/document.xml");
+    assert_eq!(read_anchors(&rezip(&p)), Err(OfficeError::NotAWordFile));
+}
+
+#[test]
+fn a_word_file_without_the_map_or_with_damaged_xml_says_so() {
+    let docx = write_docx(&draft(), None).expect("writes");
+    let mut p = parts(&docx);
+    p.remove("customXml/causal-companion-citations.xml");
+    let e = read_anchors(&rezip(&p)).expect_err("no map");
+    assert_eq!(e, OfficeError::NoAnchorMap);
+    assert_eq!(e.entry().problem, "office/no-anchor-map");
+
+    let broken = edited(&docx, "word/document.xml", |x| x.replace("</w:body>", ""));
+    assert_eq!(
+        read_anchors(&broken),
+        Err(OfficeError::Damaged {
+            part: "word/document.xml".into()
+        })
+    );
+    let broken_map = edited(&docx, "customXml/causal-companion-citations.xml", |x| {
+        x.replace(" bookmark=\"_cc_1\"", "")
+    });
+    assert!(matches!(
+        read_anchors(&broken_map),
+        Err(OfficeError::Damaged { .. })
+    ));
+}
+
+#[test]
+fn a_template_is_refused_for_now_and_a_malformed_anchor_is_never_written() {
+    assert_eq!(
+        write_docx(&draft(), Some(b"template")),
+        Err(OfficeError::TemplateNotYetSupported)
+    );
+    let mut d = draft();
+    d.sections[0].paragraphs[0].anchors[0].id = "a\u{7}1".into();
+    assert_eq!(
+        write_docx(&d, None),
+        Err(OfficeError::BadAnchor {
+            id: "a\u{7}1".into()
+        })
+    );
+}
+
+#[test]
+fn a_draft_with_no_anchors_reads_back_with_none() {
+    let d = DocumentDraft {
+        title: String::new(),
+        sections: vec![Section {
+            heading: "Notes".into(),
+            paragraphs: vec![Paragraph {
+                text: "Nothing to cite.".into(),
+                anchors: vec![],
+            }],
+        }],
+    };
+    let docx = write_docx(&d, None).expect("writes");
+    assert_eq!(read_anchors(&docx), Ok(vec![]));
+}

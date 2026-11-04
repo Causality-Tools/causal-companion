@@ -13,6 +13,10 @@ workspace = true
 [dependencies]
 serde.workspace = true
 thiserror.workspace = true
+sha2.workspace = true
+hex.workspace = true
+zip.workspace = true
+quick-xml.workspace = true
 cc-catalogue = { path = "../catalogue" }
 
 [dev-dependencies]

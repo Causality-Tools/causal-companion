@@ -14,6 +14,10 @@ use std::collections::BTreeSet;
 use cc_catalogue::{Catalogued, Entry};
 use serde::{Deserialize, Serialize};
 
+mod docx;
+
+pub use docx::{read_anchors, write_docx};
+
 /// A document the agent writes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentDraft {
@@ -33,7 +37,8 @@ pub struct Paragraph {
     pub anchors: Vec<Anchor>,
 }
 
-/// Ties a claim's text to its evidence. Its id is the bookmark's name and is unique in the document.
+/// Ties a claim's text to its evidence. Its id is unique in the document; in Word the map ties it to the
+/// hidden bookmark `_cc_<n>` that wraps the claim, so any id can be used, whatever Word allows in a name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Anchor {
     pub id: String,
@@ -109,6 +114,10 @@ pub enum OfficeError {
     BadAnchor { id: String },
     #[error("the file has no anchor map")]
     NoAnchorMap,
+    #[error("writing into a template is not supported yet")]
+    TemplateNotYetSupported,
+    #[error("the document could not be put together: {part}")]
+    NotWritten { part: String },
 }
 
 impl Catalogued for OfficeError {
@@ -140,6 +149,18 @@ impl Catalogued for OfficeError {
                 "office/no-anchor-map",
                 "This document has no citations the app can follow: it was not written here, or its citations were removed.",
                 "Its claims cannot be checked against their sources. Ask the agent to draft it again to get them back.",
+            ),
+            OfficeError::TemplateNotYetSupported => Entry::new(
+                "office/template-not-yet-supported",
+                "Writing into a template is not ready yet, so the document was not written.",
+                "Write it without a template for now: it will have plain headings and text.",
+            ),
+            OfficeError::NotWritten { part } => Entry::new(
+                "office/not-written",
+                format!(
+                    "The Word document could not be put together ({part}), so nothing was written."
+                ),
+                "Try again. If it happens again, ask the agent to write the draft afresh.",
             ),
         }
     }
@@ -201,6 +222,27 @@ mod tests {
         assert_eq!(
             e.words(),
             "This file is not a Word document. Choose a .docx file."
+        );
+    }
+
+    #[test]
+    fn a_refused_template_and_an_unwritten_document_read_in_plain_words() {
+        let t = OfficeError::TemplateNotYetSupported.entry();
+        assert_eq!(t.problem, "office/template-not-yet-supported");
+        assert_eq!(
+            t.words(),
+            "Writing into a template is not ready yet, so the document was not written. \
+             Write it without a template for now: it will have plain headings and text."
+        );
+        let w = OfficeError::NotWritten {
+            part: "word/document.xml".into(),
+        }
+        .entry();
+        assert_eq!(w.problem, "office/not-written");
+        assert_eq!(
+            w.words(),
+            "The Word document could not be put together (word/document.xml), so nothing was written. \
+             Try again. If it happens again, ask the agent to write the draft afresh."
         );
     }
 }
