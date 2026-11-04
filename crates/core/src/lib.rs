@@ -15,10 +15,11 @@ mod error;
 mod handle;
 mod ledger;
 mod run;
+mod turn;
 
 pub use delivery::{
-    Claim, ClaimCheck, Delivery, DraftSection, Problem, Unsupported, Verification,
-    final_answer_schema, final_document_schema, verify,
+    Claim, ClaimCheck, Delivery, DraftSection, Dropped, Problem, Unsupported, Verification,
+    drop_unsupported, final_answer_schema, final_document_schema, verify,
 };
 pub use effect::{
     Effect, EffectId, EffectResult, Ending, Failure, Frame, Meter, ModelReply, NO_REASON,
@@ -28,9 +29,10 @@ pub use error::CoreError;
 pub use handle::{BookRow, Handle, HandleBook, HandleKind, Written};
 pub use ledger::Ledger;
 pub use run::{
-    Budget, Ceiling, Material, Next, Outcome, Run, RunInput, RunLog, Task, TaskKind, Turn,
+    Budget, Ceiling, Limits, Material, Next, Outcome, Run, RunInput, RunLog, Task, TaskKind, Turn,
     render_output, replay,
 };
+pub use turn::{AskedCall, ToolOffer, delivery_step, turn_schema};
 
 #[cfg(test)]
 mod tests;

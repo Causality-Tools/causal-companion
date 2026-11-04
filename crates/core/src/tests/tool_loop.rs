@@ -1,0 +1,313 @@
+//! The demo's critical path: read tools over two rounds, a delivery, the verifier, one repair round in
+//! which one claim is repaired and one is not, and the outcome with that claim as a caveat.
+
+use serde_json::{Value, json};
+
+use super::{drive, drive_with, input};
+use crate::*;
+
+fn offer(name: &str, arg: &str) -> ToolOffer {
+    ToolOffer {
+        name: name.into(),
+        description: format!("Reads the graph by {arg}."),
+        schema: json!({
+            "type": "object",
+            "properties": { arg: { "type": "string" } },
+            "required": [arg],
+            "additionalProperties": false
+        }),
+    }
+}
+
+fn demo_input() -> RunInput {
+    let mut i = RunInput::new(
+        TaskKind::Answer,
+        "What led to the delay, and who decided it?",
+    );
+    i.material = vec![Material {
+        kind: HandleKind::Page,
+        key: "reference/overview.md".into(),
+        text: "An overview of the project.".into(),
+    }];
+    i.tools = vec![
+        offer("resolve", "name"),
+        offer("neighbourhood", "node"),
+        offer("evidence", "edge"),
+    ];
+    i
+}
+
+fn shown(kind: HandleKind, key: &str) -> Shown {
+    Shown {
+        kind,
+        key: key.into(),
+    }
+}
+
+/// The scripted read tools: what each shows, by key, as the graph would.
+fn tools(name: &str, _args: &Value) -> ToolOutput {
+    let (text, shown) = match name {
+        "resolve" => ("{0} the delay", vec![shown(HandleKind::Node, "n-delay")]),
+        "neighbourhood" => (
+            "{0} missed delivery --CAUSED--> {1} the delay ({2}), quoted in {3}\n{4} the board --DECIDED--> {1} ({5})",
+            vec![
+                shown(HandleKind::Node, "n-miss"),
+                shown(HandleKind::Node, "n-delay"),
+                shown(HandleKind::Edge, "n-miss|CAUSED|n-delay"),
+                shown(HandleKind::Evidence, "doc-1:10-40"),
+                shown(HandleKind::Node, "n-board"),
+                shown(HandleKind::Edge, "n-board|DECIDED|n-delay"),
+            ],
+        ),
+        "evidence" => (
+            "{0}: \"The board chose to wait for the parts.\"",
+            vec![shown(HandleKind::Evidence, "doc-2:5-44")],
+        ),
+        _ => ("", vec![]),
+    };
+    ToolOutput {
+        text: text.into(),
+        shown,
+        meter: Meter::default(),
+    }
+}
+
+const ROUND_1: &str = r#"{"step":"call_tools","calls":[{"name":"resolve","args":{"name":"the delay"},"why":"find the delay"}]}"#;
+const ROUND_2: &str = r#"{"step":"call_tools","calls":[{"name":"neighbourhood","args":{"node":"N1"},"why":"what led to it"},{"name":"guess","args":{},"why":"a hunch"}]}"#;
+const FIRST: &str = r#"{"step":"final_answer","claims":[
+  {"text":"The missed delivery caused the delay.","cites":["E1","ev_1"]},
+  {"text":"The board decided to wait.","cites":["ev_9"]},
+  {"text":"It was raining.","cites":["P1"]}],"caveats":[]}"#;
+const REPAIR_CALL: &str = r#"{"step":"call_tools","calls":[{"name":"evidence","args":{"edge":"E2"},"why":"who decided"}]}"#;
+const SECOND: &str = r#"{"step":"final_answer","claims":[
+  {"text":"The missed delivery caused the delay.","cites":["E1","ev_1"]},
+  {"text":"The board decided to wait.","cites":["E2","ev_2"]},
+  {"text":"It was raining.","cites":["P1"]}],"caveats":[]}"#;
+
+fn demo() -> RunLog {
+    drive_with(
+        demo_input(),
+        &[ROUND_1, ROUND_2, FIRST, REPAIR_CALL, SECOND],
+        tools,
+    )
+}
+
+fn prompts(log: &RunLog) -> Vec<(String, Value)> {
+    log.turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Model { prompt, schema, .. } => {
+                Some((prompt.clone(), schema.clone().unwrap_or_default()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn two_tool_rounds_a_delivery_and_one_repair_end_with_the_unbacked_claim_as_a_caveat() {
+    let log = demo();
+    let Some(Outcome::Delivered {
+        delivery,
+        verification,
+        dropped,
+        cut_short,
+    }) = &log.outcome
+    else {
+        panic!("expected a delivery, got {:?}", log.outcome);
+    };
+    let texts: Vec<&str> = delivery.claims().iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "The missed delivery caused the delay.",
+            "The board decided to wait."
+        ]
+    );
+    assert!(verification.verified);
+    assert_eq!(*cut_short, None);
+    assert_eq!(dropped.len(), 1);
+    assert_eq!(
+        delivery.caveats(),
+        [
+            "Left out because nothing read backs it (it cited a Codex page, which orients but is not evidence): It was raining."
+        ]
+    );
+    assert_eq!(
+        log.outcome.as_ref().map(Outcome::words).unwrap_or_default(),
+        "Done. One claim was left out because nothing read backs it; it is listed as a caveat."
+    );
+}
+
+#[test]
+fn every_prompt_differs_shows_handles_never_keys_and_carries_its_corrections() {
+    let log = demo();
+    let p = prompts(&log);
+    assert_eq!(p.len(), 5);
+    for (i, (a, _)) in p.iter().enumerate() {
+        assert!(!a.contains("n-miss|CAUSED"), "prompt {i} shows a raw key");
+        for (b, _) in &p[i + 1..] {
+            assert_ne!(a, b, "the same prompt was asked twice");
+        }
+    }
+    assert!(
+        p[0].0
+            .starts_with("Tools you may call:\n- resolve: Reads the graph by name.")
+    );
+    assert!(
+        p[1].0
+            .contains("resolve({\"name\":\"the delay\"}):\nN1 the delay")
+    );
+    assert!(
+        p[2].0
+            .contains("N2 missed delivery --CAUSED--> N1 the delay (E1), quoted in ev_1")
+    );
+    assert!(
+        p[2].0
+            .contains("There is no tool called guess; use one from the list you were given.")
+    );
+    let repair = &p[3].0;
+    assert!(repair.contains(
+        "- Claim 2, \"The board decided to wait.\", cited ev_9: it cited a source the run was never shown."
+    ));
+    assert!(repair.contains(
+        "- Claim 3, \"It was raining.\", cited P1: it cited a Codex page, which orients but is not evidence."
+    ));
+    assert!(repair.contains("Tool rounds left: 1"));
+    // The repair's one tool round is spent: the last step may only deliver.
+    assert!(
+        p[4].0
+            .contains("No more tool calls: write final_answer now from what you have.")
+    );
+    assert_eq!(
+        p[4].1["properties"]["step"]["enum"],
+        json!(["final_answer"])
+    );
+    assert_eq!(
+        p[0].1["properties"]["step"]["enum"],
+        json!(["call_tools", "final_answer"])
+    );
+}
+
+#[test]
+fn the_loop_streams_its_steps_and_records_each_calls_reason() {
+    let log = demo();
+    let effects: Vec<&Effect> = log.turns.iter().flat_map(|t| t.effects.iter()).collect();
+    let started: Vec<&str> = effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Emit(Frame::StepStarted { words, .. }) => Some(words.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        started,
+        [
+            "Looking into it",
+            "Using resolve",
+            "Looking into it",
+            "Using neighbourhood",
+            "Looking into it",
+            "Checking every source",
+            "Repairing the claims nothing backed",
+            "Using evidence",
+            "Repairing the claims nothing backed",
+            "Checking every source",
+        ]
+    );
+    let verified = effects
+        .iter()
+        .filter(|e| matches!(e, Effect::Emit(Frame::Verified { .. })))
+        .count();
+    assert_eq!(verified, 2);
+    let reasons: Vec<&str> = effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Record(r) if r.operation == Operation::Read => Some(r.reason.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reasons, ["find the delay", "what led to it", "who decided"]);
+    let asked: Vec<&Value> = effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Tool { args, .. } => Some(args),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked[1], &json!({"node": "N1"}));
+}
+
+#[test]
+fn the_longer_run_is_deterministic_and_its_log_replays_from_json() {
+    let (a, b) = (demo(), demo());
+    let ja = serde_json::to_string(&a).expect("the log serialises");
+    assert_eq!(ja, serde_json::to_string(&b).expect("the log serialises"));
+    let back: RunLog = serde_json::from_str(&ja).expect("the log reads back");
+    assert_eq!(back, a);
+    assert_eq!(replay(&back), Ok(a.outcome.clone().expect("an outcome")));
+}
+
+#[test]
+fn a_repair_cut_short_by_a_ceiling_returns_the_first_delivery_as_checked() {
+    let mut i = input(TaskKind::Answer);
+    i.budget.calls = 1;
+    let bad = r#"{"claims":[{"text":"Backed.","cites":["ev_1"]},{"text":"Not backed.","cites":["ev_9"]}],"caveats":[]}"#;
+    let log = drive(i, &[bad]);
+    let Some(Outcome::Delivered {
+        delivery,
+        dropped,
+        cut_short,
+        ..
+    }) = &log.outcome
+    else {
+        panic!("expected a delivery, got {:?}", log.outcome);
+    };
+    assert_eq!(*cut_short, Some(Ceiling::Calls));
+    assert_eq!(delivery.claims().len(), 1);
+    assert_eq!(dropped[0].claim.text, "Not backed.");
+    assert!(delivery.caveats().iter().any(|c| c
+        == "The run used all its model calls before it could repair this answer, so it is the first answer, as checked."));
+    assert!(
+        log.outcome
+            .as_ref()
+            .map(Outcome::words)
+            .unwrap_or_default()
+            .starts_with(
+                "Done, but the run used all its model calls before it could repair its answer."
+            )
+    );
+}
+
+#[test]
+fn a_ceiling_before_any_delivery_ends_over_budget_with_none() {
+    let mut i = demo_input();
+    i.budget.calls = 1;
+    let log = drive_with(i, &[ROUND_1], tools);
+    assert!(matches!(
+        log.outcome,
+        Some(Outcome::OverBudget {
+            ceiling: Ceiling::Calls,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn calls_past_the_cap_in_a_round_do_not_run_and_the_model_is_told() {
+    let mut i = demo_input();
+    i.limits.calls_per_round = 1;
+    let two = r#"{"step":"call_tools","calls":[{"name":"resolve","args":{"name":"a"},"why":"a"},{"name":"resolve","args":{"name":"b"},"why":"b"}]}"#;
+    let log = drive_with(i, &[two, SECOND], tools);
+    let calls = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter(|e| matches!(e, Effect::Tool { .. }))
+        .count();
+    assert_eq!(calls, 1);
+    assert!(prompts(&log)[1].0.contains(
+        "Only the first 1 calls ran; ask for the others in the next step if you still need them."
+    ));
+}

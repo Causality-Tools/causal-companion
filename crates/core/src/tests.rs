@@ -28,6 +28,8 @@ fn input(kind: TaskKind) -> RunInput {
                 text: "An overview of the project.".into(),
             },
         ],
+        tools: vec![],
+        limits: Limits::default(),
     }
 }
 
@@ -51,6 +53,19 @@ fn model_id(effects: &[Effect]) -> EffectId {
 
 /// Drives a run, answering each model effect with the next scripted reply; returns the log.
 fn drive(input: RunInput, replies: &[&str]) -> RunLog {
+    drive_with(input, replies, |_, _| ToolOutput {
+        text: String::new(),
+        shown: vec![],
+        meter: Meter::default(),
+    })
+}
+
+/// As [`drive`], answering each tool effect with `tool(name, args)`.
+fn drive_with(
+    input: RunInput,
+    replies: &[&str],
+    tool: impl Fn(&str, &serde_json::Value) -> ToolOutput,
+) -> RunLog {
     let mut run = Run::start(input.clone());
     let mut log = RunLog::new(input);
     let mut replies = replies.iter();
@@ -63,8 +78,16 @@ fn drive(input: RunInput, replies: &[&str]) -> RunLog {
             Next::Effects(effects) => {
                 let results: Vec<EffectResult> = effects
                     .iter()
-                    .filter_map(Effect::id)
-                    .map(|id| reply(id, replies.next().copied().unwrap_or("{}")))
+                    .filter_map(|e| match e {
+                        Effect::Model { id, .. } => {
+                            Some(reply(*id, replies.next().copied().unwrap_or("{}")))
+                        }
+                        Effect::Tool { id, name, args } => Some(EffectResult::Tool {
+                            id: *id,
+                            output: tool(name, args),
+                        }),
+                        Effect::Emit(_) | Effect::Record(_) => None,
+                    })
                     .collect();
                 run.feed(results.clone());
                 log.turns.push(Turn { effects, results });
@@ -112,20 +135,21 @@ fn a_replay_that_asks_other_effects_is_refused() {
 }
 
 #[test]
-fn a_claim_citing_a_codex_page_or_an_unseen_handle_is_not_verified() {
+fn a_claim_citing_a_codex_page_or_an_unseen_handle_is_dropped_after_the_repair() {
     let bad = r#"{"claims":[{"text":"Overview says so.","cites":["P1"]},{"text":"Also this.","cites":["ev_7"]}],"caveats":[]}"#;
-    let log = drive(input(TaskKind::Answer), &[bad]);
-    let Some(Outcome::Delivered { verification, .. }) = &log.outcome else {
+    let log = drive(input(TaskKind::Answer), &[bad, bad]);
+    let Some(Outcome::Delivered {
+        delivery, dropped, ..
+    }) = &log.outcome
+    else {
         panic!("expected a delivery");
     };
-    assert!(!verification.verified);
+    assert!(delivery.claims().is_empty());
+    assert_eq!(dropped[0].problems[0].why, Unsupported::CodexPage);
+    assert_eq!(dropped[1].problems[0].why, Unsupported::NotShown);
     assert_eq!(
-        verification.claims[0].problems[0].why,
-        Unsupported::CodexPage
-    );
-    assert_eq!(
-        verification.claims[1].problems[0].why,
-        Unsupported::NotShown
+        delivery.caveats()[1],
+        "Left out because nothing read backs it (it cited a source the run was never shown): Also this."
     );
 }
 
@@ -161,7 +185,8 @@ fn a_draft_run_delivers_a_document() {
         log.outcome,
         Some(Outcome::Delivered {
             delivery: Delivery::Document { .. },
-            ref verification
+            ref verification,
+            ..
         }) if verification.verified
     ));
 }
@@ -247,3 +272,5 @@ fn a_step_with_no_reason_records_no_reason_given() {
     assert_eq!(r.reason, NO_REASON);
     assert_eq!(r.after, Some(1));
 }
+
+mod tool_loop;

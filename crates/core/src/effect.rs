@@ -43,7 +43,7 @@ impl Operation {
             Operation::Route => "Choosing how to work",
             Operation::Plan => "Planning",
             Operation::Read => "Reading",
-            Operation::Investigate => "Looking into the gaps",
+            Operation::Investigate => "Looking into it",
             Operation::Act => "Acting",
             Operation::Deliver => "Writing the answer",
             Operation::Verify => "Checking every source",

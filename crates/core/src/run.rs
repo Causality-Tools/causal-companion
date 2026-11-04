@@ -1,26 +1,32 @@
 //! A run: the state machine that asks effects and is fed their results, and its replayable log.
 //!
-//! This is the minimal machine: a delivery step (one model call with the delivery's schema, one retry
-//! with the validator's words), the verifier, and the outcome. Orient, route, plan, read, investigate,
-//! act and the repair round come next, behind the same `start`, `next` and `feed`.
+//! The machine, in the order its operations apply: the budget; model steps that either call read tools
+//! (rounds capped, calls per round capped, bad calls answered with a correction) or deliver; the
+//! verifier; one repair round naming each dropped claim; and the outcome, where a claim still not
+//! backed becomes a caveat. Orient, route, plan and reading in parts come next, behind the same
+//! `start`, `next` and `feed`.
 
 use serde::{Deserialize, Serialize};
 
 use cc_catalogue::Catalogued;
 
-use crate::delivery::{Delivery, Verification, final_answer_schema, final_document_schema, verify};
+use crate::delivery::{Delivery, Dropped, Verification, drop_unsupported, verify};
 use crate::effect::{
     Effect, EffectId, EffectResult, Failure, Frame, Meter, Operation, Role, StepRecord, ToolOutput,
 };
 use crate::error::CoreError;
 use crate::handle::{HandleBook, HandleKind};
 use crate::ledger::Ledger;
+use crate::turn::{
+    AskedCall, Reply, ToolOffer, check_call, delivery_step, parse_reply, turn_schema,
+};
 
 const ANSWER_SYSTEM: &str = include_str!("../prompts/answer.md");
 const DRAFT_SYSTEM: &str = include_str!("../prompts/draft.md");
+const REPAIR: &str = include_str!("../prompts/repair.md");
 
-/// How many times a delivery may fail its schema before the run fails.
-const DELIVERY_ATTEMPTS: u8 = 2;
+/// How many replies running may fail their schema before the run fails: one retry.
+const REPLY_ATTEMPTS: u8 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -102,17 +108,63 @@ pub struct RunInput {
     pub task: Task,
     pub budget: Budget,
     pub material: Vec<Material>,
+    /// The run's closed tool set. Empty: the run delivers from its material alone.
+    #[serde(default)]
+    pub tools: Vec<ToolOffer>,
+    #[serde(default)]
+    pub limits: Limits,
+}
+
+impl RunInput {
+    /// A task with the default budget and limits, no material and no tools.
+    pub fn new(kind: TaskKind, text: &str) -> Self {
+        RunInput {
+            task: Task {
+                kind,
+                text: text.to_string(),
+            },
+            budget: Budget::default(),
+            material: Vec::new(),
+            tools: Vec::new(),
+            limits: Limits::default(),
+        }
+    }
+}
+
+/// The loop's own caps, part of the pinned core: how many rounds of tool calls, how many calls in one
+/// round, and how many rounds the repair may use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limits {
+    pub tool_rounds: u32,
+    pub calls_per_round: u32,
+    pub repair_rounds: u32,
+}
+
+impl Default for Limits {
+    /// Starting values (an assumption, to be measured): 6 rounds of at most 4 calls, 1 repair round.
+    fn default() -> Self {
+        Limits {
+            tool_rounds: 6,
+            calls_per_round: 4,
+            repair_rounds: 1,
+        }
+    }
 }
 
 /// How a run ended.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Outcome {
+    /// The delivery, holding only claims that stand; each claim the verifier dropped is listed in
+    /// `dropped` and became a caveat. `cut_short` names the ceiling that stopped the repair round, if
+    /// one did: the delivery is then the first one, as checked.
     Delivered {
         delivery: Delivery,
         verification: Verification,
+        dropped: Vec<Dropped>,
+        cut_short: Option<Ceiling>,
     },
-    /// A ceiling was reached; no delivery is written.
+    /// A ceiling was reached before any delivery; none is written.
     OverBudget {
         ceiling: Ceiling,
         spent: Meter,
@@ -124,6 +176,14 @@ pub enum Outcome {
     Failed {
         failure: Failure,
     },
+}
+
+fn ceiling_words(c: Ceiling) -> &'static str {
+    match c {
+        Ceiling::Calls => "model calls",
+        Ceiling::Tokens => "tokens",
+        Ceiling::Minutes => "time",
+    }
 }
 
 impl Outcome {
@@ -140,24 +200,29 @@ impl Outcome {
     /// The outcome in a sentence, for the step list's last line.
     pub fn words(&self) -> String {
         match self {
-            Outcome::Delivered { verification, .. } if verification.verified => {
-                "Done. Every claim is backed by what was read.".to_string()
-            }
-            Outcome::Delivered { verification, .. } => format!(
-                "Done, but {} of {} claims are not backed by what was read.",
-                verification.unsupported(),
-                verification.claims.len()
-            ),
-            Outcome::OverBudget { ceiling, .. } => {
-                let which = match ceiling {
-                    Ceiling::Calls => "model calls",
-                    Ceiling::Tokens => "tokens",
-                    Ceiling::Minutes => "time",
+            Outcome::Delivered {
+                dropped, cut_short, ..
+            } => {
+                let left_out = match dropped.len() {
+                    0 => String::new(),
+                    1 => " One claim was left out because nothing read backs it; it is listed as a caveat.".to_string(),
+                    n => format!(" {n} claims were left out because nothing read backs them; they are listed as caveats."),
                 };
-                format!(
-                    "Stopped: the run used all its {which}. Go on with a bigger budget to finish."
-                )
+                match cut_short {
+                    Some(c) => format!(
+                        "Done, but the run used all its {} before it could repair its answer.{left_out}",
+                        ceiling_words(*c)
+                    ),
+                    None if dropped.is_empty() => {
+                        "Done. Every claim is backed by what was read.".to_string()
+                    }
+                    None => format!("Done.{left_out}"),
+                }
             }
+            Outcome::OverBudget { ceiling, .. } => format!(
+                "Stopped: the run used all its {} before it had an answer. Go on with a bigger budget to finish.",
+                ceiling_words(*ceiling)
+            ),
             Outcome::Stopped { .. } => "Stopped, with what was done so far kept.".to_string(),
             Outcome::Failed { failure } => format!("{} {}", failure.message, failure.next_step),
         }
@@ -172,14 +237,26 @@ pub enum Next {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Repair {
+    first: Delivery,
+    verification: Verification,
+    brief: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 enum Phase {
-    Deliver {
-        attempt: u8,
-        correction: Option<String>,
-    },
-    Awaiting {
+    /// The next model step: tool calls or the delivery.
+    Think,
+    AwaitingModel {
         model: EffectId,
-        attempt: u8,
+        pending: Vec<Effect>,
+    },
+    /// Checked calls, ready to go out as tool effects.
+    CallTools {
+        calls: Vec<AskedCall>,
+    },
+    AwaitingTools {
+        calls: Vec<(EffectId, AskedCall)>,
         pending: Vec<Effect>,
     },
     Checked {
@@ -202,9 +279,14 @@ pub struct Run {
     ledger: Ledger,
     material: Vec<String>,
     notes: Vec<String>,
+    corrections: Vec<String>,
     spent: Meter,
     effects: u32,
     step: u32,
+    model_step: u32,
+    rounds: u32,
+    unreadable: u8,
+    repair: Option<Repair>,
     phase: Phase,
 }
 
@@ -231,13 +313,15 @@ impl Run {
             ledger,
             material,
             notes: Vec::new(),
+            corrections: Vec::new(),
             spent: Meter::default(),
             effects: 0,
             step: 0,
-            phase: Phase::Deliver {
-                attempt: 1,
-                correction: None,
-            },
+            model_step: 0,
+            rounds: 0,
+            unreadable: 0,
+            repair: None,
+            phase: Phase::Think,
         }
     }
 
@@ -266,156 +350,131 @@ impl Run {
         reason = "the contract's name: a run is not an iterator, it waits to be fed between steps"
     )]
     pub fn next(&mut self) -> Next {
-        match &self.phase {
-            Phase::Finished { outcome } => Next::Done(outcome.clone()),
-            Phase::Closing { outcome } => {
-                let outcome = outcome.clone();
-                self.phase = Phase::Finished {
-                    outcome: outcome.clone(),
+        match std::mem::replace(&mut self.phase, Phase::Think) {
+            Phase::Finished { outcome } => self.finish(outcome),
+            Phase::Closing { outcome } => self.finish(outcome),
+            phase @ (Phase::AwaitingModel { .. } | Phase::AwaitingTools { .. }) => {
+                let pending = match &phase {
+                    Phase::AwaitingModel { pending, .. } | Phase::AwaitingTools { pending, .. } => {
+                        pending.clone()
+                    }
+                    _ => Vec::new(),
                 };
-                Next::Done(outcome)
+                self.phase = phase;
+                Next::Effects(pending)
             }
-            Phase::Awaiting { pending, .. } => Next::Effects(pending.clone()),
-            Phase::Deliver {
-                attempt,
-                correction,
-            } => {
-                if let Some(ceiling) = self.input.budget.reached(&self.spent) {
-                    let outcome = Outcome::OverBudget {
-                        ceiling,
-                        spent: self.spent,
-                    };
-                    self.phase = Phase::Finished {
-                        outcome: outcome.clone(),
-                    };
-                    return Next::Done(outcome);
-                }
-                let (attempt, correction) = (*attempt, correction.clone());
-                let effects = self.delivery_effects(attempt, correction.as_deref());
-                let model = effects.iter().find_map(Effect::id).unwrap_or(EffectId(0));
-                self.phase = Phase::Awaiting {
-                    model,
-                    attempt,
-                    pending: effects.clone(),
-                };
-                Next::Effects(effects)
-            }
+            Phase::Think => match self.input.budget.reached(&self.spent) {
+                Some(c) => self.over_budget(c),
+                None => Next::Effects(self.model_step()),
+            },
+            Phase::CallTools { calls } => match self.input.budget.reached(&self.spent) {
+                Some(c) => self.over_budget(c),
+                None => Next::Effects(self.tool_round(calls)),
+            },
             Phase::Checked {
                 delivery,
                 verification,
-            } => {
-                let (delivery, verification) = (delivery.clone(), verification.clone());
-                self.step += 1;
-                let mut record = StepRecord::new(
-                    self.step,
-                    Operation::Verify,
-                    None,
-                    "every claim checked against what the run was shown",
-                );
-                record.used = delivery
-                    .claims()
-                    .iter()
-                    .zip(&verification.claims)
-                    .filter(|(_, check)| check.supported())
-                    .flat_map(|(claim, _)| claim.cites.iter().cloned())
-                    .collect();
-                let effects = vec![
-                    Effect::Emit(Frame::StepStarted {
-                        step: self.step,
-                        operation: Operation::Verify,
-                        role: None,
-                        words: Operation::Verify.words().to_string(),
-                    }),
-                    Effect::Emit(Frame::Verified {
-                        verified: verification.verified,
-                        supported: count(verification.supported()),
-                        unsupported: count(verification.unsupported()),
-                    }),
-                    Effect::Record(record),
-                ];
-                self.phase = Phase::Closing {
-                    outcome: Outcome::Delivered {
-                        delivery,
-                        verification,
-                    },
-                };
-                Next::Effects(effects)
-            }
+            } => Next::Effects(self.after_check(delivery, verification)),
         }
     }
 
-    /// Feeds the results of the effects last asked. Emit and record effects need no result.
-    pub fn feed(&mut self, results: Vec<EffectResult>) {
-        for r in &results {
-            self.spent.add(r.meter());
-            if let EffectResult::Tool { output, .. } = r {
-                let text = render_output(&mut self.book, &mut self.ledger, output);
-                self.notes.push(text);
-            }
-        }
-        let Phase::Awaiting { model, attempt, .. } = &self.phase else {
-            return;
+    fn finish(&mut self, outcome: Outcome) -> Next {
+        self.phase = Phase::Finished {
+            outcome: outcome.clone(),
         };
-        let (model, attempt) = (*model, *attempt);
-        let reply = results.into_iter().find(|r| r.id() == model);
-        self.phase = match reply {
-            Some(EffectResult::Model { reply, .. }) => match self.parse(&reply.text) {
-                Ok(delivery) => {
-                    let verification = verify(&delivery, &self.ledger);
-                    Phase::Checked {
-                        delivery,
-                        verification,
-                    }
-                }
-                Err(words) if attempt < DELIVERY_ATTEMPTS => Phase::Deliver {
-                    attempt: attempt + 1,
-                    correction: Some(words),
-                },
-                Err(words) => failed(CoreError::DeliveryUnreadable { words }),
-            },
-            Some(EffectResult::Failed { failure, .. }) => Phase::Finished {
-                outcome: Outcome::Failed { failure },
-            },
-            Some(EffectResult::Tool { .. }) | None => {
-                failed(CoreError::MissingResult { effect: model.0 })
-            }
-        };
+        Next::Done(outcome)
     }
 
-    fn parse(&self, text: &str) -> Result<Delivery, String> {
-        match self.input.task.kind {
-            TaskKind::Draft => Delivery::parse_document(text),
-            TaskKind::Answer | TaskKind::Research | TaskKind::General => {
-                Delivery::parse_answer(text)
-            }
+    /// Operation 1, budget: before the first delivery a ceiling ends the run with none; during the
+    /// repair it returns the first delivery as checked, saying so.
+    fn over_budget(&mut self, ceiling: Ceiling) -> Next {
+        let outcome = match self.repair.take() {
+            Some(r) => self.delivered(r.first, &r.verification, Some(ceiling)),
+            None => Outcome::OverBudget {
+                ceiling,
+                spent: self.spent,
+            },
+        };
+        self.finish(outcome)
+    }
+
+    /// The outcome for a checked delivery: claims that stand stay, the rest become caveats.
+    fn delivered(
+        &self,
+        delivery: Delivery,
+        verification: &Verification,
+        cut_short: Option<Ceiling>,
+    ) -> Outcome {
+        let (mut kept, dropped) = drop_unsupported(&delivery, verification);
+        if let Some(c) = cut_short {
+            kept.caveats_mut().push(format!(
+                "The run used all its {} before it could repair this answer, so it is the first answer, as checked.",
+                ceiling_words(c)
+            ));
+        }
+        let verification = verify(&kept, &self.ledger);
+        Outcome::Delivered {
+            delivery: kept,
+            verification,
+            dropped,
+            cut_short,
         }
     }
 
-    fn delivery_effects(&mut self, attempt: u8, correction: Option<&str>) -> Vec<Effect> {
+    fn allowed_rounds(&self) -> u32 {
+        match self.repair {
+            Some(_) => self.input.limits.repair_rounds,
+            None => self.input.limits.tool_rounds,
+        }
+    }
+
+    fn may_call(&self) -> bool {
+        !self.input.tools.is_empty() && self.rounds < self.allowed_rounds()
+    }
+
+    fn model_step(&mut self) -> Vec<Effect> {
         self.step += 1;
+        self.model_step = self.step;
         self.effects += 1;
         let id = EffectId(self.effects);
-        let (system, schema) = match self.input.task.kind {
-            TaskKind::Draft => (DRAFT_SYSTEM, final_document_schema()),
-            TaskKind::Answer | TaskKind::Research | TaskKind::General => {
-                (ANSWER_SYSTEM, final_answer_schema())
-            }
+        let may_call = self.may_call();
+        let (operation, words, reason) = match (&self.repair, may_call) {
+            (Some(_), _) => (
+                Operation::Investigate,
+                "Repairing the claims nothing backed",
+                "the verifier left claims unsupported",
+            ),
+            (None, true) => (
+                Operation::Investigate,
+                Operation::Investigate.words(),
+                if self.rounds == 0 {
+                    "the task needs material read first"
+                } else {
+                    "the tools' results may leave gaps"
+                },
+            ),
+            (None, false) => (
+                Operation::Deliver,
+                Operation::Deliver.words(),
+                "what the task rests on has been read",
+            ),
         };
-        let reason = if attempt > 1 {
-            "the last delivery did not fit its form"
-        } else {
-            "the material fits one reading"
+        let system = match self.input.task.kind {
+            TaskKind::Draft => DRAFT_SYSTEM,
+            TaskKind::Answer | TaskKind::Research | TaskKind::General => ANSWER_SYSTEM,
         };
-        vec![
+        let prompt = self.render_prompt(may_call);
+        self.corrections.clear();
+        let effects = vec![
             Effect::Emit(Frame::StepStarted {
                 step: self.step,
-                operation: Operation::Deliver,
+                operation,
                 role: Some(Role::Planner),
-                words: Operation::Deliver.words().to_string(),
+                words: words.to_string(),
             }),
             Effect::Record(StepRecord::new(
                 self.step,
-                Operation::Deliver,
+                operation,
                 Some(Role::Planner),
                 reason,
             )),
@@ -423,16 +482,220 @@ impl Run {
                 id,
                 role: Role::Planner,
                 system: system.to_string(),
-                prompt: self.render_prompt(correction),
-                schema: Some(schema),
+                prompt,
+                schema: Some(turn_schema(
+                    self.input.task.kind,
+                    &self.input.tools,
+                    may_call,
+                )),
             },
-        ]
+        ];
+        self.phase = Phase::AwaitingModel {
+            model: id,
+            pending: effects.clone(),
+        };
+        effects
     }
 
-    /// The prompt, rebuilt from state in a fixed order: the task, the material, notes from tool
-    /// outputs, any correction, then the budget in words.
-    fn render_prompt(&self, correction: Option<&str>) -> String {
-        let mut p = format!("Task: {}\n", self.input.task.text);
+    fn tool_round(&mut self, calls: Vec<AskedCall>) -> Vec<Effect> {
+        self.step += 1;
+        let names: Vec<&str> = calls.iter().map(|c| c.name.as_str()).collect();
+        let mut effects = vec![Effect::Emit(Frame::StepStarted {
+            step: self.step,
+            operation: Operation::Read,
+            role: None,
+            words: format!("Using {}", names.join(", ")),
+        })];
+        let mut asked = Vec::new();
+        for call in calls {
+            self.effects += 1;
+            let id = EffectId(self.effects);
+            let mut record = StepRecord::new(self.step, Operation::Read, None, &call.why);
+            record.after = Some(self.model_step);
+            effects.push(Effect::Record(record));
+            effects.push(Effect::Tool {
+                id,
+                name: call.name.clone(),
+                args: call.args.clone(),
+            });
+            asked.push((id, call));
+        }
+        self.phase = Phase::AwaitingTools {
+            calls: asked,
+            pending: effects.clone(),
+        };
+        effects
+    }
+
+    fn after_check(&mut self, delivery: Delivery, verification: Verification) -> Vec<Effect> {
+        self.step += 1;
+        let mut record = StepRecord::new(
+            self.step,
+            Operation::Verify,
+            None,
+            "every claim checked against what the run was shown",
+        );
+        record.after = Some(self.model_step);
+        record.used = delivery
+            .claims()
+            .iter()
+            .zip(&verification.claims)
+            .filter(|(_, check)| check.supported())
+            .flat_map(|(claim, _)| claim.cites.iter().cloned())
+            .collect();
+        let effects = vec![
+            Effect::Emit(Frame::StepStarted {
+                step: self.step,
+                operation: Operation::Verify,
+                role: None,
+                words: Operation::Verify.words().to_string(),
+            }),
+            Effect::Emit(Frame::Verified {
+                verified: verification.verified,
+                supported: count(verification.supported()),
+                unsupported: count(verification.unsupported()),
+            }),
+            Effect::Record(record),
+        ];
+        self.phase = if verification.verified || self.repair.is_some() {
+            let outcome = self.delivered(delivery, &verification, None);
+            self.repair = None;
+            Phase::Closing { outcome }
+        } else {
+            let brief = repair_brief(&delivery, &verification);
+            self.repair = Some(Repair {
+                first: delivery,
+                verification,
+                brief,
+            });
+            self.rounds = 0;
+            self.unreadable = 0;
+            Phase::Think
+        };
+        effects
+    }
+
+    /// Feeds the results of the effects last asked. Emit and record effects need no result.
+    pub fn feed(&mut self, results: Vec<EffectResult>) {
+        for r in &results {
+            self.spent.add(r.meter());
+        }
+        match std::mem::replace(&mut self.phase, Phase::Think) {
+            Phase::AwaitingModel { model, .. } => {
+                let reply = results.into_iter().find(|r| r.id() == model);
+                self.phase = match reply {
+                    Some(EffectResult::Model { reply, .. }) => self.read_reply(&reply.text),
+                    Some(EffectResult::Failed { failure, .. }) => self.failed_step(failure),
+                    Some(EffectResult::Tool { .. }) | None => {
+                        failed(CoreError::MissingResult { effect: model.0 })
+                    }
+                };
+            }
+            Phase::AwaitingTools { calls, .. } => {
+                for (id, call) in &calls {
+                    let args = call.args.to_string();
+                    match results.iter().find(|r| r.id() == *id) {
+                        Some(EffectResult::Tool { output, .. }) => {
+                            let text = render_output(&mut self.book, &mut self.ledger, output);
+                            self.notes.push(format!("{}({args}):\n{text}", call.name));
+                        }
+                        Some(EffectResult::Failed { failure, .. }) => {
+                            self.notes
+                                .push(format!("{}({args}) failed: {}", call.name, failure.message));
+                        }
+                        Some(EffectResult::Model { .. }) | None => {
+                            self.phase = failed(CoreError::MissingResult { effect: id.0 });
+                            return;
+                        }
+                    }
+                }
+                self.phase = Phase::Think;
+            }
+            other => self.phase = other,
+        }
+    }
+
+    /// A model step failed: before a delivery the run fails; during the repair, the first delivery
+    /// stands, as checked.
+    fn failed_step(&mut self, failure: Failure) -> Phase {
+        match self.repair.take() {
+            Some(r) => Phase::Closing {
+                outcome: self.delivered(r.first, &r.verification, None),
+            },
+            None => Phase::Finished {
+                outcome: Outcome::Failed { failure },
+            },
+        }
+    }
+
+    fn read_reply(&mut self, text: &str) -> Phase {
+        let may_call = self.may_call();
+        match parse_reply(text, self.input.task.kind, may_call) {
+            Ok(Reply::Deliver(delivery)) => {
+                self.unreadable = 0;
+                let verification = verify(&delivery, &self.ledger);
+                Phase::Checked {
+                    delivery,
+                    verification,
+                }
+            }
+            Ok(Reply::Calls(asked)) => {
+                self.unreadable = 0;
+                self.rounds += 1;
+                let cap = usize::try_from(self.input.limits.calls_per_round).unwrap_or(usize::MAX);
+                if asked.len() > cap {
+                    self.corrections.push(format!(
+                        "Only the first {cap} calls ran; ask for the others in the next step if you still need them."
+                    ));
+                }
+                let mut calls = Vec::new();
+                for call in asked.into_iter().take(cap) {
+                    match check_call(&self.input.tools, &call) {
+                        Ok(()) => calls.push(call),
+                        Err(words) => self.corrections.push(words),
+                    }
+                }
+                if calls.is_empty() {
+                    Phase::Think
+                } else {
+                    Phase::CallTools { calls }
+                }
+            }
+            Err(words) => {
+                self.unreadable += 1;
+                if self.unreadable >= REPLY_ATTEMPTS {
+                    match self.repair.take() {
+                        Some(r) => Phase::Closing {
+                            outcome: self.delivered(r.first, &r.verification, None),
+                        },
+                        None => failed(CoreError::DeliveryUnreadable { words }),
+                    }
+                } else {
+                    self.corrections.push(format!(
+                        "Your last reply did not fit the form. The check said: {words}. Reply again with JSON that fits the schema."
+                    ));
+                    Phase::Think
+                }
+            }
+        }
+    }
+
+    /// The prompt, rebuilt from state in a fixed order, from what changes least to what changes most:
+    /// the tools, the task, the material, the tools' results, the repair, corrections, then what is
+    /// left of the rounds and the budget, in words.
+    fn render_prompt(&self, may_call: bool) -> String {
+        let mut p = String::new();
+        if may_call {
+            p.push_str("Tools you may call:\n");
+            for t in &self.input.tools {
+                p.push_str(&format!(
+                    "- {}: {} Arguments: {}\n",
+                    t.name, t.description, t.schema
+                ));
+            }
+            p.push('\n');
+        }
+        p.push_str(&format!("Task: {}\n", self.input.task.text));
         if !self.material.is_empty() {
             p.push_str("\nMaterial, each with its handle in square brackets:\n");
             for m in &self.material {
@@ -441,21 +704,68 @@ impl Run {
             }
         }
         if !self.notes.is_empty() {
-            p.push_str("\nFrom the tools:\n");
+            p.push_str("\nWhat the tools showed:\n");
             for n in &self.notes {
                 p.push_str(n);
                 p.push('\n');
             }
         }
-        if let Some(words) = correction {
-            p.push_str(&format!(
-                "\nYour last reply did not fit the form. The check said: {words}\nReply again with JSON that fits the schema.\n"
-            ));
+        if let Some(r) = &self.repair {
+            p.push('\n');
+            p.push_str(&r.brief);
+        }
+        if !self.corrections.is_empty() {
+            p.push('\n');
+            for c in &self.corrections {
+                p.push_str(c);
+                p.push('\n');
+            }
         }
         p.push('\n');
+        if may_call {
+            let left = self.allowed_rounds().saturating_sub(self.rounds);
+            p.push_str(&format!(
+                "Tool rounds left: {left}, at most {} calls each.\n",
+                self.input.limits.calls_per_round
+            ));
+        } else if !self.input.tools.is_empty() {
+            p.push_str(&format!(
+                "No more tool calls: write {} now from what you have.\n",
+                delivery_step(self.input.task.kind)
+            ));
+        }
         p.push_str(&self.input.budget.left_in_words(&self.spent));
         p
     }
+}
+
+/// The repair round's brief: each claim the verifier dropped, what it cited and why, then the rules.
+fn repair_brief(delivery: &Delivery, verification: &Verification) -> String {
+    let mut b =
+        String::from("Some claims in your last answer are not backed by what you were shown:\n");
+    for (claim, check) in delivery.claims().iter().zip(&verification.claims) {
+        if check.supported() {
+            continue;
+        }
+        let cited: Vec<&str> = claim.cites.iter().map(|h| h.as_str()).collect();
+        let why = check
+            .problems
+            .first()
+            .map(|p| p.why.words())
+            .unwrap_or("nothing read backs it");
+        let cited = if cited.is_empty() {
+            "nothing".to_string()
+        } else {
+            cited.join(", ")
+        };
+        b.push_str(&format!(
+            "- Claim {}, \"{}\", cited {cited}: {why}.\n",
+            check.claim + 1,
+            claim.text.trim()
+        ));
+    }
+    b.push_str(REPAIR);
+    b
 }
 
 fn failed(e: CoreError) -> Phase {

@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 
 use cc_core::{
-    Budget, Ending, Failure, Frame, HandleBook, HandleKind, Material, Meter, ModelReply, Outcome,
-    RunInput, StepRecord, Task, TaskKind, replay,
+    Ending, Failure, Frame, HandleBook, HandleKind, Material, Meter, ModelReply, Outcome, RunInput,
+    StepRecord, TaskKind, replay,
 };
 use cc_tools::{ToolCall, ToolResult};
 
@@ -94,18 +94,13 @@ impl Performer for Scripted {
 }
 
 fn input() -> RunInput {
-    RunInput {
-        task: Task {
-            kind: TaskKind::Answer,
-            text: "What led to the delay?".into(),
-        },
-        budget: Budget::default(),
-        material: vec![Material {
-            kind: HandleKind::Evidence,
-            key: "doc-1:10-40".into(),
-            text: "The supplier missed the March delivery.".into(),
-        }],
-    }
+    let mut i = RunInput::new(TaskKind::Answer, "What led to the delay?");
+    i.material = vec![Material {
+        kind: HandleKind::Evidence,
+        key: "doc-1:10-40".into(),
+        text: "The supplier missed the March delivery.".into(),
+    }];
+    i
 }
 
 const GOOD: &str = r#"{"claims": [{"text": "The supplier missed the delivery.", "cites": ["ev_1"]}], "caveats": []}"#;
@@ -191,7 +186,7 @@ fn a_run_with_no_time_left_ends_over_budget() {
     ));
     assert_eq!(
         outcome.words(),
-        "Stopped: the run used all its time. Go on with a bigger budget to finish."
+        "Stopped: the run used all its time before it had an answer. Go on with a bigger budget to finish."
     );
 }
 
