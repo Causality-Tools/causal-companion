@@ -72,7 +72,9 @@ export function App() {
         ) : (
           <>
             <SideTabs tab={tab} onTab={setTab} />
-            {tab === "graph" ? <GraphView slice={NO_GRAPH} onSelectNode={ignore} onSelectEdge={ignore} /> : null}
+            {tab === "graph" ? (
+              <GraphView slice={NO_GRAPH} onSelectNode={ignore} onSelectEdge={ignore} onOpenEvidence={setCited} />
+            ) : null}
             {tab === "codex" ? <p className="empty side-empty">No Codex pages yet</p> : null}
             {tab === "jobs" ? <CountJob /> : null}
           </>

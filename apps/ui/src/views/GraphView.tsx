@@ -1,11 +1,14 @@
 import { forceCenter, forceCollide, forceLink, forceManyBody, forceSimulation, type SimulationNodeDatum } from "d3-force";
 import { useEffect, useRef, useState } from "react";
-import type { GraphEdgeView, GraphSlice } from "../bindings";
+import type { CitationView, GraphEdgeView, GraphSlice } from "../bindings";
+import { spanWords } from "./citations";
 
 export type GraphViewProps = {
   slice: GraphSlice;
   onSelectNode: (id: string) => void;
   onSelectEdge: (id: string) => void;
+  /** Opens one of a connection's evidence spans in the document view, as a citation does. */
+  onOpenEvidence: (citation: CitationView) => void;
 };
 
 type SimNode = SimulationNodeDatum & { id: string };
@@ -28,7 +31,7 @@ function radius(degree: number): number {
 }
 
 /** The project's graph in 2D: nodes coloured by kind, each connection carrying its reason. Read-only. */
-export function GraphView({ slice, onSelectNode, onSelectEdge }: GraphViewProps) {
+export function GraphView({ slice, onSelectNode, onSelectEdge, onOpenEvidence }: GraphViewProps) {
   const [placed, setPlaced] = useState<Placed>({});
   const [sel, setSel] = useState<Selection>(null);
   const last = useRef<Placed>({});
@@ -172,6 +175,7 @@ export function GraphView({ slice, onSelectNode, onSelectEdge }: GraphViewProps)
                 <li key={e.id}>
                   <span>{words(e)}</span>
                   <span className="reason">Why: {e.reason}</span>
+                  <Evidence edge={e} onOpen={onOpenEvidence} />
                 </li>
               ))}
             </ul>
@@ -180,11 +184,30 @@ export function GraphView({ slice, onSelectNode, onSelectEdge }: GraphViewProps)
           <>
             <h3>{words(selEdge)}</h3>
             <p className="reason">Why: {selEdge.reason}</p>
+            <Evidence edge={selEdge} onOpen={onOpenEvidence} />
           </>
         ) : (
           <p className="muted">Choose a node or a connection to see why it is there.</p>
         )}
       </div>
     </section>
+  );
+}
+
+/** A connection's evidence: each span opens its document. */
+function Evidence({ edge, onOpen }: { edge: GraphEdgeView; onOpen: (c: CitationView) => void }) {
+  const spans = edge.evidence ?? [];
+  if (spans.length === 0) return <span className="muted">No evidence span: drawn from its reason only.</span>;
+  return (
+    <ul className="evidence" aria-label="Evidence">
+      {spans.map((c, i) => (
+        <li key={i}>
+          <button type="button" className="cite" onClick={() => onOpen(c)}>
+            {c.doc}, {spanWords(c)}
+          </button>
+          <q>{c.snippet}</q>
+        </li>
+      ))}
+    </ul>
   );
 }

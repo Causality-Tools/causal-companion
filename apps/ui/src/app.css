@@ -144,3 +144,7 @@ button { font: inherit; color: inherit; }
 .failure-message { color: var(--fail); font-weight: 600; margin: 0 0 4px; }
 .failure-next { margin: 0; }
 .job { padding: 16px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
+.evidence { list-style: none; margin: 4px 0 0; padding: 0 0 0 10px; border-left: 2px solid var(--line); display: flex; flex-direction: column; gap: 4px; }
+.evidence li { display: flex; flex-direction: column; }
+.evidence .cite { vertical-align: baseline; font-size: 12px; text-align: left; }
+.evidence q { color: var(--muted); font-size: 12px; }
