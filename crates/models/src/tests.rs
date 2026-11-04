@@ -139,9 +139,10 @@ async fn a_broken_stream_fails_visibly() {
         r#"{"message":{"content":"cut"},"done":false}"#,
     ]));
     let err = c.chat_reply(&request()).await.unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("the answer stopped before the model finished")
+    assert_eq!(
+        err.to_string(),
+        "The model stub:1b on stub stopped before it finished its answer. \
+         Try again; if it keeps happening, check the host has enough memory for the model."
     );
 }
 
@@ -207,4 +208,68 @@ fn remote_models_and_roles_in_plain_words() {
         .to_string(),
         "No model in your hosts can act as the part reader yet. Add a host with a model that fits, or pin one to this role."
     );
+}
+
+// ---- S011 structured answers, S014 failures in plain words ----
+
+fn schema() -> Value {
+    json!({"type": "object", "required": ["year"], "properties": {"year": {"type": "integer"}}})
+}
+
+#[tokio::test]
+async fn a_structured_answer_that_misses_is_retried_once_with_the_validators_words() {
+    let (stub, c) = setup().await;
+    stub.script_chat(ChatScript::answer(r#"{"year": "soon"}"#));
+    stub.script_chat(ChatScript::answer(r#"{"year": 1815}"#));
+    let r = c.chat_json(&request(), &schema()).await.unwrap();
+    assert_eq!(r.value["year"], 1815);
+    assert!(r.retried);
+    let retry = stub.requests().last().unwrap().json();
+    let said = retry["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(said.contains("`year` should be of type integer"), "{said}");
+    assert_eq!(retry["format"], schema());
+    assert_eq!(retry["keep_alive"], DEFAULT_KEEP_ALIVE);
+}
+
+#[tokio::test]
+async fn a_second_miss_fails_visibly() {
+    let (stub, c) = setup().await;
+    stub.script_chat(ChatScript::answer("not json"));
+    stub.script_chat(ChatScript::answer("{}"));
+    let err = c.chat_json(&request(), &schema()).await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "The model stub:1b twice gave an answer that does not fit what was asked (the answer is missing `year`). \
+         Try again, or pin a stronger model to this role."
+    );
+}
+
+#[tokio::test]
+async fn an_ollama_too_old_is_refused_with_what_to_do() {
+    let (stub, c) = setup().await;
+    stub.respond_json("/api/version", 200, &json!({"version": "0.5.7"}));
+    let err = c.check_version().await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "The model host stub runs Ollama 0.5.7, but the app needs 0.9.0 or newer. Update Ollama on that host, then add it again."
+    );
+    assert!(version_at_least("0.34.0", MIN_OLLAMA_VERSION));
+    assert!(version_at_least("0.40.13", MIN_OLLAMA_VERSION));
+    assert!(!version_at_least("0.8.9-rc1", MIN_OLLAMA_VERSION));
+}
+
+#[tokio::test]
+async fn a_host_that_falls_silent_is_stopped_and_named() {
+    let (stub, c) = setup().await;
+    let c = c.with_idle_timeout(std::time::Duration::from_millis(300));
+    stub.script_chat(ChatScript::answer("one two three").hanging_after(1));
+    let err = c.chat_reply(&request()).await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "The model host stub sent nothing for 0 seconds, so the call was stopped. Check the host is not overloaded, then try again."
+    );
+    assert_eq!(err.entry().problem, "models/timed-out");
 }

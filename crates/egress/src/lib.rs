@@ -161,6 +161,22 @@ impl HostPort {
         self.host.parse().ok()
     }
 
+    /// Whether the host is written as an address on a private network: RFC 1918, link-local,
+    /// the shared space tailnets use (100.64.0.0/10), or IPv6 unique local and link-local.
+    pub fn is_private_network(&self) -> bool {
+        match self.ip() {
+            Some(IpAddr::V4(v4)) => {
+                let o = v4.octets();
+                v4.is_private() || v4.is_link_local() || (o[0] == 100 && (o[1] & 0xc0) == 64)
+            }
+            Some(IpAddr::V6(v6)) => {
+                let s = v6.segments();
+                (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80
+            }
+            None => false,
+        }
+    }
+
     /// Whether the host is this machine: `localhost`, a `.localhost` name or a loopback address.
     pub fn is_loopback(&self) -> bool {
         self.host == "localhost"

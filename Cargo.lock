@@ -503,6 +503,7 @@ version = "0.1.0"
 dependencies = [
  "cc-catalogue",
  "cc-egress",
+ "cc-store",
  "futures-util",
  "serde",
  "serde_json",

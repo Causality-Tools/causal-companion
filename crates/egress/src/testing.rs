@@ -40,6 +40,8 @@ pub struct ChatScript {
     pub error: Option<(u16, String)>,
     /// When set, these lines are sent as they are, instead of frames built from the fields above.
     pub raw_lines: Option<Vec<String>>,
+    /// When set, the stream sends this many lines, then holds the connection open and silent.
+    pub hang_after: Option<usize>,
 }
 
 impl ChatScript {
@@ -85,6 +87,12 @@ impl ChatScript {
             raw_lines: Some(lines.iter().map(|l| l.to_string()).collect()),
             ..Self::default()
         }
+    }
+
+    /// The same answer, falling silent after `lines` lines.
+    pub fn hanging_after(mut self, lines: usize) -> Self {
+        self.hang_after = Some(lines);
+        self
     }
 
     fn lines(&self, model: &str) -> Vec<String> {
@@ -339,7 +347,7 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
                 let body = json!({ "error": message }).to_string();
                 write_whole(&mut socket, *status, &json_type(), body.as_bytes()).await
             }
-            None => write_ndjson(&mut socket, &script.lines(&model)).await,
+            None => write_ndjson(&mut socket, &script.lines(&model), script.hang_after).await,
         },
         (None, Some(None)) => {
             let body = json!({"error": "the stub has no scripted answer left"}).to_string();
@@ -386,10 +394,17 @@ async fn write_whole(
 }
 
 /// Streams NDJSON lines as HTTP chunks, one frame per chunk, as Ollama does.
-async fn write_ndjson(socket: &mut TcpStream, lines: &[String]) -> std::io::Result<()> {
+async fn write_ndjson(
+    socket: &mut TcpStream,
+    lines: &[String],
+    hang_after: Option<usize>,
+) -> std::io::Result<()> {
     let head = "HTTP/1.1 200 OK\r\ncontent-type: application/x-ndjson\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n";
     socket.write_all(head.as_bytes()).await?;
-    for line in lines {
+    for (i, line) in lines.iter().enumerate() {
+        if hang_after == Some(i) {
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        }
         let data = format!("{line}\n");
         socket
             .write_all(format!("{:x}\r\n{data}\r\n", data.len()).as_bytes())

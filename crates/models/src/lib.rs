@@ -9,6 +9,7 @@
 
 mod error;
 mod pool;
+pub mod schema;
 
 pub use error::ModelsError;
 pub use pool::{Abilities, MIN_READING_CONTEXT, Pool, Role, is_remote_model};
@@ -23,6 +24,37 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::task::{Context, Poll};
+use std::time::Duration;
+
+/// The oldest Ollama the app works with: `think` arrived in 0.9.0 (`format` schemas in 0.5.0).
+pub const MIN_OLLAMA_VERSION: &str = "0.9.0";
+/// How long a host keeps a model loaded after a call, unless set otherwise.
+pub const DEFAULT_KEEP_ALIVE: &str = "15m";
+/// The longest a call for the host's details may take.
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// The longest a chat may go without sending anything; it covers loading a large model cold.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Whether an Ollama version is at least `needed` (`0.34.0` against `0.9.0`; suffixes ignored).
+pub fn version_at_least(found: &str, needed: &str) -> bool {
+    let parts = |v: &str| -> Vec<u64> {
+        v.trim_start_matches('v')
+            .split(['.', '-', '+'])
+            .take(3)
+            .map(|p| p.parse().unwrap_or(0))
+            .collect()
+    };
+    parts(found) >= parts(needed)
+}
+
+/// A structured answer that fits its schema.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StructuredReply {
+    pub value: Value,
+    pub reply: ChatReply,
+    /// The first answer did not fit, and the retry did.
+    pub retried: bool,
+}
 
 /// A model host the person added.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,6 +253,8 @@ pub struct OllamaClient {
     host: HostConfig,
     base: String,
     project: Option<String>,
+    keep_alive: String,
+    idle: Duration,
 }
 
 impl OllamaClient {
@@ -231,6 +265,78 @@ impl OllamaClient {
             host,
             base,
             project: None,
+            keep_alive: DEFAULT_KEEP_ALIVE.to_string(),
+            idle: IDLE_TIMEOUT,
+        }
+    }
+
+    /// How long the host keeps the model loaded after each chat (Ollama's `keep_alive`, such as
+    /// `15m`, or `0` to unload at once).
+    pub fn with_keep_alive(mut self, keep_alive: impl Into<String>) -> Self {
+        self.keep_alive = keep_alive.into();
+        self
+    }
+
+    /// The longest a chat may go without sending anything.
+    pub fn with_idle_timeout(mut self, idle: Duration) -> Self {
+        self.idle = idle;
+        self
+    }
+
+    /// The version, refused when it is not Ollama or older than [`MIN_OLLAMA_VERSION`].
+    pub async fn check_version(&self) -> Result<String, ModelsError> {
+        let found = self.version().await?;
+        if version_at_least(&found, MIN_OLLAMA_VERSION) {
+            Ok(found)
+        } else {
+            Err(ModelsError::VersionTooOld {
+                host: self.host.id.clone(),
+                found,
+                needed: MIN_OLLAMA_VERSION.to_string(),
+            })
+        }
+    }
+
+    /// A chat whose answer must fit `schema` (sent as `format`). An answer that is not JSON or
+    /// does not fit is retried once with the validator's words; a second miss fails.
+    pub async fn chat_json(
+        &self,
+        req: &ChatRequest,
+        schema: &Value,
+    ) -> Result<StructuredReply, ModelsError> {
+        let mut req = ChatRequest {
+            format: Some(schema.clone()),
+            ..req.clone()
+        };
+        let mut retried = false;
+        loop {
+            let reply = self.chat_reply(&req).await?;
+            let problems = match serde_json::from_str::<Value>(reply.text.trim()) {
+                Ok(value) => {
+                    let p = schema::check(&value, schema);
+                    if p.is_empty() {
+                        return Ok(StructuredReply {
+                            value,
+                            reply,
+                            retried,
+                        });
+                    }
+                    p.join("; ")
+                }
+                Err(e) => format!("the answer is not JSON ({e})"),
+            };
+            if retried {
+                return Err(ModelsError::MalformedAnswer {
+                    model: req.model.clone(),
+                    problems,
+                });
+            }
+            retried = true;
+            req.messages.push(ChatMessage::assistant(reply.text));
+            req.messages.push(ChatMessage::user(format!(
+                "Your answer did not fit the required JSON Schema: {problems}. \
+                 Answer again with JSON only, fitting the schema exactly."
+            )));
         }
     }
 
@@ -316,17 +422,21 @@ impl OllamaClient {
                 model: req.model.clone(),
             });
         }
-        let out =
-            OutboundRequest::post_json(self.url("/api/chat"), Purpose::ModelCall, &req.body())
-                .for_project(self.project.clone());
-        let resp = self.gateway.stream(out).await.map_err(|e| self.egress(e))?;
+        let mut body = req.body();
+        body["keep_alive"] = json!(self.keep_alive);
+        let out = OutboundRequest::post_json(self.url("/api/chat"), Purpose::ModelCall, &body)
+            .for_project(self.project.clone());
+        let resp = tokio::time::timeout(self.idle, self.gateway.stream(out))
+            .await
+            .map_err(|_| self.timed_out(self.idle))?
+            .map_err(|e| self.egress(e))?;
         if !resp.is_success() {
             let status = resp.status;
             let body = resp.collect().await.map_err(|e| self.egress(e))?;
             return Err(self.missing_model(self.refused(status, &body), &req.model));
         }
         Ok(ChatStream {
-            inner: Box::pin(frames(resp, self.host.id.clone(), self.clone())),
+            inner: Box::pin(frames(resp, req.model.clone(), self.clone())),
         })
     }
 
@@ -350,7 +460,10 @@ impl OllamaClient {
             None => OutboundRequest::get(self.url(path), Purpose::ModelCall),
         };
         let out = OutboundRequest { method, ..out }.for_project(self.project.clone());
-        let resp = self.gateway.send(out).await.map_err(|e| self.egress(e))?;
+        let resp = tokio::time::timeout(CALL_TIMEOUT, self.gateway.send(out))
+            .await
+            .map_err(|_| self.timed_out(CALL_TIMEOUT))?
+            .map_err(|e| self.egress(e))?;
         if resp.is_success() {
             Ok(resp)
         } else {
@@ -374,6 +487,13 @@ impl OllamaClient {
                 }
             }
             other => ModelsError::Egress(other),
+        }
+    }
+
+    fn timed_out(&self, after: Duration) -> ModelsError {
+        ModelsError::TimedOut {
+            host: self.host.id.clone(),
+            secs: after.as_secs(),
         }
     }
 
@@ -439,6 +559,7 @@ struct FrameMessage {
 struct Parse {
     body: StreamingResponse,
     host: String,
+    model: String,
     client: OllamaClient,
     buf: Vec<u8>,
     text: String,
@@ -495,12 +616,13 @@ impl Parse {
 /// Turns the body's chunks into frames, across chunk boundaries.
 fn frames(
     body: StreamingResponse,
-    host: String,
+    model: String,
     client: OllamaClient,
 ) -> impl Stream<Item = Result<ChatFrame, ModelsError>> + Send {
     let state = Parse {
         body,
-        host,
+        host: client.host.id.clone(),
+        model,
         client,
         buf: Vec::new(),
         text: String::new(),
@@ -524,7 +646,13 @@ fn frames(
                 }
                 continue;
             }
-            match s.body.next().await {
+            let idle = s.client.idle;
+            let Ok(next) = tokio::time::timeout(idle, s.body.next()).await else {
+                s.ended = true;
+                let err = s.client.timed_out(idle);
+                return Some((Err(err), s));
+            };
+            match next {
                 Some(Ok(chunk)) => s.buf.extend_from_slice(&chunk),
                 Some(Err(e)) => {
                     s.ended = true;
@@ -539,7 +667,10 @@ fn frames(
                     }
                     if !s.done {
                         s.ended = true;
-                        let err = s.bad("the answer stopped before the model finished");
+                        let err = ModelsError::StoppedMidStream {
+                            host: s.host.clone(),
+                            model: s.model.clone(),
+                        };
                         return Some((Err(err), s));
                     }
                 }

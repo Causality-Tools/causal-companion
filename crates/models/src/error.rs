@@ -29,6 +29,30 @@ pub enum ModelsError {
     RemoteModelRefused { model: String },
     /// No model in the pool fits a role.
     NoModelForRole { role: Role },
+    /// Nothing arrived from the host for too long.
+    TimedOut { host: String, secs: u64 },
+    /// The model stopped before it finished its answer.
+    StoppedMidStream { host: String, model: String },
+    /// The host's Ollama is older than the app needs.
+    VersionTooOld {
+        host: String,
+        found: String,
+        needed: String,
+    },
+    /// A structured answer still did not fit its schema after the one retry.
+    MalformedAnswer { model: String, problems: String },
+    /// Plain HTTP to a host that may be outside a private network: added only with a yes.
+    PlainHttpRisk { address: String },
+    /// No host with this id.
+    NoSuchHost { id: String },
+    /// The person's file could not be read or written.
+    Store(Entry),
+}
+
+impl From<cc_store::StoreError> for ModelsError {
+    fn from(e: cc_store::StoreError) -> Self {
+        Self::Store(e.entry())
+    }
 }
 
 impl From<EgressError> for ModelsError {
@@ -76,6 +100,50 @@ impl Catalogued for ModelsError {
                 format!("{model} runs on someone else's servers, so it is not used."),
                 "Choose a model that runs on one of your own hosts.",
             ),
+            Self::TimedOut { host, secs } => Entry::new(
+                "models/timed-out",
+                format!(
+                    "The model host {host} sent nothing for {secs} seconds, so the call was stopped."
+                ),
+                "Check the host is not overloaded, then try again.",
+            ),
+            Self::StoppedMidStream { host, model } => Entry::new(
+                "models/stopped-mid-stream",
+                format!("The model {model} on {host} stopped before it finished its answer."),
+                "Try again; if it keeps happening, check the host has enough memory for the model.",
+            ),
+            Self::VersionTooOld {
+                host,
+                found,
+                needed,
+            } => Entry::new(
+                "models/version-too-old",
+                format!(
+                    "The model host {host} runs Ollama {found}, but the app needs {needed} or newer."
+                ),
+                "Update Ollama on that host, then add it again.",
+            ),
+            Self::MalformedAnswer { model, problems } => Entry::new(
+                "models/malformed-answer",
+                format!(
+                    "The model {model} twice gave an answer that does not fit what was asked ({problems})."
+                ),
+                "Try again, or pin a stronger model to this role.",
+            ),
+            Self::PlainHttpRisk { address } => Entry::new(
+                "models/plain-http-risk",
+                format!(
+                    "{address} is reached over plain HTTP, and the app cannot tell it is on your private network. \
+                     Ollama has no sign-in and its traffic is not encrypted, so anyone along the way could read or use it."
+                ),
+                "Add it only if it is on a network you trust, such as Tailscale or your own LAN, and confirm to add it anyway.",
+            ),
+            Self::NoSuchHost { id } => Entry::new(
+                "models/no-such-host",
+                format!("There is no model host called {id}."),
+                "List your hosts to see their names.",
+            ),
+            Self::Store(entry) => entry.clone(),
             Self::NoModelForRole { role } => Entry::new(
                 "models/no-model-for-role",
                 format!(
