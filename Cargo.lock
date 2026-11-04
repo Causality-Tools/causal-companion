@@ -436,6 +436,14 @@ dependencies = [
 [[package]]
 name = "cc-ingest"
 version = "0.1.0"
+dependencies = [
+ "cc-catalogue",
+ "cc-store",
+ "hex",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "cc-ipc"
