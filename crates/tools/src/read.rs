@@ -1,0 +1,1156 @@
+//! The read tools the agent loop offers: the graph walks (`resolve`, `neighbourhood`, `causal_paths`,
+//! `timeline`, `evidence`), the Codex (`codex`) and the documents (`read_document`, `search_project`).
+//!
+//! Each is a [`ToolSpec`] of the lowest approval class and an implementation over a project's store.
+//! Arguments name things by the handles the run was shown (`N3`, `E2`, `ev_4`, `P1`), which the host's
+//! [`HandleBook`] maps back to keys; outputs name every node, edge, quote and Codex page as `{n}`, its
+//! place in [`ToolOutput::shown`], so a raw key never reaches a model. Outputs are compact: a header
+//! line, at most [`PAGE_LINES`] lines, and a footer saying which page this is and how to ask for the
+//! next. Only what a page names is listed as shown on it.
+//!
+//! Specified on the Causal Companion wiki: Product/Tools/Built-in-Tools.md, Product/Harness/Agent-Loop.md
+//! ("Tools"), Product/Knowledge/Codex.md ("The retrieval seam and staleness").
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::sync::OnceLock;
+
+use cc_catalogue::Catalogued;
+use cc_codex::{Codex, INDEX_PATH};
+use cc_core::{Handle, HandleBook, HandleKind, Meter, Shown, ToolOutput};
+use cc_graph::{Direction, Edge, EvidenceOf, Graph, GraphError, Node, NodeId, TimelineQuery};
+use cc_ingest::{DocState, Document};
+use cc_store::ProjectStore;
+use serde_json::{Value, json};
+
+use crate::{ApprovalClass, PAGE_LINES, ToolCall, ToolError, ToolSet, ToolSpec};
+
+/// The read tools' names, in the order [`read_tools`] lists them.
+pub const READ_TOOLS: [&str; 8] = [
+    "resolve",
+    "neighbourhood",
+    "causal_paths",
+    "timeline",
+    "evidence",
+    "codex",
+    "read_document",
+    "search_project",
+];
+
+/// The most a walk or search gathers before it stops and says so: ten pages.
+const GATHER: usize = 10 * PAGE_LINES;
+/// The most paths `causal_paths` gathers: each takes a few lines.
+const PATHS: usize = 20;
+/// A shown line is cut at about this many characters, at a space where it can be.
+const WRAP: usize = 200;
+/// A quote is shown up to this many characters.
+const QUOTE: usize = 300;
+/// How far `causal_paths` looks when not told.
+const HOPS: u64 = 4;
+/// The farthest `causal_paths` may look.
+const MAX_HOPS: u64 = 6;
+
+fn page_arg() -> Value {
+    json!({
+        "type": "integer", "minimum": 1, "maximum": 10000,
+        "description": "Which page of the output, from 1 (the first, if not given)."
+    })
+}
+
+fn handle_arg(what: &str) -> Value {
+    json!({ "type": "string", "minLength": 1, "maxLength": 40, "description": what })
+}
+
+fn text_arg(max: u64, what: &str) -> Value {
+    json!({ "type": "string", "minLength": 1, "maxLength": max, "description": what })
+}
+
+fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> ToolSpec {
+    ToolSpec {
+        name: name.to_string(),
+        schema: json!({
+            "type": "object",
+            "description": description,
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false
+        }),
+        class: ApprovalClass::A,
+    }
+}
+
+/// The eight read tools, each with its schema; all internal reads, which never ask.
+pub fn read_tools() -> Vec<ToolSpec> {
+    vec![
+        spec(
+            "resolve",
+            "Which nodes of the project's map a name means: every best match, each with its handle.",
+            json!({
+                "name": text_arg(200, "The name as the question or a document writes it."),
+                "page": page_arg()
+            }),
+            &["name"],
+        ),
+        spec(
+            "neighbourhood",
+            "What touches a node: each link in or out, the node at its other end, and why the link holds.",
+            json!({
+                "node": handle_arg("A node handle you were shown, such as N3."),
+                "types": {
+                    "type": "array", "maxItems": 20,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 40 },
+                    "description": "Only links of these types, such as CAUSED (all, if not given)."
+                },
+                "page": page_arg()
+            }),
+            &["node"],
+        ),
+        spec(
+            "causal_paths",
+            "How one node led to another: every path along the links' direction, shortest first.",
+            json!({
+                "from": handle_arg("The node where the paths start, such as N3."),
+                "to": handle_arg("The node where the paths end, such as N7."),
+                "max_hops": {
+                    "type": "integer", "minimum": 1, "maximum": MAX_HOPS,
+                    "description": "The most links a path may have (4, if not given)."
+                },
+                "page": page_arg()
+            }),
+            &["from", "to"],
+        ),
+        spec(
+            "timeline",
+            "What happened, in date order: dated nodes around a node, in a span of dates, or all of them.",
+            json!({
+                "around": handle_arg("Only this node and the nodes linked to it, such as N3."),
+                "from": text_arg(10, "The earliest date, written 2026, 2026-03 or 2026-03-14."),
+                "to": text_arg(10, "The latest date, written 2026, 2026-03 or 2026-03-14."),
+                "page": page_arg()
+            }),
+            &[],
+        ),
+        spec(
+            "evidence",
+            "The quoted spans behind nodes, links or quotes: each with its document and place.",
+            json!({
+                "of": {
+                    "type": "array", "minItems": 1, "maxItems": 20,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 40 },
+                    "description": "Handles you were shown: nodes (N3), links (E2) or quotes (ev_4)."
+                },
+                "page": page_arg()
+            }),
+            &["of"],
+        ),
+        spec(
+            "codex",
+            "The project's Codex, which orients and is never cited: the case index, the page list, \
+             one page, or a search, best match first.",
+            json!({
+                "op": {
+                    "type": "string", "enum": ["index", "list", "page", "search"],
+                    "description": "What to fetch: page with a path, search with a query; \
+                                    the index, if neither is given."
+                },
+                "path": text_arg(300, "A page handle you were shown, such as P2, or a page's path."),
+                "query": text_arg(200, "Words to look for in the pages."),
+                "page": page_arg()
+            }),
+            &[],
+        ),
+        spec(
+            "read_document",
+            "A project document's text, 20 lines a page.",
+            json!({
+                "path": text_arg(1000, "The document's path in the project folder, such as notes/memo.md."),
+                "page": page_arg()
+            }),
+            &["path"],
+        ),
+        spec(
+            "search_project",
+            "Full-text search over the project's documents: passages best first, each with where it opens.",
+            json!({
+                "query": text_arg(200, "Words to look for; any of them may match."),
+                "page": page_arg()
+            }),
+            &["query"],
+        ),
+    ]
+}
+
+/// The read tools as a closed set, for a run that offers only them.
+pub fn read_tool_set() -> ToolSet {
+    ToolSet::new(read_tools())
+}
+
+fn checked_set() -> &'static ToolSet {
+    static SET: OnceLock<ToolSet> = OnceLock::new();
+    SET.get_or_init(read_tool_set)
+}
+
+/// Performs a read tool's call over a project's store, mapping the handles in its arguments back to
+/// keys through the run's `book`. The call is checked against its schema first: a bad one earns a
+/// one-line correction ([`ToolError::correction`]) and reads nothing.
+pub fn dispatch(
+    store: &ProjectStore,
+    book: &HandleBook,
+    call: &ToolCall,
+) -> Result<ToolOutput, ToolError> {
+    checked_set().check(call)?;
+    let cx = Cx { store, book, call };
+    match call.name.as_str() {
+        "resolve" => cx.resolve(),
+        "neighbourhood" => cx.neighbourhood(),
+        "causal_paths" => cx.causal_paths(),
+        "timeline" => cx.timeline(),
+        "evidence" => cx.evidence(),
+        "codex" => cx.codex(),
+        "read_document" => cx.read_document(),
+        "search_project" => cx.search_project(),
+        _ => Err(ToolError::UnknownTool {
+            name: call.name.clone(),
+        }),
+    }
+}
+
+// ---- Output: lines that name shown things by place, paged ----
+
+#[derive(Debug, Clone)]
+enum Seg {
+    Text(String),
+    Ref(usize),
+}
+
+/// One line of output: text, and references to shown things.
+#[derive(Debug, Clone, Default)]
+struct Line(Vec<Seg>);
+
+impl Line {
+    fn text(s: impl Into<String>) -> Self {
+        Line(vec![Seg::Text(s.into())])
+    }
+    fn t(mut self, s: impl Into<String>) -> Self {
+        self.0.push(Seg::Text(s.into()));
+        self
+    }
+    fn r(mut self, i: usize) -> Self {
+        self.0.push(Seg::Ref(i));
+        self
+    }
+}
+
+/// Everything an output may show, each once.
+#[derive(Debug, Default)]
+struct Refs(Vec<Shown>);
+
+impl Refs {
+    fn show(&mut self, kind: HandleKind, key: &str) -> usize {
+        if let Some(i) = self.0.iter().position(|s| s.kind == kind && s.key == key) {
+            return i;
+        }
+        self.0.push(Shown {
+            kind,
+            key: key.to_string(),
+        });
+        self.0.len() - 1
+    }
+    fn node(&mut self, id: &NodeId) -> usize {
+        self.show(HandleKind::Node, id.as_str())
+    }
+    fn edge(&mut self, e: &Edge) -> usize {
+        self.show(HandleKind::Edge, &edge_key(e))
+    }
+}
+
+/// An edge's key, as the handle book holds it.
+fn edge_key(e: &Edge) -> String {
+    format!("{}|{}|{}", e.from, e.kind, e.to)
+}
+
+/// Writes the lines, each `{n}` numbered by its place in the shown list of this page alone.
+fn render<'l>(
+    refs: &[Shown],
+    lines: impl Iterator<Item = &'l Line>,
+    footer: Option<String>,
+) -> ToolOutput {
+    let mut place: Vec<Option<usize>> = vec![None; refs.len()];
+    let mut shown = Vec::new();
+    let mut text = String::new();
+    for line in lines {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        for seg in &line.0 {
+            match seg {
+                Seg::Text(s) => escape(s, &mut text),
+                Seg::Ref(i) => {
+                    let (Some(slot), Some(thing)) = (place.get_mut(*i), refs.get(*i)) else {
+                        continue;
+                    };
+                    let n = *slot.get_or_insert_with(|| {
+                        shown.push(thing.clone());
+                        shown.len() - 1
+                    });
+                    let _ = write!(text, "{{{n}}}");
+                }
+            }
+        }
+    }
+    if let Some(f) = footer {
+        text.push('\n');
+        escape(&f, &mut text);
+    }
+    ToolOutput {
+        text,
+        shown,
+        meter: Meter::default(),
+    }
+}
+
+/// Free text with its braces doubled, so the core reads them as literal braces.
+fn escape(s: &str, out: &mut String) {
+    for c in s.chars() {
+        match c {
+            '{' => out.push_str("{{"),
+            '}' => out.push_str("}}"),
+            c => out.push(c),
+        }
+    }
+}
+
+/// Text on one line: each run of spaces, tabs and line breaks becomes one space, cut at `max` characters.
+fn flat(s: &str, max: usize) -> String {
+    let one = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= max {
+        one
+    } else {
+        let cut: String = one.chars().take(max).collect();
+        format!("{}…", cut.trim_end())
+    }
+}
+
+/// `1 thing` or `3 things`.
+fn count(n: usize, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
+    }
+}
+
+/// A text's lines as shown: each cut at about [`WRAP`] characters, with the character offset where it
+/// starts, so a place in the text can be found on its page.
+fn display_lines(text: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for raw in text.split('\n') {
+        let len = raw.chars().count();
+        let chars: Vec<char> = raw.strip_suffix('\r').unwrap_or(raw).chars().collect();
+        if chars.is_empty() {
+            out.push((at, String::new()));
+        }
+        let mut i = 0;
+        while i < chars.len() {
+            let mut j = (i + WRAP).min(chars.len());
+            if j < chars.len()
+                && let Some(k) = (i + WRAP / 2..j)
+                    .rev()
+                    .find(|k| chars.get(*k) == Some(&' '))
+            {
+                j = k + 1;
+            }
+            let piece: String = chars.get(i..j).unwrap_or_default().iter().collect();
+            out.push((at + i, piece.trim_end().to_string()));
+            i = j;
+        }
+        at += len + 1;
+    }
+    while out.last().is_some_and(|(_, l)| l.trim().is_empty()) {
+        out.pop();
+    }
+    out
+}
+
+/// The page of [`display_lines`] that holds a character offset.
+fn page_of(starts: &[usize], at: usize) -> usize {
+    starts.partition_point(|s| *s <= at).saturating_sub(1) / PAGE_LINES + 1
+}
+
+/// The project's documents by id, and where a place in each opens.
+struct Docs<'a> {
+    store: &'a ProjectStore,
+    by_id: HashMap<String, Document>,
+    starts: HashMap<String, Vec<usize>>,
+}
+
+impl<'a> Docs<'a> {
+    fn new(store: &'a ProjectStore) -> Result<Self, cc_ingest::IngestError> {
+        let by_id = cc_ingest::documents(store)?
+            .into_iter()
+            .map(|d| (d.id.clone(), d))
+            .collect();
+        Ok(Docs {
+            store,
+            by_id,
+            starts: HashMap::new(),
+        })
+    }
+
+    /// Where a span opens, in words the model can act on.
+    fn place(&mut self, doc_id: &str, start: usize, end: usize) -> String {
+        let Some(path) = self.by_id.get(doc_id).map(|d| d.path.clone()) else {
+            return format!("a document no longer listed, chars {start}–{end}");
+        };
+        if !self.starts.contains_key(doc_id) {
+            let starts = cc_ingest::parsed(self.store, doc_id)
+                .ok()
+                .flatten()
+                .map(|p| display_lines(&p.text).into_iter().map(|(s, _)| s).collect())
+                .unwrap_or_default();
+            self.starts.insert(doc_id.to_string(), starts);
+        }
+        match self.starts.get(doc_id).filter(|s| !s.is_empty()) {
+            Some(starts) => format!(
+                "{path}, read_document page {}, chars {start}–{end}",
+                page_of(starts, start)
+            ),
+            None => format!("{path}, chars {start}–{end}"),
+        }
+    }
+}
+
+// ---- The calls ----
+
+struct Cx<'a> {
+    store: &'a ProjectStore,
+    book: &'a HandleBook,
+    call: &'a ToolCall,
+}
+
+type Out = Result<ToolOutput, ToolError>;
+
+/// How a kind of handle is named to the model, an example, and how to come by one.
+fn kind_words(kind: HandleKind) -> (&'static str, &'static str, &'static str) {
+    match kind {
+        HandleKind::Node => ("a node", "N3", "call resolve with its name first"),
+        HandleKind::Edge => (
+            "a link",
+            "E2",
+            "call neighbourhood on one of its ends first",
+        ),
+        HandleKind::Evidence => ("a quote", "ev_4", "call evidence on a node or link first"),
+        HandleKind::Page => ("a Codex page", "P2", "call codex with op list first"),
+    }
+}
+
+impl<'a> Cx<'a> {
+    fn name(&self) -> &str {
+        &self.call.name
+    }
+
+    fn bad(&self, why: impl Into<String>) -> ToolError {
+        ToolError::BadArguments {
+            name: self.call.name.clone(),
+            why: why.into(),
+        }
+    }
+
+    fn fail(&self, e: &impl Catalogued) -> ToolError {
+        ToolError::failed(&self.call.name, e)
+    }
+
+    /// A graph failure, with "no such node" read as "not in this project".
+    fn graph_fail(&self, e: GraphError) -> ToolError {
+        match e {
+            GraphError::NoSuchNode(_) => ToolError::NotInProject,
+            e => self.fail(&e),
+        }
+    }
+
+    fn arg(&self, key: &str) -> Option<&'a Value> {
+        self.call.args.get(key).filter(|v| !v.is_null())
+    }
+
+    fn str_arg(&self, key: &str) -> Option<&'a str> {
+        self.arg(key).and_then(Value::as_str).map(str::trim)
+    }
+
+    fn need_str(&self, key: &str) -> Result<&'a str, ToolError> {
+        self.str_arg(key)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| self.bad(format!("{key} is missing")))
+    }
+
+    fn str_list(&self, key: &str) -> Vec<&'a str> {
+        self.arg(key)
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::trim).collect())
+            .unwrap_or_default()
+    }
+
+    fn page(&self) -> usize {
+        self.arg("page")
+            .and_then(Value::as_u64)
+            .and_then(|p| usize::try_from(p).ok())
+            .unwrap_or(1)
+            .max(1)
+    }
+
+    fn graph(&self) -> Result<Graph<'a>, ToolError> {
+        Graph::new(self.store).map_err(|e| self.fail(&e))
+    }
+
+    /// The key behind a handle the run was shown, of the kind wanted.
+    fn key_of(&self, arg: &str, text: &str, want: HandleKind) -> Result<String, ToolError> {
+        let handle = Handle::parse(text);
+        let (a, example, how) = kind_words(want);
+        match handle.kind() {
+            None => Err(self.bad(format!(
+                "{arg} takes {a} handle such as {example}, not {text:?}; {how}"
+            ))),
+            Some(kind) if kind != want => Err(self.bad(format!(
+                "{text} is {}, not {a}; {arg} takes {a} handle such as {example}",
+                kind_words(kind).0
+            ))),
+            Some(_) => match self.book.resolve(&handle) {
+                Some((_, key)) => Ok(key.to_string()),
+                None => Err(self.bad(format!("{text} is not {a} you have been shown; {how}"))),
+            },
+        }
+    }
+
+    /// The node an argument names, if it was given; one the project's map lacks is not in this project.
+    fn node_arg(&self, g: &Graph<'_>, arg: &str) -> Result<Option<Node>, ToolError> {
+        let Some(text) = self.str_arg(arg) else {
+            return Ok(None);
+        };
+        let key = self.key_of(arg, text, HandleKind::Node)?;
+        match g.node(&NodeId::from_stored(key)) {
+            Ok(Some(n)) => Ok(Some(n)),
+            Ok(None) => Err(ToolError::NotInProject),
+            Err(e) => Err(self.graph_fail(e)),
+        }
+    }
+
+    fn need_node(&self, g: &Graph<'_>, arg: &str) -> Result<Node, ToolError> {
+        self.node_arg(g, arg)?
+            .ok_or_else(|| self.bad(format!("{arg} is missing")))
+    }
+
+    /// Lays lines out a page at a time under a header, with a footer when there is more than one page.
+    fn paged(&self, refs: Refs, header: Option<Line>, lines: Vec<Line>) -> Out {
+        let pages = lines.len().div_ceil(PAGE_LINES).max(1);
+        let page = self.page();
+        if page > pages {
+            let there = if pages == 1 {
+                "there is 1 page".to_string()
+            } else {
+                format!("there are {pages} pages")
+            };
+            return Err(self.bad(format!("page {page} is past the end; {there}")));
+        }
+        let body = lines
+            .get((page - 1) * PAGE_LINES..(page * PAGE_LINES).min(lines.len()))
+            .unwrap_or_default();
+        let footer = (pages > 1).then(|| {
+            if page < pages {
+                format!(
+                    "Page {page} of {pages}; call {} with page {} for the next.",
+                    self.name(),
+                    page + 1
+                )
+            } else {
+                format!("Page {page} of {pages}.")
+            }
+        });
+        Ok(render(&refs.0, header.iter().chain(body), footer))
+    }
+
+    /// One line of plain words and nothing shown.
+    fn say(&self, refs: Refs, line: Line) -> Out {
+        self.paged(refs, None, vec![line])
+    }
+
+    fn resolve(&self) -> Out {
+        let name = self.need_str("name")?;
+        let g = self.graph()?;
+        let found = g.resolve(name, GATHER).map_err(|e| self.graph_fail(e))?;
+        let mut refs = Refs::default();
+        if found.items.is_empty() {
+            return self.say(
+                refs,
+                Line::text(format!(
+                    "No node matches {name:?}; try a shorter or different name, or search_project for the words."
+                )),
+            );
+        }
+        let header = Line::text(format!(
+            "{name:?} may mean {}:",
+            count(found.items.len(), "node", "nodes")
+        ));
+        let mut lines: Vec<Line> = found
+            .items
+            .iter()
+            .map(|n| node_line(&mut refs, n))
+            .collect();
+        if found.stopped_at_budget {
+            lines.push(stopped());
+        }
+        self.paged(refs, Some(header), lines)
+    }
+
+    fn neighbourhood(&self) -> Out {
+        let g = self.graph()?;
+        let node = self.need_node(&g, "node")?;
+        let types = self.str_list("types");
+        let walked = g
+            .neighbourhood(&node.id, &types, GATHER)
+            .map_err(|e| self.graph_fail(e))?;
+        let mut refs = Refs::default();
+        let of_types = if types.is_empty() {
+            String::new()
+        } else {
+            format!(" of type {}", types.join(", "))
+        };
+        if walked.items.is_empty() {
+            let line = node_line(&mut refs, &node).t(format!(
+                " has no links{of_types}; try evidence for its quotes, or timeline around it."
+            ));
+            return self.say(refs, line);
+        }
+        let header = node_line(&mut refs, &node).t(format!(
+            " has {}{of_types}:",
+            count(walked.items.len(), "link", "links")
+        ));
+        let mut lines: Vec<Line> = walked
+            .items
+            .iter()
+            .map(|nb| {
+                let arrow = match nb.direction {
+                    Direction::Out => format!(" -{}-> ", nb.edge.kind),
+                    Direction::In => format!(" <-{}- ", nb.edge.kind),
+                };
+                Line::default()
+                    .r(refs.edge(&nb.edge))
+                    .t(arrow)
+                    .r(refs.node(&nb.node.id))
+                    .t(format!(
+                        " {:?} ({}): {}{}",
+                        nb.node.name,
+                        nb.node.kind,
+                        flat(nb.edge.reason.as_str(), WRAP),
+                        quotes(&nb.edge)
+                    ))
+            })
+            .collect();
+        if walked.stopped_at_budget {
+            lines.push(stopped());
+        }
+        self.paged(refs, Some(header), lines)
+    }
+
+    fn causal_paths(&self) -> Out {
+        let g = self.graph()?;
+        let from = self.need_node(&g, "from")?;
+        let to = self.need_node(&g, "to")?;
+        if from.id == to.id {
+            return Err(self.bad("from and to are the same node"));
+        }
+        let hops = self.arg("max_hops").and_then(Value::as_u64).unwrap_or(HOPS);
+        let walked = g
+            .causal_paths(&from.id, &to.id, usize::try_from(hops).unwrap_or(1), PATHS)
+            .map_err(|e| self.graph_fail(e))?;
+        let mut refs = Refs::default();
+        let ends = |refs: &mut Refs, lead: &str, mid: &str| {
+            Line::text(lead)
+                .r(refs.node(&from.id))
+                .t(format!(" {:?}{mid}", from.name))
+                .r(refs.node(&to.id))
+                .t(format!(" {:?}", to.name))
+        };
+        if walked.items.is_empty() {
+            let wider = if hops < MAX_HOPS {
+                ", or a larger max_hops"
+            } else {
+                ""
+            };
+            let line = ends(&mut refs, "No path leads from ", " to ").t(format!(
+                " within {}; try neighbourhood on either{wider}.",
+                count(usize::try_from(hops).unwrap_or(0), "step", "steps")
+            ));
+            return self.say(refs, line);
+        }
+        let mut names: HashMap<NodeId, Node> = HashMap::new();
+        names.insert(from.id.clone(), from.clone());
+        names.insert(to.id.clone(), to.clone());
+        let header = ends(
+            &mut refs,
+            &format!(
+                "{} from ",
+                count(walked.items.len(), "path leads", "paths lead")
+            ),
+            " to ",
+        )
+        .t(", shortest first:");
+        let mut lines = Vec::new();
+        for (i, path) in walked.items.iter().enumerate() {
+            lines.push(Line::text(format!(
+                "Path {}, {}:",
+                i + 1,
+                count(path.edges.len(), "step", "steps")
+            )));
+            for e in &path.edges {
+                for id in [&e.from, &e.to] {
+                    if !names.contains_key(id) {
+                        let n = g.node(id).map_err(|e| self.graph_fail(e))?;
+                        if let Some(n) = n {
+                            names.insert(id.clone(), n);
+                        }
+                    }
+                }
+                lines.push(edge_line(&mut refs, &names, e));
+            }
+        }
+        if walked.stopped_at_budget {
+            lines.push(Line::text(format!(
+                "Stopped at {PATHS} paths; there may be more: try a smaller max_hops."
+            )));
+        }
+        self.paged(refs, Some(header), lines)
+    }
+
+    fn timeline(&self) -> Out {
+        let g = self.graph()?;
+        let around = self.node_arg(&g, "around")?;
+        let from = self.str_arg("from").filter(|s| !s.is_empty());
+        let to = self.str_arg("to").filter(|s| !s.is_empty());
+        let walked = g
+            .timeline(
+                &TimelineQuery {
+                    around: around.as_ref().map(|n| n.id.clone()),
+                    from: from.map(str::to_string),
+                    to: to.map(str::to_string),
+                },
+                GATHER,
+            )
+            .map_err(|e| self.graph_fail(e))?;
+        let mut refs = Refs::default();
+        let mut limits = Line::default();
+        if let Some(n) = &around {
+            limits = limits
+                .t(" around ")
+                .r(refs.node(&n.id))
+                .t(format!(" {:?}", n.name));
+        }
+        if let Some(f) = from {
+            limits = limits.t(format!(" from {f}"));
+        }
+        if let Some(t) = to {
+            limits = limits.t(format!(" to {t}"));
+        }
+        let limited = around.is_some() || from.is_some() || to.is_some();
+        if walked.items.is_empty() {
+            let line = if limited {
+                let mut line = Line::text("No dated nodes");
+                line.0.extend(limits.0);
+                line.t("; try timeline without limits, or neighbourhood for links.")
+            } else {
+                Line::text("No node in this project has a date yet; try resolve or search_project.")
+            };
+            return self.say(refs, line);
+        }
+        let mut header = Line::text(count(walked.items.len(), "dated node", "dated nodes"));
+        header.0.extend(limits.0);
+        let header = header.t(", in date order:");
+        let mut lines: Vec<Line> = walked
+            .items
+            .iter()
+            .map(|n| {
+                Line::text(format!(
+                    "{} ",
+                    n.occurred_at.as_deref().unwrap_or("undated")
+                ))
+                .r(refs.node(&n.id))
+                .t(format!(" {:?} ({})", n.name, n.kind))
+            })
+            .collect();
+        if walked.stopped_at_budget {
+            lines.push(stopped());
+        }
+        self.paged(refs, Some(header), lines)
+    }
+
+    fn evidence(&self) -> Out {
+        let g = self.graph()?;
+        let asked = self.str_list("of");
+        if asked.is_empty() {
+            return Err(self.bad("of is missing"));
+        }
+        let mut docs = Docs::new(self.store).map_err(|e| self.fail(&e))?;
+        let mut refs = Refs::default();
+        let mut names: HashMap<NodeId, Node> = HashMap::new();
+        let mut lines = Vec::new();
+        for text in asked {
+            let kind = Handle::parse(text).kind();
+            match kind {
+                Some(HandleKind::Node) => {
+                    let id = NodeId::from_stored(self.key_of("of", text, HandleKind::Node)?);
+                    let node = g
+                        .node(&id)
+                        .map_err(|e| self.graph_fail(e))?
+                        .ok_or(ToolError::NotInProject)?;
+                    let spans = g
+                        .evidence(&EvidenceOf::Node(id))
+                        .map_err(|e| self.graph_fail(e))?;
+                    lines.push(node_line(&mut refs, &node).t(":"));
+                    if spans.is_empty() {
+                        lines.push(Line::text("  No quotes are kept for it."));
+                    }
+                    for ev in &spans {
+                        lines.push(quote_line(&mut refs, &mut docs, ev));
+                    }
+                }
+                Some(HandleKind::Edge) => {
+                    let key = self.key_of("of", text, HandleKind::Edge)?;
+                    let edge = self.edge(&g, &key)?;
+                    for id in [&edge.from, &edge.to] {
+                        if !names.contains_key(id)
+                            && let Some(n) = g.node(id).map_err(|e| self.graph_fail(e))?
+                        {
+                            names.insert(id.clone(), n);
+                        }
+                    }
+                    let spans = g
+                        .evidence(&EvidenceOf::Edge {
+                            from: edge.from.clone(),
+                            kind: edge.kind.clone(),
+                            to: edge.to.clone(),
+                        })
+                        .map_err(|e| self.graph_fail(e))?;
+                    lines.push(edge_line(&mut refs, &names, &edge).t(":"));
+                    if spans.is_empty() {
+                        lines.push(Line::text(
+                            "  No quotes: this link was derived, not quoted.",
+                        ));
+                    }
+                    for ev in &spans {
+                        lines.push(quote_line(&mut refs, &mut docs, ev));
+                    }
+                }
+                Some(HandleKind::Evidence) => {
+                    let key = self.key_of("of", text, HandleKind::Evidence)?;
+                    let spans = g
+                        .evidence(&EvidenceOf::Ids(vec![key]))
+                        .map_err(|e| self.graph_fail(e))?;
+                    let ev = spans.first().ok_or(ToolError::NotInProject)?;
+                    lines.push(quote_line(&mut refs, &mut docs, ev));
+                }
+                Some(HandleKind::Page) => {
+                    return Err(self.bad(format!(
+                        "{text} is a Codex page, which has no quotes; of takes nodes (N3), links (E2) or quotes (ev_4)"
+                    )));
+                }
+                None => {
+                    return Err(self.bad(format!(
+                        "of takes handles you were shown, such as N3, E2 or ev_4, not {text:?}"
+                    )));
+                }
+            }
+        }
+        self.paged(refs, None, lines)
+    }
+
+    /// The edge behind a key, read through the neighbourhood of its start; one the map lacks is not
+    /// in this project.
+    fn edge(&self, g: &Graph<'_>, key: &str) -> Result<Edge, ToolError> {
+        let mut parts = key.splitn(3, '|');
+        let (Some(from), Some(kind), Some(to)) = (parts.next(), parts.next(), parts.next()) else {
+            return Err(ToolError::NotInProject);
+        };
+        let walked = g
+            .neighbourhood(&NodeId::from_stored(from), &[kind], usize::MAX)
+            .map_err(|e| self.graph_fail(e))?;
+        walked
+            .items
+            .into_iter()
+            .find(|nb| nb.direction == Direction::Out && nb.edge.to.as_str() == to)
+            .map(|nb| nb.edge)
+            .ok_or(ToolError::NotInProject)
+    }
+
+    fn codex(&self) -> Out {
+        let codex = Codex::new(self.store).map_err(|e| self.fail(&e))?;
+        let path = self.str_arg("path").filter(|s| !s.is_empty());
+        let query = self.str_arg("query").filter(|s| !s.is_empty());
+        let op = match (self.str_arg("op"), path, query) {
+            (Some(op), _, _) => op,
+            (None, Some(_), _) => "page",
+            (None, None, Some(_)) => "search",
+            (None, None, None) => "index",
+        };
+        let mut refs = Refs::default();
+        match op {
+            "page" => {
+                let path = path.ok_or_else(|| self.bad("op page needs a path"))?;
+                let handle = Handle::parse(path);
+                let (key, from_book) = match handle.kind() {
+                    Some(_) => (self.key_of("path", path, HandleKind::Page)?, true),
+                    None => (path.trim_start_matches("./").to_string(), false),
+                };
+                match codex.page(&key).map_err(|e| self.fail(&e))? {
+                    Some(page) => {
+                        let header = Line::default()
+                            .r(refs.show(HandleKind::Page, &page.path))
+                            .t(format!(" {}: {}", page.title, flat(&page.description, WRAP)));
+                        let lines = display_lines(&page.body_md)
+                            .into_iter()
+                            .map(|(_, l)| Line::text(l))
+                            .collect();
+                        self.paged(refs, Some(header), lines)
+                    }
+                    None if from_book => Err(ToolError::NotInProject),
+                    None => self.say(
+                        refs,
+                        Line::text(format!(
+                            "No Codex page at {key:?}; call codex with op list to see them."
+                        )),
+                    ),
+                }
+            }
+            "search" => {
+                let query = query.ok_or_else(|| self.bad("op search needs a query"))?;
+                let hits = codex.search(query, GATHER).map_err(|e| self.fail(&e))?;
+                if hits.is_empty() {
+                    return self.say(
+                        refs,
+                        Line::text(format!(
+                            "No Codex page mentions {query:?}; try search_project for the documents."
+                        )),
+                    );
+                }
+                let header = Line::text(format!(
+                    "{} {query:?}, best first:",
+                    count(hits.len(), "Codex page matches", "Codex pages match")
+                ));
+                let lines = hits
+                    .iter()
+                    .map(|h| {
+                        Line::default()
+                            .r(refs.show(HandleKind::Page, &h.path))
+                            .t(format!(" {}: {}", h.title, flat(&h.snippet, WRAP)))
+                    })
+                    .collect();
+                self.paged(refs, Some(header), lines)
+            }
+            "list" => {
+                let pages = codex.list().map_err(|e| self.fail(&e))?;
+                if pages.is_empty() {
+                    return self.say(
+                        refs,
+                        Line::text("The Codex has no pages yet; try search_project or resolve."),
+                    );
+                }
+                let header = Line::text(format!(
+                    "{}, by path:",
+                    count(pages.len(), "Codex page", "Codex pages")
+                ));
+                let lines = pages
+                    .iter()
+                    .map(|p| {
+                        Line::default()
+                            .r(refs.show(HandleKind::Page, &p.path))
+                            .t(format!(" {}: {}", p.title, flat(&p.description, WRAP)))
+                    })
+                    .collect();
+                self.paged(refs, Some(header), lines)
+            }
+            _ => match codex.page(INDEX_PATH).map_err(|e| self.fail(&e))? {
+                Some(page) => {
+                    let header = Line::default()
+                        .r(refs.show(HandleKind::Page, &page.path))
+                        .t(format!(" {}:", page.title));
+                    let lines = display_lines(&page.body_md)
+                        .into_iter()
+                        .map(|(_, l)| Line::text(l))
+                        .collect();
+                    self.paged(refs, Some(header), lines)
+                }
+                None => self.say(
+                    refs,
+                    Line::text(
+                        "No case index has been written yet; call codex with op list for the pages, \
+                         or search_project for words.",
+                    ),
+                ),
+            },
+        }
+    }
+
+    fn read_document(&self) -> Out {
+        let asked = self.need_str("path")?;
+        let want = asked.trim_start_matches("./").replace('\\', "/");
+        let docs = cc_ingest::documents(self.store).map_err(|e| self.fail(&e))?;
+        let doc = match docs.iter().find(|d| d.path == want) {
+            Some(d) => d,
+            None => {
+                let close: Vec<&Document> = docs
+                    .iter()
+                    .filter(|d| d.path.ends_with(&format!("/{want}")))
+                    .collect();
+                match close.as_slice() {
+                    [one] => *one,
+                    [] => {
+                        return self.say(
+                            Refs::default(),
+                            Line::text(format!(
+                                "No document at {asked:?}; try search_project for its words, or codex with op list."
+                            )),
+                        );
+                    }
+                    many => {
+                        let paths: Vec<&str> =
+                            many.iter().take(5).map(|d| d.path.as_str()).collect();
+                        return Err(self.bad(format!(
+                            "{asked:?} could be {}; give the whole path",
+                            paths.join(", ")
+                        )));
+                    }
+                }
+            }
+        };
+        let parsed = cc_ingest::parsed(self.store, &doc.id).map_err(|e| self.fail(&e))?;
+        let Some(parsed) = parsed else {
+            let why = doc.problem.as_deref().unwrap_or("it has no text");
+            return self.say(
+                Refs::default(),
+                Line::text(format!("{} was not read: {why}.", doc.path)),
+            );
+        };
+        let shown = display_lines(&parsed.text);
+        if shown.is_empty() {
+            return self.say(
+                Refs::default(),
+                Line::text(format!("{} has no text.", doc.path)),
+            );
+        }
+        let page = self.page();
+        let first = (page - 1) * PAGE_LINES + 1;
+        let last = (page * PAGE_LINES).min(shown.len());
+        let note = match doc.state {
+            DocState::ReadInPart => format!(
+                " (read in part: {})",
+                doc.problem
+                    .as_deref()
+                    .unwrap_or("not all of it could be read")
+            ),
+            DocState::Missing => " (its file is gone; this is the text as last read)".to_string(),
+            DocState::Parsed | DocState::Unreadable => String::new(),
+        };
+        let header = Line::text(format!(
+            "{}{note}, lines {first}–{last} of {}:",
+            doc.path,
+            shown.len()
+        ));
+        let lines = shown.into_iter().map(|(_, l)| Line::text(l)).collect();
+        self.paged(Refs::default(), Some(header), lines)
+    }
+
+    fn search_project(&self) -> Out {
+        let query = self.need_str("query")?;
+        let hits = cc_ingest::search(self.store, query, GATHER).map_err(|e| self.fail(&e))?;
+        if hits.is_empty() {
+            return self.say(
+                Refs::default(),
+                Line::text(format!(
+                    "Nothing in the documents matches {query:?}; try other words, or resolve a name."
+                )),
+            );
+        }
+        let mut docs = Docs::new(self.store).map_err(|e| self.fail(&e))?;
+        let lead = if hits.len() == GATHER {
+            "At least "
+        } else {
+            ""
+        };
+        let header = Line::text(format!(
+            "{lead}{} {query:?}, best first:",
+            count(hits.len(), "passage matches", "passages match")
+        ));
+        let lines = hits
+            .iter()
+            .map(|h| {
+                Line::text(format!(
+                    "{}: {}",
+                    docs.place(&h.chunk.doc_id, h.chunk.start, h.chunk.end),
+                    flat(&h.snippet, WRAP)
+                ))
+            })
+            .collect();
+        self.paged(Refs::default(), Some(header), lines)
+    }
+}
+
+/// `{n} "Name" (TYPE)`, and its date when it has one.
+fn node_line(refs: &mut Refs, n: &Node) -> Line {
+    let date = n
+        .occurred_at
+        .as_deref()
+        .map(|d| format!(", {d}"))
+        .unwrap_or_default();
+    Line::default()
+        .r(refs.node(&n.id))
+        .t(format!(" {:?} ({}){date}", n.name, n.kind))
+}
+
+/// `{e} {a} "A" -TYPE-> {b} "B": reason [quotes]`.
+fn edge_line(refs: &mut Refs, names: &HashMap<NodeId, Node>, e: &Edge) -> Line {
+    let name = |id: &NodeId| {
+        names
+            .get(id)
+            .map(|n| format!(" {:?}", n.name))
+            .unwrap_or_default()
+    };
+    Line::text("  ")
+        .r(refs.edge(e))
+        .t(" ")
+        .r(refs.node(&e.from))
+        .t(format!("{} -{}-> ", name(&e.from), e.kind))
+        .r(refs.node(&e.to))
+        .t(format!(
+            "{}: {}{}",
+            name(&e.to),
+            flat(e.reason.as_str(), WRAP),
+            quotes(e)
+        ))
+}
+
+/// `  {q} path, read_document page 2, chars 10–40: "quote"`.
+fn quote_line(refs: &mut Refs, docs: &mut Docs<'_>, ev: &cc_graph::Evidence) -> Line {
+    Line::text("  ")
+        .r(refs.show(HandleKind::Evidence, &ev.id))
+        .t(format!(
+            " {}: {:?}",
+            docs.place(&ev.doc_id, ev.start, ev.end),
+            flat(&ev.snippet, QUOTE)
+        ))
+}
+
+/// How an edge is grounded: derived, or how many quotes it rests on.
+fn quotes(e: &Edge) -> String {
+    if e.deterministic {
+        " [derived]".to_string()
+    } else {
+        format!(" [{}]", count(e.evidence_ids.len(), "quote", "quotes"))
+    }
+}
+
+fn stopped() -> Line {
+    Line::text(format!(
+        "Stopped at {GATHER}; there may be more: narrow it down."
+    ))
+}
+
+#[cfg(test)]
+mod tests;

@@ -558,7 +558,11 @@ version = "0.1.0"
 dependencies = [
  "cc-approvals",
  "cc-catalogue",
+ "cc-codex",
  "cc-core",
+ "cc-graph",
+ "cc-ingest",
+ "cc-store",
  "serde",
  "serde_json",
  "sha2",

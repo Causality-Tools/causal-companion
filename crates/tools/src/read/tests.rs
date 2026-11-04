@@ -1,0 +1,619 @@
+//! Story S025 (the read tools): each tool's words and what it shows, paging, plain words when nothing
+//! is found, corrections for bad handles, "not in this project", and no raw key outside `{n}`.
+
+use super::*;
+use cc_codex::{CaseFacts, Page};
+use cc_core::{EffectId, Ledger, render_output};
+use cc_graph::{NewEdge, NewEvidence, NewNode, Reason};
+use cc_store::testing::{TempDir, temp_project};
+use std::path::Path;
+
+const MEMO: &str = "# Memo\n\nAda Byron decided to delay the launch.\n\nThe parts arrived late from the supplier.\n";
+
+struct Fixture {
+    _folder: TempDir,
+    _dir: TempDir,
+    store: ProjectStore,
+    /// Every raw key in the project, none of which may appear in a tool's text.
+    keys: Vec<String>,
+    book: HandleBook,
+    ledger: Ledger,
+}
+
+fn write(root: &Path, rel: &str, text: &str) {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().expect("parent")).expect("dirs");
+    std::fs::write(p, text).expect("write");
+}
+
+fn fixture(name: &str) -> Fixture {
+    let folder = TempDir::new(&format!("{name}-folder")).expect("folder");
+    write(folder.path(), "notes/memo.md", MEMO);
+    let long: String = (1..=45)
+        .map(|i| format!("Line {i} of the long note.\n"))
+        .collect();
+    write(folder.path(), "long.md", &long);
+    let (dir, store) = temp_project(name).expect("project");
+    cc_ingest::map_folder(folder.path(), &store, |_| {}).expect("map");
+
+    let doc = cc_ingest::doc_id("notes/memo.md");
+    let text = cc_ingest::parsed(&store, &doc)
+        .expect("parsed")
+        .expect("text")
+        .text;
+    let span = |s: &str| {
+        let start = text.find(s).expect("in the memo");
+        NewEvidence {
+            doc_id: doc.clone(),
+            start,
+            end: start + s.chars().count(),
+            snippet: s.to_string(),
+        }
+    };
+    let g = Graph::new(&store).expect("graph");
+    let ada = g
+        .add_node(NewNode::new("PERSON", "Ada Byron").with_evidence(span("Ada Byron")))
+        .expect("node");
+    let delay = g
+        .add_node(
+            NewNode::new("EVENT", "Launch delay")
+                .occurred_at("2026-03-14")
+                .with_evidence(span("delay the launch")),
+        )
+        .expect("node");
+    let parts = g
+        .add_node(
+            NewNode::new("EVENT", "Parts late")
+                .occurred_at("2026-03-01")
+                .with_evidence(span("The parts arrived late")),
+        )
+        .expect("node");
+    let decided = span("Ada Byron decided to delay the launch.");
+    let caused = span("The parts arrived late from the supplier.");
+    let mut keys = vec![
+        ada.to_string(),
+        delay.to_string(),
+        parts.to_string(),
+        doc.clone(),
+        cc_ingest::doc_id("long.md"),
+    ];
+    for s in ["Ada Byron", "delay the launch", "The parts arrived late"] {
+        keys.push(span(s).id());
+    }
+    keys.push(decided.id());
+    keys.push(caused.id());
+    g.add_edge(NewEdge {
+        from: ada.clone(),
+        kind: "DECIDED".into(),
+        to: delay.clone(),
+        reason: Reason::new("The memo says she decided it").expect("reason"),
+        deterministic: false,
+        evidence: vec![decided],
+    })
+    .expect("edge");
+    g.add_edge(NewEdge {
+        from: parts.clone(),
+        kind: "CAUSED".into(),
+        to: delay.clone(),
+        reason: Reason::new("The delay followed the late parts").expect("reason"),
+        deterministic: false,
+        evidence: vec![caused],
+    })
+    .expect("edge");
+    keys.push(format!("{ada}|DECIDED|{delay}"));
+    keys.push(format!("{parts}|CAUSED|{delay}"));
+
+    let codex = Codex::new(&store).expect("codex");
+    codex
+        .write(&Page {
+            path: "entities/ada-byron.md".into(),
+            title: "Ada Byron".into(),
+            description: "Who she is and what she decided".into(),
+            body_md: "Ada Byron decided the delay.\n\nSee the memo.".into(),
+            written_by_run: "run-1".into(),
+            as_of: "fp-1".into(),
+        })
+        .expect("page");
+    keys.push("entities/ada-byron.md".into());
+    Fixture {
+        _folder: folder,
+        _dir: dir,
+        store,
+        keys,
+        book: HandleBook::new(),
+        ledger: Ledger::new(),
+    }
+}
+
+impl Fixture {
+    /// Calls a tool as the core would: checks the output's shape, renders it into the run's book and
+    /// returns both.
+    fn call(&mut self, name: &str, args: Value) -> Result<(ToolOutput, String), ToolError> {
+        let call = ToolCall {
+            id: EffectId(1),
+            name: name.into(),
+            args,
+        };
+        let out = dispatch(&self.store, &self.book, &call)?;
+        self.check(&out, &[]);
+        let rendered = render_output(&mut self.book, &mut self.ledger, &out);
+        Ok((out, rendered))
+    }
+
+    fn ok(&mut self, name: &str, args: Value) -> (ToolOutput, String) {
+        match self.call(name, args) {
+            Ok(r) => r,
+            Err(e) => panic!("{name} failed: {}", e.correction()),
+        }
+    }
+
+    fn correction(&mut self, name: &str, args: Value) -> String {
+        match self.call(name, args) {
+            Ok((out, _)) => panic!("{name} answered {:?}", out.text),
+            Err(e) => e.correction(),
+        }
+    }
+
+    /// Every `{n}` names a shown thing, every shown thing is named, no raw key is written outside
+    /// `{n}`, and the page is at most a header, 20 lines and a footer.
+    fn check(&self, out: &ToolOutput, allowed: &[&str]) {
+        let mut used = vec![false; out.shown.len()];
+        let mut chars = out.text.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '{' if chars.peek() == Some(&'{') => {
+                    chars.next();
+                }
+                '{' => {
+                    let mut digits = String::new();
+                    while let Some(d) = chars.peek().filter(|d| d.is_ascii_digit()) {
+                        digits.push(*d);
+                        chars.next();
+                    }
+                    assert_eq!(chars.next(), Some('}'), "a lone brace in {:?}", out.text);
+                    let n: usize = digits.parse().expect("a number");
+                    *used.get_mut(n).expect("a shown thing") = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(used.iter().all(|u| *u), "shown but not named: {:?}", out);
+        for key in self.keys.iter().filter(|k| !allowed.contains(&k.as_str())) {
+            assert!(
+                !out.text.contains(key.as_str()),
+                "raw key {key} in {:?}",
+                out.text
+            );
+        }
+        assert!(out.text.lines().count() <= PAGE_LINES + 2, "{}", out.text);
+    }
+}
+
+#[test]
+fn the_read_tools_are_closed_typed_and_never_ask() {
+    let specs = read_tools();
+    assert_eq!(
+        specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        READ_TOOLS
+    );
+    for s in &specs {
+        assert_eq!(s.class, ApprovalClass::A, "{}", s.name);
+        assert!(!s.class.asks());
+        assert_eq!(s.schema["additionalProperties"], json!(false), "{}", s.name);
+        let props = s.schema["properties"].as_object().expect("properties");
+        assert!(
+            props.keys().all(|k| !k.contains("project")),
+            "{} takes a project",
+            s.name
+        );
+        assert!(s.schema["description"].is_string(), "{}", s.name);
+    }
+}
+
+#[test]
+fn resolve_names_every_best_match_by_handle() {
+    let mut fx = fixture("tools-resolve");
+    let (out, rendered) = fx.ok("resolve", json!({"name": "ada"}));
+    assert_eq!(
+        out.text,
+        "\"ada\" may mean 1 node:\n{0} \"Ada Byron\" (PERSON)"
+    );
+    assert_eq!(
+        out.shown,
+        [Shown {
+            kind: HandleKind::Node,
+            key: "PERSON:ada byron".into()
+        }]
+    );
+    assert_eq!(
+        rendered,
+        "\"ada\" may mean 1 node:\nN1 \"Ada Byron\" (PERSON)"
+    );
+    let (out, _) = fx.ok("resolve", json!({"name": "launch"}));
+    assert_eq!(
+        out.text,
+        "\"launch\" may mean 1 node:\n{0} \"Launch delay\" (EVENT), 2026-03-14"
+    );
+    let (out, _) = fx.ok("resolve", json!({"name": "Grace Hopper"}));
+    assert_eq!(
+        out.text,
+        "No node matches \"Grace Hopper\"; try a shorter or different name, or search_project for the words."
+    );
+    assert!(out.shown.is_empty());
+}
+
+#[test]
+fn neighbourhood_lists_each_link_with_its_reason() {
+    let mut fx = fixture("tools-neighbourhood");
+    fx.ok("resolve", json!({"name": "launch delay"}));
+    let (out, rendered) = fx.ok("neighbourhood", json!({"node": "N1"}));
+    assert_eq!(
+        out.text,
+        "{0} \"Launch delay\" (EVENT), 2026-03-14 has 2 links:\n\
+         {1} <-CAUSED- {2} \"Parts late\" (EVENT): The delay followed the late parts [1 quote]\n\
+         {3} <-DECIDED- {4} \"Ada Byron\" (PERSON): The memo says she decided it [1 quote]"
+    );
+    assert_eq!(
+        out.shown.iter().map(|s| s.kind).collect::<Vec<_>>(),
+        [
+            HandleKind::Node,
+            HandleKind::Edge,
+            HandleKind::Node,
+            HandleKind::Edge,
+            HandleKind::Node
+        ]
+    );
+    assert_eq!(
+        out.shown[1].key,
+        "EVENT:parts late|CAUSED|EVENT:launch delay"
+    );
+    assert!(
+        rendered.contains("E1 <-CAUSED- N2 \"Parts late\""),
+        "{rendered}"
+    );
+
+    let (out, _) = fx.ok(
+        "neighbourhood",
+        json!({"node": "N1", "types": ["PRECEDED"]}),
+    );
+    assert_eq!(
+        out.text,
+        "{0} \"Launch delay\" (EVENT), 2026-03-14 has no links of type PRECEDED; \
+         try evidence for its quotes, or timeline around it."
+    );
+}
+
+#[test]
+fn a_bad_handle_earns_a_correction_and_a_foreign_one_is_not_in_this_project() {
+    let mut fx = fixture("tools-handles");
+    assert_eq!(
+        fx.correction("neighbourhood", json!({"node": "Ada Byron"})),
+        "neighbourhood: node takes a node handle such as N3, not \"Ada Byron\"; call resolve with its name first."
+    );
+    assert_eq!(
+        fx.correction("neighbourhood", json!({"node": "N9"})),
+        "neighbourhood: N9 is not a node you have been shown; call resolve with its name first."
+    );
+    assert_eq!(
+        fx.correction("neighbourhood", json!({"node": "E1"})),
+        "neighbourhood: E1 is a link, not a node; node takes a node handle such as N3."
+    );
+    assert_eq!(
+        fx.correction("neighbourhood", json!({"node": "N1", "depth": 2})),
+        "neighbourhood: depth is not an argument."
+    );
+    assert_eq!(
+        fx.correction("resolve", json!({"name": ""})),
+        "resolve: name must not be empty."
+    );
+    assert_eq!(
+        fx.correction("read_document", json!({"path": "long.md", "page": "two"})),
+        "read_document: page must be a whole number."
+    );
+    // A handle the run was given for a node of another project.
+    fx.book.mint(HandleKind::Node, "PERSON:someone elsewhere");
+    let e = fx
+        .call("neighbourhood", json!({"node": "N1"}))
+        .expect_err("not here");
+    assert_eq!(e, ToolError::NotInProject);
+    assert_eq!(e.correction(), "Not in this project.");
+    fx.book.mint(
+        HandleKind::Edge,
+        "PERSON:someone elsewhere|CAUSED|EVENT:launch delay",
+    );
+    assert_eq!(
+        fx.call("evidence", json!({"of": ["E1"]})),
+        Err(ToolError::NotInProject)
+    );
+}
+
+#[test]
+fn causal_paths_walks_from_one_node_to_another() {
+    let mut fx = fixture("tools-paths");
+    fx.ok("resolve", json!({"name": "parts late"}));
+    fx.ok("resolve", json!({"name": "launch delay"}));
+    let (out, rendered) = fx.ok("causal_paths", json!({"from": "N1", "to": "N2"}));
+    assert_eq!(
+        out.text,
+        "1 path leads from {0} \"Parts late\" to {1} \"Launch delay\", shortest first:\n\
+         Path 1, 1 step:\n  {2} {0} \"Parts late\" -CAUSED-> {1} \"Launch delay\": \
+         The delay followed the late parts [1 quote]"
+    );
+    assert_eq!(out.shown.len(), 3);
+    assert!(
+        rendered.contains("E1 N1 \"Parts late\" -CAUSED-> N2"),
+        "{rendered}"
+    );
+    let (out, _) = fx.ok("causal_paths", json!({"from": "N2", "to": "N1"}));
+    assert_eq!(
+        out.text,
+        "No path leads from {0} \"Launch delay\" to {1} \"Parts late\" within 4 steps; \
+         try neighbourhood on either, or a larger max_hops."
+    );
+    assert_eq!(
+        fx.correction("causal_paths", json!({"from": "N1", "to": "N1"})),
+        "causal_paths: from and to are the same node."
+    );
+    assert_eq!(
+        fx.correction(
+            "causal_paths",
+            json!({"from": "N1", "to": "N2", "max_hops": 9})
+        ),
+        "causal_paths: max_hops must be at most 6."
+    );
+}
+
+#[test]
+fn timeline_puts_dated_nodes_in_order() {
+    let mut fx = fixture("tools-timeline");
+    let (out, _) = fx.ok("timeline", json!({}));
+    assert_eq!(
+        out.text,
+        "2 dated nodes, in date order:\n2026-03-01 {0} \"Parts late\" (EVENT)\n\
+         2026-03-14 {1} \"Launch delay\" (EVENT)"
+    );
+    fx.ok("resolve", json!({"name": "ada"}));
+    let (out, _) = fx.ok("timeline", json!({"around": "N3"}));
+    assert_eq!(
+        out.text,
+        "1 dated node around {0} \"Ada Byron\", in date order:\n2026-03-14 {1} \"Launch delay\" (EVENT)"
+    );
+    let (out, _) = fx.ok("timeline", json!({"from": "2027"}));
+    assert_eq!(
+        out.text,
+        "No dated nodes from 2027; try timeline without limits, or neighbourhood for links."
+    );
+}
+
+#[test]
+fn evidence_quotes_each_span_with_its_document_and_place() {
+    let mut fx = fixture("tools-evidence");
+    fx.ok("resolve", json!({"name": "launch delay"}));
+    fx.ok("neighbourhood", json!({"node": "N1"}));
+    let (out, rendered) = fx.ok("evidence", json!({"of": ["E2", "N1"]}));
+    assert_eq!(
+        out.text,
+        "  {0} {1} \"Ada Byron\" -DECIDED-> {2} \"Launch delay\": The memo says she decided it [1 quote]:\n  \
+         {3} notes/memo.md, read_document page 1, chars 8–46: \"Ada Byron decided to delay the launch.\"\n\
+         {2} \"Launch delay\" (EVENT), 2026-03-14:\n  \
+         {4} notes/memo.md, read_document page 1, chars 29–45: \"delay the launch\""
+    );
+    assert_eq!(out.shown[3].kind, HandleKind::Evidence);
+    assert!(out.shown[3].key.starts_with("ev_"));
+    assert!(rendered.contains("ev_1 notes/memo.md"), "{rendered}");
+    let (out, _) = fx.ok("evidence", json!({"of": ["ev_1"]}));
+    assert_eq!(
+        out.text,
+        "  {0} notes/memo.md, read_document page 1, chars 8–46: \"Ada Byron decided to delay the launch.\""
+    );
+    assert_eq!(
+        fx.correction("evidence", json!({"of": ["the memo"]})),
+        "evidence: of takes handles you were shown, such as N3, E2 or ev_4, not \"the memo\"."
+    );
+}
+
+#[test]
+fn codex_serves_the_index_a_list_a_page_and_a_search() {
+    let mut fx = fixture("tools-codex");
+    let (out, _) = fx.ok("codex", json!({}));
+    assert_eq!(
+        out.text,
+        "No case index has been written yet; call codex with op list for the pages, or search_project for words."
+    );
+    let (out, rendered) = fx.ok("codex", json!({"op": "list"}));
+    assert_eq!(
+        out.text,
+        "1 Codex page, by path:\n{0} Ada Byron: Who she is and what she decided"
+    );
+    assert_eq!(
+        out.shown,
+        [Shown {
+            kind: HandleKind::Page,
+            key: "entities/ada-byron.md".into()
+        }]
+    );
+    assert_eq!(
+        rendered,
+        "1 Codex page, by path:\nP1 Ada Byron: Who she is and what she decided"
+    );
+    let (out, _) = fx.ok("codex", json!({"path": "P1"}));
+    assert_eq!(
+        out.text,
+        "{0} Ada Byron: Who she is and what she decided\nAda Byron decided the delay.\n\nSee the memo."
+    );
+    let (by_path, _) = fx.ok(
+        "codex",
+        json!({"op": "page", "path": "entities/ada-byron.md"}),
+    );
+    assert_eq!(by_path, out);
+    let (out, _) = fx.ok("codex", json!({"query": "decided"}));
+    assert_eq!(
+        out.text,
+        "1 Codex page matches \"decided\", best first:\n{0} Ada Byron: Ada Byron [decided] the delay. See the memo."
+    );
+    let (out, _) = fx.ok("codex", json!({"path": "entities/grace.md"}));
+    assert_eq!(
+        out.text,
+        "No Codex page at \"entities/grace.md\"; call codex with op list to see them."
+    );
+    assert_eq!(
+        fx.correction("codex", json!({"op": "search"})),
+        "codex: op search needs a query."
+    );
+
+    let codex = Codex::new(&fx.store).expect("codex");
+    codex
+        .write_index(&CaseFacts::default(), "run-1", "fp-1")
+        .expect("index");
+    let (out, _) = fx.ok("codex", json!({"op": "index"}));
+    let index_check = out.clone();
+    fx.check(&index_check, &["entities/ada-byron.md"]);
+    assert!(
+        out.text.starts_with("{0} Case index:\n# Case index\n"),
+        "{}",
+        out.text
+    );
+    assert_eq!(out.shown[0].key, INDEX_PATH);
+}
+
+#[test]
+fn read_document_pages_twenty_lines_at_a_time() {
+    let mut fx = fixture("tools-read");
+    let (out, _) = fx.ok("read_document", json!({"path": "long.md"}));
+    let lines: Vec<&str> = out.text.lines().collect();
+    assert_eq!(lines.len(), 22);
+    assert_eq!(lines[0], "long.md, lines 1–20 of 45:");
+    assert_eq!(lines[1], "Line 1 of the long note.");
+    assert_eq!(lines[20], "Line 20 of the long note.");
+    assert_eq!(
+        lines[21],
+        "Page 1 of 3; call read_document with page 2 for the next."
+    );
+    assert!(out.shown.is_empty());
+    let (out, _) = fx.ok("read_document", json!({"path": "long.md", "page": 3}));
+    let lines: Vec<&str> = out.text.lines().collect();
+    assert_eq!(lines[0], "long.md, lines 41–45 of 45:");
+    assert_eq!(lines.last(), Some(&"Page 3 of 3."));
+    assert_eq!(lines.len(), 7);
+    assert_eq!(
+        fx.correction("read_document", json!({"path": "long.md", "page": 4})),
+        "read_document: page 4 is past the end; there are 3 pages."
+    );
+    let (out, _) = fx.ok("read_document", json!({"path": "memo.md"}));
+    assert_eq!(
+        out.text,
+        "notes/memo.md, lines 1–5 of 5:\n# Memo\n\nAda Byron decided to delay the launch.\n\n\
+         The parts arrived late from the supplier."
+    );
+    let (out, _) = fx.ok("read_document", json!({"path": "minutes.txt"}));
+    assert_eq!(
+        out.text,
+        "No document at \"minutes.txt\"; try search_project for its words, or codex with op list."
+    );
+}
+
+#[test]
+fn search_project_finds_passages_and_says_where_each_opens() {
+    let mut fx = fixture("tools-search");
+    let (out, _) = fx.ok("search_project", json!({"query": "supplier"}));
+    let lines: Vec<&str> = out.text.lines().collect();
+    assert_eq!(lines[0], "1 passage matches \"supplier\", best first:");
+    assert!(
+        lines[1].starts_with("notes/memo.md, read_document page 1, chars 0–"),
+        "{}",
+        lines[1]
+    );
+    assert!(lines[1].contains("[supplier]"), "{}", lines[1]);
+    let (out, _) = fx.ok("search_project", json!({"query": "zeppelin"}));
+    assert_eq!(
+        out.text,
+        "Nothing in the documents matches \"zeppelin\"; try other words, or resolve a name."
+    );
+}
+
+#[test]
+fn braces_in_free_text_are_doubled_and_only_this_pages_things_are_shown() {
+    let mut out = String::new();
+    escape("a {b} c", &mut out);
+    assert_eq!(out, "a {{b}} c");
+    let mut refs = Refs::default();
+    let a = refs.show(HandleKind::Node, "A:a");
+    let b = refs.show(HandleKind::Node, "B:b");
+    assert_eq!(refs.show(HandleKind::Node, "A:a"), a);
+    let lines = [Line::default().r(b).t(" then ").r(a).t(" {x}")];
+    let out = render(&refs.0, lines.iter(), None);
+    assert_eq!(out.text, "{0} then {1} {{x}}");
+    assert_eq!(out.shown[0].key, "B:b");
+}
+
+#[test]
+fn a_long_line_is_cut_at_a_space_and_places_find_their_page() {
+    let long = format!("{}\nshort", "word ".repeat(100));
+    let shown = display_lines(&long);
+    assert_eq!(shown.len(), 4);
+    assert!(shown.iter().all(|(_, l)| l.chars().count() <= WRAP));
+    assert_eq!(shown[0].0, 0);
+    assert_eq!(shown[3], (501, "short".to_string()));
+    let starts: Vec<usize> = (0..45).map(|i| i * 10).collect();
+    assert_eq!(page_of(&starts, 0), 1);
+    assert_eq!(page_of(&starts, 199), 1);
+    assert_eq!(page_of(&starts, 200), 2);
+}
+
+#[test]
+fn a_tool_that_cannot_run_keeps_the_failing_crates_words() {
+    let e = ToolError::failed("codex", &cc_codex::CodexError::EmptyField("title"));
+    assert_eq!(
+        e.correction(),
+        "codex could not run: A page could not be saved because it had no title."
+    );
+    assert_eq!(e.entry().problem, "codex/empty-field");
+}
+
+#[test]
+fn a_long_walk_is_paged_and_each_page_shows_only_what_it_names() {
+    let mut fx = fixture("tools-paging");
+    let g = Graph::new(&fx.store).expect("graph");
+    let doc = cc_ingest::doc_id("notes/memo.md");
+    let ada = NodeId::of("PERSON", "Ada Byron");
+    for i in 0..25 {
+        let task = g
+            .add_node(NewNode::new("TASK", format!("Task {i:02}")))
+            .expect("node");
+        fx.keys.push(task.to_string());
+        g.add_edge(NewEdge {
+            from: ada.clone(),
+            kind: "PARTICIPATED_IN".into(),
+            to: task,
+            reason: Reason::new("She was named on it").expect("reason"),
+            deterministic: false,
+            evidence: vec![NewEvidence {
+                doc_id: doc.clone(),
+                start: 8,
+                end: 17,
+                snippet: "Ada Byron".into(),
+            }],
+        })
+        .expect("edge");
+    }
+    fx.ok("resolve", json!({"name": "ada"}));
+    let (first, _) = fx.ok("neighbourhood", json!({"node": "N1"}));
+    let lines: Vec<&str> = first.text.lines().collect();
+    assert_eq!(lines.len(), 22);
+    assert_eq!(lines[0], "{0} \"Ada Byron\" (PERSON) has 26 links:");
+    assert_eq!(
+        lines[21],
+        "Page 1 of 2; call neighbourhood with page 2 for the next."
+    );
+    assert_eq!(first.shown.len(), 1 + 2 * 20);
+    let (second, rendered) = fx.ok("neighbourhood", json!({"node": "N1", "page": 2}));
+    let lines: Vec<&str> = second.text.lines().collect();
+    assert_eq!(lines.len(), 8);
+    assert_eq!(lines.last(), Some(&"Page 2 of 2."));
+    assert_eq!(second.shown.len(), 1 + 2 * 6);
+    assert!(
+        second.shown.iter().all(|s| !first.shown[1..].contains(s)),
+        "the second page shows only its own links"
+    );
+    assert!(rendered.starts_with("N1 \"Ada Byron\""), "{rendered}");
+}

@@ -9,6 +9,11 @@
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Harness/Agent-Loop.md
 //! ("Tools").
 
+mod read;
+mod schema;
+
+pub use read::{READ_TOOLS, dispatch, read_tool_set, read_tools};
+
 use cc_catalogue::{Catalogued, Entry};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -90,6 +95,18 @@ pub enum ToolError {
     BadArguments { name: String, why: String },
     #[error("not in this project")]
     NotInProject,
+    #[error("{name} could not run: {}", entry.message)]
+    Failed { name: String, entry: Entry },
+}
+
+impl ToolError {
+    /// A failure of the store or a crate under a tool, kept in that crate's catalogue words.
+    pub(crate) fn failed(name: &str, e: &impl Catalogued) -> Self {
+        ToolError::Failed {
+            name: name.to_string(),
+            entry: e.entry(),
+        }
+    }
 }
 
 impl ToolError {
@@ -101,6 +118,7 @@ impl ToolError {
             }
             ToolError::BadArguments { name, why } => format!("{name}: {why}."),
             ToolError::NotInProject => "Not in this project.".to_string(),
+            ToolError::Failed { name, entry } => format!("{name} could not run: {}", entry.message),
         }
     }
 }
@@ -123,6 +141,7 @@ impl Catalogued for ToolError {
                 "The agent asked for something that is not in this project.",
                 "Nothing to do: the agent was told it is not here.",
             ),
+            ToolError::Failed { entry, .. } => entry.clone(),
         }
     }
 }
@@ -147,8 +166,9 @@ impl ToolSet {
     }
 
     /// Checks a call against its tool's schema: the tool exists, the arguments are an object, every
-    /// required argument is present and, where the schema closes its properties, nothing else is.
-    /// A full JSON Schema check comes with the read tools.
+    /// required argument is present, where the schema closes its properties nothing else is, and each
+    /// argument given fits its own schema (type, length, range, choices and list items; a `null` counts
+    /// as not given). This is the subset of JSON Schema the built-in tools use.
     pub fn check(&self, call: &ToolCall) -> Result<&ToolSpec, ToolError> {
         let spec = self.get(&call.name).ok_or_else(|| ToolError::UnknownTool {
             name: call.name.clone(),
@@ -163,7 +183,7 @@ impl ToolSet {
             .ok_or_else(|| bad("the arguments must be an object".into()))?;
         let required = spec.schema.get("required").and_then(Value::as_array);
         for name in required.into_iter().flatten().filter_map(Value::as_str) {
-            if !args.contains_key(name) {
+            if args.get(name).is_none_or(Value::is_null) {
                 return Err(bad(format!("{name} is missing")));
             }
         }
@@ -175,6 +195,13 @@ impl ToolSet {
                 .find(|k| props.is_none_or(|p| !p.contains_key(*k)))
         {
             return Err(bad(format!("{unknown} is not an argument")));
+        }
+        if let Some(props) = props {
+            for (key, value) in args {
+                if let Some(sub) = props.get(key) {
+                    schema::fits(key, value, sub).map_err(bad)?;
+                }
+            }
         }
         Ok(spec)
     }
