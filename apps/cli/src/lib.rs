@@ -118,46 +118,9 @@ impl Catalogued for HarnessError {
                 format!("Name it by its id instead: {}.", ids.join(", ")),
             ),
             HarnessError::Keychain(e) => e.entry(),
-            HarnessError::Store(e) => store_entry(e),
+            HarnessError::Store(e) => e.entry(),
             HarnessError::Graph(e) => e.entry(),
         }
-    }
-}
-
-/// The store's failures in the person's words. Moves into `cc-store` as its `Catalogued` with S006.
-fn store_entry(e: &StoreError) -> Entry {
-    match e {
-        StoreError::WrongKey => Entry::new(
-            "store/wrong-key",
-            "This computer's key does not open this file; the file may be damaged.",
-            "Restore the project from an export, or use your recovery code if the data came from another computer.",
-        ),
-        StoreError::NewerThanApp { .. } => Entry::new(
-            "store/newer-than-app",
-            "This file was written by a newer version of the app.",
-            "Update the app to open this project.",
-        ),
-        StoreError::NoSuchProject(id) => Entry::new(
-            "store/no-such-project",
-            format!("There is no project with the id {id}."),
-            "See the projects with `harness projects`.",
-        ),
-        StoreError::ProjectInUse { holder } => Entry::new(
-            "store/project-in-use",
-            format!("This project is open in {holder}."),
-            "Close it there first.",
-        ),
-        StoreError::Refused(_) | StoreError::Column { .. } => e.entry(),
-        StoreError::Io(io) => Entry::new(
-            "store/io",
-            format!("The app could not read or write its files ({io})."),
-            "Check the disk has space and the data folder can be written to, then try again.",
-        ),
-        StoreError::Database(why) => Entry::new(
-            "store/database",
-            format!("The project's file refused the change ({why})."),
-            "Try again; if it keeps happening, restore the project from an export.",
-        ),
     }
 }
 

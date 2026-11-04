@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
-import { commands, type AppInfo, type CitationView, type GraphSlice } from "./bindings";
+import { commands, type AppInfo, type Checked, type CitationView, type Failure, type GraphSlice } from "./bindings";
+import { CheckNotice } from "./views/CheckNotice";
 import { DocumentView } from "./views/DocumentView";
+import { FailureNotice } from "./views/FailureNotice";
 import { GraphView } from "./views/GraphView";
 import { SideTabs, type SideTab } from "./views/SideTabs";
 import { ProjectRail } from "./views/ProjectRail";
@@ -17,12 +19,26 @@ export function App() {
   const [selected, setSelected] = useState<string | null>(null);
   const [cited, setCited] = useState<CitationView | null>(null);
   const [tab, setTab] = useState<SideTab>("graph");
+  const [check, setCheck] = useState<{ status: "ok"; data: Checked } | { status: "error"; error: Failure } | null>(null);
 
   useEffect(() => {
     commands
       .appInfo()
       .then(setInfo)
       .catch((e: unknown) => setFailure(String(e)));
+    commands
+      .checkDataFolder()
+      .then(setCheck)
+      .catch((e: unknown) =>
+        setCheck({
+          status: "error",
+          error: {
+            problem: "window/check-not-run",
+            message: `The data folder could not be checked: ${String(e)}`,
+            nextStep: "Restart the app; if it keeps happening, report it.",
+          },
+        }),
+      );
   }, []);
 
   const ignore = () => undefined;
@@ -39,6 +55,8 @@ export function App() {
         </footer>
       </nav>
       <main className="thread" aria-label="Chat">
+        {check?.status === "ok" ? <CheckNotice checked={check.data} /> : null}
+        {check?.status === "error" ? <FailureNotice failure={check.error} /> : null}
         <Thread turns={[]} onOpenCitation={(_, c) => setCited(c)} onAskAgainInFull={ignore} onApprove={ignore} onDeny={ignore} />
         {failure ? (
           <p role="alert" className="failure">

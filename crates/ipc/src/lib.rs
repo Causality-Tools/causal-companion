@@ -24,7 +24,7 @@ pub struct Progress {
 }
 
 /// A failure as the window shows it: the catalogue's problem type, plain words and the next step.
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Failure {
     pub problem: String,
@@ -40,6 +40,13 @@ impl From<cc_catalogue::Entry> for Failure {
             next_step: e.next_step,
         }
     }
+}
+
+/// What a passing check says: what was checked, shown calmly.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Checked {
+    pub what: String,
 }
 
 /// A project in the list.
@@ -361,7 +368,8 @@ mod tests {
             .register::<GraphSlice>()
             .register::<CodexTree>()
             .register::<CodexPageView>()
-            .register::<Failure>();
+            .register::<Failure>()
+            .register::<Checked>();
         let ts = specta_typescript::Typescript::default().export(&types, specta_serde::Format);
         let ts = ts.expect("the views export to TypeScript");
         assert!(ts.contains("TurnFrame"));

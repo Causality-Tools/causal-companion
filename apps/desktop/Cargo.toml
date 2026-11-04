@@ -29,3 +29,4 @@ specta.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 cc-ipc = { path = "../../crates/ipc" }
+cc-catalogue = { path = "../../crates/catalogue" }

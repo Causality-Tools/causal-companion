@@ -143,7 +143,7 @@ fn with_the_app_holding_the_project_harness_refuses_it_naming_the_app() {
     assert_eq!(r.out, "");
     assert_eq!(
         r.err,
-        "This project is open in the Causal Companion app.\nClose it there first.\n"
+        "This project is open in the Causal Companion app.\nClose it there, then try again.\n"
     );
 
     let r = harness(&["inspect", "Demo", "--json"], &kc, Some(&t));
@@ -155,7 +155,7 @@ fn with_the_app_holding_the_project_harness_refuses_it_naming_the_app() {
         lines[0]["message"],
         "This project is open in the Causal Companion app."
     );
-    assert_eq!(lines[0]["next_step"], "Close it there first.");
+    assert_eq!(lines[0]["next_step"], "Close it there, then try again.");
 
     drop(held);
     let r = harness(&["inspect", "Demo"], &kc, Some(&t));

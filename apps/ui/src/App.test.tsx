@@ -1,16 +1,21 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./bindings", () => ({
-  commands: { appInfo: vi.fn() },
+  commands: { appInfo: vi.fn(), checkDataFolder: vi.fn() },
 }));
 
 import { commands } from "./bindings";
 import { App } from "./App";
 
 describe("the window", () => {
+  beforeEach(() => {
+    vi.mocked(commands.checkDataFolder).mockResolvedValue({ status: "ok", data: { what: "The data folder can be written to: /data" } });
+  });
+
   it("opens on its three regions with no projects yet", async () => {
     vi.mocked(commands.appInfo).mockResolvedValue({ name: "Causal Companion", version: "0.1.0" });
+    vi.mocked(commands.checkDataFolder).mockResolvedValue({ status: "ok", data: { what: "The data folder can be written to: /data" } });
     render(<App />);
     expect(screen.getByText("No projects yet")).toBeTruthy();
     expect(screen.getByRole("navigation", { name: "Projects and chats" })).toBeTruthy();
@@ -31,8 +36,35 @@ describe("the window", () => {
 
   it("says so when the core cannot describe the app", async () => {
     vi.mocked(commands.appInfo).mockRejectedValue("the core is not answering");
+    vi.mocked(commands.checkDataFolder).mockResolvedValue({ status: "ok", data: { what: "The data folder can be written to: /data" } });
     render(<App />);
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("The app could not describe itself: the core is not answering");
+  });
+
+  it("shows calmly that the data folder was checked", async () => {
+    vi.mocked(commands.appInfo).mockResolvedValue({ name: "Causal Companion", version: "0.1.0" });
+    vi.mocked(commands.checkDataFolder).mockResolvedValue({ status: "ok", data: { what: "The data folder can be written to: /data" } });
+    render(<App />);
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toBe("Checked. The data folder can be written to: /data");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows the data folder's failure where it happened, with what to do", async () => {
+    vi.mocked(commands.appInfo).mockResolvedValue({ name: "Causal Companion", version: "0.1.0" });
+    vi.mocked(commands.checkDataFolder).mockResolvedValue({
+      status: "error",
+      error: {
+        problem: "desktop/data-folder-not-writable",
+        message: "The app can't write to its data folder, /data (permission denied).",
+        nextStep: "Check the disk has space and that you can write to that folder, then restart the app.",
+      },
+    });
+    render(<App />);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("The app can't write to its data folder, /data (permission denied).");
+    expect(alert.textContent).toContain("Check the disk has space and that you can write to that folder, then restart the app.");
+    expect(alert.textContent).not.toContain("desktop/data-folder-not-writable");
   });
 });

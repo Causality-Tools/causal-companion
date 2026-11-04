@@ -7,6 +7,8 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	/**  Says what the app is. */
 	appInfo: () => __TAURI_INVOKE<AppInfo>("app_info"),
+	/**  Checks the app can write to its data folder; the window shows what was checked, or the failure. */
+	checkDataFolder: () => typedError<Checked, Failure>(__TAURI_INVOKE("check_data_folder")),
 	/**  Counts to `to`, streaming each step over `on_progress`: the shape every long job takes. */
 	countTo: (to: number, onProgress: Channel<Progress>) => typedError<number, Failure>(__TAURI_INVOKE("count_to", { to, onProgress })),
 };
@@ -59,6 +61,11 @@ export type CheckView = {
 	name: string,
 	passed: boolean,
 	words: string,
+};
+
+/**  What a passing check says: what was checked, shown calmly. */
+export type Checked = {
+	what: string,
 };
 
 /**  One source of a claim: the document and span it rests on, with the snippet. */

@@ -139,3 +139,7 @@ button { font: inherit; color: inherit; }
 .connections { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .connections li { display: flex; flex-direction: column; }
 .reason { color: var(--muted); }
+.check-notice { color: var(--muted); font-size: 13px; }
+.failure-notice { border-left: 3px solid var(--fail); padding: 4px 12px; }
+.failure-message { color: var(--fail); font-weight: 600; margin: 0 0 4px; }
+.failure-next { margin: 0; }

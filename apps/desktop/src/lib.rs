@@ -1,8 +1,12 @@
 //! The Causal Companion app: the composition root. It wires the crates together and hands the window
 //! only the typed commands, events and channels in `cc-ipc` (ADR 0044).
 
-use cc_ipc::{AppInfo, Failure, Progress};
+pub mod checks;
+
+use cc_catalogue::Catalogued;
+use cc_ipc::{AppInfo, Checked, Failure, Progress};
 use serde::{Deserialize, Serialize};
+use tauri::Manager;
 use tauri::ipc::Channel;
 use tauri_specta::{Builder, Event, collect_commands, collect_events};
 
@@ -14,6 +18,17 @@ fn app_info() -> AppInfo {
         name: "Causal Companion".into(),
         version: env!("CARGO_PKG_VERSION").into(),
     }
+}
+
+/// Checks the app can write to its data folder; the window shows what was checked, or the failure.
+#[tauri::command]
+#[specta::specta]
+fn check_data_folder(app: tauri::AppHandle) -> Result<Checked, Failure> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| Failure::from(checks::DataFolderError::NoFolder(e.to_string()).entry()))?;
+    checks::data_folder(&dir).map_err(|e| e.entry().into())
 }
 
 /// Counts to `to`, streaming each step over `on_progress`: the shape every long job takes.
@@ -41,7 +56,7 @@ pub struct Ready {
 /// The typed IPC surface: every command and event the window may use.
 pub fn ipc() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
-        .commands(collect_commands![app_info, count_to])
+        .commands(collect_commands![app_info, check_data_folder, count_to])
         .events(collect_events![Ready])
         // The views' types, exported ahead of the commands that will carry them (Phase 2), so the
         // window can be built against them now.
