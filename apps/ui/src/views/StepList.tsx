@@ -7,7 +7,7 @@ export type StepListProps = {
 };
 
 type Row =
-  | { kind: "step"; key: string; words: string; role: string | null; text: string }
+  | { kind: "step"; key: string; words: string; who: string; text: string }
   | { kind: "tool"; key: string; name: string; summary: string }
   | { kind: "approval"; key: string; effect: number; words: string }
   | { kind: "verified"; key: string; verification: VerificationView }
@@ -20,15 +20,21 @@ const ENDING: Record<Ending, string> = {
   failed: "Failed",
 };
 
+/** Who runs a step, in words: its role, then its model and host when it calls one. */
+function who(role?: string | null, model?: string | null, host?: string | null): string {
+  const runs = model ? (host ? `${model} on ${host}` : model) : "";
+  return [role ? `By the ${role}` : "", runs].filter((p) => p !== "").join(" · ");
+}
+
 /** Draws the frames as rows: tokens join the step they stream under, in the order they came. */
 function rows(frames: TurnFrame[]): Row[] {
   const out: Row[] = [];
   frames.forEach((f, i) => {
     const key = String(i);
     const last = out[out.length - 1];
-    if (f.kind === "stepStarted") out.push({ kind: "step", key, words: f.words, role: f.role ?? null, text: "" });
+    if (f.kind === "stepStarted") out.push({ kind: "step", key, words: f.words, who: who(f.role, f.model, f.host), text: "" });
     else if (f.kind === "token" && last?.kind === "step") out[out.length - 1] = { ...last, text: last.text + f.text };
-    else if (f.kind === "token") out.push({ kind: "step", key, words: "Writing", role: null, text: f.text });
+    else if (f.kind === "token") out.push({ kind: "step", key, words: "Writing", who: "", text: f.text });
     else if (f.kind === "toolCall") out.push({ kind: "tool", key, name: f.name, summary: f.summary });
     else if (f.kind === "approvalNeeded") out.push({ kind: "approval", key, effect: f.effect, words: f.words });
     else if (f.kind === "verified") out.push({ kind: "verified", key, verification: f.verification });
@@ -61,10 +67,10 @@ export function StepList({ frames, onApprove, onDeny }: StepListProps) {
             return (
               <li key={r.key} className={!outcome && r === current ? "step current" : "step"}>
                 <span className="step-words">{r.words}</span>
-                {r.role ? (
+                {r.who ? (
                   <details className="more">
                     <summary>more</summary>
-                    <span>By the {r.role}</span>
+                    <span>{r.who}</span>
                   </details>
                 ) : null}
                 {r.text ? <p className="step-text">{r.text}</p> : null}

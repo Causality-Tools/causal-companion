@@ -1,6 +1,5 @@
 // Test-only data, shaped by the bindings' types. Invented content; never imported by a production path.
-import type { AnswerView, ProjectSummary, TurnFrame } from "../bindings";
-import type { MadeView } from "../views/awaiting-dtos";
+import type { AnswerView, MadeView, ProjectSummary, TurnFrame } from "../bindings";
 
 export const projects: ProjectSummary[] = [
   { id: "p1", name: "Exhibition review", folder: "/Users/someone/Documents/exhibition", documents: 13, mapped: true },
@@ -13,7 +12,7 @@ export const question = "What led to the delay, and who decided it?";
 export const midwayFrames: TurnFrame[] = [
   { kind: "stepStarted", step: 1, words: "Finding what the question names", role: "planner" },
   { kind: "toolCall", effect: 1, name: "resolve", summary: "found the Director and the postponed opening" },
-  { kind: "stepStarted", step: 2, words: "Reading 4 documents in full", role: "part reader" },
+  { kind: "stepStarted", step: 2, words: "Reading 4 documents in full", role: "part reader", model: "qwen3.8:27b", host: "studio.local:11434" },
   { kind: "token", effect: 2, text: "The board minutes of 14 March" },
   { kind: "token", effect: 2, text: " record the vote to postpone" },
 ];
@@ -24,6 +23,23 @@ export const doneFrames: TurnFrame[] = [
   { kind: "verified", verification: { verified: true, supported: 2, unsupported: 0 } },
   { kind: "outcome", ending: "delivered", words: "answered with 2 sources" },
 ];
+
+export const made: MadeView = {
+  checks: [
+    { name: "Files it opened", passed: true, words: "All 13 opened without a problem." },
+    { name: "Sensitivity", passed: true, words: "Nothing Private left this computer." },
+    { name: "Internet access", passed: true, words: "Offline. No web search and no web pages." },
+  ],
+  reading: {
+    words: "Read in full: everything the question rests on.",
+    inFull: ["Board minutes, 14 March.md", "Email from the Director, 14 March.eml"],
+    inParts: [],
+    searchedOnly: ["Note to the lenders, May.txt"],
+    notRead: [],
+  },
+  answeredBy: [{ role: "planner", model: "qwen3.8:27b", host: "studio.local:11434" }],
+  harness: "3f9a12c",
+};
 
 export const verifiedAnswer: AnswerView = {
   claims: [
@@ -54,6 +70,7 @@ export const verifiedAnswer: AnswerView = {
   ],
   caveats: [],
   verification: { verified: true, supported: 2, unsupported: 0 },
+  made,
 };
 
 export const caveatAnswer: AnswerView = {
@@ -69,21 +86,5 @@ export const caveatAnswer: AnswerView = {
   ],
   caveats: ["The new opening date rests on a note that was only searched, never read in full."],
   verification: { verified: false, supported: 1, unsupported: 1 },
-};
-
-export const made: MadeView = {
-  checks: [
-    { name: "Files it opened", passed: true, words: "All 13 opened without a problem." },
-    { name: "Sensitivity", passed: true, words: "Nothing Private left this computer." },
-    { name: "Internet access", passed: true, words: "Offline. No web search and no web pages." },
-  ],
-  reading: {
-    words: "Read in full: everything the question rests on.",
-    inFull: ["Board minutes, 14 March.md", "Email from the Director, 14 March.eml"],
-    inParts: [],
-    searchedOnly: ["Note to the lenders, May.txt"],
-    notRead: [],
-  },
-  answeredBy: [{ role: "planner", model: "qwen3.8:27b", host: "studio.local:11434" }],
-  harness: "3f9a12c",
+  made,
 };

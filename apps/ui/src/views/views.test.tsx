@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   caveatAnswer,
   doneFrames,
-  made,
   midwayFrames,
   projects,
   question,
@@ -43,14 +42,15 @@ describe("the chat thread", () => {
   });
 
   it("draws a turn streaming mid-way: its steps, the tool it used and the text still arriving", () => {
-    render(<Turn turn={{ question, frames: midwayFrames, answer: null, made: null }} {...events()} />);
+    render(<Turn turn={{ question, frames: midwayFrames, answer: null }} {...events()} />);
     expect(screen.getByText(question)).toBeTruthy();
     expect(screen.getByText("Working: Reading 4 documents in full")).toBeTruthy();
     expect(screen.getByText("Finding what the question names")).toBeTruthy();
     expect(screen.getByText("Used resolve: found the Director and the postponed opening")).toBeTruthy();
     expect(screen.getByText("Reading 4 documents in full")).toBeTruthy();
     expect(screen.getByText("The board minutes of 14 March record the vote to postpone")).toBeTruthy();
-    expect(screen.getByText("By the part reader")).toBeTruthy();
+    expect(screen.getByText("By the part reader · qwen3.8:27b on studio.local:11434")).toBeTruthy();
+    expect(screen.getByText("By the planner")).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Answer" })).toBeNull();
     expect(screen.queryByText(/Done/)).toBeNull();
   });
@@ -74,7 +74,7 @@ describe("the chat thread", () => {
 
   it("delivers a verified answer with two numbered citations and a calm verdict", () => {
     const ev = events();
-    render(<Turn turn={{ question, frames: doneFrames, answer: verifiedAnswer, made }} {...ev} />);
+    render(<Turn turn={{ question, frames: doneFrames, answer: verifiedAnswer }} {...ev} />);
     const answer = screen.getByRole("region", { name: "Answer" });
     expect(within(answer).getByText(/The Director decided to move the opening to June\./)).toBeTruthy();
     expect(within(answer).getByRole("button", { name: "Source 1: Board minutes, 14 March.md" }).textContent).toBe("[1]");
@@ -90,7 +90,7 @@ describe("the chat thread", () => {
 
   it("shows an unbacked claim as a caveat, never as clean, and offers to read it in full", () => {
     const ev = events();
-    render(<Turn turn={{ question, frames: doneFrames, answer: caveatAnswer, made }} {...ev} />);
+    render(<Turn turn={{ question, frames: doneFrames, answer: caveatAnswer }} {...ev} />);
     const answer = screen.getByRole("region", { name: "Answer" });
     expect(within(answer).getByText("not backed")).toBeTruthy();
     const alert = within(answer).getByRole("alert");
@@ -105,7 +105,7 @@ describe("the chat thread", () => {
 describe("how this answer was made", () => {
   it("lists the checks, the sources per claim and what was read", () => {
     render(
-      <HowMade answer={verifiedAnswer} made={made} frames={doneFrames} onOpenCitation={vi.fn()} onAskAgainInFull={vi.fn()} />,
+      <HowMade answer={verifiedAnswer} frames={doneFrames} onOpenCitation={vi.fn()} onAskAgainInFull={vi.fn()} />,
     );
     expect(screen.getByText("How this answer was made")).toBeTruthy();
     expect(screen.getByText("4 passed, 0 failed")).toBeTruthy();
@@ -124,7 +124,7 @@ describe("how this answer was made", () => {
 
   it("shows a failed source as failed, never as checked", () => {
     const onAsk = vi.fn();
-    render(<HowMade answer={caveatAnswer} made={made} frames={doneFrames} onOpenCitation={vi.fn()} onAskAgainInFull={onAsk} />);
+    render(<HowMade answer={caveatAnswer} frames={doneFrames} onOpenCitation={vi.fn()} onAskAgainInFull={onAsk} />);
     expect(screen.getByText("3 passed, 1 failed")).toBeTruthy();
     expect(screen.getByText("1 of 2 statements are backed by what it read. 1 isn't: see below.")).toBeTruthy();
     const failed = screen.getByText("The new opening date is 21 June.").closest("li");
@@ -136,7 +136,7 @@ describe("how this answer was made", () => {
   });
 
   it("says so when the app has not reported what it read or who answered", () => {
-    render(<HowMade answer={verifiedAnswer} made={null} frames={[]} onOpenCitation={vi.fn()} onAskAgainInFull={vi.fn()} />);
+    render(<HowMade answer={{ ...verifiedAnswer, made: null }} frames={[]} onOpenCitation={vi.fn()} onAskAgainInFull={vi.fn()} />);
     expect(screen.getByText("The app has not said what it read for this answer.")).toBeTruthy();
     expect(screen.getByText("The app has not said who answered.")).toBeTruthy();
   });

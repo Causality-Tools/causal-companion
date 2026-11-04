@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { commands, type AppInfo } from "./bindings";
+import { commands, type AppInfo, type CitationView } from "./bindings";
+import { DocumentView } from "./views/DocumentView";
 import { ProjectRail } from "./views/ProjectRail";
 import { Thread } from "./views/Thread";
 
@@ -10,6 +11,7 @@ export function App() {
   const [failure, setFailure] = useState<string | null>(null);
   const [dark, setDark] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
+  const [cited, setCited] = useState<CitationView | null>(null);
 
   useEffect(() => {
     commands
@@ -32,14 +34,19 @@ export function App() {
         </footer>
       </nav>
       <main className="thread" aria-label="Chat">
-        <Thread turns={[]} onOpenCitation={ignore} onAskAgainInFull={ignore} onApprove={ignore} onDeny={ignore} />
+        <Thread turns={[]} onOpenCitation={(_, c) => setCited(c)} onAskAgainInFull={ignore} onApprove={ignore} onDeny={ignore} />
         {failure ? (
           <p role="alert" className="failure">
             The app could not describe itself: {failure}
           </p>
         ) : null}
       </main>
-      <aside className="side" aria-label="Side panel" />
+      <aside className="side" aria-label="Side panel">
+        {cited ? (
+          // The text arrives with Phase 2's document command; until then the view says it is on its way.
+          <DocumentView title={cited.doc} text={null} start={cited.start} end={cited.end} onClose={() => setCited(null)} />
+        ) : null}
+      </aside>
     </div>
   );
 }

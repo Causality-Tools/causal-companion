@@ -1,6 +1,5 @@
 import type { AnswerView, CitationView, TurnFrame } from "../bindings";
 import { Answer } from "./Answer";
-import type { MadeView } from "./awaiting-dtos";
 import { HowMade } from "./HowMade";
 import { StepList } from "./StepList";
 
@@ -9,7 +8,6 @@ export type TurnView = {
   question: string;
   frames: TurnFrame[];
   answer: AnswerView | null;
-  made: MadeView | null;
 };
 
 export type TurnEvents = {
@@ -32,7 +30,6 @@ export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
           <Answer answer={turn.answer} onOpenCitation={events.onOpenCitation} onAskAgainInFull={events.onAskAgainInFull} />
           <HowMade
             answer={turn.answer}
-            made={turn.made}
             frames={turn.frames}
             onOpenCitation={events.onOpenCitation}
             onAskAgainInFull={events.onAskAgainInFull}

@@ -97,3 +97,13 @@ button { font: inherit; color: inherit; }
 .reading dt { color: var(--muted); }
 .reading dd { margin: 0; }
 .harness { color: var(--muted); font-size: 12px; }
+
+/* A cited document in the side panel */
+.side { display: flex; flex-direction: column; min-height: 0; }
+.document { display: flex; flex-direction: column; min-height: 0; flex: 1; padding: 16px; }
+.document-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+.document-head button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+.document-title { font-size: 14px; margin: 0; }
+.document-span { font-size: 12px; color: var(--muted); margin: 2px 0 0; }
+.document-text { flex: 1; overflow-y: auto; white-space: pre-wrap; font-size: 13px; line-height: 1.6; }
+.document-text mark { background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; border-radius: 2px; padding: 0 1px; }

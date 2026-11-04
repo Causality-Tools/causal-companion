@@ -1,19 +1,18 @@
-import type { AnswerView, CitationView, TurnFrame } from "../bindings";
-import type { CheckView, MadeView } from "./awaiting-dtos";
+import type { AnswerView, CheckView, CitationView, TurnFrame } from "../bindings";
 import { firstNumbers, spanWords } from "./citations";
 import { StepList } from "./StepList";
 
 export type HowMadeProps = {
   answer: AnswerView;
-  made: MadeView | null;
   frames: TurnFrame[];
   onOpenCitation: (citation: CitationView) => void;
   onAskAgainInFull: () => void;
 };
 
 /** "How this answer was made": the checks, the sources per claim, what was read, who answered, the steps. */
-export function HowMade({ answer, made, frames, onOpenCitation, onAskAgainInFull }: HowMadeProps) {
+export function HowMade({ answer, frames, onOpenCitation, onAskAgainInFull }: HowMadeProps) {
   const v = answer.verification;
+  const made = answer.made ?? null;
   const sources: CheckView = {
     name: "Sources",
     passed: v.verified,
