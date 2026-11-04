@@ -2,10 +2,12 @@
 //! only the typed commands, events and channels in `cc-ipc` (ADR 0044).
 
 pub mod checks;
+pub mod jobs;
 
 use cc_catalogue::Catalogued;
-use cc_ipc::{AppInfo, Checked, Failure, Progress};
+use cc_ipc::{AppInfo, Checked, Failure, JobFrame};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use tauri::Manager;
 use tauri::ipc::Channel;
 use tauri_specta::{Builder, Event, collect_commands, collect_events};
@@ -31,20 +33,40 @@ fn check_data_folder(app: tauri::AppHandle) -> Result<Checked, Failure> {
     checks::data_folder(&dir).map_err(|e| e.entry().into())
 }
 
-/// Counts to `to`, streaming each step over `on_progress`: the shape every long job takes.
+/// Counts to `to`, a step every tenth of a second, streaming each over `on_frame`: the shape every long job
+/// takes. Returns the job's id at once, for `cancel_job`.
 #[tauri::command]
 #[specta::specta]
-async fn count_to(to: u32, on_progress: Channel<Progress>) -> Result<u32, Failure> {
-    for done in 1..=to {
-        on_progress
-            .send(Progress { done, total: to })
-            .map_err(|e| Failure {
-                problem: "stream-closed".into(),
-                message: format!("The window stopped listening: {e}"),
-                next_step: "Start the job again.".into(),
-            })?;
-    }
-    Ok(to)
+fn start_count(
+    to: u32,
+    on_frame: Channel<JobFrame>,
+    state: tauri::State<'_, Arc<jobs::Jobs>>,
+) -> u32 {
+    let jobs = state.inner().clone();
+    let (id, cancel) = jobs.start();
+    std::thread::spawn(move || {
+        let pace = |_| {
+            std::thread::sleep(jobs::STEP_LIMIT);
+            Ok(())
+        };
+        jobs::run(
+            id,
+            &format!("counting to {to}"),
+            to,
+            &cancel,
+            |f| on_frame.send(f).is_ok(),
+            pace,
+        );
+        jobs.end(id);
+    });
+    id
+}
+
+/// Stops a running job within a second; its channel's last frame says "stopped". False if it had ended.
+#[tauri::command]
+#[specta::specta]
+fn cancel_job(job: u32, state: tauri::State<'_, Arc<jobs::Jobs>>) -> bool {
+    state.cancel(job)
 }
 
 /// Sent once the app's window is ready.
@@ -56,7 +78,12 @@ pub struct Ready {
 /// The typed IPC surface: every command and event the window may use.
 pub fn ipc() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
-        .commands(collect_commands![app_info, check_data_folder, count_to])
+        .commands(collect_commands![
+            app_info,
+            check_data_folder,
+            start_count,
+            cancel_job
+        ])
         .events(collect_events![Ready])
         // The views' types, exported ahead of the commands that will carry them (Phase 2), so the
         // window can be built against them now.
@@ -72,8 +99,11 @@ pub fn ipc() -> Builder<tauri::Wry> {
 
 /// Writes the window's TypeScript, generated from the IPC surface, to `path`.
 pub fn write_bindings(path: &std::path::Path) -> Result<(), String> {
+    // The window makes a job's channel through the bindings too, so they stay its only way to the core.
+    let ts = specta_typescript::Typescript::default()
+        .header("export { Channel } from \"@tauri-apps/api/core\";");
     ipc()
-        .export(specta_typescript::Typescript::default(), path)
+        .export(ts, path)
         .map_err(|e| format!("could not generate the bindings: {e}"))
 }
 
@@ -96,6 +126,7 @@ pub fn is_own_origin(url: &str) -> bool {
 pub fn run() {
     let ipc = ipc();
     tauri::Builder::default()
+        .manage(Arc::new(jobs::Jobs::default()))
         .invoke_handler(ipc.invoke_handler())
         .setup(move |app| {
             ipc.mount_events(app);

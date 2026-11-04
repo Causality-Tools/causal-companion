@@ -2,7 +2,8 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./bindings", () => ({
-  commands: { appInfo: vi.fn(), checkDataFolder: vi.fn() },
+  commands: { appInfo: vi.fn(), checkDataFolder: vi.fn(), startCount: vi.fn(), cancelJob: vi.fn() },
+  Channel: class {},
 }));
 
 import { commands } from "./bindings";
@@ -66,5 +67,13 @@ describe("the window", () => {
     expect(alert.textContent).toContain("The app can't write to its data folder, /data (permission denied).");
     expect(alert.textContent).toContain("Check the disk has space and that you can write to that folder, then restart the app.");
     expect(alert.textContent).not.toContain("desktop/data-folder-not-writable");
+  });
+
+  it("runs the test job from the side panel's Jobs tab", async () => {
+    vi.mocked(commands.appInfo).mockResolvedValue({ name: "Causal Companion", version: "0.1.0" });
+    render(<App />);
+    fireEvent.click(screen.getByRole("tab", { name: "Jobs" }));
+    expect(screen.getByRole("button", { name: "Run a test job" })).toBeTruthy();
+    expect(await screen.findByText("Version 0.1.0")).toBeTruthy();
   });
 });

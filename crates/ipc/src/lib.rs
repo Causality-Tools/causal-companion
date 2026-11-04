@@ -49,6 +49,26 @@ pub struct Checked {
     pub what: String,
 }
 
+/// One frame of a long job, sent over the job's channel. The first is `started`; the last is `finished`,
+/// `stopped` or `failed`, and nothing follows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum JobFrame {
+    /// The job began: its id (to cancel it), what it does, and how many steps it has.
+    #[serde(rename_all = "camelCase")]
+    Started { job: u32, words: String, total: u32 },
+    #[serde(rename_all = "camelCase")]
+    Progress { done: u32, total: u32 },
+    #[serde(rename_all = "camelCase")]
+    Finished { words: String },
+    /// Cancelled: the steps done before it stopped.
+    #[serde(rename_all = "camelCase")]
+    Stopped { done: u32, total: u32 },
+    /// The job failed; the window shows the catalogue entry in place of its progress.
+    #[serde(rename_all = "camelCase")]
+    Failed { failure: Failure },
+}
+
 /// A project in the list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -369,7 +389,8 @@ mod tests {
             .register::<CodexTree>()
             .register::<CodexPageView>()
             .register::<Failure>()
-            .register::<Checked>();
+            .register::<Checked>()
+            .register::<JobFrame>();
         let ts = specta_typescript::Typescript::default().export(&types, specta_serde::Format);
         let ts = ts.expect("the views export to TypeScript");
         assert!(ts.contains("TurnFrame"));

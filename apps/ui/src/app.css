@@ -143,3 +143,4 @@ button { font: inherit; color: inherit; }
 .failure-notice { border-left: 3px solid var(--fail); padding: 4px 12px; }
 .failure-message { color: var(--fail); font-weight: 600; margin: 0 0 4px; }
 .failure-next { margin: 0; }
+.job { padding: 16px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }

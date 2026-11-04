@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { commands, type AppInfo, type Checked, type CitationView, type Failure, type GraphSlice } from "./bindings";
 import { CheckNotice } from "./views/CheckNotice";
+import { CountJob } from "./views/CountJob";
 import { DocumentView } from "./views/DocumentView";
 import { FailureNotice } from "./views/FailureNotice";
 import { GraphView } from "./views/GraphView";
@@ -71,11 +72,9 @@ export function App() {
         ) : (
           <>
             <SideTabs tab={tab} onTab={setTab} />
-            {tab === "graph" ? (
-              <GraphView slice={NO_GRAPH} onSelectNode={ignore} onSelectEdge={ignore} />
-            ) : (
-              <p className="empty side-empty">No Codex pages yet</p>
-            )}
+            {tab === "graph" ? <GraphView slice={NO_GRAPH} onSelectNode={ignore} onSelectEdge={ignore} /> : null}
+            {tab === "codex" ? <p className="empty side-empty">No Codex pages yet</p> : null}
+            {tab === "jobs" ? <CountJob /> : null}
           </>
         )}
       </aside>
