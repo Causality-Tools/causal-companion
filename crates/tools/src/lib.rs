@@ -1,3 +1,259 @@
 //! The built-in tools, each with its schema and approval class.
 //!
-//! Specified on the Causal Companion wiki: Product/Code-Layout.md.
+//! This is the contract the tools are written against: a tool's [`ToolSpec`], the [`ToolCall`] the core
+//! asks for, and the [`ToolResult`] it hands back, which is the core's [`cc_core::ToolOutput`]: compact
+//! text naming each thing it showed as `{n}`, and the keys of what it showed, which the core turns into
+//! handles and enters in the ledger. A [`ToolSet`] is a run's closed set: an unknown tool or a bad
+//! argument earns a one-line correction, never an effect.
+//!
+//! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Harness/Agent-Loop.md
+//! ("Tools").
+
+use cc_catalogue::{Catalogued, Entry};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+pub use cc_approvals::{ApprovalClass, CallHash};
+pub use cc_core::{EffectId, HandleKind, Meter, Shown, ToolOutput as ToolResult};
+
+/// Outputs are laid out compactly, this many lines a page.
+pub const PAGE_LINES: usize = 20;
+
+/// A tool: its name, the JSON Schema of its arguments and its approval class, fixed in code.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub schema: Value,
+    pub class: ApprovalClass,
+}
+
+/// One call the core asked for, with arguments that use handles, never keys.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub id: EffectId,
+    pub name: String,
+    pub args: Value,
+}
+
+impl ToolCall {
+    /// The hash an approval binds to: SHA-256 over the name and the arguments in canonical JSON (keys
+    /// sorted at every depth), so the same call always hashes the same and any change does not.
+    pub fn hash(&self) -> CallHash {
+        let mut text = String::new();
+        canonical(&self.args, &mut text);
+        let mut h = Sha256::new();
+        h.update(self.name.as_bytes());
+        h.update([0]);
+        h.update(text.as_bytes());
+        CallHash::from_digest(h.finalize().into())
+    }
+}
+
+fn canonical(v: &Value, out: &mut String) {
+    match v {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            out.push('{');
+            for (i, k) in keys.into_iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&Value::String(k.clone()).to_string());
+                out.push(':');
+                if let Some(inner) = map.get(k) {
+                    canonical(inner, out);
+                }
+            }
+            out.push('}');
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                canonical(item, out);
+            }
+            out.push(']');
+        }
+        other => out.push_str(&other.to_string()),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ToolError {
+    #[error("no tool called {name} in this run")]
+    UnknownTool { name: String },
+    #[error("bad arguments for {name}: {why}")]
+    BadArguments { name: String, why: String },
+    #[error("not in this project")]
+    NotInProject,
+}
+
+impl ToolError {
+    /// The one-line correction the model is given in place of an effect.
+    pub fn correction(&self) -> String {
+        match self {
+            ToolError::UnknownTool { name } => {
+                format!("There is no tool called {name}; use one from the list you were given.")
+            }
+            ToolError::BadArguments { name, why } => format!("{name}: {why}."),
+            ToolError::NotInProject => "Not in this project.".to_string(),
+        }
+    }
+}
+
+impl Catalogued for ToolError {
+    fn entry(&self) -> Entry {
+        match self {
+            ToolError::UnknownTool { name } => Entry::new(
+                "tools/unknown-tool",
+                format!("The agent asked for a tool that this task does not have ({name})."),
+                "Nothing to do: the agent was told, and can pick another tool.",
+            ),
+            ToolError::BadArguments { name, why } => Entry::new(
+                "tools/bad-arguments",
+                format!("The agent called {name} the wrong way: {why}."),
+                "Nothing to do: the agent was told, and can try again.",
+            ),
+            ToolError::NotInProject => Entry::new(
+                "tools/not-in-project",
+                "The agent asked for something that is not in this project.",
+                "Nothing to do: the agent was told it is not here.",
+            ),
+        }
+    }
+}
+
+/// A run's closed set of tools, bound when the run starts.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ToolSet {
+    specs: Vec<ToolSpec>,
+}
+
+impl ToolSet {
+    pub fn new(specs: Vec<ToolSpec>) -> Self {
+        ToolSet { specs }
+    }
+
+    pub fn specs(&self) -> &[ToolSpec] {
+        &self.specs
+    }
+
+    pub fn get(&self, name: &str) -> Option<&ToolSpec> {
+        self.specs.iter().find(|s| s.name == name)
+    }
+
+    /// Checks a call against its tool's schema: the tool exists, the arguments are an object, every
+    /// required argument is present and, where the schema closes its properties, nothing else is.
+    /// A full JSON Schema check comes with the read tools.
+    pub fn check(&self, call: &ToolCall) -> Result<&ToolSpec, ToolError> {
+        let spec = self.get(&call.name).ok_or_else(|| ToolError::UnknownTool {
+            name: call.name.clone(),
+        })?;
+        let bad = |why: String| ToolError::BadArguments {
+            name: call.name.clone(),
+            why,
+        };
+        let args = call
+            .args
+            .as_object()
+            .ok_or_else(|| bad("the arguments must be an object".into()))?;
+        let required = spec.schema.get("required").and_then(Value::as_array);
+        for name in required.into_iter().flatten().filter_map(Value::as_str) {
+            if !args.contains_key(name) {
+                return Err(bad(format!("{name} is missing")));
+            }
+        }
+        let closed = spec.schema.get("additionalProperties") == Some(&Value::Bool(false));
+        let props = spec.schema.get("properties").and_then(Value::as_object);
+        if closed
+            && let Some(unknown) = args
+                .keys()
+                .find(|k| props.is_none_or(|p| !p.contains_key(*k)))
+        {
+            return Err(bad(format!("{unknown} is not an argument")));
+        }
+        Ok(spec)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn set() -> ToolSet {
+        ToolSet::new(vec![ToolSpec {
+            name: "neighbourhood".into(),
+            schema: json!({
+                "type": "object",
+                "properties": { "node": { "type": "string" }, "page": { "type": "integer" } },
+                "required": ["node"],
+                "additionalProperties": false
+            }),
+            class: ApprovalClass::A,
+        }])
+    }
+
+    fn call(name: &str, args: Value) -> ToolCall {
+        ToolCall {
+            id: EffectId(1),
+            name: name.into(),
+            args,
+        }
+    }
+
+    #[test]
+    fn a_good_call_passes_and_bad_ones_get_one_line_corrections() {
+        let s = set();
+        assert!(
+            s.check(&call("neighbourhood", json!({"node": "N3"})))
+                .is_ok()
+        );
+        let unknown = s
+            .check(&call("delete_all", json!({})))
+            .expect_err("unknown");
+        assert_eq!(
+            unknown.correction(),
+            "There is no tool called delete_all; use one from the list you were given."
+        );
+        let missing = s
+            .check(&call("neighbourhood", json!({})))
+            .expect_err("missing");
+        assert_eq!(missing.correction(), "neighbourhood: node is missing.");
+        let extra = s
+            .check(&call(
+                "neighbourhood",
+                json!({"node": "N3", "project": "x"}),
+            ))
+            .expect_err("extra");
+        assert_eq!(
+            extra.correction(),
+            "neighbourhood: project is not an argument."
+        );
+    }
+
+    #[test]
+    fn the_call_hash_ignores_key_order_and_sees_every_change() {
+        let a = call("t", json!({"a": 1, "b": {"x": [1, 2], "y": "z"}}));
+        let b = call("t", json!({"b": {"y": "z", "x": [1, 2]}, "a": 1}));
+        let c = call("t", json!({"a": 2, "b": {"x": [1, 2], "y": "z"}}));
+        let d = call("u", json!({"a": 1, "b": {"x": [1, 2], "y": "z"}}));
+        assert_eq!(a.hash(), b.hash());
+        assert_ne!(a.hash(), c.hash());
+        assert_ne!(a.hash(), d.hash());
+    }
+
+    #[test]
+    fn a_tool_failure_reads_in_plain_words() {
+        let e = ToolError::NotInProject.entry();
+        assert_eq!(e.problem, "tools/not-in-project");
+        assert_eq!(
+            e.message,
+            "The agent asked for something that is not in this project."
+        );
+    }
+}
