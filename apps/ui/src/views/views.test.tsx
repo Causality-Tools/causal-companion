@@ -1,0 +1,143 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import {
+  caveatAnswer,
+  doneFrames,
+  made,
+  midwayFrames,
+  projects,
+  question,
+  verifiedAnswer,
+} from "../fixtures/turns";
+import { HowMade } from "./HowMade";
+import { ProjectRail } from "./ProjectRail";
+import { StepList } from "./StepList";
+import { Thread, Turn, type TurnEvents } from "./Thread";
+
+function events(): TurnEvents {
+  return { onOpenCitation: vi.fn(), onAskAgainInFull: vi.fn(), onApprove: vi.fn(), onDeny: vi.fn() };
+}
+
+describe("the project rail", () => {
+  it("says there are no projects yet when it is empty", () => {
+    render(<ProjectRail projects={[]} selectedId={null} onSelect={vi.fn()} />);
+    expect(screen.getByText("No projects yet")).toBeTruthy();
+  });
+
+  it("lists the projects, marks the selected one and sends the choice back", () => {
+    const onSelect = vi.fn();
+    render(<ProjectRail projects={projects} selectedId="p1" onSelect={onSelect} />);
+    const chosen = screen.getByRole("button", { name: /Exhibition review/ });
+    expect(chosen.getAttribute("aria-current")).toBe("true");
+    expect(screen.getByText("13 documents")).toBeTruthy();
+    expect(screen.getByText("1 document · not mapped yet")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Reading notes/ }));
+    expect(onSelect).toHaveBeenCalledWith("p2");
+  });
+});
+
+describe("the chat thread", () => {
+  it("opens empty until a project has a turn", () => {
+    render(<Thread turns={[]} onOpenCitation={vi.fn()} onAskAgainInFull={vi.fn()} onApprove={vi.fn()} onDeny={vi.fn()} />);
+    expect(screen.getByText("Choose a folder to start a project.")).toBeTruthy();
+  });
+
+  it("draws a turn streaming mid-way: its steps, the tool it used and the text still arriving", () => {
+    render(<Turn turn={{ question, frames: midwayFrames, answer: null, made: null }} {...events()} />);
+    expect(screen.getByText(question)).toBeTruthy();
+    expect(screen.getByText("Working: Reading 4 documents in full")).toBeTruthy();
+    expect(screen.getByText("Finding what the question names")).toBeTruthy();
+    expect(screen.getByText("Used resolve: found the Director and the postponed opening")).toBeTruthy();
+    expect(screen.getByText("Reading 4 documents in full")).toBeTruthy();
+    expect(screen.getByText("The board minutes of 14 March record the vote to postpone")).toBeTruthy();
+    expect(screen.getByText("By the part reader")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Answer" })).toBeNull();
+    expect(screen.queryByText(/Done/)).toBeNull();
+  });
+
+  it("asks for an approval and sends the person's answer back", () => {
+    const onApprove = vi.fn();
+    const onDeny = vi.fn();
+    render(
+      <StepList
+        frames={[{ kind: "approvalNeeded", effect: 7, tool: "web_search", class: "B", words: "Search the web for the lenders' notice?" }]}
+        onApprove={onApprove}
+        onDeny={onDeny}
+      />,
+    );
+    expect(screen.getByText("Waiting for you: Search the web for the lenders' notice?")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }));
+    fireEvent.click(screen.getByRole("button", { name: "Don't allow" }));
+    expect(onApprove).toHaveBeenCalledWith(7);
+    expect(onDeny).toHaveBeenCalledWith(7);
+  });
+
+  it("delivers a verified answer with two numbered citations and a calm verdict", () => {
+    const ev = events();
+    render(<Turn turn={{ question, frames: doneFrames, answer: verifiedAnswer, made }} {...ev} />);
+    const answer = screen.getByRole("region", { name: "Answer" });
+    expect(within(answer).getByText(/The Director decided to move the opening to June\./)).toBeTruthy();
+    expect(within(answer).getByRole("button", { name: "Source 1: Board minutes, 14 March.md" }).textContent).toBe("[1]");
+    expect(within(answer).getByRole("button", { name: "Source 2: Email from the Director, 14 March.eml" }).textContent).toBe("[2]");
+    expect(within(answer).getByText("Sources checked: 2 of 2 backed")).toBeTruthy();
+    expect(within(answer).queryByText("not backed")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    // Folded once done: in the turn, and again under "How this answer was made".
+    expect(screen.getAllByText("3 steps · Done")).toHaveLength(2);
+    fireEvent.click(within(answer).getByRole("button", { name: /Source 2/ }));
+    expect(ev.onOpenCitation).toHaveBeenCalledWith(verifiedAnswer.claims[1].citations[0]);
+  });
+
+  it("shows an unbacked claim as a caveat, never as clean, and offers to read it in full", () => {
+    const ev = events();
+    render(<Turn turn={{ question, frames: doneFrames, answer: caveatAnswer, made }} {...ev} />);
+    const answer = screen.getByRole("region", { name: "Answer" });
+    expect(within(answer).getByText("not backed")).toBeTruthy();
+    const alert = within(answer).getByRole("alert");
+    expect(alert.textContent).toContain("1 statement isn't backed by what it read. Don't rely on it.");
+    expect(alert.textContent).toContain("The new opening date rests on a note that was only searched, never read in full.");
+    expect(within(answer).getByText("Sources checked: 1 of 2 backed")).toBeTruthy();
+    fireEvent.click(within(alert).getByRole("button", { name: "Ask again with that read in full" }));
+    expect(ev.onAskAgainInFull).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("how this answer was made", () => {
+  it("lists the checks, the sources per claim and what was read", () => {
+    render(
+      <HowMade answer={verifiedAnswer} made={made} frames={doneFrames} onOpenCitation={vi.fn()} onAskAgainInFull={vi.fn()} />,
+    );
+    expect(screen.getByText("How this answer was made")).toBeTruthy();
+    expect(screen.getByText("4 passed, 0 failed")).toBeTruthy();
+    expect(screen.getByText("All 2 statements are backed by what it read.")).toBeTruthy();
+    expect(screen.getByText("Files it opened")).toBeTruthy();
+    expect(screen.getByText("Nothing Private left this computer.")).toBeTruthy();
+    expect(screen.getByText("[1] Board minutes, 14 March.md, characters 412 to 530")).toBeTruthy();
+    expect(screen.getByText("the insurer could not confirm cover for the loaned works before the opening")).toBeTruthy();
+    expect(screen.getAllByText("Checked")).toHaveLength(2);
+    expect(screen.getByText("Read in full")).toBeTruthy();
+    expect(screen.getByText("Board minutes, 14 March.md, Email from the Director, 14 March.eml")).toBeTruthy();
+    expect(screen.getByText("Searched only")).toBeTruthy();
+    expect(screen.getByText("planner · qwen3.8:27b on studio.local:11434")).toBeTruthy();
+    expect(screen.getByText("Harness 3f9a12c")).toBeTruthy();
+  });
+
+  it("shows a failed source as failed, never as checked", () => {
+    const onAsk = vi.fn();
+    render(<HowMade answer={caveatAnswer} made={made} frames={doneFrames} onOpenCitation={vi.fn()} onAskAgainInFull={onAsk} />);
+    expect(screen.getByText("3 passed, 1 failed")).toBeTruthy();
+    expect(screen.getByText("1 of 2 statements are backed by what it read. 1 isn't: see below.")).toBeTruthy();
+    const failed = screen.getByText("The new opening date is 21 June.").closest("li");
+    expect(failed?.textContent).toContain("Failed: not backed by what it read");
+    expect(failed?.textContent).not.toContain("Checked");
+    expect(screen.getAllByText("Checked")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Ask again with that read in full" }));
+    expect(onAsk).toHaveBeenCalledTimes(1);
+  });
+
+  it("says so when the app has not reported what it read or who answered", () => {
+    render(<HowMade answer={verifiedAnswer} made={null} frames={[]} onOpenCitation={vi.fn()} onAskAgainInFull={vi.fn()} />);
+    expect(screen.getByText("The app has not said what it read for this answer.")).toBeTruthy();
+    expect(screen.getByText("The app has not said who answered.")).toBeTruthy();
+  });
+});

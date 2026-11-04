@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./bindings", () => ({
@@ -16,6 +16,16 @@ describe("the window", () => {
     expect(screen.getByRole("navigation", { name: "Projects and chats" })).toBeTruthy();
     expect(screen.getByRole("main", { name: "Chat" })).toBeTruthy();
     expect(screen.getByRole("complementary", { name: "Side panel" })).toBeTruthy();
+    expect(await screen.findByText("Version 0.1.0")).toBeTruthy();
+  });
+
+  it("opens light and turns dark on the person's toggle", async () => {
+    vi.mocked(commands.appInfo).mockResolvedValue({ name: "Causal Companion", version: "0.1.0" });
+    const { container } = render(<App />);
+    const window = container.querySelector(".window");
+    expect(window?.getAttribute("data-theme")).toBe("light");
+    fireEvent.click(screen.getByRole("button", { name: "Dark theme" }));
+    expect(window?.getAttribute("data-theme")).toBe("dark");
     expect(await screen.findByText("Version 0.1.0")).toBeTruthy();
   });
 

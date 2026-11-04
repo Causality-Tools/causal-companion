@@ -1,0 +1,89 @@
+// Test-only data, shaped by the bindings' types. Invented content; never imported by a production path.
+import type { AnswerView, ProjectSummary, TurnFrame } from "../bindings";
+import type { MadeView } from "../views/awaiting-dtos";
+
+export const projects: ProjectSummary[] = [
+  { id: "p1", name: "Exhibition review", folder: "/Users/someone/Documents/exhibition", documents: 13, mapped: true },
+  { id: "p2", name: "Reading notes", folder: null, documents: 1, mapped: false },
+];
+
+export const question = "What led to the delay, and who decided it?";
+
+/** A turn streaming mid-way: a plan step with a tool call, then a reading step whose tokens are still arriving. */
+export const midwayFrames: TurnFrame[] = [
+  { kind: "stepStarted", step: 1, words: "Finding what the question names", role: "planner" },
+  { kind: "toolCall", effect: 1, name: "resolve", summary: "found the Director and the postponed opening" },
+  { kind: "stepStarted", step: 2, words: "Reading 4 documents in full", role: "part reader" },
+  { kind: "token", effect: 2, text: "The board minutes of 14 March" },
+  { kind: "token", effect: 2, text: " record the vote to postpone" },
+];
+
+export const doneFrames: TurnFrame[] = [
+  ...midwayFrames,
+  { kind: "stepStarted", step: 3, words: "Writing the answer", role: "planner" },
+  { kind: "verified", verification: { verified: true, supported: 2, unsupported: 0 } },
+  { kind: "outcome", ending: "delivered", words: "answered with 2 sources" },
+];
+
+export const verifiedAnswer: AnswerView = {
+  claims: [
+    {
+      text: "The opening was postponed because cover for the loaned works could not be confirmed in time.",
+      citations: [
+        {
+          doc: "Board minutes, 14 March.md",
+          start: 412,
+          end: 530,
+          snippet: "the insurer could not confirm cover for the loaned works before the opening",
+        },
+      ],
+      supported: true,
+    },
+    {
+      text: "The Director decided to move the opening to June.",
+      citations: [
+        {
+          doc: "Email from the Director, 14 March.eml",
+          start: 88,
+          end: 141,
+          snippet: "I have decided we will move the opening to June",
+        },
+      ],
+      supported: true,
+    },
+  ],
+  caveats: [],
+  verification: { verified: true, supported: 2, unsupported: 0 },
+};
+
+export const caveatAnswer: AnswerView = {
+  claims: [
+    verifiedAnswer.claims[1],
+    {
+      text: "The new opening date is 21 June.",
+      citations: [
+        { doc: "Note to the lenders, May.txt", start: 10, end: 52, snippet: "we now expect to open on 21 June" },
+      ],
+      supported: false,
+    },
+  ],
+  caveats: ["The new opening date rests on a note that was only searched, never read in full."],
+  verification: { verified: false, supported: 1, unsupported: 1 },
+};
+
+export const made: MadeView = {
+  checks: [
+    { name: "Files it opened", passed: true, words: "All 13 opened without a problem." },
+    { name: "Sensitivity", passed: true, words: "Nothing Private left this computer." },
+    { name: "Internet access", passed: true, words: "Offline. No web search and no web pages." },
+  ],
+  reading: {
+    words: "Read in full: everything the question rests on.",
+    inFull: ["Board minutes, 14 March.md", "Email from the Director, 14 March.eml"],
+    inParts: [],
+    searchedOnly: ["Note to the lenders, May.txt"],
+    notRead: [],
+  },
+  answeredBy: [{ role: "planner", model: "qwen3.8:27b", host: "studio.local:11434" }],
+  harness: "3f9a12c",
+};

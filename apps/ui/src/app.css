@@ -1,22 +1,99 @@
-/* Causal Companion's light base (ADR 0020). Tokens follow causality-tools' console look. */
+/* Causal Companion's light base with a dark toggle (ADR 0020). Light tokens are Causality's: accent, ink, canvas. */
 :root {
-  --bg: #f7f8fa;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+}
+.window {
+  --bg: #f4f6f9;
   --panel: #ffffff;
   --line: #e3e6eb;
-  --text: #1d2430;
+  --text: #171d24;
   --muted: #5b6474;
-  --accent: #0e8088;
+  --accent: #0c7a70;
   --fail: #b42318;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
-  color: var(--text);
-  background: var(--bg);
+  --fail-bg: #fef3f2;
+  --fail-line: #fecdca;
+  color-scheme: light;
+}
+.window[data-theme="dark"] {
+  --bg: #0f1419;
+  --panel: #161c23;
+  --line: #2a323c;
+  --text: #e6eaef;
+  --muted: #9aa4b2;
+  --accent: #3cbfb2;
+  --fail: #f97066;
+  --fail-bg: #2a1513;
+  --fail-line: #6b2620;
+  color-scheme: dark;
 }
 html, body, #root { height: 100%; margin: 0; }
-.window { display: grid; grid-template-columns: 260px 1fr 380px; height: 100%; }
+button { font: inherit; color: inherit; }
+.window { display: grid; grid-template-columns: 260px 1fr 380px; height: 100%; background: var(--bg); color: var(--text); }
 .rail { display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--panel); padding: 16px; }
 .brand { font-size: 15px; font-weight: 600; margin: 0 0 24px; color: var(--accent); }
-.rail-foot { margin-top: auto; font-size: 12px; color: var(--muted); }
-.thread { padding: 24px; display: flex; flex-direction: column; justify-content: center; align-items: center; }
+.rail-heading { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin: 0 0 8px; }
+.project-list { list-style: none; margin: 0; padding: 0; }
+.project { display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left; background: none; border: 0; border-radius: 6px; padding: 8px 10px; cursor: pointer; }
+.project:hover { background: var(--bg); }
+.project.selected { background: var(--bg); color: var(--accent); font-weight: 600; }
+.project-meta { font-size: 12px; color: var(--muted); font-weight: 400; }
+.rail-foot { margin-top: auto; display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--muted); }
+.theme-toggle { background: none; border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font-size: 12px; cursor: pointer; }
+.theme-toggle[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+.thread { padding: 24px; display: flex; flex-direction: column; overflow-y: auto; }
+.thread-empty { margin: auto; }
 .side { border-left: 1px solid var(--line); background: var(--panel); }
 .empty { color: var(--muted); font-size: 14px; }
 .failure { color: var(--fail); font-weight: 600; }
+
+/* The thread */
+.turns { display: flex; flex-direction: column; gap: 24px; max-width: 760px; width: 100%; margin: 0 auto; }
+.turn { display: flex; flex-direction: column; gap: 12px; }
+.question { align-self: flex-end; max-width: 80%; margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
+.who { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.steps { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 8px 12px; font-size: 14px; }
+.steps > summary { cursor: pointer; color: var(--muted); }
+.step-rows { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.step { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.step.current .step-words { color: var(--accent); font-weight: 600; }
+.step.tool, .step.verified { color: var(--muted); padding-left: 12px; }
+.step.failed { color: var(--fail); }
+.step-text { flex-basis: 100%; margin: 0; padding-left: 12px; color: var(--muted); white-space: pre-wrap; }
+.more { font-size: 12px; color: var(--muted); }
+.more > summary { cursor: pointer; }
+.approval { border-left: 3px solid var(--accent); padding-left: 10px; }
+.approval p { flex-basis: 100%; margin: 0; }
+.approval button, .caveats button, .how-made > button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+
+/* The delivery */
+.answer { display: flex; flex-direction: column; gap: 10px; }
+.claims { margin: 0; line-height: 1.6; }
+.claim.unbacked { text-decoration: underline dashed var(--fail); text-underline-offset: 3px; }
+.cite { background: none; border: 0; padding: 0 1px; color: var(--accent); font-size: 0.75em; vertical-align: super; cursor: pointer; }
+.tag { color: var(--fail); font-size: 12px; margin-left: 4px; }
+.caveats { border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; background: var(--panel); }
+.caveats.failed { border-color: var(--fail-line); background: var(--fail-bg); }
+.caveats-head { margin: 0; font-weight: 600; }
+.caveats ul { margin: 6px 0; padding-left: 18px; }
+.verdict { margin: 0; font-size: 13px; color: var(--muted); }
+.verdict.failed { color: var(--fail); }
+
+/* How this answer was made */
+.how-made { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; background: var(--panel); font-size: 14px; }
+.how-made > summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.how-made h3 { font-size: 14px; margin: 16px 0 6px; display: flex; justify-content: space-between; }
+.count { font-weight: 400; color: var(--muted); }
+.checks, .sources, .answered-by { list-style: none; margin: 0; padding: 0; }
+.check, .source { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 6px 0; border-top: 1px solid var(--line); }
+.check-words { grid-column: 1 / -1; color: var(--muted); font-size: 13px; }
+.check.failed .check-result, .source.failed .source-result { color: var(--fail); font-weight: 600; }
+.source.failed { background: var(--fail-bg); }
+.source-doc { grid-column: 1; display: flex; flex-direction: column; font-size: 13px; }
+.source-doc .cite { vertical-align: baseline; font-size: 13px; text-align: left; }
+.source-doc q { color: var(--muted); }
+.source-result { grid-column: 2; grid-row: 1; color: var(--accent); font-size: 13px; }
+.reading { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; }
+.reading div { display: contents; }
+.reading dt { color: var(--muted); }
+.reading dd { margin: 0; }
+.harness { color: var(--muted); font-size: 12px; }
