@@ -44,9 +44,27 @@ fn main() -> ExitCode {
     }
 }
 
+/// The workspace the gate checks, found when it runs, never baked in at build time: a build cache
+/// copied or moved to another checkout (a git worktree) keeps a compiled `env!` path, and the gate
+/// would then check the other checkout. `cargo run` sets `CARGO_MANIFEST_DIR` for the run; failing
+/// that, the nearest folder above the current one whose `Cargo.toml` declares `[workspace]`.
 fn workspace_root() -> PathBuf {
-    let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    here.parent().map(Path::to_path_buf).unwrap_or(here)
+    if let Some(dir) = std::env::var_os("CARGO_MANIFEST_DIR") {
+        let here = PathBuf::from(dir);
+        if let Some(parent) = here.parent() {
+            return parent.to_path_buf();
+        }
+    }
+    let start = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    start
+        .ancestors()
+        .find(|d| {
+            std::fs::read_to_string(d.join("Cargo.toml"))
+                .map(|t| t.contains("[workspace]"))
+                .unwrap_or(false)
+        })
+        .map(Path::to_path_buf)
+        .unwrap_or(start)
 }
 
 fn gate(root: &Path) -> Result<(), String> {
