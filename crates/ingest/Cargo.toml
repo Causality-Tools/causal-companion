@@ -17,6 +17,11 @@ serde_json.workspace = true
 sha2.workspace = true
 hex.workspace = true
 thiserror.workspace = true
+# Word files: zip reads the package (inflate only, through flate2's pure-Rust backend), quick-xml the text.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+flate2 = "1"
+quick-xml = "0.42"
+mail-parser = "1.0.1"
 
 [dev-dependencies]
 cc-store = { path = "../store", features = ["test-support"] }

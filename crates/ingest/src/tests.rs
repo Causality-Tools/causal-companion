@@ -23,6 +23,8 @@ fn folder() -> TempDir {
         "Le comit\u{e9} a vot\u{e9}. The delay was agreed on 1 March.".as_bytes(),
     );
     write(r, "scan.pdf", b"%PDF-1.7 not read yet");
+    write(r, "broken.docx", b"PK not a Word package");
+    write(r, "sheet.xlsx", b"PK not read yet");
     write(r, "bad.txt", &[0xff, 0xfe, 0x00, 0x41]);
     write(r, ".hidden.txt", b"never read");
     write(r, "node_modules/pkg/readme.txt", b"never read");
@@ -39,7 +41,7 @@ fn a_folder_is_mapped_chunked_and_searchable() {
     })
     .expect("map");
     assert_eq!(
-        report.files_seen, 4,
+        report.files_seen, 6,
         "hidden files and dependency folders are skipped"
     );
     assert_eq!(report.parsed, 2);
@@ -48,17 +50,23 @@ fn a_folder_is_mapped_chunked_and_searchable() {
         report
             .unreadable
             .iter()
-            .map(|n| (n.path.as_str(), n.why.as_str()))
+            .map(|n| (n.path.as_str(), n.problem.entry().problem))
             .collect::<Vec<_>>(),
         [
-            ("bad.txt", "it is not plain text (UTF-8)"),
-            ("scan.pdf", ".pdf files are not read yet")
+            ("bad.txt", "ingest/not-text"),
+            ("broken.docx", "ingest/damaged"),
+            ("scan.pdf", "ingest/not-read-yet"),
+            ("sheet.xlsx", "ingest/not-read-yet")
         ]
     );
-    assert_eq!(seen.last(), Some(&(4, 4, "scan.pdf".to_string())));
+    assert_eq!(
+        report.unreadable[0].why,
+        "Couldn't open this file: it is not plain text (UTF-8)."
+    );
+    assert_eq!(seen.last(), Some(&(6, 6, "sheet.xlsx".to_string())));
 
     let docs = documents(&store).expect("documents");
-    assert_eq!(docs.len(), 4);
+    assert_eq!(docs.len(), 6);
     let memo = docs
         .iter()
         .find(|d| d.path == "notes/memo.md")
@@ -153,4 +161,182 @@ fn a_folder_that_is_not_there_says_so() {
         e.entry().words(),
         "The folder /no/such/folder/here could not be found. Check it has not been moved or renamed, then choose it again."
     );
+}
+
+/// The demo folder's answer key: `(file, verbatim quote)` from its "Supporting quotes" table.
+fn key_quotes(key: &str) -> Vec<(String, String)> {
+    key.lines()
+        .skip_while(|l| !l.starts_with("## Supporting quotes"))
+        .filter_map(|l| {
+            let cells: Vec<&str> = l.split('|').map(str::trim).collect();
+            let file = cells.get(2)?.strip_prefix('`')?.strip_suffix('`')?;
+            Some((file.to_string(), cells.get(3)?.to_string()))
+        })
+        .collect()
+}
+
+fn squash(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn the_demo_folder_is_parsed_chunked_searchable_and_skipped_when_unchanged() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+    let folder = root.join("demo-folder");
+    let (_t, store) = temp_project("demo").expect("project");
+    let report = map_folder(&folder, &store, |_| {}).expect("map");
+    assert_eq!(report.files_seen, 13);
+    // PDF waits on a supply-chain decision: its two files are listed as not read yet, never dropped.
+    assert_eq!(report.parsed, 11, "unreadable: {:?}", report.unreadable);
+    assert_eq!(
+        report
+            .unreadable
+            .iter()
+            .map(|n| (n.path.as_str(), n.why.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "07-fire-safety-inspection.pdf",
+                "Couldn't open this file: .pdf files are not read yet."
+            ),
+            (
+                "13-fire-safety-reinspection.pdf",
+                "Couldn't open this file: .pdf files are not read yet."
+            )
+        ]
+    );
+    assert!(report.read_in_part.is_empty());
+    assert_eq!(report.caps, Caps::default());
+
+    let docs = documents(&store).expect("documents");
+    let by_path = |p: &str| docs.iter().find(|d| d.path == p).expect(p);
+    for d in docs.iter().filter(|d| d.state == DocState::Parsed) {
+        let text = parsed(&store, &d.id).expect("parsed").expect("text").text;
+        for c in chunks(&store, &d.id).expect("chunks") {
+            let slice: String = text.chars().skip(c.start).take(c.end - c.start).collect();
+            assert_eq!(slice, c.text, "{} chunk {}", d.path, c.id);
+        }
+    }
+
+    let quotes =
+        key_quotes(&std::fs::read_to_string(root.join("demo-folder.key.md")).expect("key"));
+    assert_eq!(quotes.len(), 13);
+    let mut missed_by_search = Vec::new();
+    let mut waiting = Vec::new();
+    for (file, quote) in &quotes {
+        let doc = by_path(file);
+        if doc.state == DocState::Unreadable {
+            waiting.push(file.as_str());
+            continue;
+        }
+        let text = parsed(&store, &doc.id).expect("parsed").expect("text").text;
+        assert!(
+            text.contains(quote.as_str()) || squash(&text).contains(&squash(quote)),
+            "{file}: {quote:?} is not in the parsed text:\n{text}"
+        );
+        let hits = search(&store, quote, 5).expect("search");
+        if !hits
+            .iter()
+            .any(|h| h.chunk.doc_id == doc.id && squash(&h.chunk.text).contains(&squash(quote)))
+        {
+            missed_by_search.push(format!("{file}: {quote}"));
+        }
+    }
+    assert!(
+        missed_by_search.is_empty(),
+        "search's top five missed: {missed_by_search:#?}"
+    );
+    assert_eq!(
+        waiting, ["07-fire-safety-inspection.pdf"; 3],
+        "only PDF quotes wait"
+    );
+
+    // The documents' own dates, for the timeline.
+    let dates: Vec<(&str, Option<&str>)> = docs
+        .iter()
+        .map(|d| (d.path.as_str(), d.date.as_deref()))
+        .collect();
+    eprintln!("{dates:#?}");
+    assert_eq!(
+        by_path("08-display-cases-furnace-failure.eml")
+            .date
+            .as_deref(),
+        Some("2026-02-19")
+    );
+    assert_eq!(
+        by_path("02-conservation-cover-note.txt").date.as_deref(),
+        Some("2026-01-16")
+    );
+    assert_eq!(
+        by_path("05-fit-out-handover.docx").date.as_deref(),
+        Some("2026-02-06")
+    );
+
+    let again = map_folder(&folder, &store, |_| {}).expect("again");
+    assert_eq!(
+        (again.unchanged, again.parsed),
+        (11, 0),
+        "a second mapping skips every unchanged file"
+    );
+}
+
+#[test]
+fn caps_skip_or_cut_a_file_and_say_so() {
+    let f = folder();
+    let (_t, store) = temp_project("caps").expect("project");
+    let caps = Caps {
+        max_file_bytes: 60,
+        max_chars: 20,
+        ..Caps::default()
+    };
+    let report = map_folder_with(f.path(), &store, &caps, |_| {}).expect("map");
+    assert_eq!(report.caps, caps);
+    let memo = report
+        .unreadable
+        .iter()
+        .find(|n| n.path == "notes/memo.md")
+        .expect("memo too large");
+    assert_eq!(
+        memo.why,
+        "Couldn't open this file: it is 71 bytes, over the 60 bytes a file may be."
+    );
+    let minutes = report
+        .read_in_part
+        .iter()
+        .find(|n| n.path == "minutes.txt")
+        .expect("cut");
+    assert_eq!(minutes.problem.entry().problem, "ingest/too-long");
+    assert_eq!(
+        minutes.problem.entry().words(),
+        "Read in part: the file has 50 characters and the first 20 were read. The rest of it is not in the project; split the file to read it all."
+    );
+    let doc = documents(&store)
+        .expect("docs")
+        .into_iter()
+        .find(|d| d.path == "minutes.txt")
+        .expect("doc");
+    assert_eq!(doc.state, DocState::ReadInPart);
+    assert_eq!(
+        parsed(&store, &doc.id)
+            .expect("p")
+            .expect("t")
+            .text
+            .chars()
+            .count(),
+        20
+    );
+}
+
+#[test]
+fn dates_are_read_in_the_common_forms() {
+    for (s, want) in [
+        ("Tuesday 24 February 2026", Some("2026-02-24")),
+        ("Thu, 19 Feb 2026 16:05:00 +0000", Some("2026-02-19")),
+        ("February 24, 2026", Some("2026-02-24")),
+        ("2026-03-12", Some("2026-03-12")),
+        ("next spring", None),
+        ("March 2026", None),
+    ] {
+        assert_eq!(parse_date(s).as_deref(), want, "{s}");
+    }
 }

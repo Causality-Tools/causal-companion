@@ -303,6 +303,10 @@ criteria = "safe-to-deploy"
 version = "1.2.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.encodify]]
+version = "1.0.2"
+criteria = "safe-to-deploy"
+
 [[exemptions.equivalent]]
 version = "1.0.3"
 criteria = "safe-to-deploy"
@@ -441,6 +445,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.hashbrown]]
 version = "0.17.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.hashify]]
+version = "0.3.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.hashlink]]
@@ -661,6 +669,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.log]]
 version = "0.4.35"
+criteria = "safe-to-deploy"
+
+[[exemptions.mail-parser]]
+version = "1.0.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.markup5ever]]

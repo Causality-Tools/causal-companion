@@ -1,14 +1,17 @@
 //! Folder walking, the parser worker, OCR order and chunking. Owns the document, parsed text and chunk
 //! tables (with their FTS5 index) in a project's file.
 //!
-//! Tonight: text and Markdown are read in process; every other format is listed as not read yet, never
-//! dropped quietly. The sandboxed parser worker and the other formats come with Track D.
+//! Tonight the parsers run in process under caps (file size, pages, characters, chunks, time): text and
+//! Markdown, Word (`.docx`) and email (`.eml`). Any other format, PDF included for now, is listed as not
+//! read yet, never dropped quietly. The sandboxed parser worker is deferred.
 //!
 //! Specified on the Causal Companion wiki: Product/Knowledge/Ingest.md.
 
 mod chunk;
+mod parse;
 
 pub use chunk::{MAX_CHUNK_CHARS, chunk_text};
+pub use parse::parse_date;
 
 use cc_catalogue::{Catalogued, Entry};
 use cc_store::{Migrations, ProjectStore, Row, StoreError, Val};
@@ -19,7 +22,8 @@ use std::path::{Path, PathBuf};
 /// Ingest's own migrations. Append a step; never edit one.
 pub const MIGRATIONS: Migrations = (
     "ingest",
-    &["CREATE TABLE document (
+    &[
+        "CREATE TABLE document (
             id TEXT PRIMARY KEY,
             path TEXT NOT NULL UNIQUE,
             kind TEXT NOT NULL,
@@ -54,13 +58,127 @@ pub const MIGRATIONS: Migrations = (
         END;
         CREATE TRIGGER chunk_ad AFTER DELETE ON chunk BEGIN
             INSERT INTO chunk_fts (chunk_fts, rowid, text) VALUES ('delete', old.n, old.text);
-        END;"],
+        END;",
+        "ALTER TABLE document ADD COLUMN doc_date TEXT;",
+    ],
 );
 
 /// The caps carried from causality-tools: characters a document, chunks a document, folder depth.
 pub const MAX_CHARS: usize = 1_000_000;
 pub const MAX_CHUNKS: usize = 4_000;
 pub const MAX_DEPTH: usize = 16;
+
+/// The caps a mapping runs under, recorded in its report. A file over the size or time cap is not read;
+/// one over the page, character or chunk cap is read in part. Either way the report says so.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Caps {
+    pub max_file_bytes: u64,
+    pub max_pages: usize,
+    pub max_chars: usize,
+    pub max_chunks: usize,
+    pub parse_seconds: u64,
+}
+
+impl Default for Caps {
+    fn default() -> Self {
+        Self {
+            max_file_bytes: 100 * 1024 * 1024,
+            max_pages: 200,
+            max_chars: MAX_CHARS,
+            max_chunks: MAX_CHUNKS,
+            parse_seconds: 30,
+        }
+    }
+}
+
+fn size_words(bytes: u64) -> String {
+    match bytes {
+        b if b >= 1024 * 1024 => format!("{} MB", b / (1024 * 1024)),
+        b if b >= 1024 => format!("{} KB", b / 1024),
+        b => format!("{b} bytes"),
+    }
+}
+
+/// Why a file was not read, or read only in part. Each has its catalogue entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileProblem {
+    CouldNotOpen(String),
+    TooLarge { bytes: u64, cap: u64 },
+    TooSlow { seconds: u64 },
+    NotReadYet { kind: String },
+    NotText,
+    Damaged { kind: String, why: String },
+    TooManyPages { pages: usize, cap: usize },
+    TooLong { chars: usize, cap: usize },
+    TooManyChunks { cap: usize },
+}
+
+impl Catalogued for FileProblem {
+    fn entry(&self) -> Entry {
+        let again = "It is kept on the list; try again after changing the file.";
+        let part = "The rest of it is not in the project; split the file to read it all.";
+        match self {
+            FileProblem::CouldNotOpen(why) => Entry::new(
+                "ingest/could-not-open",
+                format!("Couldn't open this file ({why})."),
+                "Check the app may read it, then map the folder again.",
+            ),
+            FileProblem::TooLarge { bytes, cap } => Entry::new(
+                "ingest/too-large",
+                format!(
+                    "Couldn't open this file: it is {}, over the {} a file may be.",
+                    size_words(*bytes),
+                    size_words(*cap)
+                ),
+                again,
+            ),
+            FileProblem::TooSlow { seconds } => Entry::new(
+                "ingest/too-slow",
+                format!("Couldn't open this file: reading it took longer than {seconds} seconds."),
+                again,
+            ),
+            FileProblem::NotReadYet { kind } => Entry::new(
+                "ingest/not-read-yet",
+                if kind.is_empty() {
+                    "Couldn't open this file: files without an extension are not read yet."
+                        .to_string()
+                } else {
+                    format!("Couldn't open this file: .{kind} files are not read yet.")
+                },
+                "It is kept on the list and will be read when the app can read its format.",
+            ),
+            FileProblem::NotText => Entry::new(
+                "ingest/not-text",
+                "Couldn't open this file: it is not plain text (UTF-8).",
+                again,
+            ),
+            FileProblem::Damaged { kind, why } => Entry::new(
+                "ingest/damaged",
+                format!("Couldn't open this .{kind} file: {why}."),
+                again,
+            ),
+            FileProblem::TooManyPages { pages, cap } => Entry::new(
+                "ingest/too-many-pages",
+                format!("Read in part: the file has {pages} pages and the first {cap} were read."),
+                part,
+            ),
+            FileProblem::TooLong { chars, cap } => Entry::new(
+                "ingest/too-long",
+                format!(
+                    "Read in part: the file has {chars} characters and the first {cap} were read."
+                ),
+                part,
+            ),
+            FileProblem::TooManyChunks { cap } => Entry::new(
+                "ingest/too-many-chunks",
+                format!(
+                    "Read in part: the file made more than {cap} chunks and the first {cap} were kept."
+                ),
+                part,
+            ),
+        }
+    }
+}
 
 /// Folders a walk never enters: dependencies and build output.
 const SKIPPED_FOLDERS: &[&str] = &[
@@ -151,6 +269,8 @@ pub struct Document {
     pub state: DocState,
     /// Why it was read in part or not read, in plain words.
     pub problem: Option<String>,
+    /// The document's own date, `YYYY-MM-DD`, when it states one (an email's `Date:`, a `Date:` line).
+    pub date: Option<String>,
 }
 
 /// One page's place in the parsed text, in characters. Text and Markdown are one page.
@@ -188,11 +308,22 @@ pub struct ChunkHit {
     pub rank: f64,
 }
 
-/// A file named in the report, with why.
+/// A file named in the report: what went wrong, and its words (the catalogue entry's message).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileNote {
     pub path: String,
+    pub problem: FileProblem,
     pub why: String,
+}
+
+impl FileNote {
+    fn new(path: &str, problem: FileProblem) -> Self {
+        Self {
+            path: path.to_string(),
+            why: problem.entry().message,
+            problem,
+        }
+    }
 }
 
 /// What one mapping did.
@@ -206,6 +337,8 @@ pub struct MapReport {
     pub unreadable: Vec<FileNote>,
     /// Documents listed before whose files are gone; their text and evidence are kept.
     pub missing: Vec<String>,
+    /// The caps this mapping ran under.
+    pub caps: Caps,
 }
 
 /// Where mapping is, after each file.
@@ -221,6 +354,16 @@ pub struct Progress<'a> {
 pub fn map_folder(
     folder: &Path,
     store: &ProjectStore,
+    progress: impl FnMut(&Progress<'_>),
+) -> Result<MapReport> {
+    map_folder_with(folder, store, &Caps::default(), progress)
+}
+
+/// [`map_folder`] under the given caps.
+pub fn map_folder_with(
+    folder: &Path,
+    store: &ProjectStore,
+    caps: &Caps,
     mut progress: impl FnMut(&Progress<'_>),
 ) -> Result<MapReport> {
     if !folder.exists() {
@@ -234,13 +377,14 @@ pub fn map_folder(
     walk(folder, folder, 0, &mut files)?;
     let mut report = MapReport {
         files_seen: files.len(),
+        caps: caps.clone(),
         ..MapReport::default()
     };
     let db = store.db();
     let mut seen = BTreeSet::new();
     for (i, (path, rel)) in files.iter().enumerate() {
         seen.insert(rel.clone());
-        map_file(store, path, rel, &mut report)?;
+        map_file(store, path, rel, caps, &mut report)?;
         progress(&Progress {
             done: i + 1,
             total: files.len(),
@@ -309,20 +453,40 @@ pub fn doc_id(rel_path: &str) -> String {
     )
 }
 
-fn map_file(store: &ProjectStore, path: &Path, rel: &str, report: &mut MapReport) -> Result<()> {
+fn map_file(
+    store: &ProjectStore,
+    path: &Path,
+    rel: &str,
+    caps: &Caps,
+    report: &mut MapReport,
+) -> Result<()> {
+    let kind = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let id = doc_id(rel);
+    let db = store.db();
+    // Over the size cap: listed, never read into memory.
+    if size > caps.max_file_bytes {
+        let problem = FileProblem::TooLarge {
+            bytes: size,
+            cap: caps.max_file_bytes,
+        };
+        record(store, &id, rel, &kind, "", size, &problem)?;
+        report.unreadable.push(FileNote::new(rel, problem));
+        return Ok(());
+    }
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(e) => {
-            report.unreadable.push(FileNote {
-                path: rel.to_string(),
-                why: format!("it could not be opened ({e})"),
-            });
+            report
+                .unreadable
+                .push(FileNote::new(rel, FileProblem::CouldNotOpen(e.to_string())));
             return Ok(());
         }
     };
     let sha = hex::encode(Sha256::digest(&bytes));
-    let id = doc_id(rel);
-    let db = store.db();
     let known = db.rows(
         "SELECT sha256, state FROM document WHERE id = ?",
         &[id.as_str().into()],
@@ -336,54 +500,165 @@ fn map_file(store: &ProjectStore, path: &Path, rel: &str, report: &mut MapReport
         report.unchanged += 1;
         return Ok(());
     }
-    let kind = path
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    let (state, problem, text) = parse(&kind, &bytes);
-    let chunks = text.as_deref().map(chunk_text).unwrap_or_default();
-    let (chunks, state, problem) = if chunks.len() > MAX_CHUNKS {
-        (
-            chunks[..MAX_CHUNKS].to_vec(),
-            DocState::ReadInPart,
-            Some(format!(
-                "it made more than {MAX_CHUNKS} chunks; the first {MAX_CHUNKS} were kept"
-            )),
-        )
+    let out = if parse::reads(&kind) {
+        parse::parse_with_limit(&kind, bytes, caps)
     } else {
-        (chunks, state, problem)
+        Err(FileProblem::NotReadYet { kind: kind.clone() })
     };
-    db.tx(|tx| -> std::result::Result<(), StoreError> {
+    let out = match out {
+        Ok(out) => out,
+        Err(problem) => {
+            record(store, &id, rel, &kind, &sha, size, &problem)?;
+            report.unreadable.push(FileNote::new(rel, problem));
+            return Ok(());
+        }
+    };
+    let mut chunks = chunk_text(&out.text);
+    let mut in_part = out.in_part.clone();
+    if chunks.len() > caps.max_chunks {
+        chunks.truncate(caps.max_chunks);
+        in_part = Some(FileProblem::TooManyChunks {
+            cap: caps.max_chunks,
+        });
+    }
+    let parsed = Parsed {
+        doc_id: id.clone(),
+        text: out.text,
+        pages: out.pages,
+    };
+    let problem = in_part.clone();
+    record_parsed(
+        store,
+        &id,
+        rel,
+        &kind,
+        &sha,
+        size,
+        problem.as_ref(),
+        &parsed,
+        &chunks,
+        out.date,
+    )?;
+    report.parsed += 1;
+    report.chunks += chunks.len();
+    if let Some(p) = in_part {
+        report.read_in_part.push(FileNote::new(rel, p));
+    }
+    Ok(())
+}
+
+/// Records a file that was not read: listed with its problem, and no text or chunks.
+#[allow(clippy::too_many_arguments)]
+fn record(
+    store: &ProjectStore,
+    id: &str,
+    rel: &str,
+    kind: &str,
+    sha: &str,
+    size: u64,
+    problem: &FileProblem,
+) -> Result<()> {
+    write_doc(
+        store,
+        id,
+        rel,
+        kind,
+        sha,
+        size,
+        DocState::Unreadable,
+        Some(problem),
+        None,
+        &[],
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_parsed(
+    store: &ProjectStore,
+    id: &str,
+    rel: &str,
+    kind: &str,
+    sha: &str,
+    size: u64,
+    problem: Option<&FileProblem>,
+    parsed: &Parsed,
+    chunks: &[(usize, usize, String)],
+    date: Option<String>,
+) -> Result<()> {
+    let state = if problem.is_some() {
+        DocState::ReadInPart
+    } else {
+        DocState::Parsed
+    };
+    write_doc(
+        store,
+        id,
+        rel,
+        kind,
+        sha,
+        size,
+        state,
+        problem,
+        Some(parsed),
+        chunks,
+        date,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_doc(
+    store: &ProjectStore,
+    id: &str,
+    rel: &str,
+    kind: &str,
+    sha: &str,
+    size: u64,
+    state: DocState,
+    problem: Option<&FileProblem>,
+    parsed: Option<&Parsed>,
+    chunks: &[(usize, usize, String)],
+    date: Option<String>,
+) -> Result<()> {
+    let words = problem.map(|p| p.entry().message);
+    store.db().tx(|tx| -> std::result::Result<(), StoreError> {
         tx.exec(
-            "INSERT INTO document (id, path, kind, sha256, bytes, state, problem) VALUES (?, ?, ?, ?, ?, ?, ?)
+            "INSERT INTO document (id, path, kind, sha256, bytes, state, problem, doc_date)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (id) DO UPDATE SET sha256 = excluded.sha256, bytes = excluded.bytes,
                  kind = excluded.kind, state = excluded.state, problem = excluded.problem,
-                 mapped_at = datetime('now')",
+                 doc_date = excluded.doc_date, mapped_at = datetime('now')",
             &[
-                id.as_str().into(),
+                id.into(),
                 rel.into(),
-                kind.as_str().into(),
-                sha.as_str().into(),
-                bytes.len().into(),
+                kind.into(),
+                sha.into(),
+                Val::Int(i64::try_from(size).unwrap_or(i64::MAX)),
                 state.as_str().into(),
-                problem.clone().into(),
+                words.clone().into(),
+                date.clone().into(),
             ],
         )?;
-        tx.exec("DELETE FROM chunk WHERE doc_id = ?", &[id.as_str().into()])?;
-        tx.exec("DELETE FROM parsed_document WHERE doc_id = ?", &[id.as_str().into()])?;
-        if let Some(text) = &text {
-            let n = text.chars().count();
-            let pages = format!("[{{\"number\":1,\"start\":0,\"end\":{n}}}]");
+        tx.exec("DELETE FROM chunk WHERE doc_id = ?", &[id.into()])?;
+        tx.exec("DELETE FROM parsed_document WHERE doc_id = ?", &[id.into()])?;
+        if let Some(p) = parsed {
+            let pages = serde_json::Value::Array(
+                p.pages
+                    .iter()
+                    .map(|s| serde_json::json!({ "number": s.number, "start": s.start, "end": s.end }))
+                    .collect(),
+            )
+            .to_string();
             tx.exec(
                 "INSERT INTO parsed_document (doc_id, text, pages) VALUES (?, ?, ?)",
-                &[id.as_str().into(), text.as_str().into(), pages.into()],
+                &[id.into(), p.text.as_str().into(), pages.into()],
             )?;
             for (seq, (start, end, body)) in chunks.iter().enumerate() {
                 tx.exec(
                     "INSERT INTO chunk (id, doc_id, seq, start_char, end_char, text) VALUES (?, ?, ?, ?, ?, ?)",
                     &[
                         format!("{id}.{seq}").into(),
-                        id.as_str().into(),
+                        id.into(),
                         seq.into(),
                         (*start).into(),
                         (*end).into(),
@@ -394,58 +669,7 @@ fn map_file(store: &ProjectStore, path: &Path, rel: &str, report: &mut MapReport
         }
         Ok(())
     })?;
-    let note = |why: Option<String>| FileNote {
-        path: rel.to_string(),
-        why: why.unwrap_or_default(),
-    };
-    match state {
-        DocState::Parsed => report.parsed += 1,
-        DocState::ReadInPart => {
-            report.parsed += 1;
-            report.read_in_part.push(note(problem));
-        }
-        DocState::Unreadable | DocState::Missing => report.unreadable.push(note(problem)),
-    }
-    report.chunks += chunks.len();
     Ok(())
-}
-
-/// Reads a file's text. Text and Markdown only tonight; other formats are listed as not read yet.
-fn parse(kind: &str, bytes: &[u8]) -> (DocState, Option<String>, Option<String>) {
-    if !matches!(kind, "txt" | "text" | "md" | "markdown" | "log") {
-        let shown = if kind.is_empty() {
-            "files without an extension".to_string()
-        } else {
-            format!(".{kind} files")
-        };
-        return (
-            DocState::Unreadable,
-            Some(format!("{shown} are not read yet")),
-            None,
-        );
-    }
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return (
-            DocState::Unreadable,
-            Some("it is not plain text (UTF-8)".into()),
-            None,
-        );
-    };
-    let text = text
-        .strip_prefix('\u{feff}')
-        .unwrap_or(text)
-        .replace("\r\n", "\n");
-    if text.chars().count() > MAX_CHARS {
-        let cut: String = text.chars().take(MAX_CHARS).collect();
-        return (
-            DocState::ReadInPart,
-            Some(format!(
-                "it is longer than {MAX_CHARS} characters; the first {MAX_CHARS} were read"
-            )),
-            Some(cut),
-        );
-    }
-    (DocState::Parsed, None, Some(text))
 }
 
 /// Every document the project lists, by path.
@@ -454,7 +678,7 @@ pub fn documents(store: &ProjectStore) -> Result<Vec<Document>> {
     store
         .db()
         .rows(
-            "SELECT id, path, kind, sha256, state, problem FROM document ORDER BY path",
+            "SELECT id, path, kind, sha256, state, problem, doc_date FROM document ORDER BY path",
             &[],
         )?
         .iter()
@@ -466,6 +690,7 @@ pub fn documents(store: &ProjectStore) -> Result<Vec<Document>> {
                 sha256: r.text(3)?.to_string(),
                 state: DocState::parse(r.text(4)?),
                 problem: r.opt_text(5)?.map(str::to_string),
+                date: r.opt_text(6)?.map(str::to_string),
             })
         })
         .collect()
