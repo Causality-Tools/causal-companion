@@ -273,3 +273,42 @@ async fn a_host_that_falls_silent_is_stopped_and_named() {
     );
     assert_eq!(err.entry().problem, "models/timed-out");
 }
+
+// ---- S012 the probe ----
+
+fn script_probe(stub: &StubServer, tool_ok: bool) {
+    stub.script_chat(ChatScript::answer("ready"));
+    stub.script_chat(ChatScript::answer("Light scatters.").with_thinking("Rayleigh."));
+    stub.script_chat(ChatScript::answer(
+        r#"{"surname": "Lovelace", "year": 1815}"#,
+    ));
+    stub.script_chat(ChatScript::answer(
+        r#"{"colours": ["red", "white", "green"]}"#,
+    ));
+    let call = if tool_ok {
+        r#"{"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"get_weather","arguments":{"city":"Paris"}}}]},"done":true}"#
+    } else {
+        r#"{"message":{"role":"assistant","content":"It is sunny."},"done":true}"#
+    };
+    stub.script_chat(ChatScript::raw(&[call]));
+}
+
+#[tokio::test]
+async fn the_probe_measures_thinking_schemas_tools_context_and_speed() {
+    let (stub, c) = setup().await;
+    script_probe(&stub, true);
+    let p = probe(&c, "stub:1b").await.unwrap();
+    assert!(p.abilities.think);
+    assert!(p.abilities.format_schemas);
+    assert!(p.abilities.tool_calls);
+    assert_eq!(p.declared_context, Some(32768));
+    assert_eq!(p.abilities.context_length, 32768);
+    assert!(p.abilities.first_token_ms.is_some());
+    assert!(
+        p.notes
+            .iter()
+            .any(|n| n == "structured outputs: 2 of 2 right first time"),
+        "{:?}",
+        p.notes
+    );
+}

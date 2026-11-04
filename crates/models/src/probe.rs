@@ -1,0 +1,204 @@
+//! The light probe (S012, ADR 0053): measures a model on its host instead of trusting its card.
+//!
+//! - **Thinking:** a short chat with `think` on; thinking frames mean it thinks.
+//! - **Speed:** time to the first frame and tokens a second, from the same chat (warm: the
+//!   model is loaded by a first call that is not timed).
+//! - **Structured outputs:** two short extractions held to a schema; both must fit and be right.
+//! - **Tool calls:** one call with one tool offered; the call must name it with the right argument.
+//! - **Context:** what `/api/show` declares, capped at [`CONTEXT_CEILING`] until the
+//!   facts-at-depth measure lands; the cap keeps `num_ctx`, and so the host's memory, in bounds.
+
+use crate::{Abilities, ChatFrame, ChatMessage, ChatRequest, ModelsError, OllamaClient};
+use futures_util::StreamExt;
+use serde_json::{Value, json};
+use std::time::Instant;
+
+/// The most context the probe reports until usable context is measured at depth.
+pub const CONTEXT_CEILING: u32 = 32_768;
+/// The context the probe's own calls use.
+const PROBE_CTX: u32 = 4096;
+
+/// What a probe found, and how, in plain words.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Probe {
+    pub abilities: Abilities,
+    /// What the host declares in `/api/show`, before the ceiling.
+    pub declared_context: Option<u32>,
+    /// One line per measure, for "more".
+    pub notes: Vec<String>,
+}
+
+fn request(model: &str, prompt: &str, think: bool) -> ChatRequest {
+    ChatRequest {
+        model: model.to_string(),
+        system: None,
+        messages: vec![ChatMessage::user(prompt)],
+        format: None,
+        think,
+        num_ctx: PROBE_CTX,
+    }
+}
+
+/// Measures one model on the client's host. Takes a few calls; a model that cannot answer at all
+/// fails the probe with the call's own error.
+pub async fn probe(client: &OllamaClient, model: &str) -> Result<Probe, ModelsError> {
+    let mut notes = Vec::new();
+    let details = client.show(model).await?;
+    let declares = |c: &str| details.capabilities.iter().any(|x| x == c);
+
+    // Load the model (untimed), then time a warm call.
+    client
+        .chat_reply(&request(model, "Reply with the single word: ready.", false))
+        .await?;
+    let think_asked = declares("thinking");
+    let started = Instant::now();
+    let mut stream = client
+        .chat(&request(
+            model,
+            "In one short sentence: why is the sky blue?",
+            think_asked,
+        ))
+        .await?;
+    let (mut first, mut thought, mut tokens_out, mut finished) = (None, false, 0u32, None);
+    while let Some(frame) = stream.next().await {
+        let frame = frame?;
+        first.get_or_insert_with(|| started.elapsed());
+        match frame {
+            ChatFrame::Thinking(_) => thought = true,
+            ChatFrame::Token(_) => {}
+            ChatFrame::Done { usage, .. } => {
+                tokens_out = usage.tokens_out;
+                finished = Some(started.elapsed());
+            }
+        }
+    }
+    let first_token_ms = first.map(|d| d.as_millis() as u64);
+    let tokens_per_second = match (first, finished) {
+        (Some(f), Some(e)) if e > f && tokens_out > 0 => {
+            Some(tokens_out as f32 / (e - f).as_secs_f32())
+        }
+        _ => None,
+    };
+    notes.push(format!(
+        "thinking: {} (declared {})",
+        if thought { "yes" } else { "no" },
+        if think_asked { "yes" } else { "no" }
+    ));
+    notes.push(format!(
+        "speed: first output after {} ms, {:.1} tokens a second",
+        first_token_ms.unwrap_or(0),
+        tokens_per_second.unwrap_or(0.0)
+    ));
+
+    let schema_ok = schema_tasks(client, model, &mut notes).await?;
+    let tools_ok = if declares("tools") {
+        tool_task(client, model, &mut notes).await?
+    } else {
+        notes.push("tool calls: not offered by the host".into());
+        false
+    };
+    let context_length = details.context_length.unwrap_or(2048).min(CONTEXT_CEILING);
+    notes.push(format!(
+        "context: {} tokens declared, {context_length} used until measured at depth",
+        details
+            .context_length
+            .map_or("no".to_string(), |c| c.to_string())
+    ));
+    Ok(Probe {
+        abilities: Abilities {
+            think: thought,
+            format_schemas: schema_ok,
+            tool_calls: tools_ok,
+            context_length,
+            first_token_ms,
+            tokens_per_second,
+        },
+        declared_context: details.context_length,
+        notes,
+    })
+}
+
+/// A prompt, the schema its answer must fit, and whether the answer is right.
+type SchemaTask = (&'static str, Value, fn(&Value) -> bool);
+
+async fn schema_tasks(
+    client: &OllamaClient,
+    model: &str,
+    notes: &mut Vec<String>,
+) -> Result<bool, ModelsError> {
+    let tasks: [SchemaTask; 2] = [
+        (
+            "From this sentence, give the person's surname and birth year: \
+             \"Ada Lovelace was born in London in 1815.\"",
+            json!({"type": "object", "required": ["surname", "year"],
+                   "properties": {"surname": {"type": "string"}, "year": {"type": "integer"}}}),
+            |v| {
+                v["surname"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("Lovelace"))
+                    && v["year"] == 1815
+            },
+        ),
+        (
+            "List the colours named in: \"The flag is red, white and green.\"",
+            json!({"type": "object", "required": ["colours"],
+                   "properties": {"colours": {"type": "array", "minItems": 3,
+                                  "items": {"type": "string"}}}}),
+            |v| {
+                v["colours"].as_array().is_some_and(|c| {
+                    ["red", "white", "green"].iter().all(|w| {
+                        c.iter()
+                            .any(|x| x.as_str().is_some_and(|s| s.to_lowercase().contains(w)))
+                    })
+                })
+            },
+        ),
+    ];
+    let mut passed = 0;
+    for (prompt, schema, right) in &tasks {
+        match client
+            .chat_json(&request(model, prompt, false), schema)
+            .await
+        {
+            Ok(r) if right(&r.value) && !r.retried => passed += 1,
+            Ok(_) | Err(ModelsError::MalformedAnswer { .. }) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    notes.push(format!(
+        "structured outputs: {passed} of {} right first time",
+        tasks.len()
+    ));
+    Ok(passed == tasks.len())
+}
+
+async fn tool_task(
+    client: &OllamaClient,
+    model: &str,
+    notes: &mut Vec<String>,
+) -> Result<bool, ModelsError> {
+    let body = json!({
+        "model": model,
+        "stream": false,
+        "think": false,
+        "options": {"num_ctx": PROBE_CTX},
+        "messages": [{"role": "user", "content": "What is the weather in Paris now? Use the tool."}],
+        "tools": [{"type": "function", "function": {
+            "name": "get_weather",
+            "description": "The current weather in a city",
+            "parameters": {"type": "object", "required": ["city"],
+                           "properties": {"city": {"type": "string"}}}
+        }}]
+    });
+    let v = client.post("/api/chat", body).await?;
+    let call = &v["message"]["tool_calls"][0]["function"];
+    let ok = call["name"] == "get_weather"
+        && call["arguments"]["city"]
+            .as_str()
+            .is_some_and(|c| c.contains("Paris"));
+    notes.push(format!(
+        "tool calls: {}",
+        if ok { "valid and correct" } else { "not valid" }
+    ));
+    Ok(ok)
+}

@@ -9,10 +9,12 @@
 
 mod error;
 mod pool;
+mod probe;
 pub mod schema;
 
 pub use error::ModelsError;
 pub use pool::{Abilities, MIN_READING_CONTEXT, Pool, Role, is_remote_model};
+pub use probe::{Probe, probe};
 
 use cc_egress::{
     EgressError, Gateway, HostPort, Method, OutboundRequest, OutboundResponse, Purpose,
@@ -497,6 +499,14 @@ impl OllamaClient {
         }
     }
 
+    /// Sends a raw call through the gateway with this client's project, for the probe.
+    pub(crate) async fn post(&self, path: &str, body: Value) -> Result<Value, ModelsError> {
+        let resp = tokio::time::timeout(self.idle, self.call(Method::Post, path, Some(body)))
+            .await
+            .map_err(|_| self.timed_out(self.idle))??;
+        self.parse(&resp.body)
+    }
+
     fn not_ollama(&self) -> ModelsError {
         ModelsError::NotOllama {
             address: self.base.clone(),
@@ -679,5 +689,7 @@ fn frames(
     })
 }
 
+#[cfg(test)]
+mod live;
 #[cfg(test)]
 mod tests;
