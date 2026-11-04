@@ -1,0 +1,1 @@
+{"main":{"identifier":"main","description":"The app's own window: the app's commands, events and channels, and nothing else. No file system, shell or HTTP plugin is granted.","local":true,"windows":["main"],"permissions":["core:default"]}}
