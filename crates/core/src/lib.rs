@@ -18,8 +18,8 @@ mod run;
 mod turn;
 
 pub use delivery::{
-    Claim, ClaimCheck, Delivery, DraftSection, Dropped, Problem, Unsupported, Verification,
-    drop_unsupported, final_answer_schema, final_document_schema, verify,
+    Claim, ClaimCheck, Delivery, DraftSection, Dropped, Judgement, Problem, Unsupported,
+    Verification, drop_unsupported, final_answer_schema, final_document_schema, verify,
 };
 pub use effect::{
     Answer, Effect, EffectId, EffectResult, Ending, Failure, Frame, Meter, ModelReply, NO_REASON,

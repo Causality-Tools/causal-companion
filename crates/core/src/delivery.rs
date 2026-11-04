@@ -196,15 +196,34 @@ impl ClaimCheck {
     }
 }
 
+/// A model-judged check of one claim (S038): does the evidence it cites state it? Reported beside
+/// `verified`, never folded into it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Judgement {
+    /// The claim's place in [`Delivery::claims`].
+    pub claim: usize,
+    pub states_it: bool,
+    /// What judged it: a System One model or the checker role, by name.
+    pub by: String,
+}
+
 /// The verifier's verdict on a delivery. `verified` is deterministic: it depends only on the delivery
-/// and the ledger, never on a model.
+/// and the ledger, never on a model. `judged` holds a model-judged check beside it, when one ran.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Verification {
     pub verified: bool,
     pub claims: Vec<ClaimCheck>,
+    #[serde(default)]
+    pub judged: Option<Vec<Judgement>>,
 }
 
 impl Verification {
+    /// Reports a model-judged check beside the verdict. `verified` and every claim's check stay
+    /// exactly as they were, whatever the judgements say.
+    pub fn judge(&mut self, judgements: Vec<Judgement>) {
+        self.judged = Some(judgements);
+    }
+
     pub fn supported(&self) -> usize {
         self.claims.iter().filter(|c| c.supported()).count()
     }
@@ -299,6 +318,7 @@ pub fn verify(delivery: &Delivery, ledger: &Ledger) -> Verification {
     Verification {
         verified: claims.iter().all(ClaimCheck::supported),
         claims,
+        judged: None,
     }
 }
 
@@ -406,6 +426,25 @@ mod tests {
         assert!(v.claims[0].supported());
         assert!(!v.claims[1].supported());
         assert_eq!(v.unsupported(), 1);
+    }
+
+    #[test]
+    fn a_model_judged_check_that_disagrees_with_every_claim_leaves_verified_as_it_was() {
+        let d = answer(vec![claim("A.", &["ev_1"]), claim("B.", &["E1"])]);
+        let v = verify(&d, &ledger(&["ev_1", "E1"]));
+        let mut judged = v.clone();
+        judged.judge(
+            (0..2)
+                .map(|claim| Judgement {
+                    claim,
+                    states_it: false,
+                    by: "checker".into(),
+                })
+                .collect(),
+        );
+        assert!(judged.verified);
+        assert_eq!(judged.claims, v.claims);
+        assert_eq!(judged.judged.as_ref().map(Vec::len), Some(2));
     }
 
     #[test]
