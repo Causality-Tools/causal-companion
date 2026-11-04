@@ -234,6 +234,10 @@ pub struct GraphEdgeView {
     pub to: String,
     pub kind: String,
     pub reason: String,
+    /// The quoted spans behind this connection, each openable at its span.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub evidence: Vec<CitationView>,
 }
 
 /// The part of the graph a view shows.
@@ -250,6 +254,10 @@ pub struct GraphSlice {
 pub struct CodexEntryView {
     pub path: String,
     pub title: String,
+    /// True when the rows the page was written from have changed since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub stale: bool,
 }
 
 /// One folder of the Codex (Reference, Practice, a casebook) and its pages.
@@ -278,6 +286,30 @@ pub struct CodexPageView {
     pub written_by_run: Option<String>,
     /// When it was last written, as an ISO 8601 date and time.
     pub as_of: String,
+    /// The page's one-line description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub description: Option<String>,
+    /// The body as typed blocks, parsed from Markdown in Rust, so the window renders text and never
+    /// parses Markdown or inserts HTML.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub blocks: Vec<CodexBlock>,
+    /// Plain words saying the page is out of date and why, when it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub stale: Option<String>,
+}
+
+/// One block of a Codex page's body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum CodexBlock {
+    Heading { level: u8, text: String },
+    Paragraph { text: String },
+    ListItem { text: String },
+    Quote { text: String },
+    Code { text: String },
 }
 
 #[cfg(test)]

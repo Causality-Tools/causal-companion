@@ -76,16 +76,41 @@ export type ClaimView = {
 	supported: boolean,
 };
 
+/**  One block of a Codex page's body. */
+export type CodexBlock = { kind: "heading"; level: number; text: string } | { kind: "paragraph"; text: string } | { kind: "listItem"; text: string } | { kind: "quote"; text: string } | { kind: "code"; text: string };
+
 /**  One page in the Codex's tree. */
-export type CodexEntryView = {
+export type CodexEntryView = CodexEntryView_Serialize | CodexEntryView_Deserialize;
+
+/**  One page in the Codex's tree. */
+export type CodexEntryView_Deserialize = {
 	path: string,
 	title: string,
+	/**  True when the rows the page was written from have changed since. */
+	stale?: boolean,
+};
+
+/**  One page in the Codex's tree. */
+export type CodexEntryView_Serialize = {
+	path: string,
+	title: string,
+	/**  True when the rows the page was written from have changed since. */
+	stale?: boolean,
 };
 
 /**  One folder of the Codex (Reference, Practice, a casebook) and its pages. */
-export type CodexFolderView = {
+export type CodexFolderView = CodexFolderView_Serialize | CodexFolderView_Deserialize;
+
+/**  One folder of the Codex (Reference, Practice, a casebook) and its pages. */
+export type CodexFolderView_Deserialize = {
 	name: string,
-	pages: CodexEntryView[],
+	pages: CodexEntryView_Deserialize[],
+};
+
+/**  One folder of the Codex (Reference, Practice, a casebook) and its pages. */
+export type CodexFolderView_Serialize = {
+	name: string,
+	pages: CodexEntryView_Serialize[],
 };
 
 /**  One Codex page to read. */
@@ -100,6 +125,15 @@ export type CodexPageView_Deserialize = {
 	writtenByRun?: string | null,
 	/**  When it was last written, as an ISO 8601 date and time. */
 	asOf: string,
+	/**  The page's one-line description. */
+	description?: string | null,
+	/**
+	 *  The body as typed blocks, parsed from Markdown in Rust, so the window renders text and never
+	 *  parses Markdown or inserts HTML.
+	 */
+	blocks?: CodexBlock[],
+	/**  Plain words saying the page is out of date and why, when it is. */
+	stale?: string | null,
 };
 
 /**  One Codex page to read. */
@@ -111,11 +145,28 @@ export type CodexPageView_Serialize = {
 	writtenByRun: string | null,
 	/**  When it was last written, as an ISO 8601 date and time. */
 	asOf: string,
+	/**  The page's one-line description. */
+	description?: string,
+	/**
+	 *  The body as typed blocks, parsed from Markdown in Rust, so the window renders text and never
+	 *  parses Markdown or inserts HTML.
+	 */
+	blocks?: CodexBlock[],
+	/**  Plain words saying the page is out of date and why, when it is. */
+	stale?: string,
 };
 
 /**  The Codex as its side panel lists it. */
-export type CodexTree = {
-	folders: CodexFolderView[],
+export type CodexTree = CodexTree_Serialize | CodexTree_Deserialize;
+
+/**  The Codex as its side panel lists it. */
+export type CodexTree_Deserialize = {
+	folders: CodexFolderView_Deserialize[],
+};
+
+/**  The Codex as its side panel lists it. */
+export type CodexTree_Serialize = {
+	folders: CodexFolderView_Serialize[],
 };
 
 /**  How a turn ended, in one word. */
@@ -129,12 +180,28 @@ export type Failure = {
 };
 
 /**  An edge in a slice of the graph. Every edge carries its reason. */
-export type GraphEdgeView = {
+export type GraphEdgeView = GraphEdgeView_Serialize | GraphEdgeView_Deserialize;
+
+/**  An edge in a slice of the graph. Every edge carries its reason. */
+export type GraphEdgeView_Deserialize = {
 	id: string,
 	from: string,
 	to: string,
 	kind: string,
 	reason: string,
+	/**  The quoted spans behind this connection, each openable at its span. */
+	evidence?: CitationView[],
+};
+
+/**  An edge in a slice of the graph. Every edge carries its reason. */
+export type GraphEdgeView_Serialize = {
+	id: string,
+	from: string,
+	to: string,
+	kind: string,
+	reason: string,
+	/**  The quoted spans behind this connection, each openable at its span. */
+	evidence?: CitationView[],
 };
 
 /**  A node in a slice of the graph. */
@@ -145,9 +212,18 @@ export type GraphNodeView = {
 };
 
 /**  The part of the graph a view shows. */
-export type GraphSlice = {
+export type GraphSlice = GraphSlice_Serialize | GraphSlice_Deserialize;
+
+/**  The part of the graph a view shows. */
+export type GraphSlice_Deserialize = {
 	nodes: GraphNodeView[],
-	edges: GraphEdgeView[],
+	edges: GraphEdgeView_Deserialize[],
+};
+
+/**  The part of the graph a view shows. */
+export type GraphSlice_Serialize = {
+	nodes: GraphNodeView[],
+	edges: GraphEdgeView_Serialize[],
 };
 
 /**  A model host and what it was measured to hold. */
