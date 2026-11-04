@@ -414,6 +414,8 @@ version = "0.1.0"
 dependencies = [
  "cc-catalogue",
  "cc-graph",
+ "cc-ingest",
+ "cc-store",
  "serde_json",
 ]
 
