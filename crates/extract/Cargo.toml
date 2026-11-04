@@ -14,7 +14,15 @@ workspace = true
 cc-catalogue = { path = "../catalogue" }
 cc-graph = { path = "../graph" }
 serde_json.workspace = true
+cc-ingest = { path = "../ingest" }
+cc-store = { path = "../store" }
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
-cc-ingest = { path = "../ingest" }
 cc-store = { path = "../store", features = ["test-support"] }
+# The live check only: the model call goes through cc-models' client and egress's gateway.
+cc-models = { path = "../models" }
+cc-egress = { path = "../egress" }
+tokio = { workspace = true, features = ["rt", "macros"] }

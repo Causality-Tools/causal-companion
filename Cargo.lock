@@ -428,10 +428,16 @@ name = "cc-extract"
 version = "0.1.0"
 dependencies = [
  "cc-catalogue",
+ "cc-egress",
  "cc-graph",
  "cc-ingest",
+ "cc-models",
  "cc-store",
+ "hex",
  "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

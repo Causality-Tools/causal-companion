@@ -7,6 +7,13 @@
 //!
 //! Specified on the Causal Companion wiki: Product/Knowledge/Ingest.md (Extraction), Causal-Graph.md.
 
+mod step;
+
+pub use step::{
+    Estimate, ExtractError, ExtractProgress, ExtractReport, MIGRATIONS, PART_CHARS, PartFailure,
+    estimate, extract_all, extract_document, prompt_version,
+};
+
 use cc_catalogue::{Catalogued, Entry};
 use cc_graph::{NewEdge, NewEvidence, NewNode, NodeId, Ontology, Reason, normalise};
 use serde_json::{Value, json};
@@ -109,6 +116,8 @@ pub enum DropReason {
     DanglingEnd(String),
     SelfLoop,
     Duplicate,
+    /// The graph refused it, with its words.
+    RefusedByGraph(String),
 }
 
 impl DropReason {
@@ -123,6 +132,7 @@ impl DropReason {
             DropReason::DanglingEnd(_) => "dangling-end",
             DropReason::SelfLoop => "self-loop",
             DropReason::Duplicate => "duplicate",
+            DropReason::RefusedByGraph(_) => "refused-by-graph",
         }
     }
 }
@@ -163,6 +173,7 @@ impl Catalogued for DropReason {
                 "extract/duplicate",
                 "The model gave the same thing twice.".to_string(),
             ),
+            DropReason::RefusedByGraph(why) => ("extract/refused-by-graph", why.clone()),
         };
         Entry::new(problem, message, next)
     }
