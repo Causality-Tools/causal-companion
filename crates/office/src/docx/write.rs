@@ -1,9 +1,10 @@
 //! Writes a [`DocumentDraft`] as a WordprocessingML package, built part by part on a plain zip and XML
 //! layer (the spike S4 fallback in Outputs.md): the parts are written as text and zipped with `zip`.
 //!
-//! Each anchor wraps its paragraph's text in a hidden bookmark `_cc_<n>` (a name that starts with an
-//! underscore is hidden in Word), and the custom XML part `customXml/causal-companion-citations.xml`
-//! maps each anchor to its bookmark, its evidence and the hash of the anchored text as written.
+//! Each claim span is wrapped in a hidden bookmark `_cc_<n>` (a name that starts with an underscore is
+//! hidden in Word), and the custom XML part `customXml/causal-companion-citations.xml` maps each anchor
+//! to its bookmark, its evidence and the hash of the claim's text as written, with the run and the
+//! harness's hash on the map itself.
 
 use std::fmt::Write as _;
 use std::io::{Cursor, Write as _};
@@ -14,7 +15,7 @@ use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
 use super::xml::{CITATIONS_NS, W_NS, attribute_safe, esc, text_hash, writable};
-use crate::{DocumentDraft, OfficeError, Paragraph};
+use crate::{DocumentDraft, OfficeError, Paragraph, Span};
 
 /// The custom XML part that holds the citation map.
 pub(crate) const MAP_PART: &str = "customXml/causal-companion-citations.xml";
@@ -94,8 +95,21 @@ fn document_and_map(draft: &DocumentDraft) -> (String, String) {
     let document = format!(
         r#"{XML_DECL}<w:document xmlns:w="{W_NS}" xmlns:r="{OFFICE_REL}"><w:body>{body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>"#
     );
-    let map =
-        format!(r#"{XML_DECL}<citations xmlns="{CITATIONS_NS}" version="1">{map}</citations>"#);
+    let provenance = |name: &str, value: &Option<String>| match value {
+        Some(v) => {
+            let v: String = v
+                .chars()
+                .filter(|c| attribute_safe(&c.to_string()))
+                .collect();
+            format!(r#" {name}="{}""#, esc(&v))
+        }
+        None => String::new(),
+    };
+    let map = format!(
+        r#"{XML_DECL}<citations xmlns="{CITATIONS_NS}" version="1"{}{}>{map}</citations>"#,
+        provenance("run", &draft.run),
+        provenance("harness", &draft.harness),
+    );
     (document, map)
 }
 
@@ -105,35 +119,37 @@ fn styled_paragraph(out: &mut String, style: &str, text: &str) {
     out.push_str("</w:p>");
 }
 
-/// A paragraph whose text every one of its anchors wraps in a bookmark of its own.
+/// A paragraph of spans: plain text as it is, each claim wrapped in a bookmark of its own.
 fn claim_paragraph(body: &mut String, map: &mut String, n: &mut usize, p: &Paragraph) {
-    let text = writable(&p.text);
-    let hash = text_hash(&text);
-    let first = *n + 1;
     body.push_str("<w:p>");
-    for a in &p.anchors {
-        *n += 1;
-        let _ = write!(body, r#"<w:bookmarkStart w:id="{n}" w:name="_cc_{n}"/>"#);
-        let _ = write!(
-            map,
-            r#"<anchor id="{}" bookmark="_cc_{n}" text-hash="{hash}">"#,
-            esc(&a.id)
-        );
-        for e in &a.evidence {
-            let _ = write!(
-                map,
-                r#"<evidence doc="{}" start="{}" end="{}" snippet-hash="{}"/>"#,
-                esc(&e.doc),
-                e.start,
-                e.end,
-                esc(&e.snippet_hash)
-            );
+    for span in &p.spans {
+        match span {
+            Span::Plain(text) => run(body, &writable(text)),
+            Span::Claim { text, anchor } => {
+                *n += 1;
+                let text = writable(text);
+                let _ = write!(body, r#"<w:bookmarkStart w:id="{n}" w:name="_cc_{n}"/>"#);
+                run(body, &text);
+                let _ = write!(body, r#"<w:bookmarkEnd w:id="{n}"/>"#);
+                let _ = write!(
+                    map,
+                    r#"<anchor id="{}" bookmark="_cc_{n}" text-hash="{}">"#,
+                    esc(&anchor.id),
+                    text_hash(&text)
+                );
+                for e in &anchor.evidence {
+                    let _ = write!(
+                        map,
+                        r#"<evidence doc="{}" start="{}" end="{}" snippet-hash="{}"/>"#,
+                        esc(&e.doc),
+                        e.start,
+                        e.end,
+                        esc(&e.snippet_hash)
+                    );
+                }
+                map.push_str("</anchor>");
+            }
         }
-        map.push_str("</anchor>");
-    }
-    run(body, &text);
-    for id in (first..=*n).rev() {
-        let _ = write!(body, r#"<w:bookmarkEnd w:id="{id}"/>"#);
     }
     body.push_str("</w:p>");
 }

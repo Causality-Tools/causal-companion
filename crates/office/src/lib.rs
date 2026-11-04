@@ -1,10 +1,11 @@
 //! Word and PowerPoint: read, create, update, tracked changes and citation anchors.
 //!
 //! These are the types the writer and the anchor reader work over. A [`DocumentDraft`] is what the
-//! agent writes: sections of paragraphs, each paragraph carrying the [`Anchor`]s that tie its claims to
-//! their evidence. In Word an anchor is a hidden bookmark, and a custom XML part maps each anchor to its
-//! evidence spans. When the file comes back, each anchor is found [`AnchorState::Standing`],
-//! [`AnchorState::Edited`] or [`AnchorState::Gone`].
+//! agent writes: sections of paragraphs, each paragraph a run of [`Span`]s, plain text or a claim with
+//! the [`Anchor`] that ties it to its evidence. In Word each claim is wrapped in a hidden bookmark, and a
+//! custom XML part maps each anchor to its evidence spans, with the run and the harness's hash. When
+//! the file comes back, each anchor is found [`AnchorState::Standing`], [`AnchorState::Edited`] or
+//! [`AnchorState::Gone`]. [`DocumentDraft::from_answer`] builds a draft from a checked answer.
 //!
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Experience/Outputs.md
 //! ("Citation anchors"), ADR 0058.
@@ -14,8 +15,10 @@ use std::collections::BTreeSet;
 use cc_catalogue::{Catalogued, Entry};
 use serde::{Deserialize, Serialize};
 
+mod answer;
 mod docx;
 
+pub use answer::{ClaimInput, SectionInput};
 pub use docx::{read_anchors, write_docx};
 
 /// A document the agent writes.
@@ -23,6 +26,12 @@ pub use docx::{read_anchors, write_docx};
 pub struct DocumentDraft {
     pub title: String,
     pub sections: Vec<Section>,
+    /// The run that wrote it, recorded in the citation map.
+    #[serde(default)]
+    pub run: Option<String>,
+    /// The harness's hash when it was written, recorded in the citation map.
+    #[serde(default)]
+    pub harness: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,8 +42,52 @@ pub struct Section {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Paragraph {
-    pub text: String,
-    pub anchors: Vec<Anchor>,
+    pub spans: Vec<Span>,
+}
+
+/// A piece of a paragraph: plain text, or a claim with its own anchor (and so its own bookmark).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Span {
+    Plain(String),
+    Claim { text: String, anchor: Anchor },
+}
+
+impl Paragraph {
+    /// A paragraph of plain text, with no claim in it.
+    pub fn plain(text: impl Into<String>) -> Self {
+        Self {
+            spans: vec![Span::Plain(text.into())],
+        }
+    }
+
+    /// A paragraph that is one claim.
+    pub fn claim(text: impl Into<String>, anchor: Anchor) -> Self {
+        Self {
+            spans: vec![Span::Claim {
+                text: text.into(),
+                anchor,
+            }],
+        }
+    }
+
+    /// The paragraph's text, its spans joined.
+    pub fn text(&self) -> String {
+        self.spans
+            .iter()
+            .map(|s| match s {
+                Span::Plain(t) | Span::Claim { text: t, .. } => t.as_str(),
+            })
+            .collect()
+    }
+
+    /// The anchors of the paragraph's claims, in order.
+    pub fn anchors(&self) -> impl Iterator<Item = &Anchor> {
+        self.spans.iter().filter_map(|s| match s {
+            Span::Claim { anchor, .. } => Some(anchor),
+            Span::Plain(_) => None,
+        })
+    }
 }
 
 /// Ties a claim's text to its evidence. Its id is unique in the document; in Word the map ties it to the
@@ -83,7 +136,7 @@ impl DocumentDraft {
         self.sections
             .iter()
             .flat_map(|s| s.paragraphs.iter())
-            .flat_map(|p| p.anchors.iter())
+            .flat_map(Paragraph::anchors)
     }
 
     /// Checks the draft can be written: anchor ids are non-empty and unique, and every anchor cites at
@@ -176,10 +229,17 @@ mod tests {
             sections: vec![Section {
                 heading: "Cause".into(),
                 paragraphs: vec![Paragraph {
-                    text: "The delivery was missed.".into(),
-                    anchors,
+                    spans: anchors
+                        .into_iter()
+                        .map(|anchor| Span::Claim {
+                            text: "The delivery was missed.".into(),
+                            anchor,
+                        })
+                        .collect(),
                 }],
             }],
+            run: None,
+            harness: None,
         }
     }
 

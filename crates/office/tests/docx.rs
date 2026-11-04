@@ -7,8 +7,8 @@ use std::io::{Cursor, Read, Write};
 
 use cc_catalogue::Catalogued;
 use cc_office::{
-    Anchor, AnchorState, DocumentDraft, EvidenceRef, OfficeError, Paragraph, Section, read_anchors,
-    write_docx,
+    Anchor, AnchorState, ClaimInput, DocumentDraft, EvidenceRef, OfficeError, Paragraph, Section,
+    Span, read_anchors, write_docx,
 };
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -36,28 +36,33 @@ fn draft() -> DocumentDraft {
             Section {
                 heading: "Cause".into(),
                 paragraphs: vec![
-                    Paragraph {
-                        text: "The supplier missed the March delivery.".into(),
-                        anchors: vec![anchor("a1", "doc-1")],
-                    },
-                    Paragraph {
-                        text: TRICKY.into(),
-                        anchors: vec![anchor("a2", "doc-2 & <more>")],
-                    },
-                    Paragraph {
-                        text: "A plain line with no claim.".into(),
-                        anchors: vec![],
-                    },
+                    Paragraph::claim(
+                        "The supplier missed the March delivery.",
+                        anchor("a1", "doc-1"),
+                    ),
+                    Paragraph::claim(TRICKY, anchor("a2", "doc-2 & <more>")),
+                    Paragraph::plain("A plain line with no claim."),
                 ],
             },
             Section {
                 heading: "Decision".into(),
                 paragraphs: vec![Paragraph {
-                    text: "The board decided to wait.\tThen it said so.\nIn writing.".into(),
-                    anchors: vec![anchor("a3", "doc-3"), anchor("a4", "doc-4")],
+                    spans: vec![
+                        Span::Claim {
+                            text: "The board decided to wait.".into(),
+                            anchor: anchor("a3", "doc-3"),
+                        },
+                        Span::Plain("\t".into()),
+                        Span::Claim {
+                            text: "Then it said so.\nIn writing.".into(),
+                            anchor: anchor("a4", "doc-4"),
+                        },
+                    ],
                 }],
             },
         ],
+        run: Some("run-7".into()),
+        harness: Some("harness-ab12".into()),
     }
 }
 
@@ -367,14 +372,91 @@ fn what_word_does_on_save_leaves_an_unchanged_claim_standing() {
 }
 
 #[test]
-fn several_anchors_on_one_paragraph_share_its_text() {
+fn each_claim_in_a_paragraph_is_read_on_its_own() {
     let docx = write_docx(&draft(), None).expect("writes");
     let changed = edited(&docx, "word/document.xml", |x| {
         x.replace("In writing.", "In writing, later.")
     });
     let states = read_anchors(&changed).expect("reads");
-    assert_eq!(states[2], AnchorState::Edited { id: "a3".into() });
+    assert_eq!(states[2], AnchorState::Standing { id: "a3".into() });
     assert_eq!(states[3], AnchorState::Edited { id: "a4".into() });
+    // Plain text between two claims is not part of either.
+    let between = edited(&docx, "word/document.xml", |x| {
+        x.replace("<w:tab/>", r#"<w:t xml:space="preserve"> and then </w:t>"#)
+    });
+    let states = read_anchors(&between).expect("reads");
+    assert!(
+        states
+            .iter()
+            .all(|s| matches!(s, AnchorState::Standing { .. }))
+    );
+}
+
+#[test]
+fn the_map_records_the_run_and_the_harness() {
+    let p = parts(&write_docx(&draft(), None).expect("writes"));
+    let map = elements(&p["customXml/causal-companion-citations.xml"]);
+    let (root, attrs) = &map[0];
+    assert_eq!(root, "citations");
+    assert_eq!(attrs["run"], "run-7");
+    assert_eq!(attrs["harness"], "harness-ab12");
+    let mut bare = draft();
+    bare.run = None;
+    bare.harness = None;
+    let p = parts(&write_docx(&bare, None).expect("writes"));
+    let map = elements(&p["customXml/causal-companion-citations.xml"]);
+    assert!(!map[0].1.contains_key("run"));
+}
+
+#[test]
+fn a_checked_answer_writes_a_document_whose_claims_stand() {
+    let ev = |doc: &str| EvidenceRef {
+        doc: doc.into(),
+        start: 3,
+        end: 30,
+        snippet_hash: "ff".into(),
+    };
+    let d = DocumentDraft::from_answer(
+        "What led to the delay, and who decided it?",
+        &[
+            ClaimInput {
+                text: "The supplier missed the March delivery.".into(),
+                evidence: vec![ev("notes.docx")],
+            },
+            ClaimInput {
+                text: "The board decided to wait.".into(),
+                evidence: vec![ev("minutes.pdf")],
+            },
+        ],
+        &["Nobody recorded who chose the new date.".into()],
+        Some("run-9".into()),
+        None,
+    );
+    let docx = write_docx(&d, None).expect("writes");
+    let text = document_text(&parts(&docx)["word/document.xml"]);
+    assert_eq!(
+        text,
+        [
+            "What led to the delay, and who decided it?",
+            "The supplier missed the March delivery. [1] The board decided to wait. [2]",
+            "Caveats",
+            "Nobody recorded who chose the new date.",
+            "Sources",
+            "[1] notes.docx, characters 3 to 30",
+            "[2] minutes.pdf, characters 3 to 30",
+        ]
+    );
+    assert_eq!(
+        read_anchors(&docx),
+        Ok(vec![
+            AnchorState::Standing {
+                id: "claim-1".into()
+            },
+            AnchorState::Standing {
+                id: "claim-2".into()
+            },
+        ])
+    );
 }
 
 #[test]
@@ -425,7 +507,7 @@ fn a_template_is_refused_for_now_and_a_malformed_anchor_is_never_written() {
         Err(OfficeError::TemplateNotYetSupported)
     );
     let mut d = draft();
-    d.sections[0].paragraphs[0].anchors[0].id = "a\u{7}1".into();
+    d.sections[0].paragraphs[0] = Paragraph::claim("Text.", anchor("a\u{7}1", "doc-1"));
     assert_eq!(
         write_docx(&d, None),
         Err(OfficeError::BadAnchor {
@@ -440,11 +522,10 @@ fn a_draft_with_no_anchors_reads_back_with_none() {
         title: String::new(),
         sections: vec![Section {
             heading: "Notes".into(),
-            paragraphs: vec![Paragraph {
-                text: "Nothing to cite.".into(),
-                anchors: vec![],
-            }],
+            paragraphs: vec![Paragraph::plain("Nothing to cite.")],
         }],
+        run: None,
+        harness: None,
     };
     let docx = write_docx(&d, None).expect("writes");
     assert_eq!(read_anchors(&docx), Ok(vec![]));
