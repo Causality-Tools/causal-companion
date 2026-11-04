@@ -108,37 +108,174 @@ fn deleting_a_project_erases_its_key() {
 }
 
 #[test]
-fn an_edge_needs_a_reason_and_a_non_deterministic_edge_needs_evidence() {
-    let (_t, dir, key, salt) = fixture("edges");
+fn the_sql_surface_writes_reads_and_rolls_back() {
+    let (_t, dir, key, salt) = fixture("sql");
     let person = PersonStore::open(&dir, &key, &salt).expect("person");
     let p = person.create_project("Demo").expect("project");
     let store = person.open_project(&p.id, "the app").expect("open");
-    store.add_node("person:ada", "PERSON").expect("node");
-    store.add_node("event:delay", "EVENT").expect("node");
-    let edge = |reason, deterministic, evidence: &'static [&'static str]| NewEdge {
-        from: "person:ada",
-        kind: "DECIDED",
-        to: "event:delay",
-        reason,
-        deterministic,
-        evidence_ids: evidence,
-    };
+    const OWNER: Migrations = (
+        "test-owner",
+        &[
+            "CREATE TABLE thing (id TEXT PRIMARY KEY, n INTEGER, r REAL, b BLOB, note TEXT,
+              label TEXT NOT NULL CHECK (length(trim(label)) > 0));",
+        ],
+    );
+    store.migrate(OWNER).expect("migrate");
+    let db = store.db();
+    assert_eq!(
+        db.exec(
+            "INSERT INTO thing VALUES (?, ?, ?, ?, ?, ?)",
+            &[
+                "a".into(),
+                3i64.into(),
+                1.5.into(),
+                vec![1u8, 2].into(),
+                Val::Null,
+                "x".into()
+            ],
+        )
+        .expect("insert"),
+        1
+    );
+    let rows = db
+        .rows("SELECT id, n, r, b, note FROM thing", &[])
+        .expect("rows");
+    let r = &rows[0];
+    assert_eq!(r.text(0).expect("id"), "a");
+    assert_eq!(r.int(1).expect("n"), 3);
+    assert_eq!(r.real(2).expect("r"), 1.5);
+    assert_eq!(r.blob(3).expect("b"), &[1, 2]);
+    assert_eq!(r.opt_text(4).expect("note"), None);
+    assert!(matches!(r.int(0), Err(StoreError::Column { index: 0, .. })));
+    // A rule of the table refuses a row, through the surface.
     assert!(matches!(
-        store.add_edge(&edge("", false, &["ev_1"])),
-        Err(StoreError::EdgeRefused(_))
+        db.exec("INSERT INTO thing (id, label) VALUES ('b', '  ')", &[]),
+        Err(StoreError::Refused(_))
     ));
-    assert!(matches!(
-        store.add_edge(&edge("   ", true, &[])),
-        Err(StoreError::EdgeRefused(_))
-    ));
-    assert!(matches!(
-        store.add_edge(&edge("she signed the memo", false, &[])),
-        Err(StoreError::EdgeRefused(_))
-    ));
+    // A transaction that fails leaves nothing behind; one that succeeds keeps everything.
+    let failed: Result<()> = db.tx(|tx| {
+        tx.exec("INSERT INTO thing (id, label) VALUES ('c', 'y')", &[])?;
+        Err(StoreError::Database("planted".into()))
+    });
+    assert!(failed.is_err());
+    db.tx(|tx| -> Result<()> {
+        tx.exec("INSERT INTO thing (id, label) VALUES ('d', 'z')", &[])?;
+        assert_eq!(tx.rows("SELECT count(*) FROM thing", &[])?[0].int(0)?, 2);
+        Ok(())
+    })
+    .expect("tx");
+    let ids: Vec<String> = db
+        .rows("SELECT id FROM thing ORDER BY id", &[])
+        .expect("rows")
+        .iter()
+        .map(|r| r.text(0).expect("id").to_string())
+        .collect();
+    assert_eq!(ids, ["a", "d"]);
+}
+
+#[test]
+fn full_text_search_works_through_the_surface() {
+    let (_t, dir, key, salt) = fixture("fts");
+    let person = PersonStore::open(&dir, &key, &salt).expect("person");
+    let p = person.create_project("Demo").expect("project");
+    let store = person.open_project(&p.id, "the app").expect("open");
     store
-        .add_edge(&edge("she signed the memo", false, &["ev_1"]))
-        .expect("a reasoned, evidenced edge");
-    assert_eq!(store.edge_count().expect("count"), 1);
+        .migrate((
+            "fts-owner",
+            &["CREATE VIRTUAL TABLE passage USING fts5(body, ref UNINDEXED);"],
+        ))
+        .expect("migrate");
+    let db = store.db();
+    for (body, r) in [
+        (
+            "The launch was delayed because the supplier missed March.",
+            "one",
+        ),
+        ("Lunch was served at noon.", "two"),
+    ] {
+        db.exec(
+            "INSERT INTO passage (body, ref) VALUES (?, ?)",
+            &[body.into(), r.into()],
+        )
+        .expect("insert");
+    }
+    let hits = db
+        .rows(
+            "SELECT ref, snippet(passage, 0, '[', ']', '…', 6) FROM passage WHERE passage MATCH ? ORDER BY bm25(passage)",
+            &["delayed supplier".into()],
+        )
+        .expect("match");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].text(0).expect("ref"), "one");
+    assert!(hits[0].text(1).expect("snippet").contains("[delayed]"));
+}
+
+#[test]
+fn owner_migrations_run_in_order_once_and_refuse_a_newer_file() {
+    let (_t, dir, key, salt) = fixture("owners");
+    let person = PersonStore::open(&dir, &key, &salt).expect("person");
+    let p = person.create_project("Demo").expect("project");
+    const V1: Migrations = ("owner", &["CREATE TABLE a (x INTEGER);"]);
+    const V2: Migrations = (
+        "owner",
+        &[
+            "CREATE TABLE a (x INTEGER);",
+            "ALTER TABLE a ADD COLUMN y INTEGER;",
+        ],
+    );
+    {
+        let store = person.open_project(&p.id, "the app").expect("open");
+        store.migrate(V1).expect("v1");
+        store.migrate(V1).expect("v1 again is a no-op");
+        store.migrate(V2).expect("v2 runs only its new step");
+        store
+            .db()
+            .exec("INSERT INTO a (x, y) VALUES (1, 2)", &[])
+            .expect("both columns");
+        // A step that fails leaves the file as it was, and its step uncounted.
+        let broken: Migrations = (
+            "owner",
+            &[
+                "CREATE TABLE a (x INTEGER);",
+                "ALTER TABLE a ADD COLUMN y INTEGER;",
+                "CREATE TABLE b (z INTEGER); THIS IS NOT SQL;",
+            ],
+        );
+        assert!(store.migrate(broken).is_err());
+        assert!(store.db().rows("SELECT * FROM b", &[]).is_err());
+    }
+    // Reopened by an app that knows only V1: the file is newer for this owner, and is refused.
+    let store = person.open_project(&p.id, "the app").expect("reopen");
+    match store.migrate(V1) {
+        Err(StoreError::NewerThanApp { found: 2, known: 1 }) => {}
+        other => panic!("expected NewerThanApp, got {other:?}"),
+    }
+    // The person's file takes owners too.
+    person
+        .migrate(("person-owner", &["CREATE TABLE pref (k TEXT);"]))
+        .expect("person owner");
+    person
+        .db()
+        .exec("INSERT INTO pref VALUES ('a')", &[])
+        .expect("person table");
+}
+
+#[test]
+fn store_failures_have_their_words() {
+    let e = StoreError::NewerThanApp { found: 3, known: 2 }.entry();
+    assert_eq!(e.problem, "store/newer-than-app");
+    assert_eq!(
+        e.words(),
+        "This file was saved by a newer version of the app. Update the app to open this project."
+    );
+    let e = StoreError::ProjectInUse {
+        holder: "the harness command".into(),
+    }
+    .entry();
+    assert_eq!(
+        e.words(),
+        "This project is open in the harness command. Close it there, then try again."
+    );
 }
 
 #[test]

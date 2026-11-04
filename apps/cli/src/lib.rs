@@ -87,6 +87,8 @@ pub enum HarnessError {
     Keychain(#[from] KeychainError),
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error(transparent)]
+    Graph(#[from] cc_graph::GraphError),
 }
 
 impl Catalogued for HarnessError {
@@ -117,6 +119,7 @@ impl Catalogued for HarnessError {
             ),
             HarnessError::Keychain(e) => e.entry(),
             HarnessError::Store(e) => store_entry(e),
+            HarnessError::Graph(e) => e.entry(),
         }
     }
 }
@@ -144,13 +147,7 @@ fn store_entry(e: &StoreError) -> Entry {
             format!("This project is open in {holder}."),
             "Close it there first.",
         ),
-        StoreError::EdgeRefused(why) => Entry::new(
-            "store/edge-refused",
-            format!(
-                "A link in the graph was refused because it had no reason or no evidence ({why})."
-            ),
-            "Nothing was saved; report this with what you were doing.",
-        ),
+        StoreError::Refused(_) | StoreError::Column { .. } => e.entry(),
         StoreError::Io(io) => Entry::new(
             "store/io",
             format!("The app could not read or write its files ({io})."),
@@ -310,7 +307,7 @@ fn perform(action: &Action, args: &Args, env: &Env<'_>) -> Result<Vec<Line>, Har
             Ok(vec![Line::Inspect {
                 file: dir.project_db(&p.id).display().to_string(),
                 migrations: store.version()?,
-                edges: store.edge_count()?,
+                edges: cc_graph::Graph::new(&store)?.stats()?.edges,
                 name: p.name,
                 id: p.id,
             }])

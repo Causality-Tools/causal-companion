@@ -11,8 +11,15 @@
 
 mod keys;
 mod migrations;
+mod sql;
+#[cfg(feature = "test-support")]
+pub mod testing;
 
 pub use keys::{FileKey, Key};
+pub use migrations::Migrations;
+pub use sql::{Db, Row, Tx, Val};
+
+use cc_catalogue::{Catalogued, Entry};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use std::fs::{File, OpenOptions, TryLockError};
@@ -33,8 +40,10 @@ pub enum StoreError {
     NoSuchProject(String),
     #[error("the project is open in {holder}")]
     ProjectInUse { holder: String },
-    #[error("an edge was refused: {0}")]
-    EdgeRefused(String),
+    #[error("a row was refused because it breaks a rule of its table: {0}")]
+    Refused(String),
+    #[error("column {index} did not hold {wanted}")]
+    Column { index: usize, wanted: &'static str },
     #[error("the store could not read or write its files: {0}")]
     Io(#[from] std::io::Error),
     #[error("the database refused the operation: {0}")]
@@ -50,7 +59,7 @@ impl From<rusqlite::Error> for StoreError {
             rusqlite::Error::SqliteFailure(f, Some(msg))
                 if f.code == rusqlite::ErrorCode::ConstraintViolation =>
             {
-                StoreError::EdgeRefused(msg.clone())
+                StoreError::Refused(msg.clone())
             }
             _ => StoreError::Database(e.to_string()),
         }
@@ -58,6 +67,53 @@ impl From<rusqlite::Error> for StoreError {
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
+
+impl Catalogued for StoreError {
+    fn entry(&self) -> Entry {
+        match self {
+            StoreError::WrongKey => Entry::new(
+                "store/wrong-key",
+                "Your data could not be unlocked with this key.",
+                "Check that you are signed in to this Mac as the person who made it, then open the app again.",
+            ),
+            StoreError::NewerThanApp { .. } => Entry::new(
+                "store/newer-than-app",
+                "This file was saved by a newer version of the app.",
+                "Update the app to open this project.",
+            ),
+            StoreError::NoSuchProject(_) => Entry::new(
+                "store/no-such-project",
+                "That project is not in your list any more.",
+                "Choose another project, or make a new one.",
+            ),
+            StoreError::ProjectInUse { holder } => Entry::new(
+                "store/project-in-use",
+                format!("This project is open in {holder}."),
+                "Close it there, then try again.",
+            ),
+            StoreError::Refused(_) => Entry::new(
+                "store/refused",
+                "The app refused to save something that breaks one of its rules.",
+                "Nothing was changed. Try again; if it happens again, report it with the steps that led to it.",
+            ),
+            StoreError::Column { .. } => Entry::new(
+                "store/column",
+                "The app read its own data wrongly.",
+                "Nothing was changed. Report it with the steps that led to it.",
+            ),
+            StoreError::Io(_) => Entry::new(
+                "store/io",
+                "The app could not read or write its files.",
+                "Check there is free space on the disk and that the data folder can be written to, then try again.",
+            ),
+            StoreError::Database(_) => Entry::new(
+                "store/database",
+                "The database refused the operation.",
+                "Nothing was changed. Try again; if it happens again, report it with the steps that led to it.",
+            ),
+        }
+    }
+}
 
 static VECTOR_EXTENSION: Once = Once::new();
 
@@ -210,23 +266,22 @@ impl PersonStore {
         Ok(())
     }
 
+    /// The SQL surface over this file, for the crates that own its tables.
+    pub fn db(&self) -> Db<'_> {
+        Db::new(&self.conn)
+    }
+
+    /// Runs an owner crate's missing migrations on this file (see [`Migrations`]).
+    pub fn migrate(&self, migrations: Migrations) -> Result<()> {
+        migrations::run_owner(&self.conn, migrations)
+    }
+
     /// The schema version this file is at.
     pub fn version(&self) -> Result<i64> {
         Ok(self
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))?)
     }
-}
-
-/// An edge as the store takes it: every edge has a reason; a non-deterministic edge cites evidence.
-#[derive(Debug, Clone)]
-pub struct NewEdge<'a> {
-    pub from: &'a str,
-    pub kind: &'a str,
-    pub to: &'a str,
-    pub reason: &'a str,
-    pub deterministic: bool,
-    pub evidence_ids: &'a [&'a str],
 }
 
 /// One project's file, held open under its lock.
@@ -264,38 +319,18 @@ impl ProjectStore {
         })
     }
 
-    /// Adds a graph node, or leaves an existing one as it is.
-    pub fn add_node(&self, id: &str, kind: &str) -> Result<()> {
-        self.conn.execute(
-            "INSERT OR IGNORE INTO graph_node (id, layer, type, props) VALUES (?, 'project', ?, '{}')",
-            params![id, kind],
-        )?;
-        Ok(())
+    /// The SQL surface over this file, for the crates that own its tables.
+    pub fn db(&self) -> Db<'_> {
+        Db::new(&self.conn)
     }
 
-    /// Adds an edge; the database refuses one with an empty reason, or a non-deterministic one with no evidence.
-    pub fn add_edge(&self, e: &NewEdge<'_>) -> Result<()> {
-        let evidence = format!(
-            "[{}]",
-            e.evidence_ids
-                .iter()
-                .map(|x| format!("\"{}\"", x.replace('"', "")))
-                .collect::<Vec<_>>()
-                .join(",")
-        );
-        self.conn.execute(
-            "INSERT INTO graph_edge (from_id, type, to_id, reason, deterministic, evidence_ids) VALUES (?, ?, ?, ?, ?, ?)",
-            params![e.from, e.kind, e.to, e.reason, e.deterministic, evidence],
-        )?;
-        Ok(())
+    /// Runs an owner crate's missing migrations on this file. An owner calls it when it is constructed
+    /// over the store (`Graph::new`, `Codex::new`, …); steps already run are skipped.
+    pub fn migrate(&self, migrations: Migrations) -> Result<()> {
+        migrations::run_owner(&self.conn, migrations)
     }
 
-    pub fn edge_count(&self) -> Result<i64> {
-        Ok(self
-            .conn
-            .query_row("SELECT count(*) FROM graph_edge", [], |r| r.get(0))?)
-    }
-
+    /// The store's own schema version for this file (owners' steps are counted per owner).
     pub fn version(&self) -> Result<i64> {
         Ok(self
             .conn

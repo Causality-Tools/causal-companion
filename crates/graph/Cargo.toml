@@ -11,3 +11,12 @@ publish = false
 workspace = true
 
 [dependencies]
+cc-catalogue = { path = "../catalogue" }
+cc-store = { path = "../store" }
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+cc-store = { path = "../store", features = ["test-support"] }

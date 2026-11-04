@@ -16,6 +16,7 @@ workspace = true
 
 [dependencies]
 cc-catalogue = { path = "../../crates/catalogue" }
+cc-graph = { path = "../../crates/graph" }
 cc-keychain = { path = "../../crates/keychain" }
 cc-store = { path = "../../crates/store" }
 clap = { version = "4.6", features = ["derive"] }

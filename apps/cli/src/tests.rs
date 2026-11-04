@@ -2,8 +2,8 @@
 //! the real keychain, and asserts the words a person or a script sees.
 
 use super::*;
+use cc_graph::{Graph, NewEdge, NewNode, Reason};
 use cc_keychain::MockKeychain;
-use cc_store::NewEdge;
 
 /// The holder the app writes into a project's lock.
 const APP: &str = "the Causal Companion app";
@@ -40,18 +40,20 @@ fn fixture(name: &str) -> (TempDir, MockKeychain, String) {
     .expect("person");
     let p = person.create_project("Demo").expect("project");
     let store = person.open_project(&p.id, APP).expect("open");
-    store.add_node("a", "event").expect("node");
-    store.add_node("b", "event").expect("node");
-    store
-        .add_edge(&NewEdge {
-            from: "a",
-            kind: "led_to",
-            to: "b",
-            reason: "b followed a",
+    let graph = Graph::new(&store).expect("graph");
+    let a = graph.add_node(NewNode::new("EVENT", "a")).expect("node");
+    let b = graph.add_node(NewNode::new("EVENT", "b")).expect("node");
+    graph
+        .add_edge(NewEdge {
+            from: a,
+            kind: "PRECEDED".into(),
+            to: b,
+            reason: Reason::new("b followed a").expect("reason"),
             deterministic: true,
-            evidence_ids: &[],
+            evidence: vec![],
         })
         .expect("edge");
+    drop(graph);
     (t, kc, p.id)
 }
 

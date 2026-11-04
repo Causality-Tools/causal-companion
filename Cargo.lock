@@ -371,6 +371,7 @@ name = "cc-cli"
 version = "0.1.0"
 dependencies = [
  "cc-catalogue",
+ "cc-graph",
  "cc-keychain",
  "cc-store",
  "clap",
@@ -409,6 +410,14 @@ version = "0.1.0"
 [[package]]
 name = "cc-graph"
 version = "0.1.0"
+dependencies = [
+ "cc-catalogue",
+ "cc-store",
+ "hex",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "cc-host"
@@ -484,6 +493,7 @@ version = "0.1.0"
 name = "cc-store"
 version = "0.1.0"
 dependencies = [
+ "cc-catalogue",
  "getrandom 0.4.3",
  "hex",
  "hkdf",

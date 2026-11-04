@@ -24,3 +24,8 @@ sha2.workspace = true
 hkdf = "0.12"
 getrandom = "0.4"
 zeroize = { version = "1.9", features = ["derive"] }
+cc-catalogue = { path = "../catalogue" }
+
+[features]
+# `testing::temp_project`: a project file in a temporary folder under a test key, for owner crates' tests.
+test-support = []

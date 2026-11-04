@@ -1,4 +1,835 @@
 //! The causal graph and the work graph: types, reasoned edges, evidence, layers, typed walks and
-//! motifs. The only crate that reads or writes graph tables.
+//! motifs. The only crate that reads or writes graph tables; it owns their migrations.
 //!
-//! Specified on the Causal Companion wiki: Product/Code-Layout.md.
+//! - Node ids are made from the type and the normalised name, so two writers naming `PERSON` "Jane Doe"
+//!   land on one node.
+//! - Every edge has a [`Reason`], which cannot be built empty; the table refuses an empty one too. A
+//!   non-deterministic edge cites evidence: a verbatim span of a document, content-addressed.
+//! - The graph is read only through typed walks, each in one read transaction (one snapshot).
+//!
+//! Specified on the Causal Companion wiki: Product/Knowledge/Causal-Graph.md, Product/Code-Layout.md.
+
+mod ontology;
+
+pub use ontology::{BASE_EDGES, BASE_TYPES, Ontology, OverlayError};
+
+use cc_catalogue::{Catalogued, Entry};
+use cc_store::{Migrations, ProjectStore, Row, StoreError, Tx, Val};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+
+/// The graph's own migrations, run by [`Graph::new`]. Append a step; never edit one.
+pub const MIGRATIONS: Migrations = (
+    "graph",
+    &["CREATE TABLE evidence (
+            id TEXT PRIMARY KEY,
+            doc_id TEXT NOT NULL CHECK (length(doc_id) > 0),
+            start_char INTEGER NOT NULL CHECK (start_char >= 0),
+            end_char INTEGER NOT NULL CHECK (end_char > start_char),
+            snippet TEXT NOT NULL CHECK (length(snippet) > 0),
+            snippet_hash TEXT NOT NULL
+        );
+        CREATE INDEX evidence_doc ON evidence (doc_id, start_char);
+        CREATE TABLE graph_node (
+            id TEXT PRIMARY KEY,
+            layer TEXT NOT NULL DEFAULT 'project' CHECK (layer = 'project'),
+            type TEXT NOT NULL CHECK (length(type) > 0),
+            apex TEXT NOT NULL CHECK (length(apex) > 0),
+            name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+            norm_name TEXT NOT NULL CHECK (length(norm_name) > 0),
+            occurred_at TEXT,
+            props TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(props)),
+            first_seen TEXT NOT NULL DEFAULT (datetime('now')),
+            last_seen TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX graph_node_norm ON graph_node (norm_name);
+        CREATE INDEX graph_node_time ON graph_node (occurred_at) WHERE occurred_at IS NOT NULL;
+        CREATE TABLE graph_node_evidence (
+            node_id TEXT NOT NULL REFERENCES graph_node (id),
+            evidence_id TEXT NOT NULL REFERENCES evidence (id),
+            PRIMARY KEY (node_id, evidence_id)
+        );
+        CREATE TABLE graph_edge (
+            from_id TEXT NOT NULL REFERENCES graph_node (id),
+            type TEXT NOT NULL CHECK (length(type) > 0),
+            to_id TEXT NOT NULL REFERENCES graph_node (id),
+            reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+            deterministic INTEGER NOT NULL DEFAULT 0 CHECK (deterministic IN (0, 1)),
+            evidence_ids TEXT NOT NULL DEFAULT '[]'
+                CHECK (json_valid(evidence_ids) AND (deterministic = 1 OR json_array_length(evidence_ids) > 0)),
+            first_seen TEXT NOT NULL DEFAULT (datetime('now')),
+            CHECK (from_id <> to_id),
+            PRIMARY KEY (from_id, type, to_id)
+        );
+        CREATE INDEX graph_edge_to ON graph_edge (to_id);"],
+);
+
+/// Why the graph refused a write or could not walk.
+#[derive(Debug, thiserror::Error)]
+pub enum GraphError {
+    #[error("an edge's reason was empty")]
+    EmptyReason,
+    #[error("a non-deterministic edge cited no evidence")]
+    NoEvidence,
+    #[error("the type {0} is not in this project's ontology")]
+    TypeNotAllowed(String),
+    #[error("a name was empty")]
+    EmptyName,
+    #[error("an edge pointed from a node to itself")]
+    SelfLoop,
+    #[error("an edge's end {0} is not in the graph")]
+    MissingEnd(String),
+    #[error("an evidence span was empty or ran backwards")]
+    BadSpan,
+    #[error("no node with id {0}")]
+    NoSuchNode(String),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+impl Catalogued for GraphError {
+    fn entry(&self) -> Entry {
+        let refused = "It was not saved, and is counted among what was dropped.";
+        match self {
+            GraphError::EmptyReason => Entry::new(
+                "graph/empty-reason",
+                "A link between two things had no reason, so it was not saved.",
+                refused,
+            ),
+            GraphError::NoEvidence => Entry::new(
+                "graph/no-evidence",
+                "A link between two things quoted no source, so it was not saved.",
+                refused,
+            ),
+            GraphError::TypeNotAllowed(t) => Entry::new(
+                "graph/type-not-allowed",
+                format!("The type {t} is not one this project uses, so it was not saved."),
+                refused,
+            ),
+            GraphError::EmptyName => Entry::new(
+                "graph/empty-name",
+                "Something without a name was not saved.",
+                refused,
+            ),
+            GraphError::SelfLoop => Entry::new(
+                "graph/self-loop",
+                "A link from something to itself was not saved.",
+                refused,
+            ),
+            GraphError::MissingEnd(id) => Entry::new(
+                "graph/missing-end",
+                format!("A link pointed at {id}, which is not in the map, so it was not saved."),
+                refused,
+            ),
+            GraphError::BadSpan => Entry::new(
+                "graph/bad-span",
+                "A quoted source had no text or its place in the document was wrong.",
+                refused,
+            ),
+            GraphError::NoSuchNode(id) => Entry::new(
+                "graph/no-such-node",
+                format!("Nothing called {id} is in this project's map."),
+                "Search for it by name instead.",
+            ),
+            GraphError::Store(e) => e.entry(),
+        }
+    }
+}
+
+pub type Result<T> = std::result::Result<T, GraphError>;
+
+/// A name as ids compare it: lower case, letters and digits only, single spaces.
+pub fn normalise(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars().flat_map(char::to_lowercase) {
+        if c.is_alphanumeric() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with(' ') {
+            out.push(' ');
+        }
+    }
+    out.trim_end().to_string()
+}
+
+/// A node's id: its type and its normalised name, such as `PERSON:jane doe`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NodeId(String);
+
+impl NodeId {
+    pub fn of(kind: &str, name: &str) -> Self {
+        Self(format!("{kind}:{}", normalise(name)))
+    }
+    /// An id read back from a row, a handle book or a tool argument.
+    pub fn from_stored(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for NodeId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Why an edge holds. It cannot be built empty or blank.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reason(String);
+
+impl Reason {
+    pub fn new(text: impl Into<String>) -> Result<Self> {
+        let text = text.into();
+        if text.trim().is_empty() {
+            Err(GraphError::EmptyReason)
+        } else {
+            Ok(Self(text))
+        }
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<&str> for Reason {
+    type Error = GraphError;
+    fn try_from(s: &str) -> Result<Self> {
+        Reason::new(s)
+    }
+}
+
+impl TryFrom<String> for Reason {
+    type Error = GraphError;
+    fn try_from(s: String) -> Result<Self> {
+        Reason::new(s)
+    }
+}
+
+/// A verbatim span of a document, before it is stored. Offsets count characters in the parsed text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewEvidence {
+    pub doc_id: String,
+    pub start: usize,
+    pub end: usize,
+    pub snippet: String,
+}
+
+impl NewEvidence {
+    /// The content-addressed id this span is stored under: the same span always gets the same id.
+    pub fn id(&self) -> String {
+        let mut h = Sha256::new();
+        h.update(self.doc_id.as_bytes());
+        h.update([0]);
+        h.update(self.start.to_string().as_bytes());
+        h.update([0]);
+        h.update(self.end.to_string().as_bytes());
+        h.update([0]);
+        h.update(self.snippet.as_bytes());
+        format!("ev_{}", &hex::encode(h.finalize())[..16])
+    }
+}
+
+/// A stored evidence span. A citation opens the document at `start..end`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Evidence {
+    pub id: String,
+    pub doc_id: String,
+    pub start: usize,
+    pub end: usize,
+    pub snippet: String,
+}
+
+/// A node to add. Its id comes from its type and normalised name ([`NewNode::id`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewNode {
+    pub kind: String,
+    pub name: String,
+    /// When an event happened, at its own precision (`2026`, `2026-03`, `2026-03-14`).
+    pub occurred_at: Option<String>,
+    pub props: serde_json::Map<String, serde_json::Value>,
+    pub evidence: Vec<NewEvidence>,
+}
+
+impl NewNode {
+    pub fn new(kind: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            kind: kind.into(),
+            name: name.into(),
+            occurred_at: None,
+            props: serde_json::Map::new(),
+            evidence: Vec::new(),
+        }
+    }
+    pub fn occurred_at(mut self, when: impl Into<String>) -> Self {
+        self.occurred_at = Some(when.into());
+        self
+    }
+    pub fn with_evidence(mut self, ev: NewEvidence) -> Self {
+        self.evidence.push(ev);
+        self
+    }
+    pub fn id(&self) -> NodeId {
+        NodeId::of(&self.kind, &self.name)
+    }
+}
+
+/// An edge to add: every edge has a reason; a non-deterministic one cites evidence.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewEdge {
+    pub from: NodeId,
+    pub kind: String,
+    pub to: NodeId,
+    pub reason: Reason,
+    pub deterministic: bool,
+    pub evidence: Vec<NewEvidence>,
+}
+
+/// A stored node.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Node {
+    pub id: NodeId,
+    pub kind: String,
+    pub apex: String,
+    pub name: String,
+    pub occurred_at: Option<String>,
+    pub props: serde_json::Value,
+}
+
+/// A stored edge.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Edge {
+    pub from: NodeId,
+    pub kind: String,
+    pub to: NodeId,
+    pub reason: Reason,
+    pub deterministic: bool,
+    pub evidence_ids: Vec<String>,
+}
+
+/// What a walk found, and whether it stopped at its budget before covering everything.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Walked<T> {
+    pub items: Vec<T>,
+    pub stopped_at_budget: bool,
+}
+
+/// Which way an edge points from the node a neighbourhood was asked about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Out,
+    In,
+}
+
+/// One edge touching a node, and the node at its other end.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Neighbour {
+    pub direction: Direction,
+    pub edge: Edge,
+    pub node: Node,
+}
+
+/// One way A led to B: the edges in order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CausalPath {
+    pub edges: Vec<Edge>,
+}
+
+/// Which slice of time a timeline covers. Dates compare as text, so `2026-03` sorts before `2026-03-14`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TimelineQuery {
+    pub around: Option<NodeId>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+/// Whose evidence to fetch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EvidenceOf {
+    Ids(Vec<String>),
+    Edge {
+        from: NodeId,
+        kind: String,
+        to: NodeId,
+    },
+    Node(NodeId),
+}
+
+/// Whether an edge was new or merged into one already there (its evidence joined).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Added {
+    New,
+    Merged,
+}
+
+/// Counts for the case index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphStats {
+    pub nodes: i64,
+    pub edges: i64,
+    pub evidence: i64,
+}
+
+/// A project's causal graph, over its store.
+pub struct Graph<'s> {
+    store: &'s ProjectStore,
+    ontology: Ontology,
+}
+
+const NODE_COLS: &str = "n.id, n.type, n.apex, n.name, n.occurred_at, n.props";
+const EDGE_COLS: &str = "e.from_id, e.type, e.to_id, e.reason, e.deterministic, e.evidence_ids";
+const EV_COLS: &str = "ev.id, ev.doc_id, ev.start_char, ev.end_char, ev.snippet";
+
+impl<'s> Graph<'s> {
+    /// The graph over a project's store, with the base ontology. Runs the graph's migrations.
+    pub fn new(store: &'s ProjectStore) -> Result<Self> {
+        Self::with_ontology(store, Ontology::base())
+    }
+
+    /// The graph with a compiled ontology (the base and the project's overlays).
+    pub fn with_ontology(store: &'s ProjectStore, ontology: Ontology) -> Result<Self> {
+        store.migrate(MIGRATIONS)?;
+        Ok(Self { store, ontology })
+    }
+
+    pub fn ontology(&self) -> &Ontology {
+        &self.ontology
+    }
+
+    /// Adds a node, or marks an existing one seen again and joins the new evidence to it.
+    pub fn add_node(&self, node: NewNode) -> Result<NodeId> {
+        let norm = normalise(&node.name);
+        if norm.is_empty() {
+            return Err(GraphError::EmptyName);
+        }
+        let apex = self
+            .ontology
+            .apex(&node.kind)
+            .ok_or_else(|| GraphError::TypeNotAllowed(node.kind.clone()))?
+            .to_string();
+        let id = node.id();
+        let props = serde_json::Value::Object(node.props.clone()).to_string();
+        self.store.db().tx(|tx| -> Result<()> {
+            tx.exec(
+                "INSERT INTO graph_node (id, type, apex, name, norm_name, occurred_at, props)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT (id) DO UPDATE SET last_seen = datetime('now'),
+                     occurred_at = coalesce(graph_node.occurred_at, excluded.occurred_at)",
+                &[
+                    id.as_str().into(),
+                    node.kind.as_str().into(),
+                    apex.into(),
+                    node.name.trim().into(),
+                    norm.into(),
+                    node.occurred_at.clone().into(),
+                    props.into(),
+                ],
+            )?;
+            for ev in &node.evidence {
+                let ev_id = put_evidence(tx, ev)?;
+                tx.exec(
+                    "INSERT OR IGNORE INTO graph_node_evidence (node_id, evidence_id) VALUES (?, ?)",
+                    &[id.as_str().into(), ev_id.into()],
+                )?;
+            }
+            Ok(())
+        })?;
+        Ok(id)
+    }
+
+    /// Adds an edge. One already there between the same ends with the same type keeps its first reason
+    /// and gains the new evidence.
+    pub fn add_edge(&self, edge: NewEdge) -> Result<Added> {
+        if !self.ontology.allows_edge(&edge.kind) {
+            return Err(GraphError::TypeNotAllowed(edge.kind.clone()));
+        }
+        if edge.from == edge.to {
+            return Err(GraphError::SelfLoop);
+        }
+        if !edge.deterministic && edge.evidence.is_empty() {
+            return Err(GraphError::NoEvidence);
+        }
+        self.store.db().tx(|tx| {
+            for end in [&edge.from, &edge.to] {
+                if tx
+                    .rows("SELECT 1 FROM graph_node WHERE id = ?", &[end.as_str().into()])?
+                    .is_empty()
+                {
+                    return Err(GraphError::MissingEnd(end.to_string()));
+                }
+            }
+            let mut ids = BTreeSet::new();
+            for ev in &edge.evidence {
+                ids.insert(put_evidence(tx, ev)?);
+            }
+            let key = [
+                Val::from(edge.from.as_str()),
+                Val::from(edge.kind.as_str()),
+                Val::from(edge.to.as_str()),
+            ];
+            let existing = tx.rows(
+                "SELECT evidence_ids FROM graph_edge WHERE from_id = ? AND type = ? AND to_id = ?",
+                &key,
+            )?;
+            if let Some(row) = existing.first() {
+                ids.extend(parse_ids(row.text(0)?));
+                tx.exec(
+                    "UPDATE graph_edge SET evidence_ids = ? WHERE from_id = ? AND type = ? AND to_id = ?",
+                    &[ids_json(&ids).into(), key[0].clone(), key[1].clone(), key[2].clone()],
+                )?;
+                return Ok(Added::Merged);
+            }
+            tx.exec(
+                "INSERT INTO graph_edge (from_id, type, to_id, reason, deterministic, evidence_ids)
+                 VALUES (?, ?, ?, ?, ?, ?)",
+                &[
+                    key[0].clone(),
+                    key[1].clone(),
+                    key[2].clone(),
+                    edge.reason.as_str().into(),
+                    edge.deterministic.into(),
+                    ids_json(&ids).into(),
+                ],
+            )?;
+            Ok(Added::New)
+        })
+    }
+
+    /// One node by id.
+    pub fn node(&self, id: &NodeId) -> Result<Option<Node>> {
+        let rows = self.store.db().rows(
+            &format!("SELECT {NODE_COLS} FROM graph_node n WHERE n.id = ?"),
+            &[id.as_str().into()],
+        )?;
+        rows.first().map(node_from).transpose()
+    }
+
+    /// Which nodes a name means: every top-ranked candidate (exact, then starts with, then contains),
+    /// never just the first.
+    pub fn resolve(&self, name: &str, budget: usize) -> Result<Walked<Node>> {
+        let norm = normalise(name);
+        if norm.is_empty() {
+            return Ok(Walked {
+                items: Vec::new(),
+                stopped_at_budget: false,
+            });
+        }
+        self.store.db().tx(|tx| {
+            let rows = tx.rows(
+                &format!(
+                    "SELECT {NODE_COLS},
+                        CASE WHEN n.id = ?4 OR n.norm_name = ?1 THEN 0
+                             WHEN n.norm_name LIKE ?2 THEN 1 ELSE 2 END AS rank
+                     FROM graph_node n
+                     WHERE n.id = ?4 OR n.norm_name LIKE ?3
+                     ORDER BY rank, n.id"
+                ),
+                &[
+                    norm.as_str().into(),
+                    format!("{norm}%").into(),
+                    format!("%{norm}%").into(),
+                    name.into(),
+                ],
+            )?;
+            let best = match rows.first() {
+                Some(r) => r.int(6)?,
+                None => -1,
+            };
+            let top: Vec<&Row> = rows
+                .iter()
+                .filter(|r| r.int(6).ok() == Some(best))
+                .collect();
+            budgeted(top.len(), budget, top.into_iter().map(node_from))
+        })
+    }
+
+    /// What touches a node, out and in, optionally only by the given edge types.
+    pub fn neighbourhood(
+        &self,
+        id: &NodeId,
+        edge_types: &[&str],
+        budget: usize,
+    ) -> Result<Walked<Neighbour>> {
+        self.store.db().tx(|tx| {
+            if tx
+                .rows("SELECT 1 FROM graph_node WHERE id = ?", &[id.as_str().into()])?
+                .is_empty()
+            {
+                return Err(GraphError::NoSuchNode(id.to_string()));
+            }
+            let rows = tx.rows(
+                &format!(
+                    "SELECT {EDGE_COLS}, {NODE_COLS}, 0 FROM graph_edge e JOIN graph_node n ON n.id = e.to_id
+                     WHERE e.from_id = ?1
+                     UNION ALL
+                     SELECT {EDGE_COLS}, {NODE_COLS}, 1 FROM graph_edge e JOIN graph_node n ON n.id = e.from_id
+                     WHERE e.to_id = ?1
+                     ORDER BY 2, 7"
+                ),
+                &[id.as_str().into()],
+            )?;
+            let wanted: Vec<&Row> = rows
+                .iter()
+                .filter(|r| {
+                    edge_types.is_empty()
+                        || r.text(1).is_ok_and(|t| edge_types.contains(&t))
+                })
+                .collect();
+            budgeted(
+                wanted.len(),
+                budget,
+                wanted.into_iter().map(|r| {
+                    Ok(Neighbour {
+                        direction: if r.int(12)? == 0 { Direction::Out } else { Direction::In },
+                        edge: edge_from(r, 0)?,
+                        node: node_from_at(r, 6)?,
+                    })
+                }),
+            )
+        })
+    }
+
+    /// How A led to B: every simple path along edges' direction, shortest first, up to `max_hops`.
+    pub fn causal_paths(
+        &self,
+        from: &NodeId,
+        to: &NodeId,
+        max_hops: usize,
+        budget: usize,
+    ) -> Result<Walked<CausalPath>> {
+        const MAX_EXPANSIONS: usize = 10_000;
+        self.store.db().tx(|tx| {
+            let mut out_edges: HashMap<NodeId, Vec<Edge>> = HashMap::new();
+            let mut queue: VecDeque<(NodeId, Vec<Edge>)> = VecDeque::new();
+            queue.push_back((from.clone(), Vec::new()));
+            let mut found = Vec::new();
+            let mut stopped = false;
+            let mut expansions = 0;
+            while let Some((at, path)) = queue.pop_front() {
+                if path.len() >= max_hops {
+                    continue;
+                }
+                expansions += 1;
+                if expansions > MAX_EXPANSIONS {
+                    stopped = true;
+                    break;
+                }
+                if !out_edges.contains_key(&at) {
+                    let rows = tx.rows(
+                        &format!("SELECT {EDGE_COLS} FROM graph_edge e WHERE e.from_id = ? ORDER BY e.type, e.to_id"),
+                        &[at.as_str().into()],
+                    )?;
+                    let edges = rows.iter().map(|r| edge_from(r, 0)).collect::<Result<Vec<_>>>()?;
+                    out_edges.insert(at.clone(), edges);
+                }
+                for e in out_edges.get(&at).map(Vec::as_slice).unwrap_or_default() {
+                    if e.to == *from || path.iter().any(|p| p.from == e.to) {
+                        continue;
+                    }
+                    let mut next = path.clone();
+                    next.push(e.clone());
+                    if e.to == *to {
+                        if found.len() == budget {
+                            stopped = true;
+                            break;
+                        }
+                        found.push(CausalPath { edges: next });
+                    } else {
+                        queue.push_back((e.to.clone(), next));
+                    }
+                }
+                if stopped {
+                    break;
+                }
+            }
+            Ok(Walked {
+                items: found,
+                stopped_at_budget: stopped,
+            })
+        })
+    }
+
+    /// What happened, in date order: dated nodes around a node (it and its neighbours) or in a span.
+    pub fn timeline(&self, q: &TimelineQuery, budget: usize) -> Result<Walked<Node>> {
+        self.store.db().tx(|tx| {
+            let around = q
+                .around
+                .as_ref()
+                .map(|n| Val::from(n.as_str()))
+                .unwrap_or(Val::Null);
+            let rows = tx.rows(
+                &format!(
+                    "SELECT {NODE_COLS} FROM graph_node n
+                     WHERE n.occurred_at IS NOT NULL
+                       AND (?1 IS NULL OR n.occurred_at >= ?1)
+                       AND (?2 IS NULL OR n.occurred_at <= ?2)
+                       AND (?3 IS NULL OR n.id = ?3
+                            OR n.id IN (SELECT to_id FROM graph_edge WHERE from_id = ?3)
+                            OR n.id IN (SELECT from_id FROM graph_edge WHERE to_id = ?3))
+                     ORDER BY n.occurred_at, n.id"
+                ),
+                &[q.from.clone().into(), q.to.clone().into(), around],
+            )?;
+            budgeted(rows.len(), budget, rows.iter().map(node_from))
+        })
+    }
+
+    /// The quoted spans behind evidence ids, an edge or a node, in document order.
+    pub fn evidence(&self, of: &EvidenceOf) -> Result<Vec<Evidence>> {
+        self.store.db().tx(|tx| {
+            let rows = match of {
+                EvidenceOf::Ids(ids) => tx.rows(
+                    &format!(
+                        "SELECT {EV_COLS} FROM evidence ev
+                         WHERE ev.id IN (SELECT value FROM json_each(?))
+                         ORDER BY ev.doc_id, ev.start_char, ev.id"
+                    ),
+                    &[serde_json::to_string(ids).unwrap_or_else(|_| "[]".into()).into()],
+                )?,
+                EvidenceOf::Edge { from, kind, to } => tx.rows(
+                    &format!(
+                        "SELECT {EV_COLS} FROM graph_edge e, json_each(e.evidence_ids) j
+                         JOIN evidence ev ON ev.id = j.value
+                         WHERE e.from_id = ? AND e.type = ? AND e.to_id = ?
+                         ORDER BY ev.doc_id, ev.start_char, ev.id"
+                    ),
+                    &[from.as_str().into(), kind.as_str().into(), to.as_str().into()],
+                )?,
+                EvidenceOf::Node(id) => tx.rows(
+                    &format!(
+                        "SELECT {EV_COLS} FROM graph_node_evidence l JOIN evidence ev ON ev.id = l.evidence_id
+                         WHERE l.node_id = ?
+                         ORDER BY ev.doc_id, ev.start_char, ev.id"
+                    ),
+                    &[id.as_str().into()],
+                )?,
+            };
+            rows.iter().map(evidence_from).collect()
+        })
+    }
+
+    /// Counts of nodes, edges and evidence spans.
+    pub fn stats(&self) -> Result<GraphStats> {
+        let r = self.store.db().rows(
+            "SELECT (SELECT count(*) FROM graph_node), (SELECT count(*) FROM graph_edge),
+                    (SELECT count(*) FROM evidence)",
+            &[],
+        )?;
+        let r = r.first().ok_or(GraphError::Store(StoreError::Database(
+            "a count returned no row".into(),
+        )))?;
+        Ok(GraphStats {
+            nodes: r.int(0)?,
+            edges: r.int(1)?,
+            evidence: r.int(2)?,
+        })
+    }
+
+    /// A content hash of the nodes and edges, recorded on a run and on a Codex page to tell staleness.
+    /// The same graph always gives the same fingerprint; times seen do not count.
+    pub fn fingerprint(&self) -> Result<String> {
+        self.store.db().tx(|tx| {
+            let mut h = Sha256::new();
+            for r in tx.rows(
+                "SELECT id, type, name, coalesce(occurred_at, ''), props FROM graph_node ORDER BY id",
+                &[],
+            )? {
+                for i in 0..5 {
+                    h.update(r.text(i)?.as_bytes());
+                    h.update([0]);
+                }
+            }
+            for r in tx.rows(
+                "SELECT from_id, type, to_id, reason, CAST(deterministic AS TEXT), evidence_ids
+                 FROM graph_edge ORDER BY from_id, type, to_id",
+                &[],
+            )? {
+                for i in 0..6 {
+                    h.update(r.text(i)?.as_bytes());
+                    h.update([1]);
+                }
+            }
+            Ok(hex::encode(h.finalize())[..16].to_string())
+        })
+    }
+}
+
+fn put_evidence(tx: &Tx<'_>, ev: &NewEvidence) -> Result<String> {
+    if ev.snippet.is_empty() || ev.end <= ev.start || ev.doc_id.is_empty() {
+        return Err(GraphError::BadSpan);
+    }
+    let id = ev.id();
+    let hash = hex::encode(Sha256::digest(ev.snippet.as_bytes()));
+    tx.exec(
+        "INSERT OR IGNORE INTO evidence (id, doc_id, start_char, end_char, snippet, snippet_hash)
+         VALUES (?, ?, ?, ?, ?, ?)",
+        &[
+            id.as_str().into(),
+            ev.doc_id.as_str().into(),
+            ev.start.into(),
+            ev.end.into(),
+            ev.snippet.as_str().into(),
+            hash.into(),
+        ],
+    )?;
+    Ok(id)
+}
+
+fn budgeted<T>(
+    total: usize,
+    budget: usize,
+    items: impl Iterator<Item = Result<T>>,
+) -> Result<Walked<T>> {
+    Ok(Walked {
+        items: items.take(budget).collect::<Result<_>>()?,
+        stopped_at_budget: total > budget,
+    })
+}
+
+fn parse_ids(json: &str) -> Vec<String> {
+    serde_json::from_str(json).unwrap_or_default()
+}
+
+fn ids_json(ids: &BTreeSet<String>) -> String {
+    serde_json::to_string(ids).unwrap_or_else(|_| "[]".into())
+}
+
+fn node_from(r: &Row) -> Result<Node> {
+    node_from_at(r, 0)
+}
+
+fn node_from_at(r: &Row, at: usize) -> Result<Node> {
+    Ok(Node {
+        id: NodeId::from_stored(r.text(at)?),
+        kind: r.text(at + 1)?.to_string(),
+        apex: r.text(at + 2)?.to_string(),
+        name: r.text(at + 3)?.to_string(),
+        occurred_at: r.opt_text(at + 4)?.map(str::to_string),
+        props: serde_json::from_str(r.text(at + 5)?).unwrap_or(serde_json::Value::Null),
+    })
+}
+
+fn edge_from(r: &Row, at: usize) -> Result<Edge> {
+    Ok(Edge {
+        from: NodeId::from_stored(r.text(at)?),
+        kind: r.text(at + 1)?.to_string(),
+        to: NodeId::from_stored(r.text(at + 2)?),
+        reason: Reason::new(r.text(at + 3)?)?,
+        deterministic: r.bool(at + 4)?,
+        evidence_ids: parse_ids(r.text(at + 5)?),
+    })
+}
+
+fn evidence_from(r: &Row) -> Result<Evidence> {
+    let at = |i: usize| -> Result<usize> { Ok(usize::try_from(r.int(i)?).unwrap_or(0)) };
+    Ok(Evidence {
+        id: r.text(0)?.to_string(),
+        doc_id: r.text(1)?.to_string(),
+        start: at(2)?,
+        end: at(3)?,
+        snippet: r.text(4)?.to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests;
