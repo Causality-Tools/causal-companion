@@ -1,0 +1,13 @@
+[package]
+name = "cc-extract"
+description = "Graph extraction: prompts, output schemas and the type allowlist."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]

@@ -1,0 +1,6 @@
+/target
+node_modules/
+/apps/ui/dist/
+.DS_Store
+*.drawio.dtmp
+/.spike/

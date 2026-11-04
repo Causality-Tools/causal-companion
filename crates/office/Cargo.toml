@@ -1,0 +1,13 @@
+[package]
+name = "cc-office"
+description = "Word and PowerPoint: read, create, update, tracked changes and citation anchors."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]

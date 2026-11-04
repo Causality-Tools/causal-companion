@@ -1,0 +1,17 @@
+[package]
+name = "cc-cli"
+description = "The headless harness command: the same crates as the app, no window."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "harness"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]

@@ -1,0 +1,13 @@
+[package]
+name = "cc-core"
+description = "The agent's state machine: operations that return effects, the harness tree and its pinned core, the ledger and the verifier."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]

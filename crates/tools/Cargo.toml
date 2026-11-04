@@ -1,0 +1,13 @@
+[package]
+name = "cc-tools"
+description = "The built-in tools, each with its schema and approval class."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]

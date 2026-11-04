@@ -1,0 +1,623 @@
+//! The gate: `cargo xtask gate` runs every check in order and stops at the first failure, naming it.
+//!
+//! - `cargo xtask gate`   format, lints, dependency owners, licences, scans, tests, the window's checks
+//! - `cargo xtask deps`   dependency owners and licences, from `cargo metadata`
+//! - `cargo xtask scan`   domain-blindness, the source rules, and the core's no-I/O rule
+//!
+//! Specified on the wiki: Product/Code-Layout.md (The gate, Dependency direction).
+//! `cargo-deny` and `cargo-vet` are named there; until they are installed, `deps` checks owners and
+//! licences itself.
+
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::time::Instant;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let root = workspace_root();
+    let result = match args.first().map(String::as_str) {
+        Some("gate") => gate(&root),
+        Some("deps") => deps(&root),
+        Some("scan") => scan(&root),
+        _ => {
+            eprintln!("usage: cargo xtask <gate|deps|scan>");
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("\nFAIL: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn workspace_root() -> PathBuf {
+    let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    here.parent().map(Path::to_path_buf).unwrap_or(here)
+}
+
+fn gate(root: &Path) -> Result<(), String> {
+    let total = Instant::now();
+    step("format", || {
+        run(root, "cargo", &["fmt", "--all", "--", "--check"], false)
+    })?;
+    step("lints", || {
+        let args = [
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--quiet",
+            "--",
+            "-D",
+            "warnings",
+        ];
+        run(root, "cargo", &args, false)
+    })?;
+    step("dependency owners and licences", || deps(root))?;
+    step("domain-blindness and source rules", || scan(root))?;
+    step("tests", || {
+        run(root, "cargo", &["test", "--workspace", "--quiet"], true)
+    })?;
+    let ui = root.join("apps/ui");
+    if ui.join("package.json").exists() {
+        if !ui.join("node_modules").exists() {
+            return Err("apps/ui has no node_modules: run `npm ci` in apps/ui first".into());
+        }
+        step("the window's typecheck, lint and tests", || {
+            run(&ui, "npm", &["run", "--silent", "check"], true)
+        })?;
+    }
+    println!("\ngate: PASS in {:.1}s", total.elapsed().as_secs_f64());
+    Ok(())
+}
+
+fn step(name: &str, f: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let start = Instant::now();
+    println!("== {name}");
+    let out = f().map_err(|e| format!("{name}: {e}"));
+    let verdict = if out.is_ok() { "pass" } else { "FAIL" };
+    println!("   {verdict} in {:.1}s", start.elapsed().as_secs_f64());
+    out
+}
+
+/// Runs a command. With `quiet`, its output is shown only when it fails.
+fn run(dir: &Path, cmd: &str, args: &[&str], quiet: bool) -> Result<(), String> {
+    let mut c = Command::new(cmd);
+    c.args(args).current_dir(dir);
+    let ok = if quiet {
+        let out = c
+            .output()
+            .map_err(|e| format!("could not start `{cmd}`: {e}"))?;
+        if !out.status.success() {
+            eprintln!("{}", String::from_utf8_lossy(&out.stdout));
+            eprintln!("{}", String::from_utf8_lossy(&out.stderr));
+        }
+        out.status.success()
+    } else {
+        c.status()
+            .map_err(|e| format!("could not start `{cmd}`: {e}"))?
+            .success()
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("`{cmd} {}` failed", args.join(" ")))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Dependency owners and licences
+// ---------------------------------------------------------------------------------------------
+
+/// Crates only their owner may depend on directly (Product/Code-Layout.md, Dependency direction).
+const OWNED: &[(&str, &[&str])] = &[
+    ("rusqlite", &["cc-store"]),
+    ("libsqlite3-sys", &["cc-store"]),
+    ("sqlite-vec", &["cc-store"]),
+    ("reqwest", &["cc-egress"]),
+    ("hyper", &["cc-egress"]),
+    ("hyper-util", &["cc-egress"]),
+    ("ureq", &["cc-egress"]),
+    ("isahc", &["cc-egress"]),
+    ("llama-cpp-2", &["cc-local-models"]),
+    ("ort", &["cc-local-models"]),
+    ("tokenizers", &["cc-local-models"]),
+    ("rmcp", &["cc-extensions"]),
+    ("keyring", &["causal-companion"]),
+    ("security-framework", &["causal-companion"]),
+    ("tauri", &["causal-companion"]),
+    ("tauri-specta", &["causal-companion"]),
+];
+
+/// `core` may depend only on these: it does no I/O.
+const CORE_ALLOWED: &[&str] = &[
+    "serde",
+    "serde_json",
+    "sha2",
+    "hex",
+    "thiserror",
+    "cc-catalogue",
+];
+
+/// Licences that fit distributing under Apache-2.0. Anything else needs a named exception.
+const LICENCES_OK: &[&str] = &[
+    "Apache-2.0",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "CC0-1.0",
+    "0BSD",
+    "Unlicense",
+    "BSL-1.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT-0",
+    "CDLA-Permissive-2.0",
+];
+/// File-level copyleft: allowed, and reported so it stays visible.
+const LICENCES_NOTED: &[&str] = &["MPL-2.0"];
+/// Named exceptions (Product/Security/Supply-Chain.md): package name and why.
+const LICENCE_EXCEPTIONS: &[(&str, &str)] = &[];
+
+fn metadata(root: &Path) -> Result<Value, String> {
+    let out = Command::new("cargo")
+        .args(["metadata", "--format-version", "1"])
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("cargo metadata: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "cargo metadata: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    serde_json::from_slice(&out.stdout).map_err(|e| format!("cargo metadata output: {e}"))
+}
+
+fn deps(root: &Path) -> Result<(), String> {
+    let md = metadata(root)?;
+    let mut problems = owner_problems(&md);
+    let (licence_problems, noted) = licence_problems(&md);
+    problems.extend(licence_problems);
+    for (n, l) in &noted {
+        println!("   noted: {n} is {l} (file-level copyleft)");
+    }
+    if problems.is_empty() {
+        let n = md["packages"].as_array().map_or(0, Vec::len);
+        println!("   {n} packages checked");
+        Ok(())
+    } else {
+        Err(problems.join("\n  "))
+    }
+}
+
+fn members(md: &Value) -> BTreeSet<&str> {
+    md["workspace_members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect()
+}
+
+/// Every direct dependency that breaks an owner rule or the core's allowlist.
+fn owner_problems(md: &Value) -> Vec<String> {
+    let members = members(md);
+    let mut problems = Vec::new();
+    for p in md["packages"].as_array().into_iter().flatten() {
+        if !p["id"].as_str().is_some_and(|id| members.contains(id)) {
+            continue;
+        }
+        let name = p["name"].as_str().unwrap_or("?");
+        if name == "xtask" {
+            continue;
+        }
+        for d in p["dependencies"].as_array().into_iter().flatten() {
+            if d["kind"].as_str() == Some("dev") {
+                continue;
+            }
+            let dep = d["name"].as_str().unwrap_or("?");
+            if let Some((_, owners)) = OWNED.iter().find(|(c, _)| *c == dep)
+                && !owners.contains(&name)
+            {
+                problems.push(format!(
+                    "{name} depends on {dep}, which only {} may use",
+                    owners.join(", ")
+                ));
+            }
+            if name == "cc-core" && !CORE_ALLOWED.contains(&dep) {
+                problems.push(format!(
+                    "cc-core depends on {dep}; the core may depend only on {}",
+                    CORE_ALLOWED.join(", ")
+                ));
+            }
+        }
+    }
+    problems
+}
+
+/// Licence problems, and the packages noted as file-level copyleft.
+fn licence_problems(md: &Value) -> (Vec<String>, BTreeMap<String, String>) {
+    let members = members(md);
+    let mut problems = Vec::new();
+    let mut noted = BTreeMap::new();
+    for p in md["packages"].as_array().into_iter().flatten() {
+        let name = p["name"].as_str().unwrap_or("?");
+        let id = p["id"].as_str().unwrap_or("");
+        if members.contains(id) || LICENCE_EXCEPTIONS.iter().any(|(n, _)| *n == name) {
+            continue;
+        }
+        let version = p["version"].as_str().unwrap_or("");
+        match p["license"].as_str() {
+            None => problems.push(format!("{name} {version} states no licence")),
+            Some(expr) => match licence_fits(expr) {
+                Fit::Ok => {}
+                Fit::Noted => {
+                    noted.insert(name.to_string(), expr.to_string());
+                }
+                Fit::No => problems.push(format!(
+                    "{name} {version}: licence `{expr}` does not fit Apache-2.0; name it as an exception or replace it"
+                )),
+            },
+        }
+    }
+    (problems, noted)
+}
+
+#[derive(Debug, PartialEq)]
+enum Fit {
+    Ok,
+    Noted,
+    No,
+}
+
+/// An SPDX expression fits when one OR-alternative is made only of acceptable licences.
+fn licence_fits(expr: &str) -> Fit {
+    let normalised = expr.replace('/', " OR ").replace(['(', ')'], " ");
+    let alternatives: Vec<&str> = normalised
+        .split(" OR ")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let all_in = |s: &str, lists: &[&[&str]]| {
+        s.split(" AND ")
+            .all(|part| lists.iter().any(|l| l.contains(&part.trim())))
+    };
+    if alternatives.iter().any(|a| all_in(a, &[LICENCES_OK])) {
+        Fit::Ok
+    } else if alternatives
+        .iter()
+        .any(|a| all_in(a, &[LICENCES_OK, LICENCES_NOTED]))
+    {
+        Fit::Noted
+    } else {
+        Fit::No
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Source scans
+// ---------------------------------------------------------------------------------------------
+
+/// A pattern only its owners' sources may contain.
+struct Rule {
+    what: &'static str,
+    needles: &'static [&'static str],
+    owners: &'static [&'static str],
+}
+
+const RULES: &[Rule] = &[
+    Rule {
+        what: "opens a network connection",
+        needles: &[
+            "std::net",
+            "tokio::net",
+            "TcpStream",
+            "TcpListener",
+            "UdpSocket",
+        ],
+        owners: &["crates/egress"],
+    },
+    Rule {
+        what: "starts a process",
+        needles: &["process::Command", "tokio::process", "Command::new"],
+        owners: &["crates/sandbox"],
+    },
+    Rule {
+        what: "names SQLite",
+        needles: &["rusqlite", "libsqlite3"],
+        owners: &["crates/store"],
+    },
+];
+
+/// What the core may never touch: it does no I/O.
+const CORE_FORBIDDEN: &[&str] = &[
+    "std::fs",
+    "std::env",
+    "std::net",
+    "std::process",
+    "std::thread",
+    "SystemTime",
+    "Instant",
+    "rand::",
+    "tokio",
+    "std::io::stdin",
+];
+
+fn scan(root: &Path) -> Result<(), String> {
+    let words = domain_words(root);
+    let (count, problems) = scan_tree(root, &words);
+    if problems.is_empty() {
+        println!(
+            "   {count} files scanned against {} domain words",
+            words.len()
+        );
+        Ok(())
+    } else {
+        Err(problems.join("\n  "))
+    }
+}
+
+/// Scans `crates/` and `apps/` under `root`; returns the files read and every problem found.
+fn scan_tree(root: &Path, words: &[String]) -> (usize, Vec<String>) {
+    let mut files = Vec::new();
+    for dir in ["crates", "apps"] {
+        collect(&root.join(dir), &mut files);
+    }
+    let mut problems = Vec::new();
+    let mut count = 0;
+    for f in &files {
+        let rel = f
+            .strip_prefix(root)
+            .unwrap_or(f)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let ext = f.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let is_rust = ext == "rs";
+        let is_prompt = rel.contains("/prompts/") && ext == "md";
+        let is_ui = rel.starts_with("apps/ui/src/") && matches!(ext, "ts" | "tsx");
+        if !(is_rust || is_prompt || is_ui) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(f) else {
+            continue;
+        };
+        count += 1;
+        problems.extend(scan_text(&rel, &text, is_rust, words));
+    }
+    (count, problems)
+}
+
+fn scan_text(rel: &str, text: &str, is_rust: bool, words: &[String]) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let n = i + 1;
+        let code = strip_line_comment(line);
+        if is_rust {
+            for r in RULES
+                .iter()
+                .filter(|r| !r.owners.iter().any(|o| rel.starts_with(o)))
+            {
+                if let Some(needle) = r.needles.iter().find(|x| code.contains(**x)) {
+                    problems.push(format!(
+                        "{rel}:{n}: `{needle}` {}: only {} may",
+                        r.what,
+                        r.owners.join(", ")
+                    ));
+                }
+            }
+            if rel.starts_with("crates/core/")
+                && let Some(needle) = CORE_FORBIDDEN.iter().find(|x| code.contains(**x))
+            {
+                problems.push(format!(
+                    "{rel}:{n}: `{needle}` in the core, which does no I/O"
+                ));
+            }
+        }
+        // Domain words count in comments too: they shape what a reader assumes the core is for.
+        let lower = line.to_lowercase();
+        for w in words.iter().filter(|w| contains_word(&lower, w)) {
+            problems.push(format!(
+                "{rel}:{n}: domain word `{w}`; domain words live in modules/"
+            ));
+        }
+    }
+    problems
+}
+
+fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().to_string();
+        let skip = ["target", "node_modules", "dist", "gen"];
+        if name.starts_with('.') || skip.contains(&name.as_str()) {
+            continue;
+        }
+        if p.is_dir() {
+            collect(&p, out);
+        } else {
+            out.push(p);
+        }
+    }
+}
+
+fn strip_line_comment(line: &str) -> &str {
+    line.find("//").map_or(line, |i| &line[..i])
+}
+
+fn domain_words(root: &Path) -> Vec<String> {
+    std::fs::read_to_string(root.join("xtask/domain-words.txt"))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.trim().to_lowercase())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect()
+}
+
+fn contains_word(haystack: &str, word: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let mut from = 0;
+    while let Some(pos) = haystack[from..].find(word) {
+        let start = from + pos;
+        let end = start + word.len();
+        let before = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let after = end >= bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if before && after {
+            return true;
+        }
+        from = end;
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn words() -> Vec<String> {
+        vec!["tender".to_string()]
+    }
+
+    #[test]
+    fn licence_expressions() {
+        assert_eq!(licence_fits("MIT OR Apache-2.0"), Fit::Ok);
+        assert_eq!(licence_fits("(MIT OR Apache-2.0) AND Unicode-3.0"), Fit::Ok);
+        assert_eq!(licence_fits("MIT/Apache-2.0"), Fit::Ok);
+        assert_eq!(licence_fits("MPL-2.0"), Fit::Noted);
+        assert_eq!(licence_fits("GPL-3.0-only"), Fit::No);
+        assert_eq!(licence_fits("AGPL-3.0-or-later OR GPL-2.0"), Fit::No);
+    }
+
+    #[test]
+    fn whole_words_only() {
+        assert!(contains_word("a tender notice", "tender"));
+        assert!(!contains_word("tenderness", "tender"));
+        assert!(!contains_word("rendering", "tender"));
+    }
+
+    #[test]
+    fn a_socket_outside_egress_is_refused() {
+        let p = scan_text(
+            "crates/tools/src/lib.rs",
+            "use std::net::TcpStream;",
+            true,
+            &[],
+        );
+        assert!(
+            p.iter()
+                .any(|m| m.contains("opens a network connection: only crates/egress may"))
+        );
+        assert!(
+            scan_text(
+                "crates/egress/src/lib.rs",
+                "use std::net::TcpStream;",
+                true,
+                &[]
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_process_outside_sandbox_is_refused() {
+        let p = scan_text(
+            "crates/host/src/lib.rs",
+            "let c = Command::new(\"sh\");",
+            true,
+            &[],
+        );
+        assert!(
+            p.iter()
+                .any(|m| m.contains("starts a process: only crates/sandbox may"))
+        );
+    }
+
+    #[test]
+    fn sqlite_outside_store_is_refused() {
+        let p = scan_text(
+            "crates/graph/src/lib.rs",
+            "use rusqlite::Connection;",
+            true,
+            &[],
+        );
+        assert!(
+            p.iter()
+                .any(|m| m.contains("names SQLite: only crates/store may"))
+        );
+    }
+
+    #[test]
+    fn the_core_may_not_read_a_clock_a_file_or_randomness() {
+        for line in [
+            "let t = std::time::Instant::now();",
+            "std::fs::read(\"x\")",
+            "let r = rand::random::<u8>();",
+        ] {
+            let p = scan_text("crates/core/src/lib.rs", line, true, &[]);
+            assert!(
+                p.iter()
+                    .any(|m| m.contains("in the core, which does no I/O")),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_domain_word_in_a_crate_is_refused_and_in_a_module_it_is_not() {
+        let p = scan_text(
+            "crates/graph/src/lib.rs",
+            "// find every tender",
+            true,
+            &words(),
+        );
+        assert!(p.iter().any(|m| m.contains("domain word `tender`")));
+        // modules/ is not scanned at all: scan_tree only reads crates/ and apps/.
+        let tmp = std::env::temp_dir().join(format!("xtask-scan-{}", std::process::id()));
+        std::fs::create_dir_all(tmp.join("modules/m/src")).unwrap();
+        std::fs::write(tmp.join("modules/m/src/lib.rs"), "// every tender").unwrap();
+        let (_, problems) = scan_tree(&tmp, &words());
+        std::fs::remove_dir_all(&tmp).ok();
+        assert!(problems.is_empty());
+    }
+
+    #[test]
+    fn owner_rules_refuse_a_dependency_outside_its_owner() {
+        let md = json!({
+            "workspace_members": ["a", "b", "c"],
+            "packages": [
+                {"id": "a", "name": "cc-graph", "dependencies": [{"name": "rusqlite", "kind": null}]},
+                {"id": "b", "name": "cc-store", "dependencies": [{"name": "rusqlite", "kind": null}]},
+                {"id": "c", "name": "cc-core", "dependencies": [{"name": "tokio", "kind": null}]}
+            ]
+        });
+        let p = owner_problems(&md);
+        assert_eq!(p.len(), 2, "{p:?}");
+        assert!(p[0].contains("cc-graph depends on rusqlite, which only cc-store may use"));
+        assert!(p[1].contains("cc-core depends on tokio"));
+    }
+
+    #[test]
+    fn a_licence_that_does_not_fit_is_refused() {
+        let md = json!({
+            "workspace_members": [],
+            "packages": [
+                {"id": "x", "name": "copyleft", "version": "1.0.0", "license": "GPL-3.0-only"},
+                {"id": "y", "name": "fine", "version": "1.0.0", "license": "MIT"},
+                {"id": "z", "name": "silent", "version": "1.0.0", "license": null}
+            ]
+        });
+        let (p, _) = licence_problems(&md);
+        assert_eq!(p.len(), 2, "{p:?}");
+    }
+}

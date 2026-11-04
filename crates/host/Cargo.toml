@@ -1,0 +1,13 @@
+[package]
+name = "cc-host"
+description = "Performs the core's effects: model and tool calls, records and stream frames, under budgets and cancellation, across the host pool."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]

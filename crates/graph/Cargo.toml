@@ -1,0 +1,13 @@
+[package]
+name = "cc-graph"
+description = "The causal graph and the work graph: types, reasoned edges, evidence, layers, typed walks and motifs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]

@@ -1,0 +1,13 @@
+[package]
+name = "cc-egress"
+description = "The egress gateway: egress modes, the SSRF guard, the outbound log and the proxy for sandboxed code."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]

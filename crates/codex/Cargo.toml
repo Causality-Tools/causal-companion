@@ -1,0 +1,13 @@
+[package]
+name = "cc-codex"
+description = "Reference, Practice and casebooks; the case index; staleness; the retrieval seam."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]

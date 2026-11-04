@@ -1,0 +1,13 @@
+[package]
+name = "cc-sdk"
+description = "The module manifest (serde and JSON Schema), its validator and test kit."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]

@@ -1,0 +1,13 @@
+[package]
+name = "cc-catalogue"
+description = "Every failure state: its problem type, its plain words and the next step."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]

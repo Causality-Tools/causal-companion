@@ -1,0 +1,13 @@
+[package]
+name = "cc-models"
+description = "The model-host port: the Ollama client, the host pool and measured abilities."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]

@@ -1,0 +1,22 @@
+# Words that belong to a domain, never to the core (Governance: the core never names a domain).
+# The scan refuses them, whole words, in crates/*/src, crates/*/prompts and apps/ui/src. Add a word when a
+# module brings it; never remove one to make the scan pass: move the code to a module instead.
+tender
+tenders
+rfp
+procurement
+solicitor
+barrister
+litigation
+plaintiff
+claimant
+defendant
+invoice
+payroll
+hedge
+portfolio
+patient
+diagnosis
+forensics
+lead_gen
+sdr

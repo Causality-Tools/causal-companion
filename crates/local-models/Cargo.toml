@@ -1,0 +1,13 @@
+[package]
+name = "cc-local-models"
+description = "In-app embeddings and System One decision models."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
