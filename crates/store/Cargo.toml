@@ -7,7 +7,14 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
-[lints]
-workspace = true
+# The one crate allowed an `unsafe` block: registering sqlite-vec's C entry point with SQLite
+# (a named exception, Product/Security/Supply-Chain.md). Everything else in the workspace forbids it.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
 
 [dependencies]
+rusqlite = { version = "0.41", features = ["bundled-sqlcipher"] }
+sqlite-vec = "0.1.9"

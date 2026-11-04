@@ -164,7 +164,11 @@ const LICENCES_OK: &[&str] = &[
 /// File-level copyleft: allowed, and reported so it stays visible.
 const LICENCES_NOTED: &[&str] = &["MPL-2.0"];
 /// Named exceptions (Product/Security/Supply-Chain.md): package name and why.
-const LICENCE_EXCEPTIONS: &[(&str, &str)] = &[];
+const LICENCE_EXCEPTIONS: &[(&str, &str)] = &[(
+    "sqlcipher-src",
+    "SQLCipher (BSD-3-Clause) with SQLite (public-domain blessing) and libtomcrypt (WTFPL): all permissive; \
+     a named exception on Supply-Chain",
+)];
 
 fn metadata(root: &Path) -> Result<Value, String> {
     let out = Command::new("cargo")
