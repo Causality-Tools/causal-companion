@@ -304,6 +304,9 @@ version = "0.1.0"
 [[package]]
 name = "cc-catalogue"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "cc-cli"
