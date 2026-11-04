@@ -14,3 +14,5 @@ workspace = true
 serde_json.workspace = true
 cc-core = { path = "../core" }
 cc-tools = { path = "../tools" }
+cc-approvals = { path = "../approvals" }
+cc-catalogue = { path = "../catalogue" }

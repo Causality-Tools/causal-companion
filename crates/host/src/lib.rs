@@ -15,6 +15,7 @@
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Harness/Agent-Loop.md ("The
 //! core and the host", "Streaming").
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +23,9 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Instant;
 
+use cc_approvals::{Approval, ApprovalClass, ApprovalError, CallHash};
+use cc_catalogue::Catalogued;
+use cc_core::{Answer, ToolClass};
 use cc_core::{
     Ceiling, Effect, EffectId, EffectResult, Failure, Frame, HandleBook, Meter, ModelReply, Next,
     Outcome, Role, Run, RunInput, RunLog, StepRecord, Turn,
@@ -90,12 +94,18 @@ impl<F: Future + Unpin> Future for UntilCancelled<'_, F> {
     }
 }
 
-type Pending<'a> = Pin<Box<dyn Future<Output = EffectResult> + Send + 'a>>;
+/// One performed effect, and for an allowed ask the signed approval the tool will need.
+struct Performed {
+    result: EffectResult,
+    approval: Option<(EffectId, Approval)>,
+}
+
+type Pending<'a> = Pin<Box<dyn Future<Output = Performed> + Send + 'a>>;
 
 /// Runs effects side by side, at most `cap` at once, and gives their results in the order asked.
 struct SideBySide<'a> {
     futures: Vec<Option<Pending<'a>>>,
-    results: Vec<Option<EffectResult>>,
+    results: Vec<Option<Performed>>,
     started: usize,
     active: Vec<usize>,
     cap: usize,
@@ -121,7 +131,7 @@ impl<'a> SideBySide<'a> {
 }
 
 impl Future for SideBySide<'_> {
-    type Output = Vec<EffectResult>;
+    type Output = Vec<Performed>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
@@ -184,14 +194,64 @@ pub trait Performer {
 
     /// Runs a tool from the run's closed set. `book` maps the handles in its arguments back to keys.
     /// Approvals are checked here, before the tool runs.
+    ///
+    /// For a tool whose class asks, `approval` is the signed approval the person gave for exactly
+    /// this call; the host has already matched its call hash. The performer checks it with
+    /// `cc_approvals::Approvals::check` (signature, run, expiry, single use) before the tool runs, and
+    /// refuses on any doubt.
     fn tool(
         &self,
         call: ToolCall,
         book: &HandleBook,
+        approval: Option<&Approval>,
     ) -> impl Future<Output = Result<ToolResult, Failure>> + Send;
+
+    /// Asks the person before a tool whose class asks: an approval card, or for class C the native
+    /// dialog. A yes comes back as a signed approval for this exact call. With nobody to ask, as in
+    /// the headless command, the answer is [`Asked::NoApprover`], and the run stops needing approval.
+    fn ask(&self, request: AskRequest) -> impl Future<Output = Asked> + Send {
+        let _ = request;
+        async { Asked::NoApprover }
+    }
 
     /// Keeps a work-graph step. A failure to keep it ends the run: nothing is lost silently.
     fn record(&self, step: &StepRecord) -> Result<(), Failure>;
+}
+
+/// What an approval card or dialog asks about.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AskRequest {
+    pub id: EffectId,
+    pub tool: String,
+    pub args: Value,
+    pub class: ApprovalClass,
+    /// The plain action and the exact arguments, as the card shows them.
+    pub words: String,
+    /// The hash an approval must bind to.
+    pub call: CallHash,
+}
+
+/// The person's answer to an ask.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked {
+    Allowed(Approval),
+    Refused(String),
+    NoApprover,
+}
+
+fn approval_class(c: ToolClass) -> ApprovalClass {
+    match c {
+        ToolClass::A => ApprovalClass::A,
+        ToolClass::B => ApprovalClass::B,
+        ToolClass::C => ApprovalClass::C,
+    }
+}
+
+fn refused(id: EffectId, e: ApprovalError) -> EffectResult {
+    EffectResult::Failed {
+        id,
+        failure: e.entry().into(),
+    }
 }
 
 /// Drives runs. Holds no state between runs.
@@ -253,6 +313,8 @@ impl Host {
         let mut log = RunLog::new(input.clone());
         let mut run = Run::start(input);
         let mut done: u32 = 0;
+        // Approvals the person gave this run, by the ask that got them; each is handed out once.
+        let mut approvals: BTreeMap<EffectId, Approval> = BTreeMap::new();
         let outcome = 'run: loop {
             if cancel.is_cancelled() {
                 break Outcome::Stopped { effects_done: done };
@@ -305,7 +367,16 @@ impl Host {
                 let book = run.book();
                 let pending: Vec<Pending<'_>> = calls
                     .into_iter()
-                    .filter_map(|e| perform(e, performer, book, &sink))
+                    .filter_map(|e| {
+                        let approval = match e {
+                            Effect::Tool {
+                                approval: Some(ask),
+                                ..
+                            } => Some(approvals.remove(ask)),
+                            _ => None,
+                        };
+                        perform(e, approval, performer, book, &sink)
+                    })
                     .collect();
                 let together = SideBySide::new(pending, self.in_flight);
                 match (UntilCancelled {
@@ -314,9 +385,17 @@ impl Host {
                 })
                 .await
                 {
-                    Some(results) => {
+                    Some(performed) => {
                         done += n;
-                        results
+                        performed
+                            .into_iter()
+                            .map(|p| {
+                                if let Some((ask, approval)) = p.approval {
+                                    approvals.insert(ask, approval);
+                                }
+                                p.result
+                            })
+                            .collect()
                     }
                     None => break 'run Outcome::Stopped { effects_done: done },
                 }
@@ -334,8 +413,10 @@ impl Host {
 }
 
 /// The future that performs one model or tool effect and meters it.
+/// `approval` is set for a tool effect that names an ask: the approval that ask got, if any.
 fn perform<'a, P, F>(
     effect: &'a Effect,
+    approval: Option<Option<Approval>>,
     performer: &'a P,
     book: &'a HandleBook,
     frames: &'a Mutex<&mut F>,
@@ -344,6 +425,10 @@ where
     P: Performer + Sync,
     F: FnMut(Frame) + Send,
 {
+    let done = |result: EffectResult| Performed {
+        result,
+        approval: None,
+    };
     match effect {
         Effect::Model {
             id,
@@ -370,13 +455,13 @@ where
                         });
                     }
                 };
-                match performer.model(call, &mut sink).await {
+                done(match performer.model(call, &mut sink).await {
                     Ok(mut reply) => {
                         reply.meter = metered(reply.meter, 1, t0);
                         EffectResult::Model { id, reply }
                     }
                     Err(failure) => EffectResult::Failed { id, failure },
-                }
+                })
             }))
         }
         Effect::Tool { id, name, args, .. } => {
@@ -386,24 +471,70 @@ where
                 args: args.clone(),
             };
             let id = *id;
+            // A tool that needed an approval runs only with the one given for exactly this call.
+            let approval = match approval {
+                None => None,
+                Some(None) => {
+                    return Some(Box::pin(async move {
+                        done(refused(id, ApprovalError::CheckFailed))
+                    }));
+                }
+                Some(Some(a)) if a.call != call.hash() => {
+                    return Some(Box::pin(async move {
+                        done(refused(id, ApprovalError::WrongCall))
+                    }));
+                }
+                Some(Some(a)) => Some(a),
+            };
             Some(Box::pin(async move {
                 let t0 = Instant::now();
-                match performer.tool(call, book).await {
+                done(match performer.tool(call, book, approval.as_ref()).await {
                     Ok(mut output) => {
                         output.meter = metered(output.meter, 0, t0);
                         EffectResult::Tool { id, output }
                     }
                     Err(failure) => EffectResult::Failed { id, failure },
-                }
+                })
             }))
         }
-        // No approver yet: every ask is answered as unattended, so the run stops needing approval.
-        Effect::Ask { id, .. } => {
+        Effect::Ask {
+            id,
+            tool,
+            args,
+            class,
+            words,
+        } => {
             let id = *id;
-            Some(Box::pin(async move {
-                EffectResult::Asked {
+            let request = AskRequest {
+                id,
+                tool: tool.clone(),
+                args: args.clone(),
+                class: approval_class(*class),
+                words: words.clone(),
+                call: ToolCall {
                     id,
-                    answer: cc_core::Answer::Unattended,
+                    name: tool.clone(),
+                    args: args.clone(),
+                }
+                .hash(),
+            };
+            Some(Box::pin(async move {
+                match performer.ask(request).await {
+                    Asked::Allowed(approval) => Performed {
+                        result: EffectResult::Asked {
+                            id,
+                            answer: Answer::Allowed,
+                        },
+                        approval: Some((id, approval)),
+                    },
+                    Asked::Refused(words) => done(EffectResult::Asked {
+                        id,
+                        answer: Answer::Refused { words },
+                    }),
+                    Asked::NoApprover => done(EffectResult::Asked {
+                        id,
+                        answer: Answer::Unattended,
+                    }),
                 }
             }))
         }

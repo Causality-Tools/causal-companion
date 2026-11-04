@@ -4,13 +4,14 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 
+use cc_approvals::{Approval, Approvals, LIFETIME_MILLIS, SigningKey};
 use cc_core::{
     Ending, Failure, Frame, HandleBook, HandleKind, Material, Meter, ModelReply, Outcome, RunInput,
     StepRecord, TaskKind, replay,
 };
 use cc_tools::{ToolCall, ToolResult};
 
-use crate::{Cancel, Host, ModelCall, Performer, TokenSink};
+use crate::{AskRequest, Asked, Cancel, Host, ModelCall, Performer, TokenSink};
 
 fn block_on<F: Future>(f: F) -> F::Output {
     struct Unpark(std::thread::Thread);
@@ -74,7 +75,12 @@ impl Performer for Scripted {
         })
     }
 
-    async fn tool(&self, call: ToolCall, _book: &HandleBook) -> Result<ToolResult, Failure> {
+    async fn tool(
+        &self,
+        call: ToolCall,
+        _book: &HandleBook,
+        _approval: Option<&Approval>,
+    ) -> Result<ToolResult, Failure> {
         Err(Failure {
             problem: "tools/unknown-tool".into(),
             message: format!("No tool called {}.", call.name),
@@ -291,7 +297,12 @@ impl Performer for Overlapping {
         })
     }
 
-    async fn tool(&self, _call: ToolCall, _book: &HandleBook) -> Result<ToolResult, Failure> {
+    async fn tool(
+        &self,
+        _call: ToolCall,
+        _book: &HandleBook,
+        _approval: Option<&Approval>,
+    ) -> Result<ToolResult, Failure> {
         use std::sync::atomic::Ordering::SeqCst;
         let now = self.in_flight.fetch_add(1, SeqCst) + 1;
         self.most.fetch_max(now, SeqCst);
@@ -348,4 +359,194 @@ fn a_rounds_calls_run_side_by_side_within_the_cap() {
     );
     let (most, _) = most_in_flight(Host::with_in_flight(1));
     assert_eq!(most, 1);
+}
+
+/// A performer with an approver: it grants real signed approvals and checks them before a tool runs.
+struct Approving {
+    replies: Mutex<Vec<String>>,
+    approvals: Mutex<Approvals>,
+    /// What the approver does: allow, refuse, or allow a different call (a forged approval).
+    mode: &'static str,
+    ran: Mutex<Vec<String>>,
+    asked: Mutex<Vec<AskRequest>>,
+}
+
+const NOW: u64 = 1_800_000_000_000;
+
+impl Approving {
+    fn new(mode: &'static str, replies: &[&str]) -> Self {
+        let mut r: Vec<String> = replies.iter().map(|s| s.to_string()).collect();
+        r.reverse();
+        Approving {
+            replies: Mutex::new(r),
+            approvals: Mutex::new(Approvals::new(SigningKey::new([3; 32]))),
+            mode,
+            ran: Mutex::new(Vec::new()),
+            asked: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl Performer for Approving {
+    async fn model(&self, _call: ModelCall, _tokens: TokenSink<'_>) -> Result<ModelReply, Failure> {
+        let text = self
+            .replies
+            .lock()
+            .map(|mut r| r.pop())
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        Ok(ModelReply {
+            text,
+            meter: Meter::default(),
+        })
+    }
+
+    async fn tool(
+        &self,
+        call: ToolCall,
+        _book: &HandleBook,
+        approval: Option<&Approval>,
+    ) -> Result<ToolResult, Failure> {
+        let denied = |words: &str| Failure {
+            problem: "approvals/refused".into(),
+            message: words.into(),
+            next_step: String::new(),
+        };
+        let Some(approval) = approval else {
+            return Err(denied("no approval"));
+        };
+        let checked = self.approvals.lock().map_err(|_| denied("lock"))?.check(
+            approval,
+            "run-1",
+            &call.hash(),
+            NOW,
+        );
+        checked.map_err(|_| denied("bad approval"))?;
+        if let Ok(mut r) = self.ran.lock() {
+            r.push(call.name.clone());
+        }
+        Ok(ToolResult {
+            text: "{0} the report".into(),
+            shown: vec![cc_core::Shown {
+                kind: HandleKind::Evidence,
+                key: "web-1:0-20".into(),
+            }],
+            meter: Meter::default(),
+        })
+    }
+
+    async fn ask(&self, request: AskRequest) -> Asked {
+        if let Ok(mut a) = self.asked.lock() {
+            a.push(request.clone());
+        }
+        let Ok(mut approvals) = self.approvals.lock() else {
+            return Asked::Refused("The approver is unavailable.".into());
+        };
+        match self.mode {
+            "allow" => {
+                Asked::Allowed(approvals.grant("run-1", &request.call, NOW + LIFETIME_MILLIS))
+            }
+            "forge" => {
+                let other = ToolCall {
+                    id: request.id,
+                    name: request.tool.clone(),
+                    args: serde_json::json!({"query": "something else"}),
+                }
+                .hash();
+                Asked::Allowed(approvals.grant("run-1", &other, NOW + LIFETIME_MILLIS))
+            }
+            _ => Asked::Refused("Not now.".into()),
+        }
+    }
+
+    fn record(&self, _step: &StepRecord) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
+const SEARCH: &str = r#"{"step":"call_tools","calls":[{"name":"web_search","args":{"query":"supplier news"},"why":"see what was reported"}]}"#;
+const FROM_WEB: &str = r#"{"step":"final_answer","claims":[{"text":"It was reported.","cites":["ev_2"]}],"caveats":[]}"#;
+
+fn asking_input() -> RunInput {
+    let mut i = input();
+    i.limits.plan = false;
+    i.tools = vec![cc_core::ToolOffer {
+        name: "web_search".into(),
+        description: "Searches the web.".into(),
+        schema: serde_json::json!({
+            "type": "object",
+            "properties": { "query": { "type": "string" } },
+            "required": ["query"],
+            "additionalProperties": false
+        }),
+        class: cc_core::ToolClass::B,
+    }];
+    i
+}
+
+#[test]
+fn an_allowed_call_runs_with_its_signed_approval_checked() {
+    let p = Approving::new("allow", &[SEARCH, FROM_WEB]);
+    let mut frames = Vec::new();
+    let outcome = block_on(Host::new().run(asking_input(), &p, |f| frames.push(f), &Cancel::new()));
+    assert!(
+        matches!(outcome, Outcome::Delivered { ref verification, .. } if verification.verified)
+    );
+    assert_eq!(
+        p.ran.lock().map(|r| r.clone()).unwrap_or_default(),
+        ["web_search"]
+    );
+    let asked = p.asked.lock().map(|a| a.clone()).unwrap_or_default();
+    assert_eq!(asked[0].class, cc_approvals::ApprovalClass::B);
+    assert!(
+        frames
+            .iter()
+            .any(|f| matches!(f, Frame::ApprovalNeeded { tool, .. } if tool == "web_search"))
+    );
+}
+
+#[test]
+fn an_approval_for_another_call_is_refused_before_the_tool_runs() {
+    let p = Approving::new("forge", &[SEARCH, FROM_WEB, FROM_WEB]);
+    let (outcome, _, log) = {
+        let mut frames = Vec::new();
+        let (o, l) = block_on(Host::new().run_logged(
+            asking_input(),
+            &p,
+            |f| frames.push(f),
+            &Cancel::new(),
+        ));
+        (o, frames, l)
+    };
+    assert!(p.ran.lock().map(|r| r.is_empty()).unwrap_or(false));
+    let refusal = log.turns.iter().flat_map(|t| t.results.iter()).any(|r| {
+        matches!(r, cc_core::EffectResult::Failed { failure, .. } if failure.problem == "approvals/wrong-call")
+    });
+    assert!(refusal);
+    assert!(matches!(outcome, Outcome::Delivered { ref dropped, .. } if dropped.len() == 1));
+}
+
+#[test]
+fn with_no_approver_the_run_ends_needing_approval() {
+    let p = Scripted::new(vec![Ok(SEARCH.into())]);
+    let (outcome, frames, _) = run(&p, asking_input(), &Cancel::new());
+    assert!(matches!(outcome, Outcome::NeedsApproval { ref tool, .. } if tool == "web_search"));
+    assert!(matches!(
+        frames.last(),
+        Some(Frame::Ended {
+            ending: Ending::NeedsApproval,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_refused_call_does_not_run_and_the_run_goes_on() {
+    let p = Approving::new("refuse", &[SEARCH, GOOD]);
+    let outcome = block_on(Host::new().run(asking_input(), &p, |_f| {}, &Cancel::new()));
+    assert!(p.ran.lock().map(|r| r.is_empty()).unwrap_or(false));
+    assert!(
+        matches!(outcome, Outcome::Delivered { ref verification, .. } if verification.verified)
+    );
 }
