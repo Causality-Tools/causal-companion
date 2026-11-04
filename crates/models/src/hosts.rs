@@ -1,0 +1,342 @@
+//! The host registry (S010): the model hosts the person added and what each model measured, kept in
+//! the person's file through the store's SQL surface. Adding a host also allows it in the egress
+//! gateway, by exact host and port; removing one never touches the models on it.
+
+use crate::{
+    Abilities, HostConfig, ModelsError, OllamaClient, Pool, Probe, is_remote_model, probe,
+};
+use cc_egress::{Gateway, HostPort};
+use cc_store::{Migrations, PersonStore, Val};
+use serde::{Deserialize, Serialize};
+
+/// The tables this crate owns in the person's file. Append a step; never edit one.
+pub const MIGRATIONS: Migrations = (
+    "models",
+    &["CREATE TABLE model_host (
+            id TEXT PRIMARY KEY CHECK (length(trim(id)) > 0),
+            base_url TEXT NOT NULL UNIQUE,
+            trusted_for_private INTEGER NOT NULL DEFAULT 0,
+            plain_http_accepted INTEGER NOT NULL DEFAULT 0,
+            ollama_version TEXT,
+            added_at INTEGER NOT NULL
+        );
+        CREATE TABLE model_measure (
+            host_id TEXT NOT NULL REFERENCES model_host(id) ON DELETE CASCADE,
+            model TEXT NOT NULL,
+            digest TEXT NOT NULL,
+            ollama_version TEXT NOT NULL,
+            abilities TEXT NOT NULL,
+            notes TEXT NOT NULL,
+            measured_at INTEGER NOT NULL,
+            PRIMARY KEY (host_id, model, digest, ollama_version)
+        );"],
+);
+
+/// A model on a host, as the person sees it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelView {
+    pub name: String,
+    pub size: u64,
+    pub digest: String,
+    pub loaded: bool,
+    /// The latest measurement for this digest on this Ollama version, if probed.
+    pub abilities: Option<Abilities>,
+}
+
+/// A host, as the person sees it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostView {
+    pub id: String,
+    pub base_url: String,
+    pub trusted_for_private: bool,
+    pub version: Option<String>,
+    pub models: Vec<ModelView>,
+    /// Why the host could not be read just now, in plain words.
+    pub problem: Option<String>,
+}
+
+/// A short stable id from a host's address: `localhost-11434`, `100-79-174-118-31434`.
+pub fn host_id_for(url: &str) -> Result<String, ModelsError> {
+    let hp = HostPort::from_url(url)?;
+    let host: String = hp
+        .host
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    Ok(format!("{host}-{}", hp.port))
+}
+
+/// The risk of plain HTTP to this address, when the app cannot tell it is on this machine or a
+/// private network (Product/Models/Model-Hosts.md, Adding a host): `None` for HTTPS, this machine,
+/// private and tailnet addresses, and local names.
+pub fn plain_http_risk(url: &str) -> Result<Option<ModelsError>, ModelsError> {
+    let hp = HostPort::from_url(url)?;
+    if url.trim().to_ascii_lowercase().starts_with("https://") || hp.is_loopback() {
+        return Ok(None);
+    }
+    let private = match hp.ip() {
+        Some(_) => hp.is_private_network(),
+        None => {
+            !hp.host.contains('.')
+                || [".local", ".lan", ".internal", ".home.arpa", ".ts.net"]
+                    .iter()
+                    .any(|s| hp.host.ends_with(s))
+        }
+    };
+    Ok((!private).then(|| ModelsError::PlainHttpRisk {
+        address: hp.to_string(),
+    }))
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// The registry over the person's file and the gateway.
+pub struct Hosts<'s> {
+    store: &'s PersonStore,
+    gateway: Gateway,
+}
+
+impl<'s> Hosts<'s> {
+    /// Opens the registry, running this crate's migrations, and allows every saved host in the
+    /// gateway.
+    pub fn open(store: &'s PersonStore, gateway: Gateway) -> Result<Self, ModelsError> {
+        store.migrate(MIGRATIONS)?;
+        let hosts = Self { store, gateway };
+        for c in hosts.configs()? {
+            hosts.gateway.allow_model_host(c.host_port()?);
+        }
+        Ok(hosts)
+    }
+
+    /// Every saved host, in the order added.
+    pub fn configs(&self) -> Result<Vec<HostConfig>, ModelsError> {
+        let rows = self.store.db().rows(
+            "SELECT id, base_url, trusted_for_private FROM model_host ORDER BY added_at, id",
+            &[],
+        )?;
+        rows.iter()
+            .map(|r| {
+                Ok(HostConfig {
+                    id: r.text(0)?.to_string(),
+                    base_url: r.text(1)?.to_string(),
+                    trusted_for_private: r.bool(2)?,
+                })
+            })
+            .collect()
+    }
+
+    pub fn config(&self, id: &str) -> Result<HostConfig, ModelsError> {
+        self.configs()?
+            .into_iter()
+            .find(|c| c.id == id)
+            .ok_or_else(|| ModelsError::NoSuchHost { id: id.to_string() })
+    }
+
+    /// A client for a saved host.
+    pub fn client(&self, id: &str) -> Result<OllamaClient, ModelsError> {
+        Ok(OllamaClient::new(self.gateway.clone(), self.config(id)?))
+    }
+
+    /// Adds a host by its address: checks it is Ollama and new enough, lists its models, and
+    /// allows it in the gateway. Plain HTTP the app cannot place on a private network is refused
+    /// with [`ModelsError::PlainHttpRisk`] unless `accept_plain_http` (the person's yes).
+    pub async fn add(&self, url: &str, accept_plain_http: bool) -> Result<HostView, ModelsError> {
+        let base_url = url.trim().trim_end_matches('/').to_string();
+        let risk = plain_http_risk(&base_url)?;
+        if let Some(risk) = risk.clone()
+            && !accept_plain_http
+        {
+            return Err(risk);
+        }
+        let hp = HostPort::from_url(&base_url)?;
+        let config = HostConfig {
+            id: host_id_for(&base_url)?,
+            base_url: base_url.clone(),
+            trusted_for_private: hp.is_loopback(),
+        };
+        let known = self.configs()?.iter().any(|c| c.base_url == base_url);
+        self.gateway.allow_model_host(hp.clone());
+        let client = OllamaClient::new(self.gateway.clone(), config.clone());
+        let version = match client.check_version().await {
+            Ok(v) => v,
+            Err(e) => {
+                if !known {
+                    self.gateway.remove_model_host(&hp);
+                }
+                return Err(e);
+            }
+        };
+        self.store.db().exec(
+            "INSERT INTO model_host (id, base_url, trusted_for_private, plain_http_accepted, ollama_version, added_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET ollama_version = excluded.ollama_version",
+            &[
+                Val::from(&config.id),
+                Val::from(&base_url),
+                Val::from(config.trusted_for_private),
+                Val::from(risk.is_some()),
+                Val::from(&version),
+                Val::Int(now_secs()),
+            ],
+        )?;
+        Ok(self.view(&client, &config).await)
+    }
+
+    /// Every host with its models now and their measurements. A host that cannot be read is
+    /// listed with the problem, never left out.
+    pub async fn list(&self) -> Result<Vec<HostView>, ModelsError> {
+        let mut out = Vec::new();
+        for c in self.configs()? {
+            let client = OllamaClient::new(self.gateway.clone(), c.clone());
+            out.push(self.view(&client, &c).await);
+        }
+        Ok(out)
+    }
+
+    /// Removes a host and its measurements, and stops allowing it. Models on it are untouched.
+    pub fn remove(&self, id: &str) -> Result<(), ModelsError> {
+        let c = self.config(id)?;
+        let db = self.store.db();
+        db.exec(
+            "DELETE FROM model_measure WHERE host_id = ?1",
+            &[Val::from(id)],
+        )?;
+        db.exec("DELETE FROM model_host WHERE id = ?1", &[Val::from(id)])?;
+        self.gateway.remove_model_host(&c.host_port()?);
+        Ok(())
+    }
+
+    /// Measures a model on a host and stores the result by host, model, digest and version.
+    pub async fn probe(&self, id: &str, model: &str) -> Result<Probe, ModelsError> {
+        let client = self.client(id)?;
+        let version = client.check_version().await?;
+        let digest = client
+            .tags()
+            .await?
+            .into_iter()
+            .find(|m| m.name == model)
+            .map(|m| m.digest)
+            .ok_or_else(|| ModelsError::ModelMissing {
+                model: model.to_string(),
+                host: id.to_string(),
+            })?;
+        let found = probe(&client, model).await?;
+        let abilities = serde_json::to_string(&found.abilities).unwrap_or_default();
+        self.store.db().exec(
+            "INSERT OR REPLACE INTO model_measure (host_id, model, digest, ollama_version, abilities, notes, measured_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            &[
+                Val::from(id),
+                Val::from(model),
+                Val::from(&digest),
+                Val::from(&version),
+                Val::from(abilities),
+                Val::from(found.notes.join("\n")),
+                Val::Int(now_secs()),
+            ],
+        )?;
+        Ok(found)
+    }
+
+    /// Whether a model needs a probe: never measured for this digest on this Ollama version.
+    pub fn needs_probe(
+        &self,
+        id: &str,
+        model: &str,
+        digest: &str,
+        version: &str,
+    ) -> Result<bool, ModelsError> {
+        Ok(self.measured(id, model, Some((digest, version)))?.is_none())
+    }
+
+    /// The pool from saved hosts and their latest measurements (no host is contacted).
+    pub fn pool(&self) -> Result<Pool, ModelsError> {
+        let mut pool = Pool::new();
+        for c in self.configs()? {
+            let rows = self.store.db().rows(
+                "SELECT model, abilities FROM model_measure WHERE host_id = ?1 ORDER BY measured_at",
+                &[Val::from(&c.id)],
+            )?;
+            pool.add_host(c.clone());
+            for r in rows {
+                let abilities = serde_json::from_str(r.text(1)?).ok();
+                pool.add_model(&c.id, r.text(0)?, abilities);
+            }
+        }
+        Ok(pool)
+    }
+
+    fn measured(
+        &self,
+        id: &str,
+        model: &str,
+        exact: Option<(&str, &str)>,
+    ) -> Result<Option<Abilities>, ModelsError> {
+        let rows = match exact {
+            Some((digest, version)) => self.store.db().rows(
+                "SELECT abilities FROM model_measure
+                 WHERE host_id = ?1 AND model = ?2 AND digest = ?3 AND ollama_version = ?4",
+                &[
+                    Val::from(id),
+                    Val::from(model),
+                    Val::from(digest),
+                    Val::from(version),
+                ],
+            )?,
+            None => self.store.db().rows(
+                "SELECT abilities FROM model_measure WHERE host_id = ?1 AND model = ?2
+                 ORDER BY measured_at DESC LIMIT 1",
+                &[Val::from(id), Val::from(model)],
+            )?,
+        };
+        Ok(rows
+            .first()
+            .and_then(|r| r.text(0).ok())
+            .and_then(|t| serde_json::from_str(t).ok()))
+    }
+
+    async fn view(&self, client: &OllamaClient, c: &HostConfig) -> HostView {
+        let mut view = HostView {
+            id: c.id.clone(),
+            base_url: c.base_url.clone(),
+            trusted_for_private: c.trusted_for_private,
+            version: None,
+            models: Vec::new(),
+            problem: None,
+        };
+        let read = async {
+            let version = client.check_version().await?;
+            let tags = client.tags().await?;
+            let loaded: Vec<String> = client
+                .ps()
+                .await
+                .map(|p| p.into_iter().map(|m| m.name).collect())
+                .unwrap_or_default();
+            Ok::<_, ModelsError>((version, tags, loaded))
+        };
+        match read.await {
+            Ok((version, tags, loaded)) => {
+                for m in tags.into_iter().filter(|m| !is_remote_model(&m.name)) {
+                    let abilities = self
+                        .measured(&c.id, &m.name, Some((&m.digest, &version)))
+                        .ok()
+                        .flatten();
+                    view.models.push(ModelView {
+                        loaded: loaded.contains(&m.name),
+                        name: m.name,
+                        size: m.size,
+                        digest: m.digest,
+                        abilities,
+                    });
+                }
+                view.version = Some(version);
+            }
+            Err(e) => view.problem = Some(e.to_string()),
+        }
+        view
+    }
+}

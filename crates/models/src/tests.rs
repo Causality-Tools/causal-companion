@@ -274,6 +274,30 @@ async fn a_host_that_falls_silent_is_stopped_and_named() {
     assert_eq!(err.entry().problem, "models/timed-out");
 }
 
+#[test]
+fn plain_http_outside_a_private_network_needs_a_yes() {
+    for safe in [
+        "http://localhost:11434",
+        "http://127.0.0.1:11434",
+        "http://100.79.174.118:31434",
+        "http://192.168.1.20:11434",
+        "http://spark-2:11434",
+        "http://spark.tail1234.ts.net:11434",
+        "https://models.example.org",
+    ] {
+        assert!(plain_http_risk(safe).unwrap().is_none(), "{safe}");
+    }
+    let risk = plain_http_risk("http://models.example.org:11434")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        risk.to_string(),
+        "models.example.org:11434 is reached over plain HTTP, and the app cannot tell it is on your private network. \
+         Ollama has no sign-in and its traffic is not encrypted, so anyone along the way could read or use it. \
+         Add it only if it is on a network you trust, such as Tailscale or your own LAN, and confirm to add it anyway."
+    );
+}
+
 // ---- S012 the probe ----
 
 fn script_probe(stub: &StubServer, tool_ok: bool) {
@@ -311,4 +335,90 @@ async fn the_probe_measures_thinking_schemas_tools_context_and_speed() {
         "{:?}",
         p.notes
     );
+}
+
+// ---- S010 the host registry ----
+
+fn person() -> (cc_store::testing::TempDir, cc_store::PersonStore) {
+    let t = cc_store::testing::TempDir::new("models-hosts").unwrap();
+    let dir = cc_store::DataDir::new(t.path().join("data"));
+    let store = cc_store::PersonStore::open(&dir, &cc_store::Key::generate(), &[7; 32]).unwrap();
+    (t, store)
+}
+
+#[tokio::test]
+async fn a_host_is_added_listed_probed_routed_and_removed() {
+    let stub = StubServer::ollama("stub:1b").await.unwrap();
+    let (_t, store) = person();
+    let (log, _) = OutboundLog::memory();
+    let gw = Gateway::new(EgressConfig::default(), log).unwrap();
+    let hosts = Hosts::open(&store, gw.clone()).unwrap();
+
+    let view = hosts.add(&stub.url(), false).await.unwrap();
+    assert_eq!(view.version.as_deref(), Some("0.40.13"));
+    assert_eq!(view.models[0].name, "stub:1b");
+    assert!(view.models[0].loaded);
+    assert!(
+        view.trusted_for_private,
+        "this machine is trusted for Private"
+    );
+    assert!(gw.config().model_hosts.contains(&stub.host_port()));
+    assert_eq!(
+        hosts.pool().unwrap().route(Role::Planner),
+        None,
+        "nothing measured yet"
+    );
+
+    script_probe(&stub, false);
+    let p = hosts.probe(&view.id, "stub:1b").await.unwrap();
+    assert!(!p.abilities.tool_calls);
+    assert!(
+        !hosts
+            .needs_probe(&view.id, "stub:1b", "sha256:0123456789abcdef", "0.40.13")
+            .unwrap()
+    );
+    assert!(
+        hosts
+            .needs_probe(&view.id, "stub:1b", "sha256:changed", "0.40.13")
+            .unwrap()
+    );
+    let listed = hosts.list().await.unwrap();
+    assert!(listed[0].models[0].abilities.is_some());
+    let (host, model) = hosts.pool().unwrap().route(Role::Planner).unwrap();
+    assert_eq!(
+        (host.id.as_str(), model.as_str()),
+        (view.id.as_str(), "stub:1b")
+    );
+
+    // A reopened registry allows saved hosts again.
+    let gw2 = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    Hosts::open(&store, gw2.clone()).unwrap();
+    assert!(gw2.config().model_hosts.contains(&stub.host_port()));
+
+    hosts.remove(&view.id).unwrap();
+    assert!(hosts.configs().unwrap().is_empty());
+    assert!(!gw.config().model_hosts.contains(&stub.host_port()));
+    assert_eq!(
+        hosts.remove(&view.id).unwrap_err().to_string(),
+        format!(
+            "There is no model host called {}. List your hosts to see their names.",
+            view.id
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_host_that_fails_its_checks_is_not_kept_or_allowed() {
+    let stub = StubServer::ollama("stub:1b").await.unwrap();
+    stub.respond_json("/api/version", 200, &json!({"version": "0.3.0"}));
+    let (_t, store) = person();
+    let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let hosts = Hosts::open(&store, gw.clone()).unwrap();
+    let err = hosts.add(&stub.url(), false).await.unwrap_err();
+    assert_eq!(err.entry().problem, "models/version-too-old");
+    assert!(hosts.configs().unwrap().is_empty());
+    assert!(gw.config().model_hosts.is_empty());
+
+    let err = hosts.add("http://8.8.8.8:11434", false).await.unwrap_err();
+    assert_eq!(err.entry().problem, "models/plain-http-risk");
 }

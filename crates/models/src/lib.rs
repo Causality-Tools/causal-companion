@@ -8,11 +8,13 @@
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Models/Model-Hosts.md.
 
 mod error;
+mod hosts;
 mod pool;
 mod probe;
 pub mod schema;
 
 pub use error::ModelsError;
+pub use hosts::{HostView, Hosts, MIGRATIONS, ModelView, host_id_for, plain_http_risk};
 pub use pool::{Abilities, MIN_READING_CONTEXT, Pool, Role, is_remote_model};
 pub use probe::{Probe, probe};
 
