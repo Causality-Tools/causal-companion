@@ -103,16 +103,33 @@ async fn a_redirect_is_checked_again_and_refused_into_the_private_network() {
     let err = gw
         .send(OutboundRequest::get(
             format!("{}/start", stub.url()),
-            Purpose::Download,
+            Purpose::ModelCall,
         ))
         .await
         .unwrap_err();
-    assert!(matches!(err, EgressError::PrivateAddress { .. }), "{err:?}");
+    assert!(matches!(err, EgressError::NotAModelHost { .. }), "{err:?}");
     let entries = sink.entries();
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].decision, Decision::Allowed);
     assert_eq!(entries[1].decision, Decision::Blocked);
     assert_eq!(entries[1].host, "10.0.0.5:80");
+}
+
+/// Every hop of a redirect goes through `admit_and_log` (above); here, the hop a public page
+/// would make into a model host on this machine.
+#[tokio::test]
+async fn a_redirect_from_a_public_page_to_a_model_host_is_refused() {
+    let stub = StubServer::start().await.unwrap();
+    stub.respond("/api/tags", 200, "application/json", "{}");
+    let (gw, sink) = gateway(Mode::WebOn, vec![stub.host_port()]);
+    let hop = OutboundRequest::get(format!("{}/api/tags", stub.url()), Purpose::PageRead);
+    let err = gw.admit_and_log(&hop, &stub.host_port()).await.unwrap_err();
+    assert!(matches!(err, EgressError::PrivateAddress { .. }), "{err:?}");
+    assert_eq!(sink.entries()[0].decision, Decision::Blocked);
+    // And the same call as a page read, start to finish, never reaches it.
+    let err = gw.send(hop).await.unwrap_err();
+    assert!(matches!(err, EgressError::PrivateAddress { .. }), "{err:?}");
+    assert!(stub.requests().is_empty());
 }
 
 #[tokio::test]

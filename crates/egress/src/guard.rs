@@ -54,7 +54,8 @@ pub fn admit(
         }),
         // Search and page reads need Web search on.
         (Mode::Standard, Purpose::Search | Purpose::PageRead) => Err(blocked()),
-        (_, _) if model_host => Ok(Admission::ModelHost),
+        // A model host is the exception for model calls only: a page, a download or a redirect
+        // must reach a public address, so a public page cannot send a call into a model host.
         (_, _) => Ok(Admission::NeedsPublic),
     }
 }
@@ -152,6 +153,11 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
         return is_public_v4(v4);
     }
     let s = ip.segments();
+    // IPv4-translated ::ffff:0:a.b.c.d (SIIT) embeds an IPv4 address: judge it as that address.
+    if s[..4] == [0, 0, 0, 0] && s[4] == 0xffff && s[5] == 0 {
+        let v4 = Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8);
+        return is_public_v4(v4);
+    }
     // 6to4 embeds an IPv4 address: it must be public too.
     if s[0] == 0x2002 {
         let v4 = Ipv4Addr::new((s[1] >> 8) as u8, s[1] as u8, (s[2] >> 8) as u8, s[2] as u8);
@@ -164,7 +170,8 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
         || (s[0] & 0xfe00) == 0xfc00
         || (s[0] & 0xffc0) == 0xfe80
         || (s[0] & 0xffc0) == 0xfec0
-        // Documentation 2001:db8::/32, Teredo 2001::/32, NAT64 64:ff9b::/96.
+        // Documentation 2001:db8::/32, Teredo 2001::/32, NAT64 64:ff9b::/96 and the local-use
+        // NAT64 64:ff9b:1::/48 (both inside 64:ff9b::/32): the IPv4 address inside is unknown.
         || (s[0] == 0x2001 && (s[1] == 0x0db8 || s[1] == 0))
         || (s[0] == 0x64 && s[1] == 0xff9b)
         // IPv4-compatible ::a.b.c.d (deprecated).
@@ -187,6 +194,7 @@ mod tests {
             "1.1.1.1",
             "2606:4700:4700::1111",
             "::ffff:8.8.8.8",
+            "::ffff:0:808:808",
         ] {
             assert!(is_public(ip(public)), "{public}");
         }
@@ -196,7 +204,7 @@ mod tests {
             "172.16.0.1",
             "192.168.1.1",
             "169.254.169.254",
-            "100.79.174.118",
+            "100.64.0.7",
             "0.0.0.0",
             "255.255.255.255",
             "224.0.0.1",
@@ -211,6 +219,10 @@ mod tests {
             "2002:7f00:1::",
             "64:ff9b::a00:1",
             "2001:db8::1",
+            "::ffff:0:7f00:1",
+            "::ffff:0:a00:1",
+            "64:ff9b:1::a00:1",
+            "64:ff9b:1::808:808",
         ] {
             assert!(!is_public(ip(private)), "{private}");
         }
@@ -229,13 +241,13 @@ mod tests {
 
     #[test]
     fn offline_allows_only_a_model_call_to_a_model_host_on_this_machine() {
-        let c = cfg(Mode::Offline, &["localhost:11434", "100.79.174.118:31434"]);
+        let c = cfg(Mode::Offline, &["localhost:11434", "100.64.0.7:31434"]);
         assert_eq!(
             admit(&c, Purpose::ModelCall, &hp("localhost:11434")),
             Ok(Admission::ModelHost)
         );
         assert!(matches!(
-            admit(&c, Purpose::ModelCall, &hp("100.79.174.118:31434")),
+            admit(&c, Purpose::ModelCall, &hp("100.64.0.7:31434")),
             Err(EgressError::BlockedByMode { .. })
         ));
         assert!(matches!(
@@ -246,14 +258,14 @@ mod tests {
 
     #[test]
     fn standard_allows_model_hosts_updates_and_downloads_but_not_the_web() {
-        let c = cfg(Mode::Standard, &["100.79.174.118:31434"]);
+        let c = cfg(Mode::Standard, &["100.64.0.7:31434"]);
         assert_eq!(
-            admit(&c, Purpose::ModelCall, &hp("100.79.174.118:31434")),
+            admit(&c, Purpose::ModelCall, &hp("100.64.0.7:31434")),
             Ok(Admission::ModelHost)
         );
         // Exact host and port: another port on the same host is not a model host.
         assert!(matches!(
-            admit(&c, Purpose::ModelCall, &hp("100.79.174.118:22")),
+            admit(&c, Purpose::ModelCall, &hp("100.64.0.7:22")),
             Err(EgressError::NotAModelHost { .. })
         ));
         assert_eq!(
@@ -270,6 +282,27 @@ mod tests {
                 Err(EgressError::BlockedByMode { .. })
             ));
         }
+    }
+
+    #[test]
+    fn a_model_host_is_the_exception_for_model_calls_only() {
+        let c = cfg(Mode::WebOn, &["localhost:11434"]);
+        for p in [
+            Purpose::PageRead,
+            Purpose::Search,
+            Purpose::Download,
+            Purpose::UpdateCheck,
+        ] {
+            assert_eq!(
+                admit(&c, p, &hp("localhost:11434")),
+                Ok(Admission::NeedsPublic),
+                "{p:?}"
+            );
+        }
+        assert_eq!(
+            admit(&c, Purpose::ModelCall, &hp("localhost:11434")),
+            Ok(Admission::ModelHost)
+        );
     }
 
     #[test]
