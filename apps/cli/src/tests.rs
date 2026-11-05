@@ -443,7 +443,7 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
         "\nSources\n[1] 01-exhibition-plan.md, characters ",
         ": \"holds delegated authority to set and change the opening date\"\n",
         "\nCaveats\n- Left out because nothing read backs it (it cited a source the run was never shown): The lens was damaged.\n",
-        "\nVerified: each of the 2 claims cites a source the run was shown.\n",
+        "\nVerified: each of the 2 claims cites a source the run was shown.\nWarnings\n- Claim 1 names Helen Okafor, but none of the sources it cites mentions that name.\n",
         "Done. One claim was left out because nothing read backs it; it is listed as a caveat.\n",
     ] {
         assert!(out.contains(words), "missing {words:?} in:\n{out}");
@@ -470,6 +470,64 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
         "01-exhibition-plan.md"
     );
     assert_eq!(answer["verified"], true);
+    assert!(
+        !lines.iter().any(|l| l["frame"]["frame"] == "token"),
+        "no token frames without --tokens"
+    );
+    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let r = harness(
+        &["ask", "Demo", "Who decided?", "--json", "--tokens"],
+        &kc,
+        Some(&t),
+    );
+    let lines = json_lines(&r.out);
+    assert!(
+        lines.iter().any(|l| l["frame"]["frame"] == "token"),
+        "tokens when asked"
+    );
+
+    // Draft: a Word file of the last answer, every claim anchored and standing when read back.
+    let file = t.0.join("answer.docx");
+    let r = harness(
+        &[
+            "draft",
+            "Demo",
+            "--last-answer",
+            "--out",
+            &file.display().to_string(),
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        format!(
+            "Drafted \"Who decided?\": 2 claims, each anchored to its sources (1 source span), and 1 caveat.\nWritten to {}\n",
+            file.display()
+        )
+    );
+    let bytes = std::fs::read(&file).expect("the file");
+    let anchors = cc_office::read_anchors(&bytes).expect("anchors");
+    assert_eq!(anchors.len(), 2);
+    assert!(
+        anchors
+            .iter()
+            .all(|a| matches!(a, cc_office::AnchorState::Standing { .. }))
+    );
+    let text = cc_office::docx_text(&bytes).expect("text");
+    for words in [
+        "Who decided?",
+        "Helen Okafor decided the opening date. [1]",
+        "Caveats",
+        "Left out because nothing read backs it",
+        "Sources",
+        "[1] 01-exhibition-plan.md, characters ",
+    ] {
+        assert!(text.contains(words), "missing {words:?} in:\n{text}");
+    }
 }
 
 const EXTRACTED: &str = r#"{"entities":[
@@ -625,6 +683,22 @@ fn with_no_chat_model_map_skips_extraction_and_says_so() {
         ),
         "{}",
         r.out
+    );
+    let out = t.0.join("a.docx").display().to_string();
+    let r = harness(
+        &["draft", "Demo", "--last-answer", "--out", &out],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert_eq!(
+        r.err,
+        "The project Demo has no answer to draft from yet.\nAsk it a question first; its answer is kept for drafting.\n"
+    );
+    let r = harness(&["draft", "Demo", "--out", &out], &kc, Some(&t));
+    assert_eq!(
+        r.err,
+        "Say what to draft from.\nAdd --last-answer to draft the project's last answer.\n"
     );
     let r = harness(&["ask", "Demo", "Who decided?"], &kc, Some(&t));
     assert_eq!(r.code, EXIT_FAILED);

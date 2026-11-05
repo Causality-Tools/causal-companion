@@ -39,6 +39,7 @@ futures-util.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "time", "sync"] }
 
 [dev-dependencies]
+cc-office = { path = "../../crates/office" }
 cc-egress = { path = "../../crates/egress", features = ["test-support"] }
 cc-keychain = { path = "../../crates/keychain", features = ["mock"] }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "time"] }

@@ -298,3 +298,79 @@ fn the_kind_of_model_follows_what_its_host_declares() {
         ModelKind::Other(caps(&["vision"]))
     );
 }
+
+#[test]
+fn a_span_a_tool_showed_resolves_to_its_document_text_with_one_number() {
+    let t = TempDir::new("app-span").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.new_project("Demo", &demo_folder()).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let store = app.open_project(&entry.id).expect("store");
+    let doc = cc_ingest::doc_id("01-exhibition-plan.md");
+    let mut book = cc_core::HandleBook::new();
+    let span = book.mint(cc_core::HandleKind::Evidence, &format!("span:{doc}:2:39"));
+    let gone = book.mint(
+        cc_core::HandleKind::Evidence,
+        &format!("span:{doc}:2:999999"),
+    );
+    let claim = |text: &str, cites: Vec<cc_core::Handle>| cc_core::Claim {
+        text: text.into(),
+        cites,
+    };
+    let delivery = cc_core::Delivery::Answer {
+        claims: vec![
+            claim(
+                "The plan names the exhibition.",
+                vec![span.clone(), span.clone()],
+            ),
+            claim("So does its title.", vec![span.clone(), gone]),
+        ],
+        caveats: vec![],
+    };
+    let cited = work::resolve(&store, &book, &delivery).expect("resolved");
+    let c = &cited[0].citations;
+    assert_eq!(c.len(), 1, "one span, listed once under its claim");
+    assert_eq!(c[0].number, 1);
+    assert_eq!(c[0].document, "01-exhibition-plan.md");
+    assert_eq!((c[0].start, c[0].end), (2, 39));
+    assert_eq!(c[0].snippet, "Lanterns of the Estuary: exhibition p");
+    assert_eq!(
+        cited[1].citations.len(),
+        1,
+        "a span past the text's end is left out"
+    );
+    assert_eq!(
+        cited[1].citations[0].number, 1,
+        "the same span keeps its number"
+    );
+
+    let report = AnswerReport {
+        run: "ask-1".into(),
+        question: "What is planned?".into(),
+        claims: cited,
+        caveats: vec!["Nothing read says when.".into()],
+        verified: true,
+        supported: 2,
+        unsupported: 0,
+        verdict: String::new(),
+        warnings: vec![],
+        reading: String::new(),
+    };
+    let (draft, unanchored) = answer_draft(&report, "harness 0.1.0");
+    assert_eq!(unanchored, 0);
+    let bytes = cc_office::write_docx(&draft, None).expect("written");
+    let anchors = cc_office::read_anchors(&bytes).expect("read back");
+    assert_eq!(anchors.len(), 2);
+    assert!(
+        anchors
+            .iter()
+            .all(|a| matches!(a, cc_office::AnchorState::Standing { .. }))
+    );
+}

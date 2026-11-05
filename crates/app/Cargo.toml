@@ -22,9 +22,11 @@ cc-host = { path = "../host" }
 cc-ingest = { path = "../ingest" }
 cc-keychain = { path = "../keychain" }
 cc-models = { path = "../models" }
+cc-office = { path = "../office" }
 cc-store = { path = "../store" }
 cc-tools = { path = "../tools" }
 futures-util.workspace = true
+hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

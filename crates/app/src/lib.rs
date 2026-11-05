@@ -84,6 +84,8 @@ pub enum AppError {
     NotAFolder(PathBuf),
     #[error("the project {0} has no folder to map")]
     NoFolder(String),
+    #[error("the project {0} has no answer to draft from yet")]
+    NoLastAnswer(String),
     #[error(transparent)]
     Keychain(#[from] KeychainError),
     #[error(transparent)]
@@ -142,6 +144,11 @@ impl Catalogued for AppError {
                 "app/no-folder",
                 format!("The project {name} has no folder to map."),
                 "Make a new project with its folder.",
+            ),
+            AppError::NoLastAnswer(name) => Entry::new(
+                "app/no-last-answer",
+                format!("The project {name} has no answer to draft from yet."),
+                "Ask it a question first; its answer is kept for drafting.",
             ),
             AppError::Keychain(e) => e.entry(),
             AppError::Store(e) => e.entry(),
@@ -557,10 +564,10 @@ pub fn folder(store: &ProjectStore) -> Result<Option<PathBuf>> {
     }
 }
 
-mod work;
+pub(crate) mod work;
 pub use work::{
-    AnswerReport, Asked, Citation, CitedClaim, EXTRACT_CTX, ExtractStep, Extraction, ExtractionRan,
-    Routed, Routes, book_of, pool_role,
+    AnswerReport, Asked, Citation, CitedClaim, Drafted, EXTRACT_CTX, ExtractStep, Extraction,
+    ExtractionRan, Routed, Routes, answer_draft, book_of, pool_role,
 };
 
 #[cfg(test)]

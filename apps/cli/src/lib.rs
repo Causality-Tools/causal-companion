@@ -55,6 +55,9 @@ struct Args {
     /// Print JSON lines, one object per line, for scripts.
     #[arg(long, global = true)]
     json: bool,
+    /// With --json, also print each streamed model token as a frame.
+    #[arg(long, global = true)]
+    tokens: bool,
     /// The data folder to read (default: the app's own).
     #[arg(long, global = true, value_name = "FOLDER")]
     data_dir: Option<PathBuf>,
@@ -92,6 +95,20 @@ enum Action {
         project: String,
         /// The question.
         question: String,
+    },
+    /// Draft a Word document: each claim anchored to its sources, then the caveats and sources.
+    Draft {
+        /// The project's name or id.
+        project: String,
+        /// Draft from the project's last answer (the only source for now).
+        #[arg(long)]
+        last_answer: bool,
+        /// Where to write the .docx file.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+        /// A Word template (.dotx or .docx) whose styles the draft takes.
+        #[arg(long, value_name = "FILE")]
+        template: Option<PathBuf>,
     },
 }
 
@@ -145,6 +162,12 @@ pub enum HarnessError {
     AmbiguousProject { name: String, ids: Vec<String> },
     #[error("could not start the work: {0}")]
     Runtime(String),
+    #[error("nothing named to draft from")]
+    NothingToDraft,
+    #[error("the template {path} could not be read: {why}")]
+    TemplateUnread { path: PathBuf, why: String },
+    #[error("{path} could not be written: {why}")]
+    NotWritten { path: PathBuf, why: String },
     #[error(transparent)]
     Keychain(#[from] KeychainError),
     #[error(transparent)]
@@ -180,6 +203,21 @@ impl Catalogued for HarnessError {
                 "harness/ambiguous-project",
                 format!("More than one project is called {name}."),
                 format!("Name it by its id instead: {}.", ids.join(", ")),
+            ),
+            HarnessError::NothingToDraft => Entry::new(
+                "harness/nothing-to-draft",
+                "Say what to draft from.",
+                "Add --last-answer to draft the project's last answer.",
+            ),
+            HarnessError::TemplateUnread { path, why } => Entry::new(
+                "harness/template-unread",
+                format!("The template {} could not be read ({why}).", path.display()),
+                "Check the path, or leave --template out to use the plain style.",
+            ),
+            HarnessError::NotWritten { path, why } => Entry::new(
+                "harness/not-written",
+                format!("{} could not be written ({why}).", path.display()),
+                "Check the folder exists and you can write to it, then try again.",
             ),
             HarnessError::Runtime(why) => Entry::new(
                 "harness/runtime",
@@ -330,6 +368,14 @@ enum Line {
     },
     Answer {
         answer: AnswerReport,
+    },
+    Drafted {
+        file: String,
+        title: String,
+        claims: usize,
+        sources: usize,
+        caveats: usize,
+        unanchored: usize,
     },
     Error {
         problem: &'static str,
@@ -513,6 +559,28 @@ impl Line {
             Line::Asking { project, question } => format!("Asking {project}: {question}"),
             Line::Frame { frame, model } => frame_words(frame, model.as_deref()),
             Line::Answer { answer } => answer_words(answer),
+            Line::Drafted {
+                file,
+                title,
+                claims,
+                sources,
+                caveats,
+                unanchored,
+            } => {
+                let mut s = format!(
+                    "Drafted \"{title}\": {}, each anchored to its sources ({}), and {}.\nWritten to {file}",
+                    plural(*claims, "claim", "claims"),
+                    plural(*sources, "source span", "source spans"),
+                    plural(*caveats, "caveat", "caveats")
+                );
+                if *unanchored > 0 {
+                    s.push_str(&format!(
+                        "\n{} could not be anchored, because their sources are gone; they are listed as caveats.",
+                        plural(*unanchored, "claim", "claims")
+                    ));
+                }
+                s
+            }
             Line::Error {
                 message, next_step, ..
             } => format!("{message}\n{next_step}"),
@@ -592,7 +660,14 @@ fn answer_words(a: &AnswerReport) -> String {
             s.push_str(&format!("- {c}\n"));
         }
     }
-    s.push_str(&format!("\n{}\n{}", a.verdict, a.reading));
+    s.push_str(&format!("\n{}\n", a.verdict));
+    if !a.warnings.is_empty() {
+        s.push_str("Warnings\n");
+        for w in &a.warnings {
+            s.push_str(&format!("- {w}\n"));
+        }
+    }
+    s.push_str(&a.reading);
     s
 }
 
@@ -896,7 +971,39 @@ fn perform(
                 project: p.name.clone(),
                 question: question.clone(),
             });
-            return ask(&app, &p, question, say);
+            return ask(&app, &p, question, args.json && args.tokens, say);
+        }
+        Action::Draft {
+            project,
+            last_answer,
+            out,
+            template,
+        } => {
+            if !*last_answer {
+                return Err(HarnessError::NothingToDraft);
+            }
+            let p = find(&app, project)?;
+            let template = match template {
+                Some(t) => Some(std::fs::read(t).map_err(|e| HarnessError::TemplateUnread {
+                    path: t.clone(),
+                    why: e.to_string(),
+                })?),
+                None => None,
+            };
+            let harness = format!("harness {}", env!("CARGO_PKG_VERSION"));
+            let d = app.draft_last_answer(&p, template.as_deref(), &harness)?;
+            std::fs::write(out, &d.bytes).map_err(|e| HarnessError::NotWritten {
+                path: out.clone(),
+                why: e.to_string(),
+            })?;
+            say(Line::Drafted {
+                file: out.display().to_string(),
+                title: d.title,
+                claims: d.claims,
+                sources: d.sources,
+                caveats: d.caveats,
+                unanchored: d.unanchored,
+            });
         }
     }
     Ok(EXIT_OK)
@@ -907,6 +1014,7 @@ fn ask(
     app: &App,
     p: &ProjectEntry,
     question: &str,
+    tokens: bool,
     say: &mut dyn FnMut(Line),
 ) -> Result<u8, HarnessError> {
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -932,6 +1040,9 @@ fn ask(
     );
     let printing = async {
         while let Some(frame) = rx.recv().await {
+            if !tokens && matches!(frame, Frame::Token { .. }) {
+                continue;
+            }
             let model = match &frame {
                 Frame::StepStarted { role, .. } => model_of(*role),
                 _ => None,

@@ -135,6 +135,10 @@ pub struct AnswerReport {
     pub unsupported: usize,
     /// The verdict in a sentence.
     pub verdict: String,
+    /// Warnings beside the verdict, in the verifier's words, each naming its claim (such as a name
+    /// the claim's sources never mention). They never change `verified`.
+    #[serde(default)]
+    pub warnings: Vec<String>,
     /// What was read, in a sentence.
     pub reading: String,
 }
@@ -345,6 +349,11 @@ impl App {
                     supported: verification.supported(),
                     unsupported: verification.unsupported(),
                     verdict: verdict(verification.verified, verification.supported()),
+                    warnings: verification
+                        .warnings
+                        .iter()
+                        .map(|w| w.words.clone())
+                        .collect(),
                     reading: reading.words(),
                 };
                 save_last_answer(&store, &report)?;
@@ -366,6 +375,100 @@ impl App {
             .first()
             .and_then(|r| r.text(0).ok())
             .and_then(|t| serde_json::from_str(t).ok()))
+    }
+}
+
+/// A Word file drafted from an answer, and what went into it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Drafted {
+    pub bytes: Vec<u8>,
+    pub title: String,
+    pub run: String,
+    pub claims: usize,
+    /// Distinct source spans the claims stand on.
+    pub sources: usize,
+    pub caveats: usize,
+    /// Claims with no source span left to anchor them, moved to the caveats.
+    pub unanchored: usize,
+}
+
+/// The office draft of an answer: its question as the title, each claim anchored to its source spans
+/// (the document's name, the span in characters and a SHA-256 of the span's text), then the caveats.
+/// A claim whose sources could not be found is not anchored: it is moved to the caveats, saying so.
+/// Returns the draft and how many claims were moved.
+pub fn answer_draft(answer: &AnswerReport, harness: &str) -> (cc_office::DocumentDraft, usize) {
+    use sha2::{Digest, Sha256};
+    let mut claims = Vec::new();
+    let mut caveats = answer.caveats.clone();
+    let mut unanchored = 0;
+    for c in &answer.claims {
+        let evidence: Vec<cc_office::EvidenceRef> = c
+            .citations
+            .iter()
+            .map(|x| cc_office::EvidenceRef {
+                doc: if x.document.is_empty() {
+                    x.doc_id.clone()
+                } else {
+                    x.document.clone()
+                },
+                start: x.start as u64,
+                end: x.end as u64,
+                snippet_hash: hex::encode(Sha256::digest(x.snippet.trim().as_bytes())),
+            })
+            .collect();
+        if evidence.is_empty() {
+            unanchored += 1;
+            caveats.push(format!(
+                "Not anchored, because its source could not be found again: {}",
+                c.text
+            ));
+        } else {
+            claims.push(cc_office::ClaimInput {
+                text: c.text.clone(),
+                evidence,
+            });
+        }
+    }
+    let draft = cc_office::DocumentDraft::from_answer(
+        answer.question.clone(),
+        &claims,
+        &caveats,
+        Some(answer.run.clone()),
+        Some(harness.to_string()),
+    );
+    (draft, unanchored)
+}
+
+impl App {
+    /// A Word file of the project's last answer, on `template` when one is given.
+    pub fn draft_last_answer(
+        &self,
+        project: &ProjectEntry,
+        template: Option<&[u8]>,
+        harness: &str,
+    ) -> Result<Drafted> {
+        let answer = self
+            .last_answer(project)?
+            .ok_or_else(|| AppError::NoLastAnswer(project.name.clone()))?;
+        let (draft, unanchored) = answer_draft(&answer, harness);
+        let bytes =
+            cc_office::write_docx(&draft, template).map_err(|e| AppError::Work(e.entry()))?;
+        let mut spans: Vec<usize> = answer
+            .claims
+            .iter()
+            .flat_map(|c| c.citations.iter().map(|x| x.number))
+            .collect();
+        spans.sort_unstable();
+        spans.dedup();
+        Ok(Drafted {
+            bytes,
+            title: answer.question.clone(),
+            run: answer.run.clone(),
+            claims: answer.claims.len() - unanchored,
+            sources: spans.len(),
+            caveats: answer.caveats.len() + unanchored,
+            unanchored,
+        })
     }
 }
 
@@ -416,9 +519,42 @@ pub fn book_of(log: &RunLog) -> HandleBook {
 const SPANS_PER_CITE: usize = 2;
 const SPANS_PER_NODE: usize = 1;
 
+/// A span key a tool showed, `span:<doc_id>:<start>:<end>` (characters of the parsed text).
+fn span_key(key: &str) -> Option<(&str, usize, usize)> {
+    let rest = key.strip_prefix("span:")?;
+    let mut parts = rest.rsplitn(3, ':');
+    let end = parts.next()?.parse().ok()?;
+    let start = parts.next()?.parse().ok()?;
+    let doc = parts.next()?;
+    (!doc.is_empty() && start <= end).then_some((doc, start, end))
+}
+
+/// A span of a document's parsed text as evidence, or none when the document or the span is gone.
+fn span_of(
+    store: &ProjectStore,
+    doc_id: &str,
+    start: usize,
+    end: usize,
+) -> Result<Option<cc_graph::Evidence>> {
+    let Some(parsed) = cc_ingest::parsed(store, doc_id)? else {
+        return Ok(None);
+    };
+    let snippet: String = parsed.text.chars().skip(start).take(end - start).collect();
+    if snippet.chars().count() != end - start {
+        return Ok(None);
+    }
+    Ok(Some(cc_graph::Evidence {
+        id: format!("span:{doc_id}:{start}:{end}"),
+        doc_id: doc_id.to_string(),
+        start,
+        end,
+        snippet,
+    }))
+}
+
 /// Each claim's citations resolved through the book to evidence spans in documents. A span keeps one
 /// number throughout the answer, and is listed once under a claim however many of its handles reach it.
-fn resolve(
+pub(crate) fn resolve(
     store: &ProjectStore,
     book: &HandleBook,
     delivery: &Delivery,
@@ -436,33 +572,37 @@ fn resolve(
             let Some((kind, key)) = book.resolve(cite) else {
                 continue;
             };
-            let of = match kind {
-                HandleKind::Evidence => EvidenceOf::Ids(vec![key.to_string()]),
-                HandleKind::Node => EvidenceOf::Node(NodeId::from_stored(key)),
+            let spans: Vec<cc_graph::Evidence> = match kind {
+                HandleKind::Evidence => match span_key(key) {
+                    Some((doc_id, start, end)) => {
+                        span_of(store, doc_id, start, end)?.into_iter().collect()
+                    }
+                    None => graph
+                        .evidence(&EvidenceOf::Ids(vec![key.to_string()]))
+                        .map_err(graph_error)?,
+                },
+                HandleKind::Node => graph
+                    .evidence(&EvidenceOf::Node(NodeId::from_stored(key)))
+                    .map_err(graph_error)?
+                    .into_iter()
+                    .take(SPANS_PER_NODE)
+                    .collect(),
                 HandleKind::Edge => {
                     let mut parts = key.splitn(3, '|');
                     match (parts.next(), parts.next(), parts.next()) {
-                        (Some(f), Some(k), Some(t)) => EvidenceOf::Edge {
-                            from: NodeId::from_stored(f),
-                            kind: k.to_string(),
-                            to: NodeId::from_stored(t),
-                        },
+                        (Some(f), Some(k), Some(t)) => graph
+                            .evidence(&EvidenceOf::Edge {
+                                from: NodeId::from_stored(f),
+                                kind: k.to_string(),
+                                to: NodeId::from_stored(t),
+                            })
+                            .map_err(graph_error)?,
                         _ => continue,
                     }
                 }
                 HandleKind::Page => continue,
             };
-            let most = if kind == HandleKind::Node {
-                SPANS_PER_NODE
-            } else {
-                SPANS_PER_CITE
-            };
-            for ev in graph
-                .evidence(&of)
-                .map_err(graph_error)?
-                .into_iter()
-                .take(most)
-            {
+            for ev in spans.into_iter().take(SPANS_PER_CITE) {
                 let next = numbers.len() + 1;
                 let number = *numbers
                     .entry((ev.doc_id.clone(), ev.start, ev.end))
