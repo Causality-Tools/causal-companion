@@ -25,6 +25,10 @@ use serde_json::{Value, json};
 
 use crate::{ApprovalClass, PAGE_LINES, ToolCall, ToolError, ToolSet, ToolSpec};
 
+mod spans;
+
+use spans::{hit_span, parse_span_key, sentences, span_key};
+
 /// The read tools' names, in the order [`read_tools`] lists them.
 pub const READ_TOOLS: [&str; 8] = [
     "resolve",
@@ -137,7 +141,8 @@ pub fn read_tools() -> Vec<ToolSpec> {
                 "of": {
                     "type": "array", "minItems": 1, "maxItems": 20,
                     "items": { "type": "string", "minLength": 1, "maxLength": 40 },
-                    "description": "Handles you were shown: nodes (N3), links (E2) or quotes (ev_4)."
+                    "description": "Handles you were shown: nodes (N3), links (E2) or quotes (ev_4), \
+                                    including quotes from read_document and search_project."
                 },
                 "page": page_arg()
             }),
@@ -161,7 +166,8 @@ pub fn read_tools() -> Vec<ToolSpec> {
         ),
         spec(
             "read_document",
-            "A project document's text, 20 lines a page.",
+            "A project document's text, 20 lines a page. Each sentence follows its quote handle \
+             (ev_…), which an answer can cite.",
             json!({
                 "path": text_arg(1000, "The document's path in the project folder, such as notes/memo.md."),
                 "page": page_arg()
@@ -170,7 +176,8 @@ pub fn read_tools() -> Vec<ToolSpec> {
         ),
         spec(
             "search_project",
-            "Full-text search over the project's documents: passages best first, each with where it opens.",
+            "Full-text search over the project's documents: the matching sentence of each passage, best \
+             first, after its quote handle (ev_…), which an answer can cite, and where it opens.",
             json!({
                 "query": text_arg(200, "Words to look for; any of them may match."),
                 "page": page_arg()
@@ -378,11 +385,17 @@ fn page_of(starts: &[usize], at: usize) -> usize {
     starts.partition_point(|s| *s <= at).saturating_sub(1) / PAGE_LINES + 1
 }
 
-/// The project's documents by id, and where a place in each opens.
+/// A document's parsed text as characters, and where each shown line starts.
+struct Text {
+    chars: Vec<char>,
+    starts: Vec<usize>,
+}
+
+/// The project's documents by id, their text, and where a place in each opens.
 struct Docs<'a> {
     store: &'a ProjectStore,
     by_id: HashMap<String, Document>,
-    starts: HashMap<String, Vec<usize>>,
+    texts: HashMap<String, Option<Text>>,
 }
 
 impl<'a> Docs<'a> {
@@ -394,8 +407,24 @@ impl<'a> Docs<'a> {
         Ok(Docs {
             store,
             by_id,
-            starts: HashMap::new(),
+            texts: HashMap::new(),
         })
+    }
+
+    /// A listed document's parsed text, read once.
+    fn text(&mut self, doc_id: &str) -> Option<&Text> {
+        if !self.texts.contains_key(doc_id) {
+            let text = cc_ingest::parsed(self.store, doc_id)
+                .ok()
+                .flatten()
+                .filter(|_| self.by_id.contains_key(doc_id))
+                .map(|p| Text {
+                    starts: display_lines(&p.text).into_iter().map(|(s, _)| s).collect(),
+                    chars: p.text.chars().collect(),
+                });
+            self.texts.insert(doc_id.to_string(), text);
+        }
+        self.texts.get(doc_id).and_then(Option::as_ref)
     }
 
     /// Where a span opens, in words the model can act on.
@@ -403,21 +432,20 @@ impl<'a> Docs<'a> {
         let Some(path) = self.by_id.get(doc_id).map(|d| d.path.clone()) else {
             return format!("a document no longer listed, chars {start}–{end}");
         };
-        if !self.starts.contains_key(doc_id) {
-            let starts = cc_ingest::parsed(self.store, doc_id)
-                .ok()
-                .flatten()
-                .map(|p| display_lines(&p.text).into_iter().map(|(s, _)| s).collect())
-                .unwrap_or_default();
-            self.starts.insert(doc_id.to_string(), starts);
-        }
-        match self.starts.get(doc_id).filter(|s| !s.is_empty()) {
-            Some(starts) => format!(
+        match self.text(doc_id).filter(|t| !t.starts.is_empty()) {
+            Some(t) => format!(
                 "{path}, read_document page {}, chars {start}–{end}",
-                page_of(starts, start)
+                page_of(&t.starts, start)
             ),
             None => format!("{path}, chars {start}–{end}"),
         }
+    }
+
+    /// The text of a span key, if it names a span of a document this project lists.
+    fn span(&mut self, key: &str) -> Option<(String, usize, usize, String)> {
+        let (doc, start, end) = parse_span_key(key)?;
+        let text: String = self.text(doc)?.chars.get(start..end)?.iter().collect();
+        Some((doc.to_string(), start, end, text))
     }
 }
 
@@ -841,6 +869,18 @@ impl<'a> Cx<'a> {
                 }
                 Some(HandleKind::Evidence) => {
                     let key = self.key_of("of", text, HandleKind::Evidence)?;
+                    if key.starts_with("span:") {
+                        let (doc, start, end, quote) =
+                            docs.span(&key).ok_or(ToolError::NotInProject)?;
+                        lines.push(Line::text("  ").r(refs.show(HandleKind::Evidence, &key)).t(
+                            format!(
+                                " {}: \"{}\"",
+                                docs.place(&doc, start, end),
+                                flat(&quote, QUOTE)
+                            ),
+                        ));
+                        continue;
+                    }
                     let spans = g
                         .evidence(&EvidenceOf::Ids(vec![key]))
                         .map_err(|e| self.graph_fail(e))?;
@@ -862,21 +902,14 @@ impl<'a> Cx<'a> {
         self.paged(refs, None, lines)
     }
 
-    /// The edge behind a key, read through the neighbourhood of its start; one the map lacks is not
-    /// in this project.
+    /// The edge behind a key; one the map lacks is not in this project.
     fn edge(&self, g: &Graph<'_>, key: &str) -> Result<Edge, ToolError> {
         let mut parts = key.splitn(3, '|');
         let (Some(from), Some(kind), Some(to)) = (parts.next(), parts.next(), parts.next()) else {
             return Err(ToolError::NotInProject);
         };
-        let walked = g
-            .neighbourhood(&NodeId::from_stored(from), &[kind], usize::MAX)
-            .map_err(|e| self.graph_fail(e))?;
-        walked
-            .items
-            .into_iter()
-            .find(|nb| nb.direction == Direction::Out && nb.edge.to.as_str() == to)
-            .map(|nb| nb.edge)
+        g.edge(&NodeId::from_stored(from), kind, &NodeId::from_stored(to))
+            .map_err(|e| self.graph_fail(e))?
             .ok_or(ToolError::NotInProject)
     }
 
@@ -993,36 +1026,26 @@ impl<'a> Cx<'a> {
 
     fn read_document(&self) -> Out {
         let asked = self.need_str("path")?;
-        let want = asked.trim_start_matches("./").replace('\\', "/");
-        let docs = cc_ingest::documents(self.store).map_err(|e| self.fail(&e))?;
-        let doc = match docs.iter().find(|d| d.path == want) {
-            Some(d) => d,
-            None => {
-                let close: Vec<&Document> = docs
-                    .iter()
-                    .filter(|d| d.path.ends_with(&format!("/{want}")))
-                    .collect();
-                match close.as_slice() {
-                    [one] => *one,
-                    [] => {
-                        return self.say(
-                            Refs::default(),
-                            Line::text(format!(
-                                "No document at {asked:?}; try search_project for its words, or codex with op list."
-                            )),
-                        );
-                    }
-                    many => {
-                        let paths: Vec<&str> =
-                            many.iter().take(5).map(|d| d.path.as_str()).collect();
-                        return Err(self.bad(format!(
-                            "{asked:?} could be {}; give the whole path",
-                            paths.join(", ")
-                        )));
-                    }
-                }
+        let found = match cc_ingest::document_by_path(self.store, asked) {
+            Ok(found) => found,
+            Err(cc_ingest::IngestError::AmbiguousPath { matches, .. }) => {
+                let paths: Vec<&str> = matches.iter().take(5).map(String::as_str).collect();
+                return Err(self.bad(format!(
+                    "{asked:?} could be {}; give the whole path",
+                    paths.join(", ")
+                )));
             }
+            Err(e) => return Err(self.fail(&e)),
         };
+        let Some(doc) = found else {
+            return self.say(
+                Refs::default(),
+                Line::text(format!(
+                    "No document at {asked:?}; try search_project for its words, or codex with op list."
+                )),
+            );
+        };
+        let doc = &doc;
         let parsed = cc_ingest::parsed(self.store, &doc.id).map_err(|e| self.fail(&e))?;
         let Some(parsed) = parsed else {
             let why = doc.problem.as_deref().unwrap_or("it has no text");
@@ -1056,8 +1079,28 @@ impl<'a> Cx<'a> {
             doc.path,
             shown.len()
         ));
-        let lines = shown.into_iter().map(|(_, l)| Line::text(l)).collect();
-        self.paged(Refs::default(), Some(header), lines)
+        // Each sentence of a line follows its own quote handle, so a claim can cite exactly the
+        // sentence that states it, and a page stays 20 lines.
+        let mut refs = Refs::default();
+        let lines = shown
+            .into_iter()
+            .map(|(at, l)| {
+                let chars: Vec<char> = l.chars().collect();
+                let mut line = Line::default();
+                for (i, (s, e)) in sentences(&chars).into_iter().enumerate() {
+                    let quote: String = chars.get(s..e).unwrap_or_default().iter().collect();
+                    let key = span_key(&doc.id, at + s, at + e);
+                    if i > 0 {
+                        line = line.t(" ");
+                    }
+                    line = line
+                        .r(refs.show(HandleKind::Evidence, &key))
+                        .t(format!(" {quote}"));
+                }
+                line
+            })
+            .collect();
+        self.paged(refs, Some(header), lines)
     }
 
     fn search_project(&self) -> Out {
@@ -1077,21 +1120,40 @@ impl<'a> Cx<'a> {
         } else {
             ""
         };
+        let terms: Vec<String> = query
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+            .collect();
+        let mut refs = Refs::default();
+        let mut lines = Vec::new();
+        let mut seen = Vec::new();
+        for h in &hits {
+            let chars: Vec<char> = h.chunk.text.chars().collect();
+            let Some((s, e)) = hit_span(&chars, &terms) else {
+                continue;
+            };
+            let (start, end) = (h.chunk.start + s, h.chunk.start + e);
+            let key = span_key(&h.chunk.doc_id, start, end);
+            if seen.contains(&key) {
+                continue;
+            }
+            let quote: String = chars.get(s..e).unwrap_or_default().iter().collect();
+            lines.push(
+                Line::default()
+                    .r(refs.show(HandleKind::Evidence, &key))
+                    .t(format!(
+                        " {}: \"{quote}\"",
+                        docs.place(&h.chunk.doc_id, start, end)
+                    )),
+            );
+            seen.push(key);
+        }
         let header = Line::text(format!(
             "{lead}{} {query:?}, best first:",
-            count(hits.len(), "passage matches", "passages match")
+            count(lines.len(), "passage matches", "passages match")
         ));
-        let lines = hits
-            .iter()
-            .map(|h| {
-                Line::text(format!(
-                    "{}: {}",
-                    docs.place(&h.chunk.doc_id, h.chunk.start, h.chunk.end),
-                    flat(&h.snippet, WRAP)
-                ))
-            })
-            .collect();
-        self.paged(Refs::default(), Some(header), lines)
+        self.paged(refs, Some(header), lines)
     }
 }
 
@@ -1134,7 +1196,7 @@ fn quote_line(refs: &mut Refs, docs: &mut Docs<'_>, ev: &cc_graph::Evidence) -> 
     Line::text("  ")
         .r(refs.show(HandleKind::Evidence, &ev.id))
         .t(format!(
-            " {}: {:?}",
+            " {}: \"{}\"",
             docs.place(&ev.doc_id, ev.start, ev.end),
             flat(&ev.snippet, QUOTE)
         ))

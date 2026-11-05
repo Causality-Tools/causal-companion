@@ -119,6 +119,7 @@ fn fixture(name: &str) -> Fixture {
         )
         .expect("page");
     keys.push("entities/ada-byron.md".into());
+    keys.push("span:".into());
     Fixture {
         _folder: folder,
         _dir: dir,
@@ -156,6 +157,38 @@ impl Fixture {
             Ok((out, _)) => panic!("{name} answered {:?}", out.text),
             Err(e) => e.correction(),
         }
+    }
+
+    /// Every text span shown slices back, from the document's parsed text, to exactly the text written
+    /// after its `{n}`: up to the next `{`, the end of the line, or a closing quote.
+    fn spans_slice_back(&self, out: &ToolOutput) {
+        let mut checked = 0;
+        for (n, shown) in out.shown.iter().enumerate() {
+            let Some(rest) = shown.key.strip_prefix("span:") else {
+                continue;
+            };
+            let mut parts = rest.rsplitn(3, ':');
+            let end: usize = parts.next().expect("end").parse().expect("end");
+            let start: usize = parts.next().expect("start").parse().expect("start");
+            let doc = parts.next().expect("doc");
+            let text = cc_ingest::parsed(&self.store, doc)
+                .expect("parsed")
+                .expect("text")
+                .text;
+            let slice: String = text.chars().skip(start).take(end - start).collect();
+            let marker = format!("{{{n}}} ");
+            let after = &out.text[out.text.find(&marker).expect("named") + marker.len()..];
+            let written = match after.find(": \"") {
+                Some(q) if !after[..q].contains('{') && !after[..q].contains('\n') => {
+                    let quote = &after[q + 3..];
+                    &quote[..quote.find('"').expect("closing quote")]
+                }
+                _ => after.split(['\n', '{']).next().expect("text").trim_end(),
+            };
+            assert_eq!(written, slice, "{}", shown.key);
+            checked += 1;
+        }
+        assert!(checked > 0, "no span shown in {:?}", out.text);
     }
 
     /// Every `{n}` names a shown thing, every shown thing is named, no raw key is written outside
@@ -487,28 +520,40 @@ fn read_document_pages_twenty_lines_at_a_time() {
     let lines: Vec<&str> = out.text.lines().collect();
     assert_eq!(lines.len(), 22);
     assert_eq!(lines[0], "long.md, lines 1–20 of 45:");
-    assert_eq!(lines[1], "Line 1 of the long note.");
-    assert_eq!(lines[20], "Line 20 of the long note.");
+    assert_eq!(lines[1], "{0} Line 1 of the long note.");
+    assert_eq!(lines[20], "{19} Line 20 of the long note.");
     assert_eq!(
         lines[21],
         "Page 1 of 3; call read_document with page 2 for the next."
     );
-    assert!(out.shown.is_empty());
+    assert_eq!(out.shown.len(), 20);
+    assert!(out.shown.iter().all(|s| s.kind == HandleKind::Evidence));
+    fx.spans_slice_back(&out);
     let (out, _) = fx.ok("read_document", json!({"path": "long.md", "page": 3}));
     let lines: Vec<&str> = out.text.lines().collect();
     assert_eq!(lines[0], "long.md, lines 41–45 of 45:");
+    assert_eq!(lines[1], "{0} Line 41 of the long note.");
     assert_eq!(lines.last(), Some(&"Page 3 of 3."));
     assert_eq!(lines.len(), 7);
+    assert_eq!(out.shown.len(), 5, "only this page's spans are shown");
     assert_eq!(
         fx.correction("read_document", json!({"path": "long.md", "page": 4})),
         "read_document: page 4 is past the end; there are 3 pages."
     );
-    let (out, _) = fx.ok("read_document", json!({"path": "memo.md"}));
+    let (out, rendered) = fx.ok("read_document", json!({"path": "memo.md"}));
     assert_eq!(
         out.text,
-        "notes/memo.md, lines 1–5 of 5:\n# Memo\n\nAda Byron decided to delay the launch.\n\n\
-         The parts arrived late from the supplier."
+        "notes/memo.md, lines 1–5 of 5:\n{0} # Memo\n\n{1} Ada Byron decided to delay the launch.\n\n\
+         {2} The parts arrived late from the supplier."
     );
+    let doc = cc_ingest::doc_id("notes/memo.md");
+    assert_eq!(out.shown[1].key, format!("span:{doc}:8:46"));
+    let line = rendered.lines().nth(3).expect("line");
+    assert!(
+        line.starts_with("ev_") && line.ends_with(" Ada Byron decided to delay the launch."),
+        "{rendered}"
+    );
+    fx.spans_slice_back(&out);
     let (out, _) = fx.ok("read_document", json!({"path": "minutes.txt"}));
     assert_eq!(
         out.text,
@@ -517,21 +562,58 @@ fn read_document_pages_twenty_lines_at_a_time() {
 }
 
 #[test]
-fn search_project_finds_passages_and_says_where_each_opens() {
-    let mut fx = fixture("tools-search");
-    let (out, _) = fx.ok("search_project", json!({"query": "supplier"}));
-    let lines: Vec<&str> = out.text.lines().collect();
-    assert_eq!(lines[0], "1 passage matches \"supplier\", best first:");
-    assert!(
-        lines[1].starts_with("notes/memo.md, read_document page 1, chars 0–"),
-        "{}",
-        lines[1]
+fn a_line_of_several_sentences_gives_each_its_own_quote() {
+    let mut fx = fixture("tools-sentences");
+    write(
+        fx._folder.path(),
+        "two.md",
+        "Ada decided. The parts were late, e.g. by rail.\n",
     );
-    assert!(lines[1].contains("[supplier]"), "{}", lines[1]);
+    cc_ingest::map_folder(fx._folder.path(), &fx.store, |_| {}).expect("remap");
+    fx.keys.push(cc_ingest::doc_id("two.md"));
+    let (out, _) = fx.ok("read_document", json!({"path": "two.md"}));
+    assert_eq!(
+        out.text,
+        "two.md, lines 1–1 of 1:\n{0} Ada decided. {1} The parts were late, e.g. by rail."
+    );
+    fx.spans_slice_back(&out);
+}
+
+#[test]
+fn search_project_finds_the_matching_sentence_as_a_citable_quote() {
+    let mut fx = fixture("tools-search");
+    let (out, rendered) = fx.ok("search_project", json!({"query": "supplier"}));
+    let doc = cc_ingest::doc_id("notes/memo.md");
+    assert_eq!(
+        out.text,
+        "1 passage matches \"supplier\", best first:\n\
+         {0} notes/memo.md, read_document page 1, chars 48–89: \"The parts arrived late from the supplier.\""
+    );
+    assert_eq!(
+        out.shown,
+        [Shown {
+            kind: HandleKind::Evidence,
+            key: format!("span:{doc}:48:89")
+        }]
+    );
+    assert!(rendered.contains("ev_1 notes/memo.md"), "{rendered}");
+    fx.spans_slice_back(&out);
+    // The handle a search showed is a quote the evidence tool reads back.
+    let (out, _) = fx.ok("evidence", json!({"of": ["ev_1"]}));
+    assert_eq!(
+        out.text,
+        "  {0} notes/memo.md, read_document page 1, chars 48–89: \"The parts arrived late from the supplier.\""
+    );
     let (out, _) = fx.ok("search_project", json!({"query": "zeppelin"}));
     assert_eq!(
         out.text,
         "Nothing in the documents matches \"zeppelin\"; try other words, or resolve a name."
+    );
+    // A span handle for text this project does not hold is not in this project.
+    fx.book.mint(HandleKind::Evidence, "span:doc_elsewhere:0:5");
+    assert_eq!(
+        fx.call("evidence", json!({"of": ["ev_2"]})),
+        Err(ToolError::NotInProject)
     );
 }
 
