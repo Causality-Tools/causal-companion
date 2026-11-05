@@ -658,7 +658,11 @@ async fn the_same_event_told_four_times_is_joined_and_the_cafe_stays_apart() {
         .edge(&r.linked[0].from, "SAME_AS", &r.linked[0].to)
         .expect("edge")
         .expect("there");
-    assert!(link.reason.as_str().starts_with("judged the same event: "));
+    assert!(
+        link.reason
+            .as_str()
+            .starts_with("judged the same event by the judge: ")
+    );
     assert_eq!(link.evidence_ids.len(), 2, "both sources cited");
     assert!(r.linked.len() <= 3, "a pair already joined is not asked");
 
@@ -695,10 +699,12 @@ async fn an_unsure_judgement_is_listed_and_a_failed_one_is_asked_again() {
                 confidence: 0.6,
             })
         };
+    let all = g.event_pairs(100).expect("pairs").len();
     let r = g.join_events(&unsure, DEFAULT_LINE, 2).await.expect("join");
+    assert!(r.passes > 1, "passes of two pairs until none is left");
     assert_eq!(
         (r.candidates, r.judged, r.linked.len(), r.unsure.len()),
-        (2, 2, 0, 2)
+        (all, all, 0, all)
     );
     assert_eq!(g.identity(&posts[0]).expect("identity").len(), 1);
     let failing =
@@ -709,16 +715,106 @@ async fn an_unsure_judgement_is_listed_and_a_failed_one_is_asked_again() {
                 "Try again.",
             ))
         };
+    let (_t2, s2) = project("events-failing");
+    let g = Graph::new(&s2).expect("graph");
+    tellings(&g);
     let waiting = g.event_pairs(DEFAULT_PAIR_CAP).expect("pairs").len();
     let r = g
         .join_events(&failing, DEFAULT_LINE, 1)
         .await
         .expect("join");
-    assert_eq!(r.failures.len(), 1);
+    assert_eq!(
+        (r.passes, r.failures.len()),
+        (1, 1),
+        "a pass of only failures ends the run"
+    );
     assert!(r.failures[0].ends_with("The model could not be reached."));
     assert_eq!(
         g.event_pairs(DEFAULT_PAIR_CAP).expect("pairs").len(),
         waiting,
         "a pair the judge could not answer is asked again"
     );
+}
+
+#[tokio::test]
+async fn the_mixed_judge_asks_system_one_first_and_the_chat_model_only_when_it_is_unsure() {
+    let (_t, s) = project("events-mixed");
+    let g = Graph::new(&s).expect("graph");
+    let (posts, cafe) = tellings(&g);
+    g.add_node(NewNode::new("EVENT", "storm damage").with_evidence(ev("s2", 0, "damage")))
+        .expect("storm damage");
+    let chat_calls = std::cell::Cell::new(0);
+    let post = |s: &str| s.contains("postpone");
+    let system_one =
+        async |_: &str, a: &str, b: &str| -> std::result::Result<Judgement, cc_catalogue::Entry> {
+            Ok(if post(a) && post(b) {
+                Judgement {
+                    same: true,
+                    confidence: 0.9,
+                }
+            } else if a.contains("cafe") || b.contains("cafe") {
+                Judgement {
+                    same: false,
+                    confidence: 0.95,
+                }
+            } else {
+                Judgement {
+                    same: true,
+                    confidence: 0.6,
+                }
+            })
+        };
+    let chat =
+        async |_: &str, _: &str, _: &str| -> std::result::Result<Judgement, cc_catalogue::Entry> {
+            chat_calls.set(chat_calls.get() + 1);
+            Ok(Judgement {
+                same: false,
+                confidence: 0.9,
+            })
+        };
+    let r = g
+        .join_events_mixed(&system_one, &chat, DEFAULT_LINE, 1)
+        .await
+        .expect("join");
+    assert_eq!(g.identity(&posts[0]).expect("identity").len(), 4, "{r:?}");
+    assert!(!g.identity(&posts[0]).expect("identity").contains(&cafe));
+    assert_eq!(r.by_system_one + r.by_chat, r.judged);
+    assert_eq!(
+        r.by_chat,
+        chat_calls.get(),
+        "the chat model is asked only when System One is unsure"
+    );
+    assert!(r.by_chat > 0 && r.by_system_one > 0);
+    assert!(r.linked.iter().all(|l| {
+        l.reason
+            .starts_with("judged the same event by System One: ")
+    }));
+    let words = DecidedBy::ChatModel {
+        system_one: Some(Judgement {
+            same: true,
+            confidence: 0.6,
+        }),
+    }
+    .words();
+    assert_eq!(
+        words,
+        "the chat model, after System One was unsure (same at 0.60)"
+    );
+    // System One unreachable: every pair goes to the chat model, which says so.
+    let (_t2, s2) = project("events-mixed-down");
+    let g2 = Graph::new(&s2).expect("graph");
+    tellings(&g2);
+    let down =
+        async |_: &str, _: &str, _: &str| -> std::result::Result<Judgement, cc_catalogue::Entry> {
+            Err(cc_catalogue::Entry::new(
+                "models/x",
+                "System One is not running.",
+                "Start it.",
+            ))
+        };
+    let r2 = g2
+        .join_events_mixed(&down, &chat, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    assert_eq!((r2.by_system_one, r2.by_chat), (0, r2.judged));
 }

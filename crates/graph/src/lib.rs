@@ -14,8 +14,8 @@ mod identity;
 mod ontology;
 
 pub use events::{
-    DEFAULT_LINE, DEFAULT_PAIR_CAP, EVENT_QUESTION, EventIdentityReport, EventPair, Judgement,
-    UnsurePair,
+    DEFAULT_LINE, DEFAULT_PAIR_CAP, DecidedBy, EVENT_QUESTION, EventIdentityReport, EventPair,
+    Judgement, MAX_JUDGED_PER_RUN, UnsurePair,
 };
 pub use identity::{IdentityReport, SameAs, Unsure};
 pub use ontology::{BASE_EDGES, BASE_TYPES, Ontology, OverlayError};
@@ -94,6 +94,7 @@ pub const MIGRATIONS: Migrations = (
             judged_at TEXT NOT NULL DEFAULT (datetime('now')),
             PRIMARY KEY (a, b)
         );",
+        "ALTER TABLE graph_identity_judged ADD COLUMN judged_by TEXT;",
     ],
 );
 

@@ -24,6 +24,40 @@ events, and so are an event and its cause or its outcome.";
 pub const DEFAULT_LINE: f64 = 0.8;
 /// The most pairs one pass puts to the judge.
 pub const DEFAULT_PAIR_CAP: usize = 30;
+/// The most pairs one run judges, over all its passes: passes go on until no unjudged candidate is
+/// left or this many have been judged.
+pub const MAX_JUDGED_PER_RUN: usize = 200;
+
+/// Who decided a pair.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DecidedBy {
+    /// The one judge passed to [`Graph::join_events`].
+    Judge,
+    /// The System One decision model, sure enough on its own.
+    SystemOne,
+    /// The chat model, because System One was unsure (its answer given) or could not answer (`None`).
+    ChatModel { system_one: Option<Judgement> },
+}
+
+impl DecidedBy {
+    /// Plain words for a reason or a report.
+    pub fn words(&self) -> String {
+        match self {
+            DecidedBy::Judge => "the judge".into(),
+            DecidedBy::SystemOne => "System One".into(),
+            DecidedBy::ChatModel {
+                system_one: Some(s),
+            } => format!(
+                "the chat model, after System One was unsure ({} at {:.2})",
+                if s.same { "same" } else { "different" },
+                s.confidence
+            ),
+            DecidedBy::ChatModel { system_one: None } => {
+                "the chat model, as System One could not answer".into()
+            }
+        }
+    }
+}
 
 /// A judge's answer: whether the two are the same, and how sure (0 to 1) it is of that answer.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -56,13 +90,20 @@ pub struct UnsurePair {
 /// What one event-identity pass did.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EventIdentityReport {
-    /// Pairs put forward this pass (after the cap, before skipping ones joined meanwhile).
+    /// Pairs put forward over all passes (each pass after its cap, before skipping ones joined meanwhile).
     pub candidates: usize,
     pub judged: usize,
     pub linked: Vec<SameAs>,
     pub unsure: Vec<UnsurePair>,
     /// Pairs the judge could not answer, with its words; they are asked again next time.
     pub failures: Vec<String>,
+    /// Passes run.
+    pub passes: usize,
+    /// Pairs decided by System One alone, and by the chat model (with the mixed judge).
+    pub by_system_one: usize,
+    pub by_chat: usize,
+    /// The run stopped at [`MAX_JUDGED_PER_RUN`] with candidates still waiting.
+    pub stopped_at_cap: bool,
 }
 
 const STOP: &[&str] = &[
@@ -126,6 +167,18 @@ fn rejoins_undone(tx: &cc_store::Tx<'_>, a: &NodeId, b: &NodeId) -> Result<bool>
             &[members],
         )?
         .is_empty())
+}
+
+/// A judgement with its confidence kept between 0 and 1.
+fn clamped(j: Judgement) -> Judgement {
+    Judgement {
+        same: j.same,
+        confidence: if j.confidence.is_finite() {
+            j.confidence.clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+    }
 }
 
 struct EventInfo {
@@ -210,95 +263,166 @@ impl Graph<'_> {
         Ok(pairs)
     }
 
-    /// Puts each candidate pair to `judge` and joins those judged the same above `line`.
+    /// Puts each candidate pair to `judge` and joins those judged the same above `line`, pass after
+    /// pass of at most `cap` pairs, until none is left unjudged or [`MAX_JUDGED_PER_RUN`] are judged.
     pub async fn join_events(
         &self,
         judge: impl AsyncFn(&str, &str, &str) -> std::result::Result<Judgement, Entry>,
         line: f64,
         cap: usize,
     ) -> Result<EventIdentityReport> {
-        let pairs = self.event_pairs(cap)?;
-        let mut report = EventIdentityReport {
-            candidates: pairs.len(),
-            ..EventIdentityReport::default()
-        };
-        for p in pairs {
-            let skip = self.store.db().tx(|tx| -> Result<bool> {
-                Ok(class_in(tx, &p.a)?.contains(&p.b) || rejoins_undone(tx, &p.a, &p.b)?)
-            })?;
-            if skip {
-                continue;
-            }
-            let j = match judge(EVENT_QUESTION, &p.a_summary, &p.b_summary).await {
-                Ok(j) => Judgement {
-                    same: j.same,
-                    confidence: if j.confidence.is_finite() {
-                        j.confidence.clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    },
-                },
-                Err(e) => {
-                    report
-                        .failures
-                        .push(format!("{} / {}: {}", p.a, p.b, e.message));
-                    continue;
+        let judge = &judge;
+        self.join_with(
+            async |q: &str, a: &str, b: &str| judge(q, a, b).await.map(|j| (j, DecidedBy::Judge)),
+            line,
+            cap,
+        )
+        .await
+    }
+
+    /// System One first (ADR 0054): its confident "no" ends a pair as different, its confident "yes"
+    /// (at or above `line`) joins it, and anything in between, or no answer, goes to the chat model,
+    /// whose answer then stands under the same line. Which of them decided is kept with each pair and
+    /// said in each link's reason.
+    pub async fn join_events_mixed(
+        &self,
+        system_one: impl AsyncFn(&str, &str, &str) -> std::result::Result<Judgement, Entry>,
+        chat: impl AsyncFn(&str, &str, &str) -> std::result::Result<Judgement, Entry>,
+        line: f64,
+        cap: usize,
+    ) -> Result<EventIdentityReport> {
+        let (system_one, chat) = (&system_one, &chat);
+        self.join_with(
+            async |q: &str, a: &str, b: &str| {
+                let first = system_one(q, a, b).await.ok().map(clamped);
+                match first {
+                    Some(s) if s.confidence >= line => Ok((s, DecidedBy::SystemOne)),
+                    s => chat(q, a, b)
+                        .await
+                        .map(|c| (c, DecidedBy::ChatModel { system_one: s })),
                 }
-            };
-            report.judged += 1;
-            let (x, y) = ordered(&p.a, &p.b);
-            self.store.db().exec(
-                "INSERT INTO graph_identity_judged (a, b, same, confidence) VALUES (?, ?, ?, ?)
-                 ON CONFLICT (a, b) DO UPDATE SET same = excluded.same, confidence = excluded.confidence,
-                     judged_at = datetime('now')",
-                &[x.into(), y.into(), j.same.into(), j.confidence.into()],
-            )?;
-            if j.confidence < line {
-                report.unsure.push(UnsurePair {
-                    a: p.a.clone(),
-                    b: p.b.clone(),
-                    same: j.same,
-                    confidence: j.confidence,
-                });
-                continue;
+            },
+            line,
+            cap,
+        )
+        .await
+    }
+
+    async fn join_with(
+        &self,
+        judge: impl AsyncFn(&str, &str, &str) -> std::result::Result<(Judgement, DecidedBy), Entry>,
+        line: f64,
+        cap: usize,
+    ) -> Result<EventIdentityReport> {
+        let mut report = EventIdentityReport::default();
+        loop {
+            let left = MAX_JUDGED_PER_RUN.saturating_sub(report.judged);
+            let pairs = self.event_pairs(cap.min(left).max(1))?;
+            if pairs.is_empty() {
+                break;
             }
-            if !j.same {
-                continue;
+            if left == 0 {
+                report.stopped_at_cap = true;
+                break;
             }
-            let mut evidence = self.quotes_for(&p.a)?;
-            evidence.extend(self.quotes_for(&p.b)?);
-            if evidence.is_empty() {
-                report.unsure.push(UnsurePair {
-                    a: p.a.clone(),
-                    b: p.b.clone(),
-                    same: true,
-                    confidence: j.confidence,
-                });
-                continue;
+            report.passes += 1;
+            report.candidates += pairs.len();
+            let judged_before = report.judged;
+            for p in pairs {
+                self.judge_pair(&p, &judge, line, &mut report).await?;
             }
-            let (na, nb) = (
-                self.node(&p.a)?.map(|n| n.name).unwrap_or_default(),
-                self.node(&p.b)?.map(|n| n.name).unwrap_or_default(),
-            );
-            let reason = format!(
-                "judged the same event: \"{na}\" and \"{nb}\" (confidence {:.2}; {})",
-                j.confidence, p.signals
-            );
-            self.add_edge(NewEdge {
-                from: p.a.clone(),
-                kind: "SAME_AS".into(),
-                to: p.b.clone(),
-                reason: Reason::new(reason.clone())?,
-                deterministic: false,
-                evidence,
-            })?;
-            report.linked.push(SameAs {
-                from: p.a,
-                to: p.b,
-                reason,
-            });
+            if report.judged == judged_before {
+                // Only failures this pass: they are asked again next run, not again now.
+                break;
+            }
         }
         Ok(report)
+    }
+
+    async fn judge_pair(
+        &self,
+        p: &EventPair,
+        judge: &impl AsyncFn(&str, &str, &str) -> std::result::Result<(Judgement, DecidedBy), Entry>,
+        line: f64,
+        report: &mut EventIdentityReport,
+    ) -> Result<()> {
+        let skip = self.store.db().tx(|tx| -> Result<bool> {
+            Ok(class_in(tx, &p.a)?.contains(&p.b) || rejoins_undone(tx, &p.a, &p.b)?)
+        })?;
+        if skip {
+            return Ok(());
+        }
+        let (j, by) = match judge(EVENT_QUESTION, &p.a_summary, &p.b_summary).await {
+            Ok((j, by)) => (clamped(j), by),
+            Err(e) => {
+                report
+                    .failures
+                    .push(format!("{} / {}: {}", p.a, p.b, e.message));
+                return Ok(());
+            }
+        };
+        report.judged += 1;
+        match by {
+            DecidedBy::SystemOne => report.by_system_one += 1,
+            DecidedBy::ChatModel { .. } => report.by_chat += 1,
+            DecidedBy::Judge => {}
+        }
+        let (x, y) = ordered(&p.a, &p.b);
+        self.store.db().exec(
+            "INSERT INTO graph_identity_judged (a, b, same, confidence, judged_by) VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT (a, b) DO UPDATE SET same = excluded.same, confidence = excluded.confidence,
+                 judged_by = excluded.judged_by, judged_at = datetime('now')",
+            &[
+                x.into(),
+                y.into(),
+                j.same.into(),
+                j.confidence.into(),
+                by.words().into(),
+            ],
+        )?;
+        let unsure = || UnsurePair {
+            a: p.a.clone(),
+            b: p.b.clone(),
+            same: j.same,
+            confidence: j.confidence,
+        };
+        if j.confidence < line {
+            report.unsure.push(unsure());
+            return Ok(());
+        }
+        if !j.same {
+            return Ok(());
+        }
+        let mut evidence = self.quotes_for(&p.a)?;
+        evidence.extend(self.quotes_for(&p.b)?);
+        if evidence.is_empty() {
+            report.unsure.push(unsure());
+            return Ok(());
+        }
+        let (na, nb) = (
+            self.node(&p.a)?.map(|n| n.name).unwrap_or_default(),
+            self.node(&p.b)?.map(|n| n.name).unwrap_or_default(),
+        );
+        let reason = format!(
+            "judged the same event by {}: \"{na}\" and \"{nb}\" (confidence {:.2}; {})",
+            by.words(),
+            j.confidence,
+            p.signals
+        );
+        self.add_edge(NewEdge {
+            from: p.a.clone(),
+            kind: "SAME_AS".into(),
+            to: p.b.clone(),
+            reason: Reason::new(reason.clone())?,
+            deterministic: false,
+            evidence,
+        })?;
+        report.linked.push(SameAs {
+            from: p.a.clone(),
+            to: p.b.clone(),
+            reason,
+        });
+        Ok(())
     }
 
     /// One quote for a node: its own evidence, else the evidence of its first edge.
@@ -342,7 +466,8 @@ impl Graph<'_> {
                 .store
                 .db()
                 .tx(|tx| canonical_in(tx, &class_in(tx, &node.id)?))?;
-            if !seen.insert(canon.clone()) || canon != node.id {
+            // One event per identity: the node that stands for it.
+            if canon != node.id || !seen.insert(canon.clone()) {
                 continue;
             }
             let walk = self.neighbourhood(&node.id, &[], 12)?;
