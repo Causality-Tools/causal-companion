@@ -90,6 +90,10 @@ pub struct ExtractReport {
     pub drops: BTreeMap<&'static str, usize>,
     /// Parts that failed; each is tried again next time.
     pub failures: Vec<PartFailure>,
+    /// `SAME_AS` links the identity pass made afterwards.
+    pub identities_linked: usize,
+    /// Names that may mean several people, listed for the person to decide.
+    pub identities_unsure: usize,
 }
 
 impl ExtractReport {
@@ -103,6 +107,8 @@ impl ExtractReport {
             *self.drops.entry(k).or_insert(0) += v;
         }
         self.failures.extend(other.failures);
+        self.identities_linked += other.identities_linked;
+        self.identities_unsure = other.identities_unsure;
     }
 }
 
@@ -279,6 +285,11 @@ pub async fn extract_document(
     let version = prompt_version(ontology);
     let schema = extraction_schema_for(ontology);
     let before = graph.stats()?;
+    // An event the passage gives no date for takes its document's own date, marked as inferred.
+    let doc_date = cc_ingest::documents(store)?
+        .into_iter()
+        .find(|d| d.id == doc_id)
+        .and_then(|d| d.date);
     let all = parts(&parsed.text, &chunks);
     let mut report = ExtractReport::default();
     for (i, part) in all.iter().enumerate() {
@@ -296,7 +307,13 @@ pub async fn extract_document(
                 Ok(raw) => {
                     let (nodes, edges, mut drops) = validate(&raw, &passage, ontology);
                     let (n, e) = (nodes.len(), edges.len());
-                    for node in nodes {
+                    for mut node in nodes {
+                        if node.kind == "EVENT"
+                            && node.occurred_at.is_none()
+                            && let Some(d) = &doc_date
+                        {
+                            node = node.date_from_document(d.clone());
+                        }
                         graph.add_node(node)?;
                     }
                     for edge in edges {
@@ -348,6 +365,9 @@ pub async fn extract_document(
             total: all.len(),
         });
     }
+    let identity = graph.link_identities()?;
+    report.identities_linked = identity.linked.len();
+    report.identities_unsure = identity.unsure.len();
     let after = graph.stats()?;
     report.nodes_added = after.nodes - before.nodes;
     report.edges_added = after.edges - before.edges;

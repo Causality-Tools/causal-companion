@@ -5,6 +5,7 @@ Rules:
 - Every thing has a type from the list you are given, a name as the passage writes it, and a quote: words copied exactly from the passage that show it. A thing with no quote is left out.
 - Every link joins two things you recorded, by their names. It has a type from the list you are given, a reason in your own words saying why the link holds, and a quote copied exactly from the passage that supports it.
 - Copy quotes character for character. Keep them short: the fewest words that show the point.
+- When the passage calls the same person, body or thing by another name (a title such as "the Chair", a short form, initials), give those other names in `aliases`, copied exactly from the passage, and use the main name everywhere else.
 
 Events:
 - Record each thing that happened or will happen as an EVENT: a decision, a meeting, a failure, a delivery, an inspection, a change of date, a start or a finish. Name it for what happened, such as "postponement of the launch" or "failure of the pump", not for a heading.

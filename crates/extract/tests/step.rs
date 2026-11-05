@@ -133,3 +133,23 @@ fn a_missing_document_says_so() {
         "The document doc_nothing is not in this project, so it could not be mapped. Map the folder again, then try once more."
     );
 }
+
+#[tokio::test]
+async fn an_undated_event_takes_its_documents_date_marked_as_inferred() {
+    let dated = format!("Date: 1 March 2026\n\n{MEMO}");
+    let (_f, _t, store) = mapped(&[("memo.md", dated.as_str())]);
+    let call =
+        async |_: &str, _: &str, _: &Value| -> Result<String, Entry> { Ok(ANSWER.to_string()) };
+    let r = extract_all(&store, &Ontology::base(), &call, |_| {})
+        .await
+        .expect("extract");
+    assert_eq!(r.parts_done, 1);
+    let g = Graph::new(&store).expect("graph");
+    let t = g.timeline(&Default::default(), 10).expect("timeline");
+    assert!(!t.items.is_empty());
+    assert!(
+        t.items
+            .iter()
+            .all(|n| n.occurred_at.as_deref() == Some("2026-03-01") && n.date_inferred)
+    );
+}

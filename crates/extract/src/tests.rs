@@ -130,3 +130,18 @@ fn a_drop_has_its_words() {
         "The model quoted words that are not in the document. It was left out of the map and counted on the document's extraction page."
     );
 }
+
+#[test]
+fn aliases_found_in_the_passage_are_kept_and_others_dropped_and_counted() {
+    let raw = r#"{"entities": [{"type": "PERSON", "name": "Ada Byron", "quote": "Ada Byron",
+        "aliases": ["the Director", "Ms Byron", "ada byron"]}], "relations": []}"#;
+    let text = "Ada Byron, the Director, decided.";
+    let p = Passage {
+        doc_id: "d",
+        start: 0,
+        text,
+    };
+    let (nodes, _, drops) = validate(raw, &p, &Ontology::base());
+    assert_eq!(nodes[0].aliases, ["the Director"]);
+    assert_eq!(count_drops(&drops).get("alias-not-found"), Some(&1));
+}

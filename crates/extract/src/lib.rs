@@ -76,6 +76,7 @@ fn schema(node_type: Value, edge_type: Value) -> Value {
                         "type": node_type,
                         "name": { "type": "string" },
                         "occurred_at": { "type": "string" },
+                        "aliases": { "type": "array", "items": { "type": "string" } },
                         "quote": { "type": "string" }
                     },
                     "required": ["type", "name", "quote"]
@@ -118,6 +119,8 @@ pub enum DropReason {
     Duplicate,
     /// The graph refused it, with its words.
     RefusedByGraph(String),
+    /// Another name for a thing that is not in the passage's text (the thing itself is kept).
+    AliasNotFound,
 }
 
 impl DropReason {
@@ -133,6 +136,7 @@ impl DropReason {
             DropReason::SelfLoop => "self-loop",
             DropReason::Duplicate => "duplicate",
             DropReason::RefusedByGraph(_) => "refused-by-graph",
+            DropReason::AliasNotFound => "alias-not-found",
         }
     }
 }
@@ -174,6 +178,11 @@ impl Catalogued for DropReason {
                 "The model gave the same thing twice.".to_string(),
             ),
             DropReason::RefusedByGraph(why) => ("extract/refused-by-graph", why.clone()),
+            DropReason::AliasNotFound => (
+                "extract/alias-not-found",
+                "The model gave another name for something that is not in the document."
+                    .to_string(),
+            ),
         };
         Entry::new(problem, message, next)
     }
@@ -333,6 +342,22 @@ pub fn validate(
         let mut node = NewNode::new(kind, name.trim()).with_evidence(ev);
         if let Some(when) = text_field(item, "occurred_at").filter(|w| !w.trim().is_empty()) {
             node = node.occurred_at(when.trim());
+        }
+        for alias in item
+            .get("aliases")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|a| !a.trim().is_empty() && normalise(a) != normalise(name))
+        {
+            match find_quote(passage.text, alias) {
+                Some((_, _, words)) => node = node.with_alias(words),
+                None => drops.push(Drop {
+                    item: format!("{name}: \"{alias}\""),
+                    reason: DropReason::AliasNotFound,
+                }),
+            }
         }
         let id = node.id();
         if !seen.insert(id.clone()) {
