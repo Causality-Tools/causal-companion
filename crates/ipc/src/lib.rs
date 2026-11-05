@@ -191,10 +191,15 @@ pub enum TurnFrame {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CitationView {
+    /// The document's id: what `document_text` takes.
     pub doc: String,
     pub start: u32,
     pub end: u32,
     pub snippet: String,
+    /// The document's name as the person knows it (its file name or title), for display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub title: Option<String>,
 }
 
 /// One claim of an answer, its sources, and whether the verifier backed it.

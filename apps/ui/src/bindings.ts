@@ -51,7 +51,7 @@ export type AnswerView = AnswerView_Serialize | AnswerView_Deserialize;
 
 /**  An answer as the thread shows it. */
 export type AnswerView_Deserialize = {
-	claims: ClaimView[],
+	claims: ClaimView_Deserialize[],
 	caveats: string[],
 	verification: VerificationView,
 	/**  What "How this answer was made" shows beyond the claims and the verdict. */
@@ -60,7 +60,7 @@ export type AnswerView_Deserialize = {
 
 /**  An answer as the thread shows it. */
 export type AnswerView_Serialize = {
-	claims: ClaimView[],
+	claims: ClaimView_Serialize[],
 	caveats: string[],
 	verification: VerificationView,
 	/**  What "How this answer was made" shows beyond the claims and the verdict. */
@@ -96,17 +96,44 @@ export type Checked = {
 };
 
 /**  One source of a claim: the document and span it rests on, with the snippet. */
-export type CitationView = {
+export type CitationView = CitationView_Serialize | CitationView_Deserialize;
+
+/**  One source of a claim: the document and span it rests on, with the snippet. */
+export type CitationView_Deserialize = {
+	/**  The document's id: what `document_text` takes. */
 	doc: string,
 	start: number,
 	end: number,
 	snippet: string,
+	/**  The document's name as the person knows it (its file name or title), for display. */
+	title?: string | null,
+};
+
+/**  One source of a claim: the document and span it rests on, with the snippet. */
+export type CitationView_Serialize = {
+	/**  The document's id: what `document_text` takes. */
+	doc: string,
+	start: number,
+	end: number,
+	snippet: string,
+	/**  The document's name as the person knows it (its file name or title), for display. */
+	title?: string,
 };
 
 /**  One claim of an answer, its sources, and whether the verifier backed it. */
-export type ClaimView = {
+export type ClaimView = ClaimView_Serialize | ClaimView_Deserialize;
+
+/**  One claim of an answer, its sources, and whether the verifier backed it. */
+export type ClaimView_Deserialize = {
 	text: string,
-	citations: CitationView[],
+	citations: CitationView_Deserialize[],
+	supported: boolean,
+};
+
+/**  One claim of an answer, its sources, and whether the verifier backed it. */
+export type ClaimView_Serialize = {
+	text: string,
+	citations: CitationView_Serialize[],
 	supported: boolean,
 };
 
@@ -233,7 +260,7 @@ export type GraphEdgeView_Deserialize = {
 	kind: string,
 	reason: string,
 	/**  The quoted spans behind this connection, each openable at its span. */
-	evidence?: CitationView[],
+	evidence?: CitationView_Deserialize[],
 };
 
 /**  An edge in a slice of the graph. Every edge carries its reason. */
@@ -244,7 +271,7 @@ export type GraphEdgeView_Serialize = {
 	kind: string,
 	reason: string,
 	/**  The quoted spans behind this connection, each openable at its span. */
-	evidence?: CitationView[],
+	evidence?: CitationView_Serialize[],
 };
 
 /**  A node in a slice of the graph. */

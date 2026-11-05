@@ -263,6 +263,7 @@ fn citations(graph: &Graph<'_>, ids: &[String]) -> Result<Vec<CitationView>, Fai
             start: u32::try_from(e.start).unwrap_or(u32::MAX),
             end: u32::try_from(e.end).unwrap_or(u32::MAX),
             snippet: e.snippet,
+            title: None,
         })
         .collect())
 }
