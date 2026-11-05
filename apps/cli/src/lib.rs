@@ -23,6 +23,7 @@ use std::path::PathBuf;
 
 #[cfg(feature = "dev-keychain")]
 pub mod dev_keychain;
+pub mod eval;
 
 /// The name this command writes into a project's lock, so whoever is refused can be told who holds it.
 pub const HOLDER: &str = "the harness command";
@@ -110,7 +111,26 @@ enum Action {
         #[arg(long, value_name = "FILE")]
         template: Option<PathBuf>,
     },
+    /// Ask an answer key's question several times and score each answer against the key.
+    #[command(after_help = KEY_HELP)]
+    Eval {
+        /// The project's name or id, already mapped.
+        project: String,
+        /// The answer key, a Markdown file (format below).
+        #[arg(long, value_name = "FILE")]
+        key: PathBuf,
+        /// How many times to ask.
+        #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..=50))]
+        runs: u32,
+    },
 }
+
+const KEY_HELP: &str = "The answer key is Markdown, as samples/demo-folder.key.md is: a '## Question' section whose first \
+paragraph is the question; an '## Expected answer' section, whose names (two or more capitalised words) are looked \
+for in each answer; and a '## Supporting quotes' table of rows '| sentence | file | verbatim quote |', one key item \
+each. A row is covered when a citation in the answer is in that file and overlaps the quote there; the quote is found \
+as extraction finds one (exactly, then ignoring spacing, case and curly quotes). A row whose file the project did not \
+read, or whose quote its text does not hold, cannot be scored, and is said.";
 
 #[derive(Debug, Subcommand)]
 enum HostAction {
@@ -164,6 +184,10 @@ pub enum HarnessError {
     Runtime(String),
     #[error("nothing named to draft from")]
     NothingToDraft,
+    #[error("the answer key {path} could not be read: {why}")]
+    KeyUnread { path: PathBuf, why: String },
+    #[error("the answer key {path} has no {what}")]
+    KeyFormat { path: PathBuf, what: &'static str },
     #[error("the template {path} could not be read: {why}")]
     TemplateUnread { path: PathBuf, why: String },
     #[error("{path} could not be written: {why}")]
@@ -203,6 +227,19 @@ impl Catalogued for HarnessError {
                 "harness/ambiguous-project",
                 format!("More than one project is called {name}."),
                 format!("Name it by its id instead: {}.", ids.join(", ")),
+            ),
+            HarnessError::KeyUnread { path, why } => Entry::new(
+                "harness/key-unread",
+                format!(
+                    "The answer key {} could not be read ({why}).",
+                    path.display()
+                ),
+                "Check the path, then try again.",
+            ),
+            HarnessError::KeyFormat { path, what } => Entry::new(
+                "harness/key-format",
+                format!("The answer key {} has no {what}.", path.display()),
+                "See `harness eval --help` for the key's format.",
             ),
             HarnessError::NothingToDraft => Entry::new(
                 "harness/nothing-to-draft",
@@ -368,6 +405,45 @@ enum Line {
     },
     Answer {
         answer: AnswerReport,
+    },
+    EvalStart {
+        project: String,
+        key: String,
+        question: String,
+        rows: usize,
+        scoreable: usize,
+        not_scoreable: Vec<String>,
+    },
+    EvalAsking {
+        run: u32,
+        of: u32,
+    },
+    EvalRun {
+        run: u32,
+        of: u32,
+        covered: usize,
+        scoreable: usize,
+        sentences_covered: usize,
+        sentences: usize,
+        rows: Vec<EvalRow>,
+        claims: usize,
+        verified: bool,
+        left_out: usize,
+        warnings: usize,
+        seconds: u64,
+        names_found: Vec<String>,
+        names_missing: Vec<String>,
+        outcome: String,
+        delivered: bool,
+    },
+    EvalSummary {
+        runs: u32,
+        scoreable: usize,
+        sentences: usize,
+        covered: eval::Spread,
+        sentences_covered: eval::Spread,
+        claims: eval::Spread,
+        seconds: eval::Spread,
     },
     Drafted {
         file: String,
@@ -559,6 +635,98 @@ impl Line {
             Line::Asking { project, question } => format!("Asking {project}: {question}"),
             Line::Frame { frame, model } => frame_words(frame, model.as_deref()),
             Line::Answer { answer } => answer_words(answer),
+            Line::EvalStart {
+                project,
+                key,
+                question,
+                rows,
+                scoreable,
+                not_scoreable,
+            } => {
+                let mut s = format!(
+                    "Evaluating {project} against {key}: {question}\nThe key has {}; {scoreable} can be scored.",
+                    plural(*rows, "row", "rows")
+                );
+                if !not_scoreable.is_empty() {
+                    s.push_str(&format!(" Not scored: {}.", not_scoreable.join("; ")));
+                }
+                s
+            }
+            Line::EvalAsking { run, of } => format!("Run {run} of {of}: asking..."),
+            Line::EvalRun {
+                run,
+                of,
+                covered,
+                scoreable,
+                sentences_covered,
+                sentences,
+                rows,
+                claims,
+                verified,
+                left_out,
+                warnings,
+                seconds,
+                names_found,
+                names_missing,
+                outcome,
+                delivered,
+            } => {
+                if !delivered {
+                    return format!(
+                        "Run {run} of {of}: no answer ({outcome}); 0 of {scoreable} rows covered, {seconds} s."
+                    );
+                }
+                let mut s = format!(
+                    "Run {run} of {of}: {covered} of {scoreable} rows covered ({sentences_covered} of {sentences} sentences), {}, {}, {left_out} left out, {}, {seconds} s.",
+                    plural(*claims, "claim", "claims"),
+                    if *verified { "verified" } else { "not verified" },
+                    plural(*warnings, "warning", "warnings")
+                );
+                let missed: Vec<String> = rows
+                    .iter()
+                    .filter(|r| r.state == "not_covered")
+                    .map(|r| format!("{} ({})", r.sentence, r.file))
+                    .collect();
+                let missed = eval::grouped(&missed);
+                if !missed.is_empty() {
+                    s.push_str(&format!("\n  Not covered: {}", missed.join(", ")));
+                }
+                s.push_str(&format!(
+                    "\n  Names in the answer: {} of {}",
+                    names_found.len(),
+                    names_found.len() + names_missing.len()
+                ));
+                if !names_missing.is_empty() {
+                    s.push_str(&format!("; missing: {}", names_missing.join(", ")));
+                }
+                s
+            }
+            Line::EvalSummary {
+                runs,
+                scoreable,
+                sentences,
+                covered,
+                sentences_covered,
+                claims,
+                seconds,
+            } => format!(
+                "Across {}: rows covered {:.1} of {scoreable} on average (least {}, most {}, deviation {:.1}); sentences {:.1} of {sentences} (least {}, most {}, deviation {:.1}); claims {:.1} ({} to {}); {:.0} s a run ({} to {} s).",
+                plural(*runs as usize, "run", "runs"),
+                covered.mean,
+                covered.min,
+                covered.max,
+                covered.sd,
+                sentences_covered.mean,
+                sentences_covered.min,
+                sentences_covered.max,
+                sentences_covered.sd,
+                claims.mean,
+                claims.min,
+                claims.max,
+                seconds.mean,
+                seconds.min,
+                seconds.max
+            ),
             Line::Drafted {
                 file,
                 title,
@@ -586,6 +754,15 @@ impl Line {
             } => format!("{message}\n{next_step}"),
         }
     }
+}
+
+/// One key row's result in a run.
+#[derive(Debug, Serialize)]
+struct EvalRow {
+    sentence: String,
+    file: String,
+    /// `covered`, `not_covered`, `file_not_read` or `quote_not_found`.
+    state: &'static str,
 }
 
 /// What a dropped extraction item was, by its key.
@@ -973,6 +1150,10 @@ fn perform(
             });
             return ask(&app, &p, question, args.json && args.tokens, say);
         }
+        Action::Eval { project, key, runs } => {
+            let p = find(&app, project)?;
+            return run_eval(&app, &p, key, *runs, args.json, say);
+        }
         Action::Draft {
             project,
             last_answer,
@@ -1068,6 +1249,154 @@ fn ask(
         }
         Outcome::OverBudget { .. } | Outcome::Stopped { .. } => EXIT_FAILED,
     })
+}
+
+/// Asks the key's question `runs` times over the project as mapped, and scores each answer.
+fn run_eval(
+    app: &App,
+    p: &ProjectEntry,
+    key_path: &std::path::Path,
+    runs: u32,
+    json: bool,
+    say: &mut dyn FnMut(Line),
+) -> Result<u8, HarnessError> {
+    let md = std::fs::read_to_string(key_path).map_err(|e| HarnessError::KeyUnread {
+        path: key_path.to_path_buf(),
+        why: e.to_string(),
+    })?;
+    let key = eval::parse_key(&md).map_err(|e| HarnessError::KeyFormat {
+        path: key_path.to_path_buf(),
+        what: match e {
+            eval::KeyProblem::NoQuestion => "'## Question' section with a question",
+            eval::KeyProblem::NoRows => "rows in its '## Supporting quotes' table",
+        },
+    })?;
+    let placed = {
+        let store = app.open_project(&p.id)?;
+        eval::place_rows(&store, &key)?
+    };
+    let scoreable = placed
+        .iter()
+        .filter(|x| matches!(x, eval::Placed::At { .. }))
+        .count();
+    let not_scoreable: Vec<String> = key
+        .rows
+        .iter()
+        .zip(&placed)
+        .filter_map(|(r, x)| match x {
+            eval::Placed::At { .. } => None,
+            eval::Placed::FileNotRead => Some(format!(
+                "{} ({}: the project did not read it)",
+                r.sentence, r.file
+            )),
+            eval::Placed::QuoteNotFound => Some(format!(
+                "{} ({}: its text does not hold the quote)",
+                r.sentence, r.file
+            )),
+        })
+        .collect();
+    let not_scoreable = eval::grouped(&not_scoreable);
+    say(Line::EvalStart {
+        project: p.name.clone(),
+        key: key_path.display().to_string(),
+        question: key.question.clone(),
+        rows: key.rows.len(),
+        scoreable,
+        not_scoreable,
+    });
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| HarnessError::Runtime(e.to_string()))?;
+    let routes: Routes = rt.block_on(app.routes())?;
+    let cancel = cc_host::Cancel::new();
+    let (mut covered_n, mut claims_n, mut secs_n) = (Vec::new(), Vec::new(), Vec::new());
+    let mut sentences_n = Vec::new();
+    let mut sentences_total = 0;
+    for run in 1..=runs {
+        if !json {
+            say(Line::EvalAsking { run, of: runs });
+        }
+        let started = std::time::Instant::now();
+        let asked = rt.block_on(app.ask(p, &key.question, &routes, |_| {}, &cancel))?;
+        let seconds = started.elapsed().as_secs();
+        let left_out = match &asked.outcome {
+            Outcome::Delivered { dropped, .. } => dropped.len(),
+            _ => 0,
+        };
+        let empty = AnswerReport {
+            run: String::new(),
+            question: key.question.clone(),
+            claims: Vec::new(),
+            caveats: Vec::new(),
+            verified: false,
+            supported: 0,
+            unsupported: 0,
+            verdict: String::new(),
+            warnings: Vec::new(),
+            reading: String::new(),
+        };
+        let delivered = asked.answer.is_some();
+        let answer = asked.answer.unwrap_or(empty);
+        let hits = eval::covered(&answer, &placed);
+        let rows: Vec<EvalRow> = key
+            .rows
+            .iter()
+            .zip(&placed)
+            .zip(&hits)
+            .map(|((r, x), hit)| EvalRow {
+                sentence: r.sentence.clone(),
+                file: r.file.clone(),
+                state: match (x, hit) {
+                    (eval::Placed::At { .. }, true) => "covered",
+                    (eval::Placed::At { .. }, false) => "not_covered",
+                    (eval::Placed::FileNotRead, _) => "file_not_read",
+                    (eval::Placed::QuoteNotFound, _) => "quote_not_found",
+                },
+            })
+            .collect();
+        let covered = hits.iter().filter(|h| **h).count();
+        let (sentences_covered, sentences) = eval::sentences(&key, &placed, &hits);
+        sentences_total = sentences;
+        sentences_n.push(sentences_covered as f64);
+        let found = eval::names_found(&answer, &key.names);
+        covered_n.push(covered as f64);
+        claims_n.push(answer.claims.len() as f64);
+        secs_n.push(seconds as f64);
+        say(Line::EvalRun {
+            run,
+            of: runs,
+            covered,
+            scoreable,
+            sentences_covered,
+            sentences,
+            rows,
+            claims: answer.claims.len(),
+            verified: answer.verified,
+            left_out,
+            warnings: answer.warnings.len(),
+            seconds,
+            names_missing: key
+                .names
+                .iter()
+                .filter(|n| !found.contains(n))
+                .cloned()
+                .collect(),
+            names_found: found,
+            outcome: asked.outcome.words(),
+            delivered,
+        });
+    }
+    say(Line::EvalSummary {
+        runs,
+        scoreable,
+        sentences: sentences_total,
+        covered: eval::spread(&covered_n),
+        sentences_covered: eval::spread(&sentences_n),
+        claims: eval::spread(&claims_n),
+        seconds: eval::spread(&secs_n),
+    });
+    Ok(EXIT_OK)
 }
 
 fn doc_paths(

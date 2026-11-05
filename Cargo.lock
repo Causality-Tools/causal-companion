@@ -414,6 +414,7 @@ dependencies = [
  "cc-catalogue",
  "cc-core",
  "cc-egress",
+ "cc-extract",
  "cc-graph",
  "cc-host",
  "cc-ingest",

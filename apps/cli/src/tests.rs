@@ -709,3 +709,135 @@ fn with_no_chat_model_map_skips_extraction_and_says_so() {
         r.err
     );
 }
+
+// ---- harness eval: an answer key's question asked over and scored ----
+
+const EVAL_KEY: &str = "# A key\n\n## Question\n\nWho set the opening date?\n\n## Expected answer\n\n\
+1. Helen Okafor set it. Fen Whitlock was late.\n\n## Supporting quotes\n\n\
+| Sentence | File | Verbatim quote |\n| --- | --- | --- |\n\
+| 1 | `01-exhibition-plan.md` | holds delegated authority to set and change the opening date |\n\
+| 2 | `01-exhibition-plan.md` | The exhibition opens to the public on Saturday 14 March 2026. |\n\
+| 3 | `09-steering-group-minutes.docx` | Helen Okafor decided to postpone the opening of Lanterns of the Estuary from Saturday 14 March 2026 to Saturday 16 May 2026. |\n\
+| 4 | `07-fire-safety-inspection.pdf` | Result: FAIL. |\n";
+
+const EVAL_ANSWER: &str = r#"{"step":"final_answer","claims":[
+  {"text":"Helen Okafor decided the opening date.","cites":["E1"]},
+  {"text":"The exhibition was to open on 14 March.","cites":["N2"]}],"caveats":[]}"#;
+
+#[test]
+fn eval_scores_each_run_against_the_key_and_gives_the_spread() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    script_probe(&stub);
+    let t = TempDir::new("eval");
+    let kc = MockKeychain::new();
+    assert_eq!(
+        harness(&["host", "add", &stub.url()], &kc, Some(&t)).code,
+        EXIT_OK
+    );
+    let folder = demo_folder();
+    assert_eq!(
+        harness(
+            &["project", "new", "Demo", "--folder", &folder],
+            &kc,
+            Some(&t)
+        )
+        .code,
+        EXIT_OK
+    );
+    stub.script_chat(ChatScript::answer(EXTRACTED));
+    for _ in 0..10 {
+        stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
+    }
+    assert_eq!(harness(&["map", "Demo"], &kc, Some(&t)).code, EXIT_OK);
+    let key = t.0.join("key.md");
+    std::fs::write(&key, EVAL_KEY).expect("key");
+    let key = key.display().to_string();
+
+    for _ in 0..2 {
+        for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER] {
+            stub.script_chat(ChatScript::answer(reply));
+        }
+    }
+    let r = harness(
+        &["eval", "Demo", "--key", &key, "--runs", "2"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    let out = &r.out;
+    for words in [
+        format!("Evaluating Demo against {key}: Who set the opening date?\n"),
+        "The key has 4 rows; 3 can be scored. Not scored: 4 (07-fire-safety-inspection.pdf: the project did not read it).\n".into(),
+        "Run 1 of 2: asking...\n".into(),
+        "Run 1 of 2: 2 of 3 rows covered (2 of 3 sentences), 2 claims, verified, 0 left out, 1 warning, ".into(),
+        "  Not covered: 3 (09-steering-group-minutes.docx)\n  Names in the answer: 1 of 2; missing: Fen Whitlock\n".into(),
+        "Run 2 of 2: 2 of 3 rows covered".into(),
+        "Across 2 runs: rows covered 2.0 of 3 on average (least 2, most 2, deviation 0.0); sentences 2.0 of 3 (least 2, most 2, deviation 0.0); claims 2.0 (2 to 2); ".into(),
+    ] {
+        assert!(out.contains(&words), "missing {words:?} in:\n{out}");
+    }
+
+    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let r = harness(
+        &["eval", "Demo", "--key", &key, "--runs", "1", "--json"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let lines = json_lines(&r.out);
+    let kinds: Vec<&str> = lines.iter().filter_map(|l| l["kind"].as_str()).collect();
+    assert_eq!(kinds, ["eval_start", "eval_run", "eval_summary"]);
+    assert_eq!(lines[1]["covered"], 2);
+    assert_eq!(lines[1]["scoreable"], 3);
+    assert_eq!(lines[1]["rows"][2]["state"], "not_covered");
+    assert_eq!(lines[1]["rows"][3]["state"], "file_not_read");
+    assert_eq!(lines[2]["covered"]["mean"], 2.0);
+    assert_eq!(lines[1]["sentences_covered"], 2);
+}
+
+#[test]
+fn eval_refuses_a_key_it_cannot_read_in_plain_words() {
+    let t = TempDir::new("evalkey");
+    let kc = MockKeychain::new();
+    let folder = demo_folder();
+    assert_eq!(
+        harness(
+            &["project", "new", "Demo", "--folder", &folder],
+            &kc,
+            Some(&t)
+        )
+        .code,
+        EXIT_OK
+    );
+    let gone = t.0.join("gone.md");
+    let r = harness(
+        &["eval", "Demo", "--key", &gone.display().to_string()],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.err.starts_with(&format!(
+            "The answer key {} could not be read (",
+            gone.display()
+        )),
+        "{}",
+        r.err
+    );
+    let bad = t.0.join("bad.md");
+    std::fs::write(&bad, "# Not a key\n").expect("file");
+    let r = harness(
+        &["eval", "Demo", "--key", &bad.display().to_string()],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(
+        r.err,
+        format!(
+            "The answer key {} has no '## Question' section with a question.\nSee `harness eval --help` for the key's format.\n",
+            bad.display()
+        )
+    );
+}

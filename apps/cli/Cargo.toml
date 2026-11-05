@@ -24,6 +24,7 @@ dev-keychain = ["cc-keychain/dev-keychain"]
 cc-app = { path = "../../crates/app" }
 cc-catalogue = { path = "../../crates/catalogue" }
 cc-core = { path = "../../crates/core" }
+cc-extract = { path = "../../crates/extract" }
 cc-graph = { path = "../../crates/graph" }
 cc-host = { path = "../../crates/host" }
 cc-ingest = { path = "../../crates/ingest" }
