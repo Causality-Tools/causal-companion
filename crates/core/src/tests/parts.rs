@@ -126,6 +126,6 @@ fn material_that_fits_is_read_in_full() {
     assert_eq!(reading.in_full.len(), 3);
     assert_eq!(
         reading.words(),
-        "Read in full: everything the task rests on."
+        "Read in full: everything given with the question."
     );
 }

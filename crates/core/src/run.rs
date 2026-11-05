@@ -264,7 +264,7 @@ pub struct Reading {
     pub in_full: Vec<String>,
     /// Read in full by part readers.
     pub in_parts: Vec<String>,
-    /// Reached only through the tools, not in the material the run started from.
+    /// Evidence reached only through the tools, not in the material the run started from.
     pub searched_only: Vec<String>,
     /// In a part whose reader failed.
     pub not_read: Vec<String>,
@@ -287,9 +287,14 @@ impl Reading {
                 )
             }
         } else if self.in_full.is_empty() {
-            "No material came with the task.".to_string()
+            // A run that works only through the tools.
+            return match self.searched_only.len() {
+                0 => "Nothing was read: nothing was given with the question, and the tools reached no sources.".to_string(),
+                1 => "Worked from the project's map: 1 source reached through the tools; nothing was given with the question.".to_string(),
+                n => format!("Worked from the project's map: {n} sources reached through the tools; nothing was given with the question."),
+            };
         } else {
-            "Read in full: everything the task rests on.".to_string()
+            "Read in full: everything given with the question.".to_string()
         };
         match self.searched_only.len() {
             0 => read,
@@ -1414,11 +1419,12 @@ impl Run {
         }
     }
 
-    /// Keeps the keys a tool reached that were not in the material: "searched only".
+    /// Keeps the evidence a tool reached that was not in the material: "searched only". Nodes and
+    /// edges are the map, not sources.
     fn note_searched(&mut self, output: &ToolOutput) {
         for s in &output.shown {
             let in_material = self.input.material.iter().any(|m| m.key == s.key);
-            if !in_material && s.kind != HandleKind::Page && !self.searched.contains(&s.key) {
+            if !in_material && s.kind == HandleKind::Evidence && !self.searched.contains(&s.key) {
                 self.searched.push(s.key.clone());
             }
         }

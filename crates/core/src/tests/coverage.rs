@@ -129,6 +129,17 @@ fn a_run_chasing_part_one_is_steered_to_part_two_and_answers_both() {
         if verification.verified && delivery.claims().len() == 2)
     );
     assert!(caveats(&log).is_empty());
+    let Some(Outcome::Delivered { reading, .. }) = &log.outcome else {
+        panic!("expected a delivery");
+    };
+    assert_eq!(
+        reading.searched_only,
+        ["doc-10:1071-1129", "doc-12:352-385"]
+    );
+    assert_eq!(
+        reading.words(),
+        "Worked from the project's map: 2 sources reached through the tools; nothing was given with the question."
+    );
 }
 
 #[test]
