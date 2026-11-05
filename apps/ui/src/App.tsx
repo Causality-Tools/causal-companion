@@ -1,19 +1,18 @@
 import { useEffect, useState } from "react";
-import { commands, type AppInfo, type Checked, type CitationView, type CodexTree, type Failure, type GraphSlice, type ProjectSummary } from "./bindings";
+import { commands, type AppInfo, type Checked, type CitationView, type CodexTree, type Failure, type ProjectSummary } from "./bindings";
 import { CheckNotice } from "./views/CheckNotice";
 import { CodexView } from "./views/CodexView";
 import { CountJob } from "./views/CountJob";
-import { DocumentView } from "./views/DocumentView";
 import { FailureNotice } from "./views/FailureNotice";
-import { GraphPanel } from "./views/GraphPanel";
 import { MapJob } from "./views/MapJob";
 import { NewProject } from "./views/NewProject";
+import { ProjectDocument } from "./views/ProjectDocument";
+import { ProjectGraph } from "./views/ProjectGraph";
 import { SideTabs, type SideTab } from "./views/SideTabs";
 import { ProjectRail } from "./views/ProjectRail";
 import { Thread } from "./views/Thread";
 
 // The window draws what the core hands it and holds view state only (ADR 0044).
-const NO_GRAPH: GraphSlice = { nodes: [], edges: [] };
 const NO_CODEX: CodexTree = { folders: [] };
 
 // Projects and turns arrive with the Phase 2 commands; until then the rail and the thread are empty.
@@ -28,6 +27,8 @@ export function App() {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [projectsFailure, setProjectsFailure] = useState<Failure | null>(null);
   const [making, setMaking] = useState(false);
+  // Counts finished maps, so the project's graph and Codex load afresh after each.
+  const [maps, setMaps] = useState(0);
 
   const loadProjects = () => {
     commands
@@ -73,12 +74,20 @@ export function App() {
       <nav className="rail" aria-label="Projects and chats">
         <h1 className="brand">Causal Companion</h1>
         {projectsFailure ? <FailureNotice failure={projectsFailure} /> : null}
-        <ProjectRail projects={projects} selectedId={selected} onSelect={setSelected} />
+        <ProjectRail
+          projects={projects}
+          selectedId={selected}
+          onSelect={(id) => {
+            setSelected(id);
+            setCited(null);
+          }}
+        />
         {making ? (
           <NewProject
             onCreated={(p) => {
               setMaking(false);
               setSelected(p.id);
+              setCited(null);
               loadProjects();
             }}
             onCancel={() => setMaking(false)}
@@ -105,7 +114,10 @@ export function App() {
             <MapJob
               key={current.id}
               project={current.id}
-              onFinished={loadProjects}
+              onFinished={() => {
+                setMaps((n) => n + 1);
+                loadProjects();
+              }}
             />
           </header>
         ) : null}
@@ -117,19 +129,17 @@ export function App() {
         ) : null}
       </main>
       <aside className="side" aria-label="Side panel">
-        {cited ? (
-          // The text arrives with Phase 2's document command; until then the view says it is on its way.
-          <DocumentView title={cited.doc} text={null} start={cited.start} end={cited.end} onClose={() => setCited(null)} />
-        ) : (
-          <>
-            <SideTabs tab={tab} onTab={setTab} />
-            {tab === "graph" ? (
-              <GraphPanel slice={NO_GRAPH} onSelectNode={ignore} onSelectEdge={ignore} onOpenEvidence={setCited} />
-            ) : null}
-            {tab === "codex" ? <CodexView tree={NO_CODEX} page={null} onOpenPage={ignore} onBack={ignore} /> : null}
-            {tab === "jobs" ? <CountJob /> : null}
-          </>
-        )}
+        {cited && current ? <ProjectDocument project={current.id} citation={cited} onClose={() => setCited(null)} /> : null}
+        {/* Kept while a document is open, so closing it comes back to the same view and selection. */}
+        <div className="side-views" hidden={cited !== null && current !== null}>
+          <SideTabs tab={tab} onTab={setTab} />
+          {tab === "graph" && current ? (
+            <ProjectGraph key={`${current.id} ${maps}`} project={current.id} onOpenEvidence={setCited} />
+          ) : null}
+          {tab !== "jobs" && !current ? <p className="empty side-empty">Choose a project to see its graph and Codex.</p> : null}
+          {tab === "codex" && current ? <CodexView tree={NO_CODEX} page={null} onOpenPage={ignore} onBack={ignore} /> : null}
+          {tab === "jobs" ? <CountJob /> : null}
+        </div>
       </aside>
     </div>
   );

@@ -1,0 +1,34 @@
+import { useEffect, useState } from "react";
+import { commands, type CitationView, type Failure, type GraphSlice } from "../bindings";
+import { FailureNotice } from "./FailureNotice";
+import { notAnswering } from "./failures";
+import { GraphPanel } from "./GraphPanel";
+
+/** How many nodes the side panel asks for. */
+const LIMIT = 200;
+
+/** The selected project's graph, loaded from the core; evidence opens through the citation event. */
+export function ProjectGraph({ project, onOpenEvidence }: { project: string; onOpenEvidence: (c: CitationView) => void }) {
+  const [slice, setSlice] = useState<GraphSlice | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    commands
+      .graphSlice(project, null, LIMIT)
+      .then((r) => {
+        if (!live) return;
+        if (r.status === "ok") setSlice(r.data);
+        else setFailure(r.error);
+      })
+      .catch((e: unknown) => live && setFailure(notAnswering("The graph could not be loaded", e)));
+    return () => {
+      live = false;
+    };
+  }, [project]);
+
+  if (failure) return <FailureNotice failure={failure} />;
+  if (!slice) return <p className="empty side-empty">Loading the graph…</p>;
+  const ignore = () => undefined;
+  return <GraphPanel slice={slice} onSelectNode={ignore} onSelectEdge={ignore} onOpenEvidence={onOpenEvidence} />;
+}

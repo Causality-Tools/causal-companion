@@ -184,3 +184,5 @@ button { font: inherit; color: inherit; }
 .project-head h2 { font-size: 16px; margin: 0 0 2px; }
 .project-head .job { padding: 8px 0; }
 .job-notes { margin: 0; padding-left: 18px; font-size: 13px; color: var(--muted); }
+.side-views { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.side-views[hidden] { display: none; }

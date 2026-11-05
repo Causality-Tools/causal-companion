@@ -1,0 +1,105 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { GraphSlice_Serialize, ProjectSummary_Serialize } from "./bindings";
+
+vi.mock("./bindings", () => ({
+  commands: {
+    appInfo: vi.fn(),
+    checkDataFolder: vi.fn(),
+    listProjects: vi.fn(),
+    newProject: vi.fn(),
+    mapProject: vi.fn(),
+    cancelJob: vi.fn(),
+    startCount: vi.fn(),
+    graphSlice: vi.fn(),
+    codexTree: vi.fn(),
+    codexPage: vi.fn(),
+    documentText: vi.fn(),
+    listHosts: vi.fn(),
+    addHost: vi.fn(),
+  },
+  Channel: class {},
+}));
+
+import { commands } from "./bindings";
+import { App } from "./App";
+
+const demo: ProjectSummary_Serialize = { id: "p1", name: "Demo", folder: "/Users/someone/demo-folder", documents: 13, mapped: true };
+const snippet = "I have decided we will move the opening to June";
+const slice: GraphSlice_Serialize = {
+  nodes: [
+    { id: "n1", label: "The Director", kind: "person" },
+    { id: "n2", label: "Opening postponed", kind: "event" },
+  ],
+  edges: [
+    {
+      id: "e1",
+      from: "n1",
+      to: "n2",
+      kind: "decided",
+      reason: "her email says she decided to move the opening",
+      evidence: [{ doc: "doc-7", start: 19, end: 66, snippet }],
+    },
+  ],
+};
+
+beforeEach(() => {
+  vi.mocked(commands.appInfo).mockResolvedValue({ name: "Causal Companion", version: "0.1.0" });
+  vi.mocked(commands.checkDataFolder).mockResolvedValue({ status: "ok", data: { what: "The data folder can be written to: /data" } });
+  vi.mocked(commands.listProjects).mockResolvedValue({ status: "ok", data: [demo] });
+  vi.mocked(commands.graphSlice).mockResolvedValue({ status: "ok", data: slice });
+  vi.mocked(commands.codexTree).mockResolvedValue({ status: "ok", data: { folders: [] } });
+  vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [] });
+});
+
+async function choose() {
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
+  return screen.getByRole("complementary", { name: "Side panel" });
+}
+
+describe("the side panel over the core", () => {
+  it("asks the project to be chosen first", async () => {
+    render(<App />);
+    expect(await screen.findByText("Choose a project to see its graph and Codex.")).toBeTruthy();
+  });
+
+  it("loads the project's graph and opens a connection's evidence at its span", async () => {
+    vi.mocked(commands.documentText).mockResolvedValue({
+      status: "ok",
+      data: { title: "mail/director-14-march.eml", text: `From the Director. ${snippet}. Regards.` },
+    });
+    const side = await choose();
+    expect(commands.graphSlice).toHaveBeenCalledWith("p1", null, 200);
+    fireEvent.click(await within(side).findByRole("button", { name: "The Director decided Opening postponed" }));
+    fireEvent.click(within(side).getByRole("button", { name: "doc-7, characters 19 to 66" }));
+    expect(commands.documentText).toHaveBeenCalledWith("p1", "doc-7");
+    expect(await within(side).findByText("mail/director-14-march.eml")).toBeTruthy();
+    expect(within(side).getByText("Characters 19–66")).toBeTruthy();
+    expect(side.querySelector("mark")?.textContent).toBe(snippet);
+    fireEvent.click(within(side).getByRole("button", { name: "Close" }));
+    expect(within(side).getByRole("button", { name: "The Director decided Opening postponed" })).toBeTruthy();
+  });
+
+  it("shows a graph that could not load as a failure in place", async () => {
+    vi.mocked(commands.graphSlice).mockResolvedValue({
+      status: "error",
+      error: { problem: "graph/not-mapped", message: "This project has not been mapped yet.", nextStep: "Map its folder first." },
+    });
+    const side = await choose();
+    expect((await within(side).findByRole("alert")).textContent).toBe("This project has not been mapped yet.Map its folder first.");
+  });
+
+  it("says so when a document cannot be opened, and closes", async () => {
+    vi.mocked(commands.documentText).mockResolvedValue({
+      status: "error",
+      error: { problem: "app/no-document", message: "That document is no longer in the project.", nextStep: "Map the folder again." },
+    });
+    const side = await choose();
+    fireEvent.click(await within(side).findByRole("button", { name: "The Director decided Opening postponed" }));
+    fireEvent.click(within(side).getByRole("button", { name: "doc-7, characters 19 to 66" }));
+    expect((await within(side).findByRole("alert")).textContent).toContain("That document is no longer in the project.");
+    fireEvent.click(within(side).getByRole("button", { name: "Close" }));
+    expect(within(side).queryByRole("alert")).toBeNull();
+  });
+});
