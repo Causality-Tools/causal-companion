@@ -14,6 +14,7 @@ workspace = true
 cc-catalogue = { path = "../catalogue" }
 cc-graph = { path = "../graph" }
 serde_json.workspace = true
+serde.workspace = true
 cc-ingest = { path = "../ingest" }
 cc-store = { path = "../store" }
 sha2.workspace = true

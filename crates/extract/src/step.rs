@@ -17,7 +17,8 @@ use std::collections::BTreeMap;
 /// The extraction step's own migrations. Append a step; never edit one.
 pub const MIGRATIONS: Migrations = (
     "extract",
-    &["CREATE TABLE extract_part (
+    &[
+        "CREATE TABLE extract_part (
             doc_id TEXT NOT NULL,
             start_char INTEGER NOT NULL,
             end_char INTEGER NOT NULL,
@@ -30,7 +31,19 @@ pub const MIGRATIONS: Migrations = (
             problem TEXT,
             extracted_at TEXT NOT NULL DEFAULT (datetime('now')),
             PRIMARY KEY (doc_id, text_hash, version)
-        );"],
+        );",
+        // Each document's summary (S125): its sentences with the passages they rest on, kept for the
+        // text and prompt it was written from, so an unchanged document is never summarised again.
+        "CREATE TABLE doc_summary (
+            doc_id TEXT PRIMARY KEY,
+            text_hash TEXT NOT NULL,
+            version TEXT NOT NULL,
+            sentences TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(sentences)),
+            dropped INTEGER NOT NULL DEFAULT 0,
+            problem TEXT,
+            written_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );",
+    ],
 );
 
 /// The most characters a part holds. Parts are runs of whole chunks; each part after the first starts

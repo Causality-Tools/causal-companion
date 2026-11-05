@@ -304,6 +304,11 @@ pub async fn map_project(
                     x.parts_done, x.parts_skipped, x.nodes_added, x.edges_added, x.merged, dropped
                 ));
                 summary.push(' ');
+                summary.push_str(&ran.summaries.words());
+                notes.extend(ran.summaries.failed.iter().map(|(path, why)| {
+                    format!("{path} was not summarised: {why} It is tried again next time.")
+                }));
+                summary.push(' ');
                 summary.push_str(&ran.joining.words());
                 if let cc_app::Joining::Ran(j) = &ran.joining {
                     notes.extend(j.failures.iter().map(|f| format!("A pair of events was not judged: {f}")));

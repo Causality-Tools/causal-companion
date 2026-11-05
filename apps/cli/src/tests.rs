@@ -431,6 +431,11 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
     for _ in 0..10 {
         stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
     }
+    for _ in 0..11 {
+        stub.script_chat(ChatScript::answer(
+            r#"{"sentences":[{"text":"A document of the demo.","quote":"the"}]}"#,
+        ));
+    }
     let r = harness(&["map", "demo"], &kc, Some(&t));
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
     let lines: Vec<&str> = r.out.lines().collect();
@@ -468,11 +473,12 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
         lines[30],
         "Extracted 11 parts: 2 things and 1 link added, 0 links merged."
     );
+    assert_eq!(lines[31], "Summaries: 11 written, 0 unchanged.");
     assert_eq!(
-        lines[31],
+        lines[32],
         "Codex: 13 source pages, 11 extraction pages and the case index written."
     );
-    assert_eq!(lines[32], "Same events not joined: no System One model.");
+    assert_eq!(lines[33], "Same events not joined: no System One model.");
 
     let r = harness(&["map", "Demo", "--json"], &kc, Some(&t));
     let lines = json_lines(&r.out);

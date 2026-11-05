@@ -548,10 +548,12 @@ async fn two_hosts(t: &TempDir) -> (StubServer, StubServer, App, ProjectEntry, R
     (a, b, app, entry, routes)
 }
 
+/// Extraction calls the stub took: chats that are not a summary's.
 fn chats(stub: &StubServer) -> usize {
     stub.requests()
         .iter()
         .filter(|q| q.path == "/api/chat")
+        .filter(|q| !String::from_utf8_lossy(&q.body).contains("You summarise one document"))
         .count()
 }
 
@@ -1312,4 +1314,88 @@ fn live_meaning_search_on_a_judged_set() {
         score(&fused)
     );
     assert!(placed > 0);
+}
+
+// ---- S125 a summary of each document, written as it is mapped ----
+
+#[tokio::test(flavor = "current_thread")]
+async fn each_document_is_summarised_after_extraction_and_not_again_while_unchanged() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let t = TempDir::new("app-summaries").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    app.new_project("Demo", &demo_folder()).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let routes = app.routes().await.expect("routes");
+    for _ in 0..11 {
+        stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
+    }
+    for _ in 0..11 {
+        stub.script_chat(ChatScript::answer(
+            r#"{"sentences":[{"text":"It is part of the demo.","quote":"the"},{"text":"It names no one.","quote":"words not in any file"}]}"#,
+        ));
+    }
+    let Extraction::Ran(ran) = app.extract(&entry, &routes, |_| {}).await.expect("ran") else {
+        panic!("ran");
+    };
+    assert_eq!(ran.report.parts_done, 11);
+    assert_eq!(
+        (
+            ran.summaries.written,
+            ran.summaries.unchanged,
+            ran.summaries.dropped
+        ),
+        (11, 0, 11)
+    );
+    assert_eq!(
+        ran.summaries.words(),
+        "Summaries: 11 written, 0 unchanged, 11 sentences left out for a passage not in the text."
+    );
+    let store = app.open_project(&entry.id).expect("store");
+    let doc = cc_ingest::documents(&store).expect("docs").remove(0);
+    let page = cc_codex::Codex::new(&store)
+        .expect("codex")
+        .page(&format!("documents/{}/source.md", doc.id))
+        .expect("page")
+        .expect("written");
+    assert!(
+        page.body_md
+            .contains("## Summary\n\n- It is part of the demo. (characters "),
+        "{}",
+        page.body_md
+    );
+    assert!(
+        page.body_md
+            .contains("1 sentence left out: the passage it rested on is not in the text.")
+    );
+
+    let chats = || {
+        stub.requests()
+            .iter()
+            .filter(|q| q.path == "/api/chat")
+            .count()
+    };
+    let before = chats();
+    let Extraction::Ran(again) = app.extract(&entry, &routes, |_| {}).await.expect("again") else {
+        panic!("ran");
+    };
+    assert_eq!(
+        (again.summaries.written, again.summaries.unchanged),
+        (0, 11)
+    );
+    assert_eq!(
+        chats(),
+        before,
+        "an unchanged folder makes no extraction or summary call"
+    );
 }

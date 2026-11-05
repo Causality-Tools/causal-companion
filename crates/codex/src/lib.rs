@@ -13,7 +13,7 @@ mod writer;
 
 pub use blocks::{Block, blocks};
 pub use gather::{gather_case_facts, gather_sources};
-pub use writer::{Extracted, ExtractionRow, SourceRow, Writer};
+pub use writer::{Extracted, ExtractionRow, SourceRow, SourceSummary, Writer};
 
 use cc_catalogue::{Catalogued, Entry};
 use cc_graph::{Graph, GraphError};

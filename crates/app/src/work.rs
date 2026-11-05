@@ -184,6 +184,46 @@ pub struct ExtractionRan {
     pub lost: Option<Entry>,
     /// The same events across documents, joined after extraction.
     pub joining: Joining,
+    /// Each document's summary, written as it was extracted (S125).
+    pub summaries: SummaryReport,
+}
+
+/// What summarising the documents did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SummaryReport {
+    pub written: usize,
+    /// Their text unchanged since their summary: no call made.
+    pub unchanged: usize,
+    /// Sentences left out because their passage is not in the text.
+    pub dropped: usize,
+    /// Documents not summarised, by path, with why; tried again next time.
+    pub failed: Vec<(String, String)>,
+}
+
+impl SummaryReport {
+    /// In the person's words.
+    pub fn words(&self) -> String {
+        let mut s = format!(
+            "Summaries: {} written, {} unchanged",
+            self.written, self.unchanged
+        );
+        if self.dropped > 0 {
+            s.push_str(&format!(
+                ", {} {} left out for a passage not in the text",
+                self.dropped,
+                if self.dropped == 1 {
+                    "sentence"
+                } else {
+                    "sentences"
+                }
+            ));
+        }
+        if !self.failed.is_empty() {
+            s.push_str(&format!(", {} not summarised", self.failed.len()));
+        }
+        s.push('.');
+        s
+    }
 }
 
 /// Where extraction is.
@@ -539,6 +579,68 @@ impl App {
             .map(|i| worker(i))
             .collect();
         futures_util::future::join_all(workers).await;
+        // Then each document's summary (S125), side by side the same way, once extraction is done, and
+        // only when nothing stopped it: a document whose text is as it was makes no call.
+        let summaries_done = Mutex::new(Vec::new());
+        let left_by_extraction = !queue.lock().unwrap_or_else(|p| p.into_inner()).is_empty();
+        if !stop() && !left_by_extraction {
+            let mut again = std::collections::VecDeque::new();
+            for doc in cc_ingest::documents(&store)? {
+                if cc_ingest::parsed(&store, &doc.id)?.is_some() {
+                    again.push_back(doc);
+                }
+            }
+            let summary_queue = Mutex::new(again);
+            let summariser = async |i: usize| {
+                let call = async |system: &str, user: &str, schema: &Value| {
+                    call_on(i, system, user, schema).await
+                };
+                loop {
+                    if stop() || is_lost(i) {
+                        break;
+                    }
+                    let Some(doc) = summary_queue
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .pop_front()
+                    else {
+                        break;
+                    };
+                    let s = cc_extract::summarise_document(&store, &doc.id, &call).await;
+                    summaries_done
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push((doc, s));
+                }
+            };
+            let workers: Vec<_> = hosts
+                .iter()
+                .enumerate()
+                .flat_map(|(i, h)| (0..h.slots).map(move |_| i))
+                .map(|i| summariser(i))
+                .collect();
+            futures_util::future::join_all(workers).await;
+        }
+        let mut summarised = SummaryReport::default();
+        let stop_words = stopped_entry().message;
+        for (doc, summary) in summaries_done
+            .into_inner()
+            .unwrap_or_else(|p| p.into_inner())
+        {
+            match summary.map_err(|e| AppError::Work(e.entry()))? {
+                cc_extract::Summarised::Written(s) => {
+                    summarised.written += 1;
+                    summarised.dropped += s.dropped;
+                }
+                cc_extract::Summarised::Unchanged => summarised.unchanged += 1,
+                // A summary a stop or a lost host kept from its call is tried next time, not failed.
+                cc_extract::Summarised::Failed(s) if s.problem.as_deref() == Some(&stop_words) => {}
+                cc_extract::Summarised::Failed(s) => summarised
+                    .failed
+                    .push((doc.path.clone(), s.problem.unwrap_or_default())),
+            }
+        }
+        summarised.failed.sort();
         for (doc, r) in finished.into_inner().unwrap_or_else(|p| p.into_inner()) {
             let r = r.map_err(extract_error)?;
             if r.parts_done > 0 {
@@ -580,12 +682,23 @@ impl App {
         let codex = Codex::new(&store)
             .map_err(codex_error)?
             .at(crate::utc_now_iso());
-        let source_pages = codex
-            .write_sources(
-                &run,
-                &cc_codex::gather_sources(&store).map_err(codex_error)?,
-            )
-            .map_err(codex_error)?;
+        // Each source page with its document's summary.
+        let mut sources = cc_codex::gather_sources(&store).map_err(codex_error)?;
+        let kept = cc_extract::summaries(&store).map_err(|e| AppError::Work(e.entry()))?;
+        for row in &mut sources {
+            row.summary = kept.iter().find(|s| s.doc_id == row.document.id).map(|s| {
+                cc_codex::SourceSummary {
+                    sentences: s
+                        .sentences
+                        .iter()
+                        .map(|x| (x.text.clone(), x.start, x.end))
+                        .collect(),
+                    dropped: s.dropped,
+                    problem: s.problem.clone(),
+                }
+            });
+        }
+        let source_pages = codex.write_sources(&run, &sources).map_err(codex_error)?;
         let extraction_pages = codex.write_extraction(&run, &rows).map_err(codex_error)?;
         let facts = cc_codex::CaseFacts {
             latest_runs: vec![RunLine {
@@ -610,6 +723,7 @@ impl App {
             stopped,
             lost,
             joining,
+            summaries: summarised,
         })))
     }
 

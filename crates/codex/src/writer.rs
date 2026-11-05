@@ -99,6 +99,17 @@ pub struct SourceRow {
     pub pages: Option<usize>,
     /// What the map holds from it; `None` when it was not gathered.
     pub extracted: Option<Extracted>,
+    /// Its summary (S125), given by the caller; `None` when it has none yet.
+    pub summary: Option<SourceSummary>,
+}
+
+/// A document's summary on its source page: each sentence with the characters of the passage it
+/// rests on, the sentences left out, or why it could not be summarised.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceSummary {
+    pub sentences: Vec<(String, usize, usize)>,
+    pub dropped: usize,
+    pub problem: Option<String>,
 }
 
 /// The rows an extraction page is written from: what extraction stored for a document and what it
@@ -183,6 +194,25 @@ pub(crate) fn source_body(row: &SourceRow) -> String {
         }
     };
     out.push_str(&read);
+    if let Some(s) = &row.summary {
+        out.push_str("\n## Summary\n\n");
+        match &s.problem {
+            Some(why) => out.push_str(&format!(
+                "Not summarised: {why} Try again by mapping it again.\n"
+            )),
+            None => {
+                for (text, start, end) in &s.sentences {
+                    out.push_str(&format!("- {text} (characters {start}–{end})\n"));
+                }
+                if s.dropped > 0 {
+                    out.push_str(&format!(
+                        "\n{} left out: the passage it rested on is not in the text.\n",
+                        count(s.dropped, "sentence")
+                    ));
+                }
+            }
+        }
+    }
     out.push_str("\n## Taken into the map\n\n");
     match &row.extracted {
         Some(x) if !x.nodes.is_empty() || !x.links.is_empty() => {

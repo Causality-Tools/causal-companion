@@ -1,0 +1,125 @@
+//! Summaries with a scripted model: sentences kept on passages found, others counted out; nothing
+//! asked again for an unchanged document; a failure kept with why and tried again; long text in parts.
+
+use super::*;
+use cc_ingest::map_folder;
+use cc_store::testing::{TempDir, temp_project};
+use std::cell::{Cell, RefCell};
+
+const DOC: &str = "The opening of the exhibition was postponed from March to May.\n\nThe display cases arrive on 27 March.";
+
+fn project(text: &str) -> (TempDir, TempDir, ProjectStore, String) {
+    let folder = TempDir::new("summary-folder").unwrap();
+    std::fs::write(folder.path().join("plan.md"), text).unwrap();
+    let (data, store) = temp_project("summary").unwrap();
+    map_folder(folder.path(), &store, |_| {}).unwrap();
+    let doc = cc_ingest::documents(&store).unwrap().remove(0).id;
+    (folder, data, store, doc)
+}
+
+const ANSWER: &str = r#"{"sentences": [
+  {"text": "The opening moved from March to May.", "quote": "postponed from March to May"},
+  {"text": "The cases come on 27 March.", "quote": "The display cases arrive on 27 March."},
+  {"text": "The director decided it.", "quote": "the director decided"}]}"#;
+
+#[tokio::test(flavor = "current_thread")]
+async fn sentences_rest_on_passages_found_and_an_unchanged_document_is_not_asked_again() {
+    let (folder, _data, store, doc) = project(DOC);
+    let calls = Cell::new(0);
+    let call = async |_s: &str, user: &str, _schema: &Value| {
+        calls.set(calls.get() + 1);
+        assert!(user.contains("postponed from March to May"));
+        Ok::<_, Entry>(ANSWER.to_string())
+    };
+    let Summarised::Written(s) = summarise_document(&store, &doc, &call).await.unwrap() else {
+        panic!("written");
+    };
+    assert_eq!(s.sentences.len(), 2);
+    assert_eq!(s.dropped, 1, "its passage is not in the text");
+    let quoted: String = DOC
+        .chars()
+        .skip(s.sentences[0].start)
+        .take(s.sentences[0].end - s.sentences[0].start)
+        .collect();
+    assert_eq!(quoted, "postponed from March to May");
+
+    assert_eq!(
+        summarise_document(&store, &doc, &call).await.unwrap(),
+        Summarised::Unchanged
+    );
+    assert_eq!(calls.get(), 1, "no call for an unchanged document");
+    assert_eq!(summaries(&store).unwrap()[0].sentences, s.sentences);
+
+    std::fs::write(
+        folder.path().join("plan.md"),
+        format!("{DOC}\n\nA new line."),
+    )
+    .unwrap();
+    map_folder(folder.path(), &store, |_| {}).unwrap();
+    assert!(matches!(
+        summarise_document(&store, &doc, &call).await.unwrap(),
+        Summarised::Written(_)
+    ));
+    assert_eq!(calls.get(), 2, "a changed document is summarised again");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_summary_keeps_why_and_is_tried_again() {
+    let (_folder, _data, store, doc) = project(DOC);
+    let fail = async |_s: &str, _u: &str, _schema: &Value| {
+        Err::<String, _>(Entry::new(
+            "models/malformed",
+            "The answer did not fit its form.",
+            "Try again.",
+        ))
+    };
+    let Summarised::Failed(s) = summarise_document(&store, &doc, &fail).await.unwrap() else {
+        panic!("failed");
+    };
+    assert_eq!(
+        s.problem.as_deref(),
+        Some("The answer did not fit its form.")
+    );
+    assert_eq!(
+        summaries(&store).unwrap()[0].problem.as_deref(),
+        Some("The answer did not fit its form.")
+    );
+    let ok = async |_s: &str, _u: &str, _schema: &Value| Ok::<_, Entry>(ANSWER.to_string());
+    assert!(
+        matches!(
+            summarise_document(&store, &doc, &ok).await.unwrap(),
+            Summarised::Written(_)
+        ),
+        "tried again"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_long_document_is_summarised_in_parts_with_its_places_kept() {
+    let filler = "Background that a question will not turn on.\n\n".repeat(1_000);
+    let text = format!("{filler}The decision was taken on 24 February.");
+    let (_folder, _data, store, doc) = project(&text);
+    let seen = RefCell::new(Vec::new());
+    let call = async |_s: &str, user: &str, _schema: &Value| {
+        seen.borrow_mut().push(user.chars().count());
+        if user.contains("24 February") {
+            Ok::<_, Entry>(r#"{"sentences": [{"text": "It was decided on 24 February.", "quote": "taken on 24 February"}]}"#.to_string())
+        } else {
+            Ok(r#"{"sentences": [{"text": "Background.", "quote": "Background that a question"}]}"#.to_string())
+        }
+    };
+    let Summarised::Written(s) = summarise_document(&store, &doc, &call).await.unwrap() else {
+        panic!("written");
+    };
+    assert!(seen.borrow().len() >= 2, "{:?}", seen.borrow());
+    let last = s.sentences.last().unwrap();
+    let quoted: String = text
+        .chars()
+        .skip(last.start)
+        .take(last.end - last.start)
+        .collect();
+    assert_eq!(
+        quoted, "taken on 24 February",
+        "places count from the document's start"
+    );
+}

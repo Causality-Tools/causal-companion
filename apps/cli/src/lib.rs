@@ -447,6 +447,13 @@ enum Line {
         done: usize,
         total: usize,
     },
+    Summaries {
+        words: String,
+    },
+    SummaryFailed {
+        path: String,
+        why: String,
+    },
     Embedded {
         embedded: usize,
         already: usize,
@@ -763,6 +770,10 @@ impl Line {
                 format!("  {path}: not extracted ({why}); it is tried again next time.")
             }
             Line::ExtractStopped { words } => words.clone(),
+            Line::Summaries { words } => words.clone(),
+            Line::SummaryFailed { path, why } => {
+                format!("  {path}: not summarised ({why}); it is tried again next time.")
+            }
             Line::Embedding { done, total } => {
                 format!("  embedding by meaning: {done} of {total} passages")
             }
@@ -1368,6 +1379,7 @@ fn perform(
                         joining,
                         lost,
                         stopped,
+                        summaries,
                         ..
                     } = *ran;
                     let paths = doc_paths(&app, &p)?;
@@ -1398,6 +1410,15 @@ fn perform(
                             .iter()
                             .map(|(k, v)| (k.to_string(), *v))
                             .collect(),
+                    });
+                    for (path, why) in &summaries.failed {
+                        say(Line::SummaryFailed {
+                            path: path.clone(),
+                            why: why.clone(),
+                        });
+                    }
+                    say(Line::Summaries {
+                        words: summaries.words(),
                     });
                     say(Line::CodexWritten {
                         source_pages,

@@ -56,6 +56,7 @@ pub fn gather_sources(store: &ProjectStore) -> Result<Vec<SourceRow>> {
             pages: parsed.as_ref().map(|p| p.pages.len().max(1)),
             document,
             extracted: Some(Extracted { nodes, links }),
+            summary: None,
         });
     }
     Ok(rows)

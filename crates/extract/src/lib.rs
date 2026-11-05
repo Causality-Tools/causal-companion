@@ -8,6 +8,10 @@
 //! Specified on the Causal Companion wiki: Product/Knowledge/Ingest.md (Extraction), Causal-Graph.md.
 
 mod step;
+mod summary;
+pub use summary::{
+    Summarised, Summary, SummarySentence, summaries, summarise_document, summary_schema,
+};
 
 pub use step::{
     Estimate, ExtractError, ExtractProgress, ExtractReport, MIGRATIONS, PART_CHARS, PartFailure,
