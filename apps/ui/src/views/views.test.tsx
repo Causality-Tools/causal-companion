@@ -12,6 +12,7 @@ import { HowMade } from "./HowMade";
 import { ProjectRail } from "./ProjectRail";
 import { StepList } from "./StepList";
 import { Thread, Turn, type TurnEvents } from "./Thread";
+import type { TurnFrame } from "../bindings";
 
 function events(): TurnEvents {
   return { onOpenCitation: vi.fn(), onAskAgainInFull: vi.fn(), onApprove: vi.fn(), onDeny: vi.fn() };
@@ -41,18 +42,54 @@ describe("the chat thread", () => {
     expect(screen.getByText("Choose a folder to start a project.")).toBeTruthy();
   });
 
-  it("draws a turn streaming mid-way: its steps, the tool it used and the text still arriving", () => {
+  it("draws a turn streaming mid-way: its steps, the tool it used, and quiet work in place of raw output", () => {
     render(<Turn turn={{ question, frames: midwayFrames, answer: null }} {...events()} />);
     expect(screen.getByText(question)).toBeTruthy();
     expect(screen.getByText("Working: Reading 4 documents in full")).toBeTruthy();
     expect(screen.getByText("Finding what the question names")).toBeTruthy();
     expect(screen.getByText("Used resolve: found the Director and the postponed opening")).toBeTruthy();
-    expect(screen.getByText("Reading 4 documents in full")).toBeTruthy();
-    expect(screen.getByText("The board minutes of 14 March record the vote to postpone")).toBeTruthy();
-    expect(screen.getByText("By the part reader · qwen3.8:27b on studio.local:11434")).toBeTruthy();
+    const current = screen.getByText("Reading 4 documents in full").closest("li") as HTMLElement;
+    expect(within(current).getByText("working…")).toBeTruthy();
+    expect(screen.queryByText(/The board minutes of 14 March/)).toBeNull();
+    expect(within(current).getByText("By the part reader · qwen3.8:27b on studio.local:11434 · 2 tokens streamed")).toBeTruthy();
     expect(screen.getByText("By the planner")).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Answer" })).toBeNull();
     expect(screen.queryByText(/Done/)).toBeNull();
+  });
+
+  it("keeps a step's words on their own, with its details behind a separate control", () => {
+    const { container } = render(<StepList frames={midwayFrames} />);
+    const words = [...container.querySelectorAll(".step-words")].map((w) => w.textContent);
+    expect(words).toContain("Finding what the question names");
+    expect(words).not.toContain("Finding what the question names more");
+    const details = screen.getByText("Details", { selector: '[aria-label="Details of Reading 4 documents in full"]' });
+    expect(details.tagName).toBe("SUMMARY");
+    expect(screen.queryByText("more")).toBeNull();
+  });
+
+  it("says each tool call in plain words, keeping the raw arguments in its details", () => {
+    const calls: TurnFrame[] = [
+      { kind: "stepStarted", step: 1, words: "Looking into it", role: "planner" },
+      { kind: "toolCall", effect: 1, name: "search_project", summary: '{"query":"postponed"}' },
+      { kind: "toolCall", effect: 1, name: "resolve", summary: '{"name":"the Director"}' },
+      { kind: "toolCall", effect: 1, name: "read_document", summary: '{"page":2,"path":"09-steering-group-minutes.docx"}' },
+      { kind: "toolCall", effect: 1, name: "read_document", summary: '{"page":1,"path":"12-director-correction.md"}' },
+      { kind: "toolCall", effect: 1, name: "neighbourhood", summary: '{"node":"N7","types":["CAUSED","BLOCKED"]}' },
+      { kind: "toolCall", effect: 1, name: "codex", summary: '{"op":"index"}' },
+      { kind: "toolCall", effect: 1, name: "web_lookup", summary: '{"q":"x"}' },
+    ];
+    const { container } = render(<StepList frames={calls} />);
+    expect(screen.getByText("Searched the documents for 'postponed'")).toBeTruthy();
+    expect(screen.getByText("Looked up 'the Director'")).toBeTruthy();
+    expect(screen.getByText("Read 09-steering-group-minutes.docx, page 2")).toBeTruthy();
+    expect(screen.getByText("Read 12-director-correction.md")).toBeTruthy();
+    expect(screen.getByText("Looked at what is linked to N7 (caused, blocked)")).toBeTruthy();
+    expect(screen.getByText("Read the case index")).toBeTruthy();
+    expect(screen.getByText("Used web lookup")).toBeTruthy();
+    const visible = [...container.querySelectorAll(".step-words")].map((w) => w.textContent).join(" ");
+    expect(visible).not.toContain("{");
+    const raw = screen.getByText("Searched the documents for 'postponed'").closest("li")?.querySelector("code");
+    expect(raw?.textContent).toBe('search_project {"query":"postponed"}');
   });
 
   it("asks for an approval and sends the person's answer back", () => {

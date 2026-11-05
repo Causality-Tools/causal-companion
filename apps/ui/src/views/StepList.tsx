@@ -1,4 +1,5 @@
 import type { Ending, TurnFrame, VerificationView } from "../bindings";
+import { toolWords } from "./toolWords";
 
 export type StepListProps = {
   frames: TurnFrame[];
@@ -7,7 +8,7 @@ export type StepListProps = {
 };
 
 type Row =
-  | { kind: "step"; key: string; words: string; who: string; text: string }
+  | { kind: "step"; key: string; words: string; who: string; tokens: number }
   | { kind: "tool"; key: string; name: string; summary: string }
   | { kind: "approval"; key: string; effect: number; words: string }
   | { kind: "verified"; key: string; verification: VerificationView }
@@ -27,15 +28,18 @@ function who(role?: string | null, model?: string | null, host?: string | null):
   return [role ? `By the ${role}` : "", runs].filter((p) => p !== "").join(" · ");
 }
 
-/** Draws the frames as rows: tokens join the step they stream under, in the order they came. */
+/**
+ * Draws the frames as rows, in the order they came. Tokens are counted under the step they stream in, never
+ * shown: every typed step streams a structured output, which is not prose for a person.
+ */
 function rows(frames: TurnFrame[]): Row[] {
   const out: Row[] = [];
   frames.forEach((f, i) => {
     const key = String(i);
     const last = out[out.length - 1];
-    if (f.kind === "stepStarted") out.push({ kind: "step", key, words: f.words, who: who(f.role, f.model, f.host), text: "" });
-    else if (f.kind === "token" && last?.kind === "step") out[out.length - 1] = { ...last, text: last.text + f.text };
-    else if (f.kind === "token") out.push({ kind: "step", key, words: "Writing", who: "", text: f.text });
+    if (f.kind === "stepStarted") out.push({ kind: "step", key, words: f.words, who: who(f.role, f.model, f.host), tokens: 0 });
+    else if (f.kind === "token" && last?.kind === "step") out[out.length - 1] = { ...last, tokens: last.tokens + 1 };
+    else if (f.kind === "token") out.push({ kind: "step", key, words: "Writing", who: "", tokens: 1 });
     else if (f.kind === "toolCall") out.push({ kind: "tool", key, name: f.name, summary: f.summary });
     else if (f.kind === "approvalNeeded") out.push({ kind: "approval", key, effect: f.effect, words: f.words });
     else if (f.kind === "verified") out.push({ kind: "verified", key, verification: f.verification });
@@ -64,23 +68,33 @@ export function StepList({ frames, onApprove, onDeny }: StepListProps) {
       <summary aria-busy={!outcome}>{summary}</summary>
       <ol className="step-rows">
         {all.map((r) => {
-          if (r.kind === "step")
+          if (r.kind === "step") {
+            const running = !outcome && r === current;
+            const streamed = r.tokens === 1 ? "1 token streamed" : `${r.tokens} tokens streamed`;
+            const details = [r.who, r.tokens > 0 ? streamed : ""].filter((d) => d !== "");
             return (
-              <li key={r.key} className={!outcome && r === current ? "step current" : "step"}>
+              <li key={r.key} className={running ? "step current" : "step"}>
                 <span className="step-words">{r.words}</span>
-                {r.who ? (
-                  <details className="more">
-                    <summary>more</summary>
-                    <span>{r.who}</span>
+                {running ? <span className="step-working">working…</span> : null}
+                {details.length > 0 ? (
+                  <details className="step-details">
+                    <summary aria-label={`Details of ${r.words}`}>Details</summary>
+                    <span>{details.join(" · ")}</span>
                   </details>
                 ) : null}
-                {r.text ? <p className="step-text">{r.text}</p> : null}
               </li>
             );
+          }
           if (r.kind === "tool")
             return (
               <li key={r.key} className="step tool">
-                Used {r.name}: {r.summary}
+                <span className="step-words">{toolWords(r.name, r.summary)}</span>
+                <details className="step-details">
+                  <summary aria-label={`Details of ${toolWords(r.name, r.summary)}`}>Details</summary>
+                  <code>
+                    {r.name} {r.summary}
+                  </code>
+                </details>
               </li>
             );
           if (r.kind === "approval")
