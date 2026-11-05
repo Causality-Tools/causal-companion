@@ -168,6 +168,9 @@ pub struct ExtractionRan {
     /// Stopped before every part was read: what was extracted is kept, and the next extraction
     /// picks up with the parts not yet done.
     pub stopped: bool,
+    /// The model host stopped answering part way: its words. Extraction stopped there, as if
+    /// stopped, rather than trying every part left against a host that is not there.
+    pub lost: Option<Entry>,
     /// The same events across documents, joined after extraction.
     pub joining: Joining,
 }
@@ -399,8 +402,11 @@ impl App {
         let client = routed.client.clone().for_project(Some(project.id.clone()));
         let model = routed.model.clone();
         let num_ctx = routed.num_ctx().min(EXTRACT_CTX);
+        // Set when the host stops answering: every part after it is left for next time.
+        let lost: Mutex<Option<Entry>> = Mutex::new(None);
+        let is_lost = || lost.lock().unwrap_or_else(|p| p.into_inner()).is_some();
         let call = async |system: &str, user: &str, schema: &Value| {
-            if stop() {
+            if stop() || is_lost() {
                 return Err(stopped_entry());
             }
             let req = ChatRequest {
@@ -415,7 +421,13 @@ impl App {
                 .chat_json(&req, schema)
                 .await
                 .map(|r| r.reply.text)
-                .map_err(|e| e.entry())
+                .map_err(|e| {
+                    let entry = e.entry();
+                    if entry.problem == HOST_UNREACHABLE {
+                        *lost.lock().unwrap_or_else(|p| p.into_inner()) = Some(entry.clone());
+                    }
+                    entry
+                })
         };
         let run = format!("map-{}", now_secs());
         let mut report = ExtractReport::default();
@@ -452,13 +464,20 @@ impl App {
                 });
             }
             absorb(&mut report, r);
+            if is_lost() {
+                stopped = true;
+                break;
+            }
         }
         // A part a stop kept from its model call is not a failure: it is tried next time.
         let stop_words = stopped_entry().message;
         let before = report.failures.len();
         report.failures.retain(|f| f.why != stop_words);
         stopped |= report.failures.len() < before;
-        let joining = if stopped {
+        let lost = lost.into_inner().unwrap_or_else(|p| p.into_inner());
+        let joining = if lost.is_some() {
+            Joining::Skipped("the model host stopped answering first".into())
+        } else if stopped {
             Joining::Skipped("the extraction was stopped first".into())
         } else {
             self.join_events(&store, &project.id, routes).await?
@@ -494,6 +513,7 @@ impl App {
             source_pages,
             extraction_pages,
             stopped,
+            lost,
             joining,
         })))
     }
@@ -847,6 +867,9 @@ fn system_one_unanswered(why: &str) -> Entry {
 }
 
 /// Why a part was not sent to its model: the person stopped the job.
+/// The catalogue problem of a model host that is not answering.
+const HOST_UNREACHABLE: &str = "models/host-unreachable";
+
 fn stopped_entry() -> Entry {
     Entry::new(
         "app/stopped",

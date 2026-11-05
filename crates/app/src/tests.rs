@@ -471,6 +471,49 @@ async fn an_extraction_stopped_after_one_document_makes_no_more_model_calls() {
     );
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_host_that_stops_answering_stops_the_extraction_with_its_words_once() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let t = TempDir::new("app-lost-host").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    app.new_project("Demo", &demo_folder()).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let routes = app.routes().await.expect("routes");
+    drop(stub);
+
+    let x = app
+        .extract(&entry, &routes, |_| {})
+        .await
+        .expect("stopped, not failed");
+    let Extraction::Ran(ran) = x else {
+        panic!("a chat model routes to the extractor");
+    };
+    assert!(ran.stopped);
+    assert_eq!(ran.report.parts_done, 0);
+    let lost = ran.lost.expect("the host was lost");
+    assert_eq!(lost.problem, "models/host-unreachable");
+    assert_eq!(
+        ran.report.failures.len(),
+        1,
+        "only the part that found the host gone is a failure; the rest wait for next time"
+    );
+    assert_eq!(
+        ran.joining.words(),
+        "Same events not joined: the model host stopped answering first."
+    );
+}
+
 // ---- System One: the model it may use, and joining the same events ----
 
 /// A host holding one System One decision model, answering `/v1/systemone` with `answers`.

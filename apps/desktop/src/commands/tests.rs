@@ -440,6 +440,51 @@ async fn mapping_goes_on_to_extract_the_map_and_says_what_it_added() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_stops_answering_stops_the_map_and_says_why_once() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("map-lost-host").expect("temp");
+    let core = crate::testing::core(&t);
+    crate::testing::script_probe(&stub);
+    add_host(&core, stub.url(), false)
+        .await
+        .expect("host added");
+    let p = new_project(&core, "Demo".into(), demo_folder())
+        .await
+        .expect("made");
+    drop(stub);
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let sink = frames.clone();
+    map_project(
+        &core,
+        8,
+        p.id.clone(),
+        Arc::new(AtomicBool::new(false)),
+        move |f| {
+            sink.lock().expect("frames").push(f);
+            true
+        },
+    )
+    .await
+    .expect("mapped");
+    let frames = frames.lock().expect("frames").clone();
+    match frames.last() {
+        Some(JobFrame::Stopped { total, words, .. }) => {
+            assert_eq!(*total, 11);
+            let words = words.as_deref().unwrap_or_default();
+            assert!(
+                words.starts_with("Extraction stopped: The model host ")
+                    && words.contains(" is not answering at ")
+                    && words.ends_with(
+                        ". No parts were extracted before it stopped. Check it is running and that this computer can reach it. Then map again to go on."
+                    ),
+                "{words}"
+            );
+        }
+        other => panic!("expected Stopped, got {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_map_cancelled_after_one_file_stops_before_the_second_and_says_what_it_did() {
     let (_t, core) = core("cmd-map-stop");
     let p = new_project(&core, "Demo".into(), demo_folder())

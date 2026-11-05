@@ -424,6 +424,10 @@ enum Line {
         path: String,
         why: String,
     },
+    /// The model host stopped answering, so extraction stopped there.
+    ExtractStopped {
+        words: String,
+    },
     CodexWritten {
         source_pages: usize,
         extraction_pages: usize,
@@ -687,6 +691,7 @@ impl Line {
             Line::ExtractFailure { path, why } => {
                 format!("  {path}: not extracted ({why}); it is tried again next time.")
             }
+            Line::ExtractStopped { words } => words.clone(),
             Line::CodexWritten {
                 source_pages,
                 extraction_pages,
@@ -1186,6 +1191,7 @@ fn perform(
                         source_pages,
                         extraction_pages,
                         joining,
+                        lost,
                         ..
                     } = *ran;
                     let paths = doc_paths(&app, &p)?;
@@ -1193,6 +1199,14 @@ fn perform(
                         say(Line::ExtractFailure {
                             path: paths.get(&f.doc_id).cloned().unwrap_or(f.doc_id.clone()),
                             why: f.why.clone(),
+                        });
+                    }
+                    if let Some(lost) = lost {
+                        say(Line::ExtractStopped {
+                            words: format!(
+                                "Extraction stopped: {} What was extracted is kept. {} Then map again to go on.",
+                                lost.message, lost.next_step
+                            ),
                         });
                     }
                     say(Line::Extracted {

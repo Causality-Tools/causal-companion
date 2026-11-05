@@ -255,14 +255,28 @@ pub async fn map_project(
                 " No chat model is set up to extract the map, so the graph was not built: add a host with a chat model, then map again.",
             ),
             Ok(Extraction::Ran(ran)) if ran.stopped => {
+                let done = docs_done.min(documents);
+                let parts = ran.report.parts_done;
+                let words = match &ran.lost {
+                    Some(lost) => {
+                        let kept = match parts {
+                            0 => "No parts were extracted before it stopped.".to_string(),
+                            1 => "1 part was extracted before it stopped, and is kept.".to_string(),
+                            n => format!("{n} parts were extracted before it stopped, and are kept."),
+                        };
+                        format!(
+                            "Extraction stopped: {} {kept} {} Then map again to go on.",
+                            lost.message, lost.next_step
+                        )
+                    }
+                    None => format!(
+                        "Stopped after extracting {done} of {documents} documents ({parts} parts). What was extracted is kept; map again to go on."
+                    ),
+                };
                 let last = JobFrame::Stopped {
-                    done: docs_done.min(documents),
+                    done,
                     total: documents,
-                    words: Some(format!(
-                        "Stopped after extracting {} of {documents} documents ({} parts). What was extracted is kept; map again to go on.",
-                        docs_done.min(documents),
-                        ran.report.parts_done
-                    )),
+                    words: Some(words),
                 };
                 send(last.clone());
                 return Ok(last);
