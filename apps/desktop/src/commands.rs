@@ -339,6 +339,8 @@ fn host_view(r: HostReport) -> HostView {
                     }
                     ModelKind::Other(what) => what.clone(),
                 };
+                let needs_measuring = matches!(m.kind, ModelKind::Chat)
+                    && (m.abilities.is_none() || m.problem.is_some());
                 if let Some(a) = &m.abilities {
                     if a.think {
                         abilities.push("thinks first".into());
@@ -358,6 +360,7 @@ fn host_view(r: HostReport) -> HostView {
                     name: m.name,
                     roles: m.fits.iter().map(|r| r.words().to_string()).collect(),
                     abilities,
+                    needs_measuring,
                 }
             })
             .collect(),

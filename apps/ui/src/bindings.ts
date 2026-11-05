@@ -27,16 +27,16 @@ export const commands = {
 	 */
 	mapProject: (project: string, onFrame: Channel<JobFrame_Deserialize>) => __TAURI_INVOKE<number>("map_project", { project, onFrame }),
 	/**  Every saved model host, with its models and what each was measured to do. */
-	listHosts: () => typedError<HostView[], Failure>(__TAURI_INVOKE("list_hosts")),
+	listHosts: () => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("list_hosts")),
 	/**  Adds a model host and measures its chat models; plain HTTP off a private network needs the person's yes. */
-	addHost: (url: string, acceptPlainHttp: boolean) => typedError<HostView, Failure>(__TAURI_INVOKE("add_host", { url, acceptPlainHttp })),
+	addHost: (url: string, acceptPlainHttp: boolean) => typedError<HostView_Serialize, Failure>(__TAURI_INVOKE("add_host", { url, acceptPlainHttp })),
 	/**  Measures each chat model on a saved host again (after a measurement failed, say) and returns the host. */
-	remeasureHost: (id: string) => typedError<HostView, Failure>(__TAURI_INVOKE("remeasure_host", { id })),
+	remeasureHost: (id: string) => typedError<HostView_Serialize, Failure>(__TAURI_INVOKE("remeasure_host", { id })),
 	/**
 	 *  Marks whether a host is trusted with Private projects (only a trusted host reads them); returns the
 	 *  hosts again.
 	 */
-	setHostTrust: (id: string, trusted: boolean) => typedError<HostView[], Failure>(__TAURI_INVOKE("set_host_trust", { id, trusted })),
+	setHostTrust: (id: string, trusted: boolean) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("set_host_trust", { id, trusted })),
 	/**  Part of a project's graph, around a node or over its dated nodes, each edge with its reason and spans. */
 	graphSlice: (project: string, around: string | null, limit: number) => typedError<GraphSlice_Serialize, Failure>(__TAURI_INVOKE("graph_slice", { project, around, limit })),
 	/**  The project's Codex as folders of pages, each marked when out of date. */
@@ -335,12 +335,24 @@ export type GraphSlice_Serialize = {
 };
 
 /**  A model host and what it was measured to hold. */
-export type HostView = {
+export type HostView = HostView_Serialize | HostView_Deserialize;
+
+/**  A model host and what it was measured to hold. */
+export type HostView_Deserialize = {
 	id: string,
 	baseUrl: string,
 	reachable: boolean,
 	trustedForPrivate: boolean,
-	models: ModelView[],
+	models: ModelView_Deserialize[],
+};
+
+/**  A model host and what it was measured to hold. */
+export type HostView_Serialize = {
+	id: string,
+	baseUrl: string,
+	reachable: boolean,
+	trustedForPrivate: boolean,
+	models: ModelView_Serialize[],
 };
 
 /**
@@ -391,12 +403,34 @@ export type MadeView = {
 };
 
 /**  One model on a host, with its measured abilities in words. */
-export type ModelView = {
+export type ModelView = ModelView_Serialize | ModelView_Deserialize;
+
+/**  One model on a host, with its measured abilities in words. */
+export type ModelView_Deserialize = {
 	name: string,
 	/**  The roles the pool routes to it. */
 	roles: string[],
 	/**  Measured abilities, such as "structured output" or "32k context". */
 	abilities: string[],
+	/**
+	 *  True when this is a chat model the app has not measured (or whose measurement failed), so the
+	 *  window can offer "Measure again" without reading the words.
+	 */
+	needsMeasuring?: boolean,
+};
+
+/**  One model on a host, with its measured abilities in words. */
+export type ModelView_Serialize = {
+	name: string,
+	/**  The roles the pool routes to it. */
+	roles: string[],
+	/**  Measured abilities, such as "structured output" or "32k context". */
+	abilities: string[],
+	/**
+	 *  True when this is a chat model the app has not measured (or whose measurement failed), so the
+	 *  window can offer "Measure again" without reading the words.
+	 */
+	needsMeasuring?: boolean,
 };
 
 /**  A project in the list. */

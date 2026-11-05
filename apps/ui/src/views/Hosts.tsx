@@ -5,8 +5,6 @@ import { notAnswering } from "./failures";
 
 /** The catalogue's problem type for plain HTTP off a private network, which needs the person's yes. */
 const PLAIN_HTTP = "models/plain-http-risk";
-/** How the core words a model whose measurement failed, in its abilities. */
-const NOT_MEASURED = "not measured";
 
 /** The saved model hosts with what each was measured to do, and a form to add one. */
 export function Hosts() {
@@ -93,7 +91,7 @@ export function Hosts() {
                 </li>
               ))}
             </ul>
-            {h.models.some((m) => m.abilities.some((a) => a.startsWith(NOT_MEASURED))) || measuring === h.id ? (
+            {h.models.some((m) => m.needsMeasuring === true) || measuring === h.id ? (
               <button type="button" className="host-measure" disabled={measuring !== null} onClick={() => measure(h.id)}>
                 {measuring === h.id ? "Measuring…" : "Measure again"}
               </button>

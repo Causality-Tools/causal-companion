@@ -129,6 +129,11 @@ pub struct ModelView {
     pub roles: Vec<String>,
     /// Measured abilities, such as "structured output" or "32k context".
     pub abilities: Vec<String>,
+    /// True when this is a chat model the app has not measured (or whose measurement failed), so the
+    /// window can offer "Measure again" without reading the words.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub needs_measuring: bool,
 }
 
 /// The approval class a card asks under.

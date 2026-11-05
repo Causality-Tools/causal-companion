@@ -75,7 +75,7 @@ describe("the model hosts", () => {
   it("measures a host again when a model's measurement failed, then shows what it measured", async () => {
     const unmeasured: HostView = {
       ...remote,
-      models: [{ name: "qwen3.8:27b", roles: [], abilities: ["chat", "not measured: the host took too long to answer; measure it again"] }],
+      models: [{ name: "qwen3.8:27b", roles: [], abilities: ["chat", "not measured: the host took too long to answer; measure it again"], needsMeasuring: true }],
     };
     vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [unmeasured] });
     let settle: (r: { status: "ok"; data: HostView }) => void = () => undefined;
@@ -95,7 +95,7 @@ describe("the model hosts", () => {
   it("shows a failed measurement in place, under its host", async () => {
     vi.mocked(commands.listHosts).mockResolvedValue({
       status: "ok",
-      data: [{ ...remote, models: [{ name: "qwen3.8:27b", roles: [], abilities: ["not measured: no answer; measure it again"] }] }],
+      data: [{ ...remote, models: [{ name: "qwen3.8:27b", roles: [], abilities: ["not measured: no answer; measure it again"], needsMeasuring: true }] }],
     });
     vi.mocked(commands.remeasureHost).mockResolvedValue({
       status: "error",
