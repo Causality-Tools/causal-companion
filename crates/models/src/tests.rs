@@ -135,14 +135,60 @@ async fn a_broken_stream_fails_visibly() {
     let err = stream.next().await.unwrap().unwrap_err();
     assert_eq!(err.entry().problem, "models/bad-answer");
 
-    stub.script_chat(ChatScript::raw(&[
-        r#"{"message":{"content":"cut"},"done":false}"#,
-    ]));
+    // Cut short twice: asked once more, then the entry.
+    for _ in 0..2 {
+        stub.script_chat(ChatScript::raw(&[
+            r#"{"message":{"content":"cut"},"done":false}"#,
+        ]));
+    }
     let err = c.chat_reply(&request()).await.unwrap_err();
     assert_eq!(
         err.to_string(),
         "The model stub:1b on stub stopped before it finished its answer. \
          Try again; if it keeps happening, check the host has enough memory for the model."
+    );
+}
+
+const XML_ERROR: &str =
+    r#"{"error":"XML syntax error on line 3: unexpected end element </parameter>"}"#;
+
+#[tokio::test]
+async fn an_error_inside_a_200_stream_is_asked_again_once() {
+    let (stub, c) = setup().await;
+    stub.script_chat(ChatScript::raw(&[
+        r#"{"message":{"role":"assistant","content":"","thinking":"Let me"},"done":false}"#,
+        XML_ERROR,
+    ]));
+    stub.script_chat(ChatScript::answer("It was the supplier."));
+    let r = c.chat_reply(&request()).await.unwrap();
+    assert_eq!(r.text, "It was the supplier.");
+    let chats: Vec<_> = stub
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/api/chat")
+        .collect();
+    assert_eq!(chats.len(), 2);
+    assert_eq!(chats[0].body, chats[1].body, "the same request, sent again");
+
+    // A structured answer: the failed attempt is asked again, then its validator retry as before.
+    stub.script_chat(ChatScript::raw(&[XML_ERROR]));
+    stub.script_chat(ChatScript::answer(r#"{"year": "soon"}"#));
+    stub.script_chat(ChatScript::answer(r#"{"year": 1815}"#));
+    let r = c.chat_json(&request(), &schema()).await.unwrap();
+    assert_eq!((r.value["year"].as_i64(), r.retried), (Some(1815), true));
+}
+
+#[tokio::test]
+async fn two_failed_answers_give_the_entrys_words() {
+    let (stub, c) = setup().await;
+    stub.script_chat(ChatScript::raw(&[XML_ERROR]));
+    stub.script_chat(ChatScript::raw(&[r#"{"error":"EOF"}"#]));
+    let err = c.chat_reply(&request()).await.unwrap_err();
+    assert_eq!(err.entry().problem, "models/failed-mid-answer");
+    assert_eq!(
+        err.to_string(),
+        "The model stub:1b on stub stopped part way through its answer, twice, with an error (EOF). \
+         Try again; if it keeps happening, check the host's own log or try another model."
     );
 }
 

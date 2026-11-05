@@ -434,7 +434,19 @@ impl OllamaClient {
         }
         let mut body = req.body();
         body["keep_alive"] = json!(self.keep_alive);
-        let out = OutboundRequest::post_json(self.url("/api/chat"), Purpose::ModelCall, &body)
+        let resp = self.open_stream(&body, &req.model).await?;
+        Ok(ChatStream {
+            inner: Box::pin(frames(resp, body, req.model.clone(), self.clone())),
+        })
+    }
+
+    /// Opens one `/api/chat` stream; a status other than success is the host's refusal.
+    async fn open_stream(
+        &self,
+        body: &Value,
+        model: &str,
+    ) -> Result<StreamingResponse, ModelsError> {
+        let out = OutboundRequest::post_json(self.url("/api/chat"), Purpose::ModelCall, body)
             .for_project(self.project.clone());
         let resp = tokio::time::timeout(self.idle, self.gateway.stream(out))
             .await
@@ -443,11 +455,9 @@ impl OllamaClient {
         if !resp.is_success() {
             let status = resp.status;
             let body = resp.collect().await.map_err(|e| self.egress(e))?;
-            return Err(self.missing_model(self.refused(status, &body), &req.model));
+            return Err(self.missing_model(self.refused(status, &body), model));
         }
-        Ok(ChatStream {
-            inner: Box::pin(frames(resp, req.model.clone(), self.clone())),
-        })
+        Ok(resp)
     }
 
     /// Reads a whole chat answer.
@@ -579,6 +589,9 @@ struct Parse {
     host: String,
     model: String,
     client: OllamaClient,
+    /// The request, sent again once if the answer fails part way.
+    request: Value,
+    retried: bool,
     buf: Vec<u8>,
     text: String,
     pending: VecDeque<ChatFrame>,
@@ -587,6 +600,26 @@ struct Parse {
 }
 
 impl Parse {
+    /// A failed answer (an error inside the stream, or a stream that ends unfinished) is asked
+    /// again once with the same request; anything else, or a second failure, is the error.
+    /// Frames from the failed attempt may already have been seen; `Done` carries the answer that
+    /// finished, whole.
+    async fn retry_or(&mut self, e: ModelsError) -> Result<(), ModelsError> {
+        let failed = matches!(
+            e,
+            ModelsError::FailedMidAnswer { .. } | ModelsError::StoppedMidStream { .. }
+        );
+        if !failed || self.retried {
+            return Err(e);
+        }
+        self.retried = true;
+        self.body = self.client.open_stream(&self.request, &self.model).await?;
+        self.buf.clear();
+        self.text.clear();
+        self.pending.clear();
+        Ok(())
+    }
+
     fn bad(&self, detail: impl Into<String>) -> ModelsError {
         ModelsError::BadAnswer {
             host: self.host.clone(),
@@ -600,9 +633,9 @@ impl Parse {
         }
         let f: Frame = serde_json::from_slice(line).map_err(|e| self.bad(e.to_string()))?;
         if let Some(said) = f.error {
-            return Err(ModelsError::HostRefused {
+            return Err(ModelsError::FailedMidAnswer {
                 host: self.host.clone(),
-                status: 200,
+                model: self.model.clone(),
                 said,
             });
         }
@@ -634,6 +667,7 @@ impl Parse {
 /// Turns the body's chunks into frames, across chunk boundaries.
 fn frames(
     body: StreamingResponse,
+    request: Value,
     model: String,
     client: OllamaClient,
 ) -> impl Stream<Item = Result<ChatFrame, ModelsError>> + Send {
@@ -642,6 +676,8 @@ fn frames(
         host: client.host.id.clone(),
         model,
         client,
+        request,
+        retried: false,
         buf: Vec::new(),
         text: String::new(),
         pending: VecDeque::new(),
@@ -658,7 +694,9 @@ fn frames(
             }
             if let Some(i) = s.buf.iter().position(|b| *b == b'\n') {
                 let line: Vec<u8> = s.buf.drain(..=i).collect();
-                if let Err(e) = s.take_line(&line) {
+                if let Err(e) = s.take_line(&line)
+                    && let Err(e) = s.retry_or(e).await
+                {
                     s.ended = true;
                     return Some((Err(e), s));
                 }
@@ -679,17 +717,21 @@ fn frames(
                 }
                 None => {
                     let rest = std::mem::take(&mut s.buf);
-                    if let Err(e) = s.take_line(&rest) {
+                    let finished = s.take_line(&rest).and_then(|()| {
+                        if s.done {
+                            Ok(())
+                        } else {
+                            Err(ModelsError::StoppedMidStream {
+                                host: s.host.clone(),
+                                model: s.model.clone(),
+                            })
+                        }
+                    });
+                    if let Err(e) = finished
+                        && let Err(e) = s.retry_or(e).await
+                    {
                         s.ended = true;
                         return Some((Err(e), s));
-                    }
-                    if !s.done {
-                        s.ended = true;
-                        let err = ModelsError::StoppedMidStream {
-                            host: s.host.clone(),
-                            model: s.model.clone(),
-                        };
-                        return Some((Err(err), s));
                     }
                 }
             }

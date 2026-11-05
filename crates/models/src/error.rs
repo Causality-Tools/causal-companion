@@ -37,6 +37,13 @@ pub enum ModelsError {
     TimedOut { host: String, secs: u64 },
     /// The model stopped before it finished its answer.
     StoppedMidStream { host: String, model: String },
+    /// The host sent an error part way through an answer (inside a stream it had begun with
+    /// success), and again when asked once more.
+    FailedMidAnswer {
+        host: String,
+        model: String,
+        said: String,
+    },
     /// The host's Ollama is older than the app needs.
     VersionTooOld {
         host: String,
@@ -115,6 +122,13 @@ impl Catalogued for ModelsError {
                 "models/stopped-mid-stream",
                 format!("The model {model} on {host} stopped before it finished its answer."),
                 "Try again; if it keeps happening, check the host has enough memory for the model.",
+            ),
+            Self::FailedMidAnswer { host, model, said } => Entry::new(
+                "models/failed-mid-answer",
+                format!(
+                    "The model {model} on {host} stopped part way through its answer, twice, with an error ({said})."
+                ),
+                "Try again; if it keeps happening, check the host's own log or try another model.",
             ),
             Self::VersionTooOld {
                 host,
