@@ -167,7 +167,7 @@ async fn a_graph_slice_carries_each_edge_s_reason_and_the_spans_behind_it() {
     );
 
     let id = p.id.clone();
-    let (a, doc) = core
+    let (a, doc, path) = core
         .call(move |app, _| {
             let store = app.open_project(&id).map_err(fail)?;
             let doc = cc_ingest::documents(&store)
@@ -202,7 +202,7 @@ async fn a_graph_slice_carries_each_edge_s_reason_and_the_spans_behind_it() {
                 evidence: vec![ev],
             })
             .map_err(fail)?;
-            Ok((a.to_string(), doc.id))
+            Ok((a.to_string(), doc.id, doc.path))
         })
         .await
         .expect("graph rows");
@@ -233,6 +233,11 @@ async fn a_graph_slice_carries_each_edge_s_reason_and_the_spans_behind_it() {
                 e.evidence[0].end
             ),
             (doc.as_str(), 0, 12)
+        );
+        assert_eq!(
+            e.evidence[0].title.as_deref(),
+            Some(path.as_str()),
+            "the span names its document by its path in the folder"
         );
     }
     let missing = graph_slice(&core, p.id.clone(), Some("nope".into()), 50)

@@ -13,7 +13,7 @@ use cc_ipc::{
     ProjectSummary,
 };
 use cc_store::{ProjectEntry, ProjectStore};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -250,7 +250,20 @@ pub async fn add_host(
     .await
 }
 
-fn citations(graph: &Graph<'_>, ids: &[String]) -> Result<Vec<CitationView>, Failure> {
+/// Each document's path in the project's folder, by its id: a citation's title.
+fn titles(store: &ProjectStore) -> Result<HashMap<String, String>, Failure> {
+    Ok(cc_ingest::documents(store)
+        .map_err(fail)?
+        .into_iter()
+        .map(|d| (d.id, d.path))
+        .collect())
+}
+
+fn citations(
+    graph: &Graph<'_>,
+    titles: &HashMap<String, String>,
+    ids: &[String],
+) -> Result<Vec<CitationView>, Failure> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -259,11 +272,11 @@ fn citations(graph: &Graph<'_>, ids: &[String]) -> Result<Vec<CitationView>, Fai
         .map_err(fail)?
         .into_iter()
         .map(|e| CitationView {
+            title: titles.get(&e.doc_id).cloned(),
             doc: e.doc_id,
             start: u32::try_from(e.start).unwrap_or(u32::MAX),
             end: u32::try_from(e.end).unwrap_or(u32::MAX),
             snippet: e.snippet,
-            title: None,
         })
         .collect())
 }
@@ -279,6 +292,7 @@ pub async fn graph_slice(
     core.call(move |app, _| {
         let store = open(app, &project)?;
         let graph = Graph::new(&store).map_err(fail)?;
+        let titles = titles(&store)?;
         let limit = limit.clamp(1, MAX_SLICE) as usize;
         let seeds: Vec<NodeId> = match &around {
             Some(id) => vec![NodeId::from_stored(id.clone())],
@@ -317,7 +331,7 @@ pub async fn graph_slice(
                 let e = nb.edge;
                 let id = format!("{}|{}|{}", e.from, e.kind, e.to);
                 if !edges.contains_key(&id) {
-                    let evidence = citations(&graph, &e.evidence_ids)?;
+                    let evidence = citations(&graph, &titles, &e.evidence_ids)?;
                     edges.insert(
                         id.clone(),
                         GraphEdgeView {
