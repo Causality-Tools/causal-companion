@@ -22,10 +22,11 @@ pub use sql::{Db, Row, Tx, Val};
 use cc_catalogue::{Catalogued, Entry};
 
 use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Once;
+use std::sync::{Arc, Mutex, Once, Weak};
 
 /// Why the store could not do what was asked. Each maps to an entry in the error catalogue.
 #[derive(Debug, thiserror::Error)]
@@ -179,6 +180,9 @@ fn open_encrypted(path: &Path, key: &FileKey) -> Result<Connection> {
     c.pragma_update(None, "journal_mode", "WAL")?;
     c.pragma_update(None, "synchronous", "NORMAL")?;
     c.pragma_update(None, "foreign_keys", "ON")?;
+    // Connections in one process share a file (a long job writing, a view reading): a writer waits
+    // its turn rather than failing at once.
+    c.busy_timeout(std::time::Duration::from_secs(10))?;
     Ok(c)
 }
 
@@ -194,6 +198,7 @@ pub struct PersonStore {
     conn: Connection,
     dir: DataDir,
     data_key: Key,
+    person_salt: [u8; 32],
 }
 
 impl PersonStore {
@@ -206,7 +211,14 @@ impl PersonStore {
             conn,
             dir: dir.clone(),
             data_key: data_key.clone(),
+            person_salt: *person_salt,
         })
+    }
+
+    /// A second connection to the same person's file, with the same keys, for another thread of this
+    /// process (a connection is used by one thread at a time).
+    pub fn reopen(&self) -> Result<Self> {
+        Self::open(&self.dir, &self.data_key, &self.person_salt)
     }
 
     pub fn projects(&self) -> Result<Vec<ProjectEntry>> {
@@ -287,7 +299,7 @@ impl PersonStore {
 /// One project's file, held open under its lock.
 pub struct ProjectStore {
     conn: Connection,
-    _lock: Option<File>,
+    _lock: Option<Arc<HeldLock>>,
 }
 
 impl ProjectStore {
@@ -338,9 +350,30 @@ impl ProjectStore {
     }
 }
 
-/// Takes a project's lock, or says who holds it. The lock is the OS's, released when the file closes,
-/// so a crashed holder never leaves a project locked.
-fn take_lock(path: &Path, holder: &str) -> Result<File> {
+/// A project's lock, held while any connection this process opened under it is open. The lock is the
+/// OS's, released when the file closes, so a crashed holder never leaves a project locked.
+struct HeldLock {
+    _file: File,
+}
+
+/// The project locks this process holds: by lock file, who took it, and the lock while it lives.
+static HELD: Mutex<BTreeMap<PathBuf, (String, Weak<HeldLock>)>> = Mutex::new(BTreeMap::new());
+
+/// Takes a project's lock, or says who holds it. Within one process the same holder shares the lock it
+/// already holds, so a long job and a view can each have a connection (SQLite's WAL mode lets them read
+/// and write side by side); another holder, or another process, is refused with the holder's name.
+fn take_lock(path: &Path, holder: &str) -> Result<Arc<HeldLock>> {
+    let mut held = HELD.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((who, lock)) = held.get(path)
+        && let Some(lock) = lock.upgrade()
+    {
+        if who == holder {
+            return Ok(lock);
+        }
+        return Err(StoreError::ProjectInUse {
+            holder: who.clone(),
+        });
+    }
     let mut f = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -351,7 +384,12 @@ fn take_lock(path: &Path, holder: &str) -> Result<File> {
         Ok(()) => {
             f.set_len(0)?;
             f.write_all(holder.as_bytes())?;
-            Ok(f)
+            let lock = Arc::new(HeldLock { _file: f });
+            held.insert(
+                path.to_path_buf(),
+                (holder.to_string(), Arc::downgrade(&lock)),
+            );
+            Ok(lock)
         }
         Err(TryLockError::WouldBlock) => {
             let holder = std::fs::read_to_string(path).unwrap_or_default();

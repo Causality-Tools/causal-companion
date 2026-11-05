@@ -318,6 +318,70 @@ fn a_project_open_elsewhere_is_refused_naming_the_holder() {
 }
 
 #[test]
+fn the_same_holder_shares_its_lock_so_a_job_and_a_view_each_have_a_connection() {
+    let (_t, dir, key, salt) = fixture("shared");
+    let person = PersonStore::open(&dir, &key, &salt).expect("person");
+    let p = person.create_project("Demo").expect("project");
+    let job = person.open_project(&p.id, "the app").expect("the long job");
+    let view = person
+        .reopen()
+        .expect("a second connection to the person's file")
+        .open_project(&p.id, "the app")
+        .expect("a view, beside the job");
+    job.db()
+        .exec("CREATE TABLE note (text TEXT NOT NULL)", &[])
+        .expect("the job writes");
+    job.db()
+        .exec("INSERT INTO note (text) VALUES ('written by the job')", &[])
+        .expect("the job writes");
+    let rows = view
+        .db()
+        .rows("SELECT text FROM note", &[])
+        .expect("the view reads");
+    assert_eq!(rows[0].text(0).expect("text"), "written by the job");
+
+    match person.open_project(&p.id, "the harness command") {
+        Err(StoreError::ProjectInUse { holder }) => assert_eq!(holder, "the app"),
+        other => panic!("another holder is refused, got {:?}", other.err()),
+    }
+    drop(job);
+    assert!(
+        person.open_project(&p.id, "the harness command").is_err(),
+        "still held while the view is open"
+    );
+    drop(view);
+    person
+        .open_project(&p.id, "the harness command")
+        .expect("free once every connection has closed");
+}
+
+#[test]
+fn a_lock_another_process_holds_is_refused_naming_it() {
+    let (_t, dir, key, salt) = fixture("other-process");
+    let person = PersonStore::open(&dir, &key, &salt).expect("person");
+    let p = person.create_project("Demo").expect("project");
+    // Another process's lock: the OS lock taken on the file directly, outside this process's record.
+    let path = dir.project_dir(&p.id).join("open.lock");
+    let mut other = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .expect("lock file");
+    other.try_lock().expect("the other process locks it");
+    other.write_all(b"the harness command").expect("its name");
+    match person.open_project(&p.id, "the app") {
+        Err(StoreError::ProjectInUse { holder }) => assert_eq!(holder, "the harness command"),
+        other => panic!("expected ProjectInUse, got {:?}", other.err()),
+    }
+    drop(other);
+    person
+        .open_project(&p.id, "the app")
+        .expect("free once it closes");
+}
+
+#[test]
 fn keys_never_print() {
     let k = Key::generate();
     assert_eq!(format!("{k:?}"), "Key(…)");
