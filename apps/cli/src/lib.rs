@@ -422,6 +422,14 @@ enum Line {
         source_pages: usize,
         extraction_pages: usize,
     },
+    /// Joining the same events after extraction: `ran` or `skipped`, its words, and its counts.
+    Joining {
+        state: &'static str,
+        words: String,
+        judged: usize,
+        linked: usize,
+        unsure: usize,
+    },
     Asking {
         project: String,
         question: String,
@@ -675,6 +683,7 @@ impl Line {
                 plural(*source_pages, "source page", "source pages"),
                 plural(*extraction_pages, "extraction page", "extraction pages")
             ),
+            Line::Joining { words, .. } => words.clone(),
             Line::Asking { project, question } => format!("Asking {project}: {question}"),
             Line::Frame { frame, model } => frame_words(frame, model.as_deref()),
             Line::Answer { answer } => answer_words(answer),
@@ -1172,6 +1181,7 @@ fn perform(
                         report,
                         source_pages,
                         extraction_pages,
+                        joining,
                         ..
                     } = *ran;
                     let paths = doc_paths(&app, &p)?;
@@ -1196,6 +1206,17 @@ fn perform(
                     say(Line::CodexWritten {
                         source_pages,
                         extraction_pages,
+                    });
+                    let (state, judged, linked, unsure) = match &joining {
+                        cc_app::Joining::Skipped(_) => ("skipped", 0, 0, 0),
+                        cc_app::Joining::Ran(j) => ("ran", j.judged, j.linked, j.unsure),
+                    };
+                    say(Line::Joining {
+                        state,
+                        words: joining.words(),
+                        judged,
+                        linked,
+                        unsure,
                     });
                 }
             }

@@ -384,6 +384,7 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
         lines[30],
         "Codex: 13 source pages, 11 extraction pages and the case index written."
     );
+    assert_eq!(lines[31], "Same events not joined: no System One model.");
 
     let r = harness(&["map", "Demo", "--json"], &kc, Some(&t));
     let lines = json_lines(&r.out);
@@ -414,6 +415,15 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
         .find(|l| l["kind"] == "extracted")
         .expect("extracted");
     assert_eq!(ex["parts_skipped"], 11);
+    let joining = lines
+        .iter()
+        .find(|l| l["kind"] == "joining")
+        .expect("joining");
+    assert_eq!(joining["state"], "skipped");
+    assert_eq!(
+        joining["words"],
+        "Same events not joined: no System One model."
+    );
     assert_eq!(ex["parts_done"], 0);
 
     // Ask: a plan, two tool rounds, an answer with one claim backed by a link it was shown and one
@@ -894,4 +904,51 @@ fn a_host_not_trusted_with_private_projects_is_refused_with_the_command_that_tru
     assert_eq!(r.out, format!("{id} is trusted with Private projects.\n"));
     let r = harness(&["host", "list", "--json"], &kc, Some(&t));
     assert_eq!(json_lines(&r.out)[0]["trusted_for_private"], true);
+}
+
+#[test]
+fn with_a_system_one_host_map_says_how_many_same_events_were_joined() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    script_probe(&stub);
+    let (_rt1, tev1) = stub_host("tev1:4b");
+    tev1.respond_json(
+        "/api/show",
+        200,
+        &serde_json::json!({"details": {}, "model_info": {}, "capabilities": ["decision"]}),
+    );
+    tev1.respond_json("/v1/systemone", 200, &serde_json::json!({"answers": {}}));
+    let t = TempDir::new("joining");
+    let kc = MockKeychain::new();
+    assert_eq!(
+        harness(&["host", "add", &stub.url()], &kc, Some(&t)).code,
+        EXIT_OK
+    );
+    assert_eq!(
+        harness(&["host", "add", &tev1.url()], &kc, Some(&t)).code,
+        EXIT_OK
+    );
+    let folder = demo_folder();
+    assert_eq!(
+        harness(
+            &["project", "new", "Demo", "--folder", &folder],
+            &kc,
+            Some(&t)
+        )
+        .code,
+        EXIT_OK
+    );
+    stub.script_chat(ChatScript::answer(EXTRACTED));
+    for _ in 0..10 {
+        stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
+    }
+    let r = harness(&["map", "Demo"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let last = r.out.lines().last().expect("a line");
+    let id = format!("127-0-0-1-{}", tev1.host_port().port);
+    assert_eq!(
+        last,
+        format!(
+            "Same events joined: 0 linked and 0 left for you to decide, of 0 pairs judged; 0 decided by System One (tev1:4b at {id}), 0 by the chat model."
+        )
+    );
 }
