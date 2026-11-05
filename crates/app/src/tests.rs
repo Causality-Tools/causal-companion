@@ -745,6 +745,64 @@ async fn a_private_project_is_refused_an_untrusted_host_until_the_person_trusts_
     );
 }
 
+// ---- Nothing mapped, nothing asked ----
+
+#[tokio::test(flavor = "current_thread")]
+async fn asking_a_project_with_nothing_mapped_is_refused_before_any_model_call() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let t = TempDir::new("app-unmapped").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.add_host(&stub.url(), true, |_| {}).await.expect("host");
+    app.new_project("Demo", &demo_folder()).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    let routes = app.routes().await.expect("routes");
+    let before = stub.requests().len();
+
+    let e = app
+        .ask(
+            &entry,
+            "Who decided?",
+            &routes,
+            |_| {},
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect_err("refused");
+    let entry_words = e.entry();
+    assert_eq!(entry_words.problem, "app/not-mapped");
+    assert_eq!(
+        entry_words.message,
+        "The project Demo has nothing mapped yet, so there is nothing to answer from."
+    );
+    assert_eq!(
+        entry_words.next_step,
+        "Map it first (Map in the window, or harness map \"Demo\"), then ask again."
+    );
+    assert_eq!(stub.requests().len(), before, "no model call was made");
+
+    app.map(&entry, |_| {}).expect("mapped");
+    let e = app
+        .ask(
+            &entry,
+            "Who decided?",
+            &routes,
+            |_| {},
+            &cc_host::Cancel::new(),
+        )
+        .await;
+    assert!(
+        !matches!(&e, Err(AppError::NotMapped(_))),
+        "once mapped, the ask goes ahead"
+    );
+}
+
 #[test]
 fn the_codex_is_given_the_time_in_iso_8601_utc() {
     assert_eq!(crate::iso_8601_utc(0), "1970-01-01T00:00:00Z");

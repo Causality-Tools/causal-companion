@@ -28,6 +28,8 @@ export function App() {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [projectsFailure, setProjectsFailure] = useState<Failure | null>(null);
   const [making, setMaking] = useState(false);
+  // The project just made, whose folder starts mapping at once.
+  const [fresh, setFresh] = useState<string | null>(null);
   // Counts finished maps, so the project's graph and Codex load afresh after each.
   const [maps, setMaps] = useState(0);
   // The question last asked in each project this session, since a reopened answer does not carry it.
@@ -89,6 +91,7 @@ export function App() {
           <NewProject
             onCreated={(p) => {
               setMaking(false);
+              setFresh(p.id);
               setSelected(p.id);
               setCited(null);
               loadProjects();
@@ -117,7 +120,9 @@ export function App() {
             <MapJob
               key={current.id}
               project={current.id}
+              startNow={current.id === fresh}
               onFinished={() => {
+                setFresh(null);
                 setMaps((n) => n + 1);
                 loadProjects();
               }}

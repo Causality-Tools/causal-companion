@@ -63,9 +63,10 @@ describe("projects in the window", () => {
     expect((await within(rail).findByRole("alert")).textContent).toBe("Another app holds this project.Close it and try again.");
   });
 
-  it("makes a new project from a name and a folder, then selects it", async () => {
+  it("makes a new project from a name and a folder, selects it and starts mapping it at once", async () => {
     vi.mocked(commands.listProjects).mockResolvedValueOnce({ status: "ok", data: [] }).mockResolvedValue({ status: "ok", data: [demo] });
     vi.mocked(commands.newProject).mockResolvedValue({ status: "ok", data: demo });
+    vi.mocked(commands.mapProject).mockResolvedValue(3);
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "New project" }));
     const form = screen.getByRole("form", { name: "New project" });
@@ -78,6 +79,18 @@ describe("projects in the window", () => {
     expect(within(head).getByRole("heading", { name: "Demo" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Demo/ }).getAttribute("aria-current")).toBe("true");
     expect(screen.queryByRole("form", { name: "New project" })).toBeNull();
+    expect(commands.mapProject).toHaveBeenCalledTimes(1);
+    expect(commands.mapProject).toHaveBeenCalledWith("p1", expect.anything());
+    const channel = channels[channels.length - 1];
+    act(() => channel.onmessage({ kind: "started", job: 3, words: "mapping Demo", total: 13 }));
+    expect(within(head).getByText("mapping Demo: 0 of 13")).toBeTruthy();
+  });
+
+  it("does not map a project that was only selected until asked to", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
+    expect(screen.getByRole("button", { name: "Map this folder" })).toBeTruthy();
+    expect(commands.mapProject).not.toHaveBeenCalled();
   });
 
   it("says in place why a project could not be made", async () => {

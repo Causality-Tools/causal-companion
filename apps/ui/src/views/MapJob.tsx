@@ -1,13 +1,19 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Channel, commands, type JobFrame } from "../bindings";
 import { notAnswering } from "./failures";
 import { JobProgress } from "./JobProgress";
 
-/** Maps the selected project's folder and draws its frames; Stop asks the core to cancel. View state only. */
-export function MapJob({ project, onFinished }: { project: string; onFinished: () => void }) {
+/**
+ * Maps the selected project's folder and draws its frames; Stop asks the core to cancel. View state only.
+ * `startNow` starts the mapping as the view appears, for a project just made: a folder starts mapping at
+ * once, so nobody asks a project with nothing read.
+ */
+export function MapJob({ project, onFinished, startNow = false }: { project: string; onFinished: () => void; startNow?: boolean }) {
   const [frame, setFrame] = useState<JobFrame | null>(null);
   const [words, setWords] = useState<string | null>(null);
   const [job, setJob] = useState<number | null>(null);
+  // Once only, even when React runs the effect twice in development.
+  const started = useRef(false);
 
   const start = () => {
     const channel = new Channel<JobFrame>();
@@ -24,6 +30,13 @@ export function MapJob({ project, onFinished }: { project: string; onFinished: (
       .then(setJob)
       .catch((e: unknown) => setFrame({ kind: "failed", failure: notAnswering("The folder could not be mapped", e) }));
   };
+  useEffect(() => {
+    if (startNow && !started.current) {
+      started.current = true;
+      start();
+    }
+    // Only as the view appears: a project's view is keyed by its id.
+  }, []);
   const cancel = () => {
     if (job !== null) void commands.cancelJob(job);
   };

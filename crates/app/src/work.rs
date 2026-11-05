@@ -608,6 +608,17 @@ impl App {
         }
         let store = self.open_project(&project.id)?;
         store.migrate(crate::MIGRATIONS)?;
+        // Nothing read means nothing to answer from: refuse before any model call, never run blind.
+        let mut read_any = false;
+        for d in cc_ingest::documents(&store)? {
+            if cc_ingest::parsed(&store, &d.id)?.is_some() {
+                read_any = true;
+                break;
+            }
+        }
+        if !read_any {
+            return Err(AppError::NotMapped(project.name.clone()));
+        }
         let orientation = {
             let codex = Codex::new(&store).map_err(codex_error)?;
             match codex.page(INDEX_PATH).map_err(codex_error)? {

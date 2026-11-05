@@ -86,6 +86,8 @@ pub enum AppError {
     NoFolder(String),
     #[error("the project {0} has no answer to draft from yet")]
     NoLastAnswer(String),
+    #[error("the project {0} has nothing mapped yet")]
+    NotMapped(String),
     #[error(transparent)]
     Keychain(#[from] KeychainError),
     #[error(transparent)]
@@ -149,6 +151,15 @@ impl Catalogued for AppError {
                 "app/no-last-answer",
                 format!("The project {name} has no answer to draft from yet."),
                 "Ask it a question first; its answer is kept for drafting.",
+            ),
+            AppError::NotMapped(name) => Entry::new(
+                "app/not-mapped",
+                format!(
+                    "The project {name} has nothing mapped yet, so there is nothing to answer from."
+                ),
+                format!(
+                    "Map it first (Map in the window, or harness map \"{name}\"), then ask again."
+                ),
             ),
             AppError::Keychain(e) => e.entry(),
             AppError::Store(e) => e.entry(),
