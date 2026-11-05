@@ -22,7 +22,8 @@ pub mod testing;
 pub use bytes::Bytes;
 pub use error::EgressError;
 pub use log::{
-    Decision, GENESIS, JsonlFileSink, LogEntry, LogSink, MemorySink, OutboundLog, verify_chain,
+    BreakKind, Decision, GENESIS, JsonlFileSink, LogBreak, LogEntry, LogHistory, LogSink,
+    MemorySink, OutboundLog, verify_chain, verify_chain_keyed,
 };
 
 use futures_util::{Stream, StreamExt};
