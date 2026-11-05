@@ -185,6 +185,20 @@ pub fn normalise(name: &str) -> String {
     out.trim_end().to_string()
 }
 
+/// A name as aliases compare it: normalised, without a leading "the", "a" or "an", so "the Director"
+/// and "Director" meet.
+pub fn name_key(name: &str) -> String {
+    let n = normalise(name);
+    for article in ["the ", "a ", "an "] {
+        if let Some(rest) = n.strip_prefix(article)
+            && !rest.is_empty()
+        {
+            return rest.to_string();
+        }
+    }
+    n
+}
+
 /// A node's id: its type and its normalised name, such as `PERSON:jane doe`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NodeId(String);
@@ -486,8 +500,8 @@ impl<'s> Graph<'s> {
                 ],
             )?;
             for alias in &node.aliases {
-                let a = normalise(alias);
-                if !a.is_empty() && a != norm {
+                let a = name_key(alias);
+                if !a.is_empty() && a != name_key(&node.name) {
                     tx.exec(
                         "INSERT OR IGNORE INTO graph_alias (node_id, alias, norm_alias) VALUES (?, ?, ?)",
                         &[id.as_str().into(), alias.trim().into(), a.into()],
@@ -610,11 +624,11 @@ impl<'s> Graph<'s> {
                 &format!(
                     "SELECT {NODE_COLS},
                         CASE WHEN n.id = ?4 OR n.norm_name = ?1
-                                  OR n.id IN (SELECT node_id FROM graph_alias WHERE norm_alias = ?1) THEN 0
+                                  OR n.id IN (SELECT node_id FROM graph_alias WHERE norm_alias = ?5) THEN 0
                              WHEN n.norm_name LIKE ?2 THEN 1 ELSE 2 END AS rank
                      FROM graph_node n
                      WHERE n.id = ?4 OR n.norm_name LIKE ?3
-                        OR n.id IN (SELECT node_id FROM graph_alias WHERE norm_alias = ?1)
+                        OR n.id IN (SELECT node_id FROM graph_alias WHERE norm_alias = ?5)
                      ORDER BY rank, n.id"
                 ),
                 &[
@@ -622,6 +636,7 @@ impl<'s> Graph<'s> {
                     format!("{norm}%").into(),
                     format!("%{norm}%").into(),
                     name.into(),
+                    name_key(name).into(),
                 ],
             )?;
             let best = match rows.first() {

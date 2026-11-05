@@ -5,7 +5,8 @@
 //! pair is never joined again. The walks follow the links, so "Ms Okafor" reaches Helen Okafor's edges.
 
 use crate::{
-    Graph, GraphError, NewEdge, NewEvidence, Node, NodeId, Reason, Result, node_from, normalise,
+    Graph, GraphError, NewEdge, NewEvidence, Node, NodeId, Reason, Result, name_key, node_from,
+    normalise,
 };
 use cc_store::{Tx, Val};
 use std::collections::{BTreeMap, BTreeSet};
@@ -94,22 +95,29 @@ pub(crate) fn class_in(tx: &Tx<'_>, id: &NodeId) -> Result<Vec<NodeId>> {
 /// fullest name (honorifics, initials and "the" not counted), then the most links, then the id.
 pub(crate) fn canonical_in(tx: &Tx<'_>, class: &[NodeId]) -> Result<NodeId> {
     let members = class_json(class);
+    let alias_keys: BTreeSet<String> = tx
+        .rows(
+            "SELECT norm_alias FROM graph_alias WHERE node_id IN (SELECT value FROM json_each(?))",
+            &[members],
+        )?
+        .iter()
+        .map(|r| r.text(0).map(str::to_string))
+        .collect::<std::result::Result<_, _>>()?;
     let mut best: Option<((bool, usize, i64), NodeId)> = None;
     for id in class {
         let r = tx.rows(
             "SELECT n.name, (SELECT count(*) FROM graph_edge e
-                 WHERE (e.from_id = n.id OR e.to_id = n.id) AND e.type <> 'SAME_AS'),
-                 EXISTS (SELECT 1 FROM graph_alias a WHERE a.norm_alias = n.norm_name
-                         AND a.node_id IN (SELECT value FROM json_each(?2)))
-             FROM graph_node n WHERE n.id = ?1",
-            &[id.as_str().into(), members.clone()],
+                 WHERE (e.from_id = n.id OR e.to_id = n.id) AND e.type <> 'SAME_AS')
+             FROM graph_node n WHERE n.id = ?",
+            &[id.as_str().into()],
         )?;
         let Some(r) = r.first() else { continue };
-        let words = normalise(r.text(0)?)
+        let name = r.text(0)?;
+        let words = normalise(name)
             .split(' ')
             .filter(|w| w.chars().count() > 1 && *w != "the" && !HONORIFICS.contains(w))
             .count();
-        let key = (!r.bool(2)?, words, r.int(1)?);
+        let key = (!alias_keys.contains(&name_key(name)), words, r.int(1)?);
         let better = match &best {
             None => true,
             Some((k, b)) => key > *k || (key == *k && id < b),
@@ -205,7 +213,7 @@ impl Graph<'_> {
         // A name the source gives as another name for a thing.
         let by_norm: BTreeMap<(String, String), NodeId> = nodes
             .iter()
-            .map(|n| ((n.kind.clone(), normalise(&n.name)), n.id.clone()))
+            .map(|n| ((n.kind.clone(), name_key(&n.name)), n.id.clone()))
             .collect();
         for r in self.store.db().rows(
             "SELECT a.node_id, a.alias, a.norm_alias, n.type, n.name FROM graph_alias a

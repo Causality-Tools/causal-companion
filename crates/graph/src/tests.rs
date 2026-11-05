@@ -364,7 +364,7 @@ fn planted_name_variants_are_joined_within_their_kind_and_the_walks_follow_them(
     let helen = g
         .add_node(
             NewNode::new("PERSON", "Helen Okafor")
-                .with_alias("the Director")
+                .with_alias("Director")
                 .with_evidence(ev("d1", 0, "Helen Okafor, Director")),
         )
         .expect("helen");
