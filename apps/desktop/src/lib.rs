@@ -306,19 +306,25 @@ pub fn write_bindings(path: &std::path::Path) -> Result<(), String> {
         .map_err(|e| format!("could not generate the bindings: {e}"))
 }
 
-/// Whether the window may navigate to `url`: only its own origin, never an outside page (ADR 0044).
+/// Whether the window may navigate to `url`: only its own origin, never an outside page (ADR 0044). The
+/// development server's origin is allowed only in a debug build.
 pub fn is_own_origin(url: &str) -> bool {
-    const OWN: [&str; 3] = [
-        "tauri://localhost",
-        "http://tauri.localhost",
-        "http://localhost:5173",
-    ];
-    OWN.iter().any(|origin| {
-        url == *origin
-            || url
-                .strip_prefix(origin)
-                .is_some_and(|rest| rest.starts_with('/'))
-    })
+    is_own_origin_in(url, cfg!(debug_assertions))
+}
+
+/// [`is_own_origin`] for a debug build (`dev`) or a release one.
+pub fn is_own_origin_in(url: &str, dev: bool) -> bool {
+    const APP: [&str; 2] = ["tauri://localhost", "http://tauri.localhost"];
+    const DEV_SERVER: &str = "http://localhost:5173";
+    APP.iter()
+        .copied()
+        .chain(dev.then_some(DEV_SERVER))
+        .any(|origin| {
+            url == origin
+                || url
+                    .strip_prefix(origin)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
 }
 
 /// Starts the app.
@@ -358,6 +364,19 @@ mod tests {
         assert!(!is_own_origin("http://localhost:5173.evil.example/"));
         assert!(!is_own_origin("tauri://localhost.evil/"));
         assert!(!is_own_origin("file:///etc/passwd"));
+    }
+
+    #[test]
+    fn the_development_server_is_allowed_only_in_a_debug_build() {
+        assert!(is_own_origin_in("http://localhost:5173/", true));
+        assert!(!is_own_origin_in("http://localhost:5173/", false));
+        assert!(!is_own_origin_in("http://localhost:5173", false));
+        assert!(is_own_origin_in("tauri://localhost/index.html", false));
+        assert_eq!(
+            is_own_origin("http://localhost:5173/"),
+            cfg!(debug_assertions),
+            "the window's own rule follows the build"
+        );
     }
 
     /// The content security policy refuses inline and outside scripts, outside connections and frames.
