@@ -863,11 +863,15 @@ impl App {
         };
         let mut input = RunInput::new(TaskKind::Answer, question);
         input.tools = cc_tools::offers(&cc_tools::read_tool_set());
-        // Every prompt within the answering model's measured context, and a reading well inside it.
+        // Every prompt within the answering model's measured context; a reading is half of it, so
+        // the summaries of a folder of this size are read at once.
         if let Some(planner) = routes.get(Role::Planner) {
             input.limits.prompt_chars = cc_core::Limits::prompt_chars_for(planner.num_ctx());
-            input.limits.read_chars = input.limits.read_chars.min(input.limits.prompt_chars / 2);
+            input.limits.read_chars = input.limits.prompt_chars / 2;
         }
+        // What the question starts from (ADR 0061): every summary, then what search finds for it.
+        let (material, started) = self.ask_material(&store, question)?;
+        input.material = material;
         input.orientation = Some(orientation);
         let run_id = format!("ask-{}", now_secs());
         let performer = AppPerformer {
@@ -927,7 +931,10 @@ impl App {
                         .iter()
                         .map(|w| w.words.clone())
                         .collect(),
-                    reading: reading.words(),
+                    reading: match started.words() {
+                        Some(from) => format!("{from} {}", reading.words()),
+                        None => reading.words(),
+                    },
                     routing: routing.as_ref().and_then(routing_words),
                 };
                 save_last_answer(&store, &report)?;
@@ -1183,6 +1190,106 @@ fn span_of(
 
 /// Each claim's citations resolved through the book to evidence spans in documents. A span keeps one
 /// number throughout the answer, and is listed once under a claim however many of its handles reach it.
+/// What a question started from, for "How this answer was made".
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct StartedFrom {
+    pub summaries: usize,
+    pub sentences: usize,
+    pub passages: usize,
+}
+
+impl StartedFrom {
+    pub(crate) fn words(&self) -> Option<String> {
+        let n = |k: usize, one: &str, many: &str| {
+            if k == 1 {
+                format!("1 {one}")
+            } else {
+                format!("{k} {many}")
+            }
+        };
+        match (self.summaries, self.passages) {
+            (0, 0) => None,
+            (0, p) => Some(format!(
+                "Started from {} search found for the question.",
+                n(p, "passage", "passages")
+            )),
+            (d, 0) => Some(format!(
+                "Started from the summaries of {} ({}).",
+                n(d, "document", "documents"),
+                n(self.sentences, "sentence", "sentences")
+            )),
+            (d, p) => Some(format!(
+                "Started from the summaries of {} ({}) and {} search found for the question.",
+                n(d, "document", "documents"),
+                n(self.sentences, "sentence", "sentences"),
+                n(p, "passage", "passages")
+            )),
+        }
+    }
+}
+
+/// Passages search brings to a question, by words and meaning together.
+const ASK_PASSAGES: usize = 5;
+
+/// A text span's key, as the read tools show one and the citations resolve it.
+fn span(doc_id: &str, start: usize, end: usize) -> String {
+    format!("span:{doc_id}:{start}:{end}")
+}
+
+impl App {
+    /// The material a question starts from (ADR 0061): each summary sentence, shown with the handle
+    /// of the passage it rests on, so a claim citing it cites that passage; then the passages that
+    /// full-text and meaning search find for the question.
+    pub(crate) fn ask_material(
+        &self,
+        store: &ProjectStore,
+        question: &str,
+    ) -> Result<(Vec<cc_core::Material>, StartedFrom)> {
+        let paths: BTreeMap<String, String> = cc_ingest::documents(store)?
+            .into_iter()
+            .map(|d| (d.id, d.path))
+            .collect();
+        let path = |id: &str| paths.get(id).cloned().unwrap_or_else(|| id.to_string());
+        let mut material = Vec::new();
+        let mut started = StartedFrom::default();
+        for s in cc_extract::summaries(store).map_err(|e| AppError::Work(e.entry()))? {
+            if s.problem.is_some() || s.sentences.is_empty() {
+                continue;
+            }
+            started.summaries += 1;
+            for x in &s.sentences {
+                started.sentences += 1;
+                material.push(cc_core::Material {
+                    kind: HandleKind::Evidence,
+                    key: span(&s.doc_id, x.start, x.end),
+                    text: format!("{} (summary of {})", x.text, path(&s.doc_id)),
+                });
+            }
+        }
+        let (embedding, models) = self.embedding();
+        let vector = crate::embedding::query_vector(&embedding, &models, question);
+        let hits = cc_ingest::search_hybrid(
+            store,
+            question,
+            ASK_PASSAGES,
+            vector.as_ref().map(|(m, v)| (m.as_str(), v.as_slice())),
+        )?;
+        for h in hits {
+            let key = span(&h.chunk.doc_id, h.chunk.start, h.chunk.end);
+            if material.iter().any(|m| m.key == key) {
+                continue;
+            }
+            started.passages += 1;
+            material.push(cc_core::Material {
+                kind: HandleKind::Evidence,
+                key,
+                text: format!("{} ({})", h.chunk.text, path(&h.chunk.doc_id)),
+            });
+        }
+        Ok((material, started))
+    }
+}
+
 pub(crate) fn resolve(
     store: &ProjectStore,
     book: &HandleBook,

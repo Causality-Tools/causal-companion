@@ -13,7 +13,7 @@ const ROUND_2: &str = r#"{"step":"call_tools","calls":[{"name":"neighbourhood","
 const ANSWER: &str = r#"{"step":"final_answer","claims":[
   {"text":"Helen Okafor decided the opening date.","cites":["E1","E1"]},
   {"text":"The opening date was hers to set.","cites":["E1"]},
-  {"text":"The lens was damaged.","cites":["ev_9"]}],"caveats":[]}"#;
+  {"text":"The lens was damaged.","cites":["ev_999"]}],"caveats":[]}"#;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_streams_its_steps_and_comes_back_with_numbered_sources_and_a_caveat() {

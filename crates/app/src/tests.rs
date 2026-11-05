@@ -1399,3 +1399,73 @@ async fn each_document_is_summarised_after_extraction_and_not_again_while_unchan
         "an unchanged folder makes no extraction or summary call"
     );
 }
+
+// ---- S126 a question starts from every summary and what search finds ----
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let t = TempDir::new("app-material").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    app.new_project("Demo", &demo_folder()).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let store = app.open_project(&entry.id).expect("store");
+
+    // Before any summary: the passages search finds, alone.
+    let (material, started) = app
+        .ask_material(&store, "Who decided to postpone the opening?")
+        .expect("material");
+    assert_eq!((started.summaries, started.passages), (0, 5));
+    assert!(material.iter().all(|m| m.key.starts_with("span:")));
+    assert_eq!(
+        started.words().as_deref(),
+        Some("Started from 5 passages search found for the question.")
+    );
+
+    let routes = app.routes().await.expect("routes");
+    for _ in 0..11 {
+        stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
+    }
+    for _ in 0..11 {
+        stub.script_chat(ChatScript::answer(
+            r#"{"sentences":[{"text":"It is part of the demo.","quote":"the"}]}"#,
+        ));
+    }
+    app.extract(&entry, &routes, |_| {})
+        .await
+        .expect("extracted");
+    let (material, started) = app
+        .ask_material(&store, "Who decided to postpone the opening?")
+        .expect("material");
+    assert_eq!((started.summaries, started.sentences), (11, 11));
+    assert!(started.passages <= 5);
+    let first = &material[0];
+    assert!(
+        first
+            .text
+            .starts_with("It is part of the demo. (summary of "),
+        "{}",
+        first.text
+    );
+    assert!(
+        first.key.starts_with("span:"),
+        "a summary sentence is shown as its passage"
+    );
+    assert!(
+        started
+            .words()
+            .unwrap()
+            .starts_with("Started from the summaries of 11 documents (11 sentences) and ")
+    );
+}

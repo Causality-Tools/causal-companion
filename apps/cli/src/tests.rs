@@ -645,7 +645,7 @@ const ROUND_2: &str = r#"{"step":"call_tools","calls":[{"name":"neighbourhood","
 const ANSWER: &str = r#"{"step":"final_answer","claims":[
   {"text":"Helen Okafor decided the opening date.","cites":["E1","E1"]},
   {"text":"The opening date was hers to set.","cites":["E1"]},
-  {"text":"The lens was damaged.","cites":["ev_9"]}],"caveats":[]}"#;
+  {"text":"The lens was damaged.","cites":["ev_999"]}],"caveats":[]}"#;
 
 #[test]
 fn a_host_of_system_one_models_says_so_and_does_not_fail() {
