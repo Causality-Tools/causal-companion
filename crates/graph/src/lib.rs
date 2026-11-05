@@ -428,6 +428,13 @@ pub enum Added {
     Merged,
 }
 
+/// The nodes and edges whose evidence cites one document, for its source page.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DocumentFacts {
+    pub nodes: Vec<Node>,
+    pub edges: Vec<Edge>,
+}
+
 /// Counts for the case index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GraphStats {
@@ -846,6 +853,38 @@ impl<'s> Graph<'s> {
                 )?,
             };
             rows.iter().map(evidence_from).collect()
+        })
+    }
+
+    /// The nodes and edges whose evidence cites `doc_id`, in id order, from one snapshot.
+    pub fn cited_by_document(&self, doc_id: &str) -> Result<DocumentFacts> {
+        self.store.db().tx(|tx| {
+            let nodes = tx
+                .rows(
+                    &format!(
+                        "SELECT DISTINCT {NODE_COLS} FROM graph_node n
+                         JOIN graph_node_evidence l ON l.node_id = n.id
+                         JOIN evidence ev ON ev.id = l.evidence_id
+                         WHERE ev.doc_id = ? ORDER BY n.id"
+                    ),
+                    &[doc_id.into()],
+                )?
+                .iter()
+                .map(node_from)
+                .collect::<Result<Vec<_>>>()?;
+            let edges = tx
+                .rows(
+                    &format!(
+                        "SELECT DISTINCT {EDGE_COLS} FROM graph_edge e, json_each(e.evidence_ids) j
+                         JOIN evidence ev ON ev.id = j.value
+                         WHERE ev.doc_id = ? ORDER BY e.from_id, e.type, e.to_id"
+                    ),
+                    &[doc_id.into()],
+                )?
+                .iter()
+                .map(|r| edge_from(r, 0))
+                .collect::<Result<Vec<_>>>()?;
+            Ok(DocumentFacts { nodes, edges })
         })
     }
 

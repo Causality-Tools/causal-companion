@@ -530,3 +530,35 @@ fn the_timeline_orders_by_date_and_says_which_dates_come_from_the_document() {
         ]
     );
 }
+
+#[test]
+fn a_documents_facts_are_the_nodes_and_edges_citing_it() {
+    let (_t, s) = project("cited");
+    let g = Graph::new(&s).expect("graph");
+    let a = g
+        .add_node(NewNode::new("PERSON", "Ada").with_evidence(ev("d1", 0, "Ada")))
+        .expect("a");
+    let b = g
+        .add_node(NewNode::new("EVENT", "Delay").with_evidence(ev("d2", 0, "Delay")))
+        .expect("b");
+    g.add_edge(edge(
+        &a,
+        "DECIDED",
+        &b,
+        "she did",
+        vec![ev("d1", 5, "decided")],
+    ))
+    .expect("edge");
+    let f = g.cited_by_document("d1").expect("facts");
+    assert_eq!(
+        f.nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+        [a.as_str()]
+    );
+    assert_eq!(f.edges.len(), 1);
+    let f2 = g.cited_by_document("d2").expect("facts");
+    assert_eq!((f2.nodes.len(), f2.edges.len()), (1, 0));
+    assert_eq!(
+        g.cited_by_document("d9").expect("none"),
+        DocumentFacts::default()
+    );
+}
