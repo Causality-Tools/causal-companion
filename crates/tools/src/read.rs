@@ -903,7 +903,8 @@ impl<'a> Cx<'a> {
                     Some(page) => {
                         let header = Line::default()
                             .r(refs.show(HandleKind::Page, &page.path))
-                            .t(format!(" {}: {}", page.title, flat(&page.description, WRAP)));
+                            .t(format!(" {}: {}", page.title, flat(&page.description, WRAP)))
+                            .t(stale_words(page.stale.as_deref()));
                         let lines = display_lines(&page.body_md)
                             .into_iter()
                             .map(|(_, l)| Line::text(l))
@@ -962,6 +963,7 @@ impl<'a> Cx<'a> {
                         Line::default()
                             .r(refs.show(HandleKind::Page, &p.path))
                             .t(format!(" {}: {}", p.title, flat(&p.description, WRAP)))
+                            .t(stale_words(p.stale.as_deref()))
                     })
                     .collect();
                 self.paged(refs, Some(header), lines)
@@ -970,7 +972,8 @@ impl<'a> Cx<'a> {
                 Some(page) => {
                     let header = Line::default()
                         .r(refs.show(HandleKind::Page, &page.path))
-                        .t(format!(" {}:", page.title));
+                        .t(format!(" {}:", page.title))
+                        .t(stale_words(page.stale.as_deref()));
                     let lines = display_lines(&page.body_md)
                         .into_iter()
                         .map(|(_, l)| Line::text(l))
@@ -1135,6 +1138,13 @@ fn quote_line(refs: &mut Refs, docs: &mut Docs<'_>, ev: &cc_graph::Evidence) -> 
             docs.place(&ev.doc_id, ev.start, ev.end),
             flat(&ev.snippet, QUOTE)
         ))
+}
+
+/// A page's staleness, after its header: `" (stale: why)"`, or nothing when it is current.
+fn stale_words(stale: Option<&str>) -> String {
+    stale
+        .map(|why| format!(" (stale: {})", flat(why, WRAP)))
+        .unwrap_or_default()
 }
 
 /// How an edge is grounded: derived, or how many quotes it rests on.

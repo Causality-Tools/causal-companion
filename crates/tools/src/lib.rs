@@ -20,7 +20,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub use cc_approvals::{ApprovalClass, CallHash};
-pub use cc_core::{EffectId, HandleKind, Meter, Shown, ToolOutput as ToolResult};
+pub use cc_core::{
+    EffectId, HandleKind, Meter, Shown, ToolClass, ToolOffer, ToolOutput as ToolResult,
+};
 
 /// Outputs are laid out compactly, this many lines a page.
 pub const PAGE_LINES: usize = 20;
@@ -31,6 +33,34 @@ pub struct ToolSpec {
     pub name: String,
     pub schema: Value,
     pub class: ApprovalClass,
+}
+
+impl From<&ToolSpec> for ToolOffer {
+    /// The tool as the core offers it to a model: its description lifted from the schema's top-level
+    /// `description`, the schema without it, and its class.
+    fn from(spec: &ToolSpec) -> Self {
+        let mut schema = spec.schema.clone();
+        let description = schema
+            .as_object_mut()
+            .and_then(|o| o.remove("description"))
+            .and_then(|d| d.as_str().map(str::to_string))
+            .unwrap_or_default();
+        ToolOffer {
+            name: spec.name.clone(),
+            description,
+            schema,
+            class: match spec.class {
+                ApprovalClass::A => ToolClass::A,
+                ApprovalClass::B => ToolClass::B,
+                ApprovalClass::C => ToolClass::C,
+            },
+        }
+    }
+}
+
+/// The tools of a run's set as the core offers them, in the set's order.
+pub fn offers(set: &ToolSet) -> Vec<ToolOffer> {
+    set.specs().iter().map(ToolOffer::from).collect()
 }
 
 /// One call the core asked for, with arguments that use handles, never keys.
@@ -272,6 +302,29 @@ mod tests {
         assert_eq!(a.hash(), b.hash());
         assert_ne!(a.hash(), c.hash());
         assert_ne!(a.hash(), d.hash());
+    }
+
+    #[test]
+    fn a_spec_becomes_the_offer_the_core_shows_a_model() {
+        let set = read_tool_set();
+        let offers = offers(&set);
+        assert_eq!(offers.len(), 8);
+        let resolve = &offers[0];
+        assert_eq!(resolve.name, "resolve");
+        assert_eq!(
+            resolve.description,
+            "Which nodes of the project's map a name means: every best match, each with its handle."
+        );
+        assert!(resolve.schema.get("description").is_none());
+        assert_eq!(resolve.schema["required"], json!(["name"]));
+        assert!(
+            offers
+                .iter()
+                .all(|o| o.class == ToolClass::A && !o.class.asks())
+        );
+        let mut spec = set.specs()[0].clone();
+        spec.class = ApprovalClass::C;
+        assert_eq!(ToolOffer::from(&spec).class, ToolClass::C);
     }
 
     #[test]
