@@ -1,0 +1,551 @@
+//! The wiring both composition roots share (the app and `harness`, ADR 0050): the data folder and its
+//! keys, the person's file, the egress gateway with its outbound log, the model-host registry, and
+//! projects with the folder each maps. Neither root holds logic the other lacks, so it lives here once.
+//!
+//! It prints nothing: every function returns values, and long work takes a progress callback. The
+//! keychain is passed in, so tests use a mock and never the real one.
+//!
+//! **The outbound log's HMAC key is derived from the data key** (HKDF-SHA256, no salt, info
+//! [`LOG_KEY_INFO`]), not kept as a fourth keychain item: it needs no extra keychain prompt, it is
+//! the same on every run with the same data, and whoever lacks the data key cannot test a guessed
+//! payload against the log's hashes.
+
+use cc_catalogue::{Catalogued, Entry};
+use cc_egress::{EgressConfig, EgressError, Gateway, HostPort, JsonlFileSink, OutboundLog};
+use cc_ingest::{Caps, IngestError, MapReport, Progress};
+use cc_keychain::{DataDirState, Keychain, KeychainError};
+use cc_models::{Abilities, HostView, Hosts, ModelsError, Role, plain_http_risk};
+use cc_store::{
+    DataDir, Key, Migrations, PersonStore, ProjectEntry, ProjectStore, StoreError, Val,
+};
+use hkdf::Hkdf;
+use serde::Serialize;
+use sha2::Sha256;
+use std::path::{Path, PathBuf};
+
+/// The outbound log, inside the data folder (Product/Architecture.md, Data).
+pub const OUTBOUND_LOG: &str = "logs/outbound.jsonl";
+
+/// What the outbound log's key is derived under.
+pub const LOG_KEY_INFO: &[u8] = b"causal-companion outbound log key v1";
+
+/// The table this crate owns in each project's file: the folder the project maps. Kept in the
+/// project's own file, so deleting the project erases it with everything else. Append a step; never
+/// edit one.
+pub const MIGRATIONS: Migrations = (
+    "app",
+    &["CREATE TABLE source_folder (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            path TEXT NOT NULL CHECK (length(trim(path)) > 0)
+        );"],
+);
+
+/// What to do when the data folder holds no data yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IfMissing {
+    /// Make the data folder and its keys: the first run.
+    Create,
+    /// Refuse with [`AppError::NoData`], before the keychain is asked.
+    Refuse,
+}
+
+/// Why the app could not do what was asked. Each has its catalogue entry.
+#[derive(Debug, thiserror::Error)]
+pub enum AppError {
+    #[error("there is no data in {0}")]
+    NoData(PathBuf),
+    #[error("the outbound log at {path} could not be opened: {why}")]
+    OutboundLog { path: PathBuf, why: String },
+    #[error("a project needs a name")]
+    EmptyName,
+    #[error("a project called {0} already exists")]
+    ProjectExists(String),
+    #[error("the folder {0} does not exist")]
+    NoSuchFolder(PathBuf),
+    #[error("{0} is not a folder")]
+    NotAFolder(PathBuf),
+    #[error("the project {0} has no folder to map")]
+    NoFolder(String),
+    #[error(transparent)]
+    Keychain(#[from] KeychainError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Egress(#[from] EgressError),
+    #[error("{0}")]
+    Models(#[from] ModelsError),
+    #[error(transparent)]
+    Ingest(#[from] IngestError),
+}
+
+impl Catalogued for AppError {
+    fn entry(&self) -> Entry {
+        match self {
+            AppError::NoData(path) => Entry::new(
+                "app/no-data",
+                format!(
+                    "There is no Causal Companion data in {} yet.",
+                    path.display()
+                ),
+                "Open the app once to set it up, or name another folder.",
+            ),
+            AppError::OutboundLog { path, why } => Entry::new(
+                "app/outbound-log",
+                format!(
+                    "The record of what leaves this computer, {}, could not be opened ({why}), so nothing may leave it.",
+                    path.display()
+                ),
+                "Check the disk has space and the file can be written, then try again.",
+            ),
+            AppError::EmptyName => Entry::new(
+                "app/empty-name",
+                "A project needs a name.",
+                "Give it a name, then try again.",
+            ),
+            AppError::ProjectExists(name) => Entry::new(
+                "app/project-exists",
+                format!("There is already a project called {name}."),
+                "Choose another name, or open that project.",
+            ),
+            AppError::NoSuchFolder(p) => Entry::new(
+                "app/no-such-folder",
+                format!("The folder {} could not be found.", p.display()),
+                "Check the path, then try again.",
+            ),
+            AppError::NotAFolder(p) => Entry::new(
+                "app/not-a-folder",
+                format!("{} is a file, not a folder.", p.display()),
+                "Choose the folder that holds it instead.",
+            ),
+            AppError::NoFolder(name) => Entry::new(
+                "app/no-folder",
+                format!("The project {name} has no folder to map."),
+                "Make a new project with its folder.",
+            ),
+            AppError::Keychain(e) => e.entry(),
+            AppError::Store(e) => e.entry(),
+            AppError::Egress(e) => e.entry(),
+            AppError::Models(e) => e.entry(),
+            AppError::Ingest(e) => e.entry(),
+        }
+    }
+}
+
+pub type Result<T> = std::result::Result<T, AppError>;
+
+/// Whether `root` already holds the person's data.
+pub fn has_data(root: &Path) -> bool {
+    DataDir::new(root).person_db().exists()
+}
+
+/// The outbound log's HMAC key: HKDF-SHA256 over the data key with [`LOG_KEY_INFO`].
+pub fn log_key(data_key: &[u8; 32]) -> [u8; 32] {
+    let hk = Hkdf::<Sha256>::new(None, data_key);
+    let mut out = [0u8; 32];
+    // A 32-byte output is always within HKDF-SHA256's limit.
+    hk.expand(LOG_KEY_INFO, &mut out)
+        .unwrap_or_else(|_| unreachable!("32 bytes is a valid length"));
+    out
+}
+
+/// What a model on a host is for, from the abilities its host declares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelKind {
+    /// It chats: it can plan, read, extract and answer, once measured.
+    Chat,
+    /// A System One decision model: it answers choices, yes or no and scores, not chat.
+    SystemOne,
+    /// It makes embeddings; the app makes its own, so it is not used.
+    Embedding,
+    /// Something else; what the host says it offers.
+    Other(Vec<String>),
+}
+
+impl ModelKind {
+    /// From Ollama's `capabilities` (`/api/show`).
+    pub fn from_capabilities(capabilities: &[String]) -> Self {
+        let has = |c: &str| capabilities.iter().any(|x| x == c);
+        if has("completion") {
+            ModelKind::Chat
+        } else if has("decision") {
+            ModelKind::SystemOne
+        } else if has("embedding") {
+            ModelKind::Embedding
+        } else {
+            ModelKind::Other(capabilities.to_vec())
+        }
+    }
+}
+
+/// One model on a host, as a person sees it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ModelReport {
+    pub name: String,
+    pub kind: ModelKind,
+    /// What a probe measured, if it was measured on this digest and Ollama version.
+    pub abilities: Option<Abilities>,
+    /// The roles those measurements fit.
+    pub fits: Vec<Role>,
+    /// How the probe measured each ability, one line each (only just after a probe).
+    pub notes: Vec<String>,
+    /// Why it could not be read or measured, in plain words.
+    pub problem: Option<String>,
+}
+
+impl ModelReport {
+    fn new(name: &str, kind: ModelKind) -> Self {
+        Self {
+            name: name.to_string(),
+            kind,
+            abilities: None,
+            fits: Vec::new(),
+            notes: Vec::new(),
+            problem: None,
+        }
+    }
+
+    fn measured(mut self, abilities: Abilities) -> Self {
+        self.fits = Role::ALL
+            .into_iter()
+            .filter(|r| abilities.fits(*r))
+            .collect();
+        self.abilities = Some(abilities);
+        self
+    }
+}
+
+/// How calls reach a host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Transport {
+    Https,
+    /// Plain HTTP on this machine.
+    ThisMachine,
+    /// Plain HTTP to a private or tailnet address, or a local name.
+    PrivateNetwork,
+    /// Plain HTTP the app cannot place on a private network, added with the person's yes.
+    PlainHttpAccepted,
+}
+
+impl Transport {
+    fn of(url: &str) -> Result<Self> {
+        if url.trim().to_ascii_lowercase().starts_with("https://") {
+            return Ok(Transport::Https);
+        }
+        if HostPort::from_url(url)?.is_loopback() {
+            return Ok(Transport::ThisMachine);
+        }
+        Ok(match plain_http_risk(url)? {
+            None => Transport::PrivateNetwork,
+            Some(_) => Transport::PlainHttpAccepted,
+        })
+    }
+}
+
+/// A host and its models, as a person sees it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HostReport {
+    pub id: String,
+    pub base_url: String,
+    pub transport: Transport,
+    /// Its Ollama version, when it answered.
+    pub version: Option<String>,
+    pub models: Vec<ModelReport>,
+    /// Why it could not be read just now, in plain words.
+    pub problem: Option<String>,
+}
+
+impl HostReport {
+    /// Whether any model on it chats.
+    pub fn has_chat_model(&self) -> bool {
+        self.models.iter().any(|m| m.kind == ModelKind::Chat)
+    }
+    /// Whether it holds System One decision models.
+    pub fn has_system_one(&self) -> bool {
+        self.models.iter().any(|m| m.kind == ModelKind::SystemOne)
+    }
+}
+
+/// Where adding a host is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostStep<'a> {
+    /// The host answered as Ollama, holding these models.
+    Found { version: &'a str, models: usize },
+    /// Measuring a chat model: a few short calls.
+    Measuring { model: &'a str },
+}
+
+/// A new project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewProject {
+    pub id: String,
+    pub name: String,
+    pub folder: PathBuf,
+}
+
+/// Graph extraction's part in a mapping.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Extraction {
+    /// Not run: the extraction step has not joined mapping yet.
+    NotYetRun,
+}
+
+/// What mapping a project did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mapped {
+    pub folder: PathBuf,
+    pub report: MapReport,
+    pub extraction: Extraction,
+}
+
+/// The data folder opened: the person's file, the gateway and its outbound log.
+pub struct App {
+    dir: DataDir,
+    person: PersonStore,
+    gateway: Gateway,
+    holder: &'static str,
+}
+
+impl App {
+    /// Opens the data folder at `root` with the keychain's keys. With [`IfMissing::Create`] a first
+    /// run makes the folder and its keys; otherwise missing data is refused before the keychain is
+    /// asked, and a missing key is refused rather than made, since a new key could never open the
+    /// existing files. `holder` names this process in a project's lock, so whoever is refused is
+    /// told who holds it.
+    pub fn open(
+        root: impl Into<PathBuf>,
+        keychain: &dyn Keychain,
+        if_missing: IfMissing,
+        holder: &'static str,
+    ) -> Result<Self> {
+        let dir = DataDir::new(root);
+        let state = if dir.person_db().exists() {
+            DataDirState::HasData
+        } else if if_missing == IfMissing::Create {
+            DataDirState::Empty
+        } else {
+            return Err(AppError::NoData(dir.root().to_path_buf()));
+        };
+        let keys = cc_keychain::unlock(keychain, state)?;
+        let person = PersonStore::open(
+            &dir,
+            &Key::from_bytes(*keys.data_key.as_bytes()),
+            keys.person_salt.as_bytes(),
+        )?;
+        let path = dir.root().join(OUTBOUND_LOG);
+        let sink = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| JsonlFileSink::open(&path))
+            .map_err(|e| AppError::OutboundLog {
+                path: path.clone(),
+                why: e.to_string(),
+            })?;
+        let log = OutboundLog::new(sink, log_key(keys.data_key.as_bytes()));
+        let gateway = Gateway::new(EgressConfig::default(), log)?;
+        Ok(Self {
+            dir,
+            person,
+            gateway,
+            holder,
+        })
+    }
+
+    pub fn data_dir(&self) -> &DataDir {
+        &self.dir
+    }
+
+    pub fn person(&self) -> &PersonStore {
+        &self.person
+    }
+
+    /// The one way out; clones share its settings and log.
+    pub fn gateway(&self) -> &Gateway {
+        &self.gateway
+    }
+
+    /// The name this process writes into a project's lock.
+    pub fn holder(&self) -> &'static str {
+        self.holder
+    }
+
+    /// The host registry, with every saved host allowed in the gateway.
+    pub fn hosts(&self) -> Result<Hosts<'_>> {
+        Ok(Hosts::open(&self.person, self.gateway.clone())?)
+    }
+
+    /// Adds a host: checks it is Ollama, then measures each chat model on it. A model that is not a
+    /// chat model (a System One decision model, an embedding model) is listed as what it is and not
+    /// measured; a host with no chat model is added all the same. A model that fails its probe is
+    /// listed with the reason, and the host is still added.
+    pub async fn add_host(
+        &self,
+        url: &str,
+        accept_plain_http: bool,
+        mut progress: impl FnMut(HostStep<'_>),
+    ) -> Result<HostReport> {
+        let hosts = self.hosts()?;
+        let view = hosts.add(url, accept_plain_http).await?;
+        let version = view.version.clone().unwrap_or_default();
+        progress(HostStep::Found {
+            version: &version,
+            models: view.models.len(),
+        });
+        let client = hosts.client(&view.id)?;
+        let mut models = Vec::new();
+        for m in &view.models {
+            let kind = match client.show(&m.name).await {
+                Ok(d) => ModelKind::from_capabilities(&d.capabilities),
+                Err(e) => {
+                    let mut r = ModelReport::new(&m.name, ModelKind::Other(Vec::new()));
+                    r.problem = Some(e.entry().message);
+                    models.push(r);
+                    continue;
+                }
+            };
+            if kind != ModelKind::Chat {
+                models.push(ModelReport::new(&m.name, kind));
+                continue;
+            }
+            progress(HostStep::Measuring { model: &m.name });
+            let report = match hosts.probe(&view.id, &m.name).await {
+                Ok(p) => {
+                    let mut r = ModelReport::new(&m.name, kind).measured(p.abilities);
+                    r.notes = p.notes;
+                    r
+                }
+                Err(e) => {
+                    let mut r = ModelReport::new(&m.name, kind);
+                    r.problem = Some(e.entry().message);
+                    r
+                }
+            };
+            models.push(report);
+        }
+        Ok(HostReport {
+            transport: Transport::of(&view.base_url)?,
+            id: view.id,
+            base_url: view.base_url,
+            version: view.version,
+            models,
+            problem: view.problem,
+        })
+    }
+
+    /// Every saved host with its models now and what each measured. A host that cannot be read is
+    /// listed with the problem, never left out.
+    pub async fn list_hosts(&self) -> Result<Vec<HostReport>> {
+        let hosts = self.hosts()?;
+        let mut out = Vec::new();
+        for view in hosts.list().await? {
+            out.push(self.report(&hosts, view).await?);
+        }
+        Ok(out)
+    }
+
+    async fn report(&self, hosts: &Hosts<'_>, view: HostView) -> Result<HostReport> {
+        let client = hosts.client(&view.id)?;
+        let mut models = Vec::new();
+        for m in view.models {
+            let mut r = match client.show(&m.name).await {
+                Ok(d) => ModelReport::new(&m.name, ModelKind::from_capabilities(&d.capabilities)),
+                Err(e) => {
+                    let mut r = ModelReport::new(&m.name, ModelKind::Other(Vec::new()));
+                    r.problem = Some(e.entry().message);
+                    r
+                }
+            };
+            if let Some(a) = m.abilities {
+                r = r.measured(a);
+            }
+            models.push(r);
+        }
+        Ok(HostReport {
+            transport: Transport::of(&view.base_url)?,
+            id: view.id,
+            base_url: view.base_url,
+            version: view.version,
+            models,
+            problem: view.problem,
+        })
+    }
+
+    /// The projects, in the order made.
+    pub fn projects(&self) -> Result<Vec<ProjectEntry>> {
+        Ok(self.person.projects()?)
+    }
+
+    /// Makes a project over a folder. The folder must exist; its full path is kept in the project's
+    /// own file. A second project with the same name (ignoring case) is refused.
+    pub fn new_project(&self, name: &str, folder: &Path) -> Result<NewProject> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(AppError::EmptyName);
+        }
+        if !folder.exists() {
+            return Err(AppError::NoSuchFolder(folder.to_path_buf()));
+        }
+        if !folder.is_dir() {
+            return Err(AppError::NotAFolder(folder.to_path_buf()));
+        }
+        let folder = folder.canonicalize().map_err(IngestError::Io)?;
+        let lower = name.to_lowercase();
+        if self
+            .projects()?
+            .iter()
+            .any(|p| p.name.to_lowercase() == lower)
+        {
+            return Err(AppError::ProjectExists(name.to_string()));
+        }
+        let entry = self.person.create_project(name)?;
+        let store = self.open_project(&entry.id)?;
+        store.migrate(MIGRATIONS)?;
+        store.db().exec(
+            "INSERT INTO source_folder (id, path) VALUES (1, ?1)",
+            &[Val::from(folder.to_string_lossy().into_owned())],
+        )?;
+        Ok(NewProject {
+            id: entry.id,
+            name: entry.name,
+            folder,
+        })
+    }
+
+    /// Opens a project's file under this process's lock.
+    pub fn open_project(&self, id: &str) -> Result<ProjectStore> {
+        Ok(self.person.open_project(id, self.holder)?)
+    }
+
+    /// Maps the project's folder: parse, chunk and index what changed, calling `progress` after each
+    /// file. A file that cannot be read is no failure: the report names it and says why.
+    pub fn map(
+        &self,
+        project: &ProjectEntry,
+        progress: impl FnMut(&Progress<'_>),
+    ) -> Result<Mapped> {
+        let store = self.open_project(&project.id)?;
+        let folder = folder(&store)?.ok_or_else(|| AppError::NoFolder(project.name.clone()))?;
+        let report = cc_ingest::map_folder_with(&folder, &store, &Caps::default(), progress)?;
+        Ok(Mapped {
+            folder,
+            report,
+            extraction: Extraction::NotYetRun,
+        })
+    }
+}
+
+/// The folder a project maps, if one was chosen.
+pub fn folder(store: &ProjectStore) -> Result<Option<PathBuf>> {
+    store.migrate(MIGRATIONS)?;
+    let rows = store
+        .db()
+        .rows("SELECT path FROM source_folder WHERE id = 1", &[])?;
+    match rows.first() {
+        Some(r) => Ok(Some(PathBuf::from(r.text(0)?))),
+        None => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests;

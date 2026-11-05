@@ -3,7 +3,8 @@
 
 use super::*;
 use cc_graph::{Graph, NewEdge, NewNode, Reason};
-use cc_keychain::MockKeychain;
+use cc_keychain::{DataDirState, MockKeychain};
+use cc_store::{DataDir, Key, PersonStore};
 
 /// The holder the app writes into a project's lock.
 const APP: &str = "the Causal Companion app";
@@ -241,4 +242,272 @@ fn a_command_not_understood_exits_2_and_help_exits_0() {
     let r = harness(&["--help"], &kc, None);
     assert_eq!(r.code, EXIT_OK);
     assert!(r.out.contains("Exit codes: 0 done"), "{}", r.out);
+}
+
+// ---- The demo, end to end on a stub host: host add, host list, project new, map ----
+
+use cc_egress::testing::{ChatScript, StubServer};
+
+fn script_probe(stub: &StubServer) {
+    stub.script_chat(ChatScript::answer("ready"));
+    stub.script_chat(ChatScript::answer("Light scatters.").with_thinking("Rayleigh."));
+    stub.script_chat(ChatScript::answer(
+        r#"{"surname": "Lovelace", "year": 1815}"#,
+    ));
+    stub.script_chat(ChatScript::answer(
+        r#"{"colours": ["red", "white", "green"]}"#,
+    ));
+    stub.script_chat(ChatScript::raw(&[
+        r#"{"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"get_weather","arguments":{"city":"Paris"}}}]},"done":true}"#,
+    ]));
+}
+
+fn demo_folder() -> String {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../samples/demo-folder")
+        .canonicalize()
+        .expect("the demo folder")
+        .display()
+        .to_string()
+}
+
+/// A stub Ollama on its own runtime's threads, so `run` can make its own runtime on this one.
+fn stub_host(model: &str) -> (tokio::runtime::Runtime, StubServer) {
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let stub = rt.block_on(StubServer::ollama(model)).expect("stub");
+    (rt, stub)
+}
+
+#[test]
+fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    script_probe(&stub);
+    let t = TempDir::new("demo");
+    let kc = MockKeychain::new();
+    let url = stub.url();
+    let id = format!("127-0-0-1-{}", stub.host_port().port);
+
+    let r = harness(&["host", "add", &url], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let lines: Vec<&str> = r.out.lines().collect();
+    assert_eq!(
+        lines[0],
+        format!("Ollama 0.40.13 answers at {url}, holding 1 model.")
+    );
+    assert_eq!(lines[1], "Measuring qwen3.8:27b: a few short calls...");
+    assert_eq!(
+        lines[2],
+        format!("{id}  {url}  (on this computer)  Ollama 0.40.13")
+    );
+    assert!(
+        lines[3].starts_with(
+            "  qwen3.8:27b  chat model: thinks yes, structured outputs yes, tool calls yes, reads 32768 tokens, first output after "
+        ),
+        "{}",
+        lines[3]
+    );
+    assert!(
+        lines[3]
+            .ends_with("; fits: planner and answerer, part reader, extractor, summariser, checker"),
+        "{}",
+        lines[3]
+    );
+    assert_eq!(lines.len(), 4);
+
+    let r = harness(&["host", "list"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(
+        r.out.starts_with(&format!(
+            "{id}  {url}  (on this computer)  Ollama 0.40.13\n  qwen3.8:27b  chat model: thinks yes"
+        )),
+        "{}",
+        r.out
+    );
+
+    let r = harness(&["host", "list", "--json"], &kc, Some(&t));
+    let lines = json_lines(&r.out);
+    assert_eq!(lines[0]["kind"], "host");
+    assert_eq!(lines[0]["transport"], "this_machine");
+    assert_eq!(lines[1]["kind"], "model");
+    assert_eq!(lines[1]["model_kind"], "chat");
+    assert_eq!(lines[1]["abilities"]["format_schemas"], true);
+    assert_eq!(lines[1]["fits"][0], "planner");
+
+    let folder = demo_folder();
+    let r = harness(
+        &["project", "new", "Demo", "--folder", &folder],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(r.out.starts_with("Made the project Demo ("), "{}", r.out);
+    assert!(r.out.ends_with(&format!(") over {folder}.\n")), "{}", r.out);
+
+    let r = harness(&["map", "demo"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let lines: Vec<&str> = r.out.lines().collect();
+    assert_eq!(lines[0], format!("Mapping Demo from {folder}"));
+    assert_eq!(lines[1], "  [1/13] 01-exhibition-plan.md");
+    assert_eq!(lines[13], "  [13/13] 13-fire-safety-reinspection.pdf");
+    assert_eq!(
+        lines[14],
+        "  07-fire-safety-inspection.pdf: Couldn't open this file: .pdf files are not read yet."
+    );
+    assert!(
+        lines[16].starts_with("Mapped 13 files: 11 parsed, 0 unchanged, "),
+        "{}",
+        lines[16]
+    );
+    assert!(
+        lines[16].ends_with(" chunks indexed, 2 not read."),
+        "{}",
+        lines[16]
+    );
+    assert_eq!(
+        lines[17],
+        "Extraction: not yet run (graph extraction joins mapping in a later step)."
+    );
+
+    let r = harness(&["map", "Demo", "--json"], &kc, Some(&t));
+    let lines = json_lines(&r.out);
+    let kinds: Vec<&str> = lines.iter().filter_map(|l| l["kind"].as_str()).collect();
+    assert_eq!(kinds[0], "mapping");
+    assert_eq!(kinds.iter().filter(|k| **k == "map_progress").count(), 13);
+    let note = lines
+        .iter()
+        .find(|l| l["kind"] == "file_note")
+        .expect("a note");
+    assert_eq!(note["read"], "not_read");
+    assert_eq!(note["problem"], "ingest/not-read-yet");
+    let mapped = lines
+        .iter()
+        .find(|l| l["kind"] == "mapped")
+        .expect("mapped");
+    assert_eq!(
+        mapped["unchanged"], 11,
+        "the second mapping skips what is unchanged"
+    );
+    assert_eq!(lines.last().expect("last")["kind"], "extraction");
+    assert_eq!(lines.last().expect("last")["state"], "not_run");
+}
+
+#[test]
+fn a_host_of_system_one_models_says_so_and_does_not_fail() {
+    let (_rt, stub) = stub_host("d1:2b");
+    stub.respond_json(
+        "/api/show",
+        200,
+        &serde_json::json!({"details": {}, "model_info": {}, "capabilities": ["decision", "vision"]}),
+    );
+    let t = TempDir::new("s1");
+    let r = harness(
+        &["host", "add", &stub.url()],
+        &MockKeychain::new(),
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let id = format!("127-0-0-1-{}", stub.host_port().port);
+    assert!(
+        r.out.ends_with(&format!(
+            "  d1:2b  System One decision model: answers choices, yes or no and scores, not chat; not measured\n\
+             {id} holds System One decision models only, so it will not plan, read or answer. Add a host with a chat model for that.\n"
+        )),
+        "{}",
+        r.out
+    );
+}
+
+#[test]
+fn host_failures_print_their_catalogue_words() {
+    let t = TempDir::new("hostfail");
+    let kc = MockKeychain::new();
+    let r = harness(
+        &["host", "add", "http://93.184.216.34:11434"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert_eq!(
+        r.err,
+        "93.184.216.34:11434 is reached over plain HTTP, and the app cannot tell it is on your private network. \
+         Ollama has no sign-in and its traffic is not encrypted, so anyone along the way could read or use it.\n\
+         Add it only if it is on a network you trust, such as Tailscale or your own LAN: run the command again with --accept-plain-http.\n"
+    );
+
+    let gone = cc_egress::testing::unused_local_url().expect("a free port");
+    let r = harness(&["host", "add", &gone, "--json"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_FAILED);
+    let lines = json_lines(&r.out);
+    assert_eq!(lines[0]["problem"], "models/host-unreachable");
+    assert_eq!(
+        lines[0]["next_step"],
+        "Check it is running and that this computer can reach it."
+    );
+
+    let r = harness(&["host", "list"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        "No model hosts yet. Add one with `harness host add <address>`.\n"
+    );
+}
+
+#[test]
+fn project_and_map_failures_print_their_catalogue_words() {
+    let t = TempDir::new("projfail");
+    let kc = MockKeychain::new();
+    let missing = t.0.join("nowhere");
+    let r = harness(
+        &[
+            "project",
+            "new",
+            "X",
+            "--folder",
+            &missing.display().to_string(),
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert_eq!(
+        r.err,
+        format!(
+            "The folder {} could not be found.\nCheck the path, then try again.\n",
+            missing.display()
+        )
+    );
+    let folder = demo_folder();
+    let r = harness(
+        &["project", "new", "Demo", "--folder", &folder],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let r = harness(
+        &["project", "new", "DEMO", "--folder", &folder],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(
+        r.err,
+        "There is already a project called DEMO.\nChoose another name, or open that project.\n"
+    );
+    let r = harness(&["map", "Nope"], &kc, Some(&t));
+    assert_eq!(
+        r.err,
+        "There is no project called Nope.\nSee the projects with `harness projects`.\n"
+    );
+
+    let empty = TempDir::new("mapempty");
+    let r = harness(
+        &["map", "Demo"],
+        &MockKeychain::refusing("not asked"),
+        Some(&empty),
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.err.starts_with("There is no Causal Companion data in "),
+        "{}",
+        r.err
+    );
 }

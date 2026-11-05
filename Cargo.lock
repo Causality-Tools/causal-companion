@@ -349,6 +349,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "cc-app"
+version = "0.1.0"
+dependencies = [
+ "cc-catalogue",
+ "cc-egress",
+ "cc-ingest",
+ "cc-keychain",
+ "cc-models",
+ "cc-store",
+ "hkdf",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "cc-approvals"
 version = "0.1.0"
 dependencies = [
@@ -371,15 +389,21 @@ dependencies = [
 name = "cc-cli"
 version = "0.1.0"
 dependencies = [
+ "cc-app",
  "cc-catalogue",
+ "cc-egress",
  "cc-graph",
+ "cc-ingest",
  "cc-keychain",
+ "cc-models",
  "cc-store",
  "clap",
  "dirs",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]

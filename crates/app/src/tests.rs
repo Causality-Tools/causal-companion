@@ -1,0 +1,301 @@
+//! The shared wiring: the data folder and its keys, the outbound log, hosts and projects. Every test
+//! uses `MockKeychain` and a stub Ollama; the words a person sees are asserted.
+
+use super::*;
+use cc_egress::testing::{ChatScript, StubServer};
+use cc_keychain::MockKeychain;
+use cc_store::testing::TempDir;
+
+const HOLDER: &str = "the test";
+
+fn demo_folder() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/demo-folder")
+}
+
+fn script_probe(stub: &StubServer) {
+    stub.script_chat(ChatScript::answer("ready"));
+    stub.script_chat(ChatScript::answer("Light scatters.").with_thinking("Rayleigh."));
+    stub.script_chat(ChatScript::answer(
+        r#"{"surname": "Lovelace", "year": 1815}"#,
+    ));
+    stub.script_chat(ChatScript::answer(
+        r#"{"colours": ["red", "white", "green"]}"#,
+    ));
+    stub.script_chat(ChatScript::raw(&[
+        r#"{"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"get_weather","arguments":{"city":"Paris"}}}]},"done":true}"#,
+    ]));
+}
+
+#[test]
+fn a_first_run_makes_the_data_and_its_log_and_a_later_run_reopens_it() {
+    let t = TempDir::new("app-open").expect("temp");
+    let root = t.path().join("data");
+    let kc = MockKeychain::new();
+
+    let refusing = MockKeychain::refusing("must not be asked");
+    let e = App::open(&root, &refusing, IfMissing::Refuse, HOLDER)
+        .err()
+        .expect("no data yet");
+    assert_eq!(
+        e.entry().message,
+        format!(
+            "There is no Causal Companion data in {} yet.",
+            root.display()
+        )
+    );
+
+    let app = App::open(&root, &kc, IfMissing::Create, HOLDER).expect("first run");
+    assert!(has_data(&root));
+    assert!(root.join(OUTBOUND_LOG).exists());
+    assert!(kc.contains(cc_keychain::DATA_KEY));
+    drop(app);
+
+    App::open(&root, &kc, IfMissing::Refuse, HOLDER).expect("reopened with the same keys");
+    let e = App::open(&root, &MockKeychain::new(), IfMissing::Create, HOLDER)
+        .err()
+        .expect("the data is there, so a missing key is refused, never made");
+    assert_eq!(e.entry().problem, "keychain/missing");
+}
+
+#[test]
+fn the_log_key_is_derived_from_the_data_key_and_differs_from_it() {
+    let a = log_key(&[1; 32]);
+    assert_eq!(a, log_key(&[1; 32]), "the same on every run");
+    assert_ne!(a, [1; 32]);
+    assert_ne!(a, log_key(&[2; 32]));
+}
+
+#[test]
+fn a_log_that_cannot_be_opened_stops_the_app_with_its_words() {
+    let t = TempDir::new("app-log").expect("temp");
+    let root = t.path().join("data");
+    std::fs::create_dir_all(root.join(OUTBOUND_LOG)).expect("a folder where the log goes");
+    let e = App::open(&root, &MockKeychain::new(), IfMissing::Create, HOLDER)
+        .err()
+        .expect("refused");
+    let entry = e.entry();
+    assert_eq!(entry.problem, "app/outbound-log");
+    assert!(
+        entry.message.starts_with(&format!(
+            "The record of what leaves this computer, {}, could not be opened (",
+            root.join(OUTBOUND_LOG).display()
+        )),
+        "{}",
+        entry.message
+    );
+    assert!(entry.message.ends_with("), so nothing may leave it."));
+}
+
+#[test]
+fn a_project_keeps_its_folder_and_maps_it() {
+    let t = TempDir::new("app-project").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let p = app.new_project("  Demo ", &demo_folder()).expect("made");
+    assert_eq!(p.name, "Demo");
+    assert_eq!(p.folder, demo_folder().canonicalize().expect("path"));
+
+    let entry = app.projects().expect("list").remove(0);
+    let mut seen = Vec::new();
+    let m = app
+        .map(&entry, |pr| seen.push((pr.done, pr.total)))
+        .expect("mapped");
+    assert_eq!(m.folder, p.folder);
+    assert_eq!(m.report.files_seen, 13);
+    assert_eq!(seen.last(), Some(&(13, 13)));
+    assert_eq!(m.report.parsed, 11);
+    assert!(
+        m.report
+            .unreadable
+            .iter()
+            .all(|n| n.why == "Couldn't open this file: .pdf files are not read yet.")
+    );
+    assert_eq!(m.extraction, Extraction::NotYetRun);
+
+    let again = app.map(&entry, |_| {}).expect("mapped again");
+    assert_eq!(again.report.unchanged, 11, "unchanged files are skipped");
+}
+
+#[test]
+fn a_new_project_refuses_a_bad_name_or_folder_in_plain_words() {
+    let t = TempDir::new("app-bad").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let words = |e: AppError| {
+        let e = e.entry();
+        format!("{}|{}", e.message, e.next_step)
+    };
+    assert_eq!(
+        words(app.new_project(" ", &demo_folder()).unwrap_err()),
+        "A project needs a name.|Give it a name, then try again."
+    );
+    let gone = t.path().join("gone");
+    assert_eq!(
+        words(app.new_project("X", &gone).unwrap_err()),
+        format!(
+            "The folder {} could not be found.|Check the path, then try again.",
+            gone.display()
+        )
+    );
+    let file = demo_folder().join("10-project-log.md");
+    assert_eq!(
+        words(app.new_project("X", &file).unwrap_err()),
+        format!(
+            "{} is a file, not a folder.|Choose the folder that holds it instead.",
+            file.display()
+        )
+    );
+    app.new_project("Demo", &demo_folder()).expect("made");
+    assert_eq!(
+        words(app.new_project("demo", &demo_folder()).unwrap_err()),
+        "There is already a project called demo.|Choose another name, or open that project."
+    );
+    assert!(
+        app.projects().expect("list").len() == 1,
+        "nothing half-made"
+    );
+}
+
+#[test]
+fn a_project_with_no_folder_says_so_when_mapped() {
+    let t = TempDir::new("app-nofolder").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let entry = app.person().create_project("Bare").expect("made");
+    let e = app.map(&entry, |_| {}).unwrap_err().entry();
+    assert_eq!(e.problem, "app/no-folder");
+    assert_eq!(e.message, "The project Bare has no folder to map.");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn adding_a_host_measures_its_chat_models_and_names_the_rest() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let t = TempDir::new("app-host").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+
+    let mut steps = Vec::new();
+    let r = app
+        .add_host(&stub.url(), false, |s| steps.push(format!("{s:?}")))
+        .await
+        .expect("added");
+    assert_eq!(r.transport, Transport::ThisMachine);
+    assert_eq!(r.version.as_deref(), Some("0.40.13"));
+    assert_eq!(
+        steps,
+        [
+            "Found { version: \"0.40.13\", models: 1 }",
+            "Measuring { model: \"qwen3.8:27b\" }"
+        ]
+    );
+    let m = &r.models[0];
+    assert_eq!(m.kind, ModelKind::Chat);
+    let a = m.abilities.as_ref().expect("measured");
+    assert!(a.think && a.format_schemas && a.tool_calls);
+    assert_eq!(m.fits, Role::ALL.to_vec());
+    assert!(r.has_chat_model());
+
+    let listed = app.list_hosts().await.expect("listed");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].models[0].abilities, m.abilities);
+
+    let log = JsonlFileSink::read_all(app.data_dir().root().join(OUTBOUND_LOG)).expect("log");
+    assert!(!log.is_empty(), "every call is in the outbound log");
+    cc_egress::verify_chain(&log).expect("an unbroken chain");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_host_of_system_one_models_is_added_and_says_what_they_are() {
+    let stub = StubServer::ollama("d1:2b").await.expect("stub");
+    stub.respond_json(
+        "/api/show",
+        200,
+        &serde_json::json!({"details": {}, "model_info": {}, "capabilities": ["decision", "vision"]}),
+    );
+    let t = TempDir::new("app-s1").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let r = app
+        .add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("added");
+    assert_eq!(r.models[0].kind, ModelKind::SystemOne);
+    assert!(r.models[0].abilities.is_none(), "not measured");
+    assert!(!r.has_chat_model() && r.has_system_one());
+    assert!(
+        !stub.requests().iter().any(|q| q.path == "/api/chat"),
+        "a decision model is never sent a chat"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn plain_http_outside_a_private_network_is_refused_without_a_call() {
+    let t = TempDir::new("app-plain").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let e = app
+        .add_host("http://93.184.216.34:11434", false, |_| {})
+        .await
+        .unwrap_err()
+        .entry();
+    assert_eq!(e.problem, "models/plain-http-risk");
+    assert!(
+        app.hosts()
+            .expect("hosts")
+            .configs()
+            .expect("list")
+            .is_empty()
+    );
+}
+
+#[test]
+fn the_kind_of_model_follows_what_its_host_declares() {
+    let caps = |c: &[&str]| c.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        ModelKind::from_capabilities(&caps(&["completion", "tools"])),
+        ModelKind::Chat
+    );
+    assert_eq!(
+        ModelKind::from_capabilities(&caps(&["decision"])),
+        ModelKind::SystemOne
+    );
+    assert_eq!(
+        ModelKind::from_capabilities(&caps(&["embedding"])),
+        ModelKind::Embedding
+    );
+    assert_eq!(
+        ModelKind::from_capabilities(&caps(&["vision"])),
+        ModelKind::Other(caps(&["vision"]))
+    );
+}

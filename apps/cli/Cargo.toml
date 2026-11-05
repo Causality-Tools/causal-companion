@@ -14,16 +14,29 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[features]
+# Keeps the keys in a plain file inside --data-dir instead of the system keychain, for unattended runs
+# where a keychain prompt would block. Off by default, so a release build cannot have it; every run
+# with it says so.
+dev-keychain = ["dep:zeroize"]
+
 [dependencies]
+cc-app = { path = "../../crates/app" }
 cc-catalogue = { path = "../../crates/catalogue" }
 cc-graph = { path = "../../crates/graph" }
+cc-ingest = { path = "../../crates/ingest" }
 cc-keychain = { path = "../../crates/keychain" }
+cc-models = { path = "../../crates/models" }
 cc-store = { path = "../../crates/store" }
 clap = { version = "4.6", features = ["derive"] }
 dirs = "7"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+zeroize = { version = "1.9", optional = true }
+tokio = { workspace = true, features = ["rt", "net", "time"] }
 
 [dev-dependencies]
+cc-egress = { path = "../../crates/egress", features = ["test-support"] }
 cc-keychain = { path = "../../crates/keychain", features = ["mock"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "time"] }

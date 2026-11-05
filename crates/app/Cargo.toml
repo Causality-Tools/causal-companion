@@ -1,0 +1,30 @@
+[package]
+name = "cc-app"
+description = "The wiring both composition roots share: the data folder and its keys, the gateway and its log, hosts and projects."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+cc-catalogue = { path = "../catalogue" }
+cc-egress = { path = "../egress" }
+cc-ingest = { path = "../ingest" }
+cc-keychain = { path = "../keychain" }
+cc-models = { path = "../models" }
+cc-store = { path = "../store" }
+serde.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+hkdf = "0.12"
+
+[dev-dependencies]
+cc-egress = { path = "../egress", features = ["test-support"] }
+cc-keychain = { path = "../keychain", features = ["mock"] }
+cc-store = { path = "../store", features = ["test-support"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "macros"] }
