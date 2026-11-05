@@ -1293,12 +1293,16 @@ impl Run {
 
     fn tool_round(&mut self, calls: Vec<Checked>) -> Vec<Effect> {
         self.step += 1;
-        let names: Vec<&str> = calls.iter().map(|c| c.call.name.as_str()).collect();
+        // Plain words for the step; each call's tool and arguments follow as their own frames.
+        let words = match calls.len() {
+            1 => "Looking something up".to_string(),
+            n => format!("Looking up {n} things"),
+        };
         let mut effects = vec![Effect::Emit(Frame::StepStarted {
             step: self.step,
             operation: Operation::Read,
             role: None,
-            words: format!("Using {}", names.join(", ")),
+            words,
         })];
         let mut asked = Vec::new();
         for c in calls {
