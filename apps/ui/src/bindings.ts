@@ -26,6 +26,18 @@ export const commands = {
 	 *  once. The last frame is `finished`, with a note for each file read in part or not read, or `failed`.
 	 */
 	mapProject: (project: string, onFrame: Channel<JobFrame_Deserialize>) => __TAURI_INVOKE<number>("map_project", { project, onFrame }),
+	/**  Every saved model host, with its models and what each was measured to do. */
+	listHosts: () => typedError<HostView[], Failure>(__TAURI_INVOKE("list_hosts")),
+	/**  Adds a model host and measures its chat models; plain HTTP off a private network needs the person's yes. */
+	addHost: (url: string, acceptPlainHttp: boolean) => typedError<HostView, Failure>(__TAURI_INVOKE("add_host", { url, acceptPlainHttp })),
+	/**  Part of a project's graph, around a node or over its dated nodes, each edge with its reason and spans. */
+	graphSlice: (project: string, around: string | null, limit: number) => typedError<GraphSlice_Serialize, Failure>(__TAURI_INVOKE("graph_slice", { project, around, limit })),
+	/**  The project's Codex as folders of pages, each marked when out of date. */
+	codexTree: (project: string) => typedError<CodexTree_Serialize, Failure>(__TAURI_INVOKE("codex_tree", { project })),
+	/**  One Codex page with its body as blocks, and why it is out of date when it is. */
+	codexPage: (project: string, path: string) => typedError<CodexPageView_Serialize, Failure>(__TAURI_INVOKE("codex_page", { project, path })),
+	/**  A document's parsed text, for the document view. */
+	documentText: (project: string, doc: string) => typedError<DocumentText, Failure>(__TAURI_INVOKE("document_text", { project, doc })),
 };
 
 /** Events */
@@ -189,6 +201,13 @@ export type CodexTree_Deserialize = {
 /**  The Codex as its side panel lists it. */
 export type CodexTree_Serialize = {
 	folders: CodexFolderView_Serialize[],
+};
+
+/**  A document's parsed text, for the document view: every citation's span counts characters in it. */
+export type DocumentText = {
+	/**  The document's path in its folder. */
+	title: string,
+	text: string,
 };
 
 /**  How a turn ended, in one word. */

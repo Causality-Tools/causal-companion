@@ -7,7 +7,10 @@ pub mod core;
 pub mod jobs;
 
 use cc_catalogue::Catalogued;
-use cc_ipc::{AppInfo, Checked, Failure, JobFrame, ProjectSummary};
+use cc_ipc::{
+    AppInfo, Checked, CodexPageView, CodexTree, DocumentText, Failure, GraphSlice, HostView,
+    JobFrame, ProjectSummary,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tauri::Manager;
@@ -115,6 +118,68 @@ fn map_project(
     id
 }
 
+/// Every saved model host, with its models and what each was measured to do.
+#[tauri::command]
+#[specta::specta]
+async fn list_hosts(core: tauri::State<'_, core::Core>) -> Result<Vec<HostView>, Failure> {
+    commands::list_hosts(&core).await
+}
+
+/// Adds a model host and measures its chat models; plain HTTP off a private network needs the person's yes.
+#[tauri::command]
+#[specta::specta]
+async fn add_host(
+    url: String,
+    accept_plain_http: bool,
+    core: tauri::State<'_, core::Core>,
+) -> Result<HostView, Failure> {
+    commands::add_host(&core, url, accept_plain_http).await
+}
+
+/// Part of a project's graph, around a node or over its dated nodes, each edge with its reason and spans.
+#[tauri::command]
+#[specta::specta]
+async fn graph_slice(
+    project: String,
+    around: Option<String>,
+    limit: u32,
+    core: tauri::State<'_, core::Core>,
+) -> Result<GraphSlice, Failure> {
+    commands::graph_slice(&core, project, around, limit).await
+}
+
+/// The project's Codex as folders of pages, each marked when out of date.
+#[tauri::command]
+#[specta::specta]
+async fn codex_tree(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<CodexTree, Failure> {
+    commands::codex_tree(&core, project).await
+}
+
+/// One Codex page with its body as blocks, and why it is out of date when it is.
+#[tauri::command]
+#[specta::specta]
+async fn codex_page(
+    project: String,
+    path: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<CodexPageView, Failure> {
+    commands::codex_page(&core, project, path).await
+}
+
+/// A document's parsed text, for the document view.
+#[tauri::command]
+#[specta::specta]
+async fn document_text(
+    project: String,
+    doc: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<DocumentText, Failure> {
+    commands::document_text(&core, project, doc).await
+}
+
 /// Opens the data folder for the window: the app's own with the system keychain, or, in a `dev-keychain`
 /// build, the folder named by `CC_DATA_DIR` with keys in plain files there (refused without it).
 fn open_data(app: &tauri::AppHandle) -> core::Core {
@@ -163,7 +228,13 @@ pub fn ipc() -> Builder<tauri::Wry> {
             cancel_job,
             list_projects,
             new_project,
-            map_project
+            map_project,
+            list_hosts,
+            add_host,
+            graph_slice,
+            codex_tree,
+            codex_page,
+            document_text
         ])
         .events(collect_events![Ready])
         // The views' types, exported ahead of the commands that will carry them (Phase 2), so the

@@ -4,6 +4,9 @@
 use super::*;
 use crate::core::HOLDER;
 use cc_app::IfMissing;
+use cc_codex::{Basis, Page, Writer};
+use cc_egress::testing::StubServer;
+use cc_graph::{NewEdge, NewEvidence, NewNode, Reason};
 use cc_keychain::MockKeychain;
 use cc_store::testing::TempDir;
 use std::path::Path;
@@ -111,6 +114,223 @@ async fn mapping_streams_a_frame_per_file_and_ends_with_each_file_s_note() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_document_s_text_opens_by_its_id_and_a_gone_one_says_so() {
+    let (_t, core) = core("cmd-doc");
+    let (p, _) = mapped(&core).await;
+    let id = p.id.clone();
+    let doc = core
+        .call(move |app, _| {
+            let store = app.open_project(&id).map_err(fail)?;
+            let docs = cc_ingest::documents(&store).map_err(fail)?;
+            Ok(docs
+                .into_iter()
+                .find(|d| d.kind == "txt")
+                .expect("a text file"))
+        })
+        .await
+        .expect("a document");
+    let text = document_text(&core, p.id.clone(), doc.id.clone())
+        .await
+        .expect("text");
+    assert_eq!(text.title, doc.path);
+    assert!(!text.text.is_empty());
+
+    let gone = document_text(&core, p.id.clone(), "doc_nope".into())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        gone.message,
+        "That document is not in this project any more."
+    );
+    let no_project = document_text(&core, "nope".into(), doc.id)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        no_project.message,
+        "That project is not in your list any more."
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_graph_slice_carries_each_edge_s_reason_and_the_spans_behind_it() {
+    let (_t, core) = core("cmd-graph");
+    let (p, _) = mapped(&core).await;
+    let empty = graph_slice(&core, p.id.clone(), None, 50)
+        .await
+        .expect("slice");
+    assert_eq!(
+        empty,
+        GraphSlice {
+            nodes: vec![],
+            edges: vec![]
+        }
+    );
+
+    let id = p.id.clone();
+    let (a, doc) = core
+        .call(move |app, _| {
+            let store = app.open_project(&id).map_err(fail)?;
+            let doc = cc_ingest::documents(&store)
+                .map_err(fail)?
+                .into_iter()
+                .find(|d| d.kind == "txt")
+                .expect("txt");
+            let text = cc_ingest::parsed(&store, &doc.id)
+                .map_err(fail)?
+                .expect("parsed")
+                .text;
+            let snippet: String = text.chars().take(12).collect();
+            let ev = NewEvidence {
+                doc_id: doc.id.clone(),
+                start: 0,
+                end: 12,
+                snippet,
+            };
+            let g = Graph::new(&store).map_err(fail)?;
+            let a = g
+                .add_node(NewNode::new("EVENT", "The delay").occurred_at("2026-03"))
+                .map_err(fail)?;
+            let b = g
+                .add_node(NewNode::new("EVENT", "Move the launch"))
+                .map_err(fail)?;
+            g.add_edge(NewEdge {
+                from: b.clone(),
+                kind: "CAUSED".into(),
+                to: a.clone(),
+                reason: Reason::new("the launch moved, so the work slipped").map_err(fail)?,
+                deterministic: false,
+                evidence: vec![ev],
+            })
+            .map_err(fail)?;
+            Ok((a.to_string(), doc.id))
+        })
+        .await
+        .expect("graph rows");
+
+    for slice in [
+        graph_slice(&core, p.id.clone(), None, 50)
+            .await
+            .expect("overview"),
+        graph_slice(&core, p.id.clone(), Some(a.clone()), 50)
+            .await
+            .expect("around"),
+    ] {
+        assert_eq!(slice.nodes.len(), 2, "{slice:?}");
+        assert!(
+            slice
+                .nodes
+                .iter()
+                .any(|n| n.label == "The delay" && n.kind == "EVENT")
+        );
+        let e = &slice.edges[0];
+        assert_eq!(e.reason, "the launch moved, so the work slipped");
+        assert_eq!(e.to, a);
+        assert_eq!(e.evidence.len(), 1);
+        assert_eq!(
+            (
+                e.evidence[0].doc.as_str(),
+                e.evidence[0].start,
+                e.evidence[0].end
+            ),
+            (doc.as_str(), 0, 12)
+        );
+    }
+    let missing = graph_slice(&core, p.id.clone(), Some("nope".into()), 50)
+        .await
+        .unwrap_err();
+    assert!(!missing.message.is_empty() && !missing.next_step.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_codex_lists_pages_in_folders_and_draws_a_page_as_blocks() {
+    let (_t, core) = core("cmd-codex");
+    let (p, _) = mapped(&core).await;
+    assert_eq!(
+        codex_tree(&core, p.id.clone()).await.expect("tree"),
+        CodexTree { folders: vec![] }
+    );
+
+    let id = p.id.clone();
+    core.call(move |app, _| {
+        let store = app.open_project(&id).map_err(fail)?;
+        let page = Page {
+            path: "entities/the-delay.md".into(),
+            title: "The delay".into(),
+            description: "What slipped, and why.".into(),
+            body_md: "# The delay\n\nThe work slipped.\n\n- a month".into(),
+            written_by_run: "run-1".into(),
+            as_of: "run-1".into(),
+            basis: Basis::None,
+            stale: None,
+        };
+        Codex::new(&store)
+            .map_err(fail)?
+            .write(Writer::Wiki, &page)
+            .map_err(fail)
+    })
+    .await
+    .expect("written");
+
+    let tree = codex_tree(&core, p.id.clone()).await.expect("tree");
+    assert_eq!(tree.folders.len(), 1);
+    assert_eq!(tree.folders[0].name, "entities");
+    assert_eq!(tree.folders[0].pages[0].title, "The delay");
+    assert!(!tree.folders[0].pages[0].stale);
+
+    let page = codex_page(&core, p.id.clone(), "entities/the-delay.md".into())
+        .await
+        .expect("page");
+    assert_eq!(page.description.as_deref(), Some("What slipped, and why."));
+    assert_eq!(page.written_by_run.as_deref(), Some("run-1"));
+    assert_eq!(
+        page.blocks,
+        vec![
+            CodexBlock::Heading {
+                level: 1,
+                text: "The delay".into()
+            },
+            CodexBlock::Paragraph {
+                text: "The work slipped.".into()
+            },
+            CodexBlock::ListItem {
+                text: "a month".into()
+            },
+        ]
+    );
+    assert_eq!(page.stale, None);
+    let none = codex_page(&core, p.id.clone(), "entities/nobody.md".into())
+        .await
+        .unwrap_err();
+    assert_eq!(none.message, "The Codex has no page entities/nobody.md.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_is_added_and_listed_with_what_its_models_are() {
+    let stub = StubServer::ollama("d1:2b").await.expect("stub");
+    stub.respond_json(
+        "/api/show",
+        200,
+        &serde_json::json!({"details": {}, "model_info": {}, "capabilities": ["decision"]}),
+    );
+    let (_t, core) = core("cmd-hosts");
+    assert_eq!(list_hosts(&core).await.expect("none"), vec![]);
+    let h = add_host(&core, stub.url(), false).await.expect("added");
+    assert!(h.reachable && h.trusted_for_private, "{h:?}");
+    assert_eq!(h.models[0].name, "d1:2b");
+    assert_eq!(
+        h.models[0].abilities,
+        vec!["System One decisions".to_string()]
+    );
+    assert!(h.models[0].roles.is_empty());
+    assert_eq!(list_hosts(&core).await.expect("listed"), vec![h]);
+
+    let refused = add_host(&core, "http://93.184.216.34:11434".into(), false)
+        .await
+        .unwrap_err();
+    assert!(!refused.message.is_empty() && !refused.next_step.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn when_the_data_cannot_be_opened_every_command_says_why() {
     let t = TempDir::new("cmd-locked").expect("temp");
     let root = t.path().join("data");
@@ -124,10 +344,5 @@ async fn when_the_data_cannot_be_opened_every_command_says_why() {
         e.message
             .starts_with("This computer can't unlock your data")
     );
-    assert_eq!(
-        new_project(&core, "Demo".into(), demo_folder())
-            .await
-            .unwrap_err(),
-        e
-    );
+    assert_eq!(list_hosts(&core).await.unwrap_err(), e);
 }

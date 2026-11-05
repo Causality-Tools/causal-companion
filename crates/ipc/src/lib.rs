@@ -75,6 +75,15 @@ pub enum JobFrame {
     Failed { failure: Failure },
 }
 
+/// A document's parsed text, for the document view: every citation's span counts characters in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentText {
+    /// The document's path in its folder.
+    pub title: String,
+    pub text: String,
+}
+
 /// A project in the list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -398,7 +407,8 @@ mod tests {
             .register::<CodexPageView>()
             .register::<Failure>()
             .register::<Checked>()
-            .register::<JobFrame>();
+            .register::<JobFrame>()
+            .register::<DocumentText>();
         let ts = specta_typescript::Typescript::default().export(&types, specta_serde::Format);
         let ts = ts.expect("the views export to TypeScript");
         assert!(ts.contains("TurnFrame"));

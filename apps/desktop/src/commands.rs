@@ -3,13 +3,23 @@
 
 use crate::core::Core;
 use crate::jobs;
-use cc_app::{App, AppError};
+use cc_app::{App, AppError, HostReport, ModelKind, Transport};
 use cc_catalogue::{Catalogued, Entry};
-use cc_ipc::{Failure, JobFrame, ProjectSummary};
-use cc_store::ProjectEntry;
+use cc_codex::{Block, Codex};
+use cc_graph::{EvidenceOf, Graph, NodeId, TimelineQuery};
+use cc_ipc::{
+    CitationView, CodexBlock, CodexEntryView, CodexFolderView, CodexPageView, CodexTree,
+    DocumentText, Failure, GraphEdgeView, GraphNodeView, GraphSlice, HostView, JobFrame, ModelView,
+    ProjectSummary,
+};
+use cc_store::{ProjectEntry, ProjectStore};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The most nodes a graph slice holds when the window asks for more.
+pub const MAX_SLICE: u32 = 500;
 
 /// Why a command could not answer. Each has its catalogue entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +61,11 @@ fn entry_of(app: &App, id: &str) -> Result<ProjectEntry, Failure> {
         .into_iter()
         .find(|p| p.id == id)
         .ok_or_else(|| fail(CommandError::NoSuchProject(id.to_string())))
+}
+
+fn open(app: &App, id: &str) -> Result<ProjectStore, Failure> {
+    entry_of(app, id)?;
+    app.open_project(id).map_err(fail)
 }
 
 fn summary(app: &App, p: ProjectEntry) -> Result<ProjectSummary, Failure> {
@@ -162,6 +177,258 @@ pub async fn map_project(
         }
         send(last.clone());
         Ok(last)
+    })
+    .await
+}
+
+fn host_view(r: HostReport) -> HostView {
+    HostView {
+        reachable: r.problem.is_none(),
+        // Private data goes only over HTTPS, to this machine, or across a private network.
+        trusted_for_private: r.transport != Transport::PlainHttpAccepted,
+        id: r.id,
+        base_url: r.base_url,
+        models: r
+            .models
+            .into_iter()
+            .map(|m| {
+                let mut abilities = match &m.kind {
+                    ModelKind::Chat => vec!["chat".to_string()],
+                    ModelKind::SystemOne => vec!["System One decisions".to_string()],
+                    ModelKind::Embedding => {
+                        vec!["embeddings (not used: the app makes its own)".to_string()]
+                    }
+                    ModelKind::Other(what) => what.clone(),
+                };
+                if let Some(a) = &m.abilities {
+                    if a.think {
+                        abilities.push("thinks first".into());
+                    }
+                    if a.format_schemas {
+                        abilities.push("structured output".into());
+                    }
+                    if a.tool_calls {
+                        abilities.push("tool calls".into());
+                    }
+                    abilities.push(format!("{}k context", a.context_length / 1024));
+                }
+                if let Some(p) = m.problem {
+                    abilities.push(format!("not measured: {p}"));
+                }
+                ModelView {
+                    name: m.name,
+                    roles: m.fits.iter().map(|r| r.words().to_string()).collect(),
+                    abilities,
+                }
+            })
+            .collect(),
+    }
+}
+
+/// Every saved host with its models and what each was measured to do.
+pub async fn list_hosts(core: &Core) -> Result<Vec<HostView>, Failure> {
+    core.call(|app, rt| {
+        let reports = rt.block_on(app.list_hosts()).map_err(fail)?;
+        Ok(reports.into_iter().map(host_view).collect())
+    })
+    .await
+}
+
+/// Adds a model host and measures its chat models. Plain HTTP beyond a private network needs
+/// `accept_plain_http`, the person's yes.
+pub async fn add_host(
+    core: &Core,
+    url: String,
+    accept_plain_http: bool,
+) -> Result<HostView, Failure> {
+    core.call(move |app, rt| {
+        let report = rt
+            .block_on(app.add_host(&url, accept_plain_http, |_| {}))
+            .map_err(fail)?;
+        Ok(host_view(report))
+    })
+    .await
+}
+
+fn citations(graph: &Graph<'_>, ids: &[String]) -> Result<Vec<CitationView>, Failure> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(graph
+        .evidence(&EvidenceOf::Ids(ids.to_vec()))
+        .map_err(fail)?
+        .into_iter()
+        .map(|e| CitationView {
+            doc: e.doc_id,
+            start: u32::try_from(e.start).unwrap_or(u32::MAX),
+            end: u32::try_from(e.end).unwrap_or(u32::MAX),
+            snippet: e.snippet,
+        })
+        .collect())
+}
+
+/// Part of a project's graph: around a node (it and what touches it), or else the dated nodes and what
+/// touches them, up to `limit` nodes. Each edge carries its reason and the spans behind it.
+pub async fn graph_slice(
+    core: &Core,
+    project: String,
+    around: Option<String>,
+    limit: u32,
+) -> Result<GraphSlice, Failure> {
+    core.call(move |app, _| {
+        let store = open(app, &project)?;
+        let graph = Graph::new(&store).map_err(fail)?;
+        let limit = limit.clamp(1, MAX_SLICE) as usize;
+        let seeds: Vec<NodeId> = match &around {
+            Some(id) => vec![NodeId::from_stored(id.clone())],
+            None => graph
+                .timeline(&TimelineQuery::default(), limit)
+                .map_err(fail)?
+                .items
+                .into_iter()
+                .map(|n| n.id)
+                .collect(),
+        };
+        let mut nodes: BTreeMap<String, GraphNodeView> = BTreeMap::new();
+        let mut edges: BTreeMap<String, GraphEdgeView> = BTreeMap::new();
+        for seed in seeds {
+            if nodes.len() >= limit {
+                break;
+            }
+            if let Some(n) = graph.node(&seed).map_err(fail)? {
+                nodes.entry(n.id.to_string()).or_insert(GraphNodeView {
+                    id: n.id.to_string(),
+                    label: n.name,
+                    kind: n.kind,
+                });
+            }
+            for nb in graph.neighbourhood(&seed, &[], limit).map_err(fail)?.items {
+                if nodes.len() >= limit && !nodes.contains_key(nb.node.id.as_str()) {
+                    continue;
+                }
+                nodes
+                    .entry(nb.node.id.to_string())
+                    .or_insert(GraphNodeView {
+                        id: nb.node.id.to_string(),
+                        label: nb.node.name.clone(),
+                        kind: nb.node.kind.clone(),
+                    });
+                let e = nb.edge;
+                let id = format!("{}|{}|{}", e.from, e.kind, e.to);
+                if !edges.contains_key(&id) {
+                    let evidence = citations(&graph, &e.evidence_ids)?;
+                    edges.insert(
+                        id.clone(),
+                        GraphEdgeView {
+                            id,
+                            from: e.from.to_string(),
+                            to: e.to.to_string(),
+                            kind: e.kind,
+                            reason: e.reason.as_str().to_string(),
+                            evidence,
+                        },
+                    );
+                }
+            }
+        }
+        Ok(GraphSlice {
+            nodes: nodes.into_values().collect(),
+            edges: edges.into_values().collect(),
+        })
+    })
+    .await
+}
+
+/// The project's Codex as folders of pages, each marked when out of date.
+pub async fn codex_tree(core: &Core, project: String) -> Result<CodexTree, Failure> {
+    core.call(move |app, _| {
+        let store = open(app, &project)?;
+        let pages = Codex::new(&store).map_err(fail)?.list().map_err(fail)?;
+        let mut folders: BTreeMap<String, Vec<CodexEntryView>> = BTreeMap::new();
+        for p in pages {
+            let folder = p
+                .path
+                .split_once('/')
+                .map_or("Pages", |(f, _)| f)
+                .to_string();
+            folders.entry(folder).or_default().push(CodexEntryView {
+                path: p.path,
+                title: p.title,
+                stale: p.stale.is_some(),
+            });
+        }
+        Ok(CodexTree {
+            folders: folders
+                .into_iter()
+                .map(|(name, pages)| CodexFolderView { name, pages })
+                .collect(),
+        })
+    })
+    .await
+}
+
+fn block(b: Block) -> CodexBlock {
+    match b {
+        Block::Heading { level, text } => CodexBlock::Heading { level, text },
+        Block::Paragraph { text } => CodexBlock::Paragraph { text },
+        Block::ListItem { text } => CodexBlock::ListItem { text },
+        Block::Quote { text } => CodexBlock::Quote { text },
+        Block::Code { text } => CodexBlock::Code { text },
+    }
+}
+
+/// One Codex page, its body as typed blocks, and why it is out of date when it is.
+pub async fn codex_page(
+    core: &Core,
+    project: String,
+    path: String,
+) -> Result<CodexPageView, Failure> {
+    core.call(move |app, _| {
+        let store = open(app, &project)?;
+        let page = Codex::new(&store)
+            .map_err(fail)?
+            .page(&path)
+            .map_err(fail)?
+            .ok_or_else(|| fail(CommandError::NoSuchPage(path.clone())))?;
+        let some = |s: String| if s.trim().is_empty() { None } else { Some(s) };
+        Ok(CodexPageView {
+            blocks: cc_codex::blocks(&page.body_md)
+                .into_iter()
+                .map(block)
+                .collect(),
+            path: page.path,
+            title: page.title,
+            body_md: page.body_md,
+            written_by_run: some(page.written_by_run),
+            as_of: page.as_of,
+            description: some(page.description),
+            stale: page.stale,
+        })
+    })
+    .await
+}
+
+/// A document's parsed text, which every citation's span counts characters in.
+pub async fn document_text(
+    core: &Core,
+    project: String,
+    doc: String,
+) -> Result<DocumentText, Failure> {
+    core.call(move |app, _| {
+        let store = open(app, &project)?;
+        let missing = || fail(CommandError::NoSuchDocument(doc.clone()));
+        let listed = cc_ingest::documents(&store)
+            .map_err(fail)?
+            .into_iter()
+            .find(|d| d.id == doc)
+            .ok_or_else(missing)?;
+        let parsed = cc_ingest::parsed(&store, &doc)
+            .map_err(fail)?
+            .ok_or_else(missing)?;
+        Ok(DocumentText {
+            title: listed.path,
+            text: parsed.text,
+        })
     })
     .await
 }
