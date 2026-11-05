@@ -133,7 +133,7 @@ fn the_case_index_is_built_from_rows_byte_stable_and_discloses_truncation() {
 
 // ---- Slice 2: writers, pages from rows, the case index, staleness, blocks ----
 
-use cc_graph::NewNode;
+use cc_graph::{NewEdge, NewEvidence, NewNode, Reason};
 use cc_store::testing::TempDir;
 use std::path::Path;
 
@@ -228,7 +228,7 @@ fn source_and_extraction_pages_are_written_from_rows_and_an_unreadable_file_gets
         page.body_md,
         "# notes/memo.md\n\n- Kind: a .md file.\n- Date: none stated.\n\
          - Size: 47 characters of text, 1 page.\n- Read: in full.\n\n## Taken into the map\n\n\
-         Not listed yet: the map cannot yet say what came from each document.\n"
+         Nothing yet: no node or link in the map cites it.\n"
     );
     let bad = codex
         .page(&format!(
@@ -335,7 +335,9 @@ fn a_page_is_stale_when_the_rows_it_was_written_from_change() {
             .all(|p| p.stale.is_none())
     );
 
-    // The map changes: the graph page and the source pages go stale; the index too.
+    // The map changes, though nothing in it cites a document: the graph page and the index go stale,
+    // the source pages stay current.
+    let bad_page = format!("documents/{}/source.md", cc_ingest::doc_id("bad.txt"));
     Graph::new(&store)
         .expect("graph")
         .add_node(NewNode::new("PERSON", "Ada Byron"))
@@ -352,15 +354,42 @@ fn a_page_is_stale_when_the_rows_it_was_written_from_change() {
             .find(|p| p.path == path)
             .and_then(|p| p.stale.clone())
     };
-    assert_eq!(
-        stale(&memo_page).as_deref(),
-        Some(
-            "Its document, or the map extracted from the documents, has changed since this page was written."
-        )
-    );
+    assert_eq!(stale(&memo_page), None);
+    assert_eq!(stale(&bad_page), None);
     assert_eq!(
         stale(INDEX_PATH).as_deref(),
         Some("The project's documents, map or pages have changed since this index was built.")
+    );
+    // A node that cites the memo makes the memo's page stale, and only the memo's.
+    let memo = cc_ingest::doc_id("notes/memo.md");
+    Graph::new(&store)
+        .expect("graph")
+        .add_node(
+            NewNode::new("EVENT", "Launch delay").with_evidence(NewEvidence {
+                doc_id: memo.clone(),
+                start: 8,
+                end: 17,
+                snippet: "Ada Byron".into(),
+            }),
+        )
+        .expect("node");
+    let listed = codex.list().expect("list");
+    let stale = |path: &str| {
+        listed
+            .iter()
+            .find(|p| p.path == path)
+            .and_then(|p| p.stale.clone())
+    };
+    assert_eq!(
+        stale(&memo_page).as_deref(),
+        Some(
+            "Its document, or what the map took from it, has changed since this page was written."
+        )
+    );
+    assert_eq!(
+        stale(&bad_page),
+        None,
+        "another document's change leaves it current"
     );
     // Rewritten from the rows now, each is current again.
     codex.write(Writer::Wiki, &p).expect("rewrite");
@@ -423,4 +452,76 @@ fn a_body_becomes_typed_blocks_and_never_html() {
         ]
     );
     assert!(blocks("").is_empty());
+}
+
+#[test]
+fn a_source_page_lists_what_its_document_supports_within_its_budget() {
+    let (_f, _t, store) = mapped("codex-supports");
+    let memo = cc_ingest::doc_id("notes/memo.md");
+    let quote = |start: usize, end: usize, snippet: &str| NewEvidence {
+        doc_id: memo.clone(),
+        start,
+        end,
+        snippet: snippet.into(),
+    };
+    let g = Graph::new(&store).expect("graph");
+    let ada = g
+        .add_node(NewNode::new("PERSON", "Ada Byron").with_evidence(quote(8, 17, "Ada Byron")))
+        .expect("node");
+    let delay = g
+        .add_node(
+            NewNode::new("EVENT", "Launch delay")
+                .occurred_at("2026-03-14")
+                .with_evidence(quote(30, 46, "delay the launch")),
+        )
+        .expect("node");
+    g.add_edge(NewEdge {
+        from: ada,
+        kind: "DECIDED".into(),
+        to: delay,
+        reason: Reason::new("The memo says\nshe decided it").expect("reason"),
+        deterministic: false,
+        evidence: vec![quote(8, 46, "Ada Byron decided to delay the launch")],
+    })
+    .expect("edge");
+    for i in 0..22 {
+        g.add_node(
+            NewNode::new("TASK", format!("Task {i:02}")).with_evidence(quote(8, 17, "Ada Byron")),
+        )
+        .expect("node");
+    }
+    let codex = Codex::new(&store).expect("codex");
+    codex
+        .write_sources("run_map", &gather_sources(&store).expect("rows"))
+        .expect("sources");
+    let body = codex
+        .page(&format!("documents/{memo}/source.md"))
+        .expect("read")
+        .expect("page")
+        .body_md;
+    assert!(
+        body.contains(
+            "- 24 nodes:\n  - Launch delay (EVENT), 2026-03-14\n  - Ada Byron (PERSON)\n"
+        ),
+        "{body}"
+    );
+    assert!(body.contains("  - … and 4 more, not shown.\n"), "{body}");
+    assert!(
+        body.ends_with(
+            "- 1 link:\n  - Ada Byron -DECIDED-> Launch delay: The memo says she decided it\n"
+        ),
+        "{body}"
+    );
+    let bad = codex
+        .page(&format!(
+            "documents/{}/source.md",
+            cc_ingest::doc_id("bad.txt")
+        ))
+        .expect("read")
+        .expect("page");
+    assert!(
+        bad.body_md.ends_with("Nothing: it was not read.\n"),
+        "{}",
+        bad.body_md
+    );
 }

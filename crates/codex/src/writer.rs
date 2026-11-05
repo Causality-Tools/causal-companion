@@ -81,8 +81,8 @@ impl Writer {
     }
 }
 
-/// What the map holds from one document, as lines ready to list (a node's name and type, a link's
-/// ends and type). Gathered by the caller from `graph` until it can answer by document.
+/// What the map holds from one document, as lines ready to list: each node's name, type and date, and
+/// each link's ends, type and reason. [`crate::gather_sources`] reads it from `graph`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Extracted {
     pub nodes: Vec<String>,
@@ -97,7 +97,7 @@ pub struct SourceRow {
     pub chars: Option<usize>,
     /// Pages of parsed text, when any was read.
     pub pages: Option<usize>,
-    /// What the map holds from it, when known.
+    /// What the map holds from it; `None` when it was not gathered.
     pub extracted: Option<Extracted>,
 }
 
@@ -185,16 +185,15 @@ pub(crate) fn source_body(row: &SourceRow) -> String {
     out.push_str(&read);
     out.push_str("\n## Taken into the map\n\n");
     match &row.extracted {
-        Some(x) => {
+        Some(x) if !x.nodes.is_empty() || !x.links.is_empty() => {
             listed(&mut out, "node", &x.nodes);
             listed(&mut out, "link", &x.links);
         }
-        None if d.state == DocState::Unreadable => {
+        _ if d.state == DocState::Unreadable => {
             out.push_str("Nothing: it was not read.\n");
         }
-        None => {
-            out.push_str("Not listed yet: the map cannot yet say what came from each document.\n")
-        }
+        Some(_) => out.push_str("Nothing yet: no node or link in the map cites it.\n"),
+        None => out.push_str("Not listed: what the map took from it was not gathered.\n"),
     }
     out
 }

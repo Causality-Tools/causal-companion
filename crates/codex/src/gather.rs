@@ -1,23 +1,61 @@
 //! Gathering the rows the Codex's own pages are written from, through the public reads of the crates
 //! that own them (`ingest` for documents, `graph` for the map), never their tables.
 
-use cc_graph::Graph;
+use std::collections::HashMap;
+
+use cc_graph::{Graph, NodeId};
 use cc_ingest::DocState;
 use cc_store::ProjectStore;
 
 use crate::writer::extraction_path;
-use crate::{CaseFacts, Codex, Result, SourceRow};
+use crate::{CaseFacts, Codex, Extracted, Result, SourceRow};
 
-/// One source row per document the project lists, in path order, with the size of its text.
+/// One source row per document the project lists, in path order, with the size of its text and the
+/// nodes and links whose evidence cites it.
 pub fn gather_sources(store: &ProjectStore) -> Result<Vec<SourceRow>> {
+    let graph = Graph::new(store)?;
+    let mut names: HashMap<NodeId, String> = HashMap::new();
     let mut rows = Vec::new();
     for document in cc_ingest::documents(store)? {
         let parsed = cc_ingest::parsed(store, &document.id)?;
+        let facts = graph.cited_by_document(&document.id)?;
+        for n in &facts.nodes {
+            names.insert(n.id.clone(), n.name.clone());
+        }
+        let nodes = facts
+            .nodes
+            .iter()
+            .map(|n| match &n.occurred_at {
+                Some(date) => format!("{} ({}), {date}", n.name, n.kind),
+                None => format!("{} ({})", n.name, n.kind),
+            })
+            .collect();
+        let mut links = Vec::new();
+        for e in &facts.edges {
+            let mut name = |id: &NodeId| -> Result<String> {
+                if let Some(n) = names.get(id) {
+                    return Ok(n.clone());
+                }
+                let n = graph.node(id)?.map_or_else(|| id.to_string(), |n| n.name);
+                names.insert(id.clone(), n.clone());
+                Ok(n)
+            };
+            let (from, to) = (name(&e.from)?, name(&e.to)?);
+            links.push(format!(
+                "{from} -{}-> {to}: {}",
+                e.kind,
+                e.reason
+                    .as_str()
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ));
+        }
         rows.push(SourceRow {
             chars: parsed.as_ref().map(|p| p.text.chars().count()),
             pages: parsed.as_ref().map(|p| p.pages.len().max(1)),
             document,
-            extracted: None,
+            extracted: Some(Extracted { nodes, links }),
         });
     }
     Ok(rows)
