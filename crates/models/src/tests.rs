@@ -596,7 +596,21 @@ async fn an_openai_compatible_server_is_found_added_measured_and_routed() {
     stub.script_chat(ChatScript::answer(
         r#"{"colours": ["red", "white", "green"]}"#,
     ));
+    // The parallel measure: 1, 2, 4 and 8 at once, each answer taking 80 ms on a server that takes
+    // them all side by side.
+    for _ in 0..15 {
+        stub.script_chat(ChatScript::answer(r#"{"colours": ["red"]}"#).delayed(80));
+    }
     let p = hosts.probe(&view.id, SERVED).await.unwrap();
+    assert_eq!(p.abilities.parallel_slots, 8, "{:?}", p.notes);
+    assert!(
+        p.notes
+            .iter()
+            .any(|n| n.starts_with("parallel: 8 at once, ")),
+        "{:?}",
+        p.notes
+    );
+    assert_eq!(stub.max_in_flight(), 8);
     assert!(p.abilities.think, "its thinking came apart from the answer");
     assert!(p.abilities.format_schemas);
     assert!(!p.abilities.tool_calls);
@@ -615,7 +629,11 @@ async fn an_openai_compatible_server_is_found_added_measured_and_routed() {
         .map(|r| r.json())
         .filter(|b| b.get("response_format").is_some())
         .collect();
-    assert_eq!(schema_calls.len(), 2, "each schema task sent its schema");
+    assert_eq!(
+        schema_calls.len(),
+        2 + 15,
+        "each schema task and each parallel call sent its schema"
+    );
 
     let listed = hosts.list().await.unwrap();
     assert_eq!(listed[0].kind, HostKind::OpenAi);
@@ -627,6 +645,24 @@ async fn an_openai_compatible_server_is_found_added_measured_and_routed() {
     assert_eq!(
         (host.id.as_str(), model.as_str()),
         (view.id.as_str(), SERVED)
+    );
+}
+
+#[tokio::test]
+async fn a_parallel_measure_that_fails_keeps_one_slot_and_says_why() {
+    let (stub, c) = setup().await;
+    script_probe(&stub, true);
+    let p = probe(&ModelClient::Ollama(c.clone()), "stub:1b")
+        .await
+        .unwrap();
+    assert_eq!(p.abilities.parallel_slots, 1);
+    assert!(
+        p.notes
+            .iter()
+            .any(|n| n.starts_with("parallel: not measured (")
+                && n.ends_with("); one call at a time")),
+        "{:?}",
+        p.notes
     );
 }
 

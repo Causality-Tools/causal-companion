@@ -108,6 +108,7 @@ pub async fn probe(client: &ModelClient, model: &str) -> Result<Probe, ModelsErr
             false
         }
     };
+    let parallel_slots = parallel_slots(client, model, &mut notes).await;
     let context_length = details.context_length.unwrap_or(2048).min(CONTEXT_CEILING);
     notes.push(format!(
         "context: {} tokens declared, {context_length} used until measured at depth",
@@ -123,11 +124,61 @@ pub async fn probe(client: &ModelClient, model: &str) -> Result<Probe, ModelsErr
             context_length,
             first_token_ms,
             tokens_per_second,
-            parallel_slots: 1,
+            parallel_slots,
         },
         declared_context: details.context_length,
         notes,
     })
+}
+
+/// The most calls the host takes at once with gain (ADR 0064): one fixed structured task sent 1, 2, 4
+/// and 8 at a time, until doubling them raises the calls finished a second by less than a quarter. A
+/// measure that fails leaves one slot, with why in the notes, and never fails the probe.
+async fn parallel_slots(client: &ModelClient, model: &str, notes: &mut Vec<String>) -> u32 {
+    let mut task = request(
+        model,
+        "List the colours named in: \"The flag is red, white and green.\"",
+        false,
+    );
+    task.format = Some(json!({"type": "object", "required": ["colours"],
+        "properties": {"colours": {"type": "array", "items": {"type": "string"}}}}));
+    let rate = async |at_once: u32| -> Result<f64, ModelsError> {
+        let started = Instant::now();
+        let calls = (0..at_once).map(|_| client.chat_reply(&task));
+        for r in futures_util::future::join_all(calls).await {
+            r?;
+        }
+        Ok(f64::from(at_once) / started.elapsed().as_secs_f64().max(1e-3))
+    };
+    let mut best = match rate(1).await {
+        Ok(r) => (1, r),
+        Err(e) => {
+            notes.push(format!(
+                "parallel: not measured ({}); one call at a time",
+                e.measure_failure()
+            ));
+            return 1;
+        }
+    };
+    let first = best.1;
+    for at_once in [2, 4, 8] {
+        match rate(at_once).await {
+            Ok(r) if r >= best.1 * 1.25 => best = (at_once, r),
+            Ok(_) => break,
+            Err(e) => {
+                notes.push(format!(
+                    "parallel: {at_once} at once failed ({}), so measured no further",
+                    e.measure_failure()
+                ));
+                break;
+            }
+        }
+    }
+    notes.push(format!(
+        "parallel: {} at once, {:.2} calls a second against {first:.2} one at a time",
+        best.0, best.1
+    ));
+    best.0
 }
 
 /// A prompt, the schema its answer must fit, and whether the answer is right.

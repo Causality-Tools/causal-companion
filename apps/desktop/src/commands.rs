@@ -373,6 +373,9 @@ fn host_view(r: HostReport) -> HostView {
                         abilities.push("tool calls".into());
                     }
                     abilities.push(format!("{}k context", a.context_length / 1024));
+                    if a.parallel_slots > 1 {
+                        abilities.push(format!("{} calls at once", a.parallel_slots));
+                    }
                 }
                 if let Some(p) = m.problem {
                     abilities.push(format!("not measured: {p}; measure it again"));

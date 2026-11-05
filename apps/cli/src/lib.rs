@@ -930,6 +930,9 @@ fn model_words(kind: &ModelKind, abilities: &Option<Abilities>, fits: &[Role]) -
                 if let Some(t) = a.tokens_per_second {
                     s.push_str(&format!(", {t:.1} tokens a second"));
                 }
+                if a.parallel_slots > 1 {
+                    s.push_str(&format!(", {} calls at once", a.parallel_slots));
+                }
                 if fits.is_empty() {
                     s.push_str("; fits no role yet");
                 } else {
