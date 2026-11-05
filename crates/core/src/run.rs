@@ -19,7 +19,7 @@ use cc_catalogue::Catalogued;
 use crate::chat::History;
 use crate::delivery::{
     Delivery, Dropped, Verification, Warning, drop_unsupported, name_warnings, strip_handles,
-    verify,
+    strip_list_number, verify,
 };
 use crate::effect::{
     Answer, Decision, Effect, EffectId, EffectResult, Failure, Frame, Meter, Operation, Question,
@@ -425,13 +425,22 @@ impl Outcome {
     pub fn words(&self) -> String {
         match self {
             Outcome::Delivered {
-                dropped, cut_short, ..
+                delivery,
+                dropped,
+                cut_short,
+                ..
             } => {
                 let left_out = match dropped.len() {
                     0 => String::new(),
                     1 => " One claim was left out because nothing read backs it; it is listed as a caveat.".to_string(),
                     n => format!(" {n} claims were left out because nothing read backs them; they are listed as caveats."),
                 };
+                // No claim left is no answer, however well checked: never "every claim is backed" of none.
+                if delivery.claims().is_empty() {
+                    return format!(
+                        "Done, with no answer: nothing the run read backs one, and the caveats say what is missing.{left_out}"
+                    );
+                }
                 match cut_short {
                     Some(c) => format!(
                         "Done, but the run used all its {} before it could repair its answer.{left_out}",
@@ -480,6 +489,11 @@ struct Repair {
 struct Labels {
     parts: Vec<Option<u32>>,
     said: Vec<u32>,
+    /// Each part the delivery named in `gaps`, with its words as the caveat ends them (`: …`, or
+    /// nothing). Said once the claims are checked: a part some claim that stands answers is answered in
+    /// part, never "not answered".
+    #[serde(default)]
+    gaps: Vec<(u32, String)>,
 }
 
 /// One part of the material, for a reading in parts.
@@ -809,6 +823,24 @@ impl Run {
             .filter(|(_, check)| check.supported())
             .filter_map(|(part, _)| *part)
             .collect();
+        // The parts the delivery named as gaps, after its own caveats and before the dropped claims'.
+        let at = kept.caveats().len().saturating_sub(dropped.len());
+        let gap_words: Vec<String> = labels
+            .gaps
+            .iter()
+            .map(|(n, why)| {
+                let how = if answered.contains(n) {
+                    "is answered only in part"
+                } else {
+                    "is not answered"
+                };
+                format!(
+                    "Part {n} of the question, {}, {how}{why}.",
+                    self.part_text(*n)
+                )
+            })
+            .collect();
+        kept.caveats_mut().splice(at..at, gap_words);
         for (i, part) in self.plan_parts().iter().enumerate() {
             let n = count(i + 1);
             if !answered.contains(&n) && !labels.said.contains(&n) {
@@ -827,6 +859,7 @@ impl Run {
         // Handles belong only in a claim's sources: any written into its text are taken out, and said.
         let mut stripped = Vec::new();
         for (i, claim) in kept.claims_mut().into_iter().enumerate() {
+            claim.text = strip_list_number(&claim.text).to_string();
             let (text, found) = strip_handles(&claim.text);
             if !found.is_empty() {
                 claim.text = text;
@@ -1645,7 +1678,7 @@ impl Run {
         let may_call = self.may_call();
         match parse_reply(text, self.kind, may_call) {
             Ok(Reply::Deliver {
-                mut delivery,
+                delivery,
                 parts,
                 gaps,
             }) => {
@@ -1661,6 +1694,7 @@ impl Run {
                     return Phase::Think;
                 }
                 let mut said = Vec::new();
+                let mut named = Vec::new();
                 for (n, words) in gaps {
                     if n >= 1 && (n as usize) <= self.plan_parts().len() && !said.contains(&n) {
                         let words = words.trim().trim_end_matches('.');
@@ -1669,10 +1703,7 @@ impl Run {
                         } else {
                             format!(": {words}")
                         };
-                        delivery.caveats_mut().push(format!(
-                            "Part {n} of the question, {}, is not answered{why}.",
-                            self.part_text(n)
-                        ));
+                        named.push((n, why));
                         said.push(n);
                     }
                 }
@@ -1680,7 +1711,11 @@ impl Run {
                 Phase::Checked {
                     delivery,
                     verification,
-                    labels: Labels { parts, said },
+                    labels: Labels {
+                        parts,
+                        said,
+                        gaps: named,
+                    },
                 }
             }
             Ok(Reply::Calls(asked)) => {

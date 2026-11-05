@@ -855,8 +855,10 @@ fn stopped_entry() -> Entry {
     )
 }
 
-fn verdict(verified: bool, supported: usize) -> String {
-    if verified {
+pub(crate) fn verdict(verified: bool, supported: usize) -> String {
+    if verified && supported == 0 {
+        "No claims to verify: the answer is only caveats.".to_string()
+    } else if verified {
         format!("Verified: each of the {supported} claims cites a source the run was shown.")
     } else {
         "Not verified: some claims cite nothing the run was shown.".to_string()

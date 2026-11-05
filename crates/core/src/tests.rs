@@ -300,3 +300,26 @@ mod coverage;
 mod parts;
 mod route;
 mod tool_loop;
+
+#[test]
+fn a_delivery_with_no_claims_says_there_is_no_answer_not_that_every_claim_is_backed() {
+    let outcome = Outcome::Delivered {
+        delivery: Delivery::Answer {
+            claims: Vec::new(),
+            caveats: vec!["Part 1 of the question is not answered.".into()],
+        },
+        verification: Verification {
+            verified: true,
+            claims: Vec::new(),
+            judged: None,
+            warnings: Vec::new(),
+        },
+        dropped: Vec::new(),
+        cut_short: None,
+        reading: Reading::default(),
+    };
+    assert_eq!(
+        outcome.words(),
+        "Done, with no answer: nothing the run read backs one, and the caveats say what is missing."
+    );
+}

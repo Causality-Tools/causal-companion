@@ -307,6 +307,21 @@ fn mentions(text: &str, name: &str) -> bool {
             .is_some_and(|last| last.len() >= 3 && text.contains(last.as_str()))
 }
 
+/// Takes a list number the model wrote at the start of a claim (`3. `, `3) `) off its text: claims are
+/// numbered where they are shown, so a written one shows twice. Text that only starts with a number,
+/// such as a year, is kept.
+pub fn strip_list_number(text: &str) -> &str {
+    let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    if digits == 0 || digits > 2 {
+        return text;
+    }
+    let rest = &text[digits..];
+    match rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")) {
+        Some(after) => after.trim_start(),
+        None => text,
+    }
+}
+
 /// Takes handles (`N5`, `E12`, `ev_3`, `P2`) out of a claim's text, with any brackets left empty, and
 /// returns the cleaned text and the handles it held. Handles belong only in a claim's `cites`.
 pub fn strip_handles(text: &str) -> (String, Vec<String>) {
@@ -636,6 +651,22 @@ mod tests {
         assert!(judged.verified);
         assert_eq!(judged.claims, v.claims);
         assert_eq!(judged.judged.as_ref().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn a_list_number_written_into_a_claims_text_is_taken_off() {
+        assert_eq!(
+            strip_list_number("1. Position the offer."),
+            "Position the offer."
+        );
+        assert_eq!(strip_list_number("10) Fix the facts."), "Fix the facts.");
+        assert_eq!(
+            strip_list_number("2026. A year of growth."),
+            "2026. A year of growth."
+        );
+        assert_eq!(strip_list_number("3 offers lead."), "3 offers lead.");
+        assert_eq!(strip_list_number("4.5% of revenue."), "4.5% of revenue.");
+        assert_eq!(strip_list_number("Plain words."), "Plain words.");
     }
 
     #[test]

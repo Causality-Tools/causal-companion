@@ -940,3 +940,15 @@ async fn a_failed_measurement_is_kept_named_in_refusals_and_measured_again() {
         "There is no model host called nowhere-1. List your hosts to see their names."
     );
 }
+
+#[test]
+fn an_answer_of_only_caveats_is_not_called_verified() {
+    assert_eq!(
+        crate::work::verdict(true, 0),
+        "No claims to verify: the answer is only caveats."
+    );
+    assert_eq!(
+        crate::work::verdict(true, 3),
+        "Verified: each of the 3 claims cites a source the run was shown."
+    );
+}

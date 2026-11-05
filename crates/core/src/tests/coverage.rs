@@ -177,6 +177,26 @@ fn a_part_with_no_material_is_sent_back_once_then_named_in_a_caveat() {
 }
 
 #[test]
+fn a_part_named_as_a_gap_that_a_standing_claim_answers_is_answered_in_part() {
+    let round_1 = r#"{"step":"call_tools","calls":[{"name":"resolve","args":{"name":"delay"},"why":"the delay","part":1}]}"#;
+    let round_2 = r#"{"step":"call_tools","calls":[{"name":"resolve","args":{"name":"the decision"},"why":"who decided","part":2}]}"#;
+    let both = r#"{"step":"final_answer","claims":[{"text":"The missed delivery led to the delay.","cites":["E1"],"part":1}],"caveats":[],
+      "gaps":[{"part":1,"words":"the project does not say why the delivery was missed."},{"part":2,"words":"the project does not say who decided."}]}"#;
+    let log = drive_with(
+        input(3),
+        &[PLAN, round_1, round_2, both, both],
+        graph(false),
+    );
+    assert_eq!(
+        caveats(&log),
+        [
+            "Part 1 of the question, what led to the delay, is answered only in part: the project does not say why the delivery was missed.",
+            "Part 2 of the question, who decided it, is not answered: the project does not say who decided."
+        ]
+    );
+}
+
+#[test]
 fn a_part_answered_only_by_a_dropped_claim_is_named_as_not_covered() {
     let round_1 = r#"{"step":"call_tools","calls":[{"name":"resolve","args":{"name":"delay"},"why":"the delay","part":1}]}"#;
     let round_2 = r#"{"step":"call_tools","calls":[{"name":"resolve","args":{"name":"the decision"},"why":"who decided","part":2}]}"#;
