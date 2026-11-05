@@ -351,3 +351,48 @@ async fn when_the_data_cannot_be_opened_every_command_says_why() {
     );
     assert_eq!(list_hosts(&core).await.unwrap_err(), e);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_open_in_the_harness_command_is_listed_saying_so() {
+    let t = TempDir::new("cmd-locked-one").expect("temp");
+    let root = t.path().join("data");
+    let kc = Arc::new(MockKeychain::new());
+    let core = {
+        let (root, kc) = (root.clone(), kc.clone());
+        Core::start(move || {
+            App::open(root, kc.as_ref(), IfMissing::Create, HOLDER).map_err(open_failure)
+        })
+    };
+    let demo = new_project(&core, "Demo".into(), demo_folder())
+        .await
+        .expect("made");
+    let other = new_project(&core, "Other".into(), t.path().display().to_string())
+        .await
+        .expect("made");
+
+    let harness = App::open(&root, kc.as_ref(), IfMissing::Refuse, "the harness command")
+        .expect("the harness command opens the same data");
+    let held = harness.open_project(&demo.id).expect("and holds Demo");
+
+    // Made in the same second, so listed in either order.
+    let find = |all: &[ProjectSummary], id: &str| {
+        all.iter().find(|p| p.id == id).cloned().expect("listed")
+    };
+    let listed = list_projects(&core).await.expect("every project is listed");
+    assert_eq!(listed.len(), 2);
+    let held_one = find(&listed, &demo.id);
+    assert_eq!(held_one.name, "Demo");
+    assert_eq!(
+        held_one.unavailable.as_deref(),
+        Some("Open in the harness command.")
+    );
+    assert_eq!(find(&listed, &other.id), other, "the others as usual");
+
+    drop(held);
+    let listed = list_projects(&core).await.expect("listed");
+    assert_eq!(
+        find(&listed, &demo.id),
+        demo,
+        "free once the harness command lets it go"
+    );
+}

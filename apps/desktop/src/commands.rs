@@ -12,7 +12,7 @@ use cc_ipc::{
     DocumentText, Failure, GraphEdgeView, GraphNodeView, GraphSlice, HostView, JobFrame, ModelView,
     ProjectSummary,
 };
-use cc_store::{ProjectEntry, ProjectStore};
+use cc_store::{ProjectEntry, ProjectStore, StoreError};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -69,7 +69,26 @@ fn open(app: &App, id: &str) -> Result<ProjectStore, Failure> {
 }
 
 fn summary(app: &App, p: ProjectEntry) -> Result<ProjectSummary, Failure> {
-    let store = app.open_project(&p.id).map_err(fail)?;
+    // A project another process holds, or one that won't open, is still listed, saying why.
+    let store = match app.open_project(&p.id) {
+        Ok(store) => store,
+        Err(e) => {
+            let why = match &e {
+                AppError::Store(StoreError::ProjectInUse { holder }) => {
+                    format!("Open in {holder}.")
+                }
+                other => other.entry().message,
+            };
+            return Ok(ProjectSummary {
+                id: p.id,
+                name: p.name,
+                folder: None,
+                documents: 0,
+                mapped: false,
+                unavailable: Some(why),
+            });
+        }
+    };
     let folder = cc_app::folder(&store).map_err(fail)?;
     let documents = cc_ingest::documents(&store).map_err(fail)?.len();
     Ok(ProjectSummary {
@@ -78,6 +97,7 @@ fn summary(app: &App, p: ProjectEntry) -> Result<ProjectSummary, Failure> {
         folder: folder.map(|f| f.display().to_string()),
         documents: u32::try_from(documents).unwrap_or(u32::MAX),
         mapped: documents > 0,
+        unavailable: None,
     })
 }
 

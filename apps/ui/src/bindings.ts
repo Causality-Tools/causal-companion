@@ -369,6 +369,11 @@ export type ProjectSummary_Deserialize = {
 	documents: number,
 	/**  Whether the folder has been mapped into the graph. */
 	mapped: boolean,
+	/**
+	 *  Why the project can't be opened just now, in plain words (such as "Open in the harness command."),
+	 *  when it can't; its folder and counts are then unknown.
+	 */
+	unavailable?: string | null,
 };
 
 /**  A project in the list. */
@@ -380,6 +385,11 @@ export type ProjectSummary_Serialize = {
 	documents: number,
 	/**  Whether the folder has been mapped into the graph. */
 	mapped: boolean,
+	/**
+	 *  Why the project can't be opened just now, in plain words (such as "Open in the harness command."),
+	 *  when it can't; its folder and counts are then unknown.
+	 */
+	unavailable?: string,
 };
 
 /**  What the run read for an answer. Targeted reading names every part it skipped. */

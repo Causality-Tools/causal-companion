@@ -23,8 +23,9 @@ export function ProjectRail({ projects, selectedId, onSelect }: ProjectRailProps
             >
               <span className="project-name">{p.name}</span>
               <span className="project-meta">
-                {p.documents === 1 ? "1 document" : `${p.documents} documents`}
-                {p.mapped ? "" : " · not mapped yet"}
+                {p.unavailable
+                  ? p.unavailable
+                  : `${p.documents === 1 ? "1 document" : `${p.documents} documents`}${p.mapped ? "" : " · not mapped yet"}`}
               </span>
             </button>
           </li>
