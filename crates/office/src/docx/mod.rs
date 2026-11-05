@@ -1,11 +1,13 @@
 //! Word: writing a draft as a `.docx` with citation anchors, reading the anchors back, and updating a
 //! file as tracked changes.
 
+mod package;
 mod read;
+mod template;
 mod update;
 mod write;
 mod xml;
 
 pub use read::read_anchors;
 pub use update::{ParagraphTarget, Revision, replace_paragraph_tracked};
-pub use write::write_docx;
+pub use write::{Written, write_docx, write_docx_reporting};

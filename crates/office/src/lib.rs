@@ -19,7 +19,10 @@ mod answer;
 mod docx;
 
 pub use answer::{ClaimInput, SectionInput};
-pub use docx::{ParagraphTarget, Revision, read_anchors, replace_paragraph_tracked, write_docx};
+pub use docx::{
+    ParagraphTarget, Revision, Written, read_anchors, replace_paragraph_tracked, write_docx,
+    write_docx_reporting,
+};
 
 /// A document the agent writes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,8 +170,8 @@ pub enum OfficeError {
     BadAnchor { id: String },
     #[error("the file has no anchor map")]
     NoAnchorMap,
-    #[error("writing into a template is not supported yet")]
-    TemplateNotYetSupported,
+    #[error("the template holds macros")]
+    TemplateHasMacros,
     #[error("the document could not be put together: {part}")]
     NotWritten { part: String },
     #[error("{target} was not found in the document")]
@@ -205,10 +208,10 @@ impl Catalogued for OfficeError {
                 "This document has no citations the app can follow: it was not written here, or its citations were removed.",
                 "Its claims cannot be checked against their sources. Ask the agent to draft it again to get them back.",
             ),
-            OfficeError::TemplateNotYetSupported => Entry::new(
-                "office/template-not-yet-supported",
-                "Writing into a template is not ready yet, so the document was not written.",
-                "Write it without a template for now: it will have plain headings and text.",
+            OfficeError::TemplateHasMacros => Entry::new(
+                "office/template-has-macros",
+                "The template holds macros, so the document was not written: the app never writes a file that can run code.",
+                "Save the template in Word as a Word Template (.dotx) or a Word Document (.docx), without macros, and choose that.",
             ),
             OfficeError::NotWritten { part } => Entry::new(
                 "office/not-written",
@@ -294,12 +297,19 @@ mod tests {
 
     #[test]
     fn a_refused_template_and_an_unwritten_document_read_in_plain_words() {
-        let t = OfficeError::TemplateNotYetSupported.entry();
-        assert_eq!(t.problem, "office/template-not-yet-supported");
+        let t = OfficeError::TemplateHasMacros.entry();
+        assert_eq!(t.problem, "office/template-has-macros");
         assert_eq!(
             t.words(),
-            "Writing into a template is not ready yet, so the document was not written. \
-             Write it without a template for now: it will have plain headings and text."
+            "The template holds macros, so the document was not written: the app never writes a file \
+             that can run code. Save the template in Word as a Word Template (.dotx) or a Word Document \
+             (.docx), without macros, and choose that."
+        );
+        let u = OfficeError::TemplateUnreadable.entry();
+        assert_eq!(
+            u.words(),
+            "The template could not be read, so the document was not written. \
+             Choose another template, or write the document without one."
         );
         let w = OfficeError::NotWritten {
             part: "word/document.xml".into(),

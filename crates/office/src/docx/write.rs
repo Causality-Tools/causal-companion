@@ -20,18 +20,44 @@ use crate::{DocumentDraft, OfficeError, Paragraph, Span};
 /// The custom XML part that holds the citation map.
 pub(crate) const MAP_PART: &str = "customXml/causal-companion-citations.xml";
 const MAP_PROPS_PART: &str = "customXml/itemProps1.xml";
-const MAP_RELS_PART: &str = "customXml/_rels/causal-companion-citations.xml.rels";
+pub(crate) const MAP_RELS_PART: &str = "customXml/_rels/causal-companion-citations.xml.rels";
 
 const XML_DECL: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
 const REL_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
-const OFFICE_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+pub(crate) const OFFICE_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
-/// Writes the draft as a `.docx`. A template is refused for now ([`OfficeError::TemplateNotYetSupported`]):
-/// using a template's styles and numbering as they are is the next slice.
+/// What writing a document did: the file, and which of the template's styles were missing, so the
+/// plain style stood in for them (by Word's own style name, such as `heading 1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    pub bytes: Vec<u8>,
+    pub plain_styles: Vec<String>,
+}
+
+/// Writes the draft as a `.docx`: with plain styles, or in a template (a `.dotx`, or a `.docx` used as
+/// one), whose styles, theme, numbering, settings, headers, footers and page set-up are kept.
 pub fn write_docx(draft: &DocumentDraft, template: Option<&[u8]>) -> Result<Vec<u8>, OfficeError> {
-    if template.is_some() {
-        return Err(OfficeError::TemplateNotYetSupported);
+    write_docx_reporting(draft, template).map(|w| w.bytes)
+}
+
+/// [`write_docx`], saying which template styles were missing and stood in for by plain ones.
+pub fn write_docx_reporting(
+    draft: &DocumentDraft,
+    template: Option<&[u8]>,
+) -> Result<Written, OfficeError> {
+    check(draft)?;
+    match template {
+        Some(t) => super::template::write_in_template(draft, t),
+        None => write_plain(draft).map(|bytes| Written {
+            bytes,
+            plain_styles: Vec::new(),
+        }),
     }
+}
+
+/// The draft can be written: valid anchors, and nothing in an attribute that would not read back.
+fn check(draft: &DocumentDraft) -> Result<(), OfficeError> {
     draft.validate()?;
     for a in draft.anchors() {
         let safe = attribute_safe(&a.id)
@@ -42,8 +68,14 @@ pub fn write_docx(draft: &DocumentDraft, template: Option<&[u8]>) -> Result<Vec<
             return Err(OfficeError::BadAnchor { id: a.id.clone() });
         }
     }
+    Ok(())
+}
 
-    let (document, map) = document_and_map(draft);
+fn write_plain(draft: &DocumentDraft) -> Result<Vec<u8>, OfficeError> {
+    let (body, map) = body_and_map(draft, &StyleIds::plain());
+    let document = format!(
+        r#"{XML_DECL}<w:document xmlns:w="{W_NS}" xmlns:r="{OFFICE_REL}"><w:body>{body}{PLAIN_SECTION}</w:body></w:document>"#
+    );
     let parts: [(&str, String); 11] = [
         ("[Content_Types].xml", content_types()),
         ("_rels/.rels", package_rels()),
@@ -54,7 +86,7 @@ pub fn write_docx(draft: &DocumentDraft, template: Option<&[u8]>) -> Result<Vec<
         ("word/settings.xml", settings()),
         ("word/_rels/document.xml.rels", document_rels()),
         (MAP_PROPS_PART, map_props(&map)),
-        (MAP_RELS_PART, map_rels()),
+        (MAP_RELS_PART, map_rels("itemProps1.xml")),
         (MAP_PART, map),
     ];
     zip_parts(&parts)
@@ -76,25 +108,40 @@ fn zip_parts(parts: &[(&str, String)]) -> Result<Vec<u8>, OfficeError> {
     Ok(cursor.into_inner())
 }
 
-/// `word/document.xml` and the citation map, written together so bookmark numbers and hashes agree.
-fn document_and_map(draft: &DocumentDraft) -> (String, String) {
+/// The style ids the body uses for the title and the section headings.
+pub(crate) struct StyleIds {
+    pub(crate) title: String,
+    pub(crate) heading: String,
+}
+
+impl StyleIds {
+    fn plain() -> Self {
+        Self {
+            title: "Title".into(),
+            heading: "Heading1".into(),
+        }
+    }
+}
+
+/// A4 with 2.54 cm margins: the page when there is no template.
+pub(crate) const PLAIN_SECTION: &str = r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr>"#;
+
+/// The body's paragraphs and the citation map, written together so bookmark numbers and hashes agree.
+pub(crate) fn body_and_map(draft: &DocumentDraft, styles: &StyleIds) -> (String, String) {
     let mut body = String::new();
     let mut map = String::new();
     let mut n = 0usize;
     if !draft.title.trim().is_empty() {
-        styled_paragraph(&mut body, "Title", &draft.title);
+        styled_paragraph(&mut body, &styles.title, &draft.title);
     }
     for section in &draft.sections {
         if !section.heading.trim().is_empty() {
-            styled_paragraph(&mut body, "Heading1", &section.heading);
+            styled_paragraph(&mut body, &styles.heading, &section.heading);
         }
         for p in &section.paragraphs {
             claim_paragraph(&mut body, &mut map, &mut n, p);
         }
     }
-    let document = format!(
-        r#"{XML_DECL}<w:document xmlns:w="{W_NS}" xmlns:r="{OFFICE_REL}"><w:body>{body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>"#
-    );
     let provenance = |name: &str, value: &Option<String>| match value {
         Some(v) => {
             let v: String = v
@@ -110,11 +157,15 @@ fn document_and_map(draft: &DocumentDraft) -> (String, String) {
         provenance("run", &draft.run),
         provenance("harness", &draft.harness),
     );
-    (document, map)
+    (body, map)
 }
 
 fn styled_paragraph(out: &mut String, style: &str, text: &str) {
-    let _ = write!(out, r#"<w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr>"#);
+    let _ = write!(
+        out,
+        r#"<w:p><w:pPr><w:pStyle w:val="{}"/></w:pPr>"#,
+        esc(style)
+    );
     run(out, &writable(text));
     out.push_str("</w:p>");
 }
@@ -249,17 +300,17 @@ fn document_rels() -> String {
     ])
 }
 
-fn map_rels() -> String {
+pub(crate) fn map_rels(props_target: &str) -> String {
     rels(&[(
         "rId1",
         &format!("{OFFICE_REL}/customXmlProps"),
-        "itemProps1.xml",
+        props_target,
     )])
 }
 
 /// The map's item properties. Its id is taken from the map's own hash, so the same draft always writes
 /// the same bytes.
-fn map_props(map: &str) -> String {
+pub(crate) fn map_props(map: &str) -> String {
     let h = hex::encode_upper(Sha256::digest(map.as_bytes()));
     let guid = format!(
         "{{{}-{}-{}-{}-{}}}",
@@ -274,7 +325,7 @@ fn map_props(map: &str) -> String {
     )
 }
 
-fn core_props(title: &str) -> String {
+pub(crate) fn core_props(title: &str) -> String {
     format!(
         r#"{XML_DECL}<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>{}</dc:title><dc:creator>Causal Companion</dc:creator></cp:coreProperties>"#,
         esc(&writable(title))
@@ -296,14 +347,40 @@ fn settings() -> String {
 
 /// Normal, Title and Heading 1 to 2, with British English for proofing. No template means plain styles.
 fn styles() -> String {
-    let heading = |id: &str, name: &str, level: u8, size: u8| {
+    format!(
+        r#"{XML_DECL}<w:styles xmlns:w="{W_NS}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="en-GB" w:eastAsia="en-GB" w:bidi="ar-SA"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style><w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/><w:uiPriority w:val="1"/><w:semiHidden/><w:unhideWhenUsed/></w:style>{}{}{}</w:styles>"#,
+        plain_style("Title", "Title", Some("Normal")),
+        plain_style("heading 1", "Heading1", Some("Normal")),
+        plain_style("heading 2", "Heading2", Some("Normal")),
+    )
+}
+
+/// One plain paragraph style, by Word's name (`Title`, `heading 1`, `heading 2`), under the id given.
+/// In a template it is based on the template's default paragraph style, so its fonts carry through.
+pub(crate) fn plain_style(name: &str, id: &str, based_on: Option<&str>) -> String {
+    let based = based_on.map_or(String::new(), |b| {
         format!(
-            r#"<w:style w:type="paragraph" w:styleId="{id}"><w:name w:val="{name}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:uiPriority w:val="9"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before="240" w:after="80"/><w:outlineLvl w:val="{level}"/></w:pPr><w:rPr><w:b/><w:sz w:val="{size}"/><w:szCs w:val="{size}"/></w:rPr></w:style>"#
+            r#"<w:basedOn w:val="{}"/><w:next w:val="{}"/>"#,
+            esc(b),
+            esc(b)
         )
+    });
+    let (level, size, priority) = match name {
+        "heading 1" => (Some(0), 32, 9),
+        "heading 2" => (Some(1), 26, 9),
+        _ => (None, 56, 10),
+    };
+    let ppr = match level {
+        Some(l) => format!(
+            r#"<w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before="240" w:after="80"/><w:outlineLvl w:val="{l}"/></w:pPr><w:rPr><w:b/><w:sz w:val="{size}"/><w:szCs w:val="{size}"/></w:rPr>"#
+        ),
+        None => format!(
+            r#"<w:pPr><w:spacing w:after="80" w:line="240" w:lineRule="auto"/><w:contextualSpacing/></w:pPr><w:rPr><w:kern w:val="28"/><w:sz w:val="{size}"/><w:szCs w:val="{size}"/></w:rPr>"#
+        ),
     };
     format!(
-        r#"{XML_DECL}<w:styles xmlns:w="{W_NS}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="en-GB" w:eastAsia="en-GB" w:bidi="ar-SA"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style><w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/><w:uiPriority w:val="1"/><w:semiHidden/><w:unhideWhenUsed/></w:style><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:uiPriority w:val="10"/><w:qFormat/><w:pPr><w:spacing w:after="80" w:line="240" w:lineRule="auto"/><w:contextualSpacing/></w:pPr><w:rPr><w:kern w:val="28"/><w:sz w:val="56"/><w:szCs w:val="56"/></w:rPr></w:style>{}{}</w:styles>"#,
-        heading("Heading1", "heading 1", 0, 32),
-        heading("Heading2", "heading 2", 1, 26),
+        r#"<w:style w:type="paragraph" w:styleId="{}"><w:name w:val="{}"/>{based}<w:uiPriority w:val="{priority}"/><w:qFormat/>{ppr}</w:style>"#,
+        esc(id),
+        esc(name)
     )
 }

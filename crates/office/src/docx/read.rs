@@ -13,6 +13,7 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::ResolveResult;
 use zip::ZipArchive;
 
+use super::package::elements;
 use super::xml::{CITATIONS_NS, W_NS, text_hash};
 use crate::{AnchorState, OfficeError};
 
@@ -280,22 +281,6 @@ pub(crate) fn attributes(e: &BytesStart<'_>) -> Result<HashMap<String, String>, 
             a.key.local_name().into_inner().to_string(),
             value.into_owned(),
         );
-    }
-    Ok(out)
-}
-
-/// Every element with this local name, as a map of its attributes (for the package's own small parts).
-fn elements(xml: &str, local: &str) -> Result<Vec<HashMap<String, String>>, ()> {
-    let mut reader = NsReader::from_str(xml);
-    let mut out = Vec::new();
-    loop {
-        match reader.read_event().map_err(|_| ())? {
-            Event::Start(e) | Event::Empty(e) if e.local_name().into_inner() == local => {
-                out.push(attributes(&e)?);
-            }
-            Event::Eof => break,
-            _ => {}
-        }
     }
     Ok(out)
 }

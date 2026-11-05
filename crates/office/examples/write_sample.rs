@@ -1,11 +1,11 @@
 //! Writes a sample `.docx` to the path given, and beside it a copy with one paragraph replaced as a
 //! tracked change, for checking by hand that Word and other readers open them:
-//! `cargo run -p cc-office --example write_sample -- /tmp/sample.docx`, then open it, or
+//! `cargo run -p cc-office --example write_sample -- /tmp/sample.docx [template.dotx]`, then open it, or
 //! `textutil -convert txt -stdout /tmp/sample.docx` on a Mac.
 
 use cc_office::{
     ClaimInput, DocumentDraft, EvidenceRef, ParagraphTarget, Revision, read_anchors,
-    replace_paragraph_tracked, write_docx,
+    replace_paragraph_tracked, write_docx_reporting,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -35,7 +35,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("run-1".into()),
         Some("harness-0".into()),
     );
-    let bytes = write_docx(&draft, None)?;
+    // A second argument names a template (.dotx or .docx) to write in.
+    let template = std::env::args().nth(2).map(std::fs::read).transpose()?;
+    let written = write_docx_reporting(&draft, template.as_deref())?;
+    if !written.plain_styles.is_empty() {
+        println!(
+            "plain styles stood in for: {}",
+            written.plain_styles.join(", ")
+        );
+    }
+    let bytes = written.bytes;
     std::fs::write(&out, &bytes)?;
     println!("wrote {} bytes to {out}", bytes.len());
     for state in read_anchors(&bytes)? {

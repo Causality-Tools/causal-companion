@@ -501,10 +501,10 @@ fn a_word_file_without_the_map_or_with_damaged_xml_says_so() {
 }
 
 #[test]
-fn a_template_is_refused_for_now_and_a_malformed_anchor_is_never_written() {
+fn a_template_that_is_not_one_and_a_malformed_anchor_are_refused() {
     assert_eq!(
         write_docx(&draft(), Some(b"template")),
-        Err(OfficeError::TemplateNotYetSupported)
+        Err(OfficeError::TemplateUnreadable)
     );
     let mut d = draft();
     d.sections[0].paragraphs[0] = Paragraph::claim("Text.", anchor("a\u{7}1", "doc-1"));
