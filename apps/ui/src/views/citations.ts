@@ -9,3 +9,13 @@ export function firstNumbers(claims: ClaimView[]): number[] {
 export function spanWords(c: CitationView): string {
   return `characters ${c.start} to ${c.end}`;
 }
+
+/** The number a citation shows: the core's, which keeps one number per span across claims, else the fallback. */
+export function citeNumber(c: CitationView, fallback: number): number {
+  return c.number ?? fallback;
+}
+
+/** A citation's document as the person knows it: its title, else its id. */
+export function citeName(c: CitationView): string {
+  return c.title ?? c.doc;
+}

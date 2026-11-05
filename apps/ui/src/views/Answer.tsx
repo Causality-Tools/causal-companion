@@ -1,5 +1,5 @@
 import type { AnswerView, CitationView } from "../bindings";
-import { firstNumbers } from "./citations";
+import { citeName, citeNumber, firstNumbers } from "./citations";
 import { verdictWords } from "./StepList";
 
 export type AnswerProps = {
@@ -23,10 +23,10 @@ export function Answer({ answer, onOpenCitation, onAskAgainInFull }: AnswerProps
                 key={j}
                 type="button"
                 className="cite"
-                aria-label={`Source ${first[i] + j}: ${c.doc}`}
+                aria-label={`Source ${citeNumber(c, first[i] + j)}: ${citeName(c)}`}
                 onClick={() => onOpenCitation(c)}
               >
-                [{first[i] + j}]
+                [{citeNumber(c, first[i] + j)}]
               </button>
             ))}
             {claim.supported ? null : <span className="tag">not backed</span>}{" "}

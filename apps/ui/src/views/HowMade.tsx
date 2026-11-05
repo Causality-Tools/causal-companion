@@ -1,5 +1,5 @@
 import type { AnswerView, CheckView, CitationView, TurnFrame } from "../bindings";
-import { firstNumbers, spanWords } from "./citations";
+import { citeName, citeNumber, firstNumbers, spanWords } from "./citations";
 import { StepList } from "./StepList";
 
 export type HowMadeProps = {
@@ -50,7 +50,7 @@ export function HowMade({ answer, frames, onOpenCitation, onAskAgainInFull }: Ho
             {claim.citations.map((c, j) => (
               <span key={j} className="source-doc">
                 <button type="button" className="cite" onClick={() => onOpenCitation(c)}>
-                  [{first[i] + j}] {c.doc}, {spanWords(c)}
+                  [{citeNumber(c, first[i] + j)}] {citeName(c)}, {spanWords(c)}
                 </button>
                 <q>{c.snippet}</q>
               </span>

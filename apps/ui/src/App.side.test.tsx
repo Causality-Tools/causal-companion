@@ -104,6 +104,21 @@ describe("the side panel over the core", () => {
   });
 });
 
+describe("a document opening", () => {
+  it("heads the document with its title while its text is on the way", async () => {
+    vi.mocked(commands.graphSlice).mockResolvedValue({
+      status: "ok",
+      data: { ...slice, edges: [{ ...slice.edges[0], evidence: [{ doc: "doc-7", start: 19, end: 66, snippet, title: "mail/director-14-march.eml" }] }] },
+    });
+    vi.mocked(commands.documentText).mockReturnValue(new Promise(() => undefined));
+    const side = await choose();
+    fireEvent.click(await within(side).findByRole("button", { name: "The Director decided Opening postponed" }));
+    fireEvent.click(within(side).getByRole("button", { name: "mail/director-14-march.eml, characters 19 to 66" }));
+    expect(within(side).getByRole("heading", { name: "mail/director-14-march.eml" })).toBeTruthy();
+    expect(within(side).getByText("Opening the document…")).toBeTruthy();
+  });
+});
+
 describe("the Codex over the core", () => {
   it("lists the project's pages and opens one drawn from its blocks", async () => {
     vi.mocked(commands.codexTree).mockResolvedValue({

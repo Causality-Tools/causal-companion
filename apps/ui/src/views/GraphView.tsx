@@ -1,7 +1,7 @@
 import { forceCenter, forceCollide, forceLink, forceManyBody, forceSimulation, type SimulationNodeDatum } from "d3-force";
 import { useEffect, useRef, useState } from "react";
 import type { CitationView, GraphEdgeView, GraphSlice } from "../bindings";
-import { spanWords } from "./citations";
+import { citeName, spanWords } from "./citations";
 
 export type GraphViewProps = {
   slice: GraphSlice;
@@ -224,7 +224,7 @@ function Evidence({ edge, onOpen }: { edge: GraphEdgeView; onOpen: (c: CitationV
       {spans.map((c, i) => (
         <li key={i}>
           <button type="button" className="cite" onClick={() => onOpen(c)}>
-            {c.doc}, {spanWords(c)}
+            {citeName(c)}, {spanWords(c)}
           </button>
           <q>{c.snippet}</q>
         </li>

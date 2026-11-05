@@ -37,7 +37,7 @@ export function ProjectDocument({ project, citation, onClose }: { project: strin
     );
   return (
     <DocumentView
-      title={doc?.title ?? "Document"}
+      title={doc?.title ?? citation.title ?? "Document"}
       text={doc?.text ?? null}
       start={citation.start}
       end={citation.end}
