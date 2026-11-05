@@ -115,6 +115,8 @@ pub struct ProjectSummary {
 pub struct HostView {
     pub id: String,
     pub base_url: String,
+    /// What serves there, with its version when it answered: "Ollama 0.40.13", "vLLM 0.29.0".
+    pub server: String,
     pub reachable: bool,
     pub trusted_for_private: bool,
     pub models: Vec<ModelView>,

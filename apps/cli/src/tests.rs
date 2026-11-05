@@ -279,6 +279,45 @@ fn stub_host(model: &str) -> (tokio::runtime::Runtime, StubServer) {
 }
 
 #[test]
+fn an_openai_compatible_server_is_added_named_by_its_server_and_measured() {
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let stub = rt
+        .block_on(StubServer::openai("Qwen/Qwen3.8-27B-FP8"))
+        .expect("stub");
+    stub.script_chat(ChatScript::answer("ready"));
+    stub.script_chat(ChatScript::answer("Light scatters.").with_thinking("Rayleigh."));
+    stub.script_chat(ChatScript::answer(
+        r#"{"surname": "Lovelace", "year": 1815}"#,
+    ));
+    stub.script_chat(ChatScript::answer(
+        r#"{"colours": ["red", "white", "green"]}"#,
+    ));
+    let t = TempDir::new("openai-host");
+    let kc = MockKeychain::new();
+    let url = stub.url();
+    let id = format!("127-0-0-1-{}", stub.host_port().port);
+
+    let r = harness(&["host", "add", &url], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let lines: Vec<&str> = r.out.lines().collect();
+    assert_eq!(
+        lines[0],
+        format!("vLLM 0.29.0 answers at {url}, holding 1 model.")
+    );
+    assert_eq!(
+        lines[2],
+        format!("{id}  {url}  (on this computer)  vLLM 0.29.0")
+    );
+    assert!(
+        lines[3].starts_with(
+            "  Qwen/Qwen3.8-27B-FP8  chat model: thinks yes, structured outputs yes, tool calls no, reads 32768 tokens"
+        ),
+        "{}",
+        lines[3]
+    );
+}
+
+#[test]
 fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
     let (_rt, stub) = stub_host("qwen3.8:27b");
     script_probe(&stub);

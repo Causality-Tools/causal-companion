@@ -335,7 +335,14 @@ fn drop_note(key: &str, n: usize) -> String {
 }
 
 fn host_view(r: HostReport) -> HostView {
+    let server = match (r.kind, &r.version) {
+        (cc_models::HostKind::Ollama, Some(v)) => format!("Ollama {v}"),
+        (cc_models::HostKind::Ollama, None) => "Ollama".to_string(),
+        (cc_models::HostKind::OpenAi, Some(v)) => v.clone(),
+        (cc_models::HostKind::OpenAi, None) => "an OpenAI-compatible server".to_string(),
+    };
     HostView {
+        server,
         reachable: r.problem.is_none(),
         // The person's own choice, kept with the host: only a trusted host reads Private projects.
         trusted_for_private: r.trusted_for_private,

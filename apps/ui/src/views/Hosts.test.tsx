@@ -10,6 +10,7 @@ import { Hosts } from "./Hosts";
 const remote: HostView = {
   id: "h1",
   baseUrl: "http://studio.local:31434",
+  server: "Ollama 0.40.13",
   reachable: true,
   trustedForPrivate: false,
   models: [{ name: "qwen3.8:27b", roles: ["planner", "checker"], abilities: ["structured output", "32k context"] }],
@@ -31,6 +32,16 @@ describe("the model hosts", () => {
     expect(within(host).getByText("qwen3.8:27b")).toBeTruthy();
     expect(host.textContent).toContain("planner, checker");
     expect(host.textContent).toContain("structured output, 32k context");
+  });
+
+  it("says what serves at each host, Ollama or an OpenAI-compatible server", async () => {
+    const spark = { ...remote, id: "h2", baseUrl: "http://spark-1:30000", server: "SGLang 0.5.14", models: [] };
+    vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [remote, spark] });
+    render(<Hosts />);
+    const first = (await screen.findByText("http://studio.local:31434")).closest("li") as HTMLElement;
+    expect(within(first).getByText("Ollama 0.40.13")).toBeTruthy();
+    const second = screen.getByText("http://spark-1:30000").closest("li") as HTMLElement;
+    expect(within(second).getByText("SGLang 0.5.14")).toBeTruthy();
   });
 
   it("asks the person's yes for plain HTTP when the core refuses it, then adds the host", async () => {

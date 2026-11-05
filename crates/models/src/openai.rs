@@ -92,18 +92,19 @@ impl OpenAiClient {
         body
     }
 
-    /// The server's version: vLLM's `/version`, else SGLang's `/get_server_info`, else "unknown".
+    /// The server and its version, in the person's words: "vLLM 0.29.0" from vLLM's `/version`,
+    /// "SGLang 0.5.14" from SGLang's `/get_server_info`, else "an OpenAI-compatible server".
     pub async fn version(&self) -> Result<String, ModelsError> {
-        for path in ["/version", "/get_server_info"] {
+        for (path, server) in [("/version", "vLLM"), ("/get_server_info", "SGLang")] {
             if let Ok(resp) = self.call(Method::Get, path, None).await
                 && let Ok(v) = serde_json::from_slice::<Value>(&resp.body)
                 && let Some(found) = v["version"].as_str()
             {
-                return Ok(found.to_string());
+                return Ok(format!("{server} {found}"));
             }
         }
         self.health().await?;
-        Ok("unknown".to_string())
+        Ok("an OpenAI-compatible server".to_string())
     }
 
     /// The server is up (`/health`).

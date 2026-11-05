@@ -506,6 +506,16 @@ enum Line {
     },
 }
 
+/// A host's server in words: Ollama's version is a bare number ("Ollama 0.40.13"); an
+/// OpenAI-compatible server's already names it ("vLLM 0.29.0", "SGLang 0.5.14").
+fn server_words(version: &str) -> String {
+    if version.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("Ollama {version}")
+    } else {
+        version.to_string()
+    }
+}
+
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
@@ -535,7 +545,8 @@ impl Line {
                 version,
                 models,
             } => format!(
-                "Ollama {version} answers at {address}, holding {}.",
+                "{} answers at {address}, holding {}.",
+                server_words(version),
                 plural(*models, "model", "models")
             ),
             Line::Measuring { model } => format!("Measuring {model}: a few short calls..."),
@@ -555,7 +566,7 @@ impl Line {
                 };
                 let line = match (version, problem) {
                     (_, Some(p)) => format!("{id}  {address}  ({how})  not answering: {p}"),
-                    (Some(v), None) => format!("{id}  {address}  ({how})  Ollama {v}"),
+                    (Some(v), None) => format!("{id}  {address}  ({how})  {}", server_words(v)),
                     (None, None) => format!("{id}  {address}  ({how})"),
                 };
                 if *trusted_for_private {

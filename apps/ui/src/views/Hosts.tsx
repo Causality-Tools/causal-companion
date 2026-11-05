@@ -76,6 +76,7 @@ export function Hosts() {
         {(hosts ?? []).map((h) => (
           <li key={h.id} className="host">
             <span className="host-url">{h.baseUrl}</span>
+            <span className="host-server muted">{h.server}</span>
             <span className={h.reachable ? "host-state" : "host-state failed"}>{h.reachable ? "Answering" : "Not answering"}</span>
             <label className="host-trust">
               <input type="checkbox" checked={h.trustedForPrivate} onChange={(e) => trust(h.id, e.target.checked)} />

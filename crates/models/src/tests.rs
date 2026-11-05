@@ -578,7 +578,7 @@ async fn an_openai_compatible_server_is_found_added_measured_and_routed() {
 
     let view = hosts.add(&stub.url(), false).await.unwrap();
     assert_eq!(view.kind, HostKind::OpenAi);
-    assert_eq!(view.version.as_deref(), Some("0.29.0"));
+    assert_eq!(view.version.as_deref(), Some("vLLM 0.29.0"));
     assert_eq!(view.models.len(), 1);
     assert_eq!(view.models[0].name, SERVED);
     assert!(

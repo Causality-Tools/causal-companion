@@ -341,6 +341,8 @@ export type HostView = HostView_Serialize | HostView_Deserialize;
 export type HostView_Deserialize = {
 	id: string,
 	baseUrl: string,
+	/**  What serves there, with its version when it answered: "Ollama 0.40.13", "vLLM 0.29.0". */
+	server: string,
 	reachable: boolean,
 	trustedForPrivate: boolean,
 	models: ModelView_Deserialize[],
@@ -350,6 +352,8 @@ export type HostView_Deserialize = {
 export type HostView_Serialize = {
 	id: string,
 	baseUrl: string,
+	/**  What serves there, with its version when it answered: "Ollama 0.40.13", "vLLM 0.29.0". */
+	server: string,
 	reachable: boolean,
 	trustedForPrivate: boolean,
 	models: ModelView_Serialize[],

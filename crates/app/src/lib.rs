@@ -331,7 +331,9 @@ pub struct HostReport {
     /// Whether the person trusts it with Private projects: only then do Private projects' map,
     /// questions and answers go to it. Hosts on this computer are trusted when added.
     pub trusted_for_private: bool,
-    /// Its Ollama version, when it answered.
+    /// What serves there: Ollama, or an OpenAI-compatible server (SGLang, vLLM).
+    pub kind: cc_models::HostKind,
+    /// The server's version when it answered: Ollama's, or "vLLM 0.29.0" and the like.
     pub version: Option<String>,
     pub models: Vec<ModelReport>,
     /// Why it could not be read just now, in plain words.
@@ -549,6 +551,7 @@ impl App {
             trusted_for_private: view.trusted_for_private,
             id: view.id,
             base_url: view.base_url,
+            kind: view.kind,
             version: view.version,
             models,
             problem: view.problem,
@@ -596,6 +599,7 @@ impl App {
             trusted_for_private: view.trusted_for_private,
             id: view.id,
             base_url: view.base_url,
+            kind: view.kind,
             version: view.version,
             models,
             problem: view.problem,

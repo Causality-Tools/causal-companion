@@ -9,6 +9,7 @@ import { Hosts } from "./Hosts";
 const remote: HostView = {
   id: "studio-local-31434",
   baseUrl: "http://studio.local:31434",
+  server: "Ollama 0.40.13",
   reachable: true,
   trustedForPrivate: false,
   models: [],
