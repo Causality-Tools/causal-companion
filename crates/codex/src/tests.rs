@@ -3,6 +3,9 @@
 use super::*;
 use cc_store::testing::temp_project;
 
+/// When the tests' pages are written, as a caller gives it.
+const WHEN: &str = "2026-11-05T01:02:03Z";
+
 fn page(path: &str, title: &str, body: &str) -> Page {
     Page {
         path: path.into(),
@@ -18,7 +21,7 @@ fn page(path: &str, title: &str, body: &str) -> Page {
 #[test]
 fn pages_are_written_read_listed_and_searched() {
     let (_t, store) = temp_project("codex").expect("project");
-    let codex = Codex::new(&store).expect("codex");
+    let codex = Codex::new(&store).expect("codex").at(WHEN);
     let ada = page(
         "entities/ada-byron.md",
         "Ada Byron",
@@ -30,6 +33,7 @@ fn pages_are_written_read_listed_and_searched() {
     let mut again = page("entities/ada-byron.md", "Ada Byron", "Ada signed the memo.");
     again.written_by_run = "run_2".into();
     codex.write(Writer::Wiki, &again).expect("rewrite");
+    again.written_at = WHEN.into();
 
     assert_eq!(
         codex.page("entities/ada-byron.md").expect("page"),
@@ -55,7 +59,7 @@ fn pages_are_written_read_listed_and_searched() {
 #[test]
 fn a_page_needs_a_good_path_and_its_fields() {
     let (_t, store) = temp_project("codex-refuse").expect("project");
-    let codex = Codex::new(&store).expect("codex");
+    let codex = Codex::new(&store).expect("codex").at(WHEN);
     for bad in ["/abs.md", "../up.md", "a//b.md", "no-extension", ""] {
         assert!(
             matches!(
@@ -81,7 +85,7 @@ fn a_page_needs_a_good_path_and_its_fields() {
 #[test]
 fn the_case_index_is_built_from_rows_byte_stable_and_discloses_truncation() {
     let (_t, store) = temp_project("codex-index").expect("project");
-    let codex = Codex::new(&store).expect("codex");
+    let codex = Codex::new(&store).expect("codex").at(WHEN);
     codex
         .write(
             Writer::Wiki,
@@ -171,7 +175,7 @@ fn each_writer_writes_and_clears_only_its_own_pages() {
     assert!(!Writer::Answers.owns("answers/"));
 
     let (_t, store) = temp_project("codex-writers").expect("project");
-    let codex = Codex::new(&store).expect("codex");
+    let codex = Codex::new(&store).expect("codex").at(WHEN);
     let e = codex
         .write(Writer::Sources, &page("entities/ada.md", "Ada", "x"))
         .expect_err("not its page");
@@ -212,7 +216,7 @@ fn each_writer_writes_and_clears_only_its_own_pages() {
 #[test]
 fn source_and_extraction_pages_are_written_from_rows_and_an_unreadable_file_gets_one() {
     let (_f, _t, store) = mapped("codex-sources");
-    let codex = Codex::new(&store).expect("codex");
+    let codex = Codex::new(&store).expect("codex").at(WHEN);
     let rows = gather_sources(&store).expect("rows");
     assert_eq!(codex.write_sources("run_map", &rows).expect("write"), 2);
     let memo = cc_ingest::doc_id("notes/memo.md");
@@ -271,7 +275,7 @@ fn source_and_extraction_pages_are_written_from_rows_and_an_unreadable_file_gets
 #[test]
 fn the_case_index_gathers_rows_and_the_same_rows_give_the_same_bytes() {
     let (_f, _t, store) = mapped("codex-case-index");
-    let codex = Codex::new(&store).expect("codex");
+    let codex = Codex::new(&store).expect("codex").at(WHEN);
     let facts = CaseFacts {
         brief: Some("What led to the delay?".into()),
         ..gather_case_facts(&store).expect("facts")
@@ -317,7 +321,7 @@ fn gather_and(store: &ProjectStore, facts: &CaseFacts) -> CaseFacts {
 #[test]
 fn a_page_is_stale_when_the_rows_it_was_written_from_change() {
     let (folder, _t, store) = mapped("codex-stale");
-    let codex = Codex::new(&store).expect("codex");
+    let codex = Codex::new(&store).expect("codex").at(WHEN);
     let mut p = page("entities/ada.md", "Ada", "x");
     p.basis = Basis::Graph;
     codex.write(Writer::Wiki, &p).expect("write");
@@ -490,7 +494,7 @@ fn a_source_page_lists_what_its_document_supports_within_its_budget() {
         )
         .expect("node");
     }
-    let codex = Codex::new(&store).expect("codex");
+    let codex = Codex::new(&store).expect("codex").at(WHEN);
     codex
         .write_sources("run_map", &gather_sources(&store).expect("rows"))
         .expect("sources");
@@ -524,4 +528,59 @@ fn a_source_page_lists_what_its_document_supports_within_its_budget() {
         "{}",
         bad.body_md
     );
+}
+
+#[test]
+fn a_page_carries_when_it_was_written_apart_from_its_mark() {
+    let (_t, store) = temp_project("codex").expect("project");
+    let reader = Codex::new(&store).expect("codex");
+    let e = reader
+        .write(Writer::Wiki, &page("entities/a.md", "A", "a"))
+        .expect_err("no time");
+    assert_eq!(
+        e.entry().words(),
+        "A page could not be saved because it had no written-at time. The page was not saved. Report it with the run that wrote it."
+    );
+
+    let codex = Codex::new(&store).expect("codex").at(WHEN);
+    codex
+        .write(Writer::Wiki, &page("entities/a.md", "A", "a"))
+        .expect("write");
+    let read = codex.page("entities/a.md").expect("read").expect("page");
+    assert_eq!(read.written_at, WHEN);
+    assert_eq!(read.as_of, "fp_abc", "the mark is kept under its own name");
+    assert_eq!(codex.list().expect("list")[0].written_at, WHEN);
+
+    let later = Codex::new(&store)
+        .expect("codex")
+        .at("2026-11-06T09:00:00Z");
+    later
+        .write(Writer::Wiki, &page("entities/a.md", "A", "a, again"))
+        .expect("rewrite");
+    assert_eq!(
+        later
+            .page("entities/a.md")
+            .expect("read")
+            .expect("page")
+            .written_at,
+        "2026-11-06T09:00:00Z"
+    );
+}
+
+#[test]
+fn a_page_written_before_the_caller_gave_the_time_reads_as_iso_8601() {
+    let (_t, store) = temp_project("codex").expect("project");
+    let codex = Codex::new(&store).expect("codex").at(WHEN);
+    codex
+        .write(Writer::Wiki, &page("entities/a.md", "A", "a"))
+        .expect("write");
+    store
+        .db()
+        .exec(
+            "UPDATE codex_page SET written_at = '2026-11-04 23:59:01'",
+            &[],
+        )
+        .expect("old row");
+    let read = codex.page("entities/a.md").expect("read").expect("page");
+    assert_eq!(read.written_at, "2026-11-04T23:59:01Z");
 }

@@ -266,10 +266,11 @@ async fn the_codex_lists_pages_in_folders_and_draws_a_page_as_blocks() {
             written_by_run: "run-1".into(),
             as_of: "run-1".into(),
             basis: Basis::None,
-            stale: None,
+            ..Page::default()
         };
         Codex::new(&store)
             .map_err(fail)?
+            .at("2026-11-05T01:02:03Z")
             .write(Writer::Wiki, &page)
             .map_err(fail)
     })
@@ -287,6 +288,10 @@ async fn the_codex_lists_pages_in_folders_and_draws_a_page_as_blocks() {
         .expect("page");
     assert_eq!(page.description.as_deref(), Some("What slipped, and why."));
     assert_eq!(page.written_by_run.as_deref(), Some("run-1"));
+    assert_eq!(
+        page.as_of, "2026-11-05T01:02:03Z",
+        "a date and time, never the page's mark"
+    );
     assert_eq!(
         page.blocks,
         vec![

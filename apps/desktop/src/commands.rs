@@ -569,7 +569,7 @@ pub async fn codex_page(
             title: page.title,
             body_md: page.body_md,
             written_by_run: some(page.written_by_run),
-            as_of: page.as_of,
+            as_of: page.written_at,
             description: some(page.description),
             stale: page.stale,
         })

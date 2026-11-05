@@ -103,7 +103,9 @@ fn fixture(name: &str) -> Fixture {
     keys.push(format!("{ada}|DECIDED|{delay}"));
     keys.push(format!("{parts}|CAUSED|{delay}"));
 
-    let codex = Codex::new(&store).expect("codex");
+    let codex = Codex::new(&store)
+        .expect("codex")
+        .at("2026-11-05T01:02:03Z");
     codex
         .write(
             Writer::Wiki,
@@ -498,7 +500,9 @@ fn codex_serves_the_index_a_list_a_page_and_a_search() {
         "codex: op search needs a query."
     );
 
-    let codex = Codex::new(&fx.store).expect("codex");
+    let codex = Codex::new(&fx.store)
+        .expect("codex")
+        .at("2026-11-05T01:02:03Z");
     codex
         .write_index(&CaseFacts::default(), "run-1")
         .expect("index");

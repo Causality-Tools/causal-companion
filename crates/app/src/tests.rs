@@ -744,3 +744,14 @@ async fn a_private_project_is_refused_an_untrusted_host_until_the_person_trusts_
         Some("qwen3.8:27b")
     );
 }
+
+#[test]
+fn the_codex_is_given_the_time_in_iso_8601_utc() {
+    assert_eq!(crate::iso_8601_utc(0), "1970-01-01T00:00:00Z");
+    assert_eq!(crate::iso_8601_utc(951_829_323), "2000-02-29T13:02:03Z");
+    assert_eq!(crate::iso_8601_utc(1_793_840_523), "2026-11-05T01:02:03Z");
+    assert_eq!(crate::iso_8601_utc(4_102_444_799), "2099-12-31T23:59:59Z");
+    let now = crate::utc_now_iso();
+    assert_eq!(now.len(), 20, "{now}");
+    assert!(now.ends_with('Z') && now.as_bytes()[10] == b'T', "{now}");
+}

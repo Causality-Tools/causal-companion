@@ -242,6 +242,7 @@ impl Codex<'_> {
                     written_by_run: run.to_string(),
                     as_of: String::new(),
                     basis: Basis::Document(d.id.clone()),
+                    written_at: String::new(),
                     stale: None,
                 },
             )?;
@@ -268,6 +269,7 @@ impl Codex<'_> {
                     written_by_run: run.to_string(),
                     as_of: String::new(),
                     basis: Basis::Document(row.doc_id.clone()),
+                    written_at: String::new(),
                     stale: None,
                 },
             )?;

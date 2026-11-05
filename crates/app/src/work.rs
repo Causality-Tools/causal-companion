@@ -422,7 +422,9 @@ impl App {
         } else {
             self.join_events(&store, &project.id, routes).await?
         };
-        let codex = Codex::new(&store).map_err(codex_error)?;
+        let codex = Codex::new(&store)
+            .map_err(codex_error)?
+            .at(crate::utc_now_iso());
         let source_pages = codex
             .write_sources(
                 &run,

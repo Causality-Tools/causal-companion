@@ -1,7 +1,8 @@
 //! Reference, Practice and casebooks; the case index; staleness; the retrieval seam.
 //!
-//! Pages are rows in the project's file, each with `description`, `as_of` and `written_by_run` from its
-//! first write. Agents pull through `index`, `list`, `page` and `search`; nothing here composes a prompt.
+//! Pages are rows in the project's file, each with `description`, `as_of`, `written_by_run` and
+//! `written_at` from its write. The written-at time comes from the caller ([`Codex::at`]): the Codex
+//! reads no clock. Agents pull through `index`, `list`, `page` and `search`; nothing here composes a prompt.
 //! A Codex page orients and is never evidence.
 //!
 //! Specified on the Causal Companion wiki: Product/Knowledge/Codex.md.
@@ -139,11 +140,14 @@ pub struct Page {
     pub body_md: String,
     /// The run that wrote it.
     pub written_by_run: String,
-    /// What the page describes as of. For a page with a [`Basis`], the fingerprint of its rows when it
-    /// was written, set by [`Codex::write`]; otherwise the run it reflects.
+    /// What the page describes as of: a mark, not a time. For a page with a [`Basis`], the fingerprint
+    /// of its rows when it was written, set by [`Codex::write`]; otherwise the run it reflects.
     pub as_of: String,
     /// The rows it was written from.
     pub basis: Basis,
+    /// Read back only: when it was written, an ISO 8601 UTC date and time (`2026-11-05T01:02:03Z`),
+    /// given by the writer's caller through [`Codex::at`]. Ignored when writing.
+    pub written_at: String,
     /// Read back only: plain words saying the page is out of date and why, when its rows have changed.
     /// Ignored when writing.
     pub stale: Option<String>,
@@ -157,6 +161,8 @@ pub struct PageSummary {
     pub description: String,
     pub written_by_run: String,
     pub as_of: String,
+    /// When it was written, an ISO 8601 UTC date and time.
+    pub written_at: String,
     /// Plain words saying the page is out of date and why, when it is.
     pub stale: Option<String>,
 }
@@ -207,13 +213,27 @@ pub struct CaseFacts {
 /// A project's Codex, over its store.
 pub struct Codex<'s> {
     store: &'s ProjectStore,
+    /// When pages written through this Codex are written, from the caller; writing refuses without it.
+    written_at: Option<String>,
 }
 
 impl<'s> Codex<'s> {
-    /// The Codex over a project's store. Runs the Codex's migrations.
+    /// The Codex over a project's store, for reading. Runs the Codex's migrations. To write, give the
+    /// time with [`Codex::at`].
     pub fn new(store: &'s ProjectStore) -> Result<Self> {
         store.migrate(MIGRATIONS)?;
-        Ok(Self { store })
+        Ok(Self {
+            store,
+            written_at: None,
+        })
+    }
+
+    /// The same Codex, writing its pages as written at `written_at`: an ISO 8601 UTC date and time
+    /// the caller reads from its clock (`2026-11-05T01:02:03Z`).
+    #[must_use]
+    pub fn at(mut self, written_at: impl Into<String>) -> Self {
+        self.written_at = Some(written_at.into());
+        self
     }
 
     /// Writes a page as `by`, replacing any at its path, and indexes it for search. A writer may write
@@ -231,11 +251,13 @@ impl<'s> Codex<'s> {
             Basis::None => page.as_of.clone(),
             ref basis => Marks::new(self.store).mark(basis)?.unwrap_or_default(),
         };
+        let written_at = self.written_at.clone().unwrap_or_default();
         for (name, value) in [
             ("title", &page.title),
             ("description", &page.description),
             ("run", &page.written_by_run),
             ("as-of mark", &as_of),
+            ("written-at time", &written_at),
         ] {
             if value.trim().is_empty() {
                 return Err(CodexError::EmptyField(name));
@@ -243,12 +265,13 @@ impl<'s> Codex<'s> {
         }
         self.store.db().tx(|tx| -> Result<()> {
             tx.exec(
-                "INSERT INTO codex_page (path, title, description, body_md, written_by_run, as_of, basis)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)
+                "INSERT INTO codex_page
+                     (path, title, description, body_md, written_by_run, as_of, basis, written_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT (path) DO UPDATE SET title = excluded.title,
                      description = excluded.description, body_md = excluded.body_md,
                      written_by_run = excluded.written_by_run, as_of = excluded.as_of,
-                     basis = excluded.basis, written_at = datetime('now')",
+                     basis = excluded.basis, written_at = excluded.written_at",
                 &[
                     page.path.as_str().into(),
                     page.title.as_str().into(),
@@ -257,6 +280,7 @@ impl<'s> Codex<'s> {
                     page.written_by_run.as_str().into(),
                     as_of.as_str().into(),
                     page.basis.to_text().into(),
+                    written_at.as_str().into(),
                 ],
             )?;
             tx.exec(
@@ -279,7 +303,7 @@ impl<'s> Codex<'s> {
     /// One page, or `None` when there is none at that path, marked stale when its rows have changed.
     pub fn page(&self, path: &str) -> Result<Option<Page>> {
         let rows = self.store.db().rows(
-            "SELECT path, title, description, body_md, written_by_run, as_of, basis
+            "SELECT path, title, description, body_md, written_by_run, as_of, basis, written_at
              FROM codex_page WHERE path = ?",
             &[path.into()],
         )?;
@@ -297,6 +321,7 @@ impl<'s> Codex<'s> {
             written_by_run: r.text(4)?.to_string(),
             as_of,
             basis,
+            written_at: iso_8601(r.text(7)?),
             stale,
         }))
     }
@@ -318,7 +343,8 @@ impl<'s> Codex<'s> {
         self.store
             .db()
             .rows(
-                "SELECT path, title, description, written_by_run, as_of, basis FROM codex_page ORDER BY path",
+                "SELECT path, title, description, written_by_run, as_of, basis, written_at
+                 FROM codex_page ORDER BY path",
                 &[],
             )?
             .iter()
@@ -497,6 +523,7 @@ impl<'s> Codex<'s> {
             written_by_run: run.into(),
             as_of: mark,
             basis: Basis::Index,
+            written_at: self.written_at.clone().unwrap_or_default(),
             stale: None,
         };
         self.write(Writer::Index, &page)?;
@@ -543,8 +570,18 @@ fn summary_from(r: &Row) -> Result<PageSummary> {
         description: r.text(2)?.to_string(),
         written_by_run: r.text(3)?.to_string(),
         as_of: r.text(4)?.to_string(),
+        written_at: iso_8601(r.text(6)?),
         stale: None,
     })
+}
+
+/// A stored written-at time as ISO 8601. Pages written before the caller gave the time hold SQLite's
+/// UTC `YYYY-MM-DD HH:MM:SS`, which reads as `YYYY-MM-DDTHH:MM:SSZ`.
+fn iso_8601(stored: &str) -> String {
+    match stored.split_once(' ') {
+        Some((date, time)) if !stored.contains('T') => format!("{date}T{time}Z"),
+        _ => stored.to_string(),
+    }
 }
 
 /// The fingerprints of the rows pages are written from, read once per call and kept.
@@ -624,7 +661,12 @@ impl<'s> Marks<'s> {
                     h.update([1]);
                 }
                 h.update(self.graph()?.as_bytes());
-                for (p, _) in (Codex { store: self.store }).rows_listed()? {
+                for (p, _) in (Codex {
+                    store: self.store,
+                    written_at: None,
+                })
+                .rows_listed()?
+                {
                     if p.path != INDEX_PATH {
                         for part in [&p.path, &p.title, &p.description] {
                             h.update(part.as_bytes());
