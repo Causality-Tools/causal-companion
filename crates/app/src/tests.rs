@@ -1432,6 +1432,14 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
         started.words().as_deref(),
         Some("Started from 5 passages search found for the question.")
     );
+    assert_eq!(
+        crate::work::not_yet_mapped(&store)
+            .expect("caveat")
+            .as_deref(),
+        Some(
+            "The map is not finished: of the 11 documents, 11 are not yet extracted into the graph and 11 have no summary yet, so this answer reads those only where search found them."
+        )
+    );
 
     let routes = app.routes().await.expect("routes");
     for _ in 0..11 {
@@ -1467,5 +1475,10 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
             .words()
             .unwrap()
             .starts_with("Started from the summaries of 11 documents (11 sentences) and ")
+    );
+    assert_eq!(
+        crate::work::not_yet_mapped(&store).expect("caveat"),
+        None,
+        "a finished map adds no caveat"
     );
 }

@@ -871,6 +871,8 @@ impl App {
         }
         // What the question starts from (ADR 0061): every summary, then what search finds for it.
         let (material, started) = self.ask_material(&store, question)?;
+        // What the map does not hold yet, said beside the answer (S046).
+        let unmapped = not_yet_mapped(&store)?;
         input.material = material;
         input.orientation = Some(orientation);
         let run_id = format!("ask-{}", now_secs());
@@ -921,7 +923,12 @@ impl App {
                     run: run_id.clone(),
                     question: question.to_string(),
                     claims: resolve(&store, &book, delivery)?,
-                    caveats: delivery.caveats().to_vec(),
+                    caveats: delivery
+                        .caveats()
+                        .iter()
+                        .cloned()
+                        .chain(unmapped.clone())
+                        .collect(),
                     verified: verification.verified,
                     supported: verification.supported(),
                     unsupported: verification.unsupported(),
@@ -1226,6 +1233,40 @@ impl StartedFrom {
             )),
         }
     }
+}
+
+/// A caveat when the map is not finished: documents with parts not yet extracted, and documents with
+/// no summary yet, named by how many; none when the map is complete.
+pub(crate) fn not_yet_mapped(store: &ProjectStore) -> Result<Option<String>> {
+    let estimate = cc_extract::estimate(store, &Ontology::base()).map_err(extract_error)?;
+    let parsed: Vec<String> = cc_ingest::documents(store)?
+        .into_iter()
+        .filter_map(|d| match cc_ingest::parsed(store, &d.id) {
+            Ok(Some(_)) => Some(Ok(d.id)),
+            Ok(None) => None,
+            Err(e) => Some(Err(e)),
+        })
+        .collect::<std::result::Result<_, _>>()?;
+    let summarised: Vec<String> = cc_extract::summaries(store)
+        .map_err(|e| AppError::Work(e.entry()))?
+        .into_iter()
+        .filter(|s| s.problem.is_none())
+        .map(|s| s.doc_id)
+        .collect();
+    let unsummarised = parsed.iter().filter(|d| !summarised.contains(d)).count();
+    let n = parsed.len();
+    Ok(match (estimate.documents, unsummarised) {
+        (0, 0) => None,
+        (0, u) => Some(format!(
+            "The map is not finished: {u} of the {n} documents have no summary yet, so this answer reads them only where search found them."
+        )),
+        (x, 0) => Some(format!(
+            "The map is not finished: {x} of the {n} documents are not yet extracted into the graph."
+        )),
+        (x, u) => Some(format!(
+            "The map is not finished: of the {n} documents, {x} are not yet extracted into the graph and {u} have no summary yet, so this answer reads those only where search found them."
+        )),
+    })
 }
 
 /// Passages search brings to a question, by words and meaning together.
