@@ -162,6 +162,13 @@ impl Catalogued for AppError {
 
 pub type Result<T> = std::result::Result<T, AppError>;
 
+/// Now, in milliseconds since 1970, for approvals' expiry.
+pub(crate) fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
 /// Whether `root` already holds the person's data.
 pub fn has_data(root: &Path) -> bool {
     DataDir::new(root).person_db().exists()
@@ -326,6 +333,9 @@ pub struct App {
     person: PersonStore,
     gateway: Gateway,
     holder: &'static str,
+    /// Approvals the person gives, signed under a key made fresh at each launch: an approval from an
+    /// earlier launch never checks, so none can be replayed after a restart.
+    approvals: std::sync::Arc<std::sync::Mutex<cc_approvals::Approvals>>,
 }
 
 impl App {
@@ -365,12 +375,30 @@ impl App {
             })?;
         let log = OutboundLog::new(sink, log_key(keys.data_key.as_bytes()));
         let gateway = Gateway::new(EgressConfig::default(), log)?;
+        let approval_key = cc_approvals::SigningKey::new(*Key::generate().as_bytes());
         Ok(Self {
             dir,
             person,
             gateway,
             holder,
+            approvals: std::sync::Arc::new(std::sync::Mutex::new(cc_approvals::Approvals::new(
+                approval_key,
+            ))),
         })
+    }
+
+    /// The person's yes to one call in one run, signed for [`cc_approvals::LIFETIME_MILLIS`]: what an
+    /// approval card sends back. The run checks it once, before the tool runs.
+    pub fn approve(&self, run: &str, call: &cc_approvals::CallHash) -> cc_approvals::Approval {
+        let now = now_millis();
+        self.approvals
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .grant(run, call, now + cc_approvals::LIFETIME_MILLIS)
+    }
+
+    pub(crate) fn approvals(&self) -> std::sync::Arc<std::sync::Mutex<cc_approvals::Approvals>> {
+        self.approvals.clone()
     }
 
     pub fn data_dir(&self) -> &DataDir {

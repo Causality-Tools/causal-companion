@@ -604,3 +604,84 @@ async fn with_no_system_one_model_joining_is_skipped_and_says_so() {
         "Same events not joined: no System One model."
     );
 }
+
+// ---- Approvals: an asking tool runs only with the person's signed yes, once ----
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_asking_tool_needs_a_valid_approval_and_runs_once_on_it() {
+    use cc_host::Performer;
+    let t = TempDir::new("app-approvals").expect("temp");
+    let kc = MockKeychain::new();
+    let app = App::open(t.path().join("data"), &kc, IfMissing::Create, HOLDER).expect("open");
+    let p = app.person().create_project("Demo").expect("made");
+    // `resolve` is a read tool; here it stands in for a tool whose class asks.
+    let performer = crate::work::AppPerformer {
+        store: std::sync::Mutex::new(app.open_project(&p.id).expect("open")),
+        routes: Routes::default(),
+        project: p.id.clone(),
+        run: "ask-1".into(),
+        system_one: None,
+        routed: std::sync::Mutex::new(None),
+        approvals: app.approvals(),
+        asking: ["resolve".to_string()].into_iter().collect(),
+    };
+    let call = cc_tools::ToolCall {
+        id: cc_core::EffectId(1),
+        name: "resolve".into(),
+        args: serde_json::json!({"name": "Helen Okafor"}),
+    };
+    let book = cc_core::HandleBook::default();
+
+    let none = performer.tool(call.clone(), &book, None).await.unwrap_err();
+    assert_eq!(none.problem, "approvals/check-failed");
+    assert_eq!(
+        none.message,
+        "The step did not run: its approval could not be checked."
+    );
+
+    let other_run = app.approve("ask-2", &call.hash());
+    let wrong = performer
+        .tool(call.clone(), &book, Some(&other_run))
+        .await
+        .unwrap_err();
+    assert_eq!(wrong.problem, "approvals/wrong-run");
+
+    let yes = app.approve("ask-1", &call.hash());
+    performer
+        .tool(call.clone(), &book, Some(&yes))
+        .await
+        .expect("runs on a valid approval");
+    let again = performer
+        .tool(call.clone(), &book, Some(&yes))
+        .await
+        .unwrap_err();
+    assert_eq!(again.problem, "approvals/already-used");
+
+    // A tool that never asks runs with no approval at all.
+    let open = crate::work::AppPerformer {
+        asking: Default::default(),
+        ..performer
+    };
+    open.tool(call, &book, None)
+        .await
+        .expect("no approval needed");
+
+    // An approval signed before a restart never checks after it: the key is made at each launch.
+    let earlier = app.approve("ask-1", &cc_approvals::CallHash::from_digest([1; 32]));
+    drop(open);
+    drop(app);
+    let relaunched =
+        App::open(t.path().join("data"), &kc, IfMissing::Refuse, HOLDER).expect("relaunched");
+    let e = relaunched
+        .approvals()
+        .lock()
+        .expect("lock")
+        .check(
+            &earlier,
+            "ask-1",
+            &cc_approvals::CallHash::from_digest([1; 32]),
+            crate::now_millis(),
+        )
+        .unwrap_err();
+    assert_eq!(e, cc_approvals::ApprovalError::BadSignature);
+}

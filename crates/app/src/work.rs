@@ -2,7 +2,7 @@
 //! pages it writes, and asking, through the host and a performer over `models` and `tools`.
 
 use crate::{App, AppError, Result};
-use cc_approvals::Approval;
+use cc_approvals::{Approval, Approvals};
 use cc_catalogue::{Catalogued, Entry};
 use cc_codex::{Codex, ExtractionRow, INDEX_PATH, RunLine};
 use cc_core::{
@@ -561,6 +561,13 @@ impl App {
                 )
             }),
             routed: Mutex::new(None),
+            approvals: self.approvals(),
+            asking: input
+                .tools
+                .iter()
+                .filter(|t| t.class.asks())
+                .map(|t| t.name.clone())
+                .collect(),
         };
         let (outcome, log) = Host::new()
             .run_logged(input, &performer, frames, cancel)
@@ -930,15 +937,19 @@ fn save_last_answer(store: &ProjectStore, report: &AnswerReport) -> Result<()> {
 /// Performs a run's effects: model calls through the routed models, read tools over the project's
 /// store, and step records into the project's file. Nothing here asks the person: a tool that needs
 /// an approval stops the run (the host's default `ask`).
-struct AppPerformer {
-    store: Mutex<ProjectStore>,
-    routes: Routes,
-    project: String,
-    run: String,
+pub(crate) struct AppPerformer {
+    pub(crate) store: Mutex<ProjectStore>,
+    pub(crate) routes: Routes,
+    pub(crate) project: String,
+    pub(crate) run: String,
     /// The System One decision model, when a host holds one the app may use.
-    system_one: Option<OllamaSystemOne>,
+    pub(crate) system_one: Option<OllamaSystemOne>,
     /// The route step's decision, kept for the answer's "how it was made".
-    routed: Mutex<Option<Decision>>,
+    pub(crate) routed: Mutex<Option<Decision>>,
+    /// The app's approvals, which check each asking tool's approval once before it runs.
+    pub(crate) approvals: std::sync::Arc<Mutex<Approvals>>,
+    /// The offered tools whose class asks.
+    pub(crate) asking: std::collections::BTreeSet<String>,
 }
 
 impl AppPerformer {
@@ -994,9 +1005,20 @@ impl Performer for AppPerformer {
         &self,
         call: ToolCall,
         book: &HandleBook,
-        _approval: Option<&Approval>,
+        approval: Option<&Approval>,
     ) -> std::result::Result<ToolResult, Failure> {
-        // Only the read tools are offered, and they never ask, so no approval is ever needed here.
+        // A tool whose class asks runs only with the person's signed yes to exactly this call in this
+        // run, checked here once; any doubt refuses (ADR 0011).
+        if self.asking.contains(&call.name) {
+            let refused = |e: cc_approvals::ApprovalError| failure(&e);
+            let approval =
+                approval.ok_or_else(|| refused(cc_approvals::ApprovalError::CheckFailed))?;
+            self.approvals
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .check(approval, &self.run, &call.hash(), crate::now_millis())
+                .map_err(refused)?;
+        }
         self.with_store(|store| cc_tools::dispatch(store, book, &call))
             .map_err(|e| {
                 let entry = e.entry();

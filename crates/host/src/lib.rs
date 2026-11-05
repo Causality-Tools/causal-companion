@@ -15,7 +15,7 @@
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Harness/Agent-Loop.md ("The
 //! core and the host", "Streaming").
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -319,6 +319,13 @@ impl Host {
         let started = Instant::now();
         let ceiling = input.budget.millis;
         let mut log = RunLog::new(input.clone());
+        // The tools whose class asks: each runs only with the approval its ask got.
+        let asking: BTreeSet<String> = input
+            .tools
+            .iter()
+            .filter(|t| t.class.asks())
+            .map(|t| t.name.clone())
+            .collect();
         let mut run = Run::start(input);
         let mut done: u32 = 0;
         // Approvals the person gave this run, by the ask that got them; each is handed out once.
@@ -381,13 +388,7 @@ impl Host {
                 let pending: Vec<Pending<'_>> = calls
                     .into_iter()
                     .filter_map(|e| {
-                        let approval = match e {
-                            Effect::Tool {
-                                approval: Some(ask),
-                                ..
-                            } => Some(approvals.remove(ask)),
-                            _ => None,
-                        };
+                        let approval = approval_for(e, &asking, &mut approvals);
                         perform(e, approval, performer, book, &sink)
                     })
                     .collect();
@@ -422,6 +423,28 @@ impl Host {
         });
         log.outcome = Some(outcome.clone());
         (outcome, log)
+    }
+}
+
+/// The approval a tool effect runs with: for one that names an ask, the approval that ask got (handed
+/// out once); for a tool whose class asks but that names no ask, `Some(None)`, which is refused; for any
+/// other effect, `None`.
+fn approval_for(
+    effect: &Effect,
+    asking: &BTreeSet<String>,
+    approvals: &mut BTreeMap<EffectId, Approval>,
+) -> Option<Option<Approval>> {
+    match effect {
+        Effect::Tool {
+            approval: Some(ask),
+            ..
+        } => Some(approvals.remove(ask)),
+        Effect::Tool {
+            approval: None,
+            name,
+            ..
+        } if asking.contains(name) => Some(None),
+        _ => None,
     }
 }
 

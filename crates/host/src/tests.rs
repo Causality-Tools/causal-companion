@@ -11,7 +11,9 @@ use cc_core::{
 };
 use cc_tools::{ToolCall, ToolResult};
 
-use crate::{AskRequest, Asked, Cancel, Host, ModelCall, Performer, TokenSink};
+use crate::{AskRequest, Asked, Cancel, Host, ModelCall, Performer, TokenSink, approval_for};
+use cc_core::{Effect, EffectId};
+use std::collections::{BTreeMap, BTreeSet};
 
 fn block_on<F: Future>(f: F) -> F::Output {
     struct Unpark(std::thread::Thread);
@@ -624,5 +626,36 @@ fn with_no_decision_model_the_run_falls_back_to_the_kind_given() {
     assert_eq!(
         records[0].reason,
         "no decision model is present, so the kind given stands (answer)"
+    );
+}
+
+#[test]
+fn a_tool_whose_class_asks_but_names_no_ask_gets_no_approval_and_is_refused() {
+    let asking: BTreeSet<String> = ["send_mail".to_string()].into_iter().collect();
+    let mut approvals = BTreeMap::new();
+    let tool = |name: &str, approval| Effect::Tool {
+        id: EffectId(7),
+        name: name.into(),
+        args: serde_json::json!({}),
+        approval,
+    };
+    assert_eq!(
+        approval_for(&tool("send_mail", None), &asking, &mut approvals),
+        Some(None),
+        "an asking tool with no ask is marked for refusal"
+    );
+    assert_eq!(
+        approval_for(&tool("resolve", None), &asking, &mut approvals),
+        None,
+        "a tool that never asks needs none"
+    );
+    assert_eq!(
+        approval_for(
+            &tool("send_mail", Some(EffectId(3))),
+            &asking,
+            &mut approvals
+        ),
+        Some(None),
+        "an ask that got no approval runs nothing"
     );
 }
