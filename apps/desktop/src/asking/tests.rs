@@ -226,3 +226,53 @@ async fn a_document_opens_while_a_slow_ask_is_running_and_the_ask_still_stops() 
     );
     assert_eq!(asked.ending, Ending::Stopped);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn system_one_s_shadow_route_shows_in_how_the_answer_was_made() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("ask-route").expect("temp");
+    let core = core(&t);
+    let (project, _) = mapped_with_a_model(&core, &stub).await;
+    let tev1 = StubServer::ollama("tev1:4b")
+        .await
+        .expect("System One stub");
+    tev1.respond_json(
+        "/api/show",
+        200,
+        &serde_json::json!({"details": {}, "model_info": {}, "capabilities": ["decision"]}),
+    );
+    tev1.respond_json(
+        "/v1/systemone",
+        200,
+        &serde_json::json!({"answers": {"q": {"type": "choice", "choice": "answer",
+            "probabilities": {"answer": 0.95, "research": 0.03, "draft": 0.01, "general": 0.01},
+            "confidence": 0.93}}}),
+    );
+    crate::commands::add_host(&core, tev1.url(), false)
+        .await
+        .expect("System One host");
+    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let asked = ask(&core, project, "Who decided?".into(), Cancel::new(), |_| {})
+        .await
+        .expect("asked");
+    let made = asked.answer.expect("an answer").made.expect("made");
+    let routing = made
+        .checks
+        .iter()
+        .find(|c| c.name == "Routing (shadow)")
+        .expect("the routing check");
+    assert_eq!(
+        routing.words,
+        "System One would route this as: answer, 0.93."
+    );
+    let sent = tev1
+        .requests()
+        .into_iter()
+        .find(|q| q.path == "/v1/systemone")
+        .expect("System One was asked")
+        .json();
+    assert_eq!(sent["model"], "tev1:4b");
+    assert_eq!(sent["questions"]["q"]["type"], "choice");
+}

@@ -184,11 +184,18 @@ pub fn answer_view(
             unsupported: count(r.unsupported),
         },
         made: Some(MadeView {
-            checks: vec![CheckView {
+            checks: std::iter::once(CheckView {
                 name: "Sources".into(),
                 passed: r.verified,
                 words: format!("{} {sources}", r.verdict),
-            }],
+            })
+            .chain(r.routing.map(|words| CheckView {
+                // Routing runs in shadow: what System One would pick is shown, and the kind given stands.
+                name: "Routing (shadow)".into(),
+                passed: true,
+                words,
+            }))
+            .collect(),
             reading,
             answered_by,
             harness: HARNESS_NOT_RECORDED.into(),

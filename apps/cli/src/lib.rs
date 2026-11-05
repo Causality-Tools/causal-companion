@@ -1335,6 +1335,7 @@ fn run_eval(
             verdict: String::new(),
             warnings: Vec::new(),
             reading: String::new(),
+            routing: None,
         };
         let delivered = asked.answer.is_some();
         let answer = asked.answer.unwrap_or(empty);

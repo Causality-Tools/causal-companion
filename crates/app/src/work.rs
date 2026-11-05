@@ -6,8 +6,8 @@ use cc_approvals::Approval;
 use cc_catalogue::{Catalogued, Entry};
 use cc_codex::{Codex, ExtractionRow, INDEX_PATH, RunLine};
 use cc_core::{
-    Delivery, Failure, Frame, HandleBook, HandleKind, Meter, ModelReply, Outcome, Run, RunInput,
-    RunLog, StepRecord, TaskKind,
+    Decision, Delivery, Failure, Frame, HandleBook, HandleKind, Meter, ModelReply, Operation,
+    Outcome, Run, RunInput, RunLog, StepRecord, TaskKind,
 };
 use cc_extract::{Estimate, ExtractReport};
 use cc_graph::{DEFAULT_LINE, DEFAULT_PAIR_CAP, EvidenceOf, Graph, Judgement, NodeId, Ontology};
@@ -204,6 +204,10 @@ pub struct AnswerReport {
     pub warnings: Vec<String>,
     /// What was read, in a sentence.
     pub reading: String,
+    /// What System One would route the task as (routing runs in shadow: the kind given stands), in a
+    /// sentence, when it was asked.
+    #[serde(default)]
+    pub routing: Option<String>,
 }
 
 /// What asking gave: the outcome, and for a delivery the answer resolved to its sources.
@@ -550,10 +554,22 @@ impl App {
             routes: routes.clone(),
             project: project.id.clone(),
             run: run_id.clone(),
+            system_one: routes.system_one().map(|r| {
+                OllamaSystemOne::new(
+                    r.client.clone().for_project(Some(project.id.clone())),
+                    r.model.clone(),
+                )
+            }),
+            routed: Mutex::new(None),
         };
         let (outcome, log) = Host::new()
             .run_logged(input, &performer, frames, cancel)
             .await;
+        let routing = performer
+            .routed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         let store = performer
             .store
             .into_inner()
@@ -581,6 +597,7 @@ impl App {
                         .map(|w| w.words.clone())
                         .collect(),
                     reading: reading.words(),
+                    routing: routing.as_ref().and_then(routing_words),
                 };
                 save_last_answer(&store, &report)?;
                 Some(report)
@@ -695,6 +712,23 @@ impl App {
             caveats: answer.caveats.len() + unanchored,
             unanchored,
         })
+    }
+}
+
+/// What System One would route a task as, in a sentence; nothing when no decision model was asked.
+fn routing_words(d: &Decision) -> Option<String> {
+    match d {
+        Decision::Choice {
+            choice, confidence, ..
+        } => Some(format!(
+            "System One would route this as: {choice}, {:.2}.",
+            f64::from(*confidence) / 1000.0
+        )),
+        Decision::TooLong => {
+            Some("System One could not route this: the task is longer than it reads.".into())
+        }
+        Decision::Failed { words } => Some(format!("System One could not route this: {words}")),
+        Decision::Absent => None,
     }
 }
 
@@ -901,6 +935,10 @@ struct AppPerformer {
     routes: Routes,
     project: String,
     run: String,
+    /// The System One decision model, when a host holds one the app may use.
+    system_one: Option<OllamaSystemOne>,
+    /// The route step's decision, kept for the answer's "how it was made".
+    routed: Mutex<Option<Decision>>,
 }
 
 impl AppPerformer {
@@ -970,7 +1008,48 @@ impl Performer for AppPerformer {
             })
     }
 
+    /// A System One choice (the route step's, today) through the decision model; with none, absent.
+    async fn decide(&self, state: &str, question: &cc_core::Question) -> Decision {
+        let Some(s1) = &self.system_one else {
+            return Decision::Absent;
+        };
+        let cc_core::Question::Choice {
+            instructions,
+            criteria,
+        } = question;
+        let qs = [(
+            "q".to_string(),
+            cc_models::Question::Choice {
+                instructions: instructions.clone(),
+                criteria: criteria.clone(),
+            },
+        )]
+        .into_iter()
+        .collect();
+        match s1.decide(state, &qs).await {
+            Ok(answers) => match answers.get("q") {
+                Some(Answer::Choice {
+                    choice,
+                    probabilities,
+                    confidence,
+                }) => Decision::choice(choice, probabilities, *confidence),
+                Some(Answer::TooLong) => Decision::TooLong,
+                _ => Decision::Failed {
+                    words: "System One gave no choice.".into(),
+                },
+            },
+            Err(e) => Decision::Failed {
+                words: e.entry().message,
+            },
+        }
+    }
+
     fn record(&self, step: &StepRecord) -> std::result::Result<(), Failure> {
+        if step.operation == Operation::Route
+            && let Some(d) = &step.decision
+        {
+            *self.routed.lock().unwrap_or_else(|p| p.into_inner()) = Some(d.clone());
+        }
         let used = serde_json::to_string(&step.used).unwrap_or_else(|_| "[]".into());
         let operation = serde_json::to_value(step.operation)
             .ok()

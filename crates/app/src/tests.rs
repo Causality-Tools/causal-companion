@@ -363,6 +363,7 @@ fn a_span_a_tool_showed_resolves_to_its_document_text_with_one_number() {
         verdict: String::new(),
         warnings: vec![],
         reading: String::new(),
+        routing: None,
     };
     let (draft, unanchored) = answer_draft(&report, "harness 0.1.0");
     assert_eq!(unanchored, 0);
