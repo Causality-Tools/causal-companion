@@ -153,6 +153,19 @@ impl<'s> Hosts<'s> {
             .ok_or_else(|| ModelsError::NoSuchHost { id: id.to_string() })
     }
 
+    /// Marks a host as trusted with Private material, or not. This machine is trusted when added;
+    /// any other host only when the person marks it.
+    pub fn set_trusted(&self, id: &str, trusted: bool) -> Result<(), ModelsError> {
+        let changed = self.store.db().exec(
+            "UPDATE model_host SET trusted_for_private = ?1 WHERE id = ?2",
+            &[Val::from(trusted), Val::from(id)],
+        )?;
+        if changed == 0 {
+            return Err(ModelsError::NoSuchHost { id: id.to_string() });
+        }
+        Ok(())
+    }
+
     /// A client for a saved host.
     pub fn client(&self, id: &str) -> Result<OllamaClient, ModelsError> {
         Ok(OllamaClient::new(self.gateway.clone(), self.config(id)?))

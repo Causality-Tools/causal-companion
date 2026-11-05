@@ -18,7 +18,7 @@ pub use error::ModelsError;
 pub use hosts::{
     HostView, Hosts, MIGRATIONS, ModelView, host_id_for, plain_http_risk, plain_http_risk_resolved,
 };
-pub use pool::{Abilities, MIN_READING_CONTEXT, Pool, Role, is_remote_model};
+pub use pool::{Abilities, MIN_READING_CONTEXT, Pool, Role, Sensitivity, is_remote_model};
 pub use probe::{Probe, probe};
 pub use systemone::{
     Answer, Answers, DecisionModel, MAX_QUESTIONS, OllamaSystemOne, Question, confidence,

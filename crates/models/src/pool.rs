@@ -1,6 +1,6 @@
 //! The pool of hosts, measured abilities, and routing a role to a host and model.
 
-use crate::HostConfig;
+use crate::{HostConfig, ModelsError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -37,6 +37,53 @@ impl Role {
             Role::Extractor => "extractor",
             Role::Summariser => "summariser",
             Role::Checker => "checker",
+        }
+    }
+}
+
+/// How sensitive the material a call carries is (Product/Security/Sensitivity-and-Egress.md). A
+/// turn takes the highest level in its context; anything unlabelled counts as Private.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum Sensitivity {
+    #[serde(rename = "public")]
+    Public,
+    #[serde(rename = "restricted")]
+    Confidential,
+    #[default]
+    #[serde(rename = "secret")]
+    Private,
+}
+
+impl Sensitivity {
+    /// The level as the person sees it.
+    pub fn words(self) -> &'static str {
+        match self {
+            Sensitivity::Public => "Public",
+            Sensitivity::Confidential => "Confidential",
+            Sensitivity::Private => "Private",
+        }
+    }
+
+    /// Whether a host may read material at this level: Public, any host; Confidential, a host
+    /// on this machine, on a private network or behind HTTPS, or one the person trusts; Private,
+    /// only hosts trusted with Private material (this machine is, when added).
+    pub fn allows(self, host: &HostConfig) -> bool {
+        match self {
+            Sensitivity::Public => true,
+            Sensitivity::Private => host.trusted_for_private,
+            Sensitivity::Confidential => {
+                host.trusted_for_private
+                    || host
+                        .base_url
+                        .trim()
+                        .to_ascii_lowercase()
+                        .starts_with("https://")
+                    || host
+                        .host_port()
+                        .is_ok_and(|hp| hp.is_loopback() || hp.is_private_network())
+            }
         }
     }
 }
@@ -159,19 +206,49 @@ impl Pool {
         self.pins.remove(&role);
     }
 
-    /// The host and model for a role: the person's pin when its host and model are in the pool;
-    /// otherwise a measured model that fits, preferring one already loaded, then the earlier
-    /// host. Unmeasured and remote models are never chosen; `None` means nothing fits.
+    /// The host and model for a role, for a caller that passes no level: any host in the pool.
+    /// The person's pin when its host and model are in the pool; otherwise a measured model that
+    /// fits, preferring one already loaded, then the earlier host. Unmeasured and remote models
+    /// are never chosen; `None` means nothing fits. Material with a level goes through
+    /// [`Pool::route_for`].
     pub fn route(&self, role: Role) -> Option<(HostConfig, String)> {
+        self.route_among(role, |_| true)
+    }
+
+    /// The host and model for a role and material at `level`, as [`Pool::route`] but only among
+    /// hosts the level allows ([`Sensitivity::allows`]). A pin to a host the level does not allow
+    /// is passed over. When models fit only on hosts the level does not allow, it says so and
+    /// names the fix.
+    pub fn route_for(
+        &self,
+        role: Role,
+        level: Sensitivity,
+    ) -> Result<(HostConfig, String), ModelsError> {
+        if let Some(found) = self.route_among(role, |h| level.allows(h)) {
+            return Ok(found);
+        }
+        Err(match (self.route(role), level) {
+            (None, _) | (Some(_), Sensitivity::Public) => ModelsError::NoModelForRole { role },
+            (Some(_), Sensitivity::Private) => ModelsError::NoTrustedHost { role },
+            (Some(_), Sensitivity::Confidential) => ModelsError::NoHostForConfidential { role },
+        })
+    }
+
+    fn route_among(
+        &self,
+        role: Role,
+        allowed: impl Fn(&HostConfig) -> bool,
+    ) -> Option<(HostConfig, String)> {
         if let Some((host_id, model)) = self.pins.get(&role)
             && !is_remote_model(model)
             && let Some(h) = self.hosts.iter().find(|h| &h.config.id == host_id)
+            && allowed(&h.config)
             && h.models.iter().any(|m| &m.name == model)
         {
             return Some((h.config.clone(), model.clone()));
         }
         let mut best: Option<(&PoolHost, &PoolModel)> = None;
-        for h in &self.hosts {
+        for h in self.hosts.iter().filter(|h| allowed(&h.config)) {
             for m in &h.models {
                 let fits =
                     !is_remote_model(&m.name) && m.abilities.as_ref().is_some_and(|a| a.fits(role));
@@ -251,5 +328,92 @@ mod tests {
         assert_eq!(p.route(Role::PartReader), None);
         // The small model still fits a role that reads nothing long.
         assert_eq!(p.route(Role::Extractor).unwrap().1, "small");
+    }
+
+    fn at(id: &str, url: &str, trusted: bool) -> HostConfig {
+        HostConfig {
+            id: id.into(),
+            base_url: url.into(),
+            trusted_for_private: trusted,
+        }
+    }
+
+    #[test]
+    fn private_material_goes_only_to_trusted_hosts() {
+        use cc_catalogue::Catalogued;
+        let mut p = Pool::new();
+        p.add_host(at("spark", "http://100.64.0.7:31434", false));
+        p.add_model("spark", "big", Some(good()));
+        p.set_loaded("spark", &["big".to_string()]);
+        let err = p
+            .route_for(Role::Planner, Sensitivity::Private)
+            .unwrap_err();
+        assert_eq!(err.entry().problem, "models/no-trusted-host");
+        assert_eq!(
+            err.entry().words(),
+            "No model host is trusted with Private projects. \
+             Mark one as trusted in Model hosts, or add a model on this computer."
+        );
+        // A tailnet address may read Confidential and Public material.
+        assert_eq!(
+            p.route_for(Role::Planner, Sensitivity::Confidential)
+                .unwrap()
+                .0
+                .id,
+            "spark"
+        );
+        assert_eq!(
+            p.route_for(Role::Planner, Sensitivity::Public)
+                .unwrap()
+                .0
+                .id,
+            "spark"
+        );
+
+        // A model on this machine takes Private material, though the other is loaded and pinned.
+        p.add_host(at("here", "http://localhost:11434", true));
+        p.add_model("here", "small", Some(good()));
+        p.pin(Role::Planner, "spark", "big");
+        assert_eq!(
+            p.route_for(Role::Planner, Sensitivity::Private)
+                .unwrap()
+                .0
+                .id,
+            "here"
+        );
+        assert_eq!(
+            p.route(Role::Planner).unwrap().0.id,
+            "spark",
+            "no level: the pin wins"
+        );
+    }
+
+    #[test]
+    fn confidential_material_needs_a_private_network_https_or_trust() {
+        let mut p = Pool::new();
+        p.add_host(at("far", "http://models.example.org:11434", false));
+        p.add_model("far", "m", Some(good()));
+        assert!(matches!(
+            p.route_for(Role::Extractor, Sensitivity::Confidential),
+            Err(ModelsError::NoHostForConfidential { .. })
+        ));
+        p.add_host(at("tls", "https://models.example.org", false));
+        p.add_model("tls", "m", Some(good()));
+        assert_eq!(
+            p.route_for(Role::Extractor, Sensitivity::Confidential)
+                .unwrap()
+                .0
+                .id,
+            "tls"
+        );
+        assert!(matches!(
+            Pool::new().route_for(Role::Extractor, Sensitivity::Private),
+            Err(ModelsError::NoModelForRole { .. })
+        ));
+        assert_eq!(
+            Sensitivity::default(),
+            Sensitivity::Private,
+            "unlabelled counts as Private"
+        );
     }
 }

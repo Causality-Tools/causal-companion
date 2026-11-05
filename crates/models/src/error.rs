@@ -29,6 +29,10 @@ pub enum ModelsError {
     RemoteModelRefused { model: String },
     /// No model in the pool fits a role.
     NoModelForRole { role: Role },
+    /// Models fit the role, but none on a host trusted with Private material.
+    NoTrustedHost { role: Role },
+    /// Models fit the role, but none on a host that may read Confidential material.
+    NoHostForConfidential { role: Role },
     /// Nothing arrived from the host for too long.
     TimedOut { host: String, secs: u64 },
     /// The model stopped before it finished its answer.
@@ -144,6 +148,19 @@ impl Catalogued for ModelsError {
                 "List your hosts to see their names.",
             ),
             Self::Store(entry) => entry.clone(),
+            Self::NoTrustedHost { .. } => Entry::new(
+                "models/no-trusted-host",
+                "No model host is trusted with Private projects.",
+                "Mark one as trusted in Model hosts, or add a model on this computer.",
+            ),
+            Self::NoHostForConfidential { role } => Entry::new(
+                "models/no-host-for-confidential",
+                format!(
+                    "No model host that may read Confidential material can act as the {}.",
+                    role.words()
+                ),
+                "Use a host on this computer, on your private network or behind HTTPS, or mark one as trusted in Model hosts.",
+            ),
             Self::NoModelForRole { role } => Entry::new(
                 "models/no-model-for-role",
                 format!(

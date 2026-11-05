@@ -418,6 +418,35 @@ async fn a_host_is_added_listed_probed_routed_and_removed() {
     Hosts::open(&store, gw2.clone()).unwrap();
     assert!(gw2.config().model_hosts.contains(&stub.host_port()));
 
+    // Trust with Private material is the person's to give, and kept in their file.
+    assert!(
+        hosts
+            .pool()
+            .unwrap()
+            .route_for(Role::Planner, Sensitivity::Private)
+            .is_ok()
+    );
+    hosts.set_trusted(&view.id, false).unwrap();
+    assert!(!hosts.config(&view.id).unwrap().trusted_for_private);
+    let err = hosts
+        .pool()
+        .unwrap()
+        .route_for(Role::Planner, Sensitivity::Private)
+        .unwrap_err();
+    assert_eq!(err.entry().problem, "models/no-trusted-host");
+    hosts.set_trusted(&view.id, true).unwrap();
+    assert!(
+        hosts
+            .pool()
+            .unwrap()
+            .route_for(Role::Planner, Sensitivity::Private)
+            .is_ok()
+    );
+    assert_eq!(
+        hosts.set_trusted("nope", true).unwrap_err().entry().problem,
+        "models/no-such-host"
+    );
+
     hosts.remove(&view.id).unwrap();
     assert!(hosts.configs().unwrap().is_empty());
     assert!(!gw.config().model_hosts.contains(&stub.host_port()));
