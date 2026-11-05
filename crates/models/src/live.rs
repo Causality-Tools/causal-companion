@@ -1,6 +1,7 @@
 //! Live tests against a real Ollama: run only with `CC_LIVE_OLLAMA=<url>` and
 //! `CC_LIVE_MODEL=<name>` set, otherwise they pass without calling anything.
-//! `CC_LIVE_OLLAMA=http://100.79.174.118:31434 CC_LIVE_MODEL=qwen3.8:27b cargo test -p cc-models live -- --nocapture`
+//! `CC_LIVE_OLLAMA=http://<your-ollama-host>:<port> CC_LIVE_MODEL=<model> cargo test -p cc-models live -- --nocapture`
+//! (set `CC_LIVE_OLLAMA` to your own host; no address is kept in the source)
 
 use super::*;
 use cc_egress::{EgressConfig, Mode, OutboundLog};

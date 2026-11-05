@@ -279,7 +279,7 @@ fn plain_http_outside_a_private_network_needs_a_yes() {
     for safe in [
         "http://localhost:11434",
         "http://127.0.0.1:11434",
-        "http://100.79.174.118:31434",
+        "http://100.64.0.7:31434",
         "http://192.168.1.20:11434",
         "http://spark-2:11434",
         "http://spark.tail1234.ts.net:11434",

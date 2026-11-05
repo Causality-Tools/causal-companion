@@ -1,7 +1,7 @@
 //! A live check of the extraction step against a real Ollama: runs only with `CC_LIVE_OLLAMA=<url>` and
 //! `CC_LIVE_MODEL=<name>` set, otherwise passes without calling anything. The model call goes through
 //! cc-models' client and egress's gateway (only egress opens sockets).
-//! `CC_LIVE_OLLAMA=http://100.79.174.118:31434 CC_LIVE_MODEL=qwen3.8:27b cargo test -p cc-extract --test live -- --nocapture`
+//! `CC_LIVE_OLLAMA=http://<your-ollama-host>:<port> CC_LIVE_MODEL=<model> cargo test -p cc-extract --test live -- --nocapture`
 
 use cc_catalogue::{Catalogued, Entry};
 use cc_egress::{EgressConfig, Gateway, HostPort, Mode, OutboundLog};

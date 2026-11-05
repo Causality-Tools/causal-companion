@@ -71,7 +71,7 @@ pub struct StructuredReply {
 pub struct HostConfig {
     /// A short stable id, such as `spark-2`.
     pub id: String,
-    /// Where it answers, such as `http://100.79.174.118:31434`.
+    /// Where it answers, such as `http://localhost:11434` or a host on the private network.
     pub base_url: String,
     /// The person marked it as allowed to read Private material.
     pub trusted_for_private: bool,
