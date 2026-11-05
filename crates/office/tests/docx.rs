@@ -1,15 +1,15 @@
 //! The Word writer and the anchor reader, tested on the package itself: every part parses, every
 //! relationship lands on a part, every part has a content type, and edits made to the XML of a written
-//! file produce each anchor state.
+//! file produce each anchor state. Tracked changes and comments are written and read back.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read, Write};
 
 use cc_catalogue::Catalogued;
 use cc_office::{
-    Anchor, AnchorState, ClaimInput, DocumentDraft, EvidenceRef, Explanation, OfficeError,
-    Paragraph, ParagraphTarget, Revision, Section, Span, read_anchors, replace_paragraph_tracked,
-    write_docx,
+    Anchor, AnchorState, ClaimInput, DocumentDraft, EvidenceRef, Explanation, MarkupKind,
+    OfficeError, Paragraph, ParagraphTarget, Revision, Section, Span, docx_text, read_anchors,
+    read_markup, replace_paragraph_tracked, write_docx,
 };
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -741,4 +741,84 @@ fn the_documents_own_comments_are_kept_and_the_agents_follows_them() {
         p["word/_rels/document.xml.rels"]
     );
     assert_eq!(after["[Content_Types].xml"], p["[Content_Types].xml"]);
+}
+
+/// The characters `start..end` of `text`.
+fn slice(text: &str, start: u64, end: u64) -> String {
+    text.chars()
+        .skip(start as usize)
+        .take((end - start) as usize)
+        .collect()
+}
+
+#[test]
+fn tracked_changes_and_comments_read_back_with_who_when_and_where() {
+    let docx = write_docx(&draft(), None).expect("writes");
+    let updated = replace_paragraph_tracked(
+        &docx,
+        &ParagraphTarget::Anchor("a1".into()),
+        "The supplier missed the April delivery.",
+        &Revision::agent(WHEN),
+        Some(&explanation()),
+    )
+    .expect("updates");
+    let m = read_markup(&updated).expect("reads");
+    let kinds: Vec<MarkupKind> = m.items.iter().map(|i| i.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            MarkupKind::Deletion,
+            MarkupKind::Insertion,
+            MarkupKind::Comment
+        ]
+    );
+    let (del, ins, comment) = (&m.items[0], &m.items[1], &m.items[2]);
+    assert_eq!(del.text, "The supplier missed the March delivery.");
+    assert_eq!(del.start, del.end);
+    assert_eq!(ins.text, "The supplier missed the April delivery.");
+    assert_eq!(slice(&m.text, ins.start, ins.end), ins.text);
+    assert_eq!(ins.author.as_deref(), Some("Causal Companion"));
+    assert_eq!(ins.date.as_deref(), Some(WHEN));
+    assert_eq!(
+        comment.text,
+        "The minutes give April, not March.\nSources: minutes.pdf, characters 120 to 180"
+    );
+    assert_eq!((comment.start, comment.end), (ins.start, ins.end));
+    assert_eq!(docx_text(&updated), Ok(m.text.clone()));
+    assert!(
+        m.text
+            .starts_with("What led to the delay\nCause\nThe supplier missed the April delivery.\n")
+    );
+}
+
+#[test]
+fn someone_elses_changes_read_with_their_name_and_tables_and_tab_stops_read_as_ingest_expects() {
+    let docx = write_docx(&draft(), None).expect("writes");
+    let marked = edited(&docx, "word/document.xml", |x| {
+        x.replace(
+            r#"<w:r><w:t xml:space="preserve">A plain line with no claim.</w:t></w:r>"#,
+            r#"<w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr><w:r><w:t xml:space="preserve">A plain </w:t></w:r><w:ins w:id="90" w:author="Them" w:date="2026-01-01T00:00:00Z"><w:r><w:t>line</w:t></w:r></w:ins><w:del w:id="91" w:author="Them" w:date="2026-01-02T00:00:00Z"><w:r><w:delText>row</w:delText></w:r></w:del><w:r><w:t xml:space="preserve"> &amp; more.</w:t></w:r>"#,
+        )
+        .replacen(
+            "<w:body>",
+            r#"<w:body><w:tbl><w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+            1,
+        )
+    });
+    let m = read_markup(&marked).expect("reads");
+    assert!(m.text.starts_with("A\tB\nWhat led to the delay\n"));
+    assert!(m.text.contains("\nA plain line & more.\n"));
+    let ins = &m.items[0];
+    assert_eq!(
+        (ins.kind, ins.author.as_deref(), ins.text.as_str()),
+        (MarkupKind::Insertion, Some("Them"), "line")
+    );
+    assert_eq!(slice(&m.text, ins.start, ins.end), "line");
+    let del = &m.items[1];
+    assert_eq!(
+        (del.kind, del.date.as_deref(), del.text.as_str()),
+        (MarkupKind::Deletion, Some("2026-01-02T00:00:00Z"), "row")
+    );
+    assert_eq!(del.start, ins.end);
+    assert_eq!(read_markup(b"not a zip"), Err(OfficeError::NotAWordFile));
 }
