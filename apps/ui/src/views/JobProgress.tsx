@@ -8,16 +8,19 @@ type Props = {
   frame: JobFrame | null;
   onStart: () => void;
   onCancel: () => void;
+  /** The start button's words, and the words to run it again once it has ended. */
+  startWords?: string;
+  againWords?: string;
 };
 
 // A long job's progress, drawn from the frames its channel sends. A failed job shows its catalogue entry
 // in place of its progress.
-export function JobProgress({ words, frame, onStart, onCancel }: Props) {
+export function JobProgress({ words, frame, onStart, onCancel, startWords = "Run a test job", againWords = "Run it again" }: Props) {
   if (frame === null) {
     return (
       <section className="job" aria-label="Job">
         <button type="button" onClick={onStart}>
-          Run a test job
+          {startWords}
         </button>
       </section>
     );
@@ -42,8 +45,15 @@ export function JobProgress({ words, frame, onStart, onCancel }: Props) {
       return (
         <section className="job" aria-label="Job">
           <p role="status">{frame.words}</p>
+          {frame.notes && frame.notes.length > 0 ? (
+            <ul className="job-notes" aria-label="Notes">
+              {frame.notes.map((n, i) => (
+                <li key={i}>{n}</li>
+              ))}
+            </ul>
+          ) : null}
           <button type="button" onClick={onStart}>
-            Run it again
+            {againWords}
           </button>
         </section>
       );
@@ -54,7 +64,7 @@ export function JobProgress({ words, frame, onStart, onCancel }: Props) {
             Stopped after {frame.done} of {frame.total} steps.
           </p>
           <button type="button" onClick={onStart}>
-            Run it again
+            {againWords}
           </button>
         </section>
       );

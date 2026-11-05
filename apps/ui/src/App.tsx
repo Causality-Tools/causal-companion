@@ -6,6 +6,8 @@ import { CountJob } from "./views/CountJob";
 import { DocumentView } from "./views/DocumentView";
 import { FailureNotice } from "./views/FailureNotice";
 import { GraphPanel } from "./views/GraphPanel";
+import { MapJob } from "./views/MapJob";
+import { NewProject } from "./views/NewProject";
 import { SideTabs, type SideTab } from "./views/SideTabs";
 import { ProjectRail } from "./views/ProjectRail";
 import { Thread } from "./views/Thread";
@@ -25,11 +27,15 @@ export function App() {
   const [check, setCheck] = useState<{ status: "ok"; data: Checked } | { status: "error"; error: Failure } | null>(null);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [projectsFailure, setProjectsFailure] = useState<Failure | null>(null);
+  const [making, setMaking] = useState(false);
 
-  useEffect(() => {
+  const loadProjects = () => {
     commands
       .listProjects()
-      .then((r) => (r.status === "ok" ? setProjects(r.data) : setProjectsFailure(r.error)))
+      .then((r) => {
+        setProjectsFailure(r.status === "ok" ? null : r.error);
+        if (r.status === "ok") setProjects(r.data);
+      })
       .catch((e: unknown) =>
         setProjectsFailure({
           problem: "window/projects-not-listed",
@@ -37,6 +43,10 @@ export function App() {
           nextStep: "Restart the app; if it keeps happening, report it.",
         }),
       );
+  };
+
+  useEffect(() => {
+    loadProjects();
     commands
       .appInfo()
       .then(setInfo)
@@ -57,12 +67,27 @@ export function App() {
   }, []);
 
   const ignore = () => undefined;
+  const current = projects.find((p) => p.id === selected) ?? null;
   return (
     <div className="window" data-theme={dark ? "dark" : "light"}>
       <nav className="rail" aria-label="Projects and chats">
         <h1 className="brand">Causal Companion</h1>
         {projectsFailure ? <FailureNotice failure={projectsFailure} /> : null}
         <ProjectRail projects={projects} selectedId={selected} onSelect={setSelected} />
+        {making ? (
+          <NewProject
+            onCreated={(p) => {
+              setMaking(false);
+              setSelected(p.id);
+              loadProjects();
+            }}
+            onCancel={() => setMaking(false)}
+          />
+        ) : (
+          <button type="button" className="new-project-open" onClick={() => setMaking(true)}>
+            New project
+          </button>
+        )}
         <footer className="rail-foot">
           <button type="button" className="theme-toggle" aria-pressed={dark} onClick={() => setDark(!dark)}>
             Dark theme
@@ -73,6 +98,17 @@ export function App() {
       <main className="thread" aria-label="Chat">
         {check?.status === "ok" ? <CheckNotice checked={check.data} /> : null}
         {check?.status === "error" ? <FailureNotice failure={check.error} /> : null}
+        {current ? (
+          <header className="project-head" aria-label="Project">
+            <h2>{current.name}</h2>
+            {current.folder ? <p className="muted">{current.folder}</p> : null}
+            <MapJob
+              key={current.id}
+              project={current.id}
+              onFinished={loadProjects}
+            />
+          </header>
+        ) : null}
         <Thread turns={[]} onOpenCitation={(_, c) => setCited(c)} onAskAgainInFull={ignore} onApprove={ignore} onDeny={ignore} />
         {failure ? (
           <p role="alert" className="failure">

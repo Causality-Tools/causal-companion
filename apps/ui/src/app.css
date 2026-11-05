@@ -172,3 +172,15 @@ button { font: inherit; color: inherit; }
 .graph-modes button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .graph-3d-canvas { border-radius: 8px; overflow: hidden; border: 1px solid var(--line); }
 .graph-hover { font-size: 12px; min-height: 1.4em; }
+
+/* Projects: the new project form and the selected project's head */
+.new-project-open { margin-top: 12px; background: none; border: 1px dashed var(--line); border-radius: 6px; padding: 6px 10px; cursor: pointer; color: var(--accent); text-align: left; }
+.new-project { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; font-size: 13px; }
+.new-project label { display: flex; flex-direction: column; gap: 3px; color: var(--muted); }
+.new-project input, .hosts input[type="url"], .hosts input[type="text"] { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+.form-buttons { display: flex; gap: 6px; }
+.form-buttons button, .hosts button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+.project-head { max-width: 760px; width: 100%; margin: 0 auto 16px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+.project-head h2 { font-size: 16px; margin: 0 0 2px; }
+.project-head .job { padding: 8px 0; }
+.job-notes { margin: 0; padding-left: 18px; font-size: 13px; color: var(--muted); }
