@@ -1,0 +1,23 @@
+{
+  "name": "causal-companion",
+  "private": true,
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "description": "Start-up scripts only: the code is Rust, and the window's own package is apps/ui. See README.md.",
+  "scripts": {
+    "setup": "npm ci --prefix apps/ui",
+    "dev": "cd apps/desktop && cargo tauri dev",
+    "dev:scratch": "node scripts/scratch.mjs window",
+    "harness": "cargo run -q -p cc-cli --",
+    "harness:scratch": "node scripts/scratch.mjs harness",
+    "demo": "node scripts/scratch.mjs demo",
+    "demo:ask": "node scripts/scratch.mjs harness ask Demo \"What led to the delay, and who decided it?\"",
+    "demo:eval": "node scripts/scratch.mjs harness eval Demo --key samples/demo-folder.key.md --runs 3",
+    "gate": "cargo xtask gate",
+    "ui:check": "npm run check --prefix apps/ui",
+    "bindings": "UPDATE_BINDINGS=1 cargo test -q -p causal-companion bindings_are_current"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

@@ -4,8 +4,217 @@ An open-source desktop agent that runs only on local open-weights models, and ge
 knowledge graph and a Codex of living pages. All of its logic is Rust, in one Tauri app; the window is React
 with no logic in it.
 
-**Status:** early build. The specification (goals, ADRs, product pages and the backlog of stories S001 to S121)
-lives in the Causal Companion wiki, the `docs/` folder of the `PROD_Causal_AI_Harness` repo.
+**Status:** early build. Today it can:
+- map a folder of documents: Markdown, text, email and Word files are read, but PDFs are not read yet;
+- answer questions about them, with every claim cited to the passage it rests on;
+- draft a Word document from an answer, with each claim anchored to its sources.
+
+The specification (goals, ADRs, product pages and the backlog of stories S001 to S121) lives in the Causal
+Companion wiki, the `docs/` folder of the `PROD_Causal_AI_Harness` repo.
+
+## What you need
+
+macOS for now; Linux and then Windows come later.
+
+| What | Why | How |
+| --- | --- | --- |
+| Rust, through rustup | Everything is Rust. The repo pins its toolchain (`rust-toolchain.toml`), and rustup installs it on the first `cargo` command | [rustup.rs](https://rustup.rs) |
+| Xcode Command Line Tools | The Tauri app's native build | `xcode-select --install` |
+| Node.js 22.12 or newer | The window's build tools (Vite, TypeScript, Vitest) | [nodejs.org](https://nodejs.org) |
+| Tauri's command, 2.12 | Builds and runs the window | `cargo install tauri-cli --version "^2.12" --locked` |
+| cargo-deny and cargo-vet | Only for the gate's supply-chain step | `cargo install --locked cargo-deny cargo-vet` |
+| Ollama with a chat model | Every answer comes from a model you run: on this computer or on a machine on your network | [ollama.com](https://ollama.com), then `ollama pull <model>` |
+
+**The chat model** must do structured outputs and tool calls. `qwen3.8:27b` is the one tested. When you add a
+host, the app measures each model on it: whether it thinks, structured outputs, tool calls, how much it reads and
+how fast it answers. It then says which jobs each model fits. A small model may fit none.
+
+**Optionally, a System One decision model.** `tev1:4b` joins the same event across documents when a folder is
+mapped. It must be on a host trusted with Private projects; this computer's Ollama is trusted when you add it.
+Without one, mapping skips that step and says so.
+
+Then, once, from the repo's folder:
+
+```sh
+npm run setup        # installs the window's packages into apps/ui
+```
+
+## Start the app
+
+```sh
+npm run dev
+```
+
+This builds the app and opens the window. Leave the terminal open: closing it, or pressing Ctrl-C, stops the app.
+The first build compiles every crate and takes a few minutes; later starts take seconds.
+
+The app keeps its data in `~/Library/Application Support/tools.causality.companion`: one encrypted file for you
+and one per project. The keys sit in your macOS keychain. The first time, macOS asks whether to let the app use
+the keychain; choose **Always Allow**.
+
+### In the window
+
+1. **Add a model host.** Open the **Model hosts** tab in the side panel, type the host's address (such as
+   `http://localhost:11434`), and choose **Add host**. The app measures each model on it, which takes a minute or
+   so on a large model.
+2. **Trust it with your documents.** Tick **Trust with Private projects** on the host. Only a trusted host is
+   ever sent a project's documents. A host on this computer is trusted when it is added; tick the box for
+   another only if you control that machine.
+   - A host on your private network (a home or office network, or a tailnet) may use plain HTTP.
+   - For a host anywhere else, the window asks you to say yes to plain HTTP first.
+3. **Make a project.** Choose **New project** in the left rail. Give it a name, type the folder's full path, and
+   choose **Make the project**. There is no folder dialog yet.
+4. **Map it.** Choose the project, then **Map this folder**. The app parses, chunks and indexes each document,
+   then extracts what happened, who did it and why into the graph, and writes the Codex pages. Mapping again
+   reads only what changed. **Stop** ends the job and keeps what it mapped, and the next map carries on from
+   there.
+5. **Ask.** Type a question in the chat and choose **Ask**. The steps show as it works. The answer cites its
+   sources with numbers: choose one to open the document at the quoted passage. **How this answer was made**
+   shows what it read and which model answered.
+6. **Look around.** The **Graph** tab shows the project's graph in 2D or 3D: choose a node or a link to see
+   why it is there and the evidence for it. The **Codex** tab holds the pages that mapping writes.
+
+The window runs one command at a time, so other actions wait while a map runs. While the window is hidden or
+minimised, its progress stops updating, though the job carries on. Bring the window back to see where it has got
+to.
+
+## The `harness` command
+
+`harness` is the same engine without the window. It uses the same data folder, so projects made in one show in
+the other. The app and `harness` are separate programs, so macOS also asks `harness` once for the keychain.
+
+```sh
+npm run harness -- host add http://localhost:11434                       # a host on this computer
+npm run harness -- host add http://my-gpu-box:11434 --trust-private      # a host you control on your network
+npm run harness -- host list                                             # hosts, models and what fits what
+npm run harness -- project new "Demo" --folder ./samples/demo-folder
+npm run harness -- map Demo
+npm run harness -- ask Demo "What led to the delay, and who decided it?"
+npm run harness -- draft Demo --last-answer --out ~/Desktop/answer.docx
+npm run harness -- eval Demo --key samples/demo-folder.key.md --runs 3   # scores answers against a key
+```
+
+| Option | What it does |
+| --- | --- |
+| `--help` | Lists every command and option; it works after any command too |
+| `--json` | Prints one JSON object per line, for scripts |
+| `--data-dir <folder>` | Reads another data folder |
+
+**Other host commands:**
+- `host trust <id>` trusts a host with Private projects; `host trust <id> --off` stops trusting it.
+- `host measure <id>` measures the host's models again. Use it when a measurement failed because the host was
+  busy, or after the host changed.
+
+**Exit codes:**
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Done |
+| 1 | Failed: the reason and what to do are printed |
+| 2 | The command was not understood |
+| 3 | A run stopped because a tool needs your approval; run it in the app |
+
+## The demo
+
+`samples/demo-folder` holds 13 short invented documents that tell one story: an exhibition's opening is
+postponed. Several causes combine, one person decides the delay at a named meeting, a newsletter gets the
+decision wrong and is corrected, and one delay is a red herring. `samples/demo-folder.key.md` is the answer key.
+See [samples/README.md](samples/README.md).
+
+The quickest way to see it working uses a scratch data folder, described below:
+
+```sh
+CC_CHAT_HOST=http://my-gpu-box:11434 npm run demo   # adds the hosts, makes "Demo", maps it
+npm run dev:scratch                                 # the window on that folder
+npm run demo:ask                                    # or ask from the terminal
+npm run demo:eval                                   # three asks, each scored against the key
+```
+
+Results from `qwen3.8:27b` on a network GPU machine:
+- **Mapping** takes about six minutes. 11 of the 13 files are read: the two PDFs show as "not read yet".
+- **Each ask** takes about a minute.
+- **A good answer** names the decision, who made it, when and where. It gives the causes behind it, and it falls
+  for none of the traps. `demo:eval` reports how many of the key's five sentences each answer covers.
+
+## Scratch data folders, for development
+
+`npm run dev` and `npm run harness` use your keychain and the app's own data folder. The scratch scripts use
+the `dev-keychain` build instead. It keeps the keys in plain files inside a scratch folder, so nothing waits on
+a keychain prompt and a folder can be thrown away. **Never put real documents in a scratch folder.** A release
+build refuses the `dev-keychain` feature.
+
+| Script | What it does |
+| --- | --- |
+| `npm run dev:scratch` | Opens the window on the scratch folder |
+| `npm run harness:scratch -- <command>` | Runs any `harness` command on it |
+| `npm run demo` | Sets up and maps the demo there |
+
+**`npm run demo`:**
+- adds the host that `CC_CHAT_HOST` names, trusted with Private projects;
+- adds this computer's Ollama, if it answers;
+- makes the project "Demo";
+- maps it.
+
+Each of the first three steps happens only if it is not done yet, so running it again maps only what changed.
+
+The scratch folder is `.dev-data/` in the repo, which git ignores. Set `CC_DATA_DIR` to use another folder. To
+start again, delete the folder.
+
+## All the scripts
+
+The repo's `package.json` holds start-up scripts only; it has no dependencies of its own.
+
+| `npm run …` | What it does |
+| --- | --- |
+| `setup` | Installs the window's packages (`npm ci` in `apps/ui`) |
+| `dev` | Opens the app with your keychain and data folder |
+| `harness -- <command>` | The `harness` command with your keychain and data folder |
+| `dev:scratch` | Opens the app on the scratch folder (`dev-keychain` build) |
+| `harness:scratch -- <command>` | The `harness` command on the scratch folder |
+| `demo` | Sets up and maps the demo in the scratch folder (needs `CC_CHAT_HOST` the first time) |
+| `demo:ask` | Asks the demo's question in the scratch folder |
+| `demo:eval` | Asks it three times and scores each answer against the key |
+| `gate` | The gate (`cargo xtask gate`), below |
+| `ui:check` | The window's typecheck, no-logic lint and tests on their own |
+| `bindings` | Regenerates the window's bindings (`apps/ui/src/bindings.ts`) after a change to `crates/ipc` |
+
+## When something goes wrong
+
+Every failure says what happened and what to do. These are the common ones:
+
+| You see | Do this |
+| --- | --- |
+| "No model host is trusted with Private projects" | Tick **Trust with Private projects** on a host you control, or run `harness host trust <id>` |
+| "… holds System One decision models only, so it will not plan, read or answer" | Add a host with a chat model too |
+| "The model host … is not answering" | Check that Ollama is running there. A host on another machine must listen beyond itself: start it with `OLLAMA_HOST=0.0.0.0` |
+| A model's measurement failed | The host was probably busy: choose **Measure again**, or run `harness host measure <id>` |
+| "The folder … could not be found" | The project's folder was moved or renamed. Make the project again over the folder's new path |
+| "apps/ui has no node_modules" | Run `npm run setup` |
+| A keychain prompt | Choose **Always Allow**. To avoid prompts while developing, use a scratch folder |
+
+## The gate
+
+```sh
+npm run gate         # the same as cargo xtask gate
+```
+
+It runs these steps in order, and stops at the first failure:
+1. format;
+2. Clippy, with warnings denied;
+3. dependency owners and licences;
+4. the supply chain: cargo-deny advisories and sources, then cargo-vet;
+5. domain-blindness and the source rules;
+6. the tests;
+7. the window's typecheck, lint and tests.
+
+The source rules are on the wiki's Code layout page:
+- only `egress` opens a socket;
+- only `sandbox` starts a process;
+- only `store` names SQLite;
+- `core` does no I/O.
+
+**Adding a crate:** the gate fails until `cargo vet` covers the new crate, and its message gives the exact
+commands to run.
 
 ## Layout
 
@@ -15,19 +224,10 @@ apps/cli       the headless `harness` command, on the same crates
 apps/ui        React and TypeScript: views only, bindings generated from crates/ipc
 crates/*       the domain-blind core, one crate per concern; each boundary has one owner
 modules/       domain packs as data
+samples/       the demo folder and its answer key
+scripts/       the scratch-folder runner behind the npm scripts
 xtask/         the gate's own checks
 ```
-
-## The gate
-
-```sh
-cargo xtask gate
-```
-
-Runs, in order, and stops at the first failure: format, Clippy with warnings denied, dependency owners and
-licences, domain-blindness and the source rules, the tests, and the window's checks. The rules it enforces are
-on the wiki's Code layout page: only `egress` opens a socket, only `sandbox` starts a process, only `store`
-names SQLite, and `core` does no I/O.
 
 ## Licence
 
