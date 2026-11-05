@@ -445,45 +445,37 @@ async fn live_event_identity() {
             )),
         }
     };
-    let mut agree = 0;
-    for p in &pairs {
-        let t = std::time::Instant::now();
-        let c = chat_judge(cc_graph::EVENT_QUESTION, &p.a_summary, &p.b_summary).await;
-        let ct = t.elapsed().as_secs_f32();
-        let t = std::time::Instant::now();
-        let s = s1_judge(cc_graph::EVENT_QUESTION, &p.a_summary, &p.b_summary).await;
-        let st = t.elapsed().as_secs_f32();
-        if let (Ok(c), Ok(s)) = (&c, &s)
-            && c.same == s.same
-        {
-            agree += 1;
-        }
-        println!(
-            "pair {} / {} [{}]\n  chat {:?} ({ct:.1} s)  system-one {:?} ({st:.2} s)",
-            p.a,
-            p.b,
-            p.signals,
-            c.map(|j| (j.same, (j.confidence * 100.0).round() / 100.0))
-                .map_err(|e| e.message),
-            s.map(|j| (j.same, (j.confidence * 100.0).round() / 100.0))
-                .map_err(|e| e.message),
-        );
+    // System One first; the chat model only where System One is unsure (or cannot answer).
+    let mixed = std::env::var("CC_LIVE_SYSTEMONE").is_ok();
+    let started = std::time::Instant::now();
+    let report = if mixed {
+        graph
+            .join_events_mixed(
+                &s1_judge,
+                &chat_judge,
+                DEFAULT_LINE,
+                cc_graph::DEFAULT_PAIR_CAP,
+            )
+            .await
+    } else {
+        graph
+            .join_events(&chat_judge, DEFAULT_LINE, cc_graph::DEFAULT_PAIR_CAP)
+            .await
     }
+    .expect("join");
     println!(
-        "chat and System One agree on {agree} of {} pairs",
-        pairs.len()
-    );
-    let report = graph
-        .join_events(&chat_judge, DEFAULT_LINE, cc_graph::DEFAULT_PAIR_CAP)
-        .await
-        .expect("join");
-    println!(
-        "join_events (chat): candidates {}, judged {}, linked {}, unsure {}, failures {}",
+        "join_events ({}): {:.0} s; passes {}, candidates {}, judged {}, by System One {}, by the chat model {}, linked {}, unsure {}, failures {}, stopped at cap {}",
+        if mixed { "mixed" } else { "chat" },
+        started.elapsed().as_secs_f32(),
+        report.passes,
         report.candidates,
         report.judged,
+        report.by_system_one,
+        report.by_chat,
         report.linked.len(),
         report.unsure.len(),
-        report.failures.len()
+        report.failures.len(),
+        report.stopped_at_cap
     );
     for l in &report.linked {
         println!("  linked {} = {} | {}", l.from, l.to, l.reason);
@@ -494,7 +486,7 @@ async fn live_event_identity() {
             u.a, u.b, u.same, u.confidence
         );
     }
-    for r in store.db().rows("SELECT id FROM graph_node WHERE type = 'EVENT' AND (id LIKE '%postpone%' OR id LIKE '%cafe%' OR id LIKE '%reopen%') ORDER BY id", &[]).expect("events") {
+    for r in store.db().rows("SELECT id FROM graph_node WHERE type = 'EVENT' AND (id LIKE '%postpone%' OR id LIKE '%cafe%' OR id LIKE '%reopen%' OR id LIKE '%meeting%' OR id LIKE '%inspection%' OR id LIKE '%storm%') ORDER BY id", &[]).expect("events") {
         let id = cc_graph::NodeId::from_stored(r.text(0).expect("id"));
         println!("identity of {id}: {:?}", graph.identity(&id).expect("identity").iter().map(|n| n.as_str()).collect::<Vec<_>>());
     }
