@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { JobFrame, ProjectSummary_Serialize } from "./bindings";
 
@@ -79,7 +79,8 @@ describe("projects in the window", () => {
     expect(within(head).getByRole("heading", { name: "Demo" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Demo/ }).getAttribute("aria-current")).toBe("true");
     expect(screen.queryByRole("form", { name: "New project" })).toBeNull();
-    expect(commands.mapProject).toHaveBeenCalledTimes(1);
+    // The map starts in an effect once the project's view is drawn: wait for it, never assume it ran.
+    await waitFor(() => expect(commands.mapProject).toHaveBeenCalledTimes(1));
     expect(commands.mapProject).toHaveBeenCalledWith("p1", expect.anything());
     const channel = channels[channels.length - 1];
     act(() => channel.onmessage({ kind: "started", job: 3, words: "mapping Demo", total: 13 }));
