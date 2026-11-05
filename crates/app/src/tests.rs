@@ -3,6 +3,7 @@
 
 use super::*;
 use cc_egress::testing::{ChatScript, StubServer};
+use cc_graph::{Graph, NewEvidence, NewNode};
 use cc_keychain::MockKeychain;
 use cc_store::testing::TempDir;
 
@@ -465,5 +466,140 @@ async fn an_extraction_stopped_after_one_document_makes_no_more_model_calls() {
         (ran.report.parts_skipped, ran.report.parts_done),
         (1, 10),
         "it picks up"
+    );
+}
+
+// ---- System One: the model it may use, and joining the same events ----
+
+/// A host holding one System One decision model, answering `/v1/systemone` with `answers`.
+async fn system_one_host(model: &str, answers: serde_json::Value) -> StubServer {
+    let stub = StubServer::ollama(model).await.expect("stub");
+    stub.respond_json(
+        "/api/show",
+        200,
+        &serde_json::json!({"details": {}, "model_info": {}, "capabilities": ["decision"]}),
+    );
+    stub.respond_json(
+        "/v1/systemone",
+        200,
+        &serde_json::json!({ "answers": answers }),
+    );
+    stub
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn system_one_is_tev1_by_name_and_never_d1() {
+    let t = TempDir::new("app-s1-route").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let d1 = system_one_host("d1:2b", serde_json::json!({})).await;
+    app.add_host(&d1.url(), false, |_| {})
+        .await
+        .expect("d1 host");
+    assert!(
+        app.routes().await.expect("routes").system_one().is_none(),
+        "d1 is not offered"
+    );
+    let tev1 = system_one_host("tev1:4b", serde_json::json!({})).await;
+    app.add_host(&tev1.url(), false, |_| {})
+        .await
+        .expect("tev1 host");
+    let routes = app.routes().await.expect("routes");
+    assert_eq!(
+        routes.system_one().map(|r| r.model.as_str()),
+        Some(SYSTEM_ONE_MODEL)
+    );
+}
+
+/// Two tellings of one postponement, in two documents.
+fn two_tellings(app: &App, project: &str) {
+    let store = app.open_project(project).expect("open");
+    let g = Graph::new(&store).expect("graph");
+    for (doc, name) in [
+        ("d0", "postponement of the opening of the exhibition"),
+        ("d1", "postponement of the exhibition"),
+    ] {
+        g.add_node(NewNode::new("EVENT", name).with_evidence(NewEvidence {
+            doc_id: doc.into(),
+            start: 0,
+            end: name.chars().count(),
+            snippet: name.into(),
+        }))
+        .expect("event");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_same_events_are_joined_by_system_one_first_and_said_in_words() {
+    let t = TempDir::new("app-join").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let tev1 = system_one_host(
+        "tev1:4b",
+        serde_json::json!({"same": {"type": "noul", "noul": 0.97}}),
+    )
+    .await;
+    app.add_host(&tev1.url(), false, |_| {})
+        .await
+        .expect("tev1 host");
+    let p = app.person().create_project("Demo").expect("made");
+    two_tellings(&app, &p.id);
+    let routes = app.routes().await.expect("routes");
+    let store = app.open_project(&p.id).expect("open");
+    let joined = app
+        .join_events(&store, &p.id, &routes)
+        .await
+        .expect("joined");
+    let Joining::Ran(j) = &joined else {
+        panic!("a System One model is there: {joined:?}");
+    };
+    assert_eq!((j.linked, j.by_system_one, j.by_chat), (1, 1, 0));
+    assert!(
+        joined.words().starts_with(
+            "Same events joined: 1 linked and 0 left for you to decide, of 1 pairs judged; 1 decided by System One (tev1:4b at "
+        ),
+        "{}",
+        joined.words()
+    );
+    let sent = tev1
+        .requests()
+        .into_iter()
+        .find(|q| q.path == "/v1/systemone")
+        .expect("System One was asked")
+        .json();
+    assert_eq!(sent["model"], "tev1:4b");
+    assert_eq!(sent["questions"]["same"]["type"], "noul");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn with_no_system_one_model_joining_is_skipped_and_says_so() {
+    let t = TempDir::new("app-join-none").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let p = app.person().create_project("Demo").expect("made");
+    two_tellings(&app, &p.id);
+    let store = app.open_project(&p.id).expect("open");
+    let joined = app
+        .join_events(&store, &p.id, &Routes::default())
+        .await
+        .expect("skipped, not failed");
+    assert_eq!(
+        joined.words(),
+        "Same events not joined: no System One model."
     );
 }

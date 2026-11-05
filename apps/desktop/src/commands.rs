@@ -274,6 +274,11 @@ pub async fn map_project(
                     " Extracted {} parts ({} unchanged): {} things and {} links added, {} links merged, {} dropped.",
                     x.parts_done, x.parts_skipped, x.nodes_added, x.edges_added, x.merged, dropped
                 ));
+                summary.push(' ');
+                summary.push_str(&ran.joining.words());
+                if let cc_app::Joining::Ran(j) = &ran.joining {
+                    notes.extend(j.failures.iter().map(|f| format!("A pair of events was not judged: {f}")));
+                }
                 notes.extend(x.drops.iter().map(|(why, n)| format!("Dropped {n}: {why}.")));
                 notes.extend(x.failures.iter().map(|f| {
                     let doc = paths.get(&f.doc_id).unwrap_or(&f.doc_id);

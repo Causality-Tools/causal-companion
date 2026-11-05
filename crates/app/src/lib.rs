@@ -579,7 +579,8 @@ pub fn folder(store: &ProjectStore) -> Result<Option<PathBuf>> {
 pub(crate) mod work;
 pub use work::{
     AnswerReport, Asked, Citation, CitedClaim, Drafted, EXTRACT_CTX, ExtractStep, Extraction,
-    ExtractionRan, Routed, Routes, answer_draft, book_of, pool_role,
+    ExtractionRan, JoinedEvents, Joining, Routed, Routes, SYSTEM_ONE_MODEL, answer_draft, book_of,
+    pool_role,
 };
 
 #[cfg(test)]

@@ -10,9 +10,12 @@ use cc_core::{
     RunLog, StepRecord, TaskKind,
 };
 use cc_extract::{Estimate, ExtractReport};
-use cc_graph::{EvidenceOf, Graph, NodeId, Ontology};
+use cc_graph::{DEFAULT_LINE, DEFAULT_PAIR_CAP, EvidenceOf, Graph, Judgement, NodeId, Ontology};
 use cc_host::{Cancel, Host, ModelCall, Performer, TokenSink};
-use cc_models::{Abilities, ChatFrame, ChatMessage, ChatRequest, ModelsError, OllamaClient, Role};
+use cc_models::{
+    Abilities, Answer, ChatFrame, ChatMessage, ChatRequest, DecisionModel, ModelsError,
+    OllamaClient, OllamaSystemOne, Role,
+};
 use cc_store::{ProjectEntry, ProjectStore, Val};
 use cc_tools::{ToolCall, ToolResult};
 use futures_util::StreamExt;
@@ -53,13 +56,68 @@ impl Routed {
     }
 }
 
-/// Every role that routes to a model, from the saved hosts and their measurements.
+/// Every role that routes to a model, from the saved hosts and their measurements, and the System One
+/// decision model, when a host holds one the app may use.
 #[derive(Clone, Default)]
-pub struct Routes(BTreeMap<Role, Routed>);
+pub struct Routes {
+    roles: BTreeMap<Role, Routed>,
+    system_one: Option<Routed>,
+}
 
 impl Routes {
     pub fn get(&self, role: Role) -> Option<&Routed> {
-        self.0.get(&role)
+        self.roles.get(&role)
+    }
+
+    /// The System One decision model: `tev1:4b` by name first, otherwise any decision model a host
+    /// declares, never `d1` (In-App-Models: not offered, for licence reasons).
+    pub fn system_one(&self) -> Option<&Routed> {
+        self.system_one.as_ref()
+    }
+}
+
+/// The System One model the app prefers by name.
+pub const SYSTEM_ONE_MODEL: &str = "tev1:4b";
+
+/// Whether a model may serve as System One by its name: `d1` never may.
+fn may_decide(name: &str) -> bool {
+    !name.trim().to_ascii_lowercase().starts_with("d1")
+}
+
+/// How the same events across documents were joined after extraction.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Joining {
+    /// Not run, and why, in plain words.
+    Skipped(String),
+    Ran(JoinedEvents),
+}
+
+/// What joining the same events did: System One first, the chat model where it was unsure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinedEvents {
+    /// The System One model, and its host.
+    pub model: String,
+    pub host: String,
+    pub judged: usize,
+    pub linked: usize,
+    /// Pairs neither was sure enough about, left for the person to decide.
+    pub unsure: usize,
+    pub by_system_one: usize,
+    pub by_chat: usize,
+    /// Pairs that could not be judged, each with why; they are asked again next time.
+    pub failures: Vec<String>,
+}
+
+impl Joining {
+    /// The joining in a sentence.
+    pub fn words(&self) -> String {
+        match self {
+            Joining::Skipped(why) => format!("Same events not joined: {why}."),
+            Joining::Ran(j) => format!(
+                "Same events joined: {} linked and {} left for you to decide, of {} pairs judged; {} decided by System One ({} at {}), {} by the chat model.",
+                j.linked, j.unsure, j.judged, j.by_system_one, j.model, j.host, j.by_chat
+            ),
+        }
     }
 }
 
@@ -84,6 +142,8 @@ pub struct ExtractionRan {
     /// Stopped before every part was read: what was extracted is kept, and the next extraction
     /// picks up with the parts not yet done.
     pub stopped: bool,
+    /// The same events across documents, joined after extraction.
+    pub joining: Joining,
 }
 
 /// Where extraction is.
@@ -190,7 +250,43 @@ impl App {
                 );
             }
         }
-        Ok(Routes(routes))
+        let mut system_one = None;
+        let preferred = views.iter().find_map(|v| {
+            v.models
+                .iter()
+                .find(|m| m.name == SYSTEM_ONE_MODEL)
+                .map(|m| (v.id.clone(), m.name.clone()))
+        });
+        let found = match preferred {
+            Some(found) => Some(found),
+            None => {
+                let mut found = None;
+                'hosts: for v in views.iter().filter(|v| v.problem.is_none()) {
+                    let client = hosts.client(&v.id)?;
+                    for m in v.models.iter().filter(|m| may_decide(&m.name)) {
+                        if let Ok(d) = client.show(&m.name).await
+                            && d.capabilities.iter().any(|c| c == "decision")
+                        {
+                            found = Some((v.id.clone(), m.name.clone()));
+                            break 'hosts;
+                        }
+                    }
+                }
+                found
+            }
+        };
+        if let Some((host, model)) = found {
+            system_one = Some(Routed {
+                client: hosts.client(&host)?,
+                host,
+                model,
+                abilities: None,
+            });
+        }
+        Ok(Routes {
+            roles: routes,
+            system_one,
+        })
     }
 
     /// Extracts the project's parsed documents into the graph through the extractor's model, then
@@ -285,6 +381,11 @@ impl App {
         let before = report.failures.len();
         report.failures.retain(|f| f.why != stop_words);
         stopped |= report.failures.len() < before;
+        let joining = if stopped {
+            Joining::Skipped("the extraction was stopped first".into())
+        } else {
+            self.join_events(&store, &project.id, routes).await?
+        };
         let codex = Codex::new(&store).map_err(codex_error)?;
         let source_pages = codex
             .write_sources(
@@ -314,7 +415,101 @@ impl App {
             source_pages,
             extraction_pages,
             stopped,
+            joining,
         })))
+    }
+
+    /// Joins the same events across documents: System One judges each candidate pair first, and the
+    /// chat model the pairs it is unsure of. With no System One model it is skipped, and says so.
+    pub(crate) async fn join_events(
+        &self,
+        store: &ProjectStore,
+        project: &str,
+        routes: &Routes,
+    ) -> Result<Joining> {
+        let Some(s1r) = routes.system_one() else {
+            return Ok(Joining::Skipped("no System One model".into()));
+        };
+        let s1 = OllamaSystemOne::new(
+            s1r.client.clone().for_project(Some(project.to_string())),
+            s1r.model.clone(),
+        );
+        let chat = routes.get(Role::Extractor).map(|r| {
+            (
+                r.client.clone().for_project(Some(project.to_string())),
+                r.model.clone(),
+            )
+        });
+        let s1_judge = async |q: &str, a: &str, b: &str| -> std::result::Result<Judgement, Entry> {
+            let qs = [(
+                "same".to_string(),
+                cc_models::Question::Noul {
+                    instructions: q.to_string(),
+                },
+            )]
+            .into_iter()
+            .collect();
+            let answers = s1
+                .decide(&format!("A: {a}\n\nB: {b}"), &qs)
+                .await
+                .map_err(|e| e.entry())?;
+            match answers.get("same") {
+                Some(Answer::Noul { yes, .. }) => Ok(Judgement {
+                    same: *yes >= 0.5,
+                    confidence: yes.max(1.0 - yes),
+                }),
+                Some(Answer::TooLong) => Err(system_one_unanswered(
+                    "the two descriptions are longer than it reads",
+                )),
+                _ => Err(system_one_unanswered("it gave no yes-or-no answer")),
+            }
+        };
+        let schema = serde_json::json!({"type": "object", "required": ["same", "confidence"],
+            "properties": {"same": {"type": "boolean"}, "confidence": {"type": "number"}}});
+        let chat_judge = async |q: &str,
+                                a: &str,
+                                b: &str|
+               -> std::result::Result<Judgement, Entry> {
+            let Some((client, model)) = &chat else {
+                return Err(Entry::new(
+                    "app/no-chat-judge",
+                    "No chat model is set up to judge what System One was unsure of.",
+                    "Add a host with a chat model, then map again.",
+                ));
+            };
+            let req = ChatRequest {
+                model: model.clone(),
+                system: Some("You answer one yes-or-no question about two descriptions, in JSON: `same`, and `confidence` from 0 to 1 that your answer is right.".into()),
+                messages: vec![ChatMessage::user(format!("{q}\n\nA: {a}\n\nB: {b}"))],
+                format: None,
+                think: false,
+                num_ctx: 8_192,
+            };
+            let v = client
+                .chat_json(&req, &schema)
+                .await
+                .map_err(|e| e.entry())?
+                .value;
+            Ok(Judgement {
+                same: v["same"].as_bool().unwrap_or(false),
+                confidence: v["confidence"].as_f64().unwrap_or(0.0),
+            })
+        };
+        let r = Graph::new(store)
+            .map_err(graph_error)?
+            .join_events_mixed(&s1_judge, &chat_judge, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+            .await
+            .map_err(graph_error)?;
+        Ok(Joining::Ran(JoinedEvents {
+            model: s1r.model.clone(),
+            host: s1r.host.clone(),
+            judged: r.judged,
+            linked: r.linked.len(),
+            unsure: r.unsure.len(),
+            by_system_one: r.by_system_one,
+            by_chat: r.by_chat,
+            failures: r.failures,
+        }))
     }
 
     /// Asks a question of a project: a run of the core through the host, with the read tools, the
@@ -501,6 +696,15 @@ impl App {
             unanchored,
         })
     }
+}
+
+/// Why System One gave no judgement on a pair, so the chat model is asked.
+fn system_one_unanswered(why: &str) -> Entry {
+    Entry::new(
+        "app/system-one-unanswered",
+        format!("System One could not judge this pair: {why}."),
+        "The chat model judges it instead.",
+    )
 }
 
 /// Why a part was not sent to its model: the person stopped the job.
