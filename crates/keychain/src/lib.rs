@@ -17,6 +17,12 @@ mod mock;
 #[cfg(any(test, feature = "mock"))]
 pub use mock::MockKeychain;
 
+// The development keychain writes keys to plain files: it must never reach a release build.
+#[cfg(all(feature = "dev-keychain", not(debug_assertions)))]
+compile_error!(
+    "The dev-keychain feature keeps keys in plain files and is for development builds only; build a release without it."
+);
+
 #[cfg(feature = "dev-keychain")]
 mod dev;
 #[cfg(feature = "dev-keychain")]

@@ -77,9 +77,9 @@ impl Keychain for DevKeychain {
     fn put(&self, name: &str, secret: &[u8]) -> Result<()> {
         let path = self.path(name)?;
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(refused)?;
+            private_folder(parent).map_err(refused)?;
         }
-        std::fs::write(&path, secret).map_err(refused)
+        write_private(&path, secret).map_err(refused)
     }
 
     fn delete(&self, name: &str) -> Result<()> {
@@ -88,6 +88,42 @@ impl Keychain for DevKeychain {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(refused(e)),
         }
+    }
+}
+
+/// Makes the keys' folder readable by this user alone (0700 on Unix).
+fn private_folder(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)
+    }
+}
+
+/// Writes a key readable by this user alone (0600 on Unix), even if the file was there before.
+fn write_private(path: &Path, secret: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(0o600);
+        let mut f = options.open(path)?;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        f.write_all(secret)
+    }
+    #[cfg(not(unix))]
+    {
+        options.open(path)?.write_all(secret)
     }
 }
 
@@ -118,5 +154,27 @@ mod tests {
             none.get("data-key").unwrap_err().to_string(),
             "the keychain refused: a development build keeps its keys only in a folder named with --data-dir"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keys_are_readable_by_this_user_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let root =
+            std::env::temp_dir().join(format!("cc-dev-keychain-mode-{}", std::process::id()));
+        let kc = DevKeychain::new(Some(&root), "--data-dir");
+        kc.put("data-key", &[7; 32]).expect("put");
+        let mode = |p: &Path| std::fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode(&root.join(FOLDER)), 0o700);
+        assert_eq!(mode(&root.join(FOLDER).join("data-key")), 0o600);
+        // A key file made looser by hand is put back to this user alone on the next write.
+        std::fs::set_permissions(
+            root.join(FOLDER).join("data-key"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .expect("loosen");
+        kc.put("data-key", &[8; 32]).expect("put again");
+        assert_eq!(mode(&root.join(FOLDER).join("data-key")), 0o600);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

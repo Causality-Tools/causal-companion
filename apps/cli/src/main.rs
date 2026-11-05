@@ -9,7 +9,7 @@ fn main() -> ExitCode {
     #[cfg(feature = "dev-keychain")]
     let keychain: Box<dyn cc_keychain::Keychain> = {
         let kc = cc_keychain::DevKeychain::new(
-            cc_cli::dev_keychain::data_dir_arg(&args).as_deref(),
+            cc_cli::dev_keychain::data_dir(&args).as_deref(),
             cc_cli::dev_keychain::NAMED_WITH,
         );
         eprintln!("{}", kc.warning());
