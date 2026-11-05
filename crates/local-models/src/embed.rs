@@ -36,6 +36,16 @@ pub struct EmbedSpec {
     pub query_prompt: &'static str,
 }
 
+/// Where the model runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Device {
+    /// ONNX Runtime's own CPU kernels.
+    Cpu,
+    /// Apple's Core ML, on whichever of the GPU, the Neural Engine and the CPU it picks: fp16 runs
+    /// natively there, where the CPU kernels convert it.
+    CoreMl,
+}
+
 /// What a text is embedded as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -82,6 +92,7 @@ impl Embedder {
         manifest: &ModelManifest,
         models: &Path,
         threads: usize,
+        device: Device,
     ) -> Result<Self, LocalModelsError> {
         let spec = manifest.embed.ok_or_else(|| LocalModelsError::Embed {
             why: format!("{} is not an embedding model", manifest.name),
@@ -110,15 +121,30 @@ impl Embedder {
         // data file by the name the graph records, so it is linked in under that name first.
         let graph = path_of(spec.graph)?;
         let graph = link_external_data(manifest, models, &graph)?;
-        // The CPU only: left to choose, the runtime registers CoreML on every Mac, which takes a
-        // graph's nodes over unasked.
+        // The device is chosen here, never left to the runtime: left to choose, it registers Core ML
+        // on every Mac, which takes a graph's nodes over unasked.
         let env = ort::init()
             .build()
             .map_err(|e| failed("the runtime did not start", e))?;
-        let session = Session::builder(&env)
-            .map_err(|e| failed("the model did not load", e))?
-            .with_auto_device(AutoDevicePolicy::PreferCPU)
-            .map_err(|e| failed("the model did not load", e))?
+        let builder = Session::builder(&env).map_err(|e| failed("the model did not load", e))?;
+        let builder = match device {
+            Device::Cpu => builder
+                .with_auto_device(AutoDevicePolicy::PreferCPU)
+                .map_err(|e| failed("the model did not load", e))?,
+            Device::CoreMl => {
+                let cache = models.join(manifest.id).join("coreml");
+                std::fs::create_dir_all(&cache).map_err(|e| failed("the model's folder", e))?;
+                builder
+                    .with_execution_providers([ort::ep::CoreML::default()
+                        .with_model_format(ort::ep::coreml::ModelFormat::MLProgram)
+                        .with_compute_units(ort::ep::coreml::ComputeUnits::All)
+                        .with_model_cache_dir(cache.display())
+                        .build()
+                        .error_on_failure()])
+                    .map_err(|e| failed("Core ML did not take the model", e))?
+            }
+        };
+        let session = builder
             .with_optimization_level(GraphOptimizationLevel::Level3)
             .map_err(|e| failed("the model did not load", e))?
             .with_intra_threads(threads.max(1))
@@ -175,25 +201,34 @@ impl Embedder {
                 Kind::Document => t.clone(),
             })
             .collect();
-        let mut out = Vec::with_capacity(texts.len());
-        for batch in prompted.chunks(BATCH) {
-            let encodings = self
-                .tokenizer
-                .encode_batch(batch.to_vec(), true)
-                .map_err(|e| failed("a text did not tokenise", e))?;
-            let rows = encodings.len();
-            let width = encodings
+        // Texts of like length batched together, so a batch pads little; answers in the texts' order.
+        let encodings = self
+            .tokenizer
+            .encode_batch(prompted, true)
+            .map_err(|e| failed("a text did not tokenise", e))?;
+        let mut order: Vec<usize> = (0..encodings.len()).collect();
+        order.sort_by_key(|&i| encodings[i].get_ids().len());
+        let mut out: Vec<Vec<f32>> = vec![Vec::new(); encodings.len()];
+        for batch in order.chunks(BATCH) {
+            let rows = batch.len();
+            let width = batch
                 .iter()
-                .map(|e| e.get_ids().len())
+                .map(|&i| encodings[i].get_ids().len())
                 .max()
                 .unwrap_or(0)
                 .max(1);
+            // A decoder export's cache is given empty: no past tokens. (Core ML refuses an input with
+            // no elements, and this export's mask step refuses a masked one-token past, so a model
+            // with such a cache runs on the CPU.)
+            let past = 0usize;
             let mut ids = vec![0i64; rows * width];
-            let mut mask = vec![0i64; rows * width];
-            for (r, e) in encodings.iter().enumerate() {
+            // The mask covers the past then the text; a past token is masked out.
+            let mut mask = vec![0i64; rows * (past + width)];
+            for (r, &i) in batch.iter().enumerate() {
+                let e = &encodings[i];
                 for (c, (&id, &m)) in e.get_ids().iter().zip(e.get_attention_mask()).enumerate() {
                     ids[r * width + c] = i64::from(id);
-                    mask[r * width + c] = i64::from(m);
+                    mask[r * (past + width) + past + c] = i64::from(m);
                 }
             }
             let shape = [rows as i64, width as i64];
@@ -201,29 +236,40 @@ impl Embedder {
             for (name, input) in &self.inputs {
                 let values = match input {
                     Input::Ids => ids.clone(),
-                    Input::Mask => mask.clone(),
+                    Input::Mask => {
+                        let t = Tensor::from_array((
+                            [rows as i64, (past + width) as i64],
+                            mask.clone(),
+                        ))
+                        .map_err(|e| failed("a tensor", e))?;
+                        feed.push((name.clone(), t.into_dyn()));
+                        continue;
+                    }
                     Input::TypeIds => vec![0i64; rows * width],
-                    Input::Positions => (0..rows).flat_map(|_| 0..width as i64).collect(),
+                    Input::Positions => (0..rows)
+                        .flat_map(|_| past as i64..(past + width) as i64)
+                        .collect(),
                     Input::Past {
                         shape: declared,
                         fp16,
                     } => {
                         // The batch, then the declared sizes, with no past tokens.
-                        let empty: Vec<i64> = declared
+                        let dims: Vec<i64> = declared
                             .iter()
                             .enumerate()
                             .map(|(k, d)| match (k, *d) {
                                 (0, _) => rows as i64,
-                                (_, d) if d < 0 => 0,
+                                (_, d) if d < 0 => past as i64,
                                 (_, d) => d,
                             })
                             .collect();
+                        let n = usize::try_from(dims.iter().product::<i64>()).unwrap_or(0);
                         let t = if *fp16 {
-                            Tensor::<half::f16>::from_array((empty, Vec::<half::f16>::new()))
+                            Tensor::<half::f16>::from_array((dims, vec![half::f16::ZERO; n]))
                                 .map_err(|e| failed("a tensor", e))?
                                 .into_dyn()
                         } else {
-                            Tensor::<f32>::from_array((empty, Vec::<f32>::new()))
+                            Tensor::<f32>::from_array((dims, vec![0f32; n]))
                                 .map_err(|e| failed("a tensor", e))?
                                 .into_dyn()
                         };
@@ -263,13 +309,13 @@ impl Embedder {
                 });
             }
             let hidden = dims[2] as usize;
-            for r in 0..rows {
-                let row_mask = &mask[r * width..(r + 1) * width];
+            for (r, &i) in batch.iter().enumerate() {
+                let row_mask = &mask[r * (past + width) + past..(r + 1) * (past + width)];
                 let row = &states[r * width * hidden..(r + 1) * width * hidden];
-                out.push(finish(
+                out[i] = finish(
                     pool(row, row_mask, hidden, self.spec.pooling),
                     self.spec.dimensions,
-                )?);
+                )?;
             }
         }
         Ok(out)

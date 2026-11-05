@@ -31,7 +31,12 @@ fn live_qwen3_embedding_ranks_the_passage_that_answers_first() {
         return;
     };
     let started = std::time::Instant::now();
-    let mut e = Embedder::load(&QWEN3_EMBEDDING_0_6B_FP16, Path::new(&dir), 4).expect("loaded");
+    let device = match std::env::var("CC_EMBED_DEVICE").as_deref() {
+        Ok("coreml") => Device::CoreMl,
+        _ => Device::Cpu,
+    };
+    let mut e =
+        Embedder::load(&QWEN3_EMBEDDING_0_6B_FP16, Path::new(&dir), 4, device).expect("loaded");
     let loaded = started.elapsed();
     let docs: Vec<String> = [
         "The opening of the exhibition was postponed to May because the display cases were late.",
@@ -57,4 +62,29 @@ fn live_qwen3_embedding_ranks_the_passage_that_answers_first() {
     let scores: Vec<f32> = d.iter().map(|v| dot(&q[0], v)).collect();
     eprintln!("loaded in {loaded:?}; 4 texts in {took:?}; scores {scores:?}");
     assert!(scores[0] > scores[1] && scores[0] > scores[2], "{scores:?}");
+
+    // A map's work: 32 passages of about 1,200 characters, the chunker's size.
+    let passage = "The steering group met on Tuesday and agreed to postpone the opening, because the cases \
+        from the glass laminator would not arrive until late March and the gallery had failed its fire \
+        inspection. ";
+    let passages: Vec<String> = (0..32)
+        .map(|i| format!("{i}: {}", passage.repeat(4)))
+        .collect();
+    let started = std::time::Instant::now();
+    e.embed(&passages, Kind::Document).expect("passages");
+    let each = started.elapsed().as_secs_f32() / 32.0;
+    eprintln!(
+        "{device:?}: {each:.3} s a passage of {} characters",
+        passages[0].len()
+    );
+
+    // Another device must give the CPU's vectors, near enough to search the same.
+    if device != Device::Cpu {
+        let mut cpu = Embedder::load(&QWEN3_EMBEDDING_0_6B_FP16, Path::new(&dir), 4, Device::Cpu)
+            .expect("cpu");
+        let on_cpu = cpu.embed(&docs, Kind::Document).expect("cpu documents");
+        let agree: Vec<f32> = d.iter().zip(&on_cpu).map(|(a, b)| dot(a, b)).collect();
+        eprintln!("{device:?} against the CPU: cosine {agree:?}");
+        assert!(agree.iter().all(|c| *c >= 0.99), "{agree:?}");
+    }
 }

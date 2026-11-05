@@ -18,7 +18,7 @@ futures-util.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 # ONNX Runtime (MIT), linked from its prebuilt release: a named native exception (ADR 0060). CPU only.
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "api-31", "half"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "api-31", "half", "coreml"] }
 half = "2"
 # Apache-2.0; pure-Rust regex, so no C or C++ to build or sign.
 tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }

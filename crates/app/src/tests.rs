@@ -1199,3 +1199,117 @@ fn sizes_read_in_the_persons_words() {
     assert_eq!(size_words(583_522), "584 KB");
     assert_eq!(size_words(12), "1 KB");
 }
+
+// ---- S044 measured: search by words, then words and meaning, on a judged set ----
+
+/// With `CC_LIVE_JUDGED` naming a judged set (a `root` folder and `queries`, each with the `file`
+/// and `quote` that answer it) and `CC_LIVE_EMBED_MODELS` a `models/` folder holding the embedding
+/// model: each query's first answering passage's rank, by words alone and fused with meaning.
+/// Prints scores only, never the set's content.
+#[test]
+fn live_meaning_search_on_a_judged_set() {
+    let (Ok(judged), Ok(models)) = (
+        std::env::var("CC_LIVE_JUDGED"),
+        std::env::var("CC_LIVE_EMBED_MODELS"),
+    ) else {
+        eprintln!("skipped: set CC_LIVE_JUDGED and CC_LIVE_EMBED_MODELS");
+        return;
+    };
+    let set: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&judged).expect("judged set")).expect("json");
+    let t = TempDir::new("app-judged").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    std::os::unix::fs::symlink(&models, app.data_dir().models()).expect("models linked");
+    app.new_project("Judged", Path::new(set["root"].as_str().expect("root")))
+        .expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let started = std::time::Instant::now();
+    let r = app
+        .embed_project(&entry, |_, _| {}, &|| false)
+        .expect("embedded")
+        .expect("the model is here");
+    let embed_secs = started.elapsed().as_secs_f32();
+    let store = app.open_project(&entry.id).expect("store");
+    let docs = cc_ingest::documents(&store).expect("documents");
+    let (embedding, models_dir) = app.embedding();
+
+    // Where an answer sits: its document and the character its quote starts at.
+    let place = |file: &str, quote: &str| -> Option<(String, usize)> {
+        let doc = docs.iter().find(|d| d.path == file)?;
+        let text = cc_ingest::parsed(&store, &doc.id).ok()??.text;
+        let byte = text
+            .find(quote)
+            .or_else(|| text.to_lowercase().find(&quote.to_lowercase()))?;
+        Some((doc.id.clone(), text[..byte].chars().count()))
+    };
+    let first_hit = |hits: &[cc_ingest::ChunkHit], places: &[(String, usize)]| {
+        hits.iter().position(|h| {
+            places
+                .iter()
+                .any(|(d, at)| &h.chunk.doc_id == d && h.chunk.start <= *at && *at < h.chunk.end)
+        })
+    };
+    let (mut words, mut fused, mut meaning) = (Vec::new(), Vec::new(), Vec::new());
+    let mut placed = 0;
+    for q in set["queries"].as_array().expect("queries") {
+        let query = q["q"].as_str().expect("q");
+        let places: Vec<(String, usize)> = q["answers"]
+            .as_array()
+            .expect("answers")
+            .iter()
+            .filter_map(|a| place(a["file"].as_str()?, a["quote"].as_str()?))
+            .collect();
+        if places.is_empty() {
+            continue;
+        }
+        placed += 1;
+        let by_words = cc_ingest::search_hybrid(&store, query, 10, None).expect("words");
+        let v = crate::embedding::query_vector(&embedding, &models_dir, query).expect("vector");
+        let by_both =
+            cc_ingest::search_hybrid(&store, query, 10, Some((v.0.as_str(), &v.1))).expect("fused");
+        let by_meaning: Vec<cc_ingest::ChunkHit> =
+            cc_ingest::search_by_meaning(&store, &v.0, &v.1, 10)
+                .expect("meaning")
+                .into_iter()
+                .map(|(chunk, _)| cc_ingest::ChunkHit {
+                    chunk,
+                    snippet: String::new(),
+                    rank: 0.0,
+                })
+                .collect();
+        words.push(first_hit(&by_words, &places));
+        fused.push(first_hit(&by_both, &places));
+        meaning.push(first_hit(&by_meaning, &places));
+    }
+    let score = |ranks: &[Option<usize>]| {
+        let n = ranks.len().max(1) as f32;
+        let at = |k: usize| ranks.iter().filter(|r| r.is_some_and(|r| r < k)).count() as f32 / n;
+        let mrr = ranks
+            .iter()
+            .map(|r| r.map_or(0.0, |r| 1.0 / (r as f32 + 1.0)))
+            .sum::<f32>()
+            / n;
+        format!(
+            "hit@1 {:.2}, hit@5 {:.2}, hit@10 {:.2}, MRR@10 {:.3}",
+            at(1),
+            at(5),
+            at(10),
+            mrr
+        )
+    };
+    eprintln!(
+        "judged: {placed} queries placed; {} passages embedded in {embed_secs:.0} s\n  words alone:  {}\n  meaning alone: {}\n  words+meaning: {}",
+        r.embedded,
+        score(&words),
+        score(&meaning),
+        score(&fused)
+    );
+    assert!(placed > 0);
+}

@@ -3,7 +3,7 @@
 
 use crate::{App, AppError, Embedding, Result};
 use cc_catalogue::{Catalogued, Entry};
-use cc_local_models::{Embedder, Kind, QWEN3_EMBEDDING_0_6B_FP16 as MODEL};
+use cc_local_models::{Device, Embedder, Kind, QWEN3_EMBEDDING_0_6B_FP16 as MODEL};
 use cc_store::ProjectEntry;
 use std::path::Path;
 
@@ -42,7 +42,8 @@ fn ready(slot: &mut Option<Embedder>, models: &Path) -> std::result::Result<bool
     if !here(models) {
         return Ok(false);
     }
-    *slot = Some(Embedder::load(&MODEL, models, EMBED_THREADS).map_err(|e| e.entry())?);
+    *slot =
+        Some(Embedder::load(&MODEL, models, EMBED_THREADS, Device::Cpu).map_err(|e| e.entry())?);
     Ok(true)
 }
 
