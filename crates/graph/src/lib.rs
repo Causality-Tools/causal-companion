@@ -9,8 +9,10 @@
 //!
 //! Specified on the Causal Companion wiki: Product/Knowledge/Causal-Graph.md, Product/Code-Layout.md.
 
+mod identity;
 mod ontology;
 
+pub use identity::{IdentityReport, SameAs, Unsure};
 pub use ontology::{BASE_EDGES, BASE_TYPES, Ontology, OverlayError};
 
 use cc_catalogue::{Catalogued, Entry};
@@ -21,7 +23,8 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 /// The graph's own migrations, run by [`Graph::new`]. Append a step; never edit one.
 pub const MIGRATIONS: Migrations = (
     "graph",
-    &["CREATE TABLE evidence (
+    &[
+        "CREATE TABLE evidence (
             id TEXT PRIMARY KEY,
             doc_id TEXT NOT NULL CHECK (length(doc_id) > 0),
             start_char INTEGER NOT NULL CHECK (start_char >= 0),
@@ -61,7 +64,24 @@ pub const MIGRATIONS: Migrations = (
             CHECK (from_id <> to_id),
             PRIMARY KEY (from_id, type, to_id)
         );
-        CREATE INDEX graph_edge_to ON graph_edge (to_id);"],
+        CREATE INDEX graph_edge_to ON graph_edge (to_id);",
+        "ALTER TABLE graph_node ADD COLUMN date_inferred INTEGER NOT NULL DEFAULT 0
+            CHECK (date_inferred IN (0, 1));
+        CREATE TABLE graph_alias (
+            node_id TEXT NOT NULL REFERENCES graph_node (id),
+            alias TEXT NOT NULL CHECK (length(trim(alias)) > 0),
+            norm_alias TEXT NOT NULL CHECK (length(norm_alias) > 0),
+            PRIMARY KEY (node_id, norm_alias)
+        );
+        CREATE INDEX graph_alias_norm ON graph_alias (norm_alias);
+        CREATE TABLE graph_identity_undone (
+            a TEXT NOT NULL,
+            b TEXT NOT NULL,
+            reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+            undone_at TEXT NOT NULL DEFAULT (datetime('now')),
+            PRIMARY KEY (a, b)
+        );",
+    ],
 );
 
 /// Why the graph refused a write or could not walk.
@@ -83,6 +103,10 @@ pub enum GraphError {
     BadSpan,
     #[error("no node with id {0}")]
     NoSuchNode(String),
+    #[error("a same-as link joined a {0} to a {1}")]
+    SameAsAcrossKinds(String, String),
+    #[error("a same-as link was undone before: {0}")]
+    IdentityUndone(String),
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -130,6 +154,16 @@ impl Catalogued for GraphError {
                 "graph/no-such-node",
                 format!("Nothing called {id} is in this project's map."),
                 "Search for it by name instead.",
+            ),
+            GraphError::SameAsAcrossKinds(a, b) => Entry::new(
+                "graph/same-as-across-kinds",
+                format!("A {a} and a {b} were said to be the same, so the link was not saved."),
+                "Things of different kinds are never joined.",
+            ),
+            GraphError::IdentityUndone(why) => Entry::new(
+                "graph/identity-undone",
+                format!("These two were said to be the same, but that was undone before ({why})."),
+                "The link was not saved again. Join them yourself if they are the same after all.",
             ),
             GraphError::Store(e) => e.entry(),
         }
@@ -249,6 +283,10 @@ pub struct NewNode {
     pub occurred_at: Option<String>,
     pub props: serde_json::Map<String, serde_json::Value>,
     pub evidence: Vec<NewEvidence>,
+    /// `occurred_at` is the document's own date, not one the quote states.
+    pub date_inferred: bool,
+    /// Other names the source uses for the same thing ("the Director", "H. Okafor").
+    pub aliases: Vec<String>,
 }
 
 impl NewNode {
@@ -259,7 +297,19 @@ impl NewNode {
             occurred_at: None,
             props: serde_json::Map::new(),
             evidence: Vec::new(),
+            date_inferred: false,
+            aliases: Vec::new(),
         }
+    }
+    /// The date of the document it came from, marked as inferred: a date the source states wins over it.
+    pub fn date_from_document(mut self, when: impl Into<String>) -> Self {
+        self.occurred_at = Some(when.into());
+        self.date_inferred = true;
+        self
+    }
+    pub fn with_alias(mut self, alias: impl Into<String>) -> Self {
+        self.aliases.push(alias.into());
+        self
     }
     pub fn occurred_at(mut self, when: impl Into<String>) -> Self {
         self.occurred_at = Some(when.into());
@@ -294,6 +344,8 @@ pub struct Node {
     pub name: String,
     pub occurred_at: Option<String>,
     pub props: serde_json::Value,
+    /// `occurred_at` is the document's date, not one the source states for the event.
+    pub date_inferred: bool,
 }
 
 /// A stored edge.
@@ -376,7 +428,7 @@ pub struct Graph<'s> {
     ontology: Ontology,
 }
 
-const NODE_COLS: &str = "n.id, n.type, n.apex, n.name, n.occurred_at, n.props";
+const NODE_COLS: &str = "n.id, n.type, n.apex, n.name, n.occurred_at, n.props, n.date_inferred";
 const EDGE_COLS: &str = "e.from_id, e.type, e.to_id, e.reason, e.deterministic, e.evidence_ids";
 const EV_COLS: &str = "ev.id, ev.doc_id, ev.start_char, ev.end_char, ev.snippet";
 
@@ -411,20 +463,37 @@ impl<'s> Graph<'s> {
         let props = serde_json::Value::Object(node.props.clone()).to_string();
         self.store.db().tx(|tx| -> Result<()> {
             tx.exec(
-                "INSERT INTO graph_node (id, type, apex, name, norm_name, occurred_at, props)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)
+                "INSERT INTO graph_node (id, type, apex, name, norm_name, occurred_at, props, date_inferred)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT (id) DO UPDATE SET last_seen = datetime('now'),
-                     occurred_at = coalesce(graph_node.occurred_at, excluded.occurred_at)",
+                     occurred_at = CASE WHEN graph_node.occurred_at IS NULL
+                         OR (graph_node.date_inferred = 1 AND excluded.occurred_at IS NOT NULL
+                             AND excluded.date_inferred = 0)
+                         THEN excluded.occurred_at ELSE graph_node.occurred_at END,
+                     date_inferred = CASE WHEN graph_node.occurred_at IS NULL
+                         OR (graph_node.date_inferred = 1 AND excluded.occurred_at IS NOT NULL
+                             AND excluded.date_inferred = 0)
+                         THEN excluded.date_inferred ELSE graph_node.date_inferred END",
                 &[
                     id.as_str().into(),
                     node.kind.as_str().into(),
                     apex.into(),
                     node.name.trim().into(),
-                    norm.into(),
+                    norm.as_str().into(),
                     node.occurred_at.clone().into(),
                     props.into(),
+                    (node.date_inferred && node.occurred_at.is_some()).into(),
                 ],
             )?;
+            for alias in &node.aliases {
+                let a = normalise(alias);
+                if !a.is_empty() && a != norm {
+                    tx.exec(
+                        "INSERT OR IGNORE INTO graph_alias (node_id, alias, norm_alias) VALUES (?, ?, ?)",
+                        &[id.as_str().into(), alias.trim().into(), a.into()],
+                    )?;
+                }
+            }
             for ev in &node.evidence {
                 let ev_id = put_evidence(tx, ev)?;
                 tx.exec(
@@ -450,12 +519,22 @@ impl<'s> Graph<'s> {
             return Err(GraphError::NoEvidence);
         }
         self.store.db().tx(|tx| {
+            let mut kinds = Vec::new();
             for end in [&edge.from, &edge.to] {
-                if tx
-                    .rows("SELECT 1 FROM graph_node WHERE id = ?", &[end.as_str().into()])?
-                    .is_empty()
+                match tx
+                    .rows("SELECT type FROM graph_node WHERE id = ?", &[end.as_str().into()])?
+                    .first()
                 {
-                    return Err(GraphError::MissingEnd(end.to_string()));
+                    Some(r) => kinds.push(r.text(0)?.to_string()),
+                    None => return Err(GraphError::MissingEnd(end.to_string())),
+                }
+            }
+            if edge.kind == "SAME_AS" {
+                if kinds[0] != kinds[1] {
+                    return Err(GraphError::SameAsAcrossKinds(kinds[0].clone(), kinds[1].clone()));
+                }
+                if let Some(why) = identity::undone_reason(tx, &edge.from, &edge.to)? {
+                    return Err(GraphError::IdentityUndone(why));
                 }
             }
             let mut ids = BTreeSet::new();
@@ -516,7 +595,8 @@ impl<'s> Graph<'s> {
     }
 
     /// Which nodes a name means: every top-ranked candidate (exact, then starts with, then contains),
-    /// never just the first.
+    /// never just the first. A recorded alias counts as a name, and each candidate is given as the node
+    /// that stands for its identity (so "Ms Okafor" resolves to Helen Okafor).
     pub fn resolve(&self, name: &str, budget: usize) -> Result<Walked<Node>> {
         let norm = normalise(name);
         if norm.is_empty() {
@@ -529,10 +609,12 @@ impl<'s> Graph<'s> {
             let rows = tx.rows(
                 &format!(
                     "SELECT {NODE_COLS},
-                        CASE WHEN n.id = ?4 OR n.norm_name = ?1 THEN 0
+                        CASE WHEN n.id = ?4 OR n.norm_name = ?1
+                                  OR n.id IN (SELECT node_id FROM graph_alias WHERE norm_alias = ?1) THEN 0
                              WHEN n.norm_name LIKE ?2 THEN 1 ELSE 2 END AS rank
                      FROM graph_node n
                      WHERE n.id = ?4 OR n.norm_name LIKE ?3
+                        OR n.id IN (SELECT node_id FROM graph_alias WHERE norm_alias = ?1)
                      ORDER BY rank, n.id"
                 ),
                 &[
@@ -543,18 +625,34 @@ impl<'s> Graph<'s> {
                 ],
             )?;
             let best = match rows.first() {
-                Some(r) => r.int(6)?,
+                Some(r) => r.int(7)?,
                 None => -1,
             };
-            let top: Vec<&Row> = rows
-                .iter()
-                .filter(|r| r.int(6).ok() == Some(best))
-                .collect();
-            budgeted(top.len(), budget, top.into_iter().map(node_from))
+            let mut seen = BTreeSet::new();
+            let mut top = Vec::new();
+            for r in rows.iter().filter(|r| r.int(7).ok() == Some(best)) {
+                let id = NodeId::from_stored(r.text(0)?);
+                let canon = identity::canonical_in(tx, &identity::class_in(tx, &id)?)?;
+                if seen.insert(canon.clone()) {
+                    top.push(canon);
+                }
+            }
+            let mut nodes = Vec::new();
+            for id in &top {
+                let r = tx.rows(
+                    &format!("SELECT {NODE_COLS} FROM graph_node n WHERE n.id = ?"),
+                    &[id.as_str().into()],
+                )?;
+                if let Some(r) = r.first() {
+                    nodes.push(node_from(r));
+                }
+            }
+            budgeted(nodes.len(), budget, nodes.into_iter())
         })
     }
 
-    /// What touches a node, out and in, optionally only by the given edge types.
+    /// What touches a node or anything the same as it, out and in, optionally only by the given edge
+    /// types. The `SAME_AS` links inside its identity are not listed.
     pub fn neighbourhood(
         &self,
         id: &NodeId,
@@ -568,19 +666,26 @@ impl<'s> Graph<'s> {
             {
                 return Err(GraphError::NoSuchNode(id.to_string()));
             }
+            let class = identity::class_in(tx, id)?;
             let rows = tx.rows(
                 &format!(
                     "SELECT {EDGE_COLS}, {NODE_COLS}, 0 FROM graph_edge e JOIN graph_node n ON n.id = e.to_id
-                     WHERE e.from_id = ?1
+                     WHERE e.from_id IN (SELECT value FROM json_each(?1))
                      UNION ALL
                      SELECT {EDGE_COLS}, {NODE_COLS}, 1 FROM graph_edge e JOIN graph_node n ON n.id = e.from_id
-                     WHERE e.to_id = ?1
+                     WHERE e.to_id IN (SELECT value FROM json_each(?1))
                      ORDER BY 2, 7"
                 ),
-                &[id.as_str().into()],
+                &[identity::class_json(&class)],
             )?;
+            let inside = |r: &&Row| {
+                r.text(1).is_ok_and(|t| t == "SAME_AS")
+                    && r.text(0).is_ok_and(|f| class.iter().any(|c| c.as_str() == f))
+                    && r.text(2).is_ok_and(|t| class.iter().any(|c| c.as_str() == t))
+            };
             let wanted: Vec<&Row> = rows
                 .iter()
+                .filter(|r| !inside(r))
                 .filter(|r| {
                     edge_types.is_empty()
                         || r.text(1).is_ok_and(|t| edge_types.contains(&t))
@@ -591,7 +696,7 @@ impl<'s> Graph<'s> {
                 budget,
                 wanted.into_iter().map(|r| {
                     Ok(Neighbour {
-                        direction: if r.int(12)? == 0 { Direction::Out } else { Direction::In },
+                        direction: if r.int(13)? == 0 { Direction::Out } else { Direction::In },
                         edge: edge_from(r, 0)?,
                         node: node_from_at(r, 6)?,
                     })
@@ -600,7 +705,8 @@ impl<'s> Graph<'s> {
         })
     }
 
-    /// How A led to B: every simple path along edges' direction, shortest first, up to `max_hops`.
+    /// How A led to B: every simple path along edges' direction, shortest first, up to `max_hops`. A node
+    /// stands for its whole identity: its paths start from, pass through and end at any `SAME_AS` member.
     pub fn causal_paths(
         &self,
         from: &NodeId,
@@ -611,6 +717,8 @@ impl<'s> Graph<'s> {
         const MAX_EXPANSIONS: usize = 10_000;
         self.store.db().tx(|tx| {
             let mut out_edges: HashMap<NodeId, Vec<Edge>> = HashMap::new();
+            let targets = identity::class_in(tx, to)?;
+            let starts = identity::class_in(tx, from)?;
             let mut queue: VecDeque<(NodeId, Vec<Edge>)> = VecDeque::new();
             queue.push_back((from.clone(), Vec::new()));
             let mut found = Vec::new();
@@ -626,20 +734,25 @@ impl<'s> Graph<'s> {
                     break;
                 }
                 if !out_edges.contains_key(&at) {
+                    let class = identity::class_in(tx, &at)?;
                     let rows = tx.rows(
-                        &format!("SELECT {EDGE_COLS} FROM graph_edge e WHERE e.from_id = ? ORDER BY e.type, e.to_id"),
-                        &[at.as_str().into()],
+                        &format!(
+                            "SELECT {EDGE_COLS} FROM graph_edge e
+                             WHERE e.from_id IN (SELECT value FROM json_each(?)) AND e.type <> 'SAME_AS'
+                             ORDER BY e.type, e.to_id, e.from_id"
+                        ),
+                        &[identity::class_json(&class)],
                     )?;
                     let edges = rows.iter().map(|r| edge_from(r, 0)).collect::<Result<Vec<_>>>()?;
                     out_edges.insert(at.clone(), edges);
                 }
                 for e in out_edges.get(&at).map(Vec::as_slice).unwrap_or_default() {
-                    if e.to == *from || path.iter().any(|p| p.from == e.to) {
+                    if starts.contains(&e.to) || path.iter().any(|p| p.from == e.to) {
                         continue;
                     }
                     let mut next = path.clone();
                     next.push(e.clone());
-                    if e.to == *to {
+                    if targets.contains(&e.to) {
                         if found.len() == budget {
                             stopped = true;
                             break;
@@ -660,23 +773,25 @@ impl<'s> Graph<'s> {
         })
     }
 
-    /// What happened, in date order: dated nodes around a node (it and its neighbours) or in a span.
+    /// What happened, in date order: dated nodes around a node (its identity and their neighbours) or in a
+    /// span. Each node says whether its date is the source's own or inferred from its document's date.
     pub fn timeline(&self, q: &TimelineQuery, budget: usize) -> Result<Walked<Node>> {
         self.store.db().tx(|tx| {
-            let around = q
-                .around
-                .as_ref()
-                .map(|n| Val::from(n.as_str()))
-                .unwrap_or(Val::Null);
+            let around = match &q.around {
+                Some(n) => identity::class_json(&identity::class_in(tx, n)?),
+                None => Val::Null,
+            };
             let rows = tx.rows(
                 &format!(
                     "SELECT {NODE_COLS} FROM graph_node n
                      WHERE n.occurred_at IS NOT NULL
                        AND (?1 IS NULL OR n.occurred_at >= ?1)
                        AND (?2 IS NULL OR n.occurred_at <= ?2)
-                       AND (?3 IS NULL OR n.id = ?3
-                            OR n.id IN (SELECT to_id FROM graph_edge WHERE from_id = ?3)
-                            OR n.id IN (SELECT from_id FROM graph_edge WHERE to_id = ?3))
+                       AND (?3 IS NULL OR n.id IN (SELECT value FROM json_each(?3))
+                            OR n.id IN (SELECT to_id FROM graph_edge
+                                        WHERE from_id IN (SELECT value FROM json_each(?3)))
+                            OR n.id IN (SELECT from_id FROM graph_edge
+                                        WHERE to_id IN (SELECT value FROM json_each(?3))))
                      ORDER BY n.occurred_at, n.id"
                 ),
                 &[q.from.clone().into(), q.to.clone().into(), around],
@@ -817,6 +932,7 @@ fn node_from_at(r: &Row, at: usize) -> Result<Node> {
         name: r.text(at + 3)?.to_string(),
         occurred_at: r.opt_text(at + 4)?.map(str::to_string),
         props: serde_json::from_str(r.text(at + 5)?).unwrap_or(serde_json::Value::Null),
+        date_inferred: r.bool(at + 6)?,
     })
 }
 

@@ -1,0 +1,341 @@
+//! Identity: the same person or thing named differently becomes one through `SAME_AS` links, never by
+//! rewriting a node. A link is made by rule where it is safe (names, initials and surnames within one
+//! kind; organisation names without "Ltd"; a name the source gives as another name for a thing), each with
+//! its reason; an unsure pair is listed for the person, never joined. A link can be undone, and an undone
+//! pair is never joined again. The walks follow the links, so "Ms Okafor" reaches Helen Okafor's edges.
+
+use crate::{
+    Graph, GraphError, NewEdge, NewEvidence, Node, NodeId, Reason, Result, node_from, normalise,
+};
+use cc_store::{Tx, Val};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// A `SAME_AS` link the identity pass made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SameAs {
+    pub from: NodeId,
+    pub to: NodeId,
+    pub reason: String,
+}
+
+/// A name that may mean any of several things, listed for the person to decide.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsure {
+    pub node: NodeId,
+    pub candidates: Vec<NodeId>,
+}
+
+/// What one identity pass did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IdentityReport {
+    pub linked: Vec<SameAs>,
+    pub unsure: Vec<Unsure>,
+}
+
+const HONORIFICS: &[&str] = &[
+    "mr",
+    "mrs",
+    "ms",
+    "miss",
+    "mx",
+    "dr",
+    "prof",
+    "professor",
+    "sir",
+    "dame",
+    "lord",
+    "lady",
+];
+const ORG_SUFFIXES: &[&str] = &[
+    "ltd", "limited", "plc", "inc", "llc", "llp", "co", "company", "the",
+];
+
+fn ordered<'a>(a: &'a NodeId, b: &'a NodeId) -> (&'a str, &'a str) {
+    if a.as_str() <= b.as_str() {
+        (a.as_str(), b.as_str())
+    } else {
+        (b.as_str(), a.as_str())
+    }
+}
+
+/// Why a pair's link was undone, if it was.
+pub(crate) fn undone_reason(tx: &Tx<'_>, a: &NodeId, b: &NodeId) -> Result<Option<String>> {
+    let (x, y) = ordered(a, b);
+    Ok(tx
+        .rows(
+            "SELECT reason FROM graph_identity_undone WHERE a = ? AND b = ?",
+            &[x.into(), y.into()],
+        )?
+        .first()
+        .map(|r| r.text(0).map(str::to_string))
+        .transpose()?)
+}
+
+/// Every node joined to `id` through `SAME_AS`, `id` included, in id order.
+pub(crate) fn class_in(tx: &Tx<'_>, id: &NodeId) -> Result<Vec<NodeId>> {
+    Ok(tx
+        .rows(
+            "WITH RECURSIVE ident(id) AS (
+                 SELECT ?1
+                 UNION
+                 SELECT CASE WHEN e.from_id = ident.id THEN e.to_id ELSE e.from_id END
+                 FROM graph_edge e JOIN ident ON e.from_id = ident.id OR e.to_id = ident.id
+                 WHERE e.type = 'SAME_AS'
+             )
+             SELECT id FROM ident ORDER BY id",
+            &[id.as_str().into()],
+        )?
+        .iter()
+        .map(|r| r.text(0).map(NodeId::from_stored))
+        .collect::<std::result::Result<_, _>>()?)
+}
+
+/// The member of a class that stands for it: not a name another member gives as its alias, then the
+/// fullest name (honorifics, initials and "the" not counted), then the most links, then the id.
+pub(crate) fn canonical_in(tx: &Tx<'_>, class: &[NodeId]) -> Result<NodeId> {
+    let members = class_json(class);
+    let mut best: Option<((bool, usize, i64), NodeId)> = None;
+    for id in class {
+        let r = tx.rows(
+            "SELECT n.name, (SELECT count(*) FROM graph_edge e
+                 WHERE (e.from_id = n.id OR e.to_id = n.id) AND e.type <> 'SAME_AS'),
+                 EXISTS (SELECT 1 FROM graph_alias a WHERE a.norm_alias = n.norm_name
+                         AND a.node_id IN (SELECT value FROM json_each(?2)))
+             FROM graph_node n WHERE n.id = ?1",
+            &[id.as_str().into(), members.clone()],
+        )?;
+        let Some(r) = r.first() else { continue };
+        let words = normalise(r.text(0)?)
+            .split(' ')
+            .filter(|w| w.chars().count() > 1 && *w != "the" && !HONORIFICS.contains(w))
+            .count();
+        let key = (!r.bool(2)?, words, r.int(1)?);
+        let better = match &best {
+            None => true,
+            Some((k, b)) => key > *k || (key == *k && id < b),
+        };
+        if better {
+            best = Some((key, id.clone()));
+        }
+    }
+    best.map(|b| b.1).ok_or_else(|| {
+        GraphError::NoSuchNode(class.first().map(NodeId::to_string).unwrap_or_default())
+    })
+}
+
+/// A person's name split for comparing: honorifics dropped, initials kept as single letters.
+fn person_parts(name: &str) -> (Vec<String>, Option<String>) {
+    let words: Vec<String> = normalise(name)
+        .split(' ')
+        .filter(|w| !w.is_empty() && !HONORIFICS.contains(w))
+        .map(str::to_string)
+        .collect();
+    match words.split_last() {
+        Some((last, given)) => (given.to_vec(), Some(last.clone())),
+        None => (Vec::new(), None),
+    }
+}
+
+fn org_core(name: &str) -> String {
+    normalise(name)
+        .split(' ')
+        .filter(|w| !ORG_SUFFIXES.contains(w))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+impl Graph<'_> {
+    /// Who is the same as whom: every node joined to `id` through `SAME_AS`, `id` included.
+    pub fn identity(&self, id: &NodeId) -> Result<Vec<NodeId>> {
+        self.store.db().tx(|tx| class_in(tx, id))
+    }
+
+    /// Other names recorded for a node.
+    pub fn aliases(&self, id: &NodeId) -> Result<Vec<String>> {
+        Ok(self
+            .store
+            .db()
+            .rows(
+                "SELECT alias FROM graph_alias WHERE node_id = ? ORDER BY norm_alias",
+                &[id.as_str().into()],
+            )?
+            .iter()
+            .map(|r| r.text(0).map(str::to_string))
+            .collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Undoes a `SAME_AS` link between two nodes, with the reason, and remembers it so the pair is
+    /// never joined again. Says whether there was a link to undo.
+    pub fn undo_same_as(&self, a: &NodeId, b: &NodeId, reason: &str) -> Result<bool> {
+        let reason = Reason::new(reason)?;
+        self.store.db().tx(|tx| {
+            let n = tx.exec(
+                "DELETE FROM graph_edge WHERE type = 'SAME_AS'
+                 AND ((from_id = ?1 AND to_id = ?2) OR (from_id = ?2 AND to_id = ?1))",
+                &[a.as_str().into(), b.as_str().into()],
+            )?;
+            let (x, y) = ordered(a, b);
+            tx.exec(
+                "INSERT INTO graph_identity_undone (a, b, reason) VALUES (?, ?, ?)
+                 ON CONFLICT (a, b) DO UPDATE SET reason = excluded.reason, undone_at = datetime('now')",
+                &[x.into(), y.into(), reason.as_str().into()],
+            )?;
+            Ok(n > 0)
+        })
+    }
+
+    /// Joins what the rules say is safely the same, within one kind, and lists the unsure.
+    pub fn link_identities(&self) -> Result<IdentityReport> {
+        let nodes: Vec<Node> = self
+            .store
+            .db()
+            .rows(
+                &format!(
+                    "SELECT {} FROM graph_node n ORDER BY n.id",
+                    crate::NODE_COLS
+                ),
+                &[],
+            )?
+            .iter()
+            .map(node_from)
+            .collect::<Result<_>>()?;
+        let mut proposals: Vec<(NodeId, NodeId, String, Vec<NewEvidence>)> = Vec::new();
+        let mut report = IdentityReport::default();
+
+        // A name the source gives as another name for a thing.
+        let by_norm: BTreeMap<(String, String), NodeId> = nodes
+            .iter()
+            .map(|n| ((n.kind.clone(), normalise(&n.name)), n.id.clone()))
+            .collect();
+        for r in self.store.db().rows(
+            "SELECT a.node_id, a.alias, a.norm_alias, n.type, n.name FROM graph_alias a
+             JOIN graph_node n ON n.id = a.node_id ORDER BY a.node_id, a.norm_alias",
+            &[],
+        )? {
+            let owner = NodeId::from_stored(r.text(0)?);
+            if let Some(other) = by_norm.get(&(r.text(3)?.to_string(), r.text(2)?.to_string()))
+                && *other != owner
+            {
+                let evidence = self.node_evidence(&owner)?;
+                proposals.push((
+                    other.clone(),
+                    owner,
+                    format!("the source calls {} \"{}\" too", r.text(4)?, r.text(1)?),
+                    evidence,
+                ));
+            }
+        }
+
+        // People: the same surname, and given names that agree or are initials of them.
+        let people: Vec<&Node> = nodes.iter().filter(|n| n.kind == "PERSON").collect();
+        let full: Vec<(&Node, Vec<String>, String)> = people
+            .iter()
+            .filter_map(|n| {
+                let (given, last) = person_parts(&n.name);
+                let last = last?;
+                (given.first().is_some_and(|g| g.chars().count() > 1)).then_some((*n, given, last))
+            })
+            .collect();
+        for p in &people {
+            let (given, Some(last)) = person_parts(&p.name) else {
+                continue;
+            };
+            let fits = |(f, fgiven, flast): &&(&Node, Vec<String>, String)| {
+                f.id != p.id
+                    && *flast == last
+                    && given.len() <= fgiven.len()
+                    && given.iter().zip(fgiven).all(|(g, fg)| {
+                        g == fg || (g.chars().count() == 1 && fg.starts_with(g.as_str()))
+                    })
+                    && !(given.len() == fgiven.len() && given == *fgiven)
+            };
+            let candidates: Vec<&Node> = full.iter().filter(fits).map(|(f, _, _)| *f).collect();
+            match candidates.as_slice() {
+                [] => {}
+                [one] => {
+                    let how = if given.is_empty() {
+                        format!("\"{}\" gives only the surname", p.name)
+                    } else {
+                        format!("\"{}\" gives the initials of \"{}\"", p.name, one.name)
+                    };
+                    proposals.push((
+                        p.id.clone(),
+                        one.id.clone(),
+                        format!("{how}, and no other person in this project has that surname"),
+                        Vec::new(),
+                    ));
+                }
+                many => report.unsure.push(Unsure {
+                    node: p.id.clone(),
+                    candidates: many.iter().map(|n| n.id.clone()).collect(),
+                }),
+            }
+        }
+
+        // Organisations: the same name once "Ltd", "plc" and the like are set aside.
+        let orgs: Vec<&Node> = nodes.iter().filter(|n| n.kind == "ORGANISATION").collect();
+        for (i, a) in orgs.iter().enumerate() {
+            for b in &orgs[i + 1..] {
+                let (ca, cb) = (org_core(&a.name), org_core(&b.name));
+                if !ca.is_empty() && ca == cb {
+                    proposals.push((
+                        a.id.clone(),
+                        b.id.clone(),
+                        format!(
+                            "\"{}\" and \"{}\" differ only by a company suffix",
+                            a.name, b.name
+                        ),
+                        Vec::new(),
+                    ));
+                }
+            }
+        }
+
+        let mut done: BTreeSet<(String, String)> = BTreeSet::new();
+        for (from, to, reason, evidence) in proposals {
+            let (x, y) = ordered(&from, &to);
+            if !done.insert((x.to_string(), y.to_string())) {
+                continue;
+            }
+            let joined = self.store.db().tx(|tx| -> Result<bool> {
+                Ok(class_in(tx, &from)?.contains(&to) || undone_reason(tx, &from, &to)?.is_some())
+            })?;
+            if joined {
+                continue;
+            }
+            let deterministic = evidence.is_empty();
+            self.add_edge(NewEdge {
+                from: from.clone(),
+                kind: "SAME_AS".into(),
+                to: to.clone(),
+                reason: Reason::new(reason.clone())?,
+                deterministic,
+                evidence,
+            })?;
+            report.linked.push(SameAs { from, to, reason });
+        }
+        Ok(report)
+    }
+
+    fn node_evidence(&self, id: &NodeId) -> Result<Vec<NewEvidence>> {
+        Ok(self
+            .evidence(&crate::EvidenceOf::Node(id.clone()))?
+            .into_iter()
+            .take(3)
+            .map(|e| NewEvidence {
+                doc_id: e.doc_id,
+                start: e.start,
+                end: e.end,
+                snippet: e.snippet,
+            })
+            .collect())
+    }
+}
+
+/// The ids of a class as a JSON array, for `json_each` in a walk's query.
+pub(crate) fn class_json(class: &[NodeId]) -> Val {
+    Val::Text(
+        serde_json::to_string(&class.iter().map(NodeId::as_str).collect::<Vec<_>>())
+            .unwrap_or_else(|_| "[]".into()),
+    )
+}

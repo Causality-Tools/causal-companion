@@ -356,3 +356,177 @@ fn graph_failures_have_their_words() {
         "A link between two things had no reason, so it was not saved. It was not saved, and is counted among what was dropped."
     );
 }
+
+#[test]
+fn planted_name_variants_are_joined_within_their_kind_and_the_walks_follow_them() {
+    let (_t, s) = project("identity");
+    let g = Graph::new(&s).expect("graph");
+    let helen = g
+        .add_node(
+            NewNode::new("PERSON", "Helen Okafor")
+                .with_alias("the Director")
+                .with_evidence(ev("d1", 0, "Helen Okafor, Director")),
+        )
+        .expect("helen");
+    let ms = g.add_node(NewNode::new("PERSON", "Ms Okafor")).expect("ms");
+    let initial = g
+        .add_node(NewNode::new("PERSON", "H. Okafor"))
+        .expect("initial");
+    let director = g
+        .add_node(NewNode::new("PERSON", "the Director"))
+        .expect("director");
+    let tom = g
+        .add_node(NewNode::new("PERSON", "Tom Pryce"))
+        .expect("tom");
+    let tim = g
+        .add_node(NewNode::new("PERSON", "Tim Pryce"))
+        .expect("tim");
+    let pryce = g
+        .add_node(NewNode::new("PERSON", "Mr Pryce"))
+        .expect("pryce");
+    let org = g
+        .add_node(NewNode::new("ORGANISATION", "Halvey Fitout Ltd"))
+        .expect("org");
+    let org2 = g
+        .add_node(NewNode::new("ORGANISATION", "Halvey Fitout"))
+        .expect("org2");
+    // An event that shares the surname is never joined to a person.
+    let event = g.add_node(NewNode::new("EVENT", "Okafor")).expect("event");
+    let delay = g
+        .add_node(NewNode::new("EVENT", "Postponement").occurred_at("2026-02-24"))
+        .expect("delay");
+    g.add_edge(edge(
+        &ms,
+        "DECIDED",
+        &delay,
+        "the minutes say she decided",
+        vec![ev("d2", 0, "Ms Okafor decided")],
+    ))
+    .expect("decided");
+
+    let report = g.link_identities().expect("link");
+    let mut class = g.identity(&helen).expect("identity");
+    class.sort();
+    let mut want = vec![helen.clone(), ms.clone(), initial.clone(), director.clone()];
+    want.sort();
+    assert_eq!(class, want, "{report:?}");
+    assert!(
+        !g.identity(&event).expect("event").contains(&helen),
+        "never across kinds"
+    );
+    assert_eq!(g.identity(&org).expect("org"), [org2.clone(), org.clone()]);
+    assert_eq!(
+        report.unsure,
+        [Unsure {
+            node: pryce.clone(),
+            candidates: vec![tim.clone(), tom.clone()]
+        }],
+        "two people share the surname: listed, not joined"
+    );
+    let why = g
+        .edge(&ms, "SAME_AS", &helen)
+        .expect("edge")
+        .expect("linked");
+    assert_eq!(
+        why.reason.as_str(),
+        "\"Ms Okafor\" gives only the surname, and no other person in this project has that surname"
+    );
+    let alias = g
+        .edge(&director, "SAME_AS", &helen)
+        .expect("edge")
+        .expect("by alias");
+    assert!(
+        !alias.deterministic && alias.evidence_ids.len() == 1,
+        "an alias link cites its source"
+    );
+
+    // "the Director" resolves to Helen Okafor and reaches the decision made under "Ms Okafor".
+    let r = g.resolve("the Director", 5).expect("resolve");
+    assert_eq!(
+        r.items.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+        [helen.as_str()]
+    );
+    let n = g.neighbourhood(&helen, &["DECIDED"], 10).expect("walk");
+    assert_eq!(n.items.len(), 1);
+    assert_eq!(n.items[0].node.id, delay);
+    assert!(
+        g.neighbourhood(&helen, &[], 10)
+            .expect("all")
+            .items
+            .iter()
+            .all(|x| x.edge.kind != "SAME_AS")
+    );
+    assert_eq!(
+        g.causal_paths(&director, &delay, 2, 5)
+            .expect("paths")
+            .items
+            .len(),
+        1
+    );
+
+    // Across kinds is refused by the type check; an undone link stays undone.
+    let mut across = edge(&helen, "SAME_AS", &event, "same word", vec![]);
+    across.deterministic = true;
+    assert!(matches!(
+        g.add_edge(across),
+        Err(GraphError::SameAsAcrossKinds(_, _))
+    ));
+    assert!(
+        g.undo_same_as(&initial, &helen, "H. Okafor is her brother")
+            .expect("undo")
+    );
+    assert!(!g.identity(&helen).expect("identity").contains(&initial));
+    assert!(
+        g.link_identities().expect("again").linked.is_empty(),
+        "an undone pair is not joined again"
+    );
+    let mut back = edge(&initial, "SAME_AS", &helen, "try again", vec![]);
+    back.deterministic = true;
+    assert!(
+        matches!(g.add_edge(back), Err(GraphError::IdentityUndone(why)) if why == "H. Okafor is her brother")
+    );
+}
+
+#[test]
+fn the_timeline_orders_by_date_and_says_which_dates_come_from_the_document() {
+    let (_t, s) = project("timeline");
+    let g = Graph::new(&s).expect("graph");
+    let stated = g
+        .add_node(NewNode::new("EVENT", "Inspection failed").occurred_at("2026-02-17"))
+        .expect("stated");
+    let inferred = g
+        .add_node(NewNode::new("EVENT", "Storm").date_from_document("2026-02-10"))
+        .expect("inferred");
+    let late = g
+        .add_node(NewNode::new("EVENT", "Cases delivered").date_from_document("2026-03-27"))
+        .expect("late");
+    let t = g.timeline(&TimelineQuery::default(), 10).expect("timeline");
+    assert_eq!(
+        t.items
+            .iter()
+            .map(|n| (n.id.clone(), n.date_inferred))
+            .collect::<Vec<_>>(),
+        [
+            (inferred.clone(), true),
+            (stated.clone(), false),
+            (late.clone(), true)
+        ]
+    );
+    // A date the source states replaces an inferred one; an inferred one never replaces a stated one.
+    g.add_node(NewNode::new("EVENT", "Storm").occurred_at("2026-02-09"))
+        .expect("stated now");
+    g.add_node(NewNode::new("EVENT", "Inspection failed").date_from_document("2026-02-24"))
+        .expect("kept");
+    let t = g.timeline(&TimelineQuery::default(), 10).expect("timeline");
+    assert_eq!(
+        t.items
+            .iter()
+            .map(|n| (n.occurred_at.clone().unwrap_or_default(), n.date_inferred))
+            .collect::<Vec<_>>(),
+        [
+            ("2026-02-09".into(), false),
+            ("2026-02-17".into(), false),
+            ("2026-03-27".into(), true)
+        ]
+    );
+}
