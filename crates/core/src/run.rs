@@ -18,8 +18,8 @@ use cc_catalogue::Catalogued;
 
 use crate::delivery::{Delivery, Dropped, Verification, drop_unsupported, verify};
 use crate::effect::{
-    Answer, Effect, EffectId, EffectResult, Failure, Frame, Meter, Operation, Role, StepRecord,
-    ToolClass, ToolOutput,
+    Answer, Decision, Effect, EffectId, EffectResult, Failure, Frame, Meter, Operation, Question,
+    Role, StepRecord, ToolClass, ToolOutput,
 };
 use crate::error::CoreError;
 use crate::handle::{Handle, HandleBook, HandleKind};
@@ -126,6 +126,74 @@ pub struct RunInput {
     /// The project's case index (the Codex's index text), to orient the run. Never evidence.
     #[serde(default)]
     pub orientation: Option<String>,
+    /// How the task kind is routed (S031). The composition root sets `Off` when the person chose the
+    /// kind themselves.
+    #[serde(default)]
+    pub route: RouteMode,
+}
+
+/// How the run routes its task kind with a System One choice (S031, ADR 0054).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum RouteMode {
+    /// The kind given stands.
+    Off,
+    /// Ask the decision model and record what it would choose, but keep the kind given: a use runs
+    /// like this until its line is calibrated on the person's own corrections.
+    #[default]
+    Shadow,
+    /// Route on the decision when its confidence reaches `line` (thousandths). Below the line the
+    /// planner chooses; with no plan step, the kind given stands.
+    Act { line: u16 },
+}
+
+/// A task kind's key in a decision or a plan.
+pub fn kind_key(kind: TaskKind) -> &'static str {
+    match kind {
+        TaskKind::Answer => "answer",
+        TaskKind::Research => "research",
+        TaskKind::Draft => "draft",
+        TaskKind::General => "general",
+    }
+}
+
+fn kind_from_key(key: &str) -> Option<TaskKind> {
+    match key.trim() {
+        "answer" => Some(TaskKind::Answer),
+        "research" => Some(TaskKind::Research),
+        "draft" => Some(TaskKind::Draft),
+        "general" => Some(TaskKind::General),
+        _ => None,
+    }
+}
+
+/// The routing question: which kind of task is this?
+pub fn route_question() -> Question {
+    let criteria = [
+        (
+            "answer",
+            "A question to answer from what the project holds.",
+        ),
+        (
+            "research",
+            "A research brief: find, read and gather sources, then report.",
+        ),
+        (
+            "draft",
+            "A document to draft or update from the project's material.",
+        ),
+        (
+            "general",
+            "Anything else: a task that needs tools or several steps of work.",
+        ),
+    ];
+    Question::Choice {
+        instructions: "Which kind of task is this?".to_string(),
+        criteria: criteria
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    }
 }
 
 impl RunInput {
@@ -141,6 +209,7 @@ impl RunInput {
             tools: Vec::new(),
             limits: Limits::default(),
             orientation: None,
+            route: RouteMode::default(),
         }
     }
 }
@@ -351,6 +420,12 @@ enum Purpose {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 enum Phase {
+    /// The route step: a System One choice of task kind.
+    Route,
+    AwaitingDecision {
+        id: EffectId,
+        pending: Vec<Effect>,
+    },
     /// The plan step.
     Plan,
     /// Reading the material in parts.
@@ -414,6 +489,10 @@ pub struct Run {
     rounds: u32,
     unreadable: u8,
     repair: Option<Repair>,
+    /// The task kind the run works as, after routing.
+    kind: TaskKind,
+    /// Routing fell below the line: the plan step chooses the kind.
+    planner_routes: bool,
     phase: Phase,
 }
 
@@ -451,14 +530,15 @@ impl Run {
         } else {
             (Vec::new(), cut_into_parts(items, limit))
         };
-        let phase = if input.limits.plan && !input.tools.is_empty() {
-            Phase::Plan
-        } else if !parts.is_empty() {
-            Phase::ReadParts
+        let phase = if input.route != RouteMode::Off {
+            Phase::Route
         } else {
-            Phase::Think
+            after_route(&input, &parts)
         };
+        let kind = input.task.kind;
         Run {
+            kind,
+            planner_routes: false,
             input,
             book,
             ledger,
@@ -543,12 +623,14 @@ impl Run {
             phase @ (Phase::AwaitingModel { .. }
             | Phase::AwaitingTools { .. }
             | Phase::AwaitingAsks { .. }
-            | Phase::AwaitingParts { .. }) => {
+            | Phase::AwaitingParts { .. }
+            | Phase::AwaitingDecision { .. }) => {
                 let pending = match &phase {
                     Phase::AwaitingModel { pending, .. }
                     | Phase::AwaitingTools { pending, .. }
                     | Phase::AwaitingAsks { pending, .. }
-                    | Phase::AwaitingParts { pending, .. } => pending.clone(),
+                    | Phase::AwaitingParts { pending, .. }
+                    | Phase::AwaitingDecision { pending, .. } => pending.clone(),
                     _ => Vec::new(),
                 };
                 self.phase = phase;
@@ -563,6 +645,7 @@ impl Run {
                     return self.over_budget(c);
                 }
                 let effects = match other {
+                    Phase::Route => self.route_step(),
                     Phase::Plan => self.plan_step(),
                     Phase::ReadParts => self.read_parts(),
                     Phase::CallTools { calls } => self.call_tools(calls),
@@ -642,6 +725,76 @@ impl Run {
         out
     }
 
+    /// Operation 3, route: a System One choice over the task kinds, in milliseconds.
+    fn route_step(&mut self) -> Vec<Effect> {
+        self.step += 1;
+        let id = self.next_id();
+        let effects = vec![
+            Effect::Emit(Frame::StepStarted {
+                step: self.step,
+                operation: Operation::Route,
+                role: None,
+                words: Operation::Route.words().to_string(),
+            }),
+            Effect::Decide {
+                id,
+                state: self.input.task.text.clone(),
+                question: route_question(),
+            },
+        ];
+        let effects = self.with_records(effects);
+        self.phase = Phase::AwaitingDecision {
+            id,
+            pending: effects.clone(),
+        };
+        effects
+    }
+
+    /// Routes on a decision: past the line it picks the kind; in shadow it only records what it would
+    /// have picked; below the line, or with no answer, the planner or the kind given decides. The
+    /// decision and its probabilities are a work-graph step either way.
+    fn routed(&mut self, decision: Decision) {
+        let given = self.input.task.kind;
+        let chosen = match &decision {
+            Decision::Choice {
+                choice, confidence, ..
+            } => kind_from_key(choice).map(|k| (k, *confidence)),
+            _ => None,
+        };
+        let plan_step = self.input.limits.plan && !self.input.tools.is_empty();
+        let what = match &decision {
+            Decision::Choice { .. } => format!("System One {}", decision.words()),
+            _ => decision.words(),
+        };
+        let fallback = if plan_step {
+            "the planner chooses".to_string()
+        } else {
+            format!("the kind given stands ({})", kind_key(given))
+        };
+        let reason = match (self.input.route, chosen) {
+            (RouteMode::Act { line }, Some((kind, confidence))) if confidence >= line => {
+                self.kind = kind;
+                format!("{what}: routed as {}", kind_key(kind))
+            }
+            (RouteMode::Act { .. }, chosen) => {
+                self.planner_routes = plan_step;
+                if chosen.is_some() {
+                    format!("{what}: below the line, so {fallback}")
+                } else {
+                    format!("{what}, so {fallback}")
+                }
+            }
+            (RouteMode::Shadow, _) => format!(
+                "shadow: {what}; the kind given stands ({})",
+                kind_key(given)
+            ),
+            (RouteMode::Off, _) => format!("the kind given stands ({})", kind_key(given)),
+        };
+        let mut record = StepRecord::new(self.step, Operation::Route, None, &reason);
+        record.decision = Some(decision);
+        self.records.push(record);
+    }
+
     fn plan_step(&mut self) -> Vec<Effect> {
         self.step += 1;
         self.model_step = self.step;
@@ -672,7 +825,7 @@ impl Run {
                 role: Role::Planner,
                 system: PLAN_SYSTEM.to_string(),
                 prompt: p,
-                schema: Some(plan_schema(&self.input.tools)),
+                schema: Some(plan_schema(&self.input.tools, self.planner_routes)),
             },
         ];
         let effects = self.with_records(effects);
@@ -754,7 +907,7 @@ impl Run {
                 self.reason("what the task rests on has been read"),
             ),
         };
-        let system = match self.input.task.kind {
+        let system = match self.kind {
             TaskKind::Draft => DRAFT_SYSTEM,
             TaskKind::Answer | TaskKind::Research | TaskKind::General => ANSWER_SYSTEM,
         };
@@ -775,11 +928,7 @@ impl Run {
                 role: Role::Planner,
                 system: system.to_string(),
                 prompt,
-                schema: Some(turn_schema(
-                    self.input.task.kind,
-                    &self.input.tools,
-                    may_call,
-                )),
+                schema: Some(turn_schema(self.kind, &self.input.tools, may_call)),
             },
         ];
         let effects = self.with_records(effects);
@@ -931,6 +1080,24 @@ impl Run {
             self.spent.add(r.meter());
         }
         match std::mem::replace(&mut self.phase, Phase::Think) {
+            Phase::AwaitingDecision { id, .. } => {
+                let decision = results.into_iter().find_map(|r| match r {
+                    EffectResult::Decided { id: got, decision } if got == id => Some(decision),
+                    EffectResult::Failed { id: got, failure } if got == id => {
+                        Some(Decision::Failed {
+                            words: failure.message,
+                        })
+                    }
+                    _ => None,
+                });
+                match decision {
+                    Some(d) => {
+                        self.routed(d);
+                        self.phase = after_route(&self.input, &self.parts);
+                    }
+                    None => self.phase = failed(CoreError::MissingResult { effect: id.0 }),
+                }
+            }
             Phase::AwaitingModel { model, purpose, .. } => {
                 let reply = results.into_iter().find(|r| r.id() == model);
                 self.phase = match (reply, purpose) {
@@ -1072,6 +1239,15 @@ impl Run {
     fn read_plan(&mut self, text: &str) -> Phase {
         match parse_plan(text) {
             Ok(plan) => {
+                if self.planner_routes
+                    && let Some(kind) = plan.kind
+                {
+                    self.kind = kind;
+                    let mut record =
+                        StepRecord::new(self.step, Operation::Route, Some(Role::Planner), "");
+                    record.reason = format!("the planner chose {}", kind_key(kind));
+                    self.records.push(record);
+                }
                 self.plan = Some(plan);
                 self.planned = true;
                 self.unreadable = 0;
@@ -1114,7 +1290,7 @@ impl Run {
 
     fn read_reply(&mut self, text: &str) -> Phase {
         let may_call = self.may_call();
-        match parse_reply(text, self.input.task.kind, may_call) {
+        match parse_reply(text, self.kind, may_call) {
             Ok(Reply::Deliver(delivery)) => {
                 self.unreadable = 0;
                 let verification = verify(&delivery, &self.ledger);
@@ -1303,11 +1479,23 @@ impl Run {
         } else if !self.input.tools.is_empty() {
             p.push_str(&format!(
                 "No more tool calls: write {} now from what you have.\n",
-                delivery_step(self.input.task.kind)
+                delivery_step(self.kind)
             ));
         }
         p.push_str(&self.input.budget.left_in_words(&self.spent));
         p
+    }
+}
+
+/// The phase after routing: the plan step when the run has tools, then reading in parts, then
+/// thinking.
+fn after_route(input: &RunInput, parts: &[Part]) -> Phase {
+    if input.limits.plan && !input.tools.is_empty() {
+        Phase::Plan
+    } else if !parts.is_empty() {
+        Phase::ReadParts
+    } else {
+        Phase::Think
     }
 }
 

@@ -1,6 +1,8 @@
 //! What the core asks the host to do (effects), what the host hands back (effect results), the frames
 //! the window's step list shows and the step records the work graph keeps.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -71,6 +73,91 @@ impl ToolClass {
     }
 }
 
+/// A System One question (Product/Models/In-App-Models.md, The interface).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Question {
+    /// Pick one option; `criteria` maps each option's key to what it means.
+    Choice {
+        instructions: String,
+        criteria: BTreeMap<String, String>,
+    },
+}
+
+/// A System One answer. Probabilities and confidence are in thousandths, so a decision is exact and
+/// replays byte for byte; confidence is `1 - H(p) / ln N`, how peaked the answer is, not how often it
+/// is right.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "decision", rename_all = "snake_case")]
+pub enum Decision {
+    Choice {
+        choice: String,
+        probabilities: BTreeMap<String, u16>,
+        confidence: u16,
+    },
+    /// The state was longer than the model reads: nothing was cut, and the use takes its slower path.
+    TooLong,
+    /// No decision model is present.
+    Absent,
+    /// The decision model failed, in its words.
+    Failed { words: String },
+}
+
+/// A probability or confidence from 0 to 1 as thousandths, clamped.
+pub fn permille(p: f64) -> u16 {
+    if p.is_nan() {
+        return 0;
+    }
+    let t = (p.clamp(0.0, 1.0) * 1000.0).round();
+    if t >= 1000.0 { 1000 } else { t as u16 }
+}
+
+impl Decision {
+    /// A choice from a decision model's answer, its probabilities and confidence taken to thousandths.
+    pub fn choice<'a>(
+        choice: &str,
+        probabilities: impl IntoIterator<Item = (&'a String, &'a f64)>,
+        confidence: f64,
+    ) -> Decision {
+        Decision::Choice {
+            choice: choice.to_string(),
+            probabilities: probabilities
+                .into_iter()
+                .map(|(k, p)| (k.clone(), permille(*p)))
+                .collect(),
+            confidence: permille(confidence),
+        }
+    }
+
+    /// The decision in a line of plain words, for the work graph and the step list.
+    pub fn words(&self) -> String {
+        match self {
+            Decision::Choice {
+                choice,
+                probabilities,
+                confidence,
+            } => {
+                let probs: Vec<String> = probabilities
+                    .iter()
+                    .map(|(k, p)| format!("{k} {}", thousandths(*p)))
+                    .collect();
+                format!(
+                    "chose {choice} with confidence {} ({})",
+                    thousandths(*confidence),
+                    probs.join(", ")
+                )
+            }
+            Decision::TooLong => "the task was too long for the decision model".to_string(),
+            Decision::Absent => "no decision model is present".to_string(),
+            Decision::Failed { words } => format!("the decision model failed: {words}"),
+        }
+    }
+}
+
+fn thousandths(p: u16) -> String {
+    format!("{}.{:03}", p / 1000, p % 1000)
+}
+
 /// Names one model or tool effect within a run, so its result can be fed back to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -96,6 +183,12 @@ pub enum Effect {
         args: Value,
         approval: Option<EffectId>,
     },
+    /// A System One question about `state`, answered in the app in milliseconds.
+    Decide {
+        id: EffectId,
+        state: String,
+        question: Question,
+    },
     /// Asks the person before a tool whose class asks: an approval card, or for class C the native
     /// dialog. The run waits for the answer.
     Ask {
@@ -115,9 +208,10 @@ impl Effect {
     /// The id a result must carry, for the effects that have one.
     pub fn id(&self) -> Option<EffectId> {
         match self {
-            Effect::Model { id, .. } | Effect::Tool { id, .. } | Effect::Ask { id, .. } => {
-                Some(*id)
-            }
+            Effect::Model { id, .. }
+            | Effect::Tool { id, .. }
+            | Effect::Ask { id, .. }
+            | Effect::Decide { id, .. } => Some(*id),
             Effect::Emit(_) | Effect::Record(_) => None,
         }
     }
@@ -203,6 +297,11 @@ pub enum EffectResult {
         id: EffectId,
         answer: Answer,
     },
+    /// A decision model's answer.
+    Decided {
+        id: EffectId,
+        decision: Decision,
+    },
 }
 
 /// The answer to an ask. The signed approval itself stays with the host, which hands it to the tool.
@@ -223,7 +322,8 @@ impl EffectResult {
             EffectResult::Model { id, .. }
             | EffectResult::Tool { id, .. }
             | EffectResult::Failed { id, .. }
-            | EffectResult::Asked { id, .. } => *id,
+            | EffectResult::Asked { id, .. }
+            | EffectResult::Decided { id, .. } => *id,
         }
     }
 
@@ -232,7 +332,9 @@ impl EffectResult {
         match self {
             EffectResult::Model { reply, .. } => reply.meter,
             EffectResult::Tool { output, .. } => output.meter,
-            EffectResult::Failed { .. } | EffectResult::Asked { .. } => Meter::default(),
+            EffectResult::Failed { .. }
+            | EffectResult::Asked { .. }
+            | EffectResult::Decided { .. } => Meter::default(),
         }
     }
 }
@@ -292,6 +394,9 @@ pub struct StepRecord {
     pub reason: String,
     /// What the step used (`USED` edges): nodes, edges and evidence it was shown or cited.
     pub used: Vec<Handle>,
+    /// For a decision step, the System One answer with its probabilities.
+    #[serde(default)]
+    pub decision: Option<Decision>,
 }
 
 /// The reason recorded when none was given.
@@ -311,6 +416,7 @@ impl StepRecord {
             after: step.checked_sub(1).filter(|s| *s > 0),
             reason,
             used: Vec::new(),
+            decision: None,
         }
     }
 }

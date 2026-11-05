@@ -44,7 +44,8 @@ fn model_prompts(log: &RunLog) -> Vec<(Role, String)> {
 #[test]
 fn three_parts_are_read_side_by_side_and_the_fact_in_the_last_is_found() {
     let log = drive(input(), &[PART_1, PART_2, PART_3, ANSWER]);
-    let first = &log.turns[0].effects;
+    // Turn 0 routes (in shadow); turn 1 reads.
+    let first = &log.turns[1].effects;
     let readers = first
         .iter()
         .filter(|e| {

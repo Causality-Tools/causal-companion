@@ -213,6 +213,7 @@ fn the_loop_streams_its_steps_and_records_each_calls_reason() {
     assert_eq!(
         started,
         [
+            "Choosing how to work",
             "Planning",
             "Looking into it",
             "Using resolve",

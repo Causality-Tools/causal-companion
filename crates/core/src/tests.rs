@@ -31,6 +31,7 @@ fn input(kind: TaskKind) -> RunInput {
         tools: vec![],
         limits: Limits::default(),
         orientation: None,
+        route: RouteMode::Off,
     }
 }
 
@@ -100,6 +101,10 @@ fn drive_full(
                         Effect::Ask { id, tool, .. } => Some(EffectResult::Asked {
                             id: *id,
                             answer: ask(tool),
+                        }),
+                        Effect::Decide { id, .. } => Some(EffectResult::Decided {
+                            id: *id,
+                            decision: Decision::Absent,
                         }),
                         Effect::Emit(_) | Effect::Record(_) => None,
                     })
@@ -290,4 +295,5 @@ fn a_step_with_no_reason_records_no_reason_given() {
 
 mod approvals;
 mod parts;
+mod route;
 mod tool_loop;

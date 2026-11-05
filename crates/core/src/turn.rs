@@ -264,12 +264,15 @@ pub struct Plan {
     pub look_for: Vec<String>,
     /// The tools it means to use.
     pub tools: Vec<String>,
+    /// The task kind, when routing left the choice to the planner.
+    #[serde(default)]
+    pub kind: Option<TaskKind>,
 }
 
-/// The schema of the plan step.
-pub fn plan_schema(tools: &[ToolOffer]) -> Value {
+/// The schema of the plan step; with `choose_kind`, the plan also picks the task kind.
+pub fn plan_schema(tools: &[ToolOffer], choose_kind: bool) -> Value {
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
-    json!({
+    let mut schema = json!({
         "type": "object",
         "properties": {
             "approach": { "type": "string" },
@@ -278,7 +281,13 @@ pub fn plan_schema(tools: &[ToolOffer]) -> Value {
         },
         "required": ["approach", "look_for", "tools"],
         "additionalProperties": false
-    })
+    });
+    if choose_kind {
+        schema["properties"]["kind"] =
+            json!({ "type": "string", "enum": ["answer", "research", "draft", "general"] });
+        schema["required"] = json!(["approach", "look_for", "tools", "kind"]);
+    }
+    schema
 }
 
 pub(crate) fn parse_plan(text: &str) -> Result<Plan, String> {

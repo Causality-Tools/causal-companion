@@ -105,6 +105,7 @@ impl Performer for Scripted {
 
 fn input() -> RunInput {
     let mut i = RunInput::new(TaskKind::Answer, "What led to the delay?");
+    i.route = cc_core::RouteMode::Off;
     i.material = vec![Material {
         kind: HandleKind::Evidence,
         key: "doc-1:10-40".into(),
@@ -548,5 +549,80 @@ fn a_refused_call_does_not_run_and_the_run_goes_on() {
     assert!(p.ran.lock().map(|r| r.is_empty()).unwrap_or(false));
     assert!(
         matches!(outcome, Outcome::Delivered { ref verification, .. } if verification.verified)
+    );
+}
+
+/// A decision model that routes every task as a draft, sure of it.
+struct Router(Scripted);
+
+impl Performer for Router {
+    async fn model(&self, call: ModelCall, tokens: TokenSink<'_>) -> Result<ModelReply, Failure> {
+        self.0.model(call, tokens).await
+    }
+
+    async fn tool(
+        &self,
+        call: ToolCall,
+        book: &HandleBook,
+        approval: Option<&Approval>,
+    ) -> Result<ToolResult, Failure> {
+        self.0.tool(call, book, approval).await
+    }
+
+    async fn decide(&self, _state: &str, question: &cc_core::Question) -> cc_core::Decision {
+        let cc_core::Question::Choice { criteria, .. } = question;
+        let p: std::collections::BTreeMap<String, f64> = criteria
+            .keys()
+            .map(|k| (k.clone(), if k == "draft" { 0.97 } else { 0.01 }))
+            .collect();
+        cc_core::Decision::choice("draft", &p, 0.9)
+    }
+
+    fn record(&self, step: &StepRecord) -> Result<(), Failure> {
+        self.0.record(step)
+    }
+}
+
+const DRAFT: &str = r#"{"title":"The delay","sections":[{"heading":"Cause","claims":[{"text":"The supplier missed the delivery.","cites":["ev_1"]}]}],"caveats":[]}"#;
+
+#[test]
+fn the_host_routes_through_the_performers_decision_model() {
+    let mut i = input();
+    i.route = cc_core::RouteMode::Act { line: 800 };
+    let p = Router(Scripted::new(vec![Ok(DRAFT.into())]));
+    let outcome = block_on(Host::new().run(i, &p, |_f| {}, &Cancel::new()));
+    assert!(matches!(
+        outcome,
+        Outcome::Delivered {
+            delivery: cc_core::Delivery::Document { .. },
+            ..
+        }
+    ));
+    let records = p.0.records.lock().map(|r| r.clone()).unwrap_or_default();
+    assert!(
+        records
+            .iter()
+            .any(|r| r.operation == cc_core::Operation::Route
+                && r.reason.ends_with("routed as draft"))
+    );
+}
+
+#[test]
+fn with_no_decision_model_the_run_falls_back_to_the_kind_given() {
+    let mut i = input();
+    i.route = cc_core::RouteMode::Act { line: 800 };
+    let p = Scripted::new(vec![Ok(GOOD.into())]);
+    let (outcome, _, _) = run(&p, i, &Cancel::new());
+    assert!(matches!(
+        outcome,
+        Outcome::Delivered {
+            delivery: cc_core::Delivery::Answer { .. },
+            ..
+        }
+    ));
+    let records = p.records.lock().map(|r| r.clone()).unwrap_or_default();
+    assert_eq!(
+        records[0].reason,
+        "no decision model is present, so the kind given stands (answer)"
     );
 }

@@ -25,7 +25,7 @@ use std::time::Instant;
 
 use cc_approvals::{Approval, ApprovalClass, ApprovalError, CallHash};
 use cc_catalogue::Catalogued;
-use cc_core::{Answer, ToolClass};
+use cc_core::{Answer, Decision, Question, ToolClass};
 use cc_core::{
     Ceiling, Effect, EffectId, EffectResult, Failure, Frame, HandleBook, Meter, ModelReply, Next,
     Outcome, Role, Run, RunInput, RunLog, StepRecord, Turn,
@@ -214,6 +214,14 @@ pub trait Performer {
         async { Asked::NoApprover }
     }
 
+    /// Answers a System One question about `state`, through the composition root's decision model
+    /// (`cc_models::DecisionModel`; `cc_core::Decision::choice` takes its answer to thousandths).
+    /// With no decision model the answer is [`Decision::Absent`], and the run falls back.
+    fn decide(&self, state: &str, question: &Question) -> impl Future<Output = Decision> + Send {
+        let _ = (state, question);
+        async { Decision::Absent }
+    }
+
     /// Keeps a work-graph step. A failure to keep it ends the run: nothing is lost silently.
     fn record(&self, step: &StepRecord) -> Result<(), Failure>;
 }
@@ -350,11 +358,16 @@ impl Host {
                         });
                         calls.push(effect);
                     }
-                    Effect::Model { .. } | Effect::Ask { .. } => calls.push(effect),
+                    Effect::Model { .. } | Effect::Ask { .. } | Effect::Decide { .. } => {
+                        calls.push(effect)
+                    }
                 }
                 if !matches!(
                     effect,
-                    Effect::Tool { .. } | Effect::Model { .. } | Effect::Ask { .. }
+                    Effect::Tool { .. }
+                        | Effect::Model { .. }
+                        | Effect::Ask { .. }
+                        | Effect::Decide { .. }
                 ) {
                     done += 1;
                 }
@@ -536,6 +549,19 @@ where
                         answer: Answer::Unattended,
                     }),
                 }
+            }))
+        }
+        Effect::Decide {
+            id,
+            state,
+            question,
+        } => {
+            let id = *id;
+            Some(Box::pin(async move {
+                done(EffectResult::Decided {
+                    id,
+                    decision: performer.decide(state, question).await,
+                })
             }))
         }
         Effect::Emit(_) | Effect::Record(_) => None,
