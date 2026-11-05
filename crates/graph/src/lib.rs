@@ -9,9 +9,14 @@
 //!
 //! Specified on the Causal Companion wiki: Product/Knowledge/Causal-Graph.md, Product/Code-Layout.md.
 
+mod events;
 mod identity;
 mod ontology;
 
+pub use events::{
+    DEFAULT_LINE, DEFAULT_PAIR_CAP, EVENT_QUESTION, EventIdentityReport, EventPair, Judgement,
+    UnsurePair,
+};
 pub use identity::{IdentityReport, SameAs, Unsure};
 pub use ontology::{BASE_EDGES, BASE_TYPES, Ontology, OverlayError};
 
@@ -79,6 +84,14 @@ pub const MIGRATIONS: Migrations = (
             b TEXT NOT NULL,
             reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
             undone_at TEXT NOT NULL DEFAULT (datetime('now')),
+            PRIMARY KEY (a, b)
+        );",
+        "CREATE TABLE graph_identity_judged (
+            a TEXT NOT NULL,
+            b TEXT NOT NULL,
+            same INTEGER NOT NULL CHECK (same IN (0, 1)),
+            confidence REAL NOT NULL CHECK (confidence >= 0 AND confidence <= 1),
+            judged_at TEXT NOT NULL DEFAULT (datetime('now')),
             PRIMARY KEY (a, b)
         );",
     ],

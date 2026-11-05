@@ -562,3 +562,163 @@ fn a_documents_facts_are_the_nodes_and_edges_citing_it() {
         DocumentFacts::default()
     );
 }
+
+/// Four tellings of one postponement, a café decision by the same person, and a storm.
+fn tellings(g: &Graph<'_>) -> (Vec<NodeId>, NodeId) {
+    let helen = g
+        .add_node(NewNode::new("PERSON", "Helen Okafor"))
+        .expect("helen");
+    let mut posts = Vec::new();
+    for (i, name) in [
+        "postponement of the opening of the exhibition",
+        "postponement of the exhibition",
+        "postponed opening to 16 May",
+        "decision to postpone the launch",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let id = g
+            .add_node(NewNode::new("EVENT", *name).with_evidence(ev(&format!("d{i}"), 0, name)))
+            .expect("event");
+        g.add_edge(edge(
+            &helen,
+            "DECIDED",
+            &id,
+            "she decided",
+            vec![ev(&format!("d{i}"), 30, "decided")],
+        ))
+        .expect("decided");
+        posts.push(id);
+    }
+    let cafe = g
+        .add_node(
+            NewNode::new("EVENT", "reopening of the harbour cafe put back")
+                .with_evidence(ev("c", 0, "put back")),
+        )
+        .expect("cafe");
+    g.add_edge(edge(
+        &helen,
+        "DECIDED",
+        &cafe,
+        "she decided",
+        vec![ev("c", 9, "I have decided")],
+    ))
+    .expect("cafe decided");
+    g.add_node(NewNode::new("EVENT", "severe storm").with_evidence(ev("s", 0, "storm")))
+        .expect("storm");
+    (posts, cafe)
+}
+
+#[tokio::test]
+async fn the_same_event_told_four_times_is_joined_and_the_cafe_stays_apart() {
+    let (_t, s) = project("events");
+    let g = Graph::new(&s).expect("graph");
+    let (posts, cafe) = tellings(&g);
+    let asked = std::cell::Cell::new(0);
+    // A scripted judge: postponements are one event; anything with the café is not; the rest unsure.
+    let judge =
+        async |q: &str, a: &str, b: &str| -> std::result::Result<Judgement, cc_catalogue::Entry> {
+            asked.set(asked.get() + 1);
+            assert!(q.contains("same real event"));
+            let post = |s: &str| s.contains("postpone");
+            Ok(if post(a) && post(b) {
+                Judgement {
+                    same: true,
+                    confidence: 0.95,
+                }
+            } else if a.contains("cafe") || b.contains("cafe") {
+                Judgement {
+                    same: false,
+                    confidence: 0.9,
+                }
+            } else {
+                Judgement {
+                    same: false,
+                    confidence: 0.55,
+                }
+            })
+        };
+    let pairs = g.event_pairs(DEFAULT_PAIR_CAP).expect("pairs");
+    assert!(pairs.iter().all(|p| p.a != p.b));
+    assert!(
+        pairs[0].a_summary.contains("decided by: Helen Okafor"),
+        "{}",
+        pairs[0].a_summary
+    );
+    let r = g
+        .join_events(&judge, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    let class = g.identity(&posts[0]).expect("identity");
+    assert_eq!(class.len(), 4, "{r:?}");
+    assert!(posts.iter().all(|p| class.contains(p)));
+    assert!(!class.contains(&cafe), "the café decision stays apart");
+    let link = g
+        .edge(&r.linked[0].from, "SAME_AS", &r.linked[0].to)
+        .expect("edge")
+        .expect("there");
+    assert!(link.reason.as_str().starts_with("judged the same event: "));
+    assert_eq!(link.evidence_ids.len(), 2, "both sources cited");
+    assert!(r.linked.len() <= 3, "a pair already joined is not asked");
+
+    // Again: every pair was judged or joined, so nothing is asked; an undone link is never remade.
+    let before = asked.get();
+    let again = g
+        .join_events(&judge, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("again");
+    assert_eq!((again.judged, asked.get()), (0, before));
+    let (x, y) = (r.linked[0].from.clone(), r.linked[0].to.clone());
+    assert!(
+        g.undo_same_as(&x, &y, "two different meetings")
+            .expect("undo")
+    );
+    g.join_events(&judge, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("after undo");
+    assert!(
+        !g.identity(&x).expect("identity").contains(&y),
+        "an undone pair is never rejoined"
+    );
+}
+
+#[tokio::test]
+async fn an_unsure_judgement_is_listed_and_a_failed_one_is_asked_again() {
+    let (_t, s) = project("events-unsure");
+    let g = Graph::new(&s).expect("graph");
+    let (posts, _) = tellings(&g);
+    let unsure =
+        async |_: &str, _: &str, _: &str| -> std::result::Result<Judgement, cc_catalogue::Entry> {
+            Ok(Judgement {
+                same: true,
+                confidence: 0.6,
+            })
+        };
+    let r = g.join_events(&unsure, DEFAULT_LINE, 2).await.expect("join");
+    assert_eq!(
+        (r.candidates, r.judged, r.linked.len(), r.unsure.len()),
+        (2, 2, 0, 2)
+    );
+    assert_eq!(g.identity(&posts[0]).expect("identity").len(), 1);
+    let failing =
+        async |_: &str, _: &str, _: &str| -> std::result::Result<Judgement, cc_catalogue::Entry> {
+            Err(cc_catalogue::Entry::new(
+                "models/x",
+                "The model could not be reached.",
+                "Try again.",
+            ))
+        };
+    let waiting = g.event_pairs(DEFAULT_PAIR_CAP).expect("pairs").len();
+    let r = g
+        .join_events(&failing, DEFAULT_LINE, 1)
+        .await
+        .expect("join");
+    assert_eq!(r.failures.len(), 1);
+    assert!(r.failures[0].ends_with("The model could not be reached."));
+    assert_eq!(
+        g.event_pairs(DEFAULT_PAIR_CAP).expect("pairs").len(),
+        waiting,
+        "a pair the judge could not answer is asked again"
+    );
+}
