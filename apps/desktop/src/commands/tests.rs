@@ -473,3 +473,15 @@ async fn a_map_cancelled_after_one_file_stops_before_the_second_and_says_what_it
     let listed = list_projects(&core).await.expect("list").remove(0);
     assert_eq!(listed.documents, 1);
 }
+
+#[test]
+fn a_map_note_names_what_was_left_out_in_words_not_codes() {
+    assert_eq!(
+        drop_note("dangling-end", 3),
+        "A link to something the passage never named: 3 left out."
+    );
+    assert_eq!(
+        drop_note("quote-not-found", 1),
+        "A quote not found in the document: 1 left out."
+    );
+}

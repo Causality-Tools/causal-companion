@@ -132,6 +132,34 @@ fn a_drop_has_its_words() {
 }
 
 #[test]
+fn every_drop_reads_as_words_never_as_its_key() {
+    assert_eq!(
+        drop_words("dangling-end"),
+        "a link to something the passage never named"
+    );
+    assert_eq!(
+        drop_words("quote-not-found"),
+        "a quote not found in the document"
+    );
+    assert_eq!(
+        drop_words("alias-not-found"),
+        "another name not found in the document"
+    );
+    assert_eq!(drop_words("duplicate"), "the same item given twice");
+    assert_eq!(drop_words("self-loop"), "a link from something to itself");
+    assert_eq!(drop_words("refused-by-graph"), "an item the map refused");
+    assert_eq!(
+        drop_words("no-such-key"),
+        "an item left out for another reason"
+    );
+    for r in DropReason::every() {
+        let w = r.words();
+        assert_eq!(drop_words(r.key()), w);
+        assert!(!w.contains('-') && !w.contains('_'), "{w} reads as a code");
+    }
+}
+
+#[test]
 fn aliases_found_in_the_passage_are_kept_and_others_dropped_and_counted() {
     let raw = r#"{"entities": [{"type": "PERSON", "name": "Ada Byron", "quote": "Ada Byron",
         "aliases": ["the Director", "Ms Byron", "ada byron"]}], "relations": []}"#;

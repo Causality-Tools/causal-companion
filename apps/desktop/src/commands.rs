@@ -279,7 +279,7 @@ pub async fn map_project(
                 if let cc_app::Joining::Ran(j) = &ran.joining {
                     notes.extend(j.failures.iter().map(|f| format!("A pair of events was not judged: {f}")));
                 }
-                notes.extend(x.drops.iter().map(|(why, n)| format!("Dropped {n}: {why}.")));
+                notes.extend(x.drops.iter().map(|(key, n)| drop_note(key, *n)));
                 notes.extend(x.failures.iter().map(|f| {
                     let doc = paths.get(&f.doc_id).unwrap_or(&f.doc_id);
                     format!("A part of {doc} (characters {} to {}) was not extracted: {} It is tried again next time.", f.start, f.end, f.why)
@@ -307,6 +307,17 @@ pub async fn map_project(
         Ok(last)
     })
     .await
+}
+
+/// One map note for the items extraction left out for one reason, in the person's words.
+fn drop_note(key: &str, n: usize) -> String {
+    let words = cc_app::drop_words(key);
+    let mut first = words.chars();
+    let words = first
+        .next()
+        .map(|c| c.to_uppercase().chain(first).collect::<String>())
+        .unwrap_or_default();
+    format!("{words}: {n} left out.")
 }
 
 fn host_view(r: HostReport) -> HostView {

@@ -139,6 +139,48 @@ impl DropReason {
             DropReason::AliasNotFound => "alias-not-found",
         }
     }
+
+    /// What one dropped item was, in plain words for the person: a noun phrase that reads after a
+    /// count ("3 left out: a quote not found in the document").
+    pub fn words(&self) -> &'static str {
+        match self {
+            DropReason::NotTheSchema => "an item not in the shape asked for",
+            DropReason::TypeNotAllowed(_) => "an item of a type this project does not use",
+            DropReason::EmptyName => "a thing without a name",
+            DropReason::EmptyReason => "a link with no reason given",
+            DropReason::QuoteNotFound => "a quote not found in the document",
+            DropReason::DanglingEnd(_) => "a link to something the passage never named",
+            DropReason::SelfLoop => "a link from something to itself",
+            DropReason::Duplicate => "the same item given twice",
+            DropReason::RefusedByGraph(_) => "an item the map refused",
+            DropReason::AliasNotFound => "another name not found in the document",
+        }
+    }
+
+    /// One of each reason, for looking words up by key.
+    fn every() -> [DropReason; 10] {
+        [
+            DropReason::NotTheSchema,
+            DropReason::TypeNotAllowed(String::new()),
+            DropReason::EmptyName,
+            DropReason::EmptyReason,
+            DropReason::QuoteNotFound,
+            DropReason::DanglingEnd(String::new()),
+            DropReason::SelfLoop,
+            DropReason::Duplicate,
+            DropReason::RefusedByGraph(String::new()),
+            DropReason::AliasNotFound,
+        ]
+    }
+}
+
+/// The person's words for a drop counted under `key` ([`DropReason::key`]); reports count drops by
+/// key, so this is how they are shown.
+pub fn drop_words(key: &str) -> &'static str {
+    DropReason::every()
+        .iter()
+        .find(|r| r.key() == key)
+        .map_or("an item left out for another reason", DropReason::words)
 }
 
 impl Catalogued for DropReason {

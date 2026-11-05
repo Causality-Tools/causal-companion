@@ -665,7 +665,7 @@ impl Line {
                 if dropped > 0 {
                     let why: Vec<String> = drops
                         .iter()
-                        .map(|(k, v)| format!("{v} {}", drop_words(k)))
+                        .map(|(k, v)| format!("{} ({v})", cc_app::drop_words(k)))
                         .collect();
                     s.push_str(&format!("; {dropped} left out: {}", why.join(", ")));
                 }
@@ -815,22 +815,6 @@ struct EvalRow {
     file: String,
     /// `covered`, `not_covered`, `file_not_read` or `quote_not_found`.
     state: &'static str,
-}
-
-/// What a dropped extraction item was, by its key.
-fn drop_words(key: &str) -> &'static str {
-    match key {
-        "not-the-schema" => "not in the shape asked for",
-        "type-not-allowed" => "of a type this project does not use",
-        "empty-name" => "without a name",
-        "empty-reason" => "links with no reason",
-        "quote-not-found" => "quoting words not in the document",
-        "dangling-end" => "links to something not recorded",
-        "self-loop" => "links to themselves",
-        "duplicate" => "given twice",
-        "refused-by-graph" => "refused by the map",
-        _ => "for another reason",
-    }
 }
 
 fn frame_words(frame: &Frame, model: Option<&str>) -> String {

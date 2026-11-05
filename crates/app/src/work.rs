@@ -403,7 +403,11 @@ impl App {
                     path: doc.path.clone(),
                     nodes_written: usize::try_from(r.nodes_added).unwrap_or(0),
                     links_written: usize::try_from(r.edges_added).unwrap_or(0),
-                    dropped: r.drops.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+                    dropped: r
+                        .drops
+                        .iter()
+                        .map(|(k, v)| (cc_extract::drop_words(k).to_string(), *v))
+                        .collect(),
                 });
             }
             absorb(&mut report, r);

@@ -616,6 +616,8 @@ pub fn folder(store: &ProjectStore) -> Result<Option<PathBuf>> {
 }
 
 pub(crate) mod work;
+/// A drop's words by its key, for the roots that show an extraction report.
+pub use cc_extract::drop_words;
 pub use work::{
     AnswerReport, Asked, Citation, CitedClaim, Drafted, EXTRACT_CTX, ExtractStep, Extraction,
     ExtractionRan, JoinedEvents, Joining, Routed, Routes, SYSTEM_ONE_MODEL, answer_draft, book_of,

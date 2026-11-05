@@ -952,3 +952,22 @@ fn with_a_system_one_host_map_says_how_many_same_events_were_joined() {
         )
     );
 }
+
+#[test]
+fn harness_map_says_what_was_left_out_in_words_not_codes() {
+    let mut drops = std::collections::BTreeMap::new();
+    drops.insert("alias-not-found".to_string(), 1);
+    drops.insert("dangling-end".to_string(), 2);
+    let line = Line::Extracted {
+        parts_done: 3,
+        parts_skipped: 0,
+        nodes: 4,
+        edges: 2,
+        merged: 0,
+        drops,
+    };
+    assert_eq!(
+        line.plain(),
+        "Extracted 3 parts: 4 things and 2 links added, 0 links merged; 3 left out: another name not found in the document (1), a link to something the passage never named (2)."
+    );
+}
