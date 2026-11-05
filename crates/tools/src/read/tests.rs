@@ -703,3 +703,74 @@ fn a_long_walk_is_paged_and_each_page_shows_only_what_it_names() {
     );
     assert!(rendered.starts_with("N1 \"Ada Byron\""), "{rendered}");
 }
+
+const LISTS: &str = "Steps agreed:\n1. Order new cases from the glass laminator.\n2. Book the re-inspection.\n\
+- Ask the conservator to start early.\n•\n\
+5. The storm of 9 February damaged the stairwell emergency lighting circuit. It rained.\n\
+The fire doors failed their inspection on 17 February because both closers were too weak to pull the doors shut. \
+The storm of 9 February contributed to the delay by damaging the stairwell emergency lighting circuit before it could be commissioned.\n";
+
+fn with_lists(name: &str) -> Fixture {
+    let mut fx = fixture(name);
+    write(fx._folder.path(), "lists.md", LISTS);
+    cc_ingest::map_folder(fx._folder.path(), &fx.store, |_| {}).expect("remap");
+    fx.keys.push(cc_ingest::doc_id("lists.md"));
+    fx
+}
+
+#[test]
+fn a_list_marker_belongs_to_its_sentence_and_no_span_is_a_fragment() {
+    let mut fx = with_lists("tools-lists");
+    let (out, _) = fx.ok("read_document", json!({"path": "lists.md"}));
+    let lines: Vec<&str> = out.text.lines().collect();
+    assert_eq!(lines[0], "lists.md, lines 1–8 of 8:");
+    assert_eq!(lines[1], "{0} Steps agreed:");
+    assert_eq!(lines[2], "{1} 1. Order new cases from the glass laminator.");
+    assert_eq!(lines[3], "{2} 2. Book the re-inspection.");
+    assert_eq!(lines[4], "{3} - Ask the conservator to start early.");
+    assert_eq!(lines[5], "•", "a marker alone on its line is not a quote");
+    assert_eq!(
+        lines[6],
+        "{4} 5. The storm of 9 February damaged the stairwell emergency lighting circuit. It rained."
+    );
+    // A line too long to show whole breaks between its sentences, never inside one.
+    assert!(
+        lines[7].starts_with("{5} The fire doors failed"),
+        "{}",
+        lines[7]
+    );
+    assert!(lines[7].ends_with("pull the doors shut."), "{}", lines[7]);
+    assert!(
+        lines[8].starts_with("{6} The storm of 9 February contributed"),
+        "{}",
+        lines[8]
+    );
+    assert!(
+        lines[8].ends_with("before it could be commissioned."),
+        "{}",
+        lines[8]
+    );
+    fx.spans_slice_back(&out);
+    for s in &out.shown {
+        let mut parts = s.key.rsplitn(3, ':');
+        let end: usize = parts.next().expect("end").parse().expect("end");
+        let start: usize = parts.next().expect("start").parse().expect("start");
+        assert!(end - start >= 12, "a fragment was made a quote: {}", s.key);
+    }
+}
+
+#[test]
+fn the_same_sentence_has_the_same_key_through_either_tool() {
+    let mut fx = with_lists("tools-same-key");
+    let (read, _) = fx.ok("read_document", json!({"path": "lists.md"}));
+    for (query, n) in [("commissioned", 6), ("laminator", 1), ("rained", 4)] {
+        let (found, _) = fx.ok("search_project", json!({"query": query}));
+        let hit = found
+            .shown
+            .iter()
+            .find(|s| s.key.contains(&cc_ingest::doc_id("lists.md")))
+            .unwrap_or_else(|| panic!("{query} found in lists.md: {}", found.text));
+        assert_eq!(hit.key, read.shown[n].key, "{query}");
+        fx.spans_slice_back(&found);
+    }
+}

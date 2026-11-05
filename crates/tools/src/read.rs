@@ -27,7 +27,7 @@ use crate::{ApprovalClass, PAGE_LINES, ToolCall, ToolError, ToolSet, ToolSpec};
 
 mod spans;
 
-use spans::{hit_span, parse_span_key, sentences, span_key};
+use spans::{Layout, first_match, is_marker, parse_span_key, span_key};
 
 /// The read tools' names, in the order [`read_tools`] lists them.
 pub const READ_TOOLS: [&str; 8] = [
@@ -385,9 +385,10 @@ fn page_of(starts: &[usize], at: usize) -> usize {
     starts.partition_point(|s| *s <= at).saturating_sub(1) / PAGE_LINES + 1
 }
 
-/// A document's parsed text as characters, and where each shown line starts.
+/// A document's parsed text as characters, its layout, and where each shown line starts.
 struct Text {
     chars: Vec<char>,
+    layout: Layout,
     starts: Vec<usize>,
 }
 
@@ -418,9 +419,14 @@ impl<'a> Docs<'a> {
                 .ok()
                 .flatten()
                 .filter(|_| self.by_id.contains_key(doc_id))
-                .map(|p| Text {
-                    starts: display_lines(&p.text).into_iter().map(|(s, _)| s).collect(),
-                    chars: p.text.chars().collect(),
+                .map(|p| {
+                    let chars: Vec<char> = p.text.chars().collect();
+                    let layout = Layout::of(&chars);
+                    Text {
+                        starts: layout.starts(),
+                        layout,
+                        chars,
+                    }
                 });
             self.texts.insert(doc_id.to_string(), text);
         }
@@ -1054,8 +1060,9 @@ impl<'a> Cx<'a> {
                 Line::text(format!("{} was not read: {why}.", doc.path)),
             );
         };
-        let shown = display_lines(&parsed.text);
-        if shown.is_empty() {
+        let chars: Vec<char> = parsed.text.chars().collect();
+        let layout = Layout::of(&chars);
+        if layout.lines.is_empty() {
             return self.say(
                 Refs::default(),
                 Line::text(format!("{} has no text.", doc.path)),
@@ -1063,7 +1070,7 @@ impl<'a> Cx<'a> {
         }
         let page = self.page();
         let first = (page - 1) * PAGE_LINES + 1;
-        let last = (page * PAGE_LINES).min(shown.len());
+        let last = (page * PAGE_LINES).min(layout.lines.len());
         let note = match doc.state {
             DocState::ReadInPart => format!(
                 " (read in part: {})",
@@ -1077,25 +1084,32 @@ impl<'a> Cx<'a> {
         let header = Line::text(format!(
             "{}{note}, lines {first}–{last} of {}:",
             doc.path,
-            shown.len()
+            layout.lines.len()
         ));
-        // Each sentence of a line follows its own quote handle, so a claim can cite exactly the
-        // sentence that states it, and a page stays 20 lines.
+        // Each sentence follows its own quote handle, so a claim can cite exactly the sentence that
+        // states it; search_project cuts the same segments, so a sentence has one key either way.
         let mut refs = Refs::default();
-        let lines = shown
-            .into_iter()
-            .map(|(at, l)| {
-                let chars: Vec<char> = l.chars().collect();
+        let lines = layout
+            .lines
+            .iter()
+            .map(|(_, segs)| {
                 let mut line = Line::default();
-                for (i, (s, e)) in sentences(&chars).into_iter().enumerate() {
-                    let quote: String = chars.get(s..e).unwrap_or_default().iter().collect();
-                    let key = span_key(&doc.id, at + s, at + e);
+                for (i, (s, e)) in segs
+                    .iter()
+                    .filter_map(|k| layout.segments.get(*k).copied())
+                    .enumerate()
+                {
+                    let piece = chars.get(s..e).unwrap_or_default();
+                    let quote: String = piece.iter().collect();
                     if i > 0 {
                         line = line.t(" ");
                     }
-                    line = line
-                        .r(refs.show(HandleKind::Evidence, &key))
-                        .t(format!(" {quote}"));
+                    line = if is_marker(piece) {
+                        line.t(quote)
+                    } else {
+                        line.r(refs.show(HandleKind::Evidence, &span_key(&doc.id, s, e)))
+                            .t(format!(" {quote}"))
+                    };
                 }
                 line
             })
@@ -1129,23 +1143,24 @@ impl<'a> Cx<'a> {
         let mut lines = Vec::new();
         let mut seen = Vec::new();
         for h in &hits {
-            let chars: Vec<char> = h.chunk.text.chars().collect();
-            let Some((s, e)) = hit_span(&chars, &terms) else {
+            let chunk: Vec<char> = h.chunk.text.chars().collect();
+            let at = h.chunk.start + first_match(&chunk, &terms).unwrap_or(0);
+            let doc = h.chunk.doc_id.as_str();
+            let Some((start, end, quote)) = docs.text(doc).and_then(|t| {
+                let (s, e) = t.layout.segment_at(at)?;
+                let piece = t.chars.get(s..e)?;
+                (!is_marker(piece)).then(|| (s, e, piece.iter().collect::<String>()))
+            }) else {
                 continue;
             };
-            let (start, end) = (h.chunk.start + s, h.chunk.start + e);
-            let key = span_key(&h.chunk.doc_id, start, end);
+            let key = span_key(doc, start, end);
             if seen.contains(&key) {
                 continue;
             }
-            let quote: String = chars.get(s..e).unwrap_or_default().iter().collect();
             lines.push(
                 Line::default()
                     .r(refs.show(HandleKind::Evidence, &key))
-                    .t(format!(
-                        " {}: \"{quote}\"",
-                        docs.place(&h.chunk.doc_id, start, end)
-                    )),
+                    .t(format!(" {}: \"{quote}\"", docs.place(doc, start, end))),
             );
             seen.push(key);
         }
