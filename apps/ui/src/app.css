@@ -186,3 +186,5 @@ button { font: inherit; color: inherit; }
 .job-notes { margin: 0; padding-left: 18px; font-size: 13px; color: var(--muted); }
 .side-views { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .side-views[hidden] { display: none; }
+.project-codex { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
+.project-codex > .failure-notice { margin: 12px 16px 0; }

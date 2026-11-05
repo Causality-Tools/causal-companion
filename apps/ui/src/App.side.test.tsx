@@ -103,3 +103,54 @@ describe("the side panel over the core", () => {
     expect(within(side).queryByRole("alert")).toBeNull();
   });
 });
+
+describe("the Codex over the core", () => {
+  it("lists the project's pages and opens one drawn from its blocks", async () => {
+    vi.mocked(commands.codexTree).mockResolvedValue({
+      status: "ok",
+      data: { folders: [{ name: "Reference", pages: [{ path: "reference/director", title: "The Director", stale: true }] }] },
+    });
+    vi.mocked(commands.codexPage).mockResolvedValue({
+      status: "ok",
+      data: {
+        path: "reference/director",
+        title: "The Director",
+        bodyMd: "## Decisions",
+        writtenByRun: null,
+        asOf: "2026-11-05T00:10:00Z",
+        blocks: [
+          { kind: "heading", level: 2, text: "Decisions" },
+          { kind: "paragraph", text: "She moved the opening to June." },
+        ],
+        stale: "A document it was written from has changed since.",
+      },
+    });
+    const side = await choose();
+    fireEvent.click(within(side).getByRole("tab", { name: "Codex" }));
+    const entry = await within(side).findByRole("button", { name: "The Director" });
+    expect(entry.closest("li")?.textContent).toContain("out of date");
+    fireEvent.click(entry);
+    expect(commands.codexPage).toHaveBeenCalledWith("p1", "reference/director");
+    expect(await within(side).findByText("She moved the opening to June.")).toBeTruthy();
+    expect(within(side).getByRole("heading", { level: 4, name: "Decisions" })).toBeTruthy();
+    expect(within(side).getByText("Out of date: A document it was written from has changed since.")).toBeTruthy();
+    fireEvent.click(within(side).getByRole("button", { name: "Back to the Codex" }));
+    expect(within(side).getByRole("button", { name: "The Director" })).toBeTruthy();
+  });
+
+  it("shows a page that could not open as a failure in place, keeping the tree", async () => {
+    vi.mocked(commands.codexTree).mockResolvedValue({
+      status: "ok",
+      data: { folders: [{ name: "Reference", pages: [{ path: "reference/gone", title: "Gone" }] }] },
+    });
+    vi.mocked(commands.codexPage).mockResolvedValue({
+      status: "error",
+      error: { problem: "codex/no-page", message: "There is no page at reference/gone.", nextStep: "Map the folder again." },
+    });
+    const side = await choose();
+    fireEvent.click(within(side).getByRole("tab", { name: "Codex" }));
+    fireEvent.click(await within(side).findByRole("button", { name: "Gone" }));
+    expect((await within(side).findByRole("alert")).textContent).toContain("There is no page at reference/gone.");
+    expect(within(side).getByRole("button", { name: "Gone" })).toBeTruthy();
+  });
+});

@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
-import { commands, type AppInfo, type Checked, type CitationView, type CodexTree, type Failure, type ProjectSummary } from "./bindings";
+import { commands, type AppInfo, type Checked, type CitationView, type Failure, type ProjectSummary } from "./bindings";
 import { CheckNotice } from "./views/CheckNotice";
-import { CodexView } from "./views/CodexView";
 import { CountJob } from "./views/CountJob";
 import { FailureNotice } from "./views/FailureNotice";
 import { MapJob } from "./views/MapJob";
 import { NewProject } from "./views/NewProject";
+import { ProjectCodex } from "./views/ProjectCodex";
 import { ProjectDocument } from "./views/ProjectDocument";
 import { ProjectGraph } from "./views/ProjectGraph";
 import { SideTabs, type SideTab } from "./views/SideTabs";
@@ -13,7 +13,6 @@ import { ProjectRail } from "./views/ProjectRail";
 import { Thread } from "./views/Thread";
 
 // The window draws what the core hands it and holds view state only (ADR 0044).
-const NO_CODEX: CodexTree = { folders: [] };
 
 // Projects and turns arrive with the Phase 2 commands; until then the rail and the thread are empty.
 export function App() {
@@ -137,7 +136,7 @@ export function App() {
             <ProjectGraph key={`${current.id} ${maps}`} project={current.id} onOpenEvidence={setCited} />
           ) : null}
           {tab !== "jobs" && !current ? <p className="empty side-empty">Choose a project to see its graph and Codex.</p> : null}
-          {tab === "codex" && current ? <CodexView tree={NO_CODEX} page={null} onOpenPage={ignore} onBack={ignore} /> : null}
+          {tab === "codex" && current ? <ProjectCodex key={`${current.id} ${maps}`} project={current.id} /> : null}
           {tab === "jobs" ? <CountJob /> : null}
         </div>
       </aside>
