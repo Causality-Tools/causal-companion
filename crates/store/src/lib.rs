@@ -164,6 +164,10 @@ impl DataDir {
     pub fn scratch(&self, id: &str) -> PathBuf {
         self.project_dir(id).join("scratch")
     }
+    /// In-app model weights, each file named by its SHA-256, shared by every project.
+    pub fn models(&self) -> PathBuf {
+        self.root.join("models")
+    }
 }
 
 fn open_encrypted(path: &Path, key: &FileKey) -> Result<Connection> {

@@ -1,4 +1,12 @@
 //! In-app embeddings and System One decision models. The only crate that links a native inference
 //! runtime.
 //!
-//! Specified on the Causal Companion wiki: Product/Code-Layout.md.
+//! Specified on the Causal Companion wiki: Product/Code-Layout.md and Product/Models/In-App-Models.md.
+
+mod download;
+mod error;
+mod manifest;
+
+pub use download::{Downloaded, GatewaySource, Opened, Source, download, verify};
+pub use error::LocalModelsError;
+pub use manifest::{ModelFile, ModelManifest, QWEN3_EMBEDDING_0_6B_FP16};

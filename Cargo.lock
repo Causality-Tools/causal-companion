@@ -562,6 +562,15 @@ version = "0.1.0"
 [[package]]
 name = "cc-local-models"
 version = "0.1.0"
+dependencies = [
+ "cc-catalogue",
+ "cc-egress",
+ "cc-store",
+ "futures-util",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+]
 
 [[package]]
 name = "cc-models"
