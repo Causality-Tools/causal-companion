@@ -1,5 +1,6 @@
-import type { AnswerView, CitationView, TurnFrame } from "../bindings";
+import type { AnswerView, CitationView, Ending, Failure, TurnFrame } from "../bindings";
 import { Answer } from "./Answer";
+import { FailureNotice } from "./FailureNotice";
 import { HowMade } from "./HowMade";
 import { StepList } from "./StepList";
 
@@ -8,6 +9,10 @@ export type TurnView = {
   question: string;
   frames: TurnFrame[];
   answer: AnswerView | null;
+  /** How the turn ended, in the core's words, once it has. */
+  ending?: { ending: Ending; words: string } | null;
+  /** The failure the ask came back with, shown in place. */
+  failure?: Failure | null;
 };
 
 export type TurnEvents = {
@@ -36,12 +41,20 @@ export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
           />
         </>
       ) : null}
+      {turn.ending && turn.ending.ending !== "delivered" ? (
+        <p role="status" className={`turn-ending ${turn.ending.ending}`}>
+          {turn.ending.words}
+        </p>
+      ) : null}
+      {turn.failure ? <FailureNotice failure={turn.failure} /> : null}
     </article>
   );
 }
 
 export type ThreadProps = {
   turns: TurnView[];
+  /** What the thread says before its first turn. */
+  empty?: string;
   onOpenCitation: (turn: number, citation: CitationView) => void;
   onAskAgainInFull: (turn: number) => void;
   onApprove: (turn: number, effect: number) => void;
@@ -49,8 +62,8 @@ export type ThreadProps = {
 };
 
 /** The chat thread: each turn in order, or the empty state. */
-export function Thread({ turns, onOpenCitation, onAskAgainInFull, onApprove, onDeny }: ThreadProps) {
-  if (turns.length === 0) return <p className="empty thread-empty">Choose a folder to start a project.</p>;
+export function Thread({ turns, empty = "Choose a folder to start a project.", onOpenCitation, onAskAgainInFull, onApprove, onDeny }: ThreadProps) {
+  if (turns.length === 0) return <p className="empty thread-empty">{empty}</p>;
   return (
     <div className="turns">
       {turns.map((t, i) => (

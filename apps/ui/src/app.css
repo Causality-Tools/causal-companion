@@ -201,3 +201,13 @@ button { font: inherit; color: inherit; }
 .host-add { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; }
 .host-add label { display: flex; flex-direction: column; gap: 3px; color: var(--muted); }
 .host-add .plain-yes { flex-direction: row; align-items: flex-start; gap: 6px; color: var(--text); }
+
+/* Asking */
+.chat { display: flex; flex-direction: column; gap: 16px; flex: 1; max-width: 760px; width: 100%; margin: 0 auto; }
+.ask { position: sticky; bottom: 0; display: flex; gap: 8px; align-items: flex-end; padding: 12px 0 0; background: var(--bg); }
+.ask textarea { flex: 1; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; resize: vertical; }
+.ask button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 14px; cursor: pointer; }
+.ask button[type="submit"] { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+.ask button:disabled { opacity: 0.5; cursor: default; }
+.turn-ending { margin: 0; color: var(--muted); }
+.turn-ending.failed, .turn-ending.overBudget, .turn-ending.needsApproval { color: var(--fail); }

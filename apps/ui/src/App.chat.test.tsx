@@ -1,0 +1,210 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AnswerView_Serialize, AskResult_Serialize, Failure, JobFrame, ProjectSummary_Serialize, TurnFrame } from "./bindings";
+
+const channels: { onmessage: (f: TurnFrame & JobFrame) => void }[] = [];
+
+vi.mock("./bindings", () => ({
+  commands: {
+    appInfo: vi.fn(),
+    checkDataFolder: vi.fn(),
+    listProjects: vi.fn(),
+    newProject: vi.fn(),
+    mapProject: vi.fn(),
+    cancelJob: vi.fn(),
+    startCount: vi.fn(),
+    graphSlice: vi.fn(),
+    codexTree: vi.fn(),
+    codexPage: vi.fn(),
+    documentText: vi.fn(),
+    listHosts: vi.fn(),
+    addHost: vi.fn(),
+    ask: vi.fn(),
+    cancelAsk: vi.fn(),
+    lastAnswer: vi.fn(),
+  },
+  Channel: class {
+    onmessage: (f: unknown) => void = () => {};
+    constructor() {
+      channels.push(this);
+    }
+  },
+}));
+
+import { commands } from "./bindings";
+import { App } from "./App";
+
+type Asked = { status: "ok"; data: AskResult_Serialize } | { status: "error"; error: Failure };
+
+const demo: ProjectSummary_Serialize = { id: "p1", name: "Demo", folder: "/Users/someone/demo-folder", documents: 13, mapped: true };
+const question = "What led to the delay, and who decided it?";
+const answer: AnswerView_Serialize = {
+  claims: [
+    {
+      text: "Cover for the loaned works was not confirmed in time.",
+      citations: [{ doc: "d41c", start: 412, end: 530, snippet: "could not confirm cover", title: "board/minutes-14-march.md", number: 1 }],
+      supported: true,
+    },
+    {
+      text: "The Director decided to move the opening.",
+      citations: [
+        { doc: "9e07", start: 88, end: 135, snippet: "I have decided", title: "mail/director.eml", number: 2 },
+        { doc: "d41c", start: 412, end: 530, snippet: "could not confirm cover", title: "board/minutes-14-march.md", number: 1 },
+      ],
+      supported: true,
+    },
+  ],
+  caveats: [],
+  verification: { verified: true, supported: 2, unsupported: 0 },
+  made: {
+    checks: [{ name: "Sources", passed: true, words: "Every claim cites what the run was shown." }],
+    reading: { words: "Read in full: 2 documents.", inFull: ["board/minutes-14-march.md", "mail/director.eml"], inParts: [], searchedOnly: [], notRead: [] },
+    answeredBy: [{ role: "planner", model: "qwen3.8:27b", host: "studio.local:31434" }],
+    harness: "not yet recorded",
+  },
+};
+
+/** An ask the test settles when it chooses, so the stream can be watched mid-way. */
+function held() {
+  let settle: (r: Asked) => void = () => undefined;
+  vi.mocked(commands.ask).mockReturnValue(new Promise<Asked>((r) => (settle = r)));
+  return (r: Asked) => act(async () => settle(r));
+}
+
+const lastChannel = () => channels[channels.length - 1];
+const send = (f: TurnFrame | JobFrame) => act(() => lastChannel().onmessage(f as TurnFrame & JobFrame));
+
+beforeEach(() => {
+  vi.mocked(commands.appInfo).mockResolvedValue({ name: "Causal Companion", version: "0.1.0" });
+  vi.mocked(commands.checkDataFolder).mockResolvedValue({ status: "ok", data: { what: "The data folder can be written to: /data" } });
+  vi.mocked(commands.listProjects).mockResolvedValue({ status: "ok", data: [demo] });
+  vi.mocked(commands.graphSlice).mockResolvedValue({ status: "ok", data: { nodes: [], edges: [] } });
+  vi.mocked(commands.codexTree).mockResolvedValue({ status: "ok", data: { folders: [] } });
+  vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [] });
+  vi.mocked(commands.lastAnswer).mockResolvedValue({ status: "ok", data: null });
+  vi.mocked(commands.cancelAsk).mockResolvedValue(true);
+});
+
+async function chooseAndAsk() {
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
+  const chat = screen.getByRole("main", { name: "Chat" });
+  expect(await within(chat).findByText("Ask a question about Demo.")).toBeTruthy();
+  const form = within(chat).getByRole("form", { name: "Ask" });
+  fireEvent.change(within(form).getByLabelText("Your question"), { target: { value: question } });
+  fireEvent.submit(form);
+  return { chat, form };
+}
+
+describe("asking in the window", () => {
+  it("streams the turn's steps, then delivers the answer with its numbered, titled sources", async () => {
+    const settle = held();
+    const { chat, form } = await chooseAndAsk();
+    expect(commands.ask).toHaveBeenCalledWith("p1", question, expect.anything());
+    expect(within(chat).getByText(question)).toBeTruthy();
+    expect(within(form).getByRole("button", { name: "Ask" })).toHaveProperty("disabled", true);
+    send({ kind: "stepStarted", step: 1, words: "Reading 2 documents in full", role: "part reader", model: "qwen3.8:27b", host: "studio.local:31434" });
+    send({ kind: "token", effect: 1, text: "The minutes of 14 March" });
+    expect(within(chat).getByText("Working: Reading 2 documents in full")).toBeTruthy();
+    expect(within(chat).getByText("By the part reader · qwen3.8:27b on studio.local:31434")).toBeTruthy();
+    expect(within(chat).getByText("The minutes of 14 March")).toBeTruthy();
+    send({ kind: "verified", verification: answer.verification });
+    send({ kind: "outcome", ending: "delivered", words: "answered with 2 sources" });
+    await settle({ status: "ok", data: { ending: "delivered", words: "Answered.", answer } });
+
+    const delivered = within(chat).getByRole("region", { name: "Answer" });
+    expect(within(delivered).getByText(/The Director decided to move the opening\./)).toBeTruthy();
+    expect(within(delivered).getAllByRole("button", { name: "Source 1: board/minutes-14-march.md" })).toHaveLength(2);
+    expect(within(delivered).getByRole("button", { name: "Source 2: mail/director.eml" }).textContent).toBe("[2]");
+    expect(within(delivered).getByText("Sources checked: 2 of 2 backed")).toBeTruthy();
+    expect(within(chat).getByText("planner · qwen3.8:27b on studio.local:31434")).toBeTruthy();
+    expect(within(chat).getByText("Harness not yet recorded")).toBeTruthy();
+    expect(within(within(chat).getByRole("article", { name: `Turn: ${question}` })).queryByRole("status")).toBeNull();
+    expect(within(form).queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+
+  it("stops on the person's word and says what came of it", async () => {
+    const settle = held();
+    const { chat, form } = await chooseAndAsk();
+    send({ kind: "stepStarted", step: 1, words: "Reading 2 documents in full", role: "part reader" });
+    fireEvent.click(within(form).getByRole("button", { name: "Stop" }));
+    expect(commands.cancelAsk).toHaveBeenCalledWith("p1");
+    send({ kind: "outcome", ending: "stopped", words: "Stopped, with what was done so far kept." });
+    await settle({ status: "ok", data: { ending: "stopped", words: "Stopped, with what was done so far kept.", answer: null } });
+    const turn = within(chat).getByRole("article", { name: `Turn: ${question}` });
+    expect(within(turn).getByRole("status").textContent).toBe("Stopped, with what was done so far kept.");
+    expect(within(chat).getByText("1 step · Stopped")).toBeTruthy();
+    expect(within(chat).queryByRole("region", { name: "Answer" })).toBeNull();
+    expect(within(form).queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+
+  it("says when the run needs an approval nobody was there to give", async () => {
+    const settle = held();
+    const { chat } = await chooseAndAsk();
+    const words = "Stopped: web_search needs your approval, and nobody was there to give it. Run the task where you can approve it.";
+    await settle({ status: "ok", data: { ending: "needsApproval", words, answer: null } });
+    expect(within(within(chat).getByRole("article", { name: `Turn: ${question}` })).getByRole("status").textContent).toBe(words);
+  });
+
+  it("shows a failed ask in place, under its question", async () => {
+    const settle = held();
+    const { chat } = await chooseAndAsk();
+    await settle({
+      status: "error",
+      error: { problem: "app/no-chat-model", message: "No chat model is set up to answer.", nextStep: "Add a host with a chat model." },
+    });
+    const turn = within(chat).getByRole("article", { name: `Turn: ${question}` });
+    expect(within(turn).getByRole("alert").textContent).toBe("No chat model is set up to answer.Add a host with a chat model.");
+  });
+
+  it("reopens the project's last answer under 'Your last question'", async () => {
+    vi.mocked(commands.lastAnswer).mockResolvedValue({ status: "ok", data: answer });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
+    const chat = screen.getByRole("main", { name: "Chat" });
+    expect(commands.lastAnswer).toHaveBeenCalledWith("p1");
+    expect(await within(chat).findByText("Your last question")).toBeTruthy();
+    expect(within(chat).getByRole("region", { name: "Answer" }).textContent).toContain("Cover for the loaned works was not confirmed in time.");
+  });
+
+  it("remembers this session's question when the project is chosen again", async () => {
+    const settle = held();
+    await chooseAndAsk();
+    await settle({ status: "ok", data: { ending: "delivered", words: "Answered.", answer } });
+    vi.mocked(commands.listProjects).mockResolvedValue({
+      status: "ok",
+      data: [demo, { id: "p2", name: "Other", folder: null, documents: 0, mapped: false }],
+    });
+    vi.mocked(commands.lastAnswer).mockResolvedValue({ status: "ok", data: answer });
+    vi.mocked(commands.mapProject).mockResolvedValue(3);
+    fireEvent.click(screen.getByRole("button", { name: "Map this folder" }));
+    send({ kind: "finished", words: "Mapped Demo.", notes: [] });
+    fireEvent.click(await screen.findByRole("button", { name: /Other/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Demo/ }));
+    expect(await screen.findByText(question)).toBeTruthy();
+    expect(screen.queryByText("Your last question")).toBeNull();
+  });
+});
+
+describe("mapping in two stages", () => {
+  it("shows the reading stage, then the extraction with its estimate, then the counts", async () => {
+    vi.mocked(commands.mapProject).mockResolvedValue(5);
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Map this folder" }));
+    const head = screen.getByRole("banner", { name: "Project" });
+    send({ kind: "started", job: 5, words: "mapping Demo", total: 13 });
+    send({ kind: "progress", done: 13, total: 13 });
+    expect(within(head).getByText("mapping Demo: 13 of 13")).toBeTruthy();
+    send({ kind: "started", job: 5, words: "extracting the map: 13 documents to read, 40 model calls on qwen3.8:27b at studio.local:31434", total: 13 });
+    send({ kind: "progress", done: 2, total: 13 });
+    expect(within(head).getByText("extracting the map: 13 documents to read, 40 model calls on qwen3.8:27b at studio.local:31434: 2 of 13")).toBeTruthy();
+    send({
+      kind: "finished",
+      words: "Mapped Demo: 13 files seen, 13 read. Extracted 26 parts (0 unchanged): 41 things and 37 links added, 2 links merged, 3 dropped.",
+      notes: ["Dropped 3: the quote was not found in the text."],
+    });
+    expect(within(head).getByRole("status").textContent).toContain("41 things and 37 links added");
+    expect(within(head).getByText("Dropped 3: the quote was not found in the text.")).toBeTruthy();
+  });
+});

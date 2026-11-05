@@ -6,6 +6,7 @@ import { FailureNotice } from "./views/FailureNotice";
 import { Hosts } from "./views/Hosts";
 import { MapJob } from "./views/MapJob";
 import { NewProject } from "./views/NewProject";
+import { ProjectChat } from "./views/ProjectChat";
 import { ProjectCodex } from "./views/ProjectCodex";
 import { ProjectDocument } from "./views/ProjectDocument";
 import { ProjectGraph } from "./views/ProjectGraph";
@@ -29,6 +30,8 @@ export function App() {
   const [making, setMaking] = useState(false);
   // Counts finished maps, so the project's graph and Codex load afresh after each.
   const [maps, setMaps] = useState(0);
+  // The question last asked in each project this session, since a reopened answer does not carry it.
+  const [questions, setQuestions] = useState<Record<string, string>>({});
 
   const loadProjects = () => {
     commands
@@ -121,7 +124,18 @@ export function App() {
             />
           </header>
         ) : null}
-        <Thread turns={[]} onOpenCitation={(_, c) => setCited(c)} onAskAgainInFull={ignore} onApprove={ignore} onDeny={ignore} />
+        {current ? (
+          <ProjectChat
+            key={current.id}
+            project={current.id}
+            name={current.name}
+            lastQuestion={questions[current.id] ?? null}
+            onAsked={(q) => setQuestions((qs) => ({ ...qs, [current.id]: q }))}
+            onOpenCitation={setCited}
+          />
+        ) : (
+          <Thread turns={[]} onOpenCitation={ignore} onAskAgainInFull={ignore} onApprove={ignore} onDeny={ignore} />
+        )}
         {failure ? (
           <p role="alert" className="failure">
             The app could not describe itself: {failure}

@@ -17,6 +17,9 @@ vi.mock("./bindings", () => ({
     documentText: vi.fn(),
     listHosts: vi.fn(),
     addHost: vi.fn(),
+    ask: vi.fn(),
+    cancelAsk: vi.fn(),
+    lastAnswer: vi.fn(),
   },
   Channel: class {},
 }));
@@ -50,6 +53,7 @@ beforeEach(() => {
   vi.mocked(commands.graphSlice).mockResolvedValue({ status: "ok", data: slice });
   vi.mocked(commands.codexTree).mockResolvedValue({ status: "ok", data: { folders: [] } });
   vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [] });
+  vi.mocked(commands.lastAnswer).mockResolvedValue({ status: "ok", data: null });
 });
 
 async function choose() {
