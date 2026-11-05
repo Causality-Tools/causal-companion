@@ -242,6 +242,36 @@ impl Pool {
         })
     }
 
+    /// Every host a role's work can be spread across at `level`: the host [`Pool::route_for`] picks
+    /// first, then each other allowed host with a measured model that fits, its loaded one first. A
+    /// role the person pinned goes only to the pin.
+    pub fn spread_for(&self, role: Role, level: Sensitivity) -> Vec<(HostConfig, String)> {
+        let Ok(first) = self.route_for(role, level) else {
+            return Vec::new();
+        };
+        if self.pins.contains_key(&role) {
+            return vec![first];
+        }
+        let mut out = vec![first];
+        for h in self.hosts.iter().filter(|h| level.allows(&h.config)) {
+            if out.iter().any(|(c, _)| c.id == h.config.id) {
+                continue;
+            }
+            let mut best: Option<&PoolModel> = None;
+            for m in &h.models {
+                let fits =
+                    !is_remote_model(&m.name) && m.abilities.as_ref().is_some_and(|a| a.fits(role));
+                if fits && best.is_none_or(|b| m.loaded && !b.loaded) {
+                    best = Some(m);
+                }
+            }
+            if let Some(m) = best {
+                out.push((h.config.clone(), m.name.clone()));
+            }
+        }
+        out
+    }
+
     fn route_among(
         &self,
         role: Role,
@@ -292,6 +322,35 @@ mod tests {
             tokens_per_second: Some(30.0),
             parallel_slots: 1,
         }
+    }
+
+    #[test]
+    fn a_role_spreads_across_every_allowed_host_with_a_fitting_model_unless_pinned() {
+        let mut p = Pool::new();
+        let trusted = |id: &str| HostConfig {
+            trusted_for_private: true,
+            ..host(id)
+        };
+        p.add_host(trusted("spark-1"));
+        p.add_model("spark-1", "qwen3.8:27b", Some(good()));
+        p.add_host(trusted("spark-2"));
+        p.add_model("spark-2", "qwen3.8:27b", Some(good()));
+        p.add_host(host("lan-box"));
+        p.add_model("lan-box", "qwen3.8:27b", Some(good()));
+        p.add_host(trusted("mac"));
+        p.add_model("mac", "unmeasured:1b", None);
+        let ids =
+            |v: Vec<(HostConfig, String)>| v.into_iter().map(|(c, _)| c.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(p.spread_for(Role::Extractor, Sensitivity::Private)),
+            ["spark-1", "spark-2"],
+            "trusted and measured only, the first pick first"
+        );
+        p.pin(Role::Extractor, "spark-2", "qwen3.8:27b");
+        assert_eq!(
+            ids(p.spread_for(Role::Extractor, Sensitivity::Private)),
+            ["spark-2"]
+        );
     }
 
     #[test]

@@ -75,9 +75,20 @@ pub struct Routes {
     untrusted: std::collections::BTreeSet<Role>,
     /// Models whose measurement failed, so they are never routed, those on trusted hosts first.
     unmeasured: Vec<ModelsError>,
+    /// The other hosts the extractor's work spreads across, after its own route (ADR 0064).
+    spread: Vec<Routed>,
 }
 
 impl Routes {
+    /// Every host extraction spreads across: the extractor's route, then the others that fit.
+    pub fn extractors(&self) -> Vec<&Routed> {
+        self.roles
+            .get(&Role::Extractor)
+            .into_iter()
+            .chain(&self.spread)
+            .collect()
+    }
+
     pub fn get(&self, role: Role) -> Option<&Routed> {
         self.roles.get(&role)
     }
@@ -352,11 +363,33 @@ impl App {
             })
             .collect();
         unmeasured.sort_by_key(|(untrusted, _)| *untrusted);
+        // The extractor's work spreads across every other trusted host whose model fits it.
+        let mut spread = Vec::new();
+        for (config, model) in pool
+            .spread_for(Role::Extractor, Sensitivity::Private)
+            .into_iter()
+            .skip(1)
+        {
+            let abilities = views
+                .iter()
+                .filter(|v| v.id == config.id)
+                .flat_map(|v| v.models.iter())
+                .find(|m| m.name == model)
+                .and_then(|m| m.abilities.clone());
+            spread.push(Routed {
+                client: hosts.client(&config.id)?,
+                host: config.id.clone(),
+                address: address_of(&config.base_url),
+                model,
+                abilities,
+            });
+        }
         Ok(Routes {
             roles: routes,
             system_one,
             untrusted,
             unmeasured: unmeasured.into_iter().map(|(_, e)| e).collect(),
+            spread,
         })
     }
 
@@ -394,37 +427,61 @@ impl App {
         let store = self.open_project(&project.id)?;
         let ontology = Ontology::base();
         let estimate = cc_extract::estimate(&store, &ontology).map_err(extract_error)?;
+        // Every host the extractor's work spreads across (ADR 0064), the first pick first.
+        let extractors = routes.extractors();
+        let addresses: Vec<&str> = extractors.iter().map(|r| r.address.as_str()).collect();
         progress(ExtractStep::Estimated {
             estimate: &estimate,
             model: &routed.model,
-            host: &routed.address,
+            host: &addresses.join(" and "),
         });
-        let client = routed.client.clone().for_project(Some(project.id.clone()));
-        let model = routed.model.clone();
-        let num_ctx = routed.num_ctx().min(EXTRACT_CTX);
-        // Set when the host stops answering: every part after it is left for next time.
-        let lost: Mutex<Option<Entry>> = Mutex::new(None);
-        let is_lost = || lost.lock().unwrap_or_else(|p| p.into_inner()).is_some();
-        let call = async |system: &str, user: &str, schema: &Value| {
-            if stop() || is_lost() {
+        struct OnHost {
+            client: ModelClient,
+            model: String,
+            num_ctx: u32,
+            slots: u32,
+        }
+        let hosts: Vec<OnHost> = extractors
+            .iter()
+            .map(|r| OnHost {
+                client: r.client.clone().for_project(Some(project.id.clone())),
+                model: r.model.clone(),
+                num_ctx: r.num_ctx().min(EXTRACT_CTX),
+                slots: r.abilities.as_ref().map_or(1, |a| a.parallel_slots.max(1)),
+            })
+            .collect();
+        // Each host that stops answering, by its place in `hosts`: its share stops there, and the
+        // others go on with theirs.
+        let lost: Mutex<BTreeMap<usize, Entry>> = Mutex::new(BTreeMap::new());
+        let is_lost = |i: usize| {
+            lost.lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains_key(&i)
+        };
+        let call_on = async |i: usize, system: &str, user: &str, schema: &Value| {
+            if stop() || is_lost(i) {
                 return Err(stopped_entry());
             }
+            let h = &hosts[i];
             let req = ChatRequest {
-                model: model.clone(),
+                model: h.model.clone(),
                 system: Some(system.to_string()),
                 messages: vec![ChatMessage::user(user)],
                 format: None,
                 think: false,
-                num_ctx,
+                num_ctx: h.num_ctx,
             };
-            client
+            h.client
                 .chat_json(&req, schema)
                 .await
                 .map(|r| r.reply.text)
                 .map_err(|e| {
                     let entry = e.entry();
                     if entry.problem == HOST_UNREACHABLE {
-                        *lost.lock().unwrap_or_else(|p| p.into_inner()) = Some(entry.clone());
+                        lost.lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .entry(i)
+                            .or_insert_with(|| entry.clone());
                     }
                     entry
                 })
@@ -432,37 +489,57 @@ impl App {
         let run = format!("map-{}", now_secs());
         let mut report = ExtractReport::default();
         let mut rows = Vec::new();
-        let mut stopped = false;
-        // Documents side by side, as many at once as the extractor's host takes (ADR 0064): one on a
-        // host not measured for more. A stop or a lost host lets no new call start, and dropping
-        // what is still running cancels its calls; what finished is kept.
-        let slots = routed
-            .abilities
-            .as_ref()
-            .map_or(1, |a| a.parallel_slots.max(1));
+        // One worker for each slot of each host, every worker taking the next document from one
+        // queue: a host takes as many documents at once as it was measured to take, one until
+        // measured, so Ollama keeps one at a time. A stop, or the worker's host lost, starts no new
+        // document; what finished is kept.
         let progress = Mutex::new(progress);
-        let mut pending = Vec::new();
+        let mut pending = std::collections::VecDeque::new();
         for doc in cc_ingest::documents(&store)? {
             if cc_ingest::parsed(&store, &doc.id)?.is_some() {
-                pending.push(doc);
+                pending.push_back(doc);
             }
         }
-        let (store_ref, ontology_ref, call_ref, progress_ref) =
-            (&store, &ontology, &call, &progress);
-        let mut running = futures_util::stream::iter(pending.into_iter().map(|doc| async move {
-            let r = cc_extract::extract_document(store_ref, &doc.id, ontology_ref, call_ref, |p| {
-                let mut say = progress_ref.lock().unwrap_or_else(|e| e.into_inner());
-                say(ExtractStep::Part {
-                    path: &doc.path,
-                    done: p.done,
-                    total: p.total,
-                });
-            })
-            .await;
-            (doc, r)
-        }))
-        .buffer_unordered(usize::try_from(slots).unwrap_or(1));
-        while let Some((doc, r)) = running.next().await {
+        let queue = Mutex::new(pending);
+        let finished = Mutex::new(Vec::new());
+        let worker = async |i: usize| {
+            let call = async |system: &str, user: &str, schema: &Value| {
+                call_on(i, system, user, schema).await
+            };
+            loop {
+                if stop() || is_lost(i) {
+                    break;
+                }
+                let Some(doc) = queue.lock().unwrap_or_else(|p| p.into_inner()).pop_front() else {
+                    break;
+                };
+                let r = cc_extract::extract_document(&store, &doc.id, &ontology, &call, |p| {
+                    let mut say = progress.lock().unwrap_or_else(|e| e.into_inner());
+                    say(ExtractStep::Part {
+                        path: &doc.path,
+                        done: p.done,
+                        total: p.total,
+                    });
+                })
+                .await;
+                let failed = r.is_err();
+                finished
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push((doc, r));
+                if failed {
+                    break;
+                }
+            }
+        };
+        let workers: Vec<_> = hosts
+            .iter()
+            .enumerate()
+            .flat_map(|(i, h)| (0..h.slots).map(move |_| i))
+            .map(|i| worker(i))
+            .collect();
+        futures_util::future::join_all(workers).await;
+        for (doc, r) in finished.into_inner().unwrap_or_else(|p| p.into_inner()) {
             let r = r.map_err(extract_error)?;
             if r.parts_done > 0 {
                 rows.push(ExtractionRow {
@@ -478,12 +555,9 @@ impl App {
                 });
             }
             absorb(&mut report, r);
-            if stop() || is_lost() {
-                stopped = true;
-                break;
-            }
         }
-        drop(running);
+        // Stopped when documents were left: by the person, or because every host was lost.
+        let mut stopped = stop() || !queue.lock().unwrap_or_else(|p| p.into_inner()).is_empty();
         // Finished in any order; the Codex's extraction pages are written in the documents' order.
         rows.sort_by(|a, b| a.path.cmp(&b.path));
         // A part a stop kept from its model call is not a failure: it is tried next time.
@@ -491,8 +565,12 @@ impl App {
         let before = report.failures.len();
         report.failures.retain(|f| f.why != stop_words);
         stopped |= report.failures.len() < before;
-        let lost = lost.into_inner().unwrap_or_else(|p| p.into_inner());
-        let joining = if lost.is_some() {
+        let lost = lost
+            .into_inner()
+            .unwrap_or_else(|p| p.into_inner())
+            .into_values()
+            .next();
+        let joining = if stopped && lost.is_some() {
             Joining::Skipped("the model host stopped answering first".into())
         } else if stopped {
             Joining::Skipped("the extraction was stopped first".into())

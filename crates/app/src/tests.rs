@@ -526,6 +526,107 @@ async fn documents_are_extracted_side_by_side_up_to_the_hosts_slots() {
     assert!(!parallel.stopped);
 }
 
+/// Two hosts on this computer, each measured with a chat model, and the demo project mapped.
+async fn two_hosts(t: &TempDir) -> (StubServer, StubServer, App, ProjectEntry, Routes) {
+    let a = StubServer::ollama("qwen3.8:27b").await.expect("stub a");
+    let b = StubServer::ollama("qwen3.8:27b").await.expect("stub b");
+    script_probe(&a);
+    script_probe(&b);
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.add_host(&a.url(), false, |_| {}).await.expect("host a");
+    app.add_host(&b.url(), false, |_| {}).await.expect("host b");
+    app.new_project("Demo", &demo_folder()).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let routes = app.routes().await.expect("routes");
+    (a, b, app, entry, routes)
+}
+
+fn chats(stub: &StubServer) -> usize {
+    stub.requests()
+        .iter()
+        .filter(|q| q.path == "/api/chat")
+        .count()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn extraction_spreads_across_every_trusted_host_that_fits() {
+    let t = TempDir::new("app-spread").expect("temp");
+    let (a, b, app, entry, routes) = two_hosts(&t).await;
+    assert_eq!(routes.extractors().len(), 2);
+    let (before_a, before_b) = (chats(&a), chats(&b));
+    for stub in [&a, &b] {
+        for _ in 0..11 {
+            stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#).delayed(40));
+        }
+    }
+    let mut estimate = String::new();
+    let x = app
+        .extract(&entry, &routes, |s| {
+            if let ExtractStep::Estimated { host, .. } = s {
+                estimate = host.to_string();
+            }
+        })
+        .await
+        .expect("extracted");
+    let Extraction::Ran(ran) = x else {
+        panic!("a chat model routes to the extractor");
+    };
+    assert_eq!(ran.report.parts_done, 11);
+    assert!(ran.report.failures.is_empty());
+    assert!(!ran.stopped);
+    let (on_a, on_b) = (chats(&a) - before_a, chats(&b) - before_b);
+    assert_eq!(on_a + on_b, 11, "each part asked once, on one host");
+    assert!(
+        on_a > 0 && on_b > 0,
+        "both hosts took a share: {on_a} and {on_b}"
+    );
+    assert!(
+        estimate.contains(" and "),
+        "the estimate names both hosts: {estimate}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_host_lost_mid_extraction_stops_only_its_share() {
+    let t = TempDir::new("app-spread-lost").expect("temp");
+    let (a, b, app, entry, routes) = two_hosts(&t).await;
+    for _ in 0..11 {
+        a.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#).delayed(20));
+    }
+    drop(b);
+    let x = app
+        .extract(&entry, &routes, |_| {})
+        .await
+        .expect("extracted");
+    let Extraction::Ran(ran) = x else {
+        panic!("ran");
+    };
+    assert!(!ran.stopped, "the other host finished the share");
+    assert_eq!(ran.report.parts_done, 10);
+    assert_eq!(
+        ran.report.failures.len(),
+        1,
+        "the one part the lost host was on"
+    );
+    assert!(
+        ran.report.failures[0].why.contains(" is not answering at "),
+        "{}",
+        ran.report.failures[0].why
+    );
+    assert_eq!(ran.lost.map(|e| e.problem), Some("models/host-unreachable"));
+    assert_eq!(
+        ran.joining.words(),
+        "Same events not joined: no System One model."
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_host_that_stops_answering_stops_the_extraction_with_its_words_once() {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");

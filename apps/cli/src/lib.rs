@@ -1206,6 +1206,7 @@ fn perform(
                         extraction_pages,
                         joining,
                         lost,
+                        stopped,
                         ..
                     } = *ran;
                     let paths = doc_paths(&app, &p)?;
@@ -1215,7 +1216,9 @@ fn perform(
                             why: f.why.clone(),
                         });
                     }
-                    if let Some(lost) = lost {
+                    // Said when it left work undone; a host lost while others finished its share is
+                    // named once, in its part's failure above.
+                    if let (true, Some(lost)) = (stopped, lost) {
                         say(Line::ExtractStopped {
                             words: format!(
                                 "Extraction stopped: {} What was extracted is kept. {} Then map again to go on.",
