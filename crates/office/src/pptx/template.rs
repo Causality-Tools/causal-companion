@@ -5,7 +5,7 @@
 //! slides use the template's Title Slide and Title and Content layouts, found by layout type, which
 //! does not change with the language, then by name; and they fill the placeholders those layouts have.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::io::Cursor;
 
@@ -16,10 +16,13 @@ use zip::ZipArchive;
 use super::parts::{P, R, notes_master, theme};
 use super::write::{LayoutUse, MAIN, PROPS_TYPE, build, free_name, relative_link};
 use crate::docx::package::{
-    Rel, Types, fresh_id, parse_rels, rebuild, rels_part_for, rels_xml, resolve, stale_maps,
+    Rel, Types, describe, external_allowed, fresh_id, parse_rels, rebuild, refuse_active_content,
+    rels_part_for, rels_xml, resolve, stale_maps, strip_external,
 };
 use crate::docx::read::{attributes, in_ns, part};
-use crate::docx::write::{MAP_PART, MAP_RELS_PART, OFFICE_REL, core_props, map_props, map_rels};
+use crate::docx::write::{
+    MAP_PART, MAP_RELS_PART, OFFICE_REL, Written, core_props, map_props, map_rels,
+};
 use crate::{DeckDraft, OfficeError};
 
 const TEMPLATE_MAIN: &str =
@@ -37,7 +40,7 @@ struct Layout {
 pub(crate) fn write_in_template(
     draft: &DeckDraft,
     template: &[u8],
-) -> Result<Vec<u8>, OfficeError> {
+) -> Result<Written, OfficeError> {
     let bad = |_| OfficeError::TemplateUnreadable;
     let mut zip =
         ZipArchive::new(Cursor::new(template)).map_err(|_| OfficeError::TemplateUnreadable)?;
@@ -46,18 +49,13 @@ pub(crate) fn write_in_template(
         .filter_map(Result::ok)
         .map(|n| n.into_owned())
         .collect();
-    if names
-        .iter()
-        .any(|n| n.to_lowercase().ends_with("vbaproject.bin"))
-    {
-        return Err(OfficeError::TemplateHasMacros);
-    }
     let text = |zip: &mut ZipArchive<Cursor<&[u8]>>, name: &str| {
         part(zip, name)
             .map_err(|_| OfficeError::TemplateUnreadable)?
             .ok_or(OfficeError::TemplateUnreadable)
     };
     let mut types = Types::parse(&text(&mut zip, "[Content_Types].xml")?).map_err(bad)?;
+    refuse_active_content(&names, &types)?;
     let package_rels = parse_rels(&text(&mut zip, "_rels/.rels")?).map_err(bad)?;
     let main = package_rels
         .iter()
@@ -130,8 +128,17 @@ pub(crate) fn write_in_template(
     removed.extend(stale_maps(&mut zip, &names).map_err(|_| OfficeError::TemplateUnreadable)?);
     collect_unused(&mut zip, &names, &mut removed)?;
     pres_rels.retain(|r| r.mode.is_some() || !removed.contains(&resolve(&main, &r.target)));
+    // Links that fetch content from elsewhere go, from the presentation and every other part kept.
+    let mut stripped: Vec<String> = pres_rels
+        .iter()
+        .filter(|r| !external_allowed(r))
+        .map(describe)
+        .collect();
+    pres_rels.retain(external_allowed);
     types.overrides.retain(|(p, _)| !removed.contains(p));
-    let mut changed: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let (mut changed, more) =
+        strip_external(&mut zip, &names, &removed, &[pres_rels_name.as_str()])?;
+    stripped.extend(more);
     let taken: BTreeSet<String> = names
         .iter()
         .filter(|n| !removed.contains(*n))
@@ -233,7 +240,12 @@ pub(crate) fn write_in_template(
     changed.insert(main, presentation.into_bytes());
     changed.insert(pres_rels_name, rels_xml(&pres_rels).into_bytes());
     changed.insert("[Content_Types].xml".into(), types.xml().into_bytes());
-    rebuild(&mut zip, &changed, &removed)
+    let bytes = rebuild(&mut zip, &changed, &removed)?;
+    Ok(Written {
+        bytes,
+        plain_styles: Vec::new(),
+        stripped,
+    })
 }
 
 /// Adds to `removed` every part that only removed parts point at, and the relationships of every

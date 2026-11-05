@@ -6,4 +6,4 @@ mod template;
 mod write;
 
 pub use read::read_deck_anchors;
-pub use write::write_pptx;
+pub use write::{write_pptx, write_pptx_reporting};

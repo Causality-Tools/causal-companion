@@ -209,6 +209,176 @@ pub(crate) fn rebuild(
     Ok(cursor.into_inner())
 }
 
+/// Refuses a template that holds anything that can run: macros, ActiveX controls, or embedded OLE
+/// programs (an embedded workbook a chart reads, `.xlsx`, is data and is allowed).
+pub(crate) fn refuse_active_content(names: &[String], types: &Types) -> Result<(), OfficeError> {
+    let lower: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    let macro_type = types
+        .overrides
+        .iter()
+        .chain(types.defaults.iter())
+        .any(|(_, t)| {
+            t.to_lowercase().contains("macroenabled") || t.to_lowercase().contains("vbaproject")
+        });
+    if macro_type || lower.iter().any(|n| n.ends_with("vbaproject.bin")) {
+        return Err(OfficeError::TemplateHasMacros);
+    }
+    let active_type = types
+        .overrides
+        .iter()
+        .chain(types.defaults.iter())
+        .any(|(_, t)| {
+            let t = t.to_lowercase();
+            t.contains("activex") || t.contains("oleobject")
+        });
+    let active_part = lower.iter().any(|n| {
+        let embedded = n.contains("/embeddings/");
+        n.contains("/activex/")
+            || n.rsplit('/')
+                .next()
+                .is_some_and(|f| f.starts_with("oleobject"))
+            || embedded
+                && [
+                    ".bin", ".xlsm", ".xlsb", ".docm", ".pptm", ".dotm", ".exe", ".dll",
+                ]
+                .iter()
+                .any(|ext| n.ends_with(ext))
+    });
+    if active_type || active_part {
+        return Err(OfficeError::TemplateHasActiveContent);
+    }
+    Ok(())
+}
+
+/// Whether an external relationship may stay: only a hyperlink, which opens nothing by itself. Every
+/// other external target (an attached template, a linked OLE object, a frame, a sub-document, a linked
+/// picture) fetches content from elsewhere when the file opens.
+pub(crate) fn external_allowed(rel: &Rel) -> bool {
+    rel.mode.is_none() || rel.ty.ends_with("/relationships/hyperlink")
+}
+
+/// `attachedTemplate: https://example.org/t.dotm` for a relationship taken out.
+pub(crate) fn describe(rel: &Rel) -> String {
+    let kind = rel.ty.rsplit('/').next().unwrap_or("link");
+    format!("{kind}: {}", rel.target)
+}
+
+/// Parts written anew, by name.
+pub(crate) type Changed = BTreeMap<String, Vec<u8>>;
+
+/// Takes every external relationship but hyperlinks out of the kept parts' relationships, except the
+/// relationship parts named in `skip` (the caller rewrites those itself). A settings part's
+/// `attachedTemplate` element goes with its relationship; any other part that still refers to a
+/// relationship taken out makes the template refused, since the file would be broken without it.
+/// Returns the parts changed and what was taken out.
+pub(crate) fn strip_external(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+    names: &[String],
+    removed: &BTreeSet<String>,
+    skip: &[&str],
+) -> Result<(Changed, Vec<String>), OfficeError> {
+    let mut changed = BTreeMap::new();
+    let mut stripped = Vec::new();
+    for rels_name in names
+        .iter()
+        .filter(|n| n.ends_with(".rels") && !removed.contains(*n) && !skip.contains(&n.as_str()))
+    {
+        let source = if rels_name == "_rels/.rels" {
+            None
+        } else {
+            Some(
+                rels_name
+                    .replacen("_rels/", "", 1)
+                    .trim_end_matches(".rels")
+                    .to_string(),
+            )
+        };
+        if source.as_ref().is_some_and(|s| removed.contains(s)) {
+            continue;
+        }
+        let Some(xml) = super::read::part(zip, rels_name)? else {
+            continue;
+        };
+        let rels = parse_rels(&xml).map_err(|_| OfficeError::TemplateUnreadable)?;
+        let (keep, out): (Vec<Rel>, Vec<Rel>) = rels.into_iter().partition(external_allowed);
+        if out.is_empty() {
+            continue;
+        }
+        if let Some(source) = &source
+            && let Some(body) = super::read::part(zip, source)?
+        {
+            let mut body = body;
+            for rel in &out {
+                body = without_attached_template(&body, &rel.id)
+                    .map_err(|_| OfficeError::TemplateUnreadable)?;
+                if refers_to(&body, &rel.id).map_err(|_| OfficeError::TemplateUnreadable)? {
+                    return Err(OfficeError::TemplateHasActiveContent);
+                }
+            }
+            changed.insert(source.clone(), body.into_bytes());
+        }
+        stripped.extend(out.iter().map(describe));
+        changed.insert(rels_name.clone(), rels_xml(&keep).into_bytes());
+    }
+    Ok((changed, stripped))
+}
+
+/// The part without any `attachedTemplate` element naming this relationship.
+fn without_attached_template(xml: &str, id: &str) -> Result<String, ()> {
+    let mut reader = Reader::from_str(xml);
+    let mut cut = None;
+    loop {
+        let before = usize::try_from(reader.buffer_position()).map_err(|_| ())?;
+        let event = reader.read_event().map_err(|_| ())?;
+        let after = usize::try_from(reader.buffer_position()).map_err(|_| ())?;
+        match &event {
+            Event::Empty(e) if e.local_name().into_inner() == "attachedTemplate" => {
+                if relationship_ids(e)?.iter().any(|v| v == id) {
+                    cut = Some((before, after));
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(match cut {
+        Some((s, e)) => format!("{}{}", &xml[..s], &xml[e..]),
+        None => xml.to_string(),
+    })
+}
+
+/// Whether any element in the part refers to this relationship (an `r:` attribute naming it).
+fn refers_to(xml: &str, id: &str) -> Result<bool, ()> {
+    let mut reader = Reader::from_str(xml);
+    loop {
+        match reader.read_event().map_err(|_| ())? {
+            Event::Start(e) | Event::Empty(e) => {
+                if relationship_ids(&e)?.iter().any(|v| v == id) {
+                    return Ok(true);
+                }
+            }
+            Event::Eof => return Ok(false),
+            _ => {}
+        }
+    }
+}
+
+/// The values of an element's `r:` attributes (`r:id`, `r:link`, `r:embed`, …).
+fn relationship_ids(e: &quick_xml::events::BytesStart<'_>) -> Result<Vec<String>, ()> {
+    let mut out = Vec::new();
+    for a in e.attributes() {
+        let a = a.map_err(|_| ())?;
+        if a.key.into_inner().starts_with("r:") {
+            out.push(
+                a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                    .map_err(|_| ())?
+                    .into_owned(),
+            );
+        }
+    }
+    Ok(out)
+}
+
 /// The parts of any citation map already in the package: the map, its relationships and the item
 /// properties they point at.
 pub(crate) fn stale_maps(

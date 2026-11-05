@@ -26,7 +26,7 @@ pub use docx::{
     Explanation, Markup, MarkupItem, MarkupKind, ParagraphTarget, Revision, Written, docx_text,
     read_anchors, read_markup, replace_paragraph_tracked, write_docx, write_docx_reporting,
 };
-pub use pptx::{read_deck_anchors, write_pptx};
+pub use pptx::{read_deck_anchors, write_pptx, write_pptx_reporting};
 
 /// A document the agent writes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,6 +182,8 @@ pub enum OfficeError {
     ParagraphNotFound { target: String },
     #[error("not a PowerPoint file")]
     NotAPowerPointFile,
+    #[error("the template holds embedded controls or programs")]
+    TemplateHasActiveContent,
 }
 
 impl Catalogued for OfficeError {
@@ -225,6 +227,11 @@ impl Catalogued for OfficeError {
                     "The Word document could not be put together ({part}), so nothing was written."
                 ),
                 "Try again. If it happens again, ask the agent to write the draft afresh.",
+            ),
+            OfficeError::TemplateHasActiveContent => Entry::new(
+                "office/template-has-active-content",
+                "This template holds embedded controls or programs, or a link that brings them in from elsewhere, so it can't be used: the app never writes a file that can run code.",
+                "Save a copy of the template without them, or use another template.",
             ),
             OfficeError::NotAPowerPointFile => Entry::new(
                 "office/not-a-powerpoint-file",
@@ -303,6 +310,18 @@ mod tests {
         assert_eq!(
             e.words(),
             "This file is not a Word document. Choose a .docx file."
+        );
+    }
+
+    #[test]
+    fn a_template_with_active_content_reads_in_plain_words() {
+        let e = OfficeError::TemplateHasActiveContent.entry();
+        assert_eq!(e.problem, "office/template-has-active-content");
+        assert_eq!(
+            e.words(),
+            "This template holds embedded controls or programs, or a link that brings them in from \
+             elsewhere, so it can't be used: the app never writes a file that can run code. Save a copy \
+             of the template without them, or use another template."
         );
     }
 

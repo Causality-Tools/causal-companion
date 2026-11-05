@@ -15,8 +15,8 @@ use quick_xml::events::Event;
 use zip::ZipArchive;
 
 use super::package::{
-    Rel, Types, fresh_id, parse_rels, rebuild, relative, rels_part_for, rels_xml, resolve,
-    stale_maps,
+    Rel, Types, describe, external_allowed, fresh_id, parse_rels, rebuild, refuse_active_content,
+    relative, rels_part_for, rels_xml, resolve, stale_maps, strip_external,
 };
 use super::read::{attributes, in_ns, part};
 use super::write::{
@@ -46,12 +46,6 @@ pub(crate) fn write_in_template(
         .filter_map(Result::ok)
         .map(|n| n.into_owned())
         .collect();
-    if names
-        .iter()
-        .any(|n| n.to_lowercase().ends_with("vbaproject.bin"))
-    {
-        return Err(OfficeError::TemplateHasMacros);
-    }
     let text = |zip: &mut ZipArchive<Cursor<&[u8]>>, name: &str| {
         part(zip, name)
             .map_err(|_| OfficeError::TemplateUnreadable)?
@@ -59,6 +53,7 @@ pub(crate) fn write_in_template(
     };
 
     let mut types = Types::parse(&text(&mut zip, "[Content_Types].xml")?).map_err(unreadable)?;
+    refuse_active_content(&names, &types)?;
     let package_rels = parse_rels(&text(&mut zip, "_rels/.rels")?).map_err(unreadable)?;
     let main = package_rels
         .iter()
@@ -122,6 +117,18 @@ pub(crate) fn write_in_template(
     // An older citation map (a document the app wrote, used as a template) goes, with its parts.
     removed.extend(stale_maps(&mut zip, &names).map_err(|_| OfficeError::TemplateUnreadable)?);
     doc_rels.retain(|r| r.mode.is_some() || !removed.contains(&resolve(&main, &r.target)));
+    // Links that fetch content from elsewhere go, from the main part and every other part kept.
+    let mut stripped: Vec<String> = doc_rels
+        .iter()
+        .filter(|r| !external_allowed(r))
+        .map(describe)
+        .collect();
+    doc_rels.retain(external_allowed);
+    let (cleaned, more) = strip_external(&mut zip, &names, &removed, &[doc_rels_name.as_str()])?;
+    stripped.extend(more);
+    for (name, body) in cleaned {
+        changed.entry(name).or_insert(body);
+    }
     types.overrides.retain(|(p, _)| !removed.contains(p));
 
     // The new body, the map and its parts.
@@ -165,6 +172,7 @@ pub(crate) fn write_in_template(
     Ok(Written {
         bytes,
         plain_styles,
+        stripped,
     })
 }
 

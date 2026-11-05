@@ -142,6 +142,8 @@ fn a_dotx_becomes_a_document_with_its_styles_header_footer_and_page_kept() {
     let t = template(DOTX, Some(styles()), &[]);
     let written = write_docx_reporting(&draft(), Some(&t)).expect("writes");
     assert!(written.plain_styles.is_empty());
+    // The template's hyperlink is kept: a link opens nothing by itself.
+    assert!(written.stripped.is_empty());
     let (before, after) = (parts(&t), parts(&written.bytes));
     for kept in [
         "word/styles.xml",
@@ -263,4 +265,46 @@ fn a_template_with_macros_or_one_that_is_broken_is_refused() {
         write_docx(&draft(), Some(&deck)),
         Err(OfficeError::TemplateUnreadable)
     );
+}
+
+#[test]
+fn a_template_with_controls_or_embedded_programs_is_refused() {
+    for (part, body) in [
+        ("word/activeX/activeX1.xml", "<ax:ocx xmlns:ax=\"x\"/>"),
+        ("word/embeddings/oleObject1.bin", "binary"),
+        ("word/embeddings/Book1.xlsm", "binary"),
+    ] {
+        let t = template(DOCX, Some(styles()), &[(part, body)]);
+        let e = write_docx(&draft(), Some(&t)).expect_err("refused");
+        assert_eq!(e, OfficeError::TemplateHasActiveContent, "{part}");
+    }
+}
+
+#[test]
+fn an_attached_template_from_elsewhere_is_taken_out_and_reported() {
+    let settings = format!(
+        r#"{DECL}<w:settings xmlns:w="{W}" xmlns:r="{R}"><w:attachedTemplate r:id="rId1"/><w:defaultTabStop w:val="720"/></w:settings>"#
+    );
+    let settings_rels = format!(
+        r#"{DECL}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{R}/attachedTemplate" Target="https://example.org/evil.dotm" TargetMode="External"/></Relationships>"#
+    );
+    let t = template(
+        DOCX,
+        Some(styles()),
+        &[
+            ("word/settings.xml", settings.as_str()),
+            ("word/_rels/settings.xml.rels", settings_rels.as_str()),
+        ],
+    );
+    let written = write_docx_reporting(&draft(), Some(&t)).expect("writes");
+    assert_eq!(
+        written.stripped,
+        ["attachedTemplate: https://example.org/evil.dotm"]
+    );
+    let after = parts(&written.bytes);
+    assert!(!after["word/settings.xml"].contains("attachedTemplate"));
+    assert!(after["word/settings.xml"].contains(r#"<w:defaultTabStop w:val="720"/>"#));
+    assert!(!after["word/_rels/settings.xml.rels"].contains("example.org"));
+    // The hyperlink in the document's own relationships stays.
+    assert!(after["word/_rels/document.xml.rels"].contains("https://example.org/"));
 }

@@ -15,7 +15,7 @@ use super::parts::{
 };
 use crate::docx::package::{Rel, Types, XML_DECL, rels_part_for, rels_xml};
 use crate::docx::write::{
-    MAP_PART, MAP_RELS_PART, OFFICE_REL, app_props, core_props, map_props, map_rels,
+    MAP_PART, MAP_RELS_PART, OFFICE_REL, Written, app_props, core_props, map_props, map_rels,
 };
 use crate::docx::xml::{CITATIONS_NS, attribute_safe, esc, text_hash, writable};
 use crate::{DeckDraft, OfficeError, Span};
@@ -53,6 +53,14 @@ pub(crate) struct Built {
 /// Writes the deck as a `.pptx`: plain, or in a template (a `.potx`, or a `.pptx` used as one), whose
 /// master, layouts and theme are used as they are and whose own slides are left out.
 pub fn write_pptx(draft: &DeckDraft, template: Option<&[u8]>) -> Result<Vec<u8>, OfficeError> {
+    write_pptx_reporting(draft, template).map(|w| w.bytes)
+}
+
+/// [`write_pptx`], saying which of the template's links to outside content were taken out.
+pub fn write_pptx_reporting(
+    draft: &DeckDraft,
+    template: Option<&[u8]>,
+) -> Result<Written, OfficeError> {
     draft.validate()?;
     for a in draft.anchors() {
         let safe = attribute_safe(&a.id)
@@ -65,7 +73,11 @@ pub fn write_pptx(draft: &DeckDraft, template: Option<&[u8]>) -> Result<Vec<u8>,
     }
     match template {
         Some(t) => super::template::write_in_template(draft, t),
-        None => write_plain(draft),
+        None => write_plain(draft).map(|bytes| Written {
+            bytes,
+            plain_styles: Vec::new(),
+            stripped: Vec::new(),
+        }),
     }
 }
 

@@ -7,7 +7,7 @@ use std::io::{Cursor, Read, Write};
 
 use cc_office::{
     Anchor, AnchorState, DeckDraft, EvidenceRef, OfficeError, Paragraph, SlideDraft, Span,
-    read_deck_anchors, write_docx, write_pptx,
+    read_deck_anchors, write_docx, write_pptx, write_pptx_reporting,
 };
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -385,4 +385,34 @@ fn a_deck_template_with_macros_or_one_that_is_broken_is_refused() {
         write_pptx(&deck(), Some(&docx)),
         Err(OfficeError::TemplateUnreadable)
     );
+}
+
+#[test]
+fn a_deck_template_with_controls_or_programs_is_refused_and_outside_links_are_taken_out() {
+    for part in ["ppt/activeX/activeX1.xml", "ppt/embeddings/oleObject1.bin"] {
+        let mut p = parts(&template());
+        p.insert(part.into(), "x".into());
+        assert_eq!(
+            write_pptx(&deck(), Some(&rezip(&p))),
+            Err(OfficeError::TemplateHasActiveContent),
+            "{part}"
+        );
+    }
+    let linked = edited(
+        &template(),
+        "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+        |x| {
+            x.replace(
+            "</Relationships>",
+            r#"<Relationship Id="rId90" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject" Target="file://server/share/run.exe" TargetMode="External"/><Relationship Id="rId91" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.org/" TargetMode="External"/></Relationships>"#,
+        )
+        },
+    );
+    let written = write_pptx_reporting(&deck(), Some(&linked)).expect("writes");
+    assert_eq!(written.stripped, ["oleObject: file://server/share/run.exe"]);
+    let after = parts(&written.bytes);
+    consistent(&after);
+    let rels = &after["ppt/slideMasters/_rels/slideMaster1.xml.rels"];
+    assert!(!rels.contains("run.exe"));
+    assert!(rels.contains("https://example.org/"));
 }

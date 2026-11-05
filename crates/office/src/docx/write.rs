@@ -27,12 +27,14 @@ const REL_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationshi
 pub(crate) const OFFICE_REL: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
-/// What writing a document did: the file, and which of the template's styles were missing, so the
-/// plain style stood in for them (by Word's own style name, such as `heading 1`).
+/// What writing a document or deck did: the file; which of the template's styles were missing, so the
+/// plain style stood in for them (by Word's own style name, such as `heading 1`); and which of the
+/// template's links to outside content were taken out (`attachedTemplate: https://…`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Written {
     pub bytes: Vec<u8>,
     pub plain_styles: Vec<String>,
+    pub stripped: Vec<String>,
 }
 
 /// Writes the draft as a `.docx`: with plain styles, or in a template (a `.dotx`, or a `.docx` used as
@@ -52,6 +54,7 @@ pub fn write_docx_reporting(
         None => write_plain(draft).map(|bytes| Written {
             bytes,
             plain_styles: Vec::new(),
+            stripped: Vec::new(),
         }),
     }
 }
