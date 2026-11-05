@@ -8,7 +8,7 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	/**  Says what the app is. */
 	appInfo: () => __TAURI_INVOKE<AppInfo>("app_info"),
-	/**  Checks the app can write to its data folder; the window shows what was checked, or the failure. */
+	/**  Checks the app can write to the data folder it opened; the window shows what was checked, or the failure. */
 	checkDataFolder: () => typedError<Checked, Failure>(__TAURI_INVOKE("check_data_folder")),
 	/**
 	 *  Counts to `to`, a step every tenth of a second, streaming each over `on_frame`: the shape every long job

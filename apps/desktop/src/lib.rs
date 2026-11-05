@@ -27,15 +27,17 @@ fn app_info() -> AppInfo {
     }
 }
 
-/// Checks the app can write to its data folder; the window shows what was checked, or the failure.
+/// The data folder the app opened at launch, if one was found or named.
+pub struct DataRoot(pub Option<std::path::PathBuf>);
+
+/// Checks the app can write to the data folder it opened; the window shows what was checked, or the failure.
 #[tauri::command]
 #[specta::specta]
-fn check_data_folder(app: tauri::AppHandle) -> Result<Checked, Failure> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| Failure::from(checks::DataFolderError::NoFolder(e.to_string()).entry()))?;
-    checks::data_folder(&dir).map_err(|e| e.entry().into())
+fn check_data_folder(root: tauri::State<'_, DataRoot>) -> Result<Checked, Failure> {
+    let dir = root.0.as_ref().ok_or_else(|| {
+        Failure::from(checks::DataFolderError::NoFolder("no data folder was named".into()).entry())
+    })?;
+    checks::data_folder(dir).map_err(|e| e.entry().into())
 }
 
 /// Counts to `to`, a step every tenth of a second, streaming each over `on_frame`: the shape every long job
@@ -182,7 +184,7 @@ async fn document_text(
 
 /// Opens the data folder for the window: the app's own with the system keychain, or, in a `dev-keychain`
 /// build, the folder named by `CC_DATA_DIR` with keys in plain files there (refused without it).
-fn open_data(app: &tauri::AppHandle) -> core::Core {
+fn open_data(app: &tauri::AppHandle) -> (core::Core, DataRoot) {
     #[cfg(feature = "dev-keychain")]
     let (root, keychain): (Option<std::path::PathBuf>, Box<dyn cc_keychain::Keychain>) = {
         let root = std::env::var_os("CC_DATA_DIR").map(std::path::PathBuf::from);
@@ -196,7 +198,8 @@ fn open_data(app: &tauri::AppHandle) -> core::Core {
         cc_keychain::system_keychain(),
     );
     let _ = app;
-    core::Core::start(move || {
+    let named = DataRoot(root.clone());
+    let core = core::Core::start(move || {
         let root = root.ok_or_else(|| {
             Failure::from(
                 checks::DataFolderError::NoFolder("no data folder was named".into()).entry(),
@@ -209,7 +212,8 @@ fn open_data(app: &tauri::AppHandle) -> core::Core {
             core::HOLDER,
         )
         .map_err(commands::open_failure)
-    })
+    });
+    (core, named)
 }
 
 /// Sent once the app's window is ready.
@@ -282,7 +286,9 @@ pub fn run() {
         .invoke_handler(ipc.invoke_handler())
         .setup(move |app| {
             ipc.mount_events(app);
-            app.manage(open_data(app.handle()));
+            let (core, root) = open_data(app.handle());
+            app.manage(core);
+            app.manage(root);
             tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
                 .title("Causal Companion")
                 .inner_size(1280.0, 800.0)
