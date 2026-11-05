@@ -5,8 +5,12 @@
 //! a `kind`. Every failure prints its catalogue entry. The keychain is passed in, so tests never touch the
 //! real one; only `main` asks for the system keychain.
 
-use cc_app::{App, AppError, Extraction, HostReport, HostStep, IfMissing, ModelKind, Transport};
+use cc_app::{
+    AnswerReport, App, AppError, ExtractStep, Extraction, HostReport, HostStep, IfMissing,
+    ModelKind, Routes, Transport, pool_role,
+};
 use cc_catalogue::{Catalogued, Entry};
+use cc_core::{Frame, Outcome};
 use cc_ingest::{FileNote, MapReport};
 use cc_keychain::{Keychain, KeychainError};
 use cc_models::{Abilities, ModelsError, Role};
@@ -32,8 +36,10 @@ pub const EXIT_OK: u8 = 0;
 pub const EXIT_FAILED: u8 = 1;
 /// The command was not understood.
 pub const EXIT_USAGE: u8 = 2;
+/// The run stopped: a tool needed the person's approval, and nobody was there to give it.
+pub const EXIT_NEEDS_APPROVAL: u8 = 3;
 
-const EXIT_HELP: &str = "Exit codes: 0 done; 1 failed, with the reason and what to do; 2 the command was not understood.";
+const EXIT_HELP: &str = "Exit codes: 0 done; 1 failed, with the reason and what to do; 2 the command was not understood; 3 a run stopped because a tool needs your approval (run it in the app).";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -75,10 +81,17 @@ enum Action {
         #[command(subcommand)]
         action: ProjectAction,
     },
-    /// Map a project's folder: parse, chunk and index what changed.
+    /// Map a project's folder: parse, chunk and index what changed, then extract it into the map.
     Map {
         /// The project's name or id.
         project: String,
+    },
+    /// Ask a question of a project: the steps as they happen, then the answer with its sources.
+    Ask {
+        /// The project's name or id.
+        project: String,
+        /// The question.
+        question: String,
     },
 }
 
@@ -275,9 +288,48 @@ enum Line {
         unreadable: usize,
         missing: usize,
     },
-    Extraction {
-        state: &'static str,
-        why: &'static str,
+    /// Extraction did not run: no chat model can act as the extractor.
+    ExtractionSkipped,
+    ExtractEstimate {
+        documents: usize,
+        calls: usize,
+        characters: usize,
+        input_tokens: usize,
+        host: String,
+        model: String,
+    },
+    ExtractPart {
+        path: String,
+        done: usize,
+        total: usize,
+    },
+    Extracted {
+        parts_done: usize,
+        parts_skipped: usize,
+        nodes: i64,
+        edges: i64,
+        merged: usize,
+        drops: std::collections::BTreeMap<String, usize>,
+    },
+    ExtractFailure {
+        path: String,
+        why: String,
+    },
+    CodexWritten {
+        source_pages: usize,
+        extraction_pages: usize,
+    },
+    Asking {
+        project: String,
+        question: String,
+    },
+    /// One frame of the run's step list; `model` names the model its role routed to.
+    Frame {
+        frame: Frame,
+        model: Option<String>,
+    },
+    Answer {
+        answer: AnswerReport,
     },
     Error {
         problem: &'static str,
@@ -398,12 +450,150 @@ impl Line {
                 s.push('.');
                 s
             }
-            Line::Extraction { why, .. } => format!("Extraction: not yet run ({why})."),
+            Line::ExtractionSkipped => "Extraction: skipped, because no chat model can act as the extractor yet. Add a host with a chat model (harness host add), then map again.".into(),
+            Line::ExtractEstimate {
+                documents,
+                calls,
+                characters,
+                input_tokens,
+                host,
+                model,
+            } => {
+                if *calls == 0 {
+                    format!("Extraction: nothing new to extract (on {model} at {host}).")
+                } else {
+                    format!(
+                        "Extraction: {} to read, {} on {model} at {host}: {characters} characters, about {input_tokens} tokens.",
+                        plural(*documents, "document", "documents"),
+                        plural(*calls, "model call", "model calls")
+                    )
+                }
+            }
+            Line::ExtractPart { path, done, total } => format!("  [{done}/{total}] {path}"),
+            Line::Extracted {
+                parts_done,
+                parts_skipped,
+                nodes,
+                edges,
+                merged,
+                drops,
+            } => {
+                let mut s = format!(
+                    "Extracted {}: {} and {} added, {} merged",
+                    plural(*parts_done, "part", "parts"),
+                    plural(usize::try_from(*nodes).unwrap_or(0), "thing", "things"),
+                    plural(usize::try_from(*edges).unwrap_or(0), "link", "links"),
+                    plural(*merged, "link", "links")
+                );
+                if *parts_skipped > 0 {
+                    s.push_str(&format!(", {parts_skipped} unchanged and skipped"));
+                }
+                let dropped: usize = drops.values().sum();
+                if dropped > 0 {
+                    let why: Vec<String> = drops
+                        .iter()
+                        .map(|(k, v)| format!("{v} {}", drop_words(k)))
+                        .collect();
+                    s.push_str(&format!("; {dropped} left out: {}", why.join(", ")));
+                }
+                s.push('.');
+                s
+            }
+            Line::ExtractFailure { path, why } => {
+                format!("  {path}: not extracted ({why}); it is tried again next time.")
+            }
+            Line::CodexWritten {
+                source_pages,
+                extraction_pages,
+            } => format!(
+                "Codex: {}, {} and the case index written.",
+                plural(*source_pages, "source page", "source pages"),
+                plural(*extraction_pages, "extraction page", "extraction pages")
+            ),
+            Line::Asking { project, question } => format!("Asking {project}: {question}"),
+            Line::Frame { frame, model } => frame_words(frame, model.as_deref()),
+            Line::Answer { answer } => answer_words(answer),
             Line::Error {
                 message, next_step, ..
             } => format!("{message}\n{next_step}"),
         }
     }
+}
+
+/// What a dropped extraction item was, by its key.
+fn drop_words(key: &str) -> &'static str {
+    match key {
+        "not-the-schema" => "not in the shape asked for",
+        "type-not-allowed" => "of a type this project does not use",
+        "empty-name" => "without a name",
+        "empty-reason" => "links with no reason",
+        "quote-not-found" => "quoting words not in the document",
+        "dangling-end" => "links to something not recorded",
+        "self-loop" => "links to themselves",
+        "duplicate" => "given twice",
+        "refused-by-graph" => "refused by the map",
+        _ => "for another reason",
+    }
+}
+
+fn frame_words(frame: &Frame, model: Option<&str>) -> String {
+    match frame {
+        Frame::StepStarted { role, words, .. } => match (role, model) {
+            (Some(r), Some(m)) => format!("{words} ({}: {m})", pool_role(*r).words()),
+            (Some(r), None) => format!("{words} ({})", pool_role(*r).words()),
+            (None, _) => words.clone(),
+        },
+        Frame::Token { .. } => String::new(),
+        Frame::ToolCalled { name, summary, .. } => format!("  {name} {summary}"),
+        Frame::ApprovalNeeded { tool, words, .. } => format!("  {tool} needs approval: {words}"),
+        Frame::Verified {
+            supported,
+            unsupported,
+            ..
+        } => format!(
+            "Checked every source: {} backed, {} not.",
+            plural(usize::try_from(*supported).unwrap_or(0), "claim", "claims"),
+            unsupported
+        ),
+        Frame::Ended { words, .. } => words.clone(),
+    }
+}
+
+fn answer_words(a: &AnswerReport) -> String {
+    let mut s = String::from("\nAnswer\n");
+    for (i, c) in a.claims.iter().enumerate() {
+        let marks: String = c
+            .citations
+            .iter()
+            .map(|x| format!("[{}]", x.number))
+            .collect();
+        s.push_str(&format!("{}. {} {marks}\n", i + 1, c.text));
+    }
+    // A span cited by two claims keeps one number, and is listed once.
+    let mut cites: Vec<_> = a.claims.iter().flat_map(|c| c.citations.iter()).collect();
+    cites.sort_by_key(|c| c.number);
+    cites.dedup_by_key(|c| c.number);
+    if !cites.is_empty() {
+        s.push_str("\nSources\n");
+        for c in cites {
+            s.push_str(&format!(
+                "[{}] {}, characters {}-{}: \"{}\"\n",
+                c.number,
+                c.document,
+                c.start,
+                c.end,
+                c.snippet.split_whitespace().collect::<Vec<_>>().join(" ")
+            ));
+        }
+    }
+    if !a.caveats.is_empty() {
+        s.push_str("\nCaveats\n");
+        for c in &a.caveats {
+            s.push_str(&format!("- {c}\n"));
+        }
+    }
+    s.push_str(&format!("\n{}\n{}", a.verdict, a.reading));
+    s
 }
 
 fn model_words(
@@ -482,7 +672,7 @@ where
             },
             json,
         );
-        Ok(())
+        Ok(EXIT_OK)
     } else {
         match &args.action {
             None => {
@@ -493,7 +683,7 @@ where
         }
     };
     match result {
-        Ok(()) => EXIT_OK,
+        Ok(code) => code,
         Err(e) => {
             let entry = e.entry();
             let line = Line::Error {
@@ -513,11 +703,16 @@ where
 
 fn emit(to: &mut dyn Write, line: &Line, json: bool) {
     let text = if json {
-        // A `Line` holds only strings, numbers and plain enums, which always serialise.
+        // A `Line` holds only strings, numbers, plain enums and maps keyed by strings, which always
+        // serialise.
         serde_json::to_string(line).unwrap_or_else(|e| unreachable!("a line serialises: {e}"))
     } else {
         line.plain()
     };
+    // A frame with nothing to say in plain text (a streamed token) prints nothing.
+    if text.is_empty() {
+        return;
+    }
     let _ = writeln!(to, "{text}");
     let _ = to.flush();
 }
@@ -536,7 +731,7 @@ fn perform(
     args: &Args,
     env: &Env<'_>,
     say: &mut dyn FnMut(Line),
-) -> Result<(), HarnessError> {
+) -> Result<u8, HarnessError> {
     let root = args
         .data_dir
         .clone()
@@ -637,15 +832,143 @@ fn perform(
                 })
             })?;
             say_report(&mapped.report, say);
-            match mapped.extraction {
-                Extraction::NotYetRun => say(Line::Extraction {
-                    state: "not_run",
-                    why: "graph extraction joins mapping in a later step",
-                }),
+            let extraction = block_on(async {
+                let routes = app.routes().await?;
+                app.extract(&p, &routes, |step| match step {
+                    ExtractStep::Estimated {
+                        estimate,
+                        model,
+                        host,
+                    } => say(Line::ExtractEstimate {
+                        documents: estimate.documents,
+                        calls: estimate.calls,
+                        characters: estimate.characters,
+                        input_tokens: estimate.input_tokens,
+                        host: host.to_string(),
+                        model: model.to_string(),
+                    }),
+                    ExtractStep::Part { path, done, total } => say(Line::ExtractPart {
+                        path: path.to_string(),
+                        done,
+                        total,
+                    }),
+                })
+                .await
+            })??;
+            match extraction {
+                Extraction::NoChatModel => say(Line::ExtractionSkipped),
+                Extraction::Ran(ran) => {
+                    let cc_app::ExtractionRan {
+                        report,
+                        source_pages,
+                        extraction_pages,
+                        ..
+                    } = *ran;
+                    let paths = doc_paths(&app, &p)?;
+                    for f in &report.failures {
+                        say(Line::ExtractFailure {
+                            path: paths.get(&f.doc_id).cloned().unwrap_or(f.doc_id.clone()),
+                            why: f.why.clone(),
+                        });
+                    }
+                    say(Line::Extracted {
+                        parts_done: report.parts_done,
+                        parts_skipped: report.parts_skipped,
+                        nodes: report.nodes_added,
+                        edges: report.edges_added,
+                        merged: report.merged,
+                        drops: report
+                            .drops
+                            .iter()
+                            .map(|(k, v)| (k.to_string(), *v))
+                            .collect(),
+                    });
+                    say(Line::CodexWritten {
+                        source_pages,
+                        extraction_pages,
+                    });
+                }
             }
         }
+        Action::Ask { project, question } => {
+            let p = find(&app, project)?;
+            say(Line::Asking {
+                project: p.name.clone(),
+                question: question.clone(),
+            });
+            return ask(&app, &p, question, say);
+        }
     }
-    Ok(())
+    Ok(EXIT_OK)
+}
+
+/// Asks, printing the step list as it streams, then the answer or why there is none.
+fn ask(
+    app: &App,
+    p: &ProjectEntry,
+    question: &str,
+    say: &mut dyn FnMut(Line),
+) -> Result<u8, HarnessError> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| HarnessError::Runtime(e.to_string()))?;
+    let routes: Routes = rt.block_on(app.routes())?;
+    let model_of = |role: Option<cc_core::Role>| {
+        role.and_then(|r| routes.get(pool_role(r)))
+            .map(|r| r.model.clone())
+    };
+    // The host wants a frame sink it can send across threads; the printing stays on this one.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Frame>();
+    let cancel = cc_host::Cancel::new();
+    let asking = app.ask(
+        p,
+        question,
+        &routes,
+        move |f| {
+            let _ = tx.send(f);
+        },
+        &cancel,
+    );
+    let printing = async {
+        while let Some(frame) = rx.recv().await {
+            let model = match &frame {
+                Frame::StepStarted { role, .. } => model_of(*role),
+                _ => None,
+            };
+            say(Line::Frame { frame, model });
+        }
+    };
+    let (asked, ()) = rt.block_on(futures_util::future::join(asking, printing));
+    let asked = asked?;
+    if let Some(answer) = asked.answer {
+        say(Line::Answer { answer });
+    }
+    Ok(match asked.outcome {
+        Outcome::Delivered { .. } => EXIT_OK,
+        Outcome::NeedsApproval { .. } => EXIT_NEEDS_APPROVAL,
+        Outcome::Failed { failure } => {
+            say(Line::Error {
+                problem: "run/failed",
+                message: failure.message,
+                next_step: failure.next_step,
+            });
+            EXIT_FAILED
+        }
+        Outcome::OverBudget { .. } | Outcome::Stopped { .. } => EXIT_FAILED,
+    })
+}
+
+fn doc_paths(
+    app: &App,
+    p: &ProjectEntry,
+) -> Result<std::collections::BTreeMap<String, String>, HarnessError> {
+    let store = app.open_project(&p.id)?;
+    Ok(cc_ingest::documents(&store)
+        .map_err(AppError::from)?
+        .into_iter()
+        .map(|d| (d.id, d.path))
+        .collect())
 }
 
 fn say_host(h: &HostReport, say: &mut dyn FnMut(Line)) {

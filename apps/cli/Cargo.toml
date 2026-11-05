@@ -23,7 +23,9 @@ dev-keychain = ["cc-keychain/dev-keychain"]
 [dependencies]
 cc-app = { path = "../../crates/app" }
 cc-catalogue = { path = "../../crates/catalogue" }
+cc-core = { path = "../../crates/core" }
 cc-graph = { path = "../../crates/graph" }
+cc-host = { path = "../../crates/host" }
 cc-ingest = { path = "../../crates/ingest" }
 cc-keychain = { path = "../../crates/keychain" }
 cc-models = { path = "../../crates/models" }
@@ -33,7 +35,8 @@ dirs = "7"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "net", "time"] }
+futures-util.workspace = true
+tokio = { workspace = true, features = ["rt", "net", "time", "sync"] }
 
 [dev-dependencies]
 cc-egress = { path = "../../crates/egress", features = ["test-support"] }

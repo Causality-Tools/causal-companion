@@ -29,15 +29,33 @@ pub const OUTBOUND_LOG: &str = "logs/outbound.jsonl";
 /// What the outbound log's key is derived under.
 pub const LOG_KEY_INFO: &[u8] = b"causal-companion outbound log key v1";
 
-/// The table this crate owns in each project's file: the folder the project maps. Kept in the
-/// project's own file, so deleting the project erases it with everything else. Append a step; never
-/// edit one.
+/// The tables this crate owns in each project's file: the folder the project maps, each run's
+/// steps, and the last answer. Kept in the project's own file, so deleting the project erases them
+/// with everything else. Append a step; never edit one.
 pub const MIGRATIONS: Migrations = (
     "app",
-    &["CREATE TABLE source_folder (
+    &[
+        "CREATE TABLE source_folder (
             id INTEGER PRIMARY KEY CHECK (id = 1),
             path TEXT NOT NULL CHECK (length(trim(path)) > 0)
-        );"],
+        );",
+        "CREATE TABLE run_step (
+            run TEXT NOT NULL,
+            step INTEGER NOT NULL,
+            operation TEXT NOT NULL,
+            role TEXT,
+            after INTEGER,
+            reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+            used TEXT NOT NULL CHECK (json_valid(used)),
+            PRIMARY KEY (run, step)
+        );
+        CREATE TABLE last_answer (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            run TEXT NOT NULL,
+            answer TEXT NOT NULL CHECK (json_valid(answer)),
+            saved_at INTEGER NOT NULL
+        );",
+    ],
 );
 
 /// What to do when the data folder holds no data yet.
@@ -76,6 +94,9 @@ pub enum AppError {
     Models(#[from] ModelsError),
     #[error(transparent)]
     Ingest(#[from] IngestError),
+    /// A failure in the graph, the Codex or extraction, in its own catalogue words.
+    #[error("{}", .0.message)]
+    Work(Entry),
 }
 
 impl Catalogued for AppError {
@@ -127,6 +148,7 @@ impl Catalogued for AppError {
             AppError::Egress(e) => e.entry(),
             AppError::Models(e) => e.entry(),
             AppError::Ingest(e) => e.entry(),
+            AppError::Work(e) => e.clone(),
         }
     }
 }
@@ -284,19 +306,11 @@ pub struct NewProject {
     pub folder: PathBuf,
 }
 
-/// Graph extraction's part in a mapping.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Extraction {
-    /// Not run: the extraction step has not joined mapping yet.
-    NotYetRun,
-}
-
-/// What mapping a project did.
+/// What parsing and indexing a project's folder did. Extraction follows, with [`App::extract`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mapped {
     pub folder: PathBuf,
     pub report: MapReport,
-    pub extraction: Extraction,
 }
 
 /// The data folder opened: the person's file, the gateway and its outbound log.
@@ -527,11 +541,7 @@ impl App {
         let store = self.open_project(&project.id)?;
         let folder = folder(&store)?.ok_or_else(|| AppError::NoFolder(project.name.clone()))?;
         let report = cc_ingest::map_folder_with(&folder, &store, &Caps::default(), progress)?;
-        Ok(Mapped {
-            folder,
-            report,
-            extraction: Extraction::NotYetRun,
-        })
+        Ok(Mapped { folder, report })
     }
 }
 
@@ -546,6 +556,12 @@ pub fn folder(store: &ProjectStore) -> Result<Option<PathBuf>> {
         None => Ok(None),
     }
 }
+
+mod work;
+pub use work::{
+    AnswerReport, Asked, Citation, CitedClaim, EXTRACT_CTX, ExtractStep, Extraction, ExtractionRan,
+    Routed, Routes, book_of, pool_role,
+};
 
 #[cfg(test)]
 mod tests;

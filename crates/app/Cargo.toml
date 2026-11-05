@@ -11,13 +11,22 @@ publish = false
 workspace = true
 
 [dependencies]
+cc-approvals = { path = "../approvals" }
 cc-catalogue = { path = "../catalogue" }
+cc-codex = { path = "../codex" }
+cc-core = { path = "../core" }
 cc-egress = { path = "../egress" }
+cc-extract = { path = "../extract" }
+cc-graph = { path = "../graph" }
+cc-host = { path = "../host" }
 cc-ingest = { path = "../ingest" }
 cc-keychain = { path = "../keychain" }
 cc-models = { path = "../models" }
 cc-store = { path = "../store" }
+cc-tools = { path = "../tools" }
+futures-util.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 hkdf = "0.12"
@@ -26,5 +35,4 @@ hkdf = "0.12"
 cc-egress = { path = "../egress", features = ["test-support"] }
 cc-keychain = { path = "../keychain", features = ["mock"] }
 cc-store = { path = "../store", features = ["test-support"] }
-serde_json.workspace = true
 tokio = { workspace = true, features = ["rt", "macros"] }

@@ -115,7 +115,6 @@ fn a_project_keeps_its_folder_and_maps_it() {
             .iter()
             .all(|n| n.why == "Couldn't open this file: .pdf files are not read yet.")
     );
-    assert_eq!(m.extraction, Extraction::NotYetRun);
 
     let again = app.map(&entry, |_| {}).expect("mapped again");
     assert_eq!(again.report.unchanged, 11, "unchanged files are skipped");

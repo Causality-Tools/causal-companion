@@ -1,0 +1,617 @@
+//! The work over a mapped project: routing roles to models, extraction into the graph with the Codex
+//! pages it writes, and asking, through the host and a performer over `models` and `tools`.
+
+use crate::{App, AppError, Result};
+use cc_approvals::Approval;
+use cc_catalogue::{Catalogued, Entry};
+use cc_codex::{Codex, ExtractionRow, INDEX_PATH, RunLine};
+use cc_core::{
+    Delivery, Failure, Frame, HandleBook, HandleKind, Meter, ModelReply, Outcome, Run, RunInput,
+    RunLog, StepRecord, TaskKind,
+};
+use cc_extract::{Estimate, ExtractReport};
+use cc_graph::{EvidenceOf, Graph, NodeId, Ontology};
+use cc_host::{Cancel, Host, ModelCall, Performer, TokenSink};
+use cc_models::{Abilities, ChatFrame, ChatMessage, ChatRequest, ModelsError, OllamaClient, Role};
+use cc_store::{ProjectEntry, ProjectStore, Val};
+use cc_tools::{ToolCall, ToolResult};
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+/// The context an extraction call asks for, at most: a part (12,000 characters), the prompt and the
+/// answer fit well inside it.
+pub const EXTRACT_CTX: u32 = 16_384;
+
+/// The core's role as the model pool names it.
+pub fn pool_role(role: cc_core::Role) -> Role {
+    match role {
+        cc_core::Role::Planner => Role::Planner,
+        cc_core::Role::PartReader => Role::PartReader,
+        cc_core::Role::Extractor => Role::Extractor,
+        cc_core::Role::Summariser => Role::Summariser,
+        cc_core::Role::Checker => Role::Checker,
+    }
+}
+
+/// A role's model: its host's client, its name and what it measured.
+#[derive(Clone)]
+pub struct Routed {
+    pub client: OllamaClient,
+    pub host: String,
+    pub model: String,
+    pub abilities: Option<Abilities>,
+}
+
+impl Routed {
+    fn num_ctx(&self) -> u32 {
+        self.abilities
+            .as_ref()
+            .map_or(cc_models::MIN_READING_CONTEXT, |a| a.context_length)
+    }
+}
+
+/// Every role that routes to a model, from the saved hosts and their measurements.
+#[derive(Clone, Default)]
+pub struct Routes(BTreeMap<Role, Routed>);
+
+impl Routes {
+    pub fn get(&self, role: Role) -> Option<&Routed> {
+        self.0.get(&role)
+    }
+}
+
+/// Why extraction did not run, or what it did.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Extraction {
+    /// No chat model can act as the extractor: skipped, not failed.
+    NoChatModel,
+    Ran(Box<ExtractionRan>),
+}
+
+/// What an extraction that ran did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExtractionRan {
+    pub host: String,
+    pub model: String,
+    pub estimate: Estimate,
+    pub report: ExtractReport,
+    /// Codex pages written: sources and extraction pages (the case index is always written).
+    pub source_pages: usize,
+    pub extraction_pages: usize,
+}
+
+/// Where extraction is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExtractStep<'a> {
+    /// What extracting what is left will take, before it starts.
+    Estimated {
+        estimate: &'a Estimate,
+        model: &'a str,
+        host: &'a str,
+    },
+    /// A part of a document was extracted (or skipped, unchanged).
+    Part {
+        path: &'a str,
+        done: usize,
+        total: usize,
+    },
+}
+
+/// One cited source, numbered in reading order across the answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Citation {
+    pub number: usize,
+    /// The handle the claim cited, as the model wrote it.
+    pub handle: String,
+    pub doc_id: String,
+    /// The document's path in the project's folder.
+    pub document: String,
+    /// The span in the document's parsed text, in characters.
+    pub start: usize,
+    pub end: usize,
+    pub snippet: String,
+}
+
+/// A claim that stood, with its sources.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CitedClaim {
+    pub text: String,
+    pub citations: Vec<Citation>,
+}
+
+/// An answer as the person reads it: each claim with its sources resolved to document spans, the
+/// caveats, the verifier's verdict and what was read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnswerReport {
+    pub run: String,
+    pub question: String,
+    pub claims: Vec<CitedClaim>,
+    pub caveats: Vec<String>,
+    pub verified: bool,
+    pub supported: usize,
+    pub unsupported: usize,
+    /// The verdict in a sentence.
+    pub verdict: String,
+    /// What was read, in a sentence.
+    pub reading: String,
+}
+
+/// What asking gave: the outcome, and for a delivery the answer resolved to its sources.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Asked {
+    pub outcome: Outcome,
+    pub answer: Option<AnswerReport>,
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn failure(e: &impl Catalogued) -> Failure {
+    Failure::from(e.entry())
+}
+
+impl App {
+    /// Each role routed to a model from the saved hosts and their measurements. Asks each host what
+    /// it holds now, for the measurements of the models it still has.
+    pub async fn routes(&self) -> Result<Routes> {
+        let hosts = self.hosts()?;
+        let pool = hosts.pool()?;
+        let views = hosts.list().await?;
+        let mut routes = BTreeMap::new();
+        for role in Role::ALL {
+            if let Some((config, model)) = pool.route(role) {
+                let abilities = views
+                    .iter()
+                    .filter(|v| v.id == config.id)
+                    .flat_map(|v| v.models.iter())
+                    .find(|m| m.name == model)
+                    .and_then(|m| m.abilities.clone());
+                routes.insert(
+                    role,
+                    Routed {
+                        client: hosts.client(&config.id)?,
+                        host: config.id.clone(),
+                        model,
+                        abilities,
+                    },
+                );
+            }
+        }
+        Ok(Routes(routes))
+    }
+
+    /// Extracts the project's parsed documents into the graph through the extractor's model, then
+    /// writes the Codex's source and extraction pages and the case index. Parts extracted before
+    /// under the same prompt are skipped. With no model for the extractor it is skipped, not failed.
+    pub async fn extract(
+        &self,
+        project: &ProjectEntry,
+        routes: &Routes,
+        mut progress: impl FnMut(ExtractStep<'_>),
+    ) -> Result<Extraction> {
+        let Some(routed) = routes.get(Role::Extractor) else {
+            return Ok(Extraction::NoChatModel);
+        };
+        let store = self.open_project(&project.id)?;
+        let ontology = Ontology::base();
+        let estimate = cc_extract::estimate(&store, &ontology).map_err(extract_error)?;
+        progress(ExtractStep::Estimated {
+            estimate: &estimate,
+            model: &routed.model,
+            host: &routed.host,
+        });
+        let client = routed.client.clone().for_project(Some(project.id.clone()));
+        let model = routed.model.clone();
+        let num_ctx = routed.num_ctx().min(EXTRACT_CTX);
+        let call = async |system: &str, user: &str, schema: &Value| {
+            let req = ChatRequest {
+                model: model.clone(),
+                system: Some(system.to_string()),
+                messages: vec![ChatMessage::user(user)],
+                format: None,
+                think: false,
+                num_ctx,
+            };
+            client
+                .chat_json(&req, schema)
+                .await
+                .map(|r| r.reply.text)
+                .map_err(|e| e.entry())
+        };
+        let run = format!("map-{}", now_secs());
+        let mut report = ExtractReport::default();
+        let mut rows = Vec::new();
+        for doc in cc_ingest::documents(&store)? {
+            if cc_ingest::parsed(&store, &doc.id)?.is_none() {
+                continue;
+            }
+            let r = cc_extract::extract_document(&store, &doc.id, &ontology, &call, |p| {
+                progress(ExtractStep::Part {
+                    path: &doc.path,
+                    done: p.done,
+                    total: p.total,
+                })
+            })
+            .await
+            .map_err(extract_error)?;
+            if r.parts_done > 0 {
+                rows.push(ExtractionRow {
+                    doc_id: doc.id.clone(),
+                    path: doc.path.clone(),
+                    nodes_written: usize::try_from(r.nodes_added).unwrap_or(0),
+                    links_written: usize::try_from(r.edges_added).unwrap_or(0),
+                    dropped: r.drops.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+                });
+            }
+            absorb(&mut report, r);
+        }
+        let codex = Codex::new(&store).map_err(codex_error)?;
+        let source_pages = codex
+            .write_sources(
+                &run,
+                &cc_codex::gather_sources(&store).map_err(codex_error)?,
+            )
+            .map_err(codex_error)?;
+        let extraction_pages = codex.write_extraction(&run, &rows).map_err(codex_error)?;
+        let facts = cc_codex::CaseFacts {
+            latest_runs: vec![RunLine {
+                kind: "map".into(),
+                id: run.clone(),
+                outcome: format!(
+                    "{} parts extracted, {} failed",
+                    report.parts_done,
+                    report.failures.len()
+                ),
+            }],
+            ..cc_codex::gather_case_facts(&store).map_err(codex_error)?
+        };
+        codex.write_index(&facts, &run).map_err(codex_error)?;
+        Ok(Extraction::Ran(Box::new(ExtractionRan {
+            host: routed.host.clone(),
+            model: routed.model.clone(),
+            estimate,
+            report,
+            source_pages,
+            extraction_pages,
+        })))
+    }
+
+    /// Asks a question of a project: a run of the core through the host, with the read tools, the
+    /// Codex's case index to orient it, and a performer over the routed models and the project's
+    /// store. `frames` gets the step list as it happens. A delivered answer is resolved to its
+    /// sources and saved as the project's last answer.
+    pub async fn ask(
+        &self,
+        project: &ProjectEntry,
+        question: &str,
+        routes: &Routes,
+        frames: impl FnMut(Frame) + Send,
+        cancel: &Cancel,
+    ) -> Result<Asked> {
+        if routes.get(Role::Planner).is_none() {
+            return Err(ModelsError::NoModelForRole {
+                role: Role::Planner,
+            }
+            .into());
+        }
+        let store = self.open_project(&project.id)?;
+        store.migrate(crate::MIGRATIONS)?;
+        let orientation = {
+            let codex = Codex::new(&store).map_err(codex_error)?;
+            match codex.page(INDEX_PATH).map_err(codex_error)? {
+                Some(p) => p.body_md,
+                None => codex
+                    .index(&cc_codex::gather_case_facts(&store).map_err(codex_error)?)
+                    .map_err(codex_error)?,
+            }
+        };
+        let mut input = RunInput::new(TaskKind::Answer, question);
+        input.tools = cc_tools::offers(&cc_tools::read_tool_set());
+        input.orientation = Some(orientation);
+        let run_id = format!("ask-{}", now_secs());
+        let performer = AppPerformer {
+            store: Mutex::new(store),
+            routes: routes.clone(),
+            project: project.id.clone(),
+            run: run_id.clone(),
+        };
+        let (outcome, log) = Host::new()
+            .run_logged(input, &performer, frames, cancel)
+            .await;
+        let store = performer
+            .store
+            .into_inner()
+            .unwrap_or_else(|p| p.into_inner());
+        let answer = match &outcome {
+            Outcome::Delivered {
+                delivery,
+                verification,
+                reading,
+                ..
+            } => {
+                let book = book_of(&log);
+                let report = AnswerReport {
+                    run: run_id.clone(),
+                    question: question.to_string(),
+                    claims: resolve(&store, &book, delivery)?,
+                    caveats: delivery.caveats().to_vec(),
+                    verified: verification.verified,
+                    supported: verification.supported(),
+                    unsupported: verification.unsupported(),
+                    verdict: verdict(verification.verified, verification.supported()),
+                    reading: reading.words(),
+                };
+                save_last_answer(&store, &report)?;
+                Some(report)
+            }
+            _ => None,
+        };
+        Ok(Asked { outcome, answer })
+    }
+
+    /// The project's last delivered answer, if any.
+    pub fn last_answer(&self, project: &ProjectEntry) -> Result<Option<AnswerReport>> {
+        let store = self.open_project(&project.id)?;
+        store.migrate(crate::MIGRATIONS)?;
+        let rows = store
+            .db()
+            .rows("SELECT answer FROM last_answer WHERE id = 1", &[])?;
+        Ok(rows
+            .first()
+            .and_then(|r| r.text(0).ok())
+            .and_then(|t| serde_json::from_str(t).ok()))
+    }
+}
+
+fn verdict(verified: bool, supported: usize) -> String {
+    if verified {
+        format!("Verified: each of the {supported} claims cites a source the run was shown.")
+    } else {
+        "Not verified: some claims cite nothing the run was shown.".to_string()
+    }
+}
+
+fn absorb(total: &mut ExtractReport, r: ExtractReport) {
+    total.parts_done += r.parts_done;
+    total.parts_skipped += r.parts_skipped;
+    total.nodes_added += r.nodes_added;
+    total.edges_added += r.edges_added;
+    total.merged += r.merged;
+    for (k, v) in r.drops {
+        *total.drops.entry(k).or_insert(0) += v;
+    }
+    total.failures.extend(r.failures);
+}
+
+fn extract_error(e: cc_extract::ExtractError) -> AppError {
+    AppError::Work(e.entry())
+}
+
+fn codex_error(e: cc_codex::CodexError) -> AppError {
+    AppError::Work(e.entry())
+}
+
+fn graph_error(e: cc_graph::GraphError) -> AppError {
+    AppError::Work(e.entry())
+}
+
+/// The run's handle book, rebuilt from its log: the core is deterministic, so feeding it the logged
+/// results mints the same handles.
+pub fn book_of(log: &RunLog) -> HandleBook {
+    let mut run = Run::start(log.input.clone());
+    for turn in &log.turns {
+        let _ = run.next();
+        run.feed(turn.results.clone());
+    }
+    run.book().clone()
+}
+
+/// How many spans one cited link or quote is shown by, at most; a node (often a bare name) by one.
+const SPANS_PER_CITE: usize = 2;
+const SPANS_PER_NODE: usize = 1;
+
+/// Each claim's citations resolved through the book to evidence spans in documents. A span keeps one
+/// number throughout the answer, and is listed once under a claim however many of its handles reach it.
+fn resolve(
+    store: &ProjectStore,
+    book: &HandleBook,
+    delivery: &Delivery,
+) -> Result<Vec<CitedClaim>> {
+    let graph = Graph::new(store).map_err(graph_error)?;
+    let paths: BTreeMap<String, String> = cc_ingest::documents(store)?
+        .into_iter()
+        .map(|d| (d.id, d.path))
+        .collect();
+    let mut numbers: BTreeMap<(String, usize, usize), usize> = BTreeMap::new();
+    let mut out = Vec::new();
+    for claim in delivery.claims() {
+        let mut citations: Vec<Citation> = Vec::new();
+        for cite in &claim.cites {
+            let Some((kind, key)) = book.resolve(cite) else {
+                continue;
+            };
+            let of = match kind {
+                HandleKind::Evidence => EvidenceOf::Ids(vec![key.to_string()]),
+                HandleKind::Node => EvidenceOf::Node(NodeId::from_stored(key)),
+                HandleKind::Edge => {
+                    let mut parts = key.splitn(3, '|');
+                    match (parts.next(), parts.next(), parts.next()) {
+                        (Some(f), Some(k), Some(t)) => EvidenceOf::Edge {
+                            from: NodeId::from_stored(f),
+                            kind: k.to_string(),
+                            to: NodeId::from_stored(t),
+                        },
+                        _ => continue,
+                    }
+                }
+                HandleKind::Page => continue,
+            };
+            let most = if kind == HandleKind::Node {
+                SPANS_PER_NODE
+            } else {
+                SPANS_PER_CITE
+            };
+            for ev in graph
+                .evidence(&of)
+                .map_err(graph_error)?
+                .into_iter()
+                .take(most)
+            {
+                let next = numbers.len() + 1;
+                let number = *numbers
+                    .entry((ev.doc_id.clone(), ev.start, ev.end))
+                    .or_insert(next);
+                if citations.iter().any(|c| c.number == number) {
+                    continue;
+                }
+                citations.push(Citation {
+                    number,
+                    handle: cite.to_string(),
+                    document: paths.get(&ev.doc_id).cloned().unwrap_or_default(),
+                    doc_id: ev.doc_id,
+                    start: ev.start,
+                    end: ev.end,
+                    snippet: ev.snippet,
+                });
+            }
+        }
+        out.push(CitedClaim {
+            text: claim.text.clone(),
+            citations,
+        });
+    }
+    Ok(out)
+}
+
+fn save_last_answer(store: &ProjectStore, report: &AnswerReport) -> Result<()> {
+    let json = serde_json::to_string(report).map_err(|e| {
+        AppError::Work(Entry::new(
+            "app/answer-not-saved",
+            format!("The answer could not be saved ({e})."),
+            "Ask again.",
+        ))
+    })?;
+    store.db().exec(
+        "INSERT INTO last_answer (id, run, answer, saved_at) VALUES (1, ?1, ?2, ?3)
+         ON CONFLICT(id) DO UPDATE SET run = excluded.run, answer = excluded.answer, saved_at = excluded.saved_at",
+        &[
+            Val::from(report.run.clone()),
+            Val::from(json),
+            Val::Int(i64::try_from(now_secs()).unwrap_or(0)),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Performs a run's effects: model calls through the routed models, read tools over the project's
+/// store, and step records into the project's file. Nothing here asks the person: a tool that needs
+/// an approval stops the run (the host's default `ask`).
+struct AppPerformer {
+    store: Mutex<ProjectStore>,
+    routes: Routes,
+    project: String,
+    run: String,
+}
+
+impl AppPerformer {
+    fn with_store<T>(&self, f: impl FnOnce(&ProjectStore) -> T) -> T {
+        let guard = self.store.lock().unwrap_or_else(|p| p.into_inner());
+        f(&guard)
+    }
+}
+
+impl Performer for AppPerformer {
+    async fn model(
+        &self,
+        call: ModelCall,
+        tokens: TokenSink<'_>,
+    ) -> std::result::Result<ModelReply, Failure> {
+        let role = pool_role(call.role);
+        let routed = self
+            .routes
+            .get(role)
+            .ok_or_else(|| failure(&ModelsError::NoModelForRole { role }))?;
+        let req = ChatRequest {
+            model: routed.model.clone(),
+            system: Some(call.system),
+            messages: vec![ChatMessage::user(call.prompt)],
+            format: call.schema,
+            think: routed.abilities.as_ref().is_some_and(|a| a.think),
+            num_ctx: routed.num_ctx(),
+        };
+        let client = routed
+            .client
+            .clone()
+            .for_project(Some(self.project.clone()));
+        let mut stream = client.chat(&req).await.map_err(|e| failure(&e))?;
+        let (mut text, mut meter) = (String::new(), Meter::default());
+        while let Some(frame) = stream.next().await {
+            match frame.map_err(|e| failure(&e))? {
+                ChatFrame::Token(t) => tokens(&t),
+                ChatFrame::Thinking(_) => {}
+                ChatFrame::Done { text: t, usage } => {
+                    text = t;
+                    meter = Meter {
+                        calls: 1,
+                        tokens: u64::from(usage.tokens_in) + u64::from(usage.tokens_out),
+                        millis: usage.total_ms,
+                    };
+                }
+            }
+        }
+        Ok(ModelReply { text, meter })
+    }
+
+    async fn tool(
+        &self,
+        call: ToolCall,
+        book: &HandleBook,
+        _approval: Option<&Approval>,
+    ) -> std::result::Result<ToolResult, Failure> {
+        // Only the read tools are offered, and they never ask, so no approval is ever needed here.
+        self.with_store(|store| cc_tools::dispatch(store, book, &call))
+            .map_err(|e| {
+                let entry = e.entry();
+                Failure {
+                    problem: entry.problem.to_string(),
+                    message: e.correction(),
+                    next_step: entry.next_step,
+                }
+            })
+    }
+
+    fn record(&self, step: &StepRecord) -> std::result::Result<(), Failure> {
+        let used = serde_json::to_string(&step.used).unwrap_or_else(|_| "[]".into());
+        let operation = serde_json::to_value(step.operation)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default();
+        let role = step
+            .role
+            .and_then(|r| serde_json::to_value(r).ok())
+            .and_then(|v| v.as_str().map(str::to_string));
+        self.with_store(|store| {
+            store.db().exec(
+                "INSERT OR REPLACE INTO run_step (run, step, operation, role, after, reason, used)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                &[
+                    Val::from(self.run.clone()),
+                    Val::Int(i64::from(step.step)),
+                    Val::from(operation),
+                    role.map_or(Val::Null, Val::from),
+                    step.after.map_or(Val::Null, |a| Val::Int(i64::from(a))),
+                    Val::from(step.reason.clone()),
+                    Val::from(used),
+                ],
+            )
+        })
+        .map(|_| ())
+        .map_err(|e| failure(&e))
+    }
+}

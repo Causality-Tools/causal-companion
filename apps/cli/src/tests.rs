@@ -343,6 +343,11 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
     assert!(r.out.starts_with("Made the project Demo ("), "{}", r.out);
     assert!(r.out.ends_with(&format!(") over {folder}.\n")), "{}", r.out);
 
+    // Extraction: the first document gives two things and a decision; the other ten give nothing.
+    stub.script_chat(ChatScript::answer(EXTRACTED));
+    for _ in 0..10 {
+        stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
+    }
     let r = harness(&["map", "demo"], &kc, Some(&t));
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
     let lines: Vec<&str> = r.out.lines().collect();
@@ -363,9 +368,21 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
         "{}",
         lines[16]
     );
+    assert!(
+        lines[17].starts_with(&format!(
+            "Extraction: 11 documents to read, 11 model calls on qwen3.8:27b at {id}: "
+        )),
+        "{}",
+        lines[17]
+    );
+    assert_eq!(lines[18], "  [1/1] 01-exhibition-plan.md");
     assert_eq!(
-        lines[17],
-        "Extraction: not yet run (graph extraction joins mapping in a later step)."
+        lines[29],
+        "Extracted 11 parts: 2 things and 1 link added, 0 links merged."
+    );
+    assert_eq!(
+        lines[30],
+        "Codex: 13 source pages, 11 extraction pages and the case index written."
     );
 
     let r = harness(&["map", "Demo", "--json"], &kc, Some(&t));
@@ -387,9 +404,86 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
         mapped["unchanged"], 11,
         "the second mapping skips what is unchanged"
     );
-    assert_eq!(lines.last().expect("last")["kind"], "extraction");
-    assert_eq!(lines.last().expect("last")["state"], "not_run");
+    let est = lines
+        .iter()
+        .find(|l| l["kind"] == "extract_estimate")
+        .expect("estimate");
+    assert_eq!(est["calls"], 0, "nothing new to extract");
+    let ex = lines
+        .iter()
+        .find(|l| l["kind"] == "extracted")
+        .expect("extracted");
+    assert_eq!(ex["parts_skipped"], 11);
+    assert_eq!(ex["parts_done"], 0);
+
+    // Ask: a plan, two tool rounds, an answer with one claim backed by a link it was shown and one
+    // citing a quote it never saw; the repair round keeps it, so it is left out as a caveat.
+    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let r = harness(
+        &["ask", "Demo", "What led to the delay, and who decided it?"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    let out = &r.out;
+    assert!(!out.contains("[2]"), "one span, one number:\n{out}");
+    assert_eq!(
+        out.matches("\n[1] 01-exhibition-plan.md").count(),
+        1,
+        "listed once:\n{out}"
+    );
+    for words in [
+        "Asking Demo: What led to the delay, and who decided it?\n",
+        "Planning (planner and answerer: qwen3.8:27b)\n",
+        "  resolve {\"name\":\"Helen Okafor\"}\n",
+        "  neighbourhood {\"node\":\"N1\"}\n",
+        "\nAnswer\n1. Helen Okafor decided the opening date. [1]\n2. The opening date was hers to set. [1]\n",
+        "\nSources\n[1] 01-exhibition-plan.md, characters ",
+        ": \"holds delegated authority to set and change the opening date\"\n",
+        "\nCaveats\n- Left out because nothing read backs it (it cited a source the run was never shown): The lens was damaged.\n",
+        "\nVerified: each of the 2 claims cites a source the run was shown.\n",
+        "Done. One claim was left out because nothing read backs it; it is listed as a caveat.\n",
+    ] {
+        assert!(out.contains(words), "missing {words:?} in:\n{out}");
+    }
+
+    // JSON: the frames and the answer, each a line; the last answer is saved for drafting.
+    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let r = harness(&["ask", "Demo", "Who decided?", "--json"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let lines = json_lines(&r.out);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l["kind"] == "frame" && l["frame"]["frame"] == "tool_called")
+    );
+    let answer = &lines
+        .iter()
+        .find(|l| l["kind"] == "answer")
+        .expect("answer")["answer"];
+    assert_eq!(
+        answer["claims"][0]["citations"][0]["document"],
+        "01-exhibition-plan.md"
+    );
+    assert_eq!(answer["verified"], true);
 }
+
+const EXTRACTED: &str = r#"{"entities":[
+  {"type":"PERSON","name":"Helen Okafor","quote":"Helen Okafor"},
+  {"type":"EVENT","name":"Exhibition opening","quote":"The exhibition opens to the public on Saturday 14 March 2026."}],
+ "relations":[
+  {"from":"Helen Okafor","type":"DECIDED","to":"Exhibition opening","reason":"She holds the authority to set the opening date.","quote":"holds delegated authority to set and change the opening date"}]}"#;
+const PLAN: &str = r#"{"approach":"Find who decided the opening date.","look_for":["the decision"],"tools":["resolve","neighbourhood"]}"#;
+const ROUND_1: &str = r#"{"step":"call_tools","calls":[{"name":"resolve","args":{"name":"Helen Okafor"},"why":"find her"}]}"#;
+const ROUND_2: &str = r#"{"step":"call_tools","calls":[{"name":"neighbourhood","args":{"node":"N1"},"why":"what she decided"}]}"#;
+const ANSWER: &str = r#"{"step":"final_answer","claims":[
+  {"text":"Helen Okafor decided the opening date.","cites":["E1","E1"]},
+  {"text":"The opening date was hers to set.","cites":["E1"]},
+  {"text":"The lens was damaged.","cites":["ev_9"]}],"caveats":[]}"#;
 
 #[test]
 fn a_host_of_system_one_models_says_so_and_does_not_fail() {
@@ -507,6 +601,36 @@ fn project_and_map_failures_print_their_catalogue_words() {
     assert_eq!(r.code, EXIT_FAILED);
     assert!(
         r.err.starts_with("There is no Causal Companion data in "),
+        "{}",
+        r.err
+    );
+}
+
+#[test]
+fn with_no_chat_model_map_skips_extraction_and_says_so() {
+    let t = TempDir::new("noextract");
+    let kc = MockKeychain::new();
+    let folder = demo_folder();
+    let r = harness(
+        &["project", "new", "Demo", "--folder", &folder],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let r = harness(&["map", "Demo"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "skipped, not failed: {}", r.err);
+    assert!(
+        r.out.ends_with(
+            "Extraction: skipped, because no chat model can act as the extractor yet. Add a host with a chat model (harness host add), then map again.\n"
+        ),
+        "{}",
+        r.out
+    );
+    let r = harness(&["ask", "Demo", "Who decided?"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.err
+            .starts_with("No model in your hosts can act as the planner and answerer yet."),
         "{}",
         r.err
     );
