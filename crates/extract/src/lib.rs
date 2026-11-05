@@ -256,7 +256,8 @@ pub fn count_drops(drops: &[Drop]) -> BTreeMap<&'static str, usize> {
 /// Returns the span in characters and the text's own words there.
 pub fn find_quote(text: &str, quote: &str) -> Option<(usize, usize, String)> {
     let quote = quote.trim();
-    if quote.is_empty() {
+    // A quote with no word in it rests on nothing.
+    if !quote.chars().any(char::is_alphanumeric) {
         return None;
     }
     if let Some(b) = text.find(quote) {
@@ -278,7 +279,8 @@ pub fn find_quote(text: &str, quote: &str) -> Option<(usize, usize, String)> {
     Some((start, start + snippet.chars().count(), snippet.to_string()))
 }
 
-/// Folds text for matching: whitespace runs become one space, curly quotes straight, letters lower case.
+/// Folds text for matching: whitespace runs become one space, curly quotes straight, letters lower case,
+/// and Markdown's emphasis and code marks (`*`, `_`, backticks) left out.
 /// Each folded character keeps the byte place and length of the original character it came from.
 fn fold(text: &str) -> (Vec<char>, Vec<(usize, usize)>) {
     let mut out = Vec::new();
@@ -291,6 +293,10 @@ fn fold(text: &str) -> (Vec<char>, Vec<(usize, usize)>) {
                 places.push((b, c.len_utf8()));
             }
             in_space = true;
+            continue;
+        }
+        // Markdown's emphasis and code marks are not words: a quote of the words alone matches.
+        if matches!(c, '*' | '_' | '`') {
             continue;
         }
         in_space = false;

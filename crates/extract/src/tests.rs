@@ -104,6 +104,22 @@ fn quotes_are_found_exactly_or_tolerantly_and_never_invented() {
         Some((3, 12, "said \u{201C}no\u{201D}".into()))
     );
     assert_eq!(find_quote("abc", "  "), None);
+    // Markdown's marks are not words: the words alone are found, the span still in the original.
+    let md = "We sell **clearly priced offers** built on `delivered` work, _first_ to buyers.";
+    let (start, end, words) = find_quote(
+        md,
+        "clearly priced offers built on delivered work, first to buyers",
+    )
+    .expect("found");
+    assert_eq!(
+        words,
+        "clearly priced offers** built on `delivered` work, _first_ to buyers"
+    );
+    assert_eq!(
+        md.chars().skip(start).take(end - start).collect::<String>(),
+        words
+    );
+    assert_eq!(find_quote(md, "**"), None);
     assert_eq!(find_quote("abc", "abd"), None);
 }
 

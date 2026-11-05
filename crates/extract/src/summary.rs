@@ -62,9 +62,13 @@ pub fn summary_schema() -> Value {
     })
 }
 
+/// How quotes are matched, in the version: a better matcher writes the summaries again.
+const MATCHER: &str = "markdown marks folded";
+
 fn version() -> String {
     let mut h = Sha256::new();
     h.update(SYSTEM.as_bytes());
+    h.update(MATCHER.as_bytes());
     h.update(summary_schema().to_string().as_bytes());
     hex::encode(&h.finalize()[..8])
 }
