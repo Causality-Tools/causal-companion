@@ -1,12 +1,11 @@
 //! The parsers, in process tonight (the sandboxed parser worker is deferred): text and Markdown with the
-//! standard library, Word with `zip` and `quick-xml`, email with `mail-parser`. PDF waits on a
+//! standard library, Word with `cc_office::docx_text`, email with `mail-parser`. PDF waits on a
 //! supply-chain decision (its pure-Rust parser needs an unmaintained font crate): it is listed as not
 //! read yet, never dropped.
 //! Each returns the parsed text with its page spans, and the document's own date when it states one.
 
 use crate::{Caps, FileProblem, PageSpan};
-use quick_xml::events::Event;
-use std::io::Read;
+use cc_catalogue::Catalogued;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -129,70 +128,13 @@ fn parse(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, FileProblem>
     })
 }
 
-/// A Word file's text: each paragraph on its own line, table cells separated by tabs.
+/// A Word file's text, as cc-office reads it: the same text its tracked changes and comments are
+/// placed in, so offsets agree across the two crates.
 fn docx(bytes: &[u8]) -> Result<String, FileProblem> {
-    let damaged = |why: String| FileProblem::Damaged {
+    cc_office::docx_text(bytes).map_err(|e| FileProblem::Damaged {
         kind: "docx".into(),
-        why,
-    };
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes))
-        .map_err(|e| damaged(format!("it is not a Word package ({e})")))?;
-    let mut xml = String::new();
-    zip.by_name("word/document.xml")
-        .map_err(|_| damaged("it has no document part".into()))?
-        .read_to_string(&mut xml)
-        .map_err(|e| damaged(format!("its document part could not be read ({e})")))?;
-    let mut reader = quick_xml::Reader::from_str(&xml);
-    let mut out = String::new();
-    let mut in_text = false;
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(e)) => match e.local_name().as_ref() {
-                "t" => in_text = true,
-                "tab" => out.push('\t'),
-                "br" | "cr" => out.push('\n'),
-                _ => {}
-            },
-            Ok(Event::Empty(e)) => match e.local_name().as_ref() {
-                "tab" => out.push('\t'),
-                "br" | "cr" => out.push('\n'),
-                _ => {}
-            },
-            Ok(Event::End(e)) => match e.local_name().as_ref() {
-                "t" => in_text = false,
-                "p" => out.push('\n'),
-                "tc" => {
-                    if out.ends_with('\n') {
-                        out.pop();
-                    }
-                    out.push('\t');
-                }
-                "tr" => {
-                    if out.ends_with('\t') {
-                        out.pop();
-                    }
-                    out.push('\n');
-                }
-                _ => {}
-            },
-            Ok(Event::Text(t)) if in_text => out.push_str(&t),
-            Ok(Event::GeneralRef(r)) if in_text => match r.resolve_char_ref() {
-                Ok(Some(c)) => out.push(c),
-                _ => out.push_str(match &*r {
-                    "amp" => "&",
-                    "lt" => "<",
-                    "gt" => ">",
-                    "quot" => "\"",
-                    "apos" => "'",
-                    _ => "",
-                }),
-            },
-            Ok(Event::Eof) => break,
-            Err(e) => return Err(damaged(format!("its XML is broken ({e})"))),
-            _ => {}
-        }
-    }
-    Ok(out.trim_end().to_string())
+        why: e.entry().message.trim_end_matches('.').to_string(),
+    })
 }
 
 /// An email's headers people read (From, To, Date, Subject), then its plain-text body.
