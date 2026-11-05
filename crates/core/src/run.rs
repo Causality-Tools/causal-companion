@@ -17,7 +17,10 @@ use serde::{Deserialize, Serialize};
 use cc_catalogue::Catalogued;
 
 use crate::chat::History;
-use crate::delivery::{Delivery, Dropped, Verification, drop_unsupported, name_warnings, verify};
+use crate::delivery::{
+    Delivery, Dropped, Verification, Warning, drop_unsupported, name_warnings, strip_handles,
+    verify,
+};
 use crate::effect::{
     Answer, Decision, Effect, EffectId, EffectResult, Failure, Frame, Meter, Operation, Question,
     Role, StepRecord, ToolClass, ToolOutput,
@@ -266,6 +269,9 @@ pub struct Reading {
     pub in_parts: Vec<String>,
     /// Evidence reached only through the tools, not in the material the run started from.
     pub searched_only: Vec<String>,
+    /// Places in the map (nodes and edges) the tools showed, not in the starting material.
+    #[serde(default)]
+    pub places: Vec<String>,
     /// In a part whose reader failed.
     pub not_read: Vec<String>,
     pub parts: u32,
@@ -288,20 +294,74 @@ impl Reading {
             }
         } else if self.in_full.is_empty() {
             // A run that works only through the tools.
-            return match self.searched_only.len() {
-                0 => "Nothing was read: nothing was given with the question, and the tools reached no sources.".to_string(),
-                1 => "Worked from the project's map: 1 source reached through the tools; nothing was given with the question.".to_string(),
-                n => format!("Worked from the project's map: {n} sources reached through the tools; nothing was given with the question."),
+            return match self.reached() {
+                Some(what) => format!(
+                    "Worked from the project's map: {what}; nothing was given with the question."
+                ),
+                None => "Nothing was read: nothing was given with the question, and the tools reached nothing.".to_string(),
             };
         } else {
             "Read in full: everything given with the question.".to_string()
         };
-        match self.searched_only.len() {
-            0 => read,
-            1 => format!("{read} The tools reached 1 more source."),
-            n => format!("{read} The tools reached {n} more sources."),
+        match self.reached() {
+            Some(what) => format!("{read} The tools also reached {what}."),
+            None => read,
         }
     }
+
+    /// What the tools reached, in words: places in the map, and passages in how many documents when
+    /// their documents are known.
+    fn reached(&self) -> Option<String> {
+        let plural = |n: usize, one: &str, many: &str| {
+            if n == 1 {
+                format!("1 {one}")
+            } else {
+                format!("{n} {many}")
+            }
+        };
+        let places = self.places.len();
+        let passages = self.searched_only.len();
+        let mut documents: Vec<&str> = Vec::new();
+        for key in &self.searched_only {
+            if let Some(doc) = span_document(key)
+                && !documents.contains(&doc)
+            {
+                documents.push(doc);
+            }
+        }
+        let known = !documents.is_empty()
+            && self
+                .searched_only
+                .iter()
+                .all(|k| span_document(k).is_some());
+        let passages_words = if known {
+            format!(
+                "{} in {}",
+                plural(passages, "passage", "passages"),
+                plural(documents.len(), "document", "documents")
+            )
+        } else {
+            plural(passages, "passage", "passages")
+        };
+        match (places, passages) {
+            (0, 0) => None,
+            (0, _) => Some(passages_words),
+            (_, 0) => Some(plural(places, "place in the map", "places in the map")),
+            _ => Some(format!(
+                "{} and {passages_words}",
+                plural(places, "place in the map", "places in the map")
+            )),
+        }
+    }
+}
+
+/// The document of a span key (`span:<doc>:<start>:<end>`), if the key is one.
+fn span_document(key: &str) -> Option<&str> {
+    let rest = key.strip_prefix("span:")?;
+    let (doc_and_start, end) = rest.rsplit_once(':')?;
+    let (doc, start) = doc_and_start.rsplit_once(':')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (digits(start) && digits(end) && !doc.is_empty()).then_some(doc)
 }
 
 /// How a run ended.
@@ -513,6 +573,7 @@ pub struct Run {
     plan: Option<Plan>,
     planned: bool,
     searched: Vec<String>,
+    mapped: Vec<String>,
     spent: Meter,
     effects: u32,
     step: u32,
@@ -596,6 +657,7 @@ impl Run {
             plan: None,
             planned: false,
             searched: Vec::new(),
+            mapped: Vec::new(),
             spent: Meter::default(),
             effects: 0,
             step: 0,
@@ -640,6 +702,7 @@ impl Run {
     pub fn reading(&self) -> Reading {
         let mut r = Reading {
             searched_only: self.searched.clone(),
+            places: self.mapped.clone(),
             ..Reading::default()
         };
         if self.parts.is_empty() {
@@ -761,8 +824,25 @@ impl Run {
                 ceiling_words(c)
             ));
         }
+        // Handles belong only in a claim's sources: any written into its text are taken out, and said.
+        let mut stripped = Vec::new();
+        for (i, claim) in kept.claims_mut().into_iter().enumerate() {
+            let (text, found) = strip_handles(&claim.text);
+            if !found.is_empty() {
+                claim.text = text;
+                stripped.push(Warning {
+                    claim: i,
+                    words: format!(
+                        "Claim {} had {} written into its text; taken out, since handles belong only in its sources.",
+                        i + 1,
+                        found.join(", ")
+                    ),
+                });
+            }
+        }
         let mut verification = verify(&kept, &self.ledger);
         verification.warnings = name_warnings(&kept, &self.texts);
+        verification.warnings.extend(stripped);
         Outcome::Delivered {
             delivery: kept,
             verification,
@@ -1459,8 +1539,16 @@ impl Run {
     fn note_searched(&mut self, output: &ToolOutput) {
         for s in &output.shown {
             let in_material = self.input.material.iter().any(|m| m.key == s.key);
-            if !in_material && s.kind == HandleKind::Evidence && !self.searched.contains(&s.key) {
-                self.searched.push(s.key.clone());
+            if in_material {
+                continue;
+            }
+            let list = match s.kind {
+                HandleKind::Evidence => &mut self.searched,
+                HandleKind::Node | HandleKind::Edge => &mut self.mapped,
+                HandleKind::Page => continue,
+            };
+            if !list.contains(&s.key) {
+                list.push(s.key.clone());
             }
         }
     }

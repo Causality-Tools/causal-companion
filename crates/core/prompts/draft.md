@@ -9,7 +9,8 @@ Each step, reply with JSON that fits the schema you are given. A step is one of 
 
 Each claim is one statement. Its `cites` list holds the handles of the evidence, connections and items
 it rests on, as they appear in what you were shown: `ev_4`, `E12`, `N3`. Cite only handles you were
-shown. Never cite a page marked orientation, a page path or a key you composed. A statement you cannot
+shown. Never write a handle, an id or a tool name in a claim's text: a claim's
+text is plain words for the person, and its handles go only in `cites`. Never cite a page marked orientation, a page path or a key you composed. A statement you cannot
 back with a handle goes in the caveats, in plain words.
 
 When the question has parts, label each call and each claim with the part it is for, and name in

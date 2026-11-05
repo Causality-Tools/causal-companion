@@ -65,6 +65,19 @@ impl Delivery {
         }
     }
 
+    /// Every claim, in reading order, to change in place.
+    pub fn claims_mut(&mut self) -> Vec<&mut Claim> {
+        match self {
+            Delivery::Answer { claims, .. } | Delivery::Change { claims, .. } => {
+                claims.iter_mut().collect()
+            }
+            Delivery::Document { sections, .. } => sections
+                .iter_mut()
+                .flat_map(|s| s.claims.iter_mut())
+                .collect(),
+        }
+    }
+
     pub fn caveats_mut(&mut self) -> &mut Vec<String> {
         match self {
             Delivery::Answer { caveats, .. }
@@ -292,6 +305,74 @@ fn mentions(text: &str, name: &str) -> bool {
         || words
             .last()
             .is_some_and(|last| last.len() >= 3 && text.contains(last.as_str()))
+}
+
+/// Takes handles (`N5`, `E12`, `ev_3`, `P2`) out of a claim's text, with any brackets left empty, and
+/// returns the cleaned text and the handles it held. Handles belong only in a claim's `cites`.
+pub fn strip_handles(text: &str) -> (String, Vec<String>) {
+    let mut out = String::with_capacity(text.len());
+    let mut found = Vec::new();
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String, found: &mut Vec<String>| {
+        if Handle::parse(word).kind().is_some() {
+            found.push(std::mem::take(word));
+        } else {
+            out.push_str(word);
+            word.clear();
+        }
+    };
+    for c in text.chars() {
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out, &mut found);
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out, &mut found);
+    if found.is_empty() {
+        return (text.to_string(), found);
+    }
+    // Drop brackets left holding only separators, then tidy the spaces and punctuation around them.
+    let mut cleaned = String::with_capacity(out.len());
+    let chars: Vec<char> = out.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let close = match chars[i] {
+            '(' => Some(')'),
+            '[' => Some(']'),
+            _ => None,
+        };
+        if let Some(close) = close
+            && let Some(len) = chars[i + 1..].iter().position(|c| *c == close)
+        {
+            let inner: String = chars[i + 1..i + 1 + len].iter().collect();
+            let rest = inner.replace("and", "");
+            if rest.chars().all(|c| matches!(c, ',' | ';' | ' ' | '&')) {
+                while cleaned.ends_with(' ') {
+                    cleaned.pop();
+                }
+                i += len + 2;
+                continue;
+            }
+        }
+        cleaned.push(chars[i]);
+        i += 1;
+    }
+    let mut tidy = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    for (from, to) in [
+        (" .", "."),
+        (" ,", ","),
+        (" ;", ";"),
+        (" :", ":"),
+        (",,", ","),
+        (", .", "."),
+    ] {
+        while tidy.contains(from) {
+            tidy = tidy.replace(from, to);
+        }
+    }
+    (tidy.trim().to_string(), found)
 }
 
 /// For each claim whose cited texts are known, warns about a name in the claim that none of them
@@ -555,6 +636,25 @@ mod tests {
         assert!(judged.verified);
         assert_eq!(judged.claims, v.claims);
         assert_eq!(judged.judged.as_ref().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn handles_written_into_a_claims_text_are_taken_out() {
+        assert_eq!(
+            strip_handles(
+                "The causal map records the furnace failure (N5) that delayed the cases [E2, ev_3]."
+            ),
+            (
+                "The causal map records the furnace failure that delayed the cases.".to_string(),
+                vec!["N5".to_string(), "E2".to_string(), "ev_3".to_string()]
+            )
+        );
+        assert_eq!(
+            strip_handles("N12 led to the delay."),
+            ("led to the delay.".to_string(), vec!["N12".to_string()])
+        );
+        let plain = "The board met in room E12a on 5 March.";
+        assert_eq!(strip_handles(plain), (plain.to_string(), vec![]));
     }
 
     #[test]

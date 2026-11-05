@@ -138,7 +138,7 @@ fn a_run_chasing_part_one_is_steered_to_part_two_and_answers_both() {
     );
     assert_eq!(
         reading.words(),
-        "Worked from the project's map: 2 sources reached through the tools; nothing was given with the question."
+        "Worked from the project's map: 2 places in the map and 2 passages; nothing was given with the question."
     );
 }
 
@@ -225,6 +225,64 @@ fn a_claim_naming_someone_its_cited_text_does_not_mention_is_warned_beside_verif
             words:
                 "Claim 1 names Helen Okafor, but none of the sources it cites mentions that name."
                     .into()
+        }]
+    );
+}
+
+#[test]
+fn a_walk_of_the_map_counts_places_and_passages_in_their_documents() {
+    let places: Vec<String> = (1..=12).map(|n| format!("n-{n}")).collect();
+    let passages: Vec<String> = (0..20)
+        .map(|n| format!("span:doc-{}:{}:{}", n % 3, n * 10, n * 10 + 9))
+        .collect();
+    let r = Reading {
+        places: places.clone(),
+        searched_only: passages,
+        ..Reading::default()
+    };
+    assert_eq!(
+        r.words(),
+        "Worked from the project's map: 12 places in the map and 20 passages in 3 documents; nothing was given with the question."
+    );
+    let walk_only = Reading {
+        places: places[..3].to_vec(),
+        ..Reading::default()
+    };
+    assert_eq!(
+        walk_only.words(),
+        "Worked from the project's map: 3 places in the map; nothing was given with the question."
+    );
+    assert_eq!(
+        Reading::default().words(),
+        "Nothing was read: nothing was given with the question, and the tools reached nothing."
+    );
+}
+
+#[test]
+fn handles_written_into_a_claims_text_are_taken_out_and_said() {
+    let mut i = input(2);
+    i.limits.plan = false;
+    let call = r#"{"step":"call_tools","calls":[{"name":"resolve","args":{"name":"delay"},"why":"the delay"}]}"#;
+    let answer = r#"{"step":"final_answer","claims":[{"text":"The causal map records the missed delivery (N1) behind the delay.","cites":["E1","ev_1"]}],"caveats":[]}"#;
+    let log = drive_with(i, &[call, answer], graph(true));
+    let Some(Outcome::Delivered {
+        delivery,
+        verification,
+        ..
+    }) = &log.outcome
+    else {
+        panic!("expected a delivery, got {:?}", log.outcome);
+    };
+    assert_eq!(
+        delivery.claims()[0].text,
+        "The causal map records the missed delivery behind the delay."
+    );
+    assert!(verification.verified);
+    assert_eq!(
+        verification.warnings,
+        [Warning {
+            claim: 0,
+            words: "Claim 1 had N1 written into its text; taken out, since handles belong only in its sources.".into()
         }]
     );
 }
