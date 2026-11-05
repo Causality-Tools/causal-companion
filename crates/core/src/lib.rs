@@ -9,6 +9,7 @@
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Harness/Agent-Loop.md,
 //! Product/Harness/Reading-and-Citations.md.
 
+mod chat;
 mod delivery;
 mod effect;
 mod error;
@@ -17,6 +18,7 @@ mod ledger;
 mod run;
 mod turn;
 
+pub use chat::{Chat, ChatTurn, History, PastTurn};
 pub use delivery::{
     Claim, ClaimCheck, Delivery, DraftSection, Dropped, Judgement, Problem, Unsupported,
     Verification, drop_unsupported, final_answer_schema, final_document_schema, verify,

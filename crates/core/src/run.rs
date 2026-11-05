@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use cc_catalogue::Catalogued;
 
+use crate::chat::History;
 use crate::delivery::{Delivery, Dropped, Verification, drop_unsupported, verify};
 use crate::effect::{
     Answer, Decision, Effect, EffectId, EffectResult, Failure, Frame, Meter, Operation, Question,
@@ -34,6 +35,7 @@ const DRAFT_SYSTEM: &str = include_str!("../prompts/draft.md");
 const REPAIR: &str = include_str!("../prompts/repair.md");
 const PLAN_SYSTEM: &str = include_str!("../prompts/plan.md");
 const PART_READER_SYSTEM: &str = include_str!("../prompts/part_reader.md");
+const SUMMARISER_SYSTEM: &str = include_str!("../prompts/summariser.md");
 
 /// How many replies running may fail their schema before the run fails: one retry.
 const REPLY_ATTEMPTS: u8 = 2;
@@ -130,6 +132,9 @@ pub struct RunInput {
     /// kind themselves.
     #[serde(default)]
     pub route: RouteMode,
+    /// For a turn in a chat, its line's history: the book, the ledger and the earlier turns.
+    #[serde(default)]
+    pub history: History,
 }
 
 /// How the run routes its task kind with a System One choice (S031, ADR 0054).
@@ -210,6 +215,7 @@ impl RunInput {
             limits: Limits::default(),
             orientation: None,
             route: RouteMode::default(),
+            history: History::default(),
         }
     }
 }
@@ -229,6 +235,9 @@ pub struct Limits {
     pub read_chars: u32,
     /// Whether the run plans before its tool rounds (when it has tools).
     pub plan: bool,
+    /// The most of a chat's earlier turns a prompt carries, in characters; past it, the summariser
+    /// writes a structured summary in their place (60 % of a reading, an assumption).
+    pub history_chars: u32,
 }
 
 impl Default for Limits {
@@ -242,6 +251,7 @@ impl Default for Limits {
             orientation_chars: 4_000,
             read_chars: 24_000,
             plan: true,
+            history_chars: 14_400,
         }
     }
 }
@@ -414,12 +424,15 @@ struct Checked {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum Purpose {
+    Compact,
     Plan,
     Step,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 enum Phase {
+    /// The summariser condenses a chat's earlier turns that passed their budget.
+    Compact,
     /// The route step: a System One choice of task kind.
     Route,
     AwaitingDecision {
@@ -493,6 +506,8 @@ pub struct Run {
     kind: TaskKind,
     /// Routing fell below the line: the plan step chooses the kind.
     planner_routes: bool,
+    /// The summary this run wrote of its chat's earlier turns, if it compacted them.
+    summary: Option<String>,
     phase: Phase,
 }
 
@@ -507,8 +522,8 @@ impl Run {
     /// Starts a run. Material that fits one reading is shown whole and enters the ledger; more is cut
     /// into parts at item boundaries, never inside an item, to be read side by side.
     pub fn start(input: RunInput) -> Run {
-        let mut book = HandleBook::new();
-        let mut ledger = Ledger::new();
+        let mut book = HandleBook::from_rows(input.history.book.clone());
+        let mut ledger: Ledger = input.history.shown.clone().into();
         let items: Vec<(Handle, String, String)> = input
             .material
             .iter()
@@ -530,15 +545,17 @@ impl Run {
         } else {
             (Vec::new(), cut_into_parts(items, limit))
         };
-        let phase = if input.route != RouteMode::Off {
-            Phase::Route
+        let history_chars = usize::try_from(input.limits.history_chars).unwrap_or(usize::MAX);
+        let phase = if history_text(&input.history).chars().count() > history_chars {
+            Phase::Compact
         } else {
-            after_route(&input, &parts)
+            after_compact(&input, &parts)
         };
         let kind = input.task.kind;
         Run {
             kind,
             planner_routes: false,
+            summary: None,
             input,
             book,
             ledger,
@@ -578,6 +595,11 @@ impl Run {
 
     pub fn input(&self) -> &RunInput {
         &self.input
+    }
+
+    /// The summary this run wrote of its chat's earlier turns, if it compacted them.
+    pub fn summary(&self) -> Option<&str> {
+        self.summary.as_deref()
     }
 
     /// The run's plan, once made.
@@ -645,6 +667,7 @@ impl Run {
                     return self.over_budget(c);
                 }
                 let effects = match other {
+                    Phase::Compact => self.compact_step(),
                     Phase::Route => self.route_step(),
                     Phase::Plan => self.plan_step(),
                     Phase::ReadParts => self.read_parts(),
@@ -723,6 +746,106 @@ impl Run {
         let mut out: Vec<Effect> = self.records.drain(..).map(Effect::Record).collect();
         out.append(&mut effects);
         out
+    }
+
+    /// Compaction: the summariser writes a structured summary of the chat's earlier turns. The step
+    /// list shows it as a divider; the ledger and the book are untouched.
+    fn compact_step(&mut self) -> Vec<Effect> {
+        self.step += 1;
+        self.model_step = self.step;
+        let id = self.next_id();
+        let text = history_text(&self.input.history);
+        let reason = format!(
+            "the earlier conversation passed its budget ({} of {} characters)",
+            text.chars().count(),
+            self.input.limits.history_chars
+        );
+        let effects = vec![
+            Effect::Emit(Frame::StepStarted {
+                step: self.step,
+                operation: Operation::Orient,
+                role: Some(Role::Summariser),
+                words: "Summarising the earlier conversation".to_string(),
+            }),
+            Effect::Record(StepRecord::new(
+                self.step,
+                Operation::Orient,
+                Some(Role::Summariser),
+                &reason,
+            )),
+            Effect::Model {
+                id,
+                role: Role::Summariser,
+                system: SUMMARISER_SYSTEM.to_string(),
+                prompt: format!(
+                    "The conversation so far:\n{text}\n{}",
+                    self.input.budget.left_in_words(&self.spent)
+                ),
+                schema: Some(summary_schema()),
+            },
+        ];
+        let effects = self.with_records(effects);
+        self.phase = Phase::AwaitingModel {
+            model: id,
+            purpose: Purpose::Compact,
+            pending: effects.clone(),
+        };
+        effects
+    }
+
+    /// A summary keeps only handles the ledger holds; a reply that does not fit leaves the earlier
+    /// conversation whole, never cut.
+    fn read_summary(&mut self, text: &str) -> Phase {
+        match serde_json::from_str::<SummaryBody>(text.trim()) {
+            Ok(body) => {
+                let cited: Vec<String> = body
+                    .cited
+                    .iter()
+                    .map(|c| Handle::parse(c))
+                    .filter(|h| self.ledger.contains(h))
+                    .map(|h| h.as_str().to_string())
+                    .collect();
+                let mut s = String::new();
+                for (label, items) in [
+                    ("Goals", &body.goals),
+                    ("Decisions", &body.decisions),
+                    ("Open", &body.open),
+                ] {
+                    if !items.is_empty() {
+                        s.push_str(&format!("{label}:\n"));
+                        for i in items {
+                            s.push_str(&format!("- {}\n", i.trim()));
+                        }
+                    }
+                }
+                if !cited.is_empty() {
+                    s.push_str(&format!("Cited before: {}\n", cited.join(", ")));
+                }
+                self.summary = Some(s);
+            }
+            Err(_) => {
+                let mut record =
+                    StepRecord::new(self.step, Operation::Orient, Some(Role::Summariser), "");
+                record.reason =
+                    "the summary did not fit its form, so the earlier conversation is kept whole"
+                        .into();
+                self.records.push(record);
+            }
+        }
+        after_compact(&self.input, &self.parts)
+    }
+
+    /// The chat's earlier turns, or the summary that replaced them, for a prompt.
+    fn history_section(&self) -> String {
+        if let Some(summary) = &self.summary {
+            return format!("Earlier in this chat (summarised):\n{summary}\n");
+        }
+        let text = history_text(&self.input.history);
+        if text.is_empty() {
+            String::new()
+        } else {
+            format!("Earlier in this chat:\n{text}\n")
+        }
     }
 
     /// Operation 3, route: a System One choice over the task kinds, in milliseconds.
@@ -1101,6 +1224,10 @@ impl Run {
             Phase::AwaitingModel { model, purpose, .. } => {
                 let reply = results.into_iter().find(|r| r.id() == model);
                 self.phase = match (reply, purpose) {
+                    (Some(EffectResult::Model { reply, .. }), Purpose::Compact) => {
+                        self.read_summary(&reply.text)
+                    }
+                    (Some(EffectResult::Failed { .. }), Purpose::Compact) => self.read_summary(""),
                     (Some(EffectResult::Model { reply, .. }), Purpose::Plan) => {
                         self.read_plan(&reply.text)
                     }
@@ -1431,6 +1558,7 @@ impl Run {
             }
             p.push('\n');
         }
+        p.push_str(&self.history_section());
         p.push_str(&format!("Task: {}\n", self.input.task.text));
         if !self.material.is_empty() {
             p.push_str("\nMaterial, each with its handle in square brackets:\n");
@@ -1484,6 +1612,56 @@ impl Run {
         }
         p.push_str(&self.input.budget.left_in_words(&self.spent));
         p
+    }
+}
+
+#[derive(Deserialize)]
+struct SummaryBody {
+    #[serde(default)]
+    goals: Vec<String>,
+    #[serde(default)]
+    decisions: Vec<String>,
+    #[serde(default)]
+    open: Vec<String>,
+    #[serde(default)]
+    cited: Vec<String>,
+}
+
+fn summary_schema() -> serde_json::Value {
+    let list = serde_json::json!({ "type": "array", "items": { "type": "string" } });
+    serde_json::json!({
+        "type": "object",
+        "properties": { "goals": list, "decisions": list, "open": list, "cited": list },
+        "required": ["goals", "decisions", "open", "cited"],
+        "additionalProperties": false
+    })
+}
+
+/// A chat's history as prompt text: the summary, then each turn's task and claims with their handles.
+fn history_text(h: &History) -> String {
+    let mut t = String::new();
+    if let Some(summary) = &h.summary {
+        t.push_str(&format!("Summary of what came before:\n{summary}\n"));
+    }
+    for turn in &h.turns {
+        t.push_str(&format!("Asked: {}\n", turn.task.trim()));
+        for c in &turn.claims {
+            let cited: Vec<&str> = c.cites.iter().map(Handle::as_str).collect();
+            t.push_str(&format!("- {} [{}]\n", c.text.trim(), cited.join(", ")));
+        }
+        for c in &turn.caveats {
+            t.push_str(&format!("- Caveat: {}\n", c.trim()));
+        }
+    }
+    t
+}
+
+/// The phase after compaction: routing when it is on, else what follows routing.
+fn after_compact(input: &RunInput, parts: &[Part]) -> Phase {
+    if input.route != RouteMode::Off {
+        Phase::Route
+    } else {
+        after_route(input, parts)
     }
 }
 

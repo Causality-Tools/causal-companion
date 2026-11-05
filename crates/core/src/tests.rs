@@ -32,6 +32,7 @@ fn input(kind: TaskKind) -> RunInput {
         limits: Limits::default(),
         orientation: None,
         route: RouteMode::Off,
+        history: History::default(),
     }
 }
 
@@ -294,6 +295,7 @@ fn a_step_with_no_reason_records_no_reason_given() {
 }
 
 mod approvals;
+mod chat;
 mod parts;
 mod route;
 mod tool_loop;

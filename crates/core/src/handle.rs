@@ -149,6 +149,12 @@ impl HandleBook {
         Self::default()
     }
 
+    /// A book holding these rows, as an earlier run of the same chat left them. Minting goes on
+    /// from the highest handle of each kind.
+    pub fn from_rows(rows: Vec<BookRow>) -> Self {
+        BookRows(rows).into()
+    }
+
     /// The handle for this key, minting the next one of its kind if the key is new.
     pub fn mint(&mut self, kind: HandleKind, key: &str) -> Handle {
         if let Some(h) = self.by_key.get(&(kind, key.to_string())) {
