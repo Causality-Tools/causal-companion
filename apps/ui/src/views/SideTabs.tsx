@@ -1,4 +1,4 @@
-export type SideTab = "graph" | "codex" | "jobs";
+export type SideTab = "graph" | "codex" | "jobs" | "hosts";
 
 export type SideTabsProps = {
   tab: SideTab;
@@ -9,9 +9,10 @@ const TABS: [SideTab, string][] = [
   ["graph", "Graph"],
   ["codex", "Codex"],
   ["jobs", "Jobs"],
+  ["hosts", "Model hosts"],
 ];
 
-/** The side panel's tabs: the graph, the Codex and long jobs. */
+/** The side panel's tabs: the graph, the Codex, long jobs and the model hosts. */
 export function SideTabs({ tab, onTab }: SideTabsProps) {
   return (
     <div className="side-tabs" role="tablist" aria-label="Side panel views">

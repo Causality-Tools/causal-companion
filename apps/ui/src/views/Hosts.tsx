@@ -1,0 +1,87 @@
+import { useEffect, useState, type FormEvent } from "react";
+import { commands, type Failure, type HostView } from "../bindings";
+import { FailureNotice } from "./FailureNotice";
+import { notAnswering } from "./failures";
+
+/** The catalogue's problem type for plain HTTP off a private network, which needs the person's yes. */
+const PLAIN_HTTP = "models/plain-http-risk";
+
+/** The saved model hosts with what each was measured to do, and a form to add one. */
+export function Hosts() {
+  const [hosts, setHosts] = useState<HostView[] | null>(null);
+  const [listFailure, setListFailure] = useState<Failure | null>(null);
+  const [url, setUrl] = useState("");
+  const [plainYes, setPlainYes] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [addFailure, setAddFailure] = useState<Failure | null>(null);
+
+  const load = () => {
+    commands
+      .listHosts()
+      .then((r) => {
+        setListFailure(r.status === "ok" ? null : r.error);
+        if (r.status === "ok") setHosts(r.data);
+      })
+      .catch((e: unknown) => setListFailure(notAnswering("The model hosts could not be listed", e)));
+  };
+  useEffect(load, []);
+
+  const add = (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setAddFailure(null);
+    commands
+      .addHost(url, plainYes)
+      .then((r) => {
+        if (r.status === "error") return setAddFailure(r.error);
+        setUrl("");
+        setPlainYes(false);
+        load();
+      })
+      .catch((err: unknown) => setAddFailure(notAnswering("The host could not be added", err)))
+      .finally(() => setBusy(false));
+  };
+
+  return (
+    <section className="hosts" aria-label="Model hosts">
+      <h2>Model hosts</h2>
+      {listFailure ? <FailureNotice failure={listFailure} /> : null}
+      {hosts && hosts.length === 0 ? <p className="empty">No model hosts yet</p> : null}
+      <ul className="host-list">
+        {(hosts ?? []).map((h) => (
+          <li key={h.id} className="host">
+            <span className="host-url">{h.baseUrl}</span>
+            <span className={h.reachable ? "host-state" : "host-state failed"}>{h.reachable ? "Answering" : "Not answering"}</span>
+            {h.trustedForPrivate ? <span className="muted">Trusted with Private projects</span> : null}
+            {h.models.length === 0 ? <span className="muted">No models found</span> : null}
+            <ul className="host-models">
+              {h.models.map((m) => (
+                <li key={m.name}>
+                  <strong>{m.name}</strong>
+                  {m.roles.length > 0 ? <span> · {m.roles.join(", ")}</span> : null}
+                  {m.abilities.length > 0 ? <span className="muted"> · {m.abilities.join(", ")}</span> : null}
+                </li>
+              ))}
+            </ul>
+          </li>
+        ))}
+      </ul>
+      <form className="host-add" aria-label="Add a model host" onSubmit={add}>
+        <label>
+          Address
+          <input type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="http://localhost:11434" required />
+        </label>
+        {addFailure ? <FailureNotice failure={addFailure} /> : null}
+        {addFailure?.problem === PLAIN_HTTP || plainYes ? (
+          <label className="plain-yes">
+            <input type="checkbox" checked={plainYes} onChange={(e) => setPlainYes(e.target.checked)} />
+            Yes, use plain HTTP with this host: what is sent to it can be read on the way.
+          </label>
+        ) : null}
+        <button type="submit" disabled={busy}>
+          {busy ? "Adding and measuring it…" : "Add host"}
+        </button>
+      </form>
+    </section>
+  );
+}

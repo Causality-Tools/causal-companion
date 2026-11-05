@@ -3,6 +3,7 @@ import { commands, type AppInfo, type Checked, type CitationView, type Failure, 
 import { CheckNotice } from "./views/CheckNotice";
 import { CountJob } from "./views/CountJob";
 import { FailureNotice } from "./views/FailureNotice";
+import { Hosts } from "./views/Hosts";
 import { MapJob } from "./views/MapJob";
 import { NewProject } from "./views/NewProject";
 import { ProjectCodex } from "./views/ProjectCodex";
@@ -135,9 +136,10 @@ export function App() {
           {tab === "graph" && current ? (
             <ProjectGraph key={`${current.id} ${maps}`} project={current.id} onOpenEvidence={setCited} />
           ) : null}
-          {tab !== "jobs" && !current ? <p className="empty side-empty">Choose a project to see its graph and Codex.</p> : null}
+          {(tab === "graph" || tab === "codex") && !current ? <p className="empty side-empty">Choose a project to see its graph and Codex.</p> : null}
           {tab === "codex" && current ? <ProjectCodex key={`${current.id} ${maps}`} project={current.id} /> : null}
           {tab === "jobs" ? <CountJob /> : null}
+          {tab === "hosts" ? <Hosts /> : null}
         </div>
       </aside>
     </div>
