@@ -734,7 +734,20 @@ pub fn document_by_path(store: &ProjectStore, path: &str) -> Result<Option<Docum
         return Ok(Some(d.clone()));
     }
     let tail = format!("/{wanted}");
-    let found: Vec<&Document> = docs.iter().filter(|d| d.path.ends_with(&tail)).collect();
+    let mut found: Vec<&Document> = docs.iter().filter(|d| d.path.ends_with(&tail)).collect();
+    if found.is_empty() {
+        // Some tools save names percent-encoded (a wiki's `26%2D27.md` for `26-27.md`): a path asked
+        // in either spelling finds the file in the other.
+        let decoded = percent_decoded(&wanted);
+        let decoded_tail = format!("/{decoded}");
+        found = docs
+            .iter()
+            .filter(|d| {
+                let p = percent_decoded(&d.path);
+                p == decoded || p.ends_with(&decoded_tail)
+            })
+            .collect();
+    }
     match found.as_slice() {
         [] => Ok(None),
         [one] => Ok(Some((*one).clone())),
@@ -743,6 +756,27 @@ pub fn document_by_path(store: &ProjectStore, path: &str) -> Result<Option<Docum
             matches: many.iter().map(|d| d.path.clone()).collect(),
         }),
     }
+}
+
+/// `%XX` escapes decoded, where they make UTF-8; anything else is kept as written.
+fn percent_decoded(path: &str) -> String {
+    let b = path.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
+        {
+            out.push(u8::try_from(h * 16 + l).unwrap_or(b'%'));
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| path.to_string())
 }
 
 /// A document's parsed text, or `None` when it has none.

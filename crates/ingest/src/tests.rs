@@ -432,3 +432,23 @@ fn a_document_is_found_by_its_path_or_a_unique_end_of_it() {
         "More than one document ends with memo.md: notes/memo.md, other/memo.md. Give more of the path, so that only one matches."
     );
 }
+
+#[test]
+fn a_percent_encoded_name_is_found_in_either_spelling() {
+    let f = folder();
+    write(f.path(), "Workshop/Strategy-26%2D27.md", b"The strategy.");
+    write(f.path(), "Workshop/Plan 2027.md", b"The plan.");
+    let (_t, store) = temp_project("by-encoded-path").expect("project");
+    map_folder(f.path(), &store, |_| {}).expect("map");
+    let by = |p: &str| document_by_path(&store, p).expect("ok").map(|d| d.path);
+    let encoded = Some("Workshop/Strategy-26%2D27.md".to_string());
+    assert_eq!(by("Workshop/Strategy-26%2D27.md"), encoded, "as saved");
+    assert_eq!(by("Workshop/Strategy-26-27.md"), encoded, "decoded");
+    assert_eq!(by("Strategy-26-27.md"), encoded, "decoded, by its end");
+    assert_eq!(
+        by("Workshop/Plan%202027.md"),
+        Some("Workshop/Plan 2027.md".to_string()),
+        "encoded, of a plain name"
+    );
+    assert_eq!(by("Workshop/Strategy-26-28.md"), None);
+}
