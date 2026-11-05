@@ -66,9 +66,9 @@ pub fn host_id_for(url: &str) -> Result<String, ModelsError> {
     Ok(format!("{host}-{}", hp.port))
 }
 
-/// The risk of plain HTTP to this address, when the app cannot tell it is on this machine or a
-/// private network (Product/Models/Model-Hosts.md, Adding a host): `None` for HTTPS, this machine,
-/// private and tailnet addresses, and local names.
+/// A quick judgement of plain HTTP without a lookup, for wording and display: `None` for HTTPS,
+/// this machine, private and tailnet addresses, and names that look local. A name is only a hint:
+/// whether to ask is decided by [`plain_http_risk_resolved`], which resolves it.
 pub fn plain_http_risk(url: &str) -> Result<Option<ModelsError>, ModelsError> {
     let hp = HostPort::from_url(url)?;
     if url.trim().to_ascii_lowercase().starts_with("https://") || hp.is_loopback() {
@@ -83,6 +83,23 @@ pub fn plain_http_risk(url: &str) -> Result<Option<ModelsError>, ModelsError> {
                     .any(|s| hp.host.ends_with(s))
         }
     };
+    Ok((!private).then(|| ModelsError::PlainHttpRisk {
+        address: hp.to_string(),
+    }))
+}
+
+/// The risk of plain HTTP to this address (Product/Models/Model-Hosts.md, Adding a host): `None`
+/// for HTTPS, or when every address the host resolves to is this machine or a private network
+/// (RFC 1918, link-local, 100.64.0.0/10, IPv6 unique local); otherwise the risk, to ask about. A
+/// name that does not resolve is asked about too.
+pub async fn plain_http_risk_resolved(url: &str) -> Result<Option<ModelsError>, ModelsError> {
+    let hp = HostPort::from_url(url)?;
+    if url.trim().to_ascii_lowercase().starts_with("https://") {
+        return Ok(None);
+    }
+    let private = cc_egress::guard::resolves_privately(&hp)
+        .await
+        .unwrap_or(false);
     Ok((!private).then(|| ModelsError::PlainHttpRisk {
         address: hp.to_string(),
     }))
@@ -146,7 +163,7 @@ impl<'s> Hosts<'s> {
     /// with [`ModelsError::PlainHttpRisk`] unless `accept_plain_http` (the person's yes).
     pub async fn add(&self, url: &str, accept_plain_http: bool) -> Result<HostView, ModelsError> {
         let base_url = url.trim().trim_end_matches('/').to_string();
-        let risk = plain_http_risk(&base_url)?;
+        let risk = plain_http_risk_resolved(&base_url).await?;
         if let Some(risk) = risk.clone()
             && !accept_plain_http
         {

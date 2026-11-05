@@ -298,6 +298,29 @@ fn plain_http_outside_a_private_network_needs_a_yes() {
     );
 }
 
+#[tokio::test]
+async fn plain_http_is_judged_by_where_the_name_resolves() {
+    for safe in [
+        "http://localhost:11434",
+        "http://100.64.0.7:31434",
+        "http://192.168.1.20:11434",
+        "https://models.example.org",
+    ] {
+        assert!(
+            plain_http_risk_resolved(safe).await.unwrap().is_none(),
+            "{safe}"
+        );
+    }
+    // Looks local by its name, but does not resolve: asked about.
+    for ask in ["http://8.8.8.8:11434", "http://spark-2.local.invalid:11434"] {
+        let risk = plain_http_risk_resolved(ask).await.unwrap();
+        assert!(
+            matches!(risk, Some(ModelsError::PlainHttpRisk { .. })),
+            "{ask}"
+        );
+    }
+}
+
 // ---- S012 the probe ----
 
 fn script_probe(stub: &StubServer, tool_ok: bool) {

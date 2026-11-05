@@ -92,6 +92,48 @@ pub async fn check_public(target: &HostPort) -> Result<Vec<SocketAddr>, EgressEr
     Ok(addrs)
 }
 
+/// Whether an address is on a private network: RFC 1918, link-local, the shared space tailnets
+/// use (100.64.0.0/10), or IPv6 unique local and link-local (IPv4 inside IPv6 judged as IPv4).
+pub fn is_private_address(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_private() || v4.is_link_local() || (o[0] == 100 && (o[1] & 0xc0) == 64)
+        }
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => is_private_address(IpAddr::V4(v4)),
+            None => {
+                let s = v6.segments();
+                (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80
+            }
+        },
+    }
+}
+
+/// Whether every address a target reaches is this machine or a private network
+/// ([`is_private_address`]). A name is resolved here, where the app's lookups live; one public
+/// address among its answers makes it not private.
+pub async fn resolves_privately(target: &HostPort) -> Result<bool, EgressError> {
+    let local = |ip: IpAddr| ip.is_loopback() || is_private_address(ip);
+    if let Some(ip) = target.ip() {
+        return Ok(local(ip));
+    }
+    if target.is_loopback() {
+        return Ok(true);
+    }
+    let not_found = || EgressError::NotFound {
+        host: target.to_string(),
+    };
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((target.host.as_str(), target.port))
+        .await
+        .map_err(|_| not_found())?
+        .collect();
+    if addrs.is_empty() {
+        return Err(not_found());
+    }
+    Ok(addrs.iter().all(|a| local(a.ip())))
+}
+
 /// The connection's own name lookup: the guard again, at connect time.
 pub(crate) struct GuardedResolver {
     pub(crate) cfg: Arc<RwLock<EgressConfig>>,
@@ -317,6 +359,26 @@ mod tests {
         assert!(matches!(
             admit(&c, Purpose::ModelCall, &hp("example.org:443")),
             Err(EgressError::NotAModelHost { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn private_resolution_needs_every_address_private() {
+        for local in [
+            "localhost:11434",
+            "127.0.0.1:1",
+            "100.64.0.7:31434",
+            "[fd00::1]:80",
+            "10.1.2.3:80",
+        ] {
+            assert_eq!(resolves_privately(&hp(local)).await, Ok(true), "{local}");
+        }
+        for public in ["8.8.8.8:11434", "[2606:4700:4700::1111]:80"] {
+            assert_eq!(resolves_privately(&hp(public)).await, Ok(false), "{public}");
+        }
+        assert!(matches!(
+            resolves_privately(&hp("no-such-host.invalid:80")).await,
+            Err(EgressError::NotFound { .. })
         ));
     }
 
