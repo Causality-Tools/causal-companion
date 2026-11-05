@@ -24,6 +24,8 @@ pub enum LocalModelsError {
     Disk { path: String, why: String },
     #[error("{file} is not there")]
     Missing { file: String },
+    #[error("{why}")]
+    Embed { why: String },
 }
 
 impl Catalogued for LocalModelsError {
@@ -69,6 +71,11 @@ impl Catalogued for LocalModelsError {
                 "local-models/disk",
                 format!("The model's file {path} could not be written: {why}."),
                 "Check the disk has space, then download again.",
+            ),
+            Self::Embed { why } => Entry::new(
+                "local-models/embed",
+                format!("The embedding model could not do its work: {why}."),
+                "Download the model again; if it keeps happening, report it.",
             ),
             Self::Missing { file } => Entry::new(
                 "local-models/missing",

@@ -4,9 +4,11 @@
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md and Product/Models/In-App-Models.md.
 
 mod download;
+mod embed;
 mod error;
 mod manifest;
 
 pub use download::{Downloaded, GatewaySource, Opened, Source, download, verify};
+pub use embed::{EmbedSpec, Embedder, Kind, Pooling, finish, pool};
 pub use error::LocalModelsError;
 pub use manifest::{ModelFile, ModelManifest, QWEN3_EMBEDDING_0_6B_FP16};

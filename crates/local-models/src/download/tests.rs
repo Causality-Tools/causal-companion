@@ -64,6 +64,7 @@ fn model(a: &[u8], b: &[u8], served_b: &[u8], ranges: bool) -> (ModelManifest, M
         licence_limits: None,
         source: "https://models.example/repo/resolve/abc",
         files,
+        embed: None,
     };
     let source = MemSource {
         files: vec![

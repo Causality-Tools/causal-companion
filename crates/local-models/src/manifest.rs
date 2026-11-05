@@ -2,6 +2,8 @@
 //! causality-tools' `packages/embed/src/models.ts` lists them). A file is fetched from its source at
 //! a pinned revision and kept under `models/` by its hash.
 
+use crate::{EmbedSpec, Pooling};
+
 /// One file of a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelFile {
@@ -24,6 +26,8 @@ pub struct ModelManifest {
     /// Where the files come from: a repository's file URL with the pinned revision, before the path.
     pub source: &'static str,
     pub files: &'static [ModelFile],
+    /// How it embeds, for an embedding model.
+    pub embed: Option<EmbedSpec>,
 }
 
 impl ModelManifest {
@@ -64,4 +68,14 @@ pub const QWEN3_EMBEDDING_0_6B_FP16: ModelManifest = ModelManifest {
             sha256: "06fbfded30166e3a33fe5252d7002ed1c370a4ec1bf45aba778cdf6cf7d31439",
         },
     ],
+    embed: Some(EmbedSpec {
+        graph: "onnx/model_fp16.onnx",
+        tokenizer: "tokenizer.json",
+        output: "last_hidden_state",
+        pooling: Pooling::Last,
+        dimensions: 1024,
+        max_tokens: 8192,
+        // The model card's instruction for retrieval; documents are embedded as they are.
+        query_prompt: "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:",
+    }),
 };
