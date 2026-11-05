@@ -217,3 +217,42 @@ async fn a_closed_port_is_reported_as_not_answering() {
         format!("{hp} is not answering. Check it is running and that this computer can reach it.")
     );
 }
+
+#[tokio::test]
+async fn a_body_over_the_limit_is_refused_not_cut() {
+    let stub = StubServer::start().await.unwrap();
+    stub.respond("/big", 200, "text/plain", vec![b'x'; 3 * 1024 * 1024]);
+    let (gw, _) = gateway(Mode::Standard, vec![stub.host_port()]);
+    gw.set_body_limit(2 * 1024 * 1024);
+    let err = gw
+        .send(OutboundRequest::get(
+            format!("{}/big", stub.url()),
+            Purpose::ModelCall,
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "The answer from {} is larger than 2 MB, so it was not read. \
+             If it should be that large, raise the limit for this kind of call and try again.",
+            stub.host_port()
+        )
+    );
+    gw.set_body_limit(DEFAULT_BODY_LIMIT);
+    assert!(
+        gw.send(OutboundRequest::get(
+            format!("{}/big", stub.url()),
+            Purpose::ModelCall
+        ))
+        .await
+        .is_ok()
+    );
+}
+
+#[test]
+fn each_purpose_has_a_time_limit() {
+    assert_eq!(Purpose::Search.timeout().as_secs(), 30);
+    assert_eq!(Purpose::PageRead.timeout().as_secs(), 60);
+    assert!(Purpose::Download.timeout() > Purpose::ModelCall.timeout());
+}

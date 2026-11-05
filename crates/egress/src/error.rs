@@ -32,6 +32,8 @@ pub enum EgressError {
     Transfer { host: String, detail: String },
     /// The host sent the call round too many redirects.
     TooManyRedirects { host: String },
+    /// The answer was larger than the gateway reads.
+    TooLarge { host: String, limit_mb: u64 },
     /// The connection machinery could not be set up.
     Setup { detail: String },
 }
@@ -101,6 +103,11 @@ impl Catalogued for EgressError {
                 "egress/transfer",
                 format!("The connection to {host} broke part way through."),
                 "Try again; if it keeps happening, check the network.",
+            ),
+            Self::TooLarge { host, limit_mb } => Entry::new(
+                "egress/too-large",
+                format!("The answer from {host} is larger than {limit_mb} MB, so it was not read."),
+                "If it should be that large, raise the limit for this kind of call and try again.",
             ),
             Self::TooManyRedirects { host } => Entry::new(
                 "egress/too-many-redirects",

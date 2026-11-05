@@ -31,12 +31,17 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::net::IpAddr;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 /// Redirects followed for GET and HEAD before giving up, each checked again.
 pub const MAX_REDIRECTS: usize = 5;
+/// The largest body [`Gateway::send`] reads, unless set otherwise ([`Gateway::set_body_limit`]).
+pub const DEFAULT_BODY_LIMIT: u64 = 64 * 1024 * 1024;
+/// The longest any one read may wait, for every call: a backstop under the per-purpose limits.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// What may leave this computer. Ordered from narrowest to widest, so the narrower of two
 /// settings (app, project, chat, task) is the smaller: `a.min(b)`.
@@ -77,6 +82,17 @@ pub enum Purpose {
 }
 
 impl Purpose {
+    /// The longest a whole call of this purpose may take. A streamed model call has no total
+    /// limit: the model-host port stops it when it falls silent.
+    pub fn timeout(self) -> Duration {
+        Duration::from_secs(match self {
+            Purpose::ModelCall => 600,
+            Purpose::Search | Purpose::UpdateCheck => 30,
+            Purpose::PageRead => 60,
+            Purpose::Download => 3600,
+        })
+    }
+
     /// The purpose in plain words, as part of a sentence.
     pub fn words(self) -> &'static str {
         match self {
@@ -316,6 +332,7 @@ struct Inner {
     cfg: Arc<RwLock<EgressConfig>>,
     log: OutboundLog,
     client: reqwest::Client,
+    body_limit: AtomicU64,
 }
 
 /// The one way out. Clones share the configuration, the log and the connection pool.
@@ -334,13 +351,19 @@ impl Gateway {
             .no_proxy()
             .dns_resolver(Arc::new(guard::GuardedResolver { cfg: cfg.clone() }))
             .connect_timeout(Duration::from_secs(10))
+            .read_timeout(READ_TIMEOUT)
             .user_agent(concat!("causal-companion/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| EgressError::Setup {
                 detail: e.to_string(),
             })?;
         Ok(Self {
-            inner: Arc::new(Inner { cfg, log, client }),
+            inner: Arc::new(Inner {
+                cfg,
+                log,
+                client,
+                body_limit: AtomicU64::new(DEFAULT_BODY_LIMIT),
+            }),
         })
     }
 
@@ -375,21 +398,41 @@ impl Gateway {
     }
 
     /// Makes a call and reads the whole response.
+    /// The largest body [`Gateway::send`] reads; a larger one is refused, not cut.
+    pub fn set_body_limit(&self, bytes: u64) {
+        self.inner.body_limit.store(bytes, Ordering::Relaxed);
+    }
+
+    /// Makes a call and reads the whole response, within [`Purpose::timeout`] and the body limit.
     pub async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, EgressError> {
-        let (host, resp) = self.execute(&req).await?;
+        let (host, mut resp) = self.execute(&req, false).await?;
         let status = resp.status().as_u16();
         let headers = headers_of(&resp);
-        let body = resp.bytes().await.map_err(|e| transfer(&host, &e))?;
+        let limit = self.inner.body_limit.load(Ordering::Relaxed);
+        let too_large = || EgressError::TooLarge {
+            host: host.to_string(),
+            limit_mb: limit.div_ceil(1024 * 1024),
+        };
+        if resp.content_length().is_some_and(|n| n > limit) {
+            return Err(too_large());
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| transfer(&host, &e))? {
+            if (body.len() + chunk.len()) as u64 > limit {
+                return Err(too_large());
+            }
+            body.extend_from_slice(&chunk);
+        }
         Ok(OutboundResponse {
             status,
             headers,
-            body,
+            body: Bytes::from(body),
         })
     }
 
     /// Makes a call and streams the response body.
     pub async fn stream(&self, req: OutboundRequest) -> Result<StreamingResponse, EgressError> {
-        let (host, resp) = self.execute(&req).await?;
+        let (host, resp) = self.execute(&req, true).await?;
         let status = resp.status().as_u16();
         let headers = headers_of(&resp);
         let host_words = host.to_string();
@@ -407,13 +450,14 @@ impl Gateway {
     async fn execute(
         &self,
         req: &OutboundRequest,
+        streaming: bool,
     ) -> Result<(HostPort, reqwest::Response), EgressError> {
         let mut url = parse_url(&req.url)?;
         let mut hops = 0;
         loop {
             let target = HostPort::of(&url)?;
             self.admit_and_log(req, &target).await?;
-            let resp = self.perform(req, &url, &target).await?;
+            let resp = self.perform(req, &url, &target, streaming).await?;
             let follows =
                 resp.status().is_redirection() && matches!(req.method, Method::Get | Method::Head);
             let location = resp
@@ -487,6 +531,7 @@ impl Gateway {
         req: &OutboundRequest,
         url: &url::Url,
         target: &HostPort,
+        streaming: bool,
     ) -> Result<reqwest::Response, EgressError> {
         let mut builder = self
             .inner
@@ -497,6 +542,9 @@ impl Gateway {
         }
         if !req.body.is_empty() {
             builder = builder.body(req.body.clone());
+        }
+        if !(streaming && req.purpose == Purpose::ModelCall) {
+            builder = builder.timeout(req.purpose.timeout());
         }
         builder.send().await.map_err(|e| {
             let host = target.to_string();
