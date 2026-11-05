@@ -471,6 +471,61 @@ async fn an_extraction_stopped_after_one_document_makes_no_more_model_calls() {
     );
 }
 
+/// Extracts the demo with the extractor's host measured for `slots` calls at once, each answer
+/// taking 60 ms: the most calls the host saw at once, and what the extraction reported.
+async fn extract_with_slots(slots: u32) -> (usize, ExtractionRan) {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let t = TempDir::new("app-slots").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    app.person()
+        .db()
+        .exec(
+            "UPDATE model_measure SET abilities = json_set(abilities, '$.parallel_slots', ?1)",
+            &[Val::Int(i64::from(slots))],
+        )
+        .expect("slots");
+    app.new_project("Demo", &demo_folder()).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let routes = app.routes().await.expect("routes");
+    for _ in 0..11 {
+        stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#).delayed(60));
+    }
+    let x = app
+        .extract(&entry, &routes, |_| {})
+        .await
+        .expect("extracted");
+    let Extraction::Ran(ran) = x else {
+        panic!("a chat model routes to the extractor");
+    };
+    (stub.max_in_flight(), *ran)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn documents_are_extracted_side_by_side_up_to_the_hosts_slots() {
+    let (one_at_a_time, single) = extract_with_slots(1).await;
+    assert_eq!(
+        one_at_a_time, 1,
+        "a host not measured for more takes one call at a time"
+    );
+    let (at_once, parallel) = extract_with_slots(4).await;
+    assert_eq!(at_once, 4, "four calls at once on a host measured for four");
+    assert_eq!(parallel.report.parts_done, 11);
+    assert_eq!(parallel.report.parts_done, single.report.parts_done);
+    assert!(parallel.report.failures.is_empty());
+    assert!(!parallel.stopped);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_host_that_stops_answering_stops_the_extraction_with_its_words_once() {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");

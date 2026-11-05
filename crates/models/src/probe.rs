@@ -123,6 +123,7 @@ pub async fn probe(client: &ModelClient, model: &str) -> Result<Probe, ModelsErr
             context_length,
             first_token_ms,
             tokens_per_second,
+            parallel_slots: 1,
         },
         declared_context: details.context_length,
         notes,

@@ -42,6 +42,8 @@ pub struct ChatScript {
     pub raw_lines: Option<Vec<String>>,
     /// When set, the stream sends this many lines, then holds the connection open and silent.
     pub hang_after: Option<usize>,
+    /// When set, the answer waits this long before it starts, as a model takes time to answer.
+    pub delay: Option<std::time::Duration>,
 }
 
 impl ChatScript {
@@ -87,6 +89,12 @@ impl ChatScript {
             raw_lines: Some(lines.iter().map(|l| l.to_string()).collect()),
             ..Self::default()
         }
+    }
+
+    /// The same answer, starting after `millis` milliseconds.
+    pub fn delayed(mut self, millis: u64) -> Self {
+        self.delay = Some(std::time::Duration::from_millis(millis));
+        self
     }
 
     /// The same answer, falling silent after `lines` lines.
@@ -185,6 +193,9 @@ struct State {
     chats: VecDeque<ChatScript>,
     chat_model: String,
     requests: Vec<Recorded>,
+    /// Chat answers being sent now, and the most there have been at once.
+    in_flight: usize,
+    max_in_flight: usize,
 }
 
 /// A local HTTP server for tests. Stops when dropped.
@@ -300,6 +311,11 @@ impl StubServer {
         self.with_state(|s| s.canned.insert(path.to_string(), canned));
     }
 
+    /// The most chat answers the stub was sending at once.
+    pub fn max_in_flight(&self) -> usize {
+        self.with_state(|s| s.max_in_flight)
+    }
+
     /// Queues the next chat answer, for `/api/chat` or `/v1/chat/completions`.
     pub fn script_chat(&self, script: ChatScript) {
         self.with_state(|s| s.chats.push_back(script));
@@ -385,31 +401,53 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
         (canned, chat, st.chat_model.clone())
     };
 
+    let scripted = matches!(chat, Some(Some(_)));
+    if scripted {
+        let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+        st.in_flight += 1;
+        st.max_in_flight = st.max_in_flight.max(st.in_flight);
+    }
+    if let Some(Some(script)) = &chat
+        && let Some(d) = script.delay
+    {
+        tokio::time::sleep(d).await;
+    }
+    let sent = answer(&mut socket, canned, chat, &path, &model).await;
+    if scripted {
+        let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+        st.in_flight -= 1;
+    }
+    sent
+}
+
+async fn answer(
+    socket: &mut TcpStream,
+    canned: Option<Canned>,
+    chat: Option<Option<ChatScript>>,
+    path: &str,
+    model: &str,
+) -> std::io::Result<()> {
     match (canned, chat) {
-        (Some(c), _) => write_whole(&mut socket, c.status, &c.headers, &c.body).await,
+        (Some(c), _) => write_whole(socket, c.status, &c.headers, &c.body).await,
         (None, Some(Some(script))) => match (&script.error, path == OPENAI_CHAT) {
             (Some((status, message)), false) => {
                 let body = json!({ "error": message }).to_string();
-                write_whole(&mut socket, *status, &json_type(), body.as_bytes()).await
+                write_whole(socket, *status, &json_type(), body.as_bytes()).await
             }
             (Some((status, message)), true) => {
                 let body = json!({ "error": { "message": message } }).to_string();
-                write_whole(&mut socket, *status, &json_type(), body.as_bytes()).await
+                write_whole(socket, *status, &json_type(), body.as_bytes()).await
             }
-            (None, false) => {
-                write_ndjson(&mut socket, &script.lines(&model), script.hang_after).await
-            }
-            (None, true) => {
-                write_events(&mut socket, &script.events(&model), script.hang_after).await
-            }
+            (None, false) => write_ndjson(socket, &script.lines(model), script.hang_after).await,
+            (None, true) => write_events(socket, &script.events(model), script.hang_after).await,
         },
         (None, Some(None)) => {
             let body = json!({"error": "the stub has no scripted answer left"}).to_string();
-            write_whole(&mut socket, 500, &json_type(), body.as_bytes()).await
+            write_whole(socket, 500, &json_type(), body.as_bytes()).await
         }
         (None, None) => {
             let body = json!({ "error": format!("the stub has nothing at {path}") }).to_string();
-            write_whole(&mut socket, 404, &json_type(), body.as_bytes()).await
+            write_whole(socket, 404, &json_type(), body.as_bytes()).await
         }
     }
 }

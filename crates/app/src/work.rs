@@ -433,23 +433,37 @@ impl App {
         let mut report = ExtractReport::default();
         let mut rows = Vec::new();
         let mut stopped = false;
+        // Documents side by side, as many at once as the extractor's host takes (ADR 0064): one on a
+        // host not measured for more. A stop or a lost host lets no new call start, and dropping
+        // what is still running cancels its calls; what finished is kept.
+        let slots = routed
+            .abilities
+            .as_ref()
+            .map_or(1, |a| a.parallel_slots.max(1));
+        let progress = Mutex::new(progress);
+        let mut pending = Vec::new();
         for doc in cc_ingest::documents(&store)? {
-            if stop() {
-                stopped = true;
-                break;
+            if cc_ingest::parsed(&store, &doc.id)?.is_some() {
+                pending.push(doc);
             }
-            if cc_ingest::parsed(&store, &doc.id)?.is_none() {
-                continue;
-            }
-            let r = cc_extract::extract_document(&store, &doc.id, &ontology, &call, |p| {
-                progress(ExtractStep::Part {
+        }
+        let (store_ref, ontology_ref, call_ref, progress_ref) =
+            (&store, &ontology, &call, &progress);
+        let mut running = futures_util::stream::iter(pending.into_iter().map(|doc| async move {
+            let r = cc_extract::extract_document(store_ref, &doc.id, ontology_ref, call_ref, |p| {
+                let mut say = progress_ref.lock().unwrap_or_else(|e| e.into_inner());
+                say(ExtractStep::Part {
                     path: &doc.path,
                     done: p.done,
                     total: p.total,
-                })
+                });
             })
-            .await
-            .map_err(extract_error)?;
+            .await;
+            (doc, r)
+        }))
+        .buffer_unordered(usize::try_from(slots).unwrap_or(1));
+        while let Some((doc, r)) = running.next().await {
+            let r = r.map_err(extract_error)?;
             if r.parts_done > 0 {
                 rows.push(ExtractionRow {
                     doc_id: doc.id.clone(),
@@ -464,11 +478,14 @@ impl App {
                 });
             }
             absorb(&mut report, r);
-            if is_lost() {
+            if stop() || is_lost() {
                 stopped = true;
                 break;
             }
         }
+        drop(running);
+        // Finished in any order; the Codex's extraction pages are written in the documents' order.
+        rows.sort_by(|a, b| a.path.cmp(&b.path));
         // A part a stop kept from its model call is not a failure: it is tried next time.
         let stop_words = stopped_entry().message;
         let before = report.failures.len();

@@ -106,6 +106,14 @@ pub struct Abilities {
     pub first_token_ms: Option<u64>,
     /// Tokens a second, warm.
     pub tokens_per_second: Option<f32>,
+    /// How many calls the host takes at once with no loss (ADR 0064): one until measured, as
+    /// Ollama serves by default.
+    #[serde(default = "one_slot")]
+    pub parallel_slots: u32,
+}
+
+fn one_slot() -> u32 {
+    1
 }
 
 impl Abilities {
@@ -282,6 +290,7 @@ mod tests {
             context_length: 32768,
             first_token_ms: Some(300),
             tokens_per_second: Some(30.0),
+            parallel_slots: 1,
         }
     }
 

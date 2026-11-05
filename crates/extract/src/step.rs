@@ -284,7 +284,6 @@ pub async fn extract_document(
     let graph = Graph::with_ontology(store, ontology.clone())?;
     let version = prompt_version(ontology);
     let schema = extraction_schema_for(ontology);
-    let before = graph.stats()?;
     // An event the passage gives no date for takes its document's own date, marked as inferred.
     let doc_date = cc_ingest::documents(store)?
         .into_iter()
@@ -307,6 +306,9 @@ pub async fn extract_document(
                 Ok(raw) => {
                     let (nodes, edges, mut drops) = validate(&raw, &passage, ontology);
                     let (n, e) = (nodes.len(), edges.len());
+                    // Counted around this part's writes, which nothing else interleaves with (no
+                    // await between them), so documents extracted side by side count only their own.
+                    let written_from = graph.stats()?;
                     for mut node in nodes {
                         if node.kind == "EVENT"
                             && node.occurred_at.is_none()
@@ -327,6 +329,9 @@ pub async fn extract_document(
                             }),
                         }
                     }
+                    let written = graph.stats()?;
+                    report.nodes_added += written.nodes - written_from.nodes;
+                    report.edges_added += written.edges - written_from.edges;
                     let counts = crate::count_drops(&drops);
                     for (k, v) in &counts {
                         *report.drops.entry(k).or_insert(0) += v;
@@ -365,12 +370,13 @@ pub async fn extract_document(
             total: all.len(),
         });
     }
+    let linking_from = graph.stats()?;
     let identity = graph.link_identities()?;
     report.identities_linked = identity.linked.len();
     report.identities_unsure = identity.unsure.len();
-    let after = graph.stats()?;
-    report.nodes_added = after.nodes - before.nodes;
-    report.edges_added = after.edges - before.edges;
+    let linked = graph.stats()?;
+    report.nodes_added += linked.nodes - linking_from.nodes;
+    report.edges_added += linked.edges - linking_from.edges;
     Ok(report)
 }
 
