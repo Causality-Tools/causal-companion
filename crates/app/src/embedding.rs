@@ -1,0 +1,98 @@
+//! The in-app embedding model (S019, S044): loaded once, the first time a project is mapped or
+//! searched by meaning, if the person has downloaded it; until then search is by words alone.
+
+use crate::{App, AppError, Embedding, Result};
+use cc_catalogue::{Catalogued, Entry};
+use cc_local_models::{Embedder, Kind, QWEN3_EMBEDDING_0_6B_FP16 as MODEL};
+use cc_store::ProjectEntry;
+use std::path::Path;
+
+/// CPU threads the model may use.
+const EMBED_THREADS: usize = 4;
+
+/// The model behind ingest's [`cc_ingest::Embed`].
+struct Model<'a>(&'a mut Embedder);
+
+impl cc_ingest::Embed for Model<'_> {
+    fn model(&self) -> &str {
+        MODEL.id
+    }
+
+    fn documents(&mut self, texts: &[String]) -> std::result::Result<Vec<Vec<f32>>, Entry> {
+        self.0.embed(texts, Kind::Document).map_err(|e| e.entry())
+    }
+}
+
+/// Whether every file of the model is here at its size (each is hash-checked as it loads).
+fn here(models: &Path) -> bool {
+    MODEL.files.iter().all(|f| {
+        models
+            .join(f.sha256)
+            .metadata()
+            .is_ok_and(|m| m.len() == f.size)
+    })
+}
+
+/// Loads the model into `slot` if it is here and not loaded yet: true once ready, false when it is
+/// not downloaded.
+fn ready(slot: &mut Option<Embedder>, models: &Path) -> std::result::Result<bool, Entry> {
+    if slot.is_some() {
+        return Ok(true);
+    }
+    if !here(models) {
+        return Ok(false);
+    }
+    *slot = Some(Embedder::load(&MODEL, models, EMBED_THREADS).map_err(|e| e.entry())?);
+    Ok(true)
+}
+
+/// A query's vector, with the model's id, for `search_project`; none when the model is not here or
+/// could not embed it, so the search goes on by words.
+pub(crate) fn query_vector(
+    embedding: &Embedding,
+    models: &Path,
+    text: &str,
+) -> Option<(String, Vec<f32>)> {
+    let mut slot = embedding.lock().unwrap_or_else(|p| p.into_inner());
+    if !ready(&mut slot, models).ok()? {
+        return None;
+    }
+    let v = slot
+        .as_mut()?
+        .embed(&[text.to_string()], Kind::Query)
+        .ok()?
+        .pop()?;
+    Some((MODEL.id.to_string(), v))
+}
+
+impl App {
+    /// The shared embedder and where its files are, for a run's searches.
+    pub(crate) fn embedding(&self) -> (Embedding, std::path::PathBuf) {
+        (self.embedder.clone(), self.data_dir().models())
+    }
+
+    /// Embeds the project's chunks not yet embedded by meaning, telling `progress` the chunks done and
+    /// to do; none when the model is not downloaded.
+    pub fn embed_project(
+        &self,
+        project: &ProjectEntry,
+        progress: impl FnMut(usize, usize),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Option<cc_ingest::EmbedReport>> {
+        let mut slot = self.embedder.lock().unwrap_or_else(|p| p.into_inner());
+        if !ready(&mut slot, &self.data_dir().models()).map_err(AppError::Work)? {
+            return Ok(None);
+        }
+        let Some(embedder) = slot.as_mut() else {
+            return Ok(None);
+        };
+        let store = self.open_project(&project.id)?;
+        let report = cc_ingest::embed_chunks(&store, &mut Model(embedder), progress, stop)?;
+        Ok(Some(report))
+    }
+}
+
+/// The id of the model that embeds, and its files' total size, for the person's words.
+pub fn embedding_model() -> (&'static str, &'static str) {
+    (MODEL.id, MODEL.name)
+}

@@ -824,6 +824,7 @@ async fn an_asking_tool_needs_a_valid_approval_and_runs_once_on_it() {
         routed: std::sync::Mutex::new(None),
         approvals: app.approvals(),
         asking: ["resolve".to_string()].into_iter().collect(),
+        embedding: app.embedding(),
     };
     let call = cc_tools::ToolCall {
         id: cc_core::EffectId(1),

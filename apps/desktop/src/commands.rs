@@ -212,6 +212,21 @@ pub async fn map_project(
             entry.name, r.files_seen, r.parsed, r.unchanged, r.chunks
         );
 
+        // Every passage by meaning too, once the model is here (S044).
+        match app.embed_project(&entry, |_, _| {}, &stop) {
+            Ok(Some(e)) => summary.push_str(&format!(
+                " {} passages embedded by meaning ({} already).",
+                e.embedded, e.already
+            )),
+            Ok(None) => notes.push(format!(
+                "Search by meaning waits for its model: run harness model get {} --yes to download it.",
+                cc_app::embedding_model().0
+            )),
+            Err(e) => notes.push(format!(
+                "The passages were not embedded by meaning: {}",
+                fail(e).message
+            )),
+        }
         let (documents, paths) = {
             let store = app.open_project(&entry.id).map_err(fail)?;
             let docs = cc_ingest::documents(&store).map_err(fail)?;

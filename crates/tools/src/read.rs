@@ -205,8 +205,28 @@ pub fn dispatch(
     book: &HandleBook,
     call: &ToolCall,
 ) -> Result<ToolOutput, ToolError> {
+    dispatch_with(store, book, call, None)
+}
+
+/// A query's vector by meaning, with the model that made it, or none when meaning search is not
+/// ready (no model, or the chunks not embedded by it).
+pub type Meaning<'a> = &'a dyn Fn(&str) -> Option<(String, Vec<f32>)>;
+
+/// As [`dispatch`], with `meaning` to embed a search's words, so `search_project` finds by words
+/// and by meaning together (S044).
+pub fn dispatch_with(
+    store: &ProjectStore,
+    book: &HandleBook,
+    call: &ToolCall,
+    meaning: Option<Meaning<'_>>,
+) -> Result<ToolOutput, ToolError> {
     checked_set().check(call)?;
-    let cx = Cx { store, book, call };
+    let cx = Cx {
+        store,
+        book,
+        call,
+        meaning,
+    };
     match call.name.as_str() {
         "resolve" => cx.resolve(),
         "neighbourhood" => cx.neighbourhood(),
@@ -461,6 +481,7 @@ struct Cx<'a> {
     store: &'a ProjectStore,
     book: &'a HandleBook,
     call: &'a ToolCall,
+    meaning: Option<Meaning<'a>>,
 }
 
 type Out = Result<ToolOutput, ToolError>;
@@ -1119,7 +1140,16 @@ impl<'a> Cx<'a> {
 
     fn search_project(&self) -> Out {
         let query = self.need_str("query")?;
-        let hits = cc_ingest::search(self.store, query, GATHER).map_err(|e| self.fail(&e))?;
+        let vector = self.meaning.and_then(|embed| embed(query));
+        let hits = cc_ingest::search_hybrid(
+            self.store,
+            query,
+            GATHER,
+            vector
+                .as_ref()
+                .map(|(model, v)| (model.as_str(), v.as_slice())),
+        )
+        .map_err(|e| self.fail(&e))?;
         if hits.is_empty() {
             return self.say(
                 Refs::default(),

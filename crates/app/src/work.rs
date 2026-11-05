@@ -777,6 +777,7 @@ impl App {
                 .filter(|t| t.class.asks())
                 .map(|t| t.name.clone())
                 .collect(),
+            embedding: self.embedding(),
         };
         let (outcome, log) = Host::new()
             .run_logged(input, &performer, frames, cancel)
@@ -1179,6 +1180,8 @@ pub(crate) struct AppPerformer {
     pub(crate) approvals: std::sync::Arc<Mutex<Approvals>>,
     /// The offered tools whose class asks.
     pub(crate) asking: std::collections::BTreeSet<String>,
+    /// The app's embedding model and where its files are, so a search finds by meaning too.
+    pub(crate) embedding: (crate::Embedding, std::path::PathBuf),
 }
 
 impl AppPerformer {
@@ -1248,7 +1251,9 @@ impl Performer for AppPerformer {
                 .check(approval, &self.run, &call.hash(), crate::now_millis())
                 .map_err(refused)?;
         }
-        self.with_store(|store| cc_tools::dispatch(store, book, &call))
+        let (embedding, models) = &self.embedding;
+        let meaning = |q: &str| crate::embedding::query_vector(embedding, models, q);
+        self.with_store(|store| cc_tools::dispatch_with(store, book, &call, Some(&meaning)))
             .map_err(|e| {
                 let entry = e.entry();
                 Failure {

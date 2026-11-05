@@ -13,8 +13,10 @@ mod parse;
 pub use chunk::{MAX_CHUNK_CHARS, chunk_text};
 pub use parse::parse_date;
 
+mod meaning;
 use cc_catalogue::{Catalogued, Entry};
 use cc_store::{Migrations, ProjectStore, Row, StoreError, Val};
+pub use meaning::{Embed, EmbedReport, embed_chunks, search_by_meaning, search_hybrid};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -60,6 +62,16 @@ pub const MIGRATIONS: Migrations = (
             INSERT INTO chunk_fts (chunk_fts, rowid, text) VALUES ('delete', old.n, old.text);
         END;",
         "ALTER TABLE document ADD COLUMN doc_date TEXT;",
+        // Each chunk's vector by meaning (S044), with the model that made it, as little-endian f32.
+        "CREATE TABLE chunk_vector (
+            chunk_n INTEGER NOT NULL,
+            model TEXT NOT NULL CHECK (length(trim(model)) > 0),
+            vector BLOB NOT NULL CHECK (length(vector) > 0 AND length(vector) % 4 = 0),
+            PRIMARY KEY (chunk_n, model)
+        );
+        CREATE TRIGGER chunk_vd AFTER DELETE ON chunk BEGIN
+            DELETE FROM chunk_vector WHERE chunk_n = old.n;
+        END;",
     ],
 );
 
@@ -204,6 +216,9 @@ pub enum IngestError {
     AmbiguousPath { path: String, matches: Vec<String> },
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// The embedding model failed, in its own words.
+    #[error("{}", .0.message)]
+    Embed(Entry),
 }
 
 impl Catalogued for IngestError {
@@ -233,6 +248,7 @@ impl Catalogued for IngestError {
                 "Give more of the path, so that only one matches.",
             ),
             IngestError::Store(e) => e.entry(),
+            IngestError::Embed(e) => e.clone(),
         }
     }
 }

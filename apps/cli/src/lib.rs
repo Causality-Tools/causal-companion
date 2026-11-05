@@ -443,6 +443,17 @@ enum Line {
         path: String,
         why: String,
     },
+    Embedding {
+        done: usize,
+        total: usize,
+    },
+    Embedded {
+        embedded: usize,
+        already: usize,
+    },
+    EmbeddingWaits {
+        id: String,
+    },
     ModelOffer {
         id: String,
         name: String,
@@ -752,6 +763,16 @@ impl Line {
                 format!("  {path}: not extracted ({why}); it is tried again next time.")
             }
             Line::ExtractStopped { words } => words.clone(),
+            Line::Embedding { done, total } => {
+                format!("  embedding by meaning: {done} of {total} passages")
+            }
+            Line::Embedded { embedded, already } => format!(
+                "Embedded {} by meaning ({already} already).",
+                plural(*embedded, "passage", "passages")
+            ),
+            Line::EmbeddingWaits { id } => format!(
+                "Search by meaning waits for its model: `harness model get {id} --yes` downloads it."
+            ),
             Line::ModelOffer {
                 id,
                 name,
@@ -1294,6 +1315,26 @@ fn perform(
                 })
             })?;
             say_report(&mapped.report, say);
+            let mut tenth = 0;
+            match app.embed_project(
+                &p,
+                |done, total| {
+                    let now = (done * 10).checked_div(total).unwrap_or(10);
+                    if now > tenth {
+                        tenth = now;
+                        say(Line::Embedding { done, total });
+                    }
+                },
+                &|| false,
+            )? {
+                Some(r) => say(Line::Embedded {
+                    embedded: r.embedded,
+                    already: r.already,
+                }),
+                None => say(Line::EmbeddingWaits {
+                    id: cc_app::embedding_model().0.to_string(),
+                }),
+            }
             let extraction = block_on(async {
                 let routes = app.routes().await?;
                 app.extract(&p, &routes, |step| match step {

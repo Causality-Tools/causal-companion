@@ -402,7 +402,12 @@ pub struct App {
     /// Approvals the person gives, signed under a key made fresh at each launch: an approval from an
     /// earlier launch never checks, so none can be replayed after a restart.
     approvals: std::sync::Arc<std::sync::Mutex<cc_approvals::Approvals>>,
+    /// The in-app embedding model, loaded the first time meaning is needed (S044).
+    embedder: Embedding,
 }
+
+/// The app's one embedding model, shared by mapping and every run's searches.
+pub(crate) type Embedding = std::sync::Arc<std::sync::Mutex<Option<cc_local_models::Embedder>>>;
 
 impl App {
     /// Opens the data folder at `root` with the keychain's keys. With [`IfMissing::Create`] a first
@@ -450,6 +455,7 @@ impl App {
             approvals: std::sync::Arc::new(std::sync::Mutex::new(cc_approvals::Approvals::new(
                 approval_key,
             ))),
+            embedder: std::sync::Arc::new(std::sync::Mutex::new(None)),
         })
     }
 
@@ -801,6 +807,9 @@ pub use work::{
     ExtractionRan, JoinedEvents, Joining, Routed, Routes, SYSTEM_ONE_MODEL, answer_draft, book_of,
     pool_role,
 };
+
+mod embedding;
+pub use embedding::embedding_model;
 
 #[cfg(test)]
 mod tests;
