@@ -3,7 +3,8 @@
 //! gateway, by exact host and port; removing one never touches the models on it.
 
 use crate::{
-    Abilities, HostConfig, ModelsError, OllamaClient, Pool, Probe, is_remote_model, probe,
+    Abilities, HostConfig, HostKind, ModelClient, ModelsError, OllamaClient, OpenAiClient, Pool,
+    Probe, is_remote_model, probe,
 };
 use cc_egress::{Gateway, HostPort};
 use cc_store::{Migrations, PersonStore, Val};
@@ -40,6 +41,10 @@ pub const MIGRATIONS: Migrations = (
             failed_at INTEGER NOT NULL,
             PRIMARY KEY (host_id, model)
         );",
+        // What serves at the address (ADR 0064): Ollama, or an OpenAI-compatible server (SGLang,
+        // vLLM). `ollama_version` holds whichever server's version.
+        "ALTER TABLE model_host ADD COLUMN kind TEXT NOT NULL DEFAULT 'ollama'
+            CHECK (kind IN ('ollama', 'openai'));",
     ],
 );
 
@@ -63,6 +68,9 @@ pub struct HostView {
     pub id: String,
     pub base_url: String,
     pub trusted_for_private: bool,
+    /// What serves there.
+    #[serde(default)]
+    pub kind: HostKind,
     pub version: Option<String>,
     pub models: Vec<ModelView>,
     /// Why the host could not be read just now, in plain words.
@@ -181,8 +189,57 @@ impl<'s> Hosts<'s> {
     }
 
     /// A client for a saved host.
-    pub fn client(&self, id: &str) -> Result<OllamaClient, ModelsError> {
-        Ok(OllamaClient::new(self.gateway.clone(), self.config(id)?))
+    pub fn client(&self, id: &str) -> Result<ModelClient, ModelsError> {
+        let config = self.config(id)?;
+        Ok(self.client_of(self.kind(id)?, config))
+    }
+
+    /// What serves at a saved host.
+    pub fn kind(&self, id: &str) -> Result<HostKind, ModelsError> {
+        let rows = self.store.db().rows(
+            "SELECT kind FROM model_host WHERE id = ?1",
+            &[Val::from(id)],
+        )?;
+        match rows.first() {
+            Some(r) => Ok(HostKind::from_key(r.text(0)?)),
+            None => Err(ModelsError::NoSuchHost { id: id.to_string() }),
+        }
+    }
+
+    fn client_of(&self, kind: HostKind, config: HostConfig) -> ModelClient {
+        match kind {
+            HostKind::Ollama => {
+                ModelClient::Ollama(OllamaClient::new(self.gateway.clone(), config))
+            }
+            HostKind::OpenAi => {
+                ModelClient::OpenAi(OpenAiClient::new(self.gateway.clone(), config))
+            }
+        }
+    }
+
+    /// Finds what serves at an address: Ollama answers `/api/version`; failing that, an
+    /// OpenAI-compatible server lists what it serves at `/v1/models`. Neither is Ollama's own refusal.
+    async fn detect(&self, config: &HostConfig) -> Result<(ModelClient, String), ModelsError> {
+        let ollama = OllamaClient::new(self.gateway.clone(), config.clone());
+        match ollama.check_version().await {
+            Ok(version) => Ok((ModelClient::Ollama(ollama), version)),
+            Err(e @ (ModelsError::NotOllama { .. } | ModelsError::HostRefused { .. })) => {
+                let other = OpenAiClient::new(self.gateway.clone(), config.clone());
+                match other.models().await {
+                    Ok(served) if !served.is_empty() => {
+                        let version = other.version().await?;
+                        Ok((ModelClient::OpenAi(other), version))
+                    }
+                    _ => Err(match e {
+                        ModelsError::HostRefused { .. } => ModelsError::NotOllama {
+                            address: config.base_url.clone(),
+                        },
+                        e => e,
+                    }),
+                }
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Adds a host by its address: checks it is Ollama and new enough, lists its models, and
@@ -204,9 +261,8 @@ impl<'s> Hosts<'s> {
         };
         let known = self.configs()?.iter().any(|c| c.base_url == base_url);
         self.gateway.allow_model_host(hp.clone());
-        let client = OllamaClient::new(self.gateway.clone(), config.clone());
-        let version = match client.check_version().await {
-            Ok(v) => v,
+        let (client, version) = match self.detect(&config).await {
+            Ok(found) => found,
             Err(e) => {
                 if !known {
                     self.gateway.remove_model_host(&hp);
@@ -215,9 +271,9 @@ impl<'s> Hosts<'s> {
             }
         };
         self.store.db().exec(
-            "INSERT INTO model_host (id, base_url, trusted_for_private, plain_http_accepted, ollama_version, added_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(id) DO UPDATE SET ollama_version = excluded.ollama_version",
+            "INSERT INTO model_host (id, base_url, trusted_for_private, plain_http_accepted, ollama_version, added_at, kind)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET ollama_version = excluded.ollama_version, kind = excluded.kind",
             &[
                 Val::from(&config.id),
                 Val::from(&base_url),
@@ -225,6 +281,7 @@ impl<'s> Hosts<'s> {
                 Val::from(risk.is_some()),
                 Val::from(&version),
                 Val::Int(now_secs()),
+                Val::from(client.kind().key()),
             ],
         )?;
         Ok(self.view(&client, &config).await)
@@ -235,7 +292,7 @@ impl<'s> Hosts<'s> {
     pub async fn list(&self) -> Result<Vec<HostView>, ModelsError> {
         let mut out = Vec::new();
         for c in self.configs()? {
-            let client = OllamaClient::new(self.gateway.clone(), c.clone());
+            let client = self.client_of(self.kind(&c.id)?, c.clone());
             out.push(self.view(&client, &c).await);
         }
         Ok(out)
@@ -291,16 +348,25 @@ impl<'s> Hosts<'s> {
     async fn probe_once(&self, id: &str, model: &str) -> Result<Probe, ModelsError> {
         let client = self.client(id)?;
         let version = client.check_version().await?;
-        let digest = client
-            .tags()
-            .await?
-            .into_iter()
-            .find(|m| m.name == model)
-            .map(|m| m.digest)
-            .ok_or_else(|| ModelsError::ModelMissing {
-                model: model.to_string(),
-                host: id.to_string(),
-            })?;
+        let digest = match &client {
+            ModelClient::Ollama(c) => c
+                .tags()
+                .await?
+                .into_iter()
+                .find(|m| m.name == model)
+                .map(|m| m.digest),
+            // A server serves the model it was started with: its name stands for its digest.
+            ModelClient::OpenAi(c) => c
+                .models()
+                .await?
+                .into_iter()
+                .find(|m| m.id == model)
+                .map(|m| m.id),
+        }
+        .ok_or_else(|| ModelsError::ModelMissing {
+            model: model.to_string(),
+            host: id.to_string(),
+        })?;
         let found = probe(&client, model).await?;
         let abilities = serde_json::to_string(&found.abilities).unwrap_or_default();
         self.store.db().exec(
@@ -391,27 +457,48 @@ impl<'s> Hosts<'s> {
     /// One saved host with its models now and their measurements.
     pub async fn host(&self, id: &str) -> Result<HostView, ModelsError> {
         let c = self.config(id)?;
-        let client = OllamaClient::new(self.gateway.clone(), c.clone());
+        let client = self.client(id)?;
         Ok(self.view(&client, &c).await)
     }
 
-    async fn view(&self, client: &OllamaClient, c: &HostConfig) -> HostView {
+    async fn view(&self, client: &ModelClient, c: &HostConfig) -> HostView {
         let mut view = HostView {
             id: c.id.clone(),
             base_url: c.base_url.clone(),
             trusted_for_private: c.trusted_for_private,
+            kind: client.kind(),
             version: None,
             models: Vec::new(),
             problem: None,
         };
         let read = async {
             let version = client.check_version().await?;
-            let tags = client.tags().await?;
-            let loaded: Vec<String> = client
-                .ps()
-                .await
-                .map(|p| p.into_iter().map(|m| m.name).collect())
-                .unwrap_or_default();
+            let (tags, loaded) = match client {
+                ModelClient::Ollama(client) => {
+                    let tags = client.tags().await?;
+                    let loaded: Vec<String> = client
+                        .ps()
+                        .await
+                        .map(|p| p.into_iter().map(|m| m.name).collect())
+                        .unwrap_or_default();
+                    (tags, loaded)
+                }
+                // What a server serves is loaded; its name stands for its digest.
+                ModelClient::OpenAi(client) => {
+                    let served = client.models().await?;
+                    let names: Vec<String> = served.iter().map(|m| m.id.clone()).collect();
+                    let tags = served
+                        .into_iter()
+                        .map(|m| crate::ModelInfo {
+                            name: m.id.clone(),
+                            size: 0,
+                            digest: m.id,
+                            details: Default::default(),
+                        })
+                        .collect();
+                    (tags, names)
+                }
+            };
             Ok::<_, ModelsError>((version, tags, loaded))
         };
         match read.await {

@@ -92,6 +92,20 @@ impl OpenAiClient {
         body
     }
 
+    /// The server's version: vLLM's `/version`, else SGLang's `/get_server_info`, else "unknown".
+    pub async fn version(&self) -> Result<String, ModelsError> {
+        for path in ["/version", "/get_server_info"] {
+            if let Ok(resp) = self.call(Method::Get, path, None).await
+                && let Ok(v) = serde_json::from_slice::<Value>(&resp.body)
+                && let Some(found) = v["version"].as_str()
+            {
+                return Ok(found.to_string());
+            }
+        }
+        self.health().await?;
+        Ok("unknown".to_string())
+    }
+
     /// The server is up (`/health`).
     pub async fn health(&self) -> Result<(), ModelsError> {
         self.call(Method::Get, "/health", None).await.map(|_| ())

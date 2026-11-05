@@ -93,8 +93,8 @@ impl Catalogued for ModelsError {
             ),
             Self::NotOllama { address } => Entry::new(
                 "models/not-ollama",
-                format!("Something answered at {address}, but it is not Ollama."),
-                "Check the address and port of your Ollama.",
+                format!("Something answered at {address}, but it is not Ollama, SGLang or vLLM."),
+                "Check the address and port of your model server.",
             ),
             Self::ModelMissing { model, host } => Entry::new(
                 "models/model-missing",

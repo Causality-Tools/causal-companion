@@ -134,6 +134,35 @@ impl ChatScript {
     }
 }
 
+impl ChatScript {
+    /// The same answer as an OpenAI-compatible server streams it: one server-sent event per piece,
+    /// thinking as `reasoning_content`, usage in the last event, then `[DONE]`.
+    fn events(&self, model: &str) -> Vec<String> {
+        if let Some(raw) = &self.raw_lines {
+            return raw.clone();
+        }
+        let chunk = |delta: Value| {
+            json!({"id": "stub", "object": "chat.completion.chunk", "model": model,
+                   "choices": [{"index": 0, "delta": delta, "finish_reason": null}]})
+            .to_string()
+        };
+        let mut events = Vec::new();
+        if let Some(t) = &self.thinking {
+            events.push(chunk(json!({"reasoning_content": t})));
+        }
+        for t in &self.tokens {
+            events.push(chunk(json!({"content": t})));
+        }
+        events.push(
+            json!({"id": "stub", "object": "chat.completion.chunk", "model": model, "choices": [],
+                   "usage": {"prompt_tokens": self.tokens_in, "completion_tokens": self.tokens_out}})
+            .to_string(),
+        );
+        events.push("[DONE]".to_string());
+        events
+    }
+}
+
 /// A request the stub received.
 #[derive(Debug, Clone)]
 pub struct Recorded {
@@ -223,6 +252,22 @@ impl StubServer {
         Ok(s)
     }
 
+    /// A stub OpenAI-compatible server (as vLLM answers) serving one model: `/v1/models` with a
+    /// 32,768-token context, `/version` `0.29.0` and `/health`; `/v1/chat/completions` streams the
+    /// queued [`ChatScript`]s as server-sent events. Ollama's paths answer 404.
+    pub async fn openai(model: &str) -> std::io::Result<Self> {
+        let s = Self::start().await?;
+        s.with_state(|st| st.chat_model = model.to_string());
+        s.respond_json(
+            "/v1/models",
+            200,
+            &json!({"object": "list", "data": [{"id": model, "object": "model", "max_model_len": 32768}]}),
+        );
+        s.respond_json("/version", 200, &json!({"version": "0.29.0"}));
+        s.respond("/health", 200, "text/plain", "");
+        Ok(s)
+    }
+
     /// `http://127.0.0.1:<port>`.
     pub fn url(&self) -> String {
         format!("http://{}", self.addr)
@@ -255,7 +300,7 @@ impl StubServer {
         self.with_state(|s| s.canned.insert(path.to_string(), canned));
     }
 
-    /// Queues the next `/api/chat` answer.
+    /// Queues the next chat answer, for `/api/chat` or `/v1/chat/completions`.
     pub fn script_chat(&self, script: ChatScript) {
         self.with_state(|s| s.chats.push_back(script));
     }
@@ -332,7 +377,7 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
             body,
         });
         let canned = st.canned.get(&path).cloned();
-        let chat = if canned.is_none() && path == "/api/chat" {
+        let chat = if canned.is_none() && (path == "/api/chat" || path == OPENAI_CHAT) {
             Some(st.chats.pop_front())
         } else {
             None
@@ -342,12 +387,21 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
 
     match (canned, chat) {
         (Some(c), _) => write_whole(&mut socket, c.status, &c.headers, &c.body).await,
-        (None, Some(Some(script))) => match &script.error {
-            Some((status, message)) => {
+        (None, Some(Some(script))) => match (&script.error, path == OPENAI_CHAT) {
+            (Some((status, message)), false) => {
                 let body = json!({ "error": message }).to_string();
                 write_whole(&mut socket, *status, &json_type(), body.as_bytes()).await
             }
-            None => write_ndjson(&mut socket, &script.lines(&model), script.hang_after).await,
+            (Some((status, message)), true) => {
+                let body = json!({ "error": { "message": message } }).to_string();
+                write_whole(&mut socket, *status, &json_type(), body.as_bytes()).await
+            }
+            (None, false) => {
+                write_ndjson(&mut socket, &script.lines(&model), script.hang_after).await
+            }
+            (None, true) => {
+                write_events(&mut socket, &script.events(&model), script.hang_after).await
+            }
         },
         (None, Some(None)) => {
             let body = json!({"error": "the stub has no scripted answer left"}).to_string();
@@ -390,6 +444,31 @@ async fn write_whole(
     ));
     socket.write_all(head.as_bytes()).await?;
     socket.write_all(body).await?;
+    socket.shutdown().await
+}
+
+/// An OpenAI-compatible server's chat path.
+const OPENAI_CHAT: &str = "/v1/chat/completions";
+
+/// Streams server-sent events as HTTP chunks, one event per chunk, as SGLang and vLLM do.
+async fn write_events(
+    socket: &mut TcpStream,
+    events: &[String],
+    hang_after: Option<usize>,
+) -> std::io::Result<()> {
+    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n";
+    socket.write_all(head.as_bytes()).await?;
+    for (i, event) in events.iter().enumerate() {
+        if hang_after == Some(i) {
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        }
+        let data = format!("data: {event}\n\n");
+        socket
+            .write_all(format!("{:x}\r\n{data}\r\n", data.len()).as_bytes())
+            .await?;
+        socket.flush().await?;
+    }
+    socket.write_all(b"0\r\n\r\n").await?;
     socket.shutdown().await
 }
 

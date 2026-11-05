@@ -37,7 +37,9 @@ async fn live_version_and_probe() {
         "{model} not on the host"
     );
     let started = std::time::Instant::now();
-    let p = probe(&c, &model).await.unwrap();
+    let p = probe(&ModelClient::Ollama(c.clone()), &model)
+        .await
+        .unwrap();
     println!(
         "live probe: Ollama {version}, {model}, {:.0} s\n  {:?}\n  {}",
         started.elapsed().as_secs_f32(),

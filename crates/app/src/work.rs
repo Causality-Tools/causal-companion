@@ -13,8 +13,8 @@ use cc_extract::{Estimate, ExtractReport};
 use cc_graph::{DEFAULT_LINE, DEFAULT_PAIR_CAP, EvidenceOf, Graph, Judgement, NodeId, Ontology};
 use cc_host::{Cancel, Host, ModelCall, Performer, TokenSink};
 use cc_models::{
-    Abilities, Answer, ChatFrame, ChatMessage, ChatRequest, DecisionModel, HostView, ModelsError,
-    OllamaClient, OllamaSystemOne, Role, Sensitivity,
+    Abilities, Answer, ChatFrame, ChatMessage, ChatRequest, DecisionModel, HostView, ModelClient,
+    ModelsError, OllamaSystemOne, Role, Sensitivity,
 };
 use cc_store::{ProjectEntry, ProjectStore, Val};
 use cc_tools::{ToolCall, ToolResult};
@@ -42,7 +42,7 @@ pub fn pool_role(role: cc_core::Role) -> Role {
 /// A role's model: its host's client, its name and what it measured.
 #[derive(Clone)]
 pub struct Routed {
-    pub client: OllamaClient,
+    pub client: ModelClient,
     /// The host's id, such as `localhost-11434`.
     pub host: String,
     /// The host's address as the person typed it, `host:port`, for the person's words.
@@ -526,11 +526,15 @@ impl App {
         project: &str,
         routes: &Routes,
     ) -> Result<Joining> {
-        let Some(s1r) = routes.system_one() else {
+        // System One answers through Ollama's `/v1/systemone`, so its route is always an Ollama host.
+        let Some((s1r, s1c)) = routes
+            .system_one()
+            .and_then(|r| r.client.ollama().map(|c| (r, c)))
+        else {
             return Ok(Joining::Skipped("no System One model".into()));
         };
         let s1 = OllamaSystemOne::new(
-            s1r.client.clone().for_project(Some(project.to_string())),
+            s1c.clone().for_project(Some(project.to_string())),
             s1r.model.clone(),
         );
         let chat = routes.get(Role::Extractor).map(|r| {
@@ -662,11 +666,13 @@ impl App {
             routes: routes.clone(),
             project: project.id.clone(),
             run: run_id.clone(),
-            system_one: routes.system_one().map(|r| {
-                OllamaSystemOne::new(
-                    r.client.clone().for_project(Some(project.id.clone())),
-                    r.model.clone(),
-                )
+            system_one: routes.system_one().and_then(|r| {
+                r.client.ollama().map(|c| {
+                    OllamaSystemOne::new(
+                        c.clone().for_project(Some(project.id.clone())),
+                        r.model.clone(),
+                    )
+                })
             }),
             routed: Mutex::new(None),
             approvals: self.approvals(),

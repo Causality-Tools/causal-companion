@@ -8,7 +8,10 @@
 //! - **Context:** what `/api/show` declares, capped at [`CONTEXT_CEILING`] until the
 //!   facts-at-depth measure lands; the cap keeps `num_ctx`, and so the host's memory, in bounds.
 
-use crate::{Abilities, ChatFrame, ChatMessage, ChatRequest, ModelsError, OllamaClient};
+use crate::{
+    Abilities, ChatFrame, ChatMessage, ChatRequest, HostKind, ModelClient, ModelsError,
+    OllamaClient,
+};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::time::Instant;
@@ -41,7 +44,7 @@ fn request(model: &str, prompt: &str, think: bool) -> ChatRequest {
 
 /// Measures one model on the client's host. Takes a few calls; a model that cannot answer at all
 /// fails the probe with the call's own error.
-pub async fn probe(client: &OllamaClient, model: &str) -> Result<Probe, ModelsError> {
+pub async fn probe(client: &ModelClient, model: &str) -> Result<Probe, ModelsError> {
     let mut notes = Vec::new();
     let details = client.show(model).await?;
     let declares = |c: &str| details.capabilities.iter().any(|x| x == c);
@@ -50,7 +53,8 @@ pub async fn probe(client: &OllamaClient, model: &str) -> Result<Probe, ModelsEr
     client
         .chat_reply(&request(model, "Reply with the single word: ready.", false))
         .await?;
-    let think_asked = declares("thinking");
+    // An OpenAI-compatible server does not declare thinking; asking shows whether it parses it out.
+    let think_asked = declares("thinking") || client.kind() == HostKind::OpenAi;
     let started = Instant::now();
     let mut stream = client
         .chat(&request(
@@ -91,11 +95,18 @@ pub async fn probe(client: &OllamaClient, model: &str) -> Result<Probe, ModelsEr
     ));
 
     let schema_ok = schema_tasks(client, model, &mut notes).await?;
-    let tools_ok = if declares("tools") {
-        tool_task(client, model, &mut notes).await?
-    } else {
-        notes.push("tool calls: not offered by the host".into());
-        false
+    let tools_ok = match client.ollama() {
+        Some(ollama) if declares("tools") => tool_task(ollama, model, &mut notes).await?,
+        Some(_) => {
+            notes.push("tool calls: not offered by the host".into());
+            false
+        }
+        None => {
+            notes.push(
+                "tool calls: not measured on this kind of server; steps do not use them".into(),
+            );
+            false
+        }
     };
     let context_length = details.context_length.unwrap_or(2048).min(CONTEXT_CEILING);
     notes.push(format!(
@@ -122,7 +133,7 @@ pub async fn probe(client: &OllamaClient, model: &str) -> Result<Probe, ModelsEr
 type SchemaTask = (&'static str, Value, fn(&Value) -> bool);
 
 async fn schema_tasks(
-    client: &OllamaClient,
+    client: &ModelClient,
     model: &str,
     notes: &mut Vec<String>,
 ) -> Result<bool, ModelsError> {

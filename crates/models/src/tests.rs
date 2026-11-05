@@ -395,7 +395,9 @@ fn script_probe(stub: &StubServer, tool_ok: bool) {
 async fn the_probe_measures_thinking_schemas_tools_context_and_speed() {
     let (stub, c) = setup().await;
     script_probe(&stub, true);
-    let p = probe(&c, "stub:1b").await.unwrap();
+    let p = probe(&ModelClient::Ollama(c.clone()), "stub:1b")
+        .await
+        .unwrap();
     assert!(p.abilities.think);
     assert!(p.abilities.format_schemas);
     assert!(p.abilities.tool_calls);
@@ -560,5 +562,96 @@ fn a_failed_measurement_says_why_in_a_few_words_and_how_to_measure_again() {
     assert_eq!(
         e.entry().words(),
         "qwen3.8:27b on 100.64.0.1:31434 has not been measured (it timed out). Measure it again: `harness host measure 100-64-0-1-31434`, or Measure again in Model hosts."
+    );
+}
+
+// ---- S123 an OpenAI-compatible host (SGLang, vLLM) ----
+
+const SERVED: &str = "Qwen/Qwen3.8-27B-FP8";
+
+#[tokio::test]
+async fn an_openai_compatible_server_is_found_added_measured_and_routed() {
+    let stub = StubServer::openai(SERVED).await.unwrap();
+    let (_t, store) = person();
+    let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let hosts = Hosts::open(&store, gw.clone()).unwrap();
+
+    let view = hosts.add(&stub.url(), false).await.unwrap();
+    assert_eq!(view.kind, HostKind::OpenAi);
+    assert_eq!(view.version.as_deref(), Some("0.29.0"));
+    assert_eq!(view.models.len(), 1);
+    assert_eq!(view.models[0].name, SERVED);
+    assert!(
+        view.models[0].loaded,
+        "a server serves what it was started with"
+    );
+    assert_eq!(hosts.kind(&view.id).unwrap(), HostKind::OpenAi);
+    assert_eq!(hosts.client(&view.id).unwrap().kind(), HostKind::OpenAi);
+
+    stub.script_chat(ChatScript::answer("ready"));
+    stub.script_chat(ChatScript::answer("Light scatters.").with_thinking("Rayleigh."));
+    stub.script_chat(ChatScript::answer(
+        r#"{"surname": "Lovelace", "year": 1815}"#,
+    ));
+    stub.script_chat(ChatScript::answer(
+        r#"{"colours": ["red", "white", "green"]}"#,
+    ));
+    let p = hosts.probe(&view.id, SERVED).await.unwrap();
+    assert!(p.abilities.think, "its thinking came apart from the answer");
+    assert!(p.abilities.format_schemas);
+    assert!(!p.abilities.tool_calls);
+    assert_eq!(p.abilities.context_length, 32_768);
+    assert!(
+        p.notes
+            .iter()
+            .any(|n| n == "tool calls: not measured on this kind of server; steps do not use them"),
+        "{:?}",
+        p.notes
+    );
+    let schema_calls: Vec<Value> = stub
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/v1/chat/completions")
+        .map(|r| r.json())
+        .filter(|b| b.get("response_format").is_some())
+        .collect();
+    assert_eq!(schema_calls.len(), 2, "each schema task sent its schema");
+
+    let listed = hosts.list().await.unwrap();
+    assert_eq!(listed[0].kind, HostKind::OpenAi);
+    assert!(
+        listed[0].models[0].abilities.is_some(),
+        "the measurement is kept"
+    );
+    let (host, model) = hosts.pool().unwrap().route(Role::Planner).unwrap();
+    assert_eq!(
+        (host.id.as_str(), model.as_str()),
+        (view.id.as_str(), SERVED)
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_is_neither_ollama_nor_openai_compatible_is_named() {
+    let stub = StubServer::start().await.unwrap();
+    let (_t, store) = person();
+    let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let hosts = Hosts::open(&store, gw.clone()).unwrap();
+    let e = hosts.add(&stub.url(), false).await.expect_err("neither");
+    assert_eq!(e.entry().problem, "models/not-ollama");
+    assert_eq!(
+        e.entry().message,
+        format!(
+            "Something answered at {}, but it is not Ollama, SGLang or vLLM.",
+            stub.url()
+        )
+    );
+    assert_eq!(
+        e.entry().next_step,
+        "Check the address and port of your model server."
+    );
+    assert!(hosts.configs().unwrap().is_empty(), "nothing is saved");
+    assert!(
+        !gw.config().model_hosts.contains(&stub.host_port()),
+        "and it is not allowed"
     );
 }

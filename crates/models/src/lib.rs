@@ -7,6 +7,7 @@
 //!
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Models/Model-Hosts.md.
 
+mod client;
 mod error;
 mod hosts;
 mod openai;
@@ -15,6 +16,7 @@ mod probe;
 pub mod schema;
 mod systemone;
 
+pub use client::{HostKind, ModelClient};
 pub use error::ModelsError;
 pub use hosts::{
     HostView, Hosts, MIGRATIONS, ModelView, host_id_for, plain_http_risk, plain_http_risk_resolved,
