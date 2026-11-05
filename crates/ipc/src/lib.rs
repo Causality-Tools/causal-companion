@@ -205,6 +205,10 @@ pub struct CitationView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub title: Option<String>,
+    /// The source's number in the answer, in reading order: the same span always has the same number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub number: Option<u32>,
 }
 
 /// One claim of an answer, its sources, and whether the verifier backed it.
@@ -227,6 +231,15 @@ pub struct AnswerView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub made: Option<MadeView>,
+}
+
+/// How an ask ended: the ending, its words, and the answer when one was delivered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AskResult {
+    pub ending: Ending,
+    pub words: String,
+    pub answer: Option<AnswerView>,
 }
 
 /// One check behind an answer (files opened, sensitivity, internet access, sources) and its result.
@@ -418,7 +431,8 @@ mod tests {
             .register::<Failure>()
             .register::<Checked>()
             .register::<JobFrame>()
-            .register::<DocumentText>();
+            .register::<DocumentText>()
+            .register::<AskResult>();
         let ts = specta_typescript::Typescript::default().export(&types, specta_serde::Format);
         let ts = ts.expect("the views export to TypeScript");
         assert!(ts.contains("TurnFrame"));

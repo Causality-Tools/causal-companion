@@ -38,6 +38,8 @@ cc-ipc = { path = "../../crates/ipc" }
 cc-catalogue = { path = "../../crates/catalogue" }
 cc-app = { path = "../../crates/app" }
 cc-codex = { path = "../../crates/codex" }
+cc-core = { path = "../../crates/core" }
+cc-host = { path = "../../crates/host" }
 cc-graph = { path = "../../crates/graph" }
 cc-ingest = { path = "../../crates/ingest" }
 cc-keychain = { path = "../../crates/keychain" }

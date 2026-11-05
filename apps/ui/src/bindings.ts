@@ -38,6 +38,15 @@ export const commands = {
 	codexPage: (project: string, path: string) => typedError<CodexPageView_Serialize, Failure>(__TAURI_INVOKE("codex_page", { project, path })),
 	/**  A document's parsed text, for the document view. */
 	documentText: (project: string, doc: string) => typedError<DocumentText, Failure>(__TAURI_INVOKE("document_text", { project, doc })),
+	/**
+	 *  Asks a question of a project, streaming each step over `on_frame` as it happens; returns how it
+	 *  ended and, when delivered, the answer with numbered sources and how it was made.
+	 */
+	ask: (project: string, question: string, onFrame: Channel<TurnFrame_Deserialize>) => typedError<AskResult_Serialize, Failure>(__TAURI_INVOKE("ask", { project, question, onFrame })),
+	/**  Stops the question running on a project; its run ends "Stopped" within a second. False if none runs. */
+	cancelAsk: (project: string) => __TAURI_INVOKE<boolean>("cancel_ask", { project }),
+	/**  The project's last delivered answer, for reopening it. */
+	lastAnswer: (project: string) => typedError<AnswerView_Serialize | null, Failure>(__TAURI_INVOKE("last_answer", { project })),
 };
 
 /** Events */
@@ -83,6 +92,23 @@ export type AppInfo = {
 /**  The approval class a card asks under. */
 export type ApprovalClassView = "A" | "B" | "C";
 
+/**  How an ask ended: the ending, its words, and the answer when one was delivered. */
+export type AskResult = AskResult_Serialize | AskResult_Deserialize;
+
+/**  How an ask ended: the ending, its words, and the answer when one was delivered. */
+export type AskResult_Deserialize = {
+	ending: Ending,
+	words: string,
+	answer?: AnswerView_Deserialize | null,
+};
+
+/**  How an ask ended: the ending, its words, and the answer when one was delivered. */
+export type AskResult_Serialize = {
+	ending: Ending,
+	words: string,
+	answer: AnswerView_Serialize | null,
+};
+
 /**  One check behind an answer (files opened, sensitivity, internet access, sources) and its result. */
 export type CheckView = {
 	name: string,
@@ -107,6 +133,8 @@ export type CitationView_Deserialize = {
 	snippet: string,
 	/**  The document's name as the person knows it (its file name or title), for display. */
 	title?: string | null,
+	/**  The source's number in the answer, in reading order: the same span always has the same number. */
+	number?: number | null,
 };
 
 /**  One source of a claim: the document and span it rests on, with the snippet. */
@@ -118,6 +146,8 @@ export type CitationView_Serialize = {
 	snippet: string,
 	/**  The document's name as the person knows it (its file name or title), for display. */
 	title?: string,
+	/**  The source's number in the answer, in reading order: the same span always has the same number. */
+	number?: number,
 };
 
 /**  One claim of an answer, its sources, and whether the verifier backed it. */

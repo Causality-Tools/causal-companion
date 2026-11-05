@@ -1,0 +1,270 @@
+//! Asking a project a question: the run's frames mapped to the window's `TurnFrame`s as they happen, and
+//! its answer to an `AnswerView` with numbered, resolved citations and how it was made. Tauri-free, so
+//! it can move to the shared wiring in Phase 2.
+
+use crate::commands::{entry_of, fail};
+use crate::core::Core;
+use cc_app::{AnswerReport, Routes, pool_role};
+use cc_core::{Frame, Outcome, ToolClass};
+use cc_host::Cancel;
+use cc_ipc::{
+    AnswerView, AnswererView, ApprovalClassView, AskResult, CheckView, CitationView, ClaimView,
+    Ending, Failure, MadeView, ReadingView, TurnFrame, VerificationView,
+};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+/// What "How this answer was made" says while the harness tree's hash is not yet kept with a run.
+pub const HARNESS_NOT_RECORDED: &str = "not yet recorded";
+
+/// The asks running now, by project, each with the `Cancel` its run honours.
+#[derive(Debug, Default)]
+pub struct Asks(Mutex<HashMap<String, Cancel>>);
+
+impl Asks {
+    /// Registers an ask on `project`: the `Cancel` it runs under.
+    pub fn start(&self, project: &str) -> Cancel {
+        let cancel = Cancel::new();
+        self.lock().insert(project.to_string(), cancel.clone());
+        cancel
+    }
+
+    /// Stops the ask running on `project`. False if none is running.
+    pub fn cancel(&self, project: &str) -> bool {
+        match self.lock().get(project) {
+            Some(c) => {
+                c.cancel();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Forgets an ask once it has ended.
+    pub fn end(&self, project: &str) {
+        self.lock().remove(project);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Cancel>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+fn ending(e: cc_core::Ending) -> Ending {
+    match e {
+        cc_core::Ending::Delivered => Ending::Delivered,
+        cc_core::Ending::OverBudget => Ending::OverBudget,
+        cc_core::Ending::Stopped => Ending::Stopped,
+        cc_core::Ending::Failed => Ending::Failed,
+        cc_core::Ending::NeedsApproval => Ending::NeedsApproval,
+    }
+}
+
+/// A run's frame as the window's step list takes it. A step names its role and, when a model runs it,
+/// the model and host; each role used is noted in `used` for "How this answer was made".
+fn turn_frame(f: Frame, routes: &Routes, used: &Mutex<Vec<AnswererView>>) -> TurnFrame {
+    match f {
+        Frame::StepStarted {
+            step, role, words, ..
+        } => {
+            let routed = role.and_then(|r| routes.get(pool_role(r)));
+            let role_words = role.map(|r| pool_role(r).words().to_string());
+            if let (Some(r), Some(rt)) = (&role_words, routed) {
+                let mut used = used.lock().unwrap_or_else(|p| p.into_inner());
+                if !used.iter().any(|a| &a.role == r) {
+                    used.push(AnswererView {
+                        role: r.clone(),
+                        model: rt.model.clone(),
+                        host: rt.host.clone(),
+                    });
+                }
+            }
+            TurnFrame::StepStarted {
+                step,
+                words,
+                role: role_words,
+                model: routed.map(|r| r.model.clone()),
+                host: routed.map(|r| r.host.clone()),
+            }
+        }
+        Frame::Token { effect, text } => TurnFrame::Token {
+            effect: effect.0,
+            text,
+        },
+        Frame::ToolCalled {
+            effect,
+            name,
+            summary,
+        } => TurnFrame::ToolCall {
+            effect: effect.0,
+            name,
+            summary,
+        },
+        Frame::ApprovalNeeded {
+            effect,
+            tool,
+            class,
+            words,
+        } => TurnFrame::ApprovalNeeded {
+            effect: effect.0,
+            tool,
+            class: match class {
+                ToolClass::A => ApprovalClassView::A,
+                ToolClass::B => ApprovalClassView::B,
+                ToolClass::C => ApprovalClassView::C,
+            },
+            words,
+        },
+        Frame::Verified {
+            verified,
+            supported,
+            unsupported,
+        } => TurnFrame::Verified {
+            verification: VerificationView {
+                verified,
+                supported,
+                unsupported,
+            },
+        },
+        Frame::Ended { ending: e, words } => TurnFrame::Outcome {
+            ending: ending(e),
+            words,
+        },
+    }
+}
+
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// An answer as the thread shows it: claims with numbered sources (`doc` for `document_text`, `title` the
+/// document's path), caveats, the verdict, and how it was made.
+pub fn answer_view(
+    r: AnswerReport,
+    reading: ReadingView,
+    answered_by: Vec<AnswererView>,
+) -> AnswerView {
+    let sources = if r.unsupported == 0 {
+        format!(
+            "Every claim cites a source the run was shown: {} supported.",
+            r.supported
+        )
+    } else {
+        format!(
+            "{} supported; {} cited nothing the run was shown and became caveats.",
+            r.supported, r.unsupported
+        )
+    };
+    AnswerView {
+        claims: r
+            .claims
+            .into_iter()
+            .map(|c| ClaimView {
+                text: c.text,
+                citations: c
+                    .citations
+                    .into_iter()
+                    .map(|s| CitationView {
+                        doc: s.doc_id,
+                        start: count(s.start),
+                        end: count(s.end),
+                        snippet: s.snippet,
+                        title: Some(s.document),
+                        number: Some(count(s.number)),
+                    })
+                    .collect(),
+                // Only claims that stood reach the answer; a dropped claim became a caveat.
+                supported: true,
+            })
+            .collect(),
+        caveats: r.caveats,
+        verification: VerificationView {
+            verified: r.verified,
+            supported: count(r.supported),
+            unsupported: count(r.unsupported),
+        },
+        made: Some(MadeView {
+            checks: vec![CheckView {
+                name: "Sources".into(),
+                passed: r.verified,
+                words: format!("{} {sources}", r.verdict),
+            }],
+            reading,
+            answered_by,
+            harness: HARNESS_NOT_RECORDED.into(),
+        }),
+    }
+}
+
+/// What the run read, from its outcome when delivered; otherwise only the sentence the answer kept.
+fn reading_of(outcome: &Outcome, words: &str) -> ReadingView {
+    match outcome {
+        Outcome::Delivered { reading, .. } => ReadingView {
+            words: reading.words(),
+            in_full: reading.in_full.clone(),
+            in_parts: reading.in_parts.clone(),
+            searched_only: reading.searched_only.clone(),
+            not_read: reading.not_read.clone(),
+        },
+        _ => words_only(words),
+    }
+}
+
+fn words_only(words: &str) -> ReadingView {
+    ReadingView {
+        words: words.to_string(),
+        in_full: Vec::new(),
+        in_parts: Vec::new(),
+        searched_only: Vec::new(),
+        not_read: Vec::new(),
+    }
+}
+
+/// Asks `question` of `project` under `cancel`, sending each step to `send` as it happens. The result
+/// carries the ending in words and, when delivered, the answer.
+pub async fn ask(
+    core: &Core,
+    project: String,
+    question: String,
+    cancel: Cancel,
+    send: impl Fn(TurnFrame) + Send + Sync + 'static,
+) -> Result<AskResult, Failure> {
+    core.call(move |app, rt| {
+        let entry = entry_of(app, &project)?;
+        let routes = rt.block_on(app.routes()).map_err(fail)?;
+        let used = Arc::new(Mutex::new(Vec::new()));
+        let frames = {
+            let (routes, used) = (routes.clone(), used.clone());
+            move |f: Frame| send(turn_frame(f, &routes, &used))
+        };
+        let asked = rt
+            .block_on(app.ask(&entry, &question, &routes, frames, &cancel))
+            .map_err(fail)?;
+        let answered_by = used.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let answer = asked.answer.map(|r| {
+            let reading = reading_of(&asked.outcome, &r.reading);
+            answer_view(r, reading, answered_by)
+        });
+        Ok(AskResult {
+            ending: ending(asked.outcome.ending()),
+            words: asked.outcome.words(),
+            answer,
+        })
+    })
+    .await
+}
+
+/// The project's last delivered answer, for reopening it. Who answered is not kept with it yet.
+pub async fn last_answer(core: &Core, project: String) -> Result<Option<AnswerView>, Failure> {
+    core.call(move |app, _| {
+        let entry = entry_of(app, &project)?;
+        Ok(app.last_answer(&entry).map_err(fail)?.map(|r| {
+            let reading = words_only(&r.reading);
+            answer_view(r, reading, Vec::new())
+        }))
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests;

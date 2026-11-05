@@ -1,6 +1,7 @@
 //! The Causal Companion app: the composition root. It wires the crates together and hands the window
 //! only the typed commands, events and channels in `cc-ipc` (ADR 0044).
 
+pub mod asking;
 pub mod checks;
 pub mod commands;
 pub mod core;
@@ -10,8 +11,8 @@ mod testing;
 
 use cc_catalogue::Catalogued;
 use cc_ipc::{
-    AppInfo, Checked, CodexPageView, CodexTree, DocumentText, Failure, GraphSlice, HostView,
-    JobFrame, ProjectSummary,
+    AnswerView, AppInfo, AskResult, Checked, CodexPageView, CodexTree, DocumentText, Failure,
+    GraphSlice, HostView, JobFrame, ProjectSummary, TurnFrame,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -184,6 +185,43 @@ async fn document_text(
     commands::document_text(&core, project, doc).await
 }
 
+/// Asks a question of a project, streaming each step over `on_frame` as it happens; returns how it
+/// ended and, when delivered, the answer with numbered sources and how it was made.
+#[tauri::command]
+#[specta::specta]
+async fn ask(
+    project: String,
+    question: String,
+    on_frame: Channel<TurnFrame>,
+    core: tauri::State<'_, core::Core>,
+    asks: tauri::State<'_, Arc<asking::Asks>>,
+) -> Result<AskResult, Failure> {
+    let cancel = asks.start(&project);
+    let answer = asking::ask(&core, project.clone(), question, cancel, move |f| {
+        let _ = on_frame.send(f);
+    })
+    .await;
+    asks.end(&project);
+    answer
+}
+
+/// Stops the question running on a project; its run ends "Stopped" within a second. False if none runs.
+#[tauri::command]
+#[specta::specta]
+fn cancel_ask(project: String, asks: tauri::State<'_, Arc<asking::Asks>>) -> bool {
+    asks.cancel(&project)
+}
+
+/// The project's last delivered answer, for reopening it.
+#[tauri::command]
+#[specta::specta]
+async fn last_answer(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Option<AnswerView>, Failure> {
+    asking::last_answer(&core, project).await
+}
+
 /// Opens the data folder for the window: the app's own with the system keychain, or, in a `dev-keychain`
 /// build, the folder named by `CC_DATA_DIR` with keys in plain files there (refused without it).
 fn open_data(app: &tauri::AppHandle) -> (core::Core, DataRoot) {
@@ -240,7 +278,10 @@ pub fn ipc() -> Builder<tauri::Wry> {
             graph_slice,
             codex_tree,
             codex_page,
-            document_text
+            document_text,
+            ask,
+            cancel_ask,
+            last_answer
         ])
         .events(collect_events![Ready])
         // The views' types, exported ahead of the commands that will carry them (Phase 2), so the
@@ -285,6 +326,7 @@ pub fn run() {
     let ipc = ipc();
     tauri::Builder::default()
         .manage(Arc::new(jobs::Jobs::default()))
+        .manage(Arc::new(asking::Asks::default()))
         .invoke_handler(ipc.invoke_handler())
         .setup(move |app| {
             ipc.mount_events(app);
