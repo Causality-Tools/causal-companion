@@ -22,6 +22,18 @@ describe("a long job's progress", () => {
     expect(screen.queryByRole("progressbar")).toBeNull();
   });
 
+  it("says what a stopped job did, in its own words", () => {
+    render(
+      <JobProgress
+        words="mapping Demo"
+        frame={{ kind: "stopped", done: 1, total: 13, words: "Stopped after mapping 1 of 13 files. What was mapped is kept; map again to go on." }}
+        onStart={noop}
+        onCancel={noop}
+      />,
+    );
+    expect(screen.getByRole("status").textContent).toBe("Stopped after mapping 1 of 13 files. What was mapped is kept; map again to go on.");
+  });
+
   it("says when it is done", () => {
     render(<JobProgress words="counting to 30" frame={{ kind: "finished", words: "Done: counting to 30, 30 steps." }} onStart={noop} onCancel={noop} />);
     expect(screen.getByRole("status").textContent).toBe("Done: counting to 30, 30 steps.");

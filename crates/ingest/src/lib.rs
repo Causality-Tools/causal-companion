@@ -349,6 +349,9 @@ pub struct MapReport {
     pub missing: Vec<String>,
     /// The caps this mapping ran under.
     pub caps: Caps,
+    /// Stopped before every file was mapped: what was mapped is kept, nothing was marked missing, and
+    /// the next mapping picks up (unchanged files are skipped).
+    pub stopped: bool,
 }
 
 /// Where mapping is, after each file.
@@ -374,7 +377,19 @@ pub fn map_folder_with(
     folder: &Path,
     store: &ProjectStore,
     caps: &Caps,
+    progress: impl FnMut(&Progress<'_>),
+) -> Result<MapReport> {
+    map_folder_until(folder, store, caps, progress, &|| false)
+}
+
+/// [`map_folder_with`], asking `stop` before each file: once it says yes, mapping ends there with
+/// `stopped` set. What was mapped is kept and nothing is marked missing, so the next mapping picks up.
+pub fn map_folder_until(
+    folder: &Path,
+    store: &ProjectStore,
+    caps: &Caps,
     mut progress: impl FnMut(&Progress<'_>),
+    stop: &dyn Fn() -> bool,
 ) -> Result<MapReport> {
     if !folder.exists() {
         return Err(IngestError::NoSuchFolder(folder.to_path_buf()));
@@ -393,6 +408,10 @@ pub fn map_folder_with(
     let db = store.db();
     let mut seen = BTreeSet::new();
     for (i, (path, rel)) in files.iter().enumerate() {
+        if stop() {
+            report.stopped = true;
+            return Ok(report);
+        }
         seen.insert(rel.clone());
         map_file(store, path, rel, caps, &mut report)?;
         progress(&Progress {

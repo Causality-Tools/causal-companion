@@ -545,9 +545,21 @@ impl App {
         project: &ProjectEntry,
         progress: impl FnMut(&Progress<'_>),
     ) -> Result<Mapped> {
+        self.map_until(project, progress, &|| false)
+    }
+
+    /// [`App::map`], asking `stop` before each file. A stopped mapping keeps what it mapped and says
+    /// so in its report (`stopped`); the next mapping picks up, skipping what is unchanged.
+    pub fn map_until(
+        &self,
+        project: &ProjectEntry,
+        progress: impl FnMut(&Progress<'_>),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Mapped> {
         let store = self.open_project(&project.id)?;
         let folder = folder(&store)?.ok_or_else(|| AppError::NoFolder(project.name.clone()))?;
-        let report = cc_ingest::map_folder_with(&folder, &store, &Caps::default(), progress)?;
+        let report =
+            cc_ingest::map_folder_until(&folder, &store, &Caps::default(), progress, stop)?;
         Ok(Mapped { folder, report })
     }
 }

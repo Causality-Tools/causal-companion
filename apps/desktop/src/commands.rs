@@ -152,8 +152,11 @@ pub async fn map_project(
         let words = format!("mapping {}", entry.name);
         let mut started = false;
         let mut window_here = true;
-        let mapped = app.map(&entry, |p| {
+        let stop = || cancel.load(Ordering::Relaxed);
+        let (mut files_done, mut files_total) = (0u32, 0u32);
+        let mapped = app.map_until(&entry, |p| {
             let total = u32::try_from(p.total).unwrap_or(u32::MAX);
+            files_total = total;
             if !started {
                 started = true;
                 window_here &= send(JobFrame::Started {
@@ -163,8 +166,9 @@ pub async fn map_project(
                 });
             }
             let done = u32::try_from(p.done).unwrap_or(u32::MAX);
+            files_done = done;
             window_here &= send(JobFrame::Progress { done, total });
-        });
+        }, &stop);
         let m = match mapped {
             Ok(m) => m,
             Err(e) => {
@@ -174,6 +178,17 @@ pub async fn map_project(
             }
         };
         let r = &m.report;
+        if r.stopped {
+            let last = JobFrame::Stopped {
+                done: files_done,
+                total: files_total,
+                words: Some(format!(
+                    "Stopped after mapping {files_done} of {files_total} files. What was mapped is kept; map again to go on."
+                )),
+            };
+            send(last.clone());
+            return Ok(last);
+        }
         let mut notes: Vec<String> = r
             .read_in_part
             .iter()
@@ -205,7 +220,7 @@ pub async fn map_project(
         let mut docs_done = 0u32;
         let extracted = rt.block_on(async {
             let routes = app.routes().await?;
-            app.extract(&entry, &routes, |step| match step {
+            app.extract_until(&entry, &routes, |step| match step {
                 ExtractStep::Estimated { estimate, model, host } => {
                     window_here &= send(JobFrame::Started {
                         job,
@@ -225,13 +240,26 @@ pub async fn map_project(
                         });
                     }
                 }
-            })
+            }, &stop)
             .await
         });
         match extracted {
             Ok(Extraction::NoChatModel) => summary.push_str(
                 " No chat model is set up to extract the map, so the graph was not built: add a host with a chat model, then map again.",
             ),
+            Ok(Extraction::Ran(ran)) if ran.stopped => {
+                let last = JobFrame::Stopped {
+                    done: docs_done.min(documents),
+                    total: documents,
+                    words: Some(format!(
+                        "Stopped after extracting {} of {documents} documents ({} parts). What was extracted is kept; map again to go on.",
+                        docs_done.min(documents),
+                        ran.report.parts_done
+                    )),
+                };
+                send(last.clone());
+                return Ok(last);
+            }
             Ok(Extraction::Ran(ran)) => {
                 let x = &ran.report;
                 let dropped: usize = x.drops.values().sum();

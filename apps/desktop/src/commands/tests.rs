@@ -433,3 +433,43 @@ async fn mapping_goes_on_to_extract_the_map_and_says_what_it_added() {
         other => panic!("expected Finished, got {other:?}"),
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_map_cancelled_after_one_file_stops_before_the_second_and_says_what_it_did() {
+    let (_t, core) = core("cmd-map-stop");
+    let p = new_project(&core, "Demo".into(), demo_folder())
+        .await
+        .expect("made");
+    let cancel = Arc::new(AtomicBool::new(false));
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let (sink, flag) = (frames.clone(), cancel.clone());
+    let last = map_project(&core, 2, p.id.clone(), cancel, move |f| {
+        if matches!(f, JobFrame::Progress { done: 1, .. }) {
+            flag.store(true, Ordering::Relaxed);
+        }
+        sink.lock().expect("frames").push(f);
+        true
+    })
+    .await
+    .expect("stopped, not failed");
+    assert_eq!(
+        last,
+        JobFrame::Stopped {
+            done: 1,
+            total: 13,
+            words: Some(
+                "Stopped after mapping 1 of 13 files. What was mapped is kept; map again to go on."
+                    .into()
+            ),
+        }
+    );
+    assert!(
+        !frames
+            .lock()
+            .expect("frames")
+            .contains(&JobFrame::Progress { done: 2, total: 13 }),
+        "the second file was never mapped"
+    );
+    let listed = list_projects(&core).await.expect("list").remove(0);
+    assert_eq!(listed.documents, 1);
+}

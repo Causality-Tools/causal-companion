@@ -81,6 +81,9 @@ pub struct ExtractionRan {
     /// Codex pages written: sources and extraction pages (the case index is always written).
     pub source_pages: usize,
     pub extraction_pages: usize,
+    /// Stopped before every part was read: what was extracted is kept, and the next extraction
+    /// picks up with the parts not yet done.
+    pub stopped: bool,
 }
 
 /// Where extraction is.
@@ -197,7 +200,21 @@ impl App {
         &self,
         project: &ProjectEntry,
         routes: &Routes,
+        progress: impl FnMut(ExtractStep<'_>),
+    ) -> Result<Extraction> {
+        self.extract_until(project, routes, progress, &|| false)
+            .await
+    }
+
+    /// [`App::extract`], asking `stop` before each document and each part: once it says yes, no
+    /// further model call is made, what was extracted is kept, and `stopped` says so. The parts not
+    /// reached are tried next time, as unchanged parts already done are skipped.
+    pub async fn extract_until(
+        &self,
+        project: &ProjectEntry,
+        routes: &Routes,
         mut progress: impl FnMut(ExtractStep<'_>),
+        stop: &dyn Fn() -> bool,
     ) -> Result<Extraction> {
         let Some(routed) = routes.get(Role::Extractor) else {
             return Ok(Extraction::NoChatModel);
@@ -214,6 +231,9 @@ impl App {
         let model = routed.model.clone();
         let num_ctx = routed.num_ctx().min(EXTRACT_CTX);
         let call = async |system: &str, user: &str, schema: &Value| {
+            if stop() {
+                return Err(stopped_entry());
+            }
             let req = ChatRequest {
                 model: model.clone(),
                 system: Some(system.to_string()),
@@ -231,7 +251,12 @@ impl App {
         let run = format!("map-{}", now_secs());
         let mut report = ExtractReport::default();
         let mut rows = Vec::new();
+        let mut stopped = false;
         for doc in cc_ingest::documents(&store)? {
+            if stop() {
+                stopped = true;
+                break;
+            }
             if cc_ingest::parsed(&store, &doc.id)?.is_none() {
                 continue;
             }
@@ -255,6 +280,11 @@ impl App {
             }
             absorb(&mut report, r);
         }
+        // A part a stop kept from its model call is not a failure: it is tried next time.
+        let stop_words = stopped_entry().message;
+        let before = report.failures.len();
+        report.failures.retain(|f| f.why != stop_words);
+        stopped |= report.failures.len() < before;
         let codex = Codex::new(&store).map_err(codex_error)?;
         let source_pages = codex
             .write_sources(
@@ -283,6 +313,7 @@ impl App {
             report,
             source_pages,
             extraction_pages,
+            stopped,
         })))
     }
 
@@ -470,6 +501,15 @@ impl App {
             unanchored,
         })
     }
+}
+
+/// Why a part was not sent to its model: the person stopped the job.
+fn stopped_entry() -> Entry {
+    Entry::new(
+        "app/stopped",
+        "Stopped before this part was read.",
+        "Map again to go on from here.",
+    )
 }
 
 fn verdict(verified: bool, supported: usize) -> String {

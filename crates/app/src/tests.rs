@@ -374,3 +374,96 @@ fn a_span_a_tool_showed_resolves_to_its_document_text_with_one_number() {
             .all(|a| matches!(a, cc_office::AnchorState::Standing { .. }))
     );
 }
+
+// ---- Stopping a long job between steps ----
+
+#[test]
+fn a_mapping_stopped_after_one_file_stops_before_the_second_and_the_next_picks_up() {
+    let t = TempDir::new("app-stop-map").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.new_project("Demo", &demo_folder()).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    let done = std::cell::Cell::new(0);
+    let m = app
+        .map_until(&entry, |p| done.set(p.done), &|| done.get() >= 1)
+        .expect("stopped, not failed");
+    assert!(m.report.stopped);
+    assert_eq!((done.get(), m.report.parsed), (1, 1));
+
+    let again = app.map(&entry, |_| {}).expect("mapped");
+    assert!(!again.report.stopped);
+    assert_eq!(
+        (again.report.unchanged, again.report.parsed),
+        (1, 10),
+        "it picks up"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_extraction_stopped_after_one_document_makes_no_more_model_calls() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let t = TempDir::new("app-stop-extract").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    app.new_project("Demo", &demo_folder()).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let routes = app.routes().await.expect("routes");
+    for _ in 0..11 {
+        stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
+    }
+    let chats = || {
+        stub.requests()
+            .iter()
+            .filter(|q| q.path == "/api/chat")
+            .count()
+    };
+    let before = chats();
+    let parts = std::cell::Cell::new(0);
+    let x = app
+        .extract_until(
+            &entry,
+            &routes,
+            |s| {
+                if let ExtractStep::Part { .. } = s {
+                    parts.set(parts.get() + 1);
+                }
+            },
+            &|| parts.get() >= 1,
+        )
+        .await
+        .expect("stopped, not failed");
+    let Extraction::Ran(ran) = x else {
+        panic!("a chat model routes to the extractor");
+    };
+    assert!(ran.stopped);
+    assert_eq!(ran.report.parts_done, 1);
+    assert!(ran.report.failures.is_empty(), "a stop is not a failure");
+    assert_eq!(chats() - before, 1, "no model call after the stop");
+
+    let again = app.extract(&entry, &routes, |_| {}).await.expect("again");
+    let Extraction::Ran(ran) = again else {
+        panic!("ran");
+    };
+    assert!(!ran.stopped);
+    assert_eq!(
+        (ran.report.parts_skipped, ran.report.parts_done),
+        (1, 10),
+        "it picks up"
+    );
+}

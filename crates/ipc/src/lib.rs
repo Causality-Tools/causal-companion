@@ -69,7 +69,14 @@ pub enum JobFrame {
     },
     /// Cancelled: the steps done before it stopped.
     #[serde(rename_all = "camelCase")]
-    Stopped { done: u32, total: u32 },
+    Stopped {
+        done: u32,
+        total: u32,
+        /// What was done before it stopped, in plain words, starting "Stopped", when the job says.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        words: Option<String>,
+    },
     /// The job failed; the window shows the catalogue entry in place of its progress.
     #[serde(rename_all = "camelCase")]
     Failed { failure: Failure },

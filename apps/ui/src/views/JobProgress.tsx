@@ -61,7 +61,7 @@ export function JobProgress({ words, frame, onStart, onCancel, startWords = "Run
       return (
         <section className="job" aria-label="Job">
           <p role="status">
-            Stopped after {frame.done} of {frame.total} steps.
+            {frame.words ?? `Stopped after ${frame.done} of ${frame.total} steps.`}
           </p>
           <button type="button" onClick={onStart}>
             {againWords}

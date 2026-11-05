@@ -134,6 +134,37 @@ fn unchanged_files_are_skipped_changed_ones_remapped_and_gone_ones_marked_missin
 }
 
 #[test]
+fn a_stop_after_one_file_stops_before_the_second_and_the_next_mapping_picks_up() {
+    let f = folder();
+    let (_t, store) = temp_project("stop").expect("project");
+    let done = std::cell::Cell::new(0);
+    let report = map_folder_until(
+        f.path(),
+        &store,
+        &Caps::default(),
+        |p| done.set(p.done),
+        &|| done.get() >= 1,
+    )
+    .expect("stopped, not failed");
+    assert!(report.stopped);
+    assert_eq!(done.get(), 1, "the second file was never started");
+    assert_eq!(documents(&store).expect("docs").len(), 1);
+    assert!(
+        report.missing.is_empty(),
+        "nothing is marked missing by a stop"
+    );
+
+    let report = map_folder(f.path(), &store, |_| {}).expect("again");
+    assert!(!report.stopped);
+    assert_eq!(report.files_seen, 6);
+    assert_eq!(
+        documents(&store).expect("docs").len(),
+        6,
+        "it picks up the rest"
+    );
+}
+
+#[test]
 fn chunks_cover_the_text_and_break_at_paragraphs() {
     let para = "word ".repeat(100);
     let text = format!("{para}\n\n{para}\n\n{para}\n\n{para}");

@@ -351,7 +351,9 @@ export type JobFrame_Deserialize =
 /**  Done: what it did, and a line for each thing a person should know (a file read in part, say). */
 { kind: "finished"; words: string; notes?: string[] } | 
 /**  Cancelled: the steps done before it stopped. */
-{ kind: "stopped"; done: number; total: number } | 
+{ kind: "stopped"; done: number; total: number; 
+/**  What was done before it stopped, in plain words, starting "Stopped", when the job says. */
+words?: string | null } | 
 /**  The job failed; the window shows the catalogue entry in place of its progress. */
 { kind: "failed"; failure: Failure };
 
@@ -365,7 +367,9 @@ export type JobFrame_Serialize =
 /**  Done: what it did, and a line for each thing a person should know (a file read in part, say). */
 { kind: "finished"; words: string; notes?: string[] } | 
 /**  Cancelled: the steps done before it stopped. */
-{ kind: "stopped"; done: number; total: number } | 
+{ kind: "stopped"; done: number; total: number; 
+/**  What was done before it stopped, in plain words, starting "Stopped", when the job says. */
+words?: string } | 
 /**  The job failed; the window shows the catalogue entry in place of its progress. */
 { kind: "failed"; failure: Failure };
 

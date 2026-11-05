@@ -88,7 +88,14 @@ pub fn run(
     }
     for n in 1..=total {
         if cancel.load(Ordering::Relaxed) {
-            return finish(&mut send, JobFrame::Stopped { done: n - 1, total });
+            return finish(
+                &mut send,
+                JobFrame::Stopped {
+                    done: n - 1,
+                    total,
+                    words: None,
+                },
+            );
         }
         if let Err(entry) = step(n) {
             return finish(&mut send, failed(entry));
@@ -183,7 +190,7 @@ mod tests {
         let took = asked.elapsed();
         assert!(took < Duration::from_secs(1), "stopped in {took:?}");
         assert!(
-            matches!(last, JobFrame::Stopped { done, total: 600 } if (2..600).contains(&done)),
+            matches!(last, JobFrame::Stopped { done, total: 600, .. } if (2..600).contains(&done)),
             "{last:?}"
         );
         assert!(
