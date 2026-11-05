@@ -10,7 +10,7 @@ Rules:
 Events:
 - Record each thing that happened or will happen as an EVENT: a decision, a meeting, a failure, a delivery, an inspection, a change of date, a start or a finish. Name it for what happened, such as "postponement of the launch" or "failure of the pump", not for a heading.
 - Give an event's date in `occurred_at` when the passage states it, as precise as the passage is (`2026`, `2026-03` or `2026-03-14`); otherwise leave it out.
-- A decision is an EVENT. Link the person or body who took it to that event with DECIDED.
+- A decision is an EVENT. Link the person or body who took it to that event with DECIDED, and only when the passage says they decided, chose, agreed or ordered it. Someone who carries out, delivers, inspects or takes part in an event is linked with PARTICIPATED_IN, not DECIDED.
 
 Causes:
 - When the passage says why something happened or must happen (because, so, as a result, the reasons were, led to, contributed to, cannot … until), record the cause and the effect as events and link them from the cause to the effect.

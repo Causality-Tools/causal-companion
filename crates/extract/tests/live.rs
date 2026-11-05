@@ -131,3 +131,185 @@ async fn live_extraction_of_two_demo_documents() {
     );
     assert!(total.nodes_added > 0 && total.edges_added > 0);
 }
+
+/// Maps every parsed file of the demo folder, then prints the whole graph for checking against
+/// `samples/demo-folder.key.md`: every node with its date and identity, every edge with its reason,
+/// evidence and source document.
+#[tokio::test]
+async fn live_map_of_the_whole_demo_folder() {
+    let Some((client, model)) = live() else {
+        return;
+    };
+    if std::env::var("CC_LIVE_FULL").is_err() {
+        println!("set CC_LIVE_FULL=1 to map the whole folder");
+        return;
+    }
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/demo-folder");
+    let (_t, store) = temp_project("live-full").expect("project");
+    let mapped = cc_ingest::map_folder(&folder, &store, |_| {}).expect("map");
+    println!(
+        "mapped: {} parsed, {} not read",
+        mapped.parsed,
+        mapped.unreadable.len()
+    );
+    let ontology = Ontology::base();
+    let call = async |system: &str, user: &str, schema: &Value| -> Result<String, Entry> {
+        let req = ChatRequest {
+            model: model.clone(),
+            system: Some(system.to_string()),
+            messages: vec![ChatMessage::user(user)],
+            format: None,
+            think: false,
+            num_ctx: 16_384,
+        };
+        let r = client
+            .chat_json(&req, schema)
+            .await
+            .map_err(|e| e.entry())?;
+        Ok(r.value.to_string())
+    };
+    let started = std::time::Instant::now();
+    let r = cc_extract::extract_all(&store, &ontology, &call, |p| {
+        println!(
+            "  {} part {}/{} ({:.0} s)",
+            p.doc_id,
+            p.done,
+            p.total,
+            started.elapsed().as_secs_f32()
+        )
+    })
+    .await
+    .expect("extract");
+    println!(
+        "extract_all: {:.0} s; parts {}, nodes +{}, edges +{}, merged {}, identities linked {}, unsure {}, drops {:?}, failures {:?}",
+        started.elapsed().as_secs_f32(),
+        r.parts_done,
+        r.nodes_added,
+        r.edges_added,
+        r.merged,
+        r.identities_linked,
+        r.identities_unsure,
+        r.drops,
+        r.failures
+    );
+    let docs: std::collections::BTreeMap<String, String> = cc_ingest::documents(&store)
+        .expect("docs")
+        .into_iter()
+        .map(|d| (d.id, d.path))
+        .collect();
+    let graph = Graph::new(&store).expect("graph");
+    println!("\n== nodes");
+    for row in store
+        .db()
+        .rows("SELECT id FROM graph_node ORDER BY id", &[])
+        .expect("nodes")
+    {
+        let id = cc_graph::NodeId::from_stored(row.text(0).expect("id"));
+        let n = graph.node(&id).expect("node").expect("there");
+        let class = graph.identity(&id).expect("identity");
+        println!(
+            "{id}{}{}{}",
+            n.occurred_at
+                .map(|d| format!(
+                    " @{d}{}",
+                    if n.date_inferred {
+                        " (document's date)"
+                    } else {
+                        ""
+                    }
+                ))
+                .unwrap_or_default(),
+            if class.len() > 1 {
+                format!(
+                    " same as {:?}",
+                    class
+                        .iter()
+                        .filter(|c| **c != id)
+                        .map(|c| c.as_str())
+                        .collect::<Vec<_>>()
+                )
+            } else {
+                String::new()
+            },
+            {
+                let a = graph.aliases(&id).expect("aliases");
+                if a.is_empty() {
+                    String::new()
+                } else {
+                    format!(" aliases {a:?}")
+                }
+            }
+        );
+    }
+    println!("\n== edges");
+    for row in store
+        .db()
+        .rows(
+            "SELECT from_id, type, to_id FROM graph_edge ORDER BY type, from_id, to_id",
+            &[],
+        )
+        .expect("edges")
+    {
+        let (f, k, t) = (
+            cc_graph::NodeId::from_stored(row.text(0).expect("f")),
+            row.text(1).expect("k").to_string(),
+            cc_graph::NodeId::from_stored(row.text(2).expect("t")),
+        );
+        let e = graph.edge(&f, &k, &t).expect("edge").expect("there");
+        let ev = graph
+            .evidence(&EvidenceOf::Edge {
+                from: f.clone(),
+                kind: k.clone(),
+                to: t.clone(),
+            })
+            .expect("evidence");
+        println!(
+            "{f} -{k}-> {t} | {} | {}",
+            e.reason.as_str(),
+            ev.iter()
+                .map(|x| format!(
+                    "[{}] \"{}\"",
+                    docs.get(&x.doc_id).map(String::as_str).unwrap_or("?"),
+                    x.snippet
+                ))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+    }
+    println!("\n== timeline");
+    for n in graph
+        .timeline(&Default::default(), 500)
+        .expect("timeline")
+        .items
+    {
+        println!(
+            "{} {}{}",
+            n.occurred_at.unwrap_or_default(),
+            n.id,
+            if n.date_inferred {
+                " (document's date)"
+            } else {
+                ""
+            }
+        );
+    }
+    let okafor = graph.resolve("the Director", 5).expect("resolve");
+    println!(
+        "\nresolve(\"the Director\") -> {:?}",
+        okafor
+            .items
+            .iter()
+            .map(|n| n.id.as_str())
+            .collect::<Vec<_>>()
+    );
+    if let Some(o) = okafor.items.first() {
+        for nb in graph
+            .neighbourhood(&o.id, &["DECIDED"], 50)
+            .expect("walk")
+            .items
+        {
+            println!("  decided: {} | {}", nb.node.id, nb.edge.reason.as_str());
+        }
+    }
+    assert!(r.nodes_added > 0);
+}
