@@ -601,9 +601,11 @@ struct Parse {
 
 impl Parse {
     /// A failed answer (an error inside the stream, or a stream that ends unfinished) is asked
-    /// again once with the same request; anything else, or a second failure, is the error.
-    /// Frames from the failed attempt may already have been seen; `Done` carries the answer that
-    /// finished, whole.
+    /// again once; anything else, or a second failure, is the error. The retry is the same
+    /// request with thinking off: measured on Ollama 0.34 with qwen3.8, a thinking model that ends
+    /// its thinking by starting a native tool call breaks the host's tool-call parser mid-stream
+    /// (about one planner call in five), and never did with thinking off. Frames from the failed
+    /// attempt may already have been seen; `Done` carries the answer that finished, whole.
     async fn retry_or(&mut self, e: ModelsError) -> Result<(), ModelsError> {
         let failed = matches!(
             e,
@@ -613,6 +615,9 @@ impl Parse {
             return Err(e);
         }
         self.retried = true;
+        if self.request["think"] == true {
+            self.request["think"] = json!(false);
+        }
         self.body = self.client.open_stream(&self.request, &self.model).await?;
         self.buf.clear();
         self.text.clear();

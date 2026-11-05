@@ -168,7 +168,12 @@ async fn an_error_inside_a_200_stream_is_asked_again_once() {
         .filter(|r| r.path == "/api/chat")
         .collect();
     assert_eq!(chats.len(), 2);
-    assert_eq!(chats[0].body, chats[1].body, "the same request, sent again");
+    let (first, second) = (chats[0].json(), chats[1].json());
+    assert_eq!(first["think"], true);
+    assert_eq!(second["think"], false, "the retry goes with thinking off");
+    let mut same = second.clone();
+    same["think"] = json!(true);
+    assert_eq!(first, same, "otherwise the same request");
 
     // A structured answer: the failed attempt is asked again, then its validator retry as before.
     stub.script_chat(ChatScript::raw(&[XML_ERROR]));
