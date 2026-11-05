@@ -85,6 +85,11 @@ enum Action {
         #[command(subcommand)]
         action: ProjectAction,
     },
+    /// List or download the in-app models (embeddings), each named, sized and licensed first.
+    Model {
+        #[command(subcommand)]
+        action: ModelAction,
+    },
     /// Map a project's folder: parse, chunk and index what changed, then extract it into the map.
     Map {
         /// The project's name or id.
@@ -162,6 +167,20 @@ enum HostAction {
         /// Stop trusting it.
         #[arg(long)]
         off: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ModelAction {
+    /// List the in-app models on offer: what each is for, its size and licence, and whether it is here.
+    List,
+    /// Download an in-app model through the gateway, checked against its fingerprints.
+    Get {
+        /// The model's id, as `harness model list` shows it.
+        id: String,
+        /// Your yes to the download (its size is shown first).
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -424,6 +443,24 @@ enum Line {
         path: String,
         why: String,
     },
+    ModelOffer {
+        id: String,
+        name: String,
+        purpose: String,
+        size: u64,
+        licence: String,
+        licence_limits: Option<String>,
+        here: bool,
+    },
+    ModelProgress {
+        file: String,
+        done: u64,
+        size: u64,
+    },
+    ModelReady {
+        name: String,
+        fetched: u64,
+    },
     /// The model host stopped answering, so extraction stopped there.
     ExtractStopped {
         words: String,
@@ -504,6 +541,18 @@ enum Line {
         message: String,
         next_step: String,
     },
+}
+
+fn offer_line(m: cc_app::ModelOffer) -> Line {
+    Line::ModelOffer {
+        id: m.id,
+        name: m.name,
+        purpose: m.purpose,
+        size: m.size,
+        licence: m.licence,
+        licence_limits: m.licence_limits,
+        here: m.here,
+    }
 }
 
 /// A host's server in words: Ollama's version is a bare number ("Ollama 0.40.13"); an
@@ -703,6 +752,37 @@ impl Line {
                 format!("  {path}: not extracted ({why}); it is tried again next time.")
             }
             Line::ExtractStopped { words } => words.clone(),
+            Line::ModelOffer {
+                id,
+                name,
+                purpose,
+                size,
+                licence,
+                licence_limits,
+                here,
+            } => {
+                let limits = licence_limits
+                    .as_deref()
+                    .map_or(String::new(), |l| format!(" It limits use: {l}"));
+                format!(
+                    "{id}  {name}, {}: {purpose}\n  Licence: {licence}.{limits}\n  {}",
+                    cc_app::size_words(*size),
+                    if *here {
+                        "On this computer.".to_string()
+                    } else {
+                        format!("Not downloaded: `harness model get {id} --yes` to download it.")
+                    }
+                )
+            }
+            Line::ModelProgress { file, done, size } => format!(
+                "  {file}: {} of {}",
+                cc_app::size_words(*done),
+                cc_app::size_words(*size)
+            ),
+            Line::ModelReady { name, fetched } => match fetched {
+                0 => format!("{name} was already here, every file checked."),
+                n => format!("{name} is ready: {} downloaded, every file checked.", cc_app::size_words(*n)),
+            },
             Line::CodexWritten {
                 source_pages,
                 extraction_pages,
@@ -1144,6 +1224,46 @@ fn perform(
             }
             for h in &hosts {
                 say_host(h, say);
+            }
+        }
+        Action::Model {
+            action: ModelAction::List,
+        } => {
+            for m in app.models_offered() {
+                say(offer_line(m));
+            }
+        }
+        Action::Model {
+            action: ModelAction::Get { id, yes },
+        } => {
+            if let Some(m) = app.models_offered().into_iter().find(|m| &m.id == id) {
+                let name = m.name.clone();
+                say(offer_line(m));
+                // A line a tenth of the way through each file, not one a chunk.
+                let mut shown: std::collections::BTreeMap<String, u64> =
+                    std::collections::BTreeMap::new();
+                let got = block_on(app.download_model(
+                    id,
+                    *yes,
+                    |file, done, size| {
+                        let tenth = (done * 10).checked_div(size).unwrap_or(10);
+                        if shown.get(file) != Some(&tenth) {
+                            shown.insert(file.to_string(), tenth);
+                            say(Line::ModelProgress {
+                                file: file.to_string(),
+                                done,
+                                size,
+                            });
+                        }
+                    },
+                    &|| false,
+                ))??;
+                say(Line::ModelReady {
+                    name,
+                    fetched: got.fetched,
+                });
+            } else {
+                return Err(cc_app::AppError::NoSuchModel(id.clone()).into());
             }
         }
         Action::Project {

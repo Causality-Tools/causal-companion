@@ -373,6 +373,7 @@ dependencies = [
  "cc-host",
  "cc-ingest",
  "cc-keychain",
+ "cc-local-models",
  "cc-models",
  "cc-office",
  "cc-store",

@@ -21,6 +21,7 @@ cc-graph = { path = "../graph" }
 cc-host = { path = "../host" }
 cc-ingest = { path = "../ingest" }
 cc-keychain = { path = "../keychain" }
+cc-local-models = { path = "../local-models" }
 cc-models = { path = "../models" }
 cc-office = { path = "../office" }
 cc-store = { path = "../store" }

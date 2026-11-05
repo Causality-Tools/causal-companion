@@ -88,6 +88,14 @@ pub enum AppError {
     NoLastAnswer(String),
     #[error("the project {0} has nothing mapped yet")]
     NotMapped(String),
+    #[error("there is no in-app model called {0}")]
+    NoSuchModel(String),
+    #[error("downloading {name} needs a yes")]
+    NeedsYes {
+        id: String,
+        name: String,
+        size: String,
+    },
     #[error(transparent)]
     Keychain(#[from] KeychainError),
     #[error(transparent)]
@@ -151,6 +159,16 @@ impl Catalogued for AppError {
                 "app/no-last-answer",
                 format!("The project {name} has no answer to draft from yet."),
                 "Ask it a question first; its answer is kept for drafting.",
+            ),
+            AppError::NoSuchModel(id) => Entry::new(
+                "app/no-such-model",
+                format!("There is no in-app model called {id}."),
+                "List them with harness model list.",
+            ),
+            AppError::NeedsYes { id, name, size } => Entry::new(
+                "app/needs-yes",
+                format!("Downloading {name} needs your yes: it is {size}."),
+                format!("Run harness model get {id} --yes to agree."),
             ),
             AppError::NotMapped(name) => Entry::new(
                 "app/not-mapped",
@@ -679,6 +697,91 @@ impl App {
 }
 
 /// The folder a project maps, if one was chosen.
+/// An in-app model on offer, as the person sees it before it downloads (S018).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModelOffer {
+    pub id: String,
+    pub name: String,
+    pub purpose: String,
+    /// In bytes, every file together.
+    pub size: u64,
+    pub licence: String,
+    /// What the licence limits, in plain words, when it limits use.
+    pub licence_limits: Option<String>,
+    /// Every file is on this computer at its size (its hash is checked before it is used).
+    pub here: bool,
+}
+
+/// The in-app models the app offers.
+const OFFERED: &[cc_local_models::ModelManifest] = &[cc_local_models::QWEN3_EMBEDDING_0_6B_FP16];
+
+/// A size in the person's words: "1.2 GB", "11 MB", "583 KB".
+pub fn size_words(bytes: u64) -> String {
+    let b = bytes as f64;
+    if b >= 1e9 {
+        format!("{:.1} GB", b / 1e9)
+    } else if b >= 1e6 {
+        format!("{:.0} MB", b / 1e6)
+    } else {
+        format!("{:.0} KB", (b / 1e3).max(1.0))
+    }
+}
+
+impl App {
+    /// Each in-app model on offer, and whether it is here.
+    pub fn models_offered(&self) -> Vec<ModelOffer> {
+        let dir = self.data_dir().models();
+        OFFERED
+            .iter()
+            .map(|m| ModelOffer {
+                id: m.id.to_string(),
+                name: m.name.to_string(),
+                purpose: m.purpose.to_string(),
+                size: m.size(),
+                licence: m.licence.to_string(),
+                licence_limits: m.licence_limits.map(str::to_string),
+                here: m.files.iter().all(|f| {
+                    dir.join(f.sha256)
+                        .metadata()
+                        .is_ok_and(|md| md.len() == f.size)
+                }),
+            })
+            .collect()
+    }
+
+    /// Downloads an in-app model through the egress gateway, only with the person's yes, telling
+    /// `progress` each file's path, bytes so far and size. A stop keeps what arrived.
+    pub async fn download_model(
+        &self,
+        id: &str,
+        yes: bool,
+        mut progress: impl FnMut(&str, u64, u64),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<cc_local_models::Downloaded> {
+        let m = OFFERED
+            .iter()
+            .find(|m| m.id == id)
+            .ok_or_else(|| AppError::NoSuchModel(id.to_string()))?;
+        if !yes {
+            return Err(AppError::NeedsYes {
+                id: m.id.to_string(),
+                name: m.name.to_string(),
+                size: size_words(m.size()),
+            });
+        }
+        let source = cc_local_models::GatewaySource::new(self.gateway().clone());
+        cc_local_models::download(
+            &source,
+            &self.data_dir().models(),
+            m,
+            |f, done| progress(f.path, done, f.size),
+            stop,
+        )
+        .await
+        .map_err(|e| AppError::Work(e.entry()))
+    }
+}
+
 pub fn folder(store: &ProjectStore) -> Result<Option<PathBuf>> {
     store.migrate(MIGRATIONS)?;
     let rows = store

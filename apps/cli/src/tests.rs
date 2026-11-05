@@ -318,6 +318,49 @@ fn an_openai_compatible_server_is_added_named_by_its_server_and_measured() {
 }
 
 #[test]
+fn an_in_app_model_is_offered_and_downloads_only_with_a_yes() {
+    let t = TempDir::new("models");
+    let kc = MockKeychain::new();
+    let r = harness(
+        &["project", "new", "Demo", "--folder", &demo_folder()],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+
+    let r = harness(&["model", "list"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let lines: Vec<&str> = r.out.lines().collect();
+    assert!(
+        lines[0].starts_with("qwen3-embedding-0.6b-fp16  Qwen3-Embedding-0.6B (fp16), 1.2 GB: Compares your documents by meaning"),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[1].starts_with("  Licence: Apache-2.0"),
+        "{}",
+        lines[1]
+    );
+    assert_eq!(
+        lines[2],
+        "  Not downloaded: `harness model get qwen3-embedding-0.6b-fp16 --yes` to download it."
+    );
+
+    let r = harness(
+        &["model", "get", "qwen3-embedding-0.6b-fp16"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.err
+            .contains("Downloading Qwen3-Embedding-0.6B (fp16) needs your yes: it is 1.2 GB."),
+        "{}",
+        r.err
+    );
+}
+
+#[test]
 fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
     let (_rt, stub) = stub_host("qwen3.8:27b");
     script_probe(&stub);

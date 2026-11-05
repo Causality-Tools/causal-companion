@@ -1151,3 +1151,50 @@ fn an_answer_of_only_caveats_is_not_called_verified() {
         "Verified: each of the 3 claims cites a source the run was shown."
     );
 }
+
+// ---- S018 in-app models offered, and downloaded only with a yes ----
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_in_app_model_is_offered_named_sized_and_licensed_and_needs_a_yes() {
+    let t = TempDir::new("app-models").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let offered = app.models_offered();
+    assert_eq!(offered.len(), 1);
+    let m = &offered[0];
+    assert_eq!(m.id, "qwen3-embedding-0.6b-fp16");
+    assert_eq!(size_words(m.size), "1.2 GB");
+    assert!(m.licence.starts_with("Apache-2.0"));
+    assert!(!m.here);
+
+    let e = app
+        .download_model(&m.id, false, |_, _, _| {}, &|| false)
+        .await
+        .expect_err("no yes");
+    assert_eq!(
+        e.entry().message,
+        "Downloading Qwen3-Embedding-0.6B (fp16) needs your yes: it is 1.2 GB."
+    );
+    assert_eq!(
+        e.entry().next_step,
+        "Run harness model get qwen3-embedding-0.6b-fp16 --yes to agree."
+    );
+    let e = app
+        .download_model("nothing", true, |_, _, _| {}, &|| false)
+        .await
+        .expect_err("unknown");
+    assert_eq!(e.entry().problem, "app/no-such-model");
+}
+
+#[test]
+fn sizes_read_in_the_persons_words() {
+    assert_eq!(size_words(1_211_934_523), "1.2 GB");
+    assert_eq!(size_words(11_423_705), "11 MB");
+    assert_eq!(size_words(583_522), "584 KB");
+    assert_eq!(size_words(12), "1 KB");
+}
