@@ -3,7 +3,7 @@
 
 use crate::core::Core;
 use crate::jobs;
-use cc_app::{App, AppError, HostReport, ModelKind, Transport};
+use cc_app::{App, AppError, ExtractStep, Extraction, HostReport, ModelKind, Transport};
 use cc_catalogue::{Catalogued, Entry};
 use cc_codex::{Block, Codex};
 use cc_graph::{EvidenceOf, Graph, NodeId, TimelineQuery};
@@ -51,11 +51,11 @@ impl Catalogued for CommandError {
     }
 }
 
-fn fail(e: impl Catalogued) -> Failure {
+pub(crate) fn fail(e: impl Catalogued) -> Failure {
     e.entry().into()
 }
 
-fn entry_of(app: &App, id: &str) -> Result<ProjectEntry, Failure> {
+pub(crate) fn entry_of(app: &App, id: &str) -> Result<ProjectEntry, Failure> {
     app.projects()
         .map_err(fail)?
         .into_iter()
@@ -134,10 +134,12 @@ pub async fn new_project(
     .await
 }
 
-/// Maps a project's folder as job `job`, streaming a frame after each file over `send`; the last frame
-/// is `finished` with a note for each file read in part, not read, or gone, or `failed` with the entry.
+/// Maps a project's folder as job `job`, then extracts it into the graph, streaming frames over `send`:
+/// `started` and a `progress` per file; then, if a chat model routes to the extractor, a second `started`
+/// with the estimate in words and a `progress` per document. The last frame is `finished`, with a note for
+/// each file read in part, not read or gone and each part that failed, or `failed` with the entry.
 ///
-/// Cancelling is recorded but cannot stop a mapping part way yet: `cc_app::App::map` takes no way to stop.
+/// Cancelling is recorded but cannot stop mapping or extraction part way yet: `cc_app` takes no way to stop.
 pub async fn map_project(
     core: &Core,
     job: u32,
@@ -145,7 +147,7 @@ pub async fn map_project(
     cancel: Arc<AtomicBool>,
     send: impl Fn(JobFrame) -> bool + Send + 'static,
 ) -> Result<JobFrame, Failure> {
-    core.call(move |app, _| {
+    core.call(move |app, rt| {
         let entry = entry_of(app, &project)?;
         let words = format!("mapping {}", entry.name);
         let mut started = false;
@@ -163,38 +165,104 @@ pub async fn map_project(
             let done = u32::try_from(p.done).unwrap_or(u32::MAX);
             window_here &= send(JobFrame::Progress { done, total });
         });
-        let last = match mapped {
-            Ok(m) => {
-                let r = &m.report;
-                let mut notes: Vec<String> = r
-                    .read_in_part
-                    .iter()
-                    .chain(&r.unreadable)
-                    .map(|n| format!("{}: {}", n.path, n.why))
-                    .collect();
-                notes.extend(r.missing.iter().map(|p| format!("{p}: the file is gone; what was read from it is kept.")));
-                let stopped_late = if cancel.load(Ordering::Relaxed) {
-                    " It finished before it could be stopped."
-                } else {
-                    ""
-                };
-                JobFrame::Finished {
-                    words: format!(
-                        "Mapped {}: {} files seen, {} read, {} unchanged, {} passages indexed.{stopped_late}",
-                        entry.name, r.files_seen, r.parsed, r.unchanged, r.chunks
-                    ),
-                    notes,
+        let m = match mapped {
+            Ok(m) => m,
+            Err(e) => {
+                let last = JobFrame::Failed { failure: fail(e) };
+                send(last.clone());
+                return Ok(last);
+            }
+        };
+        let r = &m.report;
+        let mut notes: Vec<String> = r
+            .read_in_part
+            .iter()
+            .chain(&r.unreadable)
+            .map(|n| format!("{}: {}", n.path, n.why))
+            .collect();
+        notes.extend(
+            r.missing
+                .iter()
+                .map(|p| format!("{p}: the file is gone; what was read from it is kept.")),
+        );
+        let mut summary = format!(
+            "Mapped {}: {} files seen, {} read, {} unchanged, {} passages indexed.",
+            entry.name, r.files_seen, r.parsed, r.unchanged, r.chunks
+        );
+
+        let (documents, paths) = {
+            let store = app.open_project(&entry.id).map_err(fail)?;
+            let docs = cc_ingest::documents(&store).map_err(fail)?;
+            let mut n = 0u32;
+            for d in &docs {
+                if cc_ingest::parsed(&store, &d.id).map_err(fail)?.is_some() {
+                    n += 1;
                 }
             }
-            Err(e) => JobFrame::Failed {
-                failure: fail(e),
-            },
+            let paths: HashMap<String, String> = docs.into_iter().map(|d| (d.id, d.path)).collect();
+            (n, paths)
         };
+        let mut docs_done = 0u32;
+        let extracted = rt.block_on(async {
+            let routes = app.routes().await?;
+            app.extract(&entry, &routes, |step| match step {
+                ExtractStep::Estimated { estimate, model, host } => {
+                    window_here &= send(JobFrame::Started {
+                        job,
+                        words: format!(
+                            "extracting the map: {} documents to read, {} model calls on {model} at {host}",
+                            estimate.documents, estimate.calls
+                        ),
+                        total: documents,
+                    });
+                }
+                ExtractStep::Part { done, total, .. } => {
+                    if done == total {
+                        docs_done += 1;
+                        window_here &= send(JobFrame::Progress {
+                            done: docs_done.min(documents),
+                            total: documents,
+                        });
+                    }
+                }
+            })
+            .await
+        });
+        match extracted {
+            Ok(Extraction::NoChatModel) => summary.push_str(
+                " No chat model is set up to extract the map, so the graph was not built: add a host with a chat model, then map again.",
+            ),
+            Ok(Extraction::Ran(ran)) => {
+                let x = &ran.report;
+                let dropped: usize = x.drops.values().sum();
+                summary.push_str(&format!(
+                    " Extracted {} parts ({} unchanged): {} things and {} links added, {} links merged, {} dropped.",
+                    x.parts_done, x.parts_skipped, x.nodes_added, x.edges_added, x.merged, dropped
+                ));
+                notes.extend(x.drops.iter().map(|(why, n)| format!("Dropped {n}: {why}.")));
+                notes.extend(x.failures.iter().map(|f| {
+                    let doc = paths.get(&f.doc_id).unwrap_or(&f.doc_id);
+                    format!("A part of {doc} (characters {} to {}) was not extracted: {} It is tried again next time.", f.start, f.end, f.why)
+                }));
+            }
+            Err(e) => {
+                let last = JobFrame::Failed { failure: fail(e) };
+                send(last.clone());
+                return Ok(last);
+            }
+        }
+        if cancel.load(Ordering::Relaxed) {
+            summary.push_str(" It finished before it could be stopped.");
+        }
         if !window_here {
             return Ok(JobFrame::Failed {
                 failure: fail(jobs::JobError::WindowGone),
             });
         }
+        let last = JobFrame::Finished {
+            words: summary,
+            notes,
+        };
         send(last.clone());
         Ok(last)
     })

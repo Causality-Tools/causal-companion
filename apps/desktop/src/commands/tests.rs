@@ -396,3 +396,40 @@ async fn a_project_open_in_the_harness_command_is_listed_saying_so() {
         "free once the harness command lets it go"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mapping_goes_on_to_extract_the_map_and_says_what_it_added() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("ask-map").expect("temp");
+    let core = crate::testing::core(&t);
+    let (_, frames) = crate::testing::mapped_with_a_model(&core, &stub).await;
+
+    let starts: Vec<&JobFrame> = frames
+        .iter()
+        .filter(|f| matches!(f, JobFrame::Started { .. }))
+        .collect();
+    assert_eq!(starts.len(), 2, "parsing, then extraction");
+    match starts[1] {
+        JobFrame::Started { job, words, total } => {
+            assert_eq!((*job, *total), (7, 11));
+            assert!(
+                words.starts_with(
+                    "extracting the map: 11 documents to read, 11 model calls on qwen3.8:27b at "
+                ),
+                "{words}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(frames.contains(&JobFrame::Progress {
+        done: 11,
+        total: 11
+    }));
+    match frames.last() {
+        Some(JobFrame::Finished { words, .. }) => assert!(
+            words.ends_with(" Extracted 11 parts (0 unchanged): 2 things and 1 links added, 0 links merged, 0 dropped."),
+            "{words}"
+        ),
+        other => panic!("expected Finished, got {other:?}"),
+    }
+}

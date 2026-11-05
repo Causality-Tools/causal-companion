@@ -5,6 +5,8 @@ pub mod checks;
 pub mod commands;
 pub mod core;
 pub mod jobs;
+#[cfg(test)]
+mod testing;
 
 use cc_catalogue::Catalogued;
 use cc_ipc::{
