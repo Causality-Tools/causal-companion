@@ -2,10 +2,12 @@
 //! only the typed commands, events and channels in `cc-ipc` (ADR 0044).
 
 pub mod checks;
+pub mod commands;
+pub mod core;
 pub mod jobs;
 
 use cc_catalogue::Catalogued;
-use cc_ipc::{AppInfo, Checked, Failure, JobFrame};
+use cc_ipc::{AppInfo, Checked, Failure, JobFrame, ProjectSummary};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tauri::Manager;
@@ -69,6 +71,82 @@ fn cancel_job(job: u32, state: tauri::State<'_, Arc<jobs::Jobs>>) -> bool {
     state.cancel(job)
 }
 
+/// Every project, with its folder and how many documents it holds.
+#[tauri::command]
+#[specta::specta]
+async fn list_projects(core: tauri::State<'_, core::Core>) -> Result<Vec<ProjectSummary>, Failure> {
+    commands::list_projects(&core).await
+}
+
+/// Makes a project over a folder, given as a full path.
+#[tauri::command]
+#[specta::specta]
+async fn new_project(
+    name: String,
+    folder: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<ProjectSummary, Failure> {
+    commands::new_project(&core, name, folder).await
+}
+
+/// Maps a project's folder, streaming a frame after each file over `on_frame`; returns the job's id at
+/// once. The last frame is `finished`, with a note for each file read in part or not read, or `failed`.
+#[tauri::command]
+#[specta::specta]
+fn map_project(
+    project: String,
+    on_frame: Channel<JobFrame>,
+    core: tauri::State<'_, core::Core>,
+    state: tauri::State<'_, Arc<jobs::Jobs>>,
+) -> u32 {
+    let jobs = state.inner().clone();
+    let core = core.inner().clone();
+    let (id, cancel) = jobs.start();
+    tauri::async_runtime::spawn(async move {
+        let frames = on_frame.clone();
+        let sent =
+            commands::map_project(&core, id, project, cancel, move |f| frames.send(f).is_ok())
+                .await;
+        if let Err(failure) = sent {
+            let _ = on_frame.send(JobFrame::Failed { failure });
+        }
+        jobs.end(id);
+    });
+    id
+}
+
+/// Opens the data folder for the window: the app's own with the system keychain, or, in a `dev-keychain`
+/// build, the folder named by `CC_DATA_DIR` with keys in plain files there (refused without it).
+fn open_data(app: &tauri::AppHandle) -> core::Core {
+    #[cfg(feature = "dev-keychain")]
+    let (root, keychain): (Option<std::path::PathBuf>, Box<dyn cc_keychain::Keychain>) = {
+        let root = std::env::var_os("CC_DATA_DIR").map(std::path::PathBuf::from);
+        let kc = cc_keychain::DevKeychain::new(root.as_deref(), "CC_DATA_DIR");
+        eprintln!("{}", kc.warning());
+        (root, Box::new(kc))
+    };
+    #[cfg(not(feature = "dev-keychain"))]
+    let (root, keychain) = (
+        app.path().app_data_dir().ok(),
+        cc_keychain::system_keychain(),
+    );
+    let _ = app;
+    core::Core::start(move || {
+        let root = root.ok_or_else(|| {
+            Failure::from(
+                checks::DataFolderError::NoFolder("no data folder was named".into()).entry(),
+            )
+        })?;
+        cc_app::App::open(
+            root,
+            keychain.as_ref(),
+            cc_app::IfMissing::Create,
+            core::HOLDER,
+        )
+        .map_err(commands::open_failure)
+    })
+}
+
 /// Sent once the app's window is ready.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
 pub struct Ready {
@@ -82,7 +160,10 @@ pub fn ipc() -> Builder<tauri::Wry> {
             app_info,
             check_data_folder,
             start_count,
-            cancel_job
+            cancel_job,
+            list_projects,
+            new_project,
+            map_project
         ])
         .events(collect_events![Ready])
         // The views' types, exported ahead of the commands that will carry them (Phase 2), so the
@@ -130,6 +211,7 @@ pub fn run() {
         .invoke_handler(ipc.invoke_handler())
         .setup(move |app| {
             ipc.mount_events(app);
+            app.manage(open_data(app.handle()));
             tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
                 .title("Causal Companion")
                 .inner_size(1280.0, 800.0)

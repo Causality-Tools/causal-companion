@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./bindings", () => ({
-  commands: { appInfo: vi.fn(), checkDataFolder: vi.fn(), startCount: vi.fn(), cancelJob: vi.fn() },
+  commands: { appInfo: vi.fn(), checkDataFolder: vi.fn(), listProjects: vi.fn(), startCount: vi.fn(), cancelJob: vi.fn() },
   Channel: class {},
 }));
 
@@ -11,6 +11,7 @@ import { App } from "./App";
 
 describe("the window", () => {
   beforeEach(() => {
+    vi.mocked(commands.listProjects).mockResolvedValue({ status: "ok", data: [] });
     vi.mocked(commands.checkDataFolder).mockResolvedValue({ status: "ok", data: { what: "The data folder can be written to: /data" } });
   });
 
@@ -75,5 +76,28 @@ describe("the window", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Jobs" }));
     expect(screen.getByRole("button", { name: "Run a test job" })).toBeTruthy();
     expect(await screen.findByText("Version 0.1.0")).toBeTruthy();
+  });
+
+  it("lists the core's projects in the rail", async () => {
+    vi.mocked(commands.appInfo).mockResolvedValue({ name: "Causal Companion", version: "0.1.0" });
+    vi.mocked(commands.listProjects).mockResolvedValue({
+      status: "ok",
+      data: [{ id: "p1", name: "Demo", folder: "/samples/demo-folder", documents: 13, mapped: true }],
+    });
+    render(<App />);
+    expect(await screen.findByText("Demo")).toBeTruthy();
+    expect(screen.queryByText("No projects yet")).toBeNull();
+  });
+
+  it("says why the projects could not be listed, in the rail", async () => {
+    vi.mocked(commands.appInfo).mockResolvedValue({ name: "Causal Companion", version: "0.1.0" });
+    vi.mocked(commands.listProjects).mockResolvedValue({
+      status: "error",
+      error: { problem: "keychain/missing", message: "This computer can't unlock your data: its key is missing from the keychain.", nextStep: "Use your recovery code." },
+    });
+    render(<App />);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("This computer can't unlock your data");
+    expect(alert.textContent).toContain("Use your recovery code.");
   });
 });

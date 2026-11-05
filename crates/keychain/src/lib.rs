@@ -17,6 +17,11 @@ mod mock;
 #[cfg(any(test, feature = "mock"))]
 pub use mock::MockKeychain;
 
+#[cfg(feature = "dev-keychain")]
+mod dev;
+#[cfg(feature = "dev-keychain")]
+pub use dev::DevKeychain;
+
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]

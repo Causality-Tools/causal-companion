@@ -18,7 +18,7 @@ workspace = true
 # Keeps the keys in a plain file inside --data-dir instead of the system keychain, for unattended runs
 # where a keychain prompt would block. Off by default, so a release build cannot have it; every run
 # with it says so.
-dev-keychain = ["dep:zeroize"]
+dev-keychain = ["cc-keychain/dev-keychain"]
 
 [dependencies]
 cc-app = { path = "../../crates/app" }
@@ -33,7 +33,6 @@ dirs = "7"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-zeroize = { version = "1.9", optional = true }
 tokio = { workspace = true, features = ["rt", "net", "time"] }
 
 [dev-dependencies]

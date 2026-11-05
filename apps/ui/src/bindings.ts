@@ -14,9 +14,18 @@ export const commands = {
 	 *  Counts to `to`, a step every tenth of a second, streaming each over `on_frame`: the shape every long job
 	 *  takes. Returns the job's id at once, for `cancel_job`.
 	 */
-	startCount: (to: number, onFrame: Channel<JobFrame>) => __TAURI_INVOKE<number>("start_count", { to, onFrame }),
+	startCount: (to: number, onFrame: Channel<JobFrame_Deserialize>) => __TAURI_INVOKE<number>("start_count", { to, onFrame }),
 	/**  Stops a running job within a second; its channel's last frame says "stopped". False if it had ended. */
 	cancelJob: (job: number) => __TAURI_INVOKE<boolean>("cancel_job", { job }),
+	/**  Every project, with its folder and how many documents it holds. */
+	listProjects: () => typedError<ProjectSummary_Serialize[], Failure>(__TAURI_INVOKE("list_projects")),
+	/**  Makes a project over a folder, given as a full path. */
+	newProject: (name: string, folder: string) => typedError<ProjectSummary_Serialize, Failure>(__TAURI_INVOKE("new_project", { name, folder })),
+	/**
+	 *  Maps a project's folder, streaming a frame after each file over `on_frame`; returns the job's id at
+	 *  once. The last frame is `finished`, with a note for each file read in part or not read, or `failed`.
+	 */
+	mapProject: (project: string, onFrame: Channel<JobFrame_Deserialize>) => __TAURI_INVOKE<number>("map_project", { project, onFrame }),
 };
 
 /** Events */
@@ -254,9 +263,31 @@ export type HostView = {
  *  One frame of a long job, sent over the job's channel. The first is `started`; the last is `finished`,
  *  `stopped` or `failed`, and nothing follows it.
  */
-export type JobFrame = 
+export type JobFrame = JobFrame_Serialize | JobFrame_Deserialize;
+
+/**
+ *  One frame of a long job, sent over the job's channel. The first is `started`; the last is `finished`,
+ *  `stopped` or `failed`, and nothing follows it.
+ */
+export type JobFrame_Deserialize = 
 /**  The job began: its id (to cancel it), what it does, and how many steps it has. */
-{ kind: "started"; job: number; words: string; total: number } | { kind: "progress"; done: number; total: number } | { kind: "finished"; words: string } | 
+{ kind: "started"; job: number; words: string; total: number } | { kind: "progress"; done: number; total: number } | 
+/**  Done: what it did, and a line for each thing a person should know (a file read in part, say). */
+{ kind: "finished"; words: string; notes?: string[] } | 
+/**  Cancelled: the steps done before it stopped. */
+{ kind: "stopped"; done: number; total: number } | 
+/**  The job failed; the window shows the catalogue entry in place of its progress. */
+{ kind: "failed"; failure: Failure };
+
+/**
+ *  One frame of a long job, sent over the job's channel. The first is `started`; the last is `finished`,
+ *  `stopped` or `failed`, and nothing follows it.
+ */
+export type JobFrame_Serialize = 
+/**  The job began: its id (to cancel it), what it does, and how many steps it has. */
+{ kind: "started"; job: number; words: string; total: number } | { kind: "progress"; done: number; total: number } | 
+/**  Done: what it did, and a line for each thing a person should know (a file read in part, say). */
+{ kind: "finished"; words: string; notes?: string[] } | 
 /**  Cancelled: the steps done before it stopped. */
 { kind: "stopped"; done: number; total: number } | 
 /**  The job failed; the window shows the catalogue entry in place of its progress. */

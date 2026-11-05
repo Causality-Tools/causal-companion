@@ -59,8 +59,14 @@ pub enum JobFrame {
     Started { job: u32, words: String, total: u32 },
     #[serde(rename_all = "camelCase")]
     Progress { done: u32, total: u32 },
+    /// Done: what it did, and a line for each thing a person should know (a file read in part, say).
     #[serde(rename_all = "camelCase")]
-    Finished { words: String },
+    Finished {
+        words: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[specta(optional)]
+        notes: Vec<String>,
+    },
     /// Cancelled: the steps done before it stopped.
     #[serde(rename_all = "camelCase")]
     Stopped { done: u32, total: u32 },

@@ -13,6 +13,9 @@ workspace = true
 [features]
 # `MockKeychain`, for tests and examples only: they never touch the real keychain.
 mock = []
+# `DevKeychain`: keys in plain files in a scratch data folder, for unattended development runs. Off by
+# default, so a release build cannot have it.
+dev-keychain = []
 
 [dependencies]
 cc-catalogue = { path = "../catalogue" }

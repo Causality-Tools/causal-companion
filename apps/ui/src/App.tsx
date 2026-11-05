@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { commands, type AppInfo, type Checked, type CitationView, type CodexTree, type Failure, type GraphSlice } from "./bindings";
+import { commands, type AppInfo, type Checked, type CitationView, type CodexTree, type Failure, type GraphSlice, type ProjectSummary } from "./bindings";
 import { CheckNotice } from "./views/CheckNotice";
 import { CodexView } from "./views/CodexView";
 import { CountJob } from "./views/CountJob";
@@ -23,8 +23,20 @@ export function App() {
   const [cited, setCited] = useState<CitationView | null>(null);
   const [tab, setTab] = useState<SideTab>("graph");
   const [check, setCheck] = useState<{ status: "ok"; data: Checked } | { status: "error"; error: Failure } | null>(null);
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [projectsFailure, setProjectsFailure] = useState<Failure | null>(null);
 
   useEffect(() => {
+    commands
+      .listProjects()
+      .then((r) => (r.status === "ok" ? setProjects(r.data) : setProjectsFailure(r.error)))
+      .catch((e: unknown) =>
+        setProjectsFailure({
+          problem: "window/projects-not-listed",
+          message: `The projects could not be listed: ${String(e)}`,
+          nextStep: "Restart the app; if it keeps happening, report it.",
+        }),
+      );
     commands
       .appInfo()
       .then(setInfo)
@@ -49,7 +61,8 @@ export function App() {
     <div className="window" data-theme={dark ? "dark" : "light"}>
       <nav className="rail" aria-label="Projects and chats">
         <h1 className="brand">Causal Companion</h1>
-        <ProjectRail projects={[]} selectedId={selected} onSelect={setSelected} />
+        {projectsFailure ? <FailureNotice failure={projectsFailure} /> : null}
+        <ProjectRail projects={projects} selectedId={selected} onSelect={setSelected} />
         <footer className="rail-foot">
           <button type="button" className="theme-toggle" aria-pressed={dark} onClick={() => setDark(!dark)}>
             Dark theme

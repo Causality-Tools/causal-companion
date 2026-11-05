@@ -101,6 +101,7 @@ pub fn run(
         &mut send,
         JobFrame::Finished {
             words: format!("Done: {words}, {total} steps."),
+            notes: Vec::new(),
         },
     )
 }
@@ -154,7 +155,8 @@ mod tests {
         assert_eq!(
             last,
             JobFrame::Finished {
-                words: "Done: counting, 3 steps.".into()
+                words: "Done: counting, 3 steps.".into(),
+                notes: Vec::new(),
             }
         );
         assert_eq!(frames.len(), 5);

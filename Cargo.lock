@@ -327,8 +327,16 @@ dependencies = [
 name = "causal-companion"
 version = "0.1.0"
 dependencies = [
+ "cc-app",
  "cc-catalogue",
+ "cc-codex",
+ "cc-egress",
+ "cc-graph",
+ "cc-ingest",
  "cc-ipc",
+ "cc-keychain",
+ "cc-models",
+ "cc-store",
  "serde",
  "serde_json",
  "specta",
@@ -336,6 +344,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-specta",
+ "tokio",
 ]
 
 [[package]]
@@ -403,7 +412,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
- "zeroize",
 ]
 
 [[package]]

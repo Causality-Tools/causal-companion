@@ -18,6 +18,12 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[features]
+# Keeps the keys in plain files in the folder named by CC_DATA_DIR instead of the system keychain, for
+# unattended runs where a keychain prompt would block. Off by default, so a release build cannot have it;
+# every run with it says so, and without CC_DATA_DIR it refuses.
+dev-keychain = ["cc-keychain/dev-keychain"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -30,3 +36,17 @@ serde.workspace = true
 serde_json.workspace = true
 cc-ipc = { path = "../../crates/ipc" }
 cc-catalogue = { path = "../../crates/catalogue" }
+cc-app = { path = "../../crates/app" }
+cc-codex = { path = "../../crates/codex" }
+cc-graph = { path = "../../crates/graph" }
+cc-ingest = { path = "../../crates/ingest" }
+cc-keychain = { path = "../../crates/keychain" }
+cc-models = { path = "../../crates/models" }
+cc-store = { path = "../../crates/store" }
+tokio = { workspace = true, features = ["rt", "net", "time", "sync"] }
+
+[dev-dependencies]
+cc-egress = { path = "../../crates/egress", features = ["test-support"] }
+cc-keychain = { path = "../../crates/keychain", features = ["mock"] }
+cc-store = { path = "../../crates/store", features = ["test-support"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
