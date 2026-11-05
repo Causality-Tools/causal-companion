@@ -43,9 +43,18 @@ pub fn pool_role(role: cc_core::Role) -> Role {
 #[derive(Clone)]
 pub struct Routed {
     pub client: OllamaClient,
+    /// The host's id, such as `localhost-11434`.
     pub host: String,
+    /// The host's address as the person typed it, `host:port`, for the person's words.
+    pub address: String,
     pub model: String,
     pub abilities: Option<Abilities>,
+}
+
+/// A host's address for the person's words: the `host:port` of its base URL as they typed it.
+pub(crate) fn address_of(base_url: &str) -> String {
+    cc_egress::HostPort::from_url(base_url)
+        .map_or_else(|_| base_url.to_string(), |hp| hp.to_string())
 }
 
 impl Routed {
@@ -107,7 +116,7 @@ pub enum Joining {
 /// What joining the same events did: System One first, the chat model where it was unsure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JoinedEvents {
-    /// The System One model, and its host.
+    /// The System One model, and its host's address (`host:port`).
     pub model: String,
     pub host: String,
     pub judged: usize,
@@ -165,6 +174,7 @@ pub enum ExtractStep<'a> {
     Estimated {
         estimate: &'a Estimate,
         model: &'a str,
+        /// The host's address as the person typed it (`host:port`), never its id.
         host: &'a str,
     },
     /// A part of a document was extracted (or skipped, unchanged).
@@ -271,6 +281,7 @@ impl App {
                     Routed {
                         client: hosts.client(&config.id)?,
                         host: config.id.clone(),
+                        address: address_of(&config.base_url),
                         model,
                         abilities,
                     },
@@ -306,6 +317,7 @@ impl App {
         if let Some((host, model)) = found {
             system_one = Some(Routed {
                 client: hosts.client(&host)?,
+                address: address_of(&hosts.config(&host)?.base_url),
                 host,
                 model,
                 abilities: None,
@@ -353,7 +365,7 @@ impl App {
         progress(ExtractStep::Estimated {
             estimate: &estimate,
             model: &routed.model,
-            host: &routed.host,
+            host: &routed.address,
         });
         let client = routed.client.clone().for_project(Some(project.id.clone()));
         let model = routed.model.clone();
@@ -540,7 +552,7 @@ impl App {
             .map_err(graph_error)?;
         Ok(Joining::Ran(JoinedEvents {
             model: s1r.model.clone(),
-            host: s1r.host.clone(),
+            host: s1r.address.clone(),
             judged: r.judged,
             linked: r.linked.len(),
             unsure: r.unsure.len(),

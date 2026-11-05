@@ -75,7 +75,7 @@ fn turn_frame(f: Frame, routes: &Routes, used: &Mutex<Vec<AnswererView>>) -> Tur
                     used.push(AnswererView {
                         role: r.clone(),
                         model: rt.model.clone(),
-                        host: rt.host.clone(),
+                        host: rt.address.clone(),
                     });
                 }
             }
@@ -84,7 +84,7 @@ fn turn_frame(f: Frame, routes: &Routes, used: &Mutex<Vec<AnswererView>>) -> Tur
                 words,
                 role: role_words,
                 model: routed.map(|r| r.model.clone()),
-                host: routed.map(|r| r.host.clone()),
+                host: routed.map(|r| r.address.clone()),
             }
         }
         Frame::Token { effect, text } => TurnFrame::Token {

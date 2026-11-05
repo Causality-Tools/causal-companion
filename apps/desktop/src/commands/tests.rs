@@ -419,7 +419,7 @@ async fn mapping_goes_on_to_extract_the_map_and_says_what_it_added() {
             assert_eq!((*job, *total), (7, 11));
             assert!(
                 words.starts_with(
-                    "extracting the map: 11 documents to read, 11 model calls on qwen3.8:27b at "
+                    "extracting the map: 11 documents to read, 11 model calls on qwen3.8:27b at 127.0.0.1:"
                 ),
                 "{words}"
             );

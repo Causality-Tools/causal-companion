@@ -170,7 +170,8 @@ pub enum TurnFrame {
         step: u32,
         words: String,
         role: Option<String>,
-        /// The model that runs this step, and its host, when the step calls a model.
+        /// The model that runs this step, and its host's address (`host:port`), when the step calls
+        /// a model.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[specta(optional)]
         model: Option<String>,
@@ -276,6 +277,7 @@ pub struct ReadingView {
 pub struct AnswererView {
     pub role: String,
     pub model: String,
+    /// The host's address as the person typed it (`host:port`), never its id.
     pub host: String,
 }
 

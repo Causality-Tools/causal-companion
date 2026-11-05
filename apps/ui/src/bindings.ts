@@ -85,6 +85,7 @@ export type AnswerView_Serialize = {
 export type AnswererView = {
 	role: string,
 	model: string,
+	/**  The host's address as the person typed it (`host:port`), never its id. */
 	host: string,
 };
 
@@ -451,12 +452,18 @@ export type TurnFrame = TurnFrame_Serialize | TurnFrame_Deserialize;
 
 /**  One frame of a turn, sent over the turn's channel as it happens. */
 export type TurnFrame_Deserialize = { kind: "stepStarted"; step: number; words: string; role?: string | null; 
-/**  The model that runs this step, and its host, when the step calls a model. */
+/**
+ *  The model that runs this step, and its host's address (`host:port`), when the step calls
+ *  a model.
+ */
 model?: string | null; host?: string | null } | { kind: "token"; effect: number; text: string } | { kind: "toolCall"; effect: number; name: string; summary: string } | { kind: "approvalNeeded"; effect: number; tool: string; class: ApprovalClassView; words: string } | { kind: "verified"; verification: VerificationView } | { kind: "outcome"; ending: Ending; words: string };
 
 /**  One frame of a turn, sent over the turn's channel as it happens. */
 export type TurnFrame_Serialize = { kind: "stepStarted"; step: number; words: string; role: string | null; 
-/**  The model that runs this step, and its host, when the step calls a model. */
+/**
+ *  The model that runs this step, and its host's address (`host:port`), when the step calls
+ *  a model.
+ */
 model?: string; host?: string } | { kind: "token"; effect: number; text: string } | { kind: "toolCall"; effect: number; name: string; summary: string } | { kind: "approvalNeeded"; effect: number; tool: string; class: ApprovalClassView; words: string } | { kind: "verified"; verification: VerificationView } | { kind: "outcome"; ending: Ending; words: string };
 
 /**  The verifier's verdict, counted. */

@@ -568,7 +568,7 @@ async fn the_same_events_are_joined_by_system_one_first_and_said_in_words() {
     assert_eq!((j.linked, j.by_system_one, j.by_chat), (1, 1, 0));
     assert!(
         joined.words().starts_with(
-            "Same events joined: 1 linked and 0 left for you to decide, of 1 pairs judged; 1 decided by System One (tev1:4b at "
+            "Same events joined: 1 linked and 0 left for you to decide, of 1 pairs judged; 1 decided by System One (tev1:4b at 127.0.0.1:"
         ),
         "{}",
         joined.words()

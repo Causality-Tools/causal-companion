@@ -38,9 +38,12 @@ async fn an_answer_streams_its_steps_and_comes_back_with_numbered_sources_and_a_
     .expect("asked");
     let frames = frames.lock().expect("frames").clone();
 
-    assert!(frames.iter().any(|f| matches!(f,
-        TurnFrame::StepStarted { role: Some(r), model: Some(m), host: Some(_), .. }
-            if r == "planner and answerer" && m == "qwen3.8:27b")));
+    assert!(
+        frames.iter().any(|f| matches!(f,
+        TurnFrame::StepStarted { role: Some(r), model: Some(m), host: Some(h), .. }
+            if r == "planner and answerer" && m == "qwen3.8:27b" && h.starts_with("127.0.0.1:"))),
+        "a step names its host by the address the person typed, not its id"
+    );
     assert!(
         frames
             .iter()

@@ -370,7 +370,8 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
     );
     assert!(
         lines[17].starts_with(&format!(
-            "Extraction: 11 documents to read, 11 model calls on qwen3.8:27b at {id}: "
+            "Extraction: 11 documents to read, 11 model calls on qwen3.8:27b at 127.0.0.1:{}: ",
+            stub.host_port().port
         )),
         "{}",
         lines[17]
@@ -944,11 +945,11 @@ fn with_a_system_one_host_map_says_how_many_same_events_were_joined() {
     let r = harness(&["map", "Demo"], &kc, Some(&t));
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
     let last = r.out.lines().last().expect("a line");
-    let id = format!("127-0-0-1-{}", tev1.host_port().port);
+    let address = format!("127.0.0.1:{}", tev1.host_port().port);
     assert_eq!(
         last,
         format!(
-            "Same events joined: 0 linked and 0 left for you to decide, of 0 pairs judged; 0 decided by System One (tev1:4b at {id}), 0 by the chat model."
+            "Same events joined: 0 linked and 0 left for you to decide, of 0 pairs judged; 0 decided by System One (tev1:4b at {address}), 0 by the chat model."
         )
     );
 }
