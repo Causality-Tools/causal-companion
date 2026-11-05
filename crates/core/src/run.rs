@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use cc_catalogue::Catalogued;
 
 use crate::chat::History;
-use crate::delivery::{Delivery, Dropped, Verification, drop_unsupported, verify};
+use crate::delivery::{Delivery, Dropped, Verification, drop_unsupported, name_warnings, verify};
 use crate::effect::{
     Answer, Decision, Effect, EffectId, EffectResult, Failure, Frame, Meter, Operation, Question,
     Role, StepRecord, ToolClass, ToolOutput,
@@ -307,6 +307,10 @@ impl Reading {
 /// How a run ended.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one outcome a run, moved once; boxing the delivery would only add noise for its readers"
+)]
 pub enum Outcome {
     /// The delivery, holding only claims that stand; each claim the verifier dropped is listed in
     /// `dropped` and became a caveat. `cut_short` names the ceiling that stopped the repair round, if
@@ -526,6 +530,8 @@ pub struct Run {
     covered: std::collections::BTreeMap<u32, u32>,
     /// Whether a delivery that left a part without material was already sent back once.
     pushed_back: bool,
+    /// The text each handle was shown with, for the name check beside the verdict.
+    texts: std::collections::BTreeMap<Handle, String>,
     phase: Phase,
 }
 
@@ -555,9 +561,11 @@ impl Run {
         let limit = usize::try_from(input.limits.read_chars)
             .unwrap_or(usize::MAX)
             .max(1);
+        let mut texts = std::collections::BTreeMap::new();
         let (material, parts) = if total <= limit {
-            for (h, _, _) in &items {
+            for ((h, _, _), m) in items.iter().zip(&input.material) {
                 ledger.show(h.clone());
+                texts.insert(h.clone(), m.text.clone());
             }
             (items.into_iter().map(|(_, _, l)| l).collect(), Vec::new())
         } else {
@@ -576,6 +584,7 @@ impl Run {
             summary: None,
             covered: std::collections::BTreeMap::new(),
             pushed_back: false,
+            texts,
             input,
             book,
             ledger,
@@ -752,7 +761,8 @@ impl Run {
                 ceiling_words(c)
             ));
         }
-        let verification = verify(&kept, &self.ledger);
+        let mut verification = verify(&kept, &self.ledger);
+        verification.warnings = name_warnings(&kept, &self.texts);
         Outcome::Delivered {
             delivery: kept,
             verification,
@@ -1401,6 +1411,7 @@ impl Run {
                                 *self.covered.entry(part).or_insert(0) += count(output.shown.len());
                             }
                             let text = render_output(&mut self.book, &mut self.ledger, output);
+                            self.remember_lines(output, &text);
                             self.notes.push(format!("{}({args}):\n{text}", call.name));
                         }
                         Some(EffectResult::Failed { failure, .. }) => {
@@ -1416,6 +1427,30 @@ impl Run {
                 self.phase = Phase::Think;
             }
             other => self.phase = other,
+        }
+    }
+
+    fn remember(&mut self, h: &Handle, text: &str) {
+        let entry = self.texts.entry(h.clone()).or_default();
+        if !entry.is_empty() {
+            entry.push('\n');
+        }
+        entry.push_str(text);
+    }
+
+    /// Each line of a rendered tool output is remembered as text for every handle it names.
+    fn remember_lines(&mut self, output: &ToolOutput, text: &str) {
+        let handles: Vec<Handle> = output
+            .shown
+            .iter()
+            .filter_map(|s| self.book.handle_for(s.kind, &s.key).cloned())
+            .collect();
+        for line in text.lines() {
+            for h in &handles {
+                if names_token(line, h.as_str()) {
+                    self.remember(h, line.trim());
+                }
+            }
         }
     }
 
@@ -1447,6 +1482,9 @@ impl Run {
                 continue;
             }
             self.ledger.show_all(cites.iter().cloned());
+            for h in &cites {
+                self.remember(h, note.text.trim());
+            }
             let cited: Vec<&str> = cites.iter().map(Handle::as_str).collect();
             lines.push(format!("- {} [{}]", note.text.trim(), cited.join(", ")));
         }
@@ -1884,6 +1922,16 @@ fn cut_into_parts(items: Vec<(Handle, String, String)>, limit: usize) -> Vec<Par
         size += len;
     }
     parts
+}
+
+/// Whether `line` holds `token` as a whole word, so `E1` is not found in `E12`.
+fn names_token(line: &str, token: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    line.match_indices(token).any(|(at, _)| {
+        let before = line[..at].chars().next_back();
+        let after = line[at + token.len()..].chars().next();
+        !before.is_some_and(word) && !after.is_some_and(word)
+    })
 }
 
 /// What an approval card says: the tool, its exact arguments and why.

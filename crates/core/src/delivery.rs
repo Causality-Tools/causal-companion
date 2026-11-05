@@ -215,6 +215,115 @@ pub struct Verification {
     pub claims: Vec<ClaimCheck>,
     #[serde(default)]
     pub judged: Option<Vec<Judgement>>,
+    /// Deterministic warnings beside the verdict, such as a claim naming someone its sources never
+    /// mention. They never change `verified`.
+    #[serde(default)]
+    pub warnings: Vec<Warning>,
+}
+
+/// A warning about one claim, in plain words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Warning {
+    /// The claim's place in [`Delivery::claims`].
+    pub claim: usize,
+    pub words: String,
+}
+
+/// Words that start a sentence or join names but are not names themselves.
+const NOT_NAMES: &[&str] = &[
+    "the", "a", "an", "this", "that", "these", "those", "in", "on", "at", "by", "for", "of", "and",
+    "but", "or", "when", "after", "before", "because", "if", "it", "he", "she", "they", "we",
+    "his", "her", "their", "its", "as", "to", "from", "with", "then", "so",
+];
+
+/// Company endings dropped when matching a name.
+const ENDINGS: &[&str] = &["ltd", "limited", "inc", "plc", "llc"];
+
+/// The names a text mentions: runs of two or more capitalised words, leading joining words dropped.
+pub fn names_in(text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut run: Vec<String> = Vec::new();
+    let flush = |run: &mut Vec<String>, names: &mut Vec<String>| {
+        while run
+            .first()
+            .is_some_and(|w| NOT_NAMES.contains(&w.to_lowercase().as_str()))
+        {
+            run.remove(0);
+        }
+        if run.len() >= 2 {
+            let name = run.join(" ");
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        run.clear();
+    };
+    for raw in text.split_whitespace() {
+        let ends_phrase = raw.ends_with([',', '.', ';', ':', '!', '?', ')']);
+        let word = raw
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .trim_end_matches("'s")
+            .trim_end_matches("\u{2019}s");
+        let capitalised = word.chars().next().is_some_and(char::is_uppercase)
+            && word.chars().any(char::is_lowercase);
+        if capitalised {
+            run.push(word.to_string());
+        } else {
+            flush(&mut run, &mut names);
+        }
+        if ends_phrase {
+            flush(&mut run, &mut names);
+        }
+    }
+    flush(&mut run, &mut names);
+    names
+}
+
+/// Whether `text` mentions `name`: the whole name, or its last word (a surname), without a company
+/// ending.
+fn mentions(text: &str, name: &str) -> bool {
+    let text = text.to_lowercase();
+    let mut words: Vec<String> = name.split_whitespace().map(str::to_lowercase).collect();
+    while words.len() > 1 && words.last().is_some_and(|w| ENDINGS.contains(&w.as_str())) {
+        words.pop();
+    }
+    let whole = words.join(" ");
+    text.contains(&whole)
+        || words
+            .last()
+            .is_some_and(|last| last.len() >= 3 && text.contains(last.as_str()))
+}
+
+/// For each claim whose cited texts are known, warns about a name in the claim that none of them
+/// mentions. A claim citing nothing with known text is not judged.
+pub fn name_warnings(
+    delivery: &Delivery,
+    texts: &std::collections::BTreeMap<Handle, String>,
+) -> Vec<Warning> {
+    let mut warnings = Vec::new();
+    for (i, claim) in delivery.claims().iter().enumerate() {
+        let cited: Vec<&str> = claim
+            .cites
+            .iter()
+            .filter_map(|h| texts.get(h).map(String::as_str))
+            .collect();
+        if cited.is_empty() {
+            continue;
+        }
+        let joined = cited.join("\n");
+        for name in names_in(&claim.text) {
+            if !mentions(&joined, &name) {
+                warnings.push(Warning {
+                    claim: i,
+                    words: format!(
+                        "Claim {} names {name}, but none of the sources it cites mentions that name.",
+                        i + 1
+                    ),
+                });
+            }
+        }
+    }
+    warnings
 }
 
 impl Verification {
@@ -319,6 +428,7 @@ pub fn verify(delivery: &Delivery, ledger: &Ledger) -> Verification {
         verified: claims.iter().all(ClaimCheck::supported),
         claims,
         judged: None,
+        warnings: Vec::new(),
     }
 }
 
@@ -445,6 +555,46 @@ mod tests {
         assert!(judged.verified);
         assert_eq!(judged.claims, v.claims);
         assert_eq!(judged.judged.as_ref().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn names_are_runs_of_capitalised_words() {
+        assert_eq!(
+            names_in(
+                "Helen Okafor decided, at the Exhibition Steering Group, to wait for Brackwater Cases Ltd."
+            ),
+            [
+                "Helen Okafor",
+                "Exhibition Steering Group",
+                "Brackwater Cases Ltd"
+            ]
+        );
+        assert!(names_in("The delay began in March.").is_empty());
+        assert_eq!(names_in("The Lamp Room failed."), ["Lamp Room"]);
+    }
+
+    #[test]
+    fn a_claim_naming_someone_its_sources_never_mention_is_warned_about_not_dropped() {
+        let d = answer(vec![
+            claim("Helen Okafor decided to postpone.", &["ev_1"]),
+            claim("Aisha Brennan raised the risk.", &["ev_2"]),
+            claim("Ms Okafor confirmed it.", &["ev_3"]),
+            claim("Nobody knows who Jo Bloggs is.", &["ev_9"]),
+        ]);
+        let texts: std::collections::BTreeMap<Handle, String> = [
+            ("ev_1", "\"The decision to postpone was mine.\""),
+            ("ev_2", "Aisha Brennan, Collections Officer"),
+            ("ev_3", "Dr Okafor wrote to confirm."),
+        ]
+        .iter()
+        .map(|(h, t)| (Handle::parse(h), t.to_string()))
+        .collect();
+        let w = name_warnings(&d, &texts);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert_eq!(
+            w[0].words,
+            "Claim 1 names Helen Okafor, but none of the sources it cites mentions that name."
+        );
     }
 
     #[test]

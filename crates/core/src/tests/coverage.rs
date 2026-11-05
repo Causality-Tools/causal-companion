@@ -195,3 +195,36 @@ fn a_part_answered_only_by_a_dropped_claim_is_named_as_not_covered() {
     );
     assert!(c.iter().any(|w| w == "This answer does not cover part 2 of the question, who decided it: nothing the run read answers it."));
 }
+
+#[test]
+fn a_claim_naming_someone_its_cited_text_does_not_mention_is_warned_beside_verified() {
+    let mut i = input(2);
+    i.limits.plan = false;
+    let unnamed = |_: &str, _: &Value| ToolOutput {
+        text: "{0} 12-director-correction.md: \"The decision to postpone was mine.\"".into(),
+        shown: vec![shown(HandleKind::Evidence, "doc-12:352-385")],
+        meter: Meter::default(),
+    };
+    let call = r#"{"step":"call_tools","calls":[{"name":"resolve","args":{"name":"decision"},"why":"who decided"}]}"#;
+    let answer = r#"{"step":"final_answer","claims":[{"text":"Helen Okafor made the decision to postpone.","cites":["ev_1"]}],"caveats":[]}"#;
+    let log = drive_with(i, &[call, answer], unnamed);
+    let Some(Outcome::Delivered {
+        verification,
+        delivery,
+        ..
+    }) = &log.outcome
+    else {
+        panic!("expected a delivery, got {:?}", log.outcome);
+    };
+    assert!(verification.verified, "a warning never changes verified");
+    assert_eq!(delivery.claims().len(), 1, "and never drops the claim");
+    assert_eq!(
+        verification.warnings,
+        [Warning {
+            claim: 0,
+            words:
+                "Claim 1 names Helen Okafor, but none of the sources it cites mentions that name."
+                    .into()
+        }]
+    );
+}

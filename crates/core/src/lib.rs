@@ -21,7 +21,8 @@ mod turn;
 pub use chat::{Chat, ChatTurn, History, PastTurn};
 pub use delivery::{
     Claim, ClaimCheck, Delivery, DraftSection, Dropped, Judgement, Problem, Unsupported,
-    Verification, drop_unsupported, final_answer_schema, final_document_schema, verify,
+    Verification, Warning, drop_unsupported, final_answer_schema, final_document_schema,
+    name_warnings, names_in, verify,
 };
 pub use effect::{
     Answer, Decision, Effect, EffectId, EffectResult, Ending, Failure, Frame, Meter, ModelReply,
