@@ -332,7 +332,7 @@ fn an_in_app_model_is_offered_and_downloads_only_with_a_yes() {
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
     let lines: Vec<&str> = r.out.lines().collect();
     assert!(
-        lines[0].starts_with("qwen3-embedding-0.6b-fp16  Qwen3-Embedding-0.6B (fp16), 1.2 GB: Compares your documents by meaning"),
+        lines[0].starts_with("qwen3-embedding-0.6b-qdrant  Qwen3-Embedding-0.6B (fp32, Qdrant's export), 2.4 GB: Compares your documents by meaning"),
         "{}",
         lines[0]
     );
@@ -343,18 +343,19 @@ fn an_in_app_model_is_offered_and_downloads_only_with_a_yes() {
     );
     assert_eq!(
         lines[2],
-        "  Not downloaded: `harness model get qwen3-embedding-0.6b-fp16 --yes` to download it."
+        "  Not downloaded: `harness model get qwen3-embedding-0.6b-qdrant --yes` to download it."
     );
 
     let r = harness(
-        &["model", "get", "qwen3-embedding-0.6b-fp16"],
+        &["model", "get", "qwen3-embedding-0.6b-qdrant"],
         &kc,
         Some(&t),
     );
     assert_eq!(r.code, EXIT_FAILED);
     assert!(
-        r.err
-            .contains("Downloading Qwen3-Embedding-0.6B (fp16) needs your yes: it is 1.2 GB."),
+        r.err.contains(
+            "Downloading Qwen3-Embedding-0.6B (fp32, Qdrant's export) needs your yes: it is 2.4 GB."
+        ),
         "{}",
         r.err
     );
@@ -452,7 +453,7 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
     );
     assert_eq!(
         lines[17],
-        "Search by meaning waits for its model: `harness model get qwen3-embedding-0.6b-fp16 --yes` downloads it."
+        "Search by meaning waits for its model: `harness model get qwen3-embedding-0.6b-qdrant --yes` downloads it."
     );
     assert!(
         lines[18].starts_with(&format!(

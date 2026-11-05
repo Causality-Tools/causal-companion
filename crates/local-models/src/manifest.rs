@@ -79,3 +79,41 @@ pub const QWEN3_EMBEDDING_0_6B_FP16: ModelManifest = ModelManifest {
         query_prompt: "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:",
     }),
 };
+
+/// Qwen3-Embedding-0.6B at fp32, as Qdrant exported it to ONNX for FastEmbed: an embedding graph with
+/// no cache inputs, so Core ML may take it where it refuses the onnx-community export's. Pooling and
+/// normalising are the app's, as for the fp16 model. Revision `af95f2c` of 18 August 2026.
+pub const QWEN3_EMBEDDING_0_6B_QDRANT: ModelManifest = ModelManifest {
+    id: "qwen3-embedding-0.6b-qdrant",
+    name: "Qwen3-Embedding-0.6B (fp32, Qdrant's export)",
+    purpose: "Compares your documents by meaning on this computer, so search finds what words alone miss.",
+    licence: "Apache-2.0",
+    licence_limits: None,
+    source: "https://huggingface.co/Qdrant/Qwen3-Embedding-0.6B-onnx/resolve/af95f2c416ffe9379369ad64f9113e865db6112c",
+    files: &[
+        ModelFile {
+            path: "tokenizer.json",
+            size: 11_423_705,
+            sha256: "def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a",
+        },
+        ModelFile {
+            path: "onnx/model.onnx",
+            size: 4_031_521,
+            sha256: "754d6ba1c7a323d7b3af0d85b8268f8b716b0cd362ce73295e0f71d3dd831639",
+        },
+        ModelFile {
+            path: "onnx/model.onnx_data",
+            size: 2_383_106_048,
+            sha256: "15d02a315e3b95296700c73d72a436e79facf4e17d919345bed730e98433bcb4",
+        },
+    ],
+    embed: Some(EmbedSpec {
+        graph: "onnx/model.onnx",
+        tokenizer: "tokenizer.json",
+        output: "last_hidden_state",
+        pooling: Pooling::Last,
+        dimensions: 1024,
+        max_tokens: 8192,
+        query_prompt: "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:",
+    }),
+};

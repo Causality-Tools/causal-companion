@@ -123,9 +123,7 @@ impl Embedder {
         let graph = link_external_data(manifest, models, &graph)?;
         // The device is chosen here, never left to the runtime: left to choose, it registers Core ML
         // on every Mac, which takes a graph's nodes over unasked.
-        let env = ort::init()
-            .build()
-            .map_err(|e| failed("the runtime did not start", e))?;
+        let env = environment()?;
         let builder = Session::builder(&env).map_err(|e| failed("the model did not load", e))?;
         let builder = match device {
             Device::Cpu => builder
@@ -357,6 +355,22 @@ fn link_external_data(
         }
     }
     Ok(linked_graph)
+}
+
+/// ONNX Runtime's one environment, made the first time a model loads and kept for the process: the
+/// runtime refuses a second, so every model after the first shares it.
+fn environment() -> Result<ort::environment::Environment, LocalModelsError> {
+    static ENV: std::sync::Mutex<Option<ort::environment::Environment>> =
+        std::sync::Mutex::new(None);
+    let mut env = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(e) = env.as_ref() {
+        return Ok(e.clone());
+    }
+    let made = ort::init()
+        .build()
+        .map_err(|e| failed("the runtime did not start", e))?;
+    *env = Some(made.clone());
+    Ok(made)
 }
 
 /// One text's token states, `hidden` wide, pooled to one vector.

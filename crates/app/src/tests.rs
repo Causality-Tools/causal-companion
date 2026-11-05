@@ -1168,8 +1168,8 @@ async fn an_in_app_model_is_offered_named_sized_and_licensed_and_needs_a_yes() {
     let offered = app.models_offered();
     assert_eq!(offered.len(), 1);
     let m = &offered[0];
-    assert_eq!(m.id, "qwen3-embedding-0.6b-fp16");
-    assert_eq!(size_words(m.size), "1.2 GB");
+    assert_eq!(m.id, "qwen3-embedding-0.6b-qdrant");
+    assert_eq!(size_words(m.size), "2.4 GB");
     assert!(m.licence.starts_with("Apache-2.0"));
     assert!(!m.here);
 
@@ -1179,11 +1179,11 @@ async fn an_in_app_model_is_offered_named_sized_and_licensed_and_needs_a_yes() {
         .expect_err("no yes");
     assert_eq!(
         e.entry().message,
-        "Downloading Qwen3-Embedding-0.6B (fp16) needs your yes: it is 1.2 GB."
+        "Downloading Qwen3-Embedding-0.6B (fp32, Qdrant's export) needs your yes: it is 2.4 GB."
     );
     assert_eq!(
         e.entry().next_step,
-        "Run harness model get qwen3-embedding-0.6b-fp16 --yes to agree."
+        "Run harness model get qwen3-embedding-0.6b-qdrant --yes to agree."
     );
     let e = app
         .download_model("nothing", true, |_, _, _| {}, &|| false)

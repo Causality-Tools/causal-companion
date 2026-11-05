@@ -3,7 +3,7 @@
 
 use crate::{App, AppError, Embedding, Result};
 use cc_catalogue::{Catalogued, Entry};
-use cc_local_models::{Device, Embedder, Kind, QWEN3_EMBEDDING_0_6B_FP16 as MODEL};
+use cc_local_models::{Device, Embedder, Kind, QWEN3_EMBEDDING_0_6B_QDRANT as MODEL};
 use cc_store::ProjectEntry;
 use std::path::Path;
 

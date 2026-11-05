@@ -719,7 +719,9 @@ pub struct ModelOffer {
 }
 
 /// The in-app models the app offers.
-const OFFERED: &[cc_local_models::ModelManifest] = &[cc_local_models::QWEN3_EMBEDDING_0_6B_FP16];
+/// Qwen3-Embedding at fp32 in Qdrant's export: on the CPU it embeds in a third of the fp16 export's time
+/// with the same vectors, and Core ML ran either slower or not at all (5 November 2026).
+const OFFERED: &[cc_local_models::ModelManifest] = &[cc_local_models::QWEN3_EMBEDDING_0_6B_QDRANT];
 
 /// A size in the person's words: "1.2 GB", "11 MB", "583 KB".
 pub fn size_words(bytes: u64) -> String {

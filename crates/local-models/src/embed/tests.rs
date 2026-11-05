@@ -2,7 +2,7 @@
 //! downloaded model, Qwen3-Embedding itself.
 
 use super::*;
-use crate::QWEN3_EMBEDDING_0_6B_FP16;
+use crate::{ModelManifest, QWEN3_EMBEDDING_0_6B_FP16, QWEN3_EMBEDDING_0_6B_QDRANT};
 
 #[test]
 fn pooling_reads_only_the_attended_tokens() {
@@ -35,8 +35,11 @@ fn live_qwen3_embedding_ranks_the_passage_that_answers_first() {
         Ok("coreml") => Device::CoreMl,
         _ => Device::Cpu,
     };
-    let mut e =
-        Embedder::load(&QWEN3_EMBEDDING_0_6B_FP16, Path::new(&dir), 4, device).expect("loaded");
+    let model: &ModelManifest = match std::env::var("CC_EMBED_MODEL").as_deref() {
+        Ok("qdrant") => &QWEN3_EMBEDDING_0_6B_QDRANT,
+        _ => &QWEN3_EMBEDDING_0_6B_FP16,
+    };
+    let mut e = Embedder::load(model, Path::new(&dir), 4, device).expect("loaded");
     let loaded = started.elapsed();
     let docs: Vec<String> = [
         "The opening of the exhibition was postponed to May because the display cases were late.",
@@ -78,13 +81,11 @@ fn live_qwen3_embedding_ranks_the_passage_that_answers_first() {
         passages[0].len()
     );
 
-    // Another device must give the CPU's vectors, near enough to search the same.
-    if device != Device::Cpu {
-        let mut cpu = Embedder::load(&QWEN3_EMBEDDING_0_6B_FP16, Path::new(&dir), 4, Device::Cpu)
-            .expect("cpu");
-        let on_cpu = cpu.embed(&docs, Kind::Document).expect("cpu documents");
-        let agree: Vec<f32> = d.iter().zip(&on_cpu).map(|(a, b)| dot(a, b)).collect();
-        eprintln!("{device:?} against the CPU: cosine {agree:?}");
-        assert!(agree.iter().all(|c| *c >= 0.99), "{agree:?}");
-    }
+    // A second model in the same process (the runtime allows one environment), on the CPU, must
+    // give this device's vectors, near enough to search the same.
+    let mut cpu = Embedder::load(model, Path::new(&dir), 4, Device::Cpu).expect("a second load");
+    let on_cpu = cpu.embed(&docs, Kind::Document).expect("cpu documents");
+    let agree: Vec<f32> = d.iter().zip(&on_cpu).map(|(a, b)| dot(a, b)).collect();
+    eprintln!("{device:?} against the CPU: cosine {agree:?}");
+    assert!(agree.iter().all(|c| *c >= 0.99), "{agree:?}");
 }
