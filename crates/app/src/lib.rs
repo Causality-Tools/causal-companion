@@ -14,7 +14,7 @@ use cc_catalogue::{Catalogued, Entry};
 use cc_egress::{EgressConfig, EgressError, Gateway, HostPort, JsonlFileSink, OutboundLog};
 use cc_ingest::{Caps, IngestError, MapReport, Progress};
 use cc_keychain::{DataDirState, Keychain, KeychainError};
-use cc_models::{Abilities, HostView, Hosts, ModelsError, Role, plain_http_risk};
+use cc_models::{Abilities, HostView, Hosts, ModelsError, Role};
 use cc_store::{
     DataDir, Key, Migrations, PersonStore, ProjectEntry, ProjectStore, StoreError, Val,
 };
@@ -265,14 +265,15 @@ pub enum Transport {
 }
 
 impl Transport {
-    fn of(url: &str) -> Result<Self> {
+    /// How calls reach `url`, judged by where its name resolves, not by the name alone.
+    async fn of(url: &str) -> Result<Self> {
         if url.trim().to_ascii_lowercase().starts_with("https://") {
             return Ok(Transport::Https);
         }
         if HostPort::from_url(url)?.is_loopback() {
             return Ok(Transport::ThisMachine);
         }
-        Ok(match plain_http_risk(url)? {
+        Ok(match cc_models::plain_http_risk_resolved(url).await? {
             None => Transport::PrivateNetwork,
             Some(_) => Transport::PlainHttpAccepted,
         })
@@ -285,6 +286,9 @@ pub struct HostReport {
     pub id: String,
     pub base_url: String,
     pub transport: Transport,
+    /// Whether the person trusts it with Private projects: only then do Private projects' map,
+    /// questions and answers go to it. Hosts on this computer are trusted when added.
+    pub trusted_for_private: bool,
     /// Its Ollama version, when it answered.
     pub version: Option<String>,
     pub models: Vec<ModelReport>,
@@ -473,7 +477,8 @@ impl App {
             models.push(report);
         }
         Ok(HostReport {
-            transport: Transport::of(&view.base_url)?,
+            transport: Transport::of(&view.base_url).await?,
+            trusted_for_private: view.trusted_for_private,
             id: view.id,
             base_url: view.base_url,
             version: view.version,
@@ -491,6 +496,11 @@ impl App {
             out.push(self.report(&hosts, view).await?);
         }
         Ok(out)
+    }
+
+    /// Marks whether a host is trusted with Private projects (the person's choice, kept with it).
+    pub fn set_host_trust(&self, id: &str, trusted: bool) -> Result<()> {
+        Ok(self.hosts()?.set_trusted(id, trusted)?)
     }
 
     async fn report(&self, hosts: &Hosts<'_>, view: HostView) -> Result<HostReport> {
@@ -511,7 +521,8 @@ impl App {
             models.push(r);
         }
         Ok(HostReport {
-            transport: Transport::of(&view.base_url)?,
+            transport: Transport::of(&view.base_url).await?,
+            trusted_for_private: view.trusted_for_private,
             id: view.id,
             base_url: view.base_url,
             version: view.version,

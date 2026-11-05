@@ -30,6 +30,11 @@ export const commands = {
 	listHosts: () => typedError<HostView[], Failure>(__TAURI_INVOKE("list_hosts")),
 	/**  Adds a model host and measures its chat models; plain HTTP off a private network needs the person's yes. */
 	addHost: (url: string, acceptPlainHttp: boolean) => typedError<HostView, Failure>(__TAURI_INVOKE("add_host", { url, acceptPlainHttp })),
+	/**
+	 *  Marks whether a host is trusted with Private projects (only a trusted host reads them); returns the
+	 *  hosts again.
+	 */
+	setHostTrust: (id: string, trusted: boolean) => typedError<HostView[], Failure>(__TAURI_INVOKE("set_host_trust", { id, trusted })),
 	/**  Part of a project's graph, around a node or over its dated nodes, each edge with its reason and spans. */
 	graphSlice: (project: string, around: string | null, limit: number) => typedError<GraphSlice_Serialize, Failure>(__TAURI_INVOKE("graph_slice", { project, around, limit })),
 	/**  The project's Codex as folders of pages, each marked when out of date. */

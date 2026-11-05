@@ -841,3 +841,57 @@ fn eval_refuses_a_key_it_cannot_read_in_plain_words() {
         )
     );
 }
+
+#[test]
+fn a_host_not_trusted_with_private_projects_is_refused_with_the_command_that_trusts_it() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    script_probe(&stub);
+    let t = TempDir::new("trust");
+    let kc = MockKeychain::new();
+    let id = format!("127-0-0-1-{}", stub.host_port().port);
+    let r = harness(&["host", "add", &stub.url()], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let folder = demo_folder();
+    let r = harness(
+        &["project", "new", "Demo", "--folder", &folder],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+
+    let r = harness(&["host", "trust", &id, "--off"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        format!("{id} is no longer trusted with Private projects: they will not be sent to it.\n")
+    );
+    let r = harness(&["host", "list"], &kc, Some(&t));
+    assert!(
+        r.out.contains(&format!(
+            "\n  not trusted with Private projects: `harness host trust {id}` to use it with them\n"
+        )),
+        "{}",
+        r.out
+    );
+    let r = harness(&["host", "list", "--json"], &kc, Some(&t));
+    assert_eq!(json_lines(&r.out)[0]["trusted_for_private"], false);
+
+    let r = harness(&["ask", "Demo", "Who decided?"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.err
+            .contains("No model host is trusted with Private projects.\n"),
+        "{}",
+        r.err
+    );
+    assert!(
+        r.err.contains("`harness host trust <id>`") && r.err.contains("--trust-private"),
+        "{}",
+        r.err
+    );
+
+    let r = harness(&["host", "trust", &id], &kc, Some(&t));
+    assert_eq!(r.out, format!("{id} is trusted with Private projects.\n"));
+    let r = harness(&["host", "list", "--json"], &kc, Some(&t));
+    assert_eq!(json_lines(&r.out)[0]["trusted_for_private"], true);
+}

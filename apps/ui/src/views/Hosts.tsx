@@ -26,6 +26,14 @@ export function Hosts() {
   };
   useEffect(load, []);
 
+  // Only a host the person trusts reads Private projects; the core keeps the choice with the host.
+  const trust = (id: string, on: boolean) => {
+    commands
+      .setHostTrust(id, on)
+      .then((r) => (r.status === "ok" ? setHosts(r.data) : setListFailure(r.error)))
+      .catch((e: unknown) => setListFailure(notAnswering("The host's trust could not be changed", e)));
+  };
+
   const add = (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
@@ -52,7 +60,10 @@ export function Hosts() {
           <li key={h.id} className="host">
             <span className="host-url">{h.baseUrl}</span>
             <span className={h.reachable ? "host-state" : "host-state failed"}>{h.reachable ? "Answering" : "Not answering"}</span>
-            {h.trustedForPrivate ? <span className="muted">Trusted with Private projects</span> : null}
+            <label className="host-trust">
+              <input type="checkbox" checked={h.trustedForPrivate} onChange={(e) => trust(h.id, e.target.checked)} />
+              Trust with Private projects
+            </label>
             {h.models.length === 0 ? <span className="muted">No models found</span> : null}
             <ul className="host-models">
               {h.models.map((m) => (

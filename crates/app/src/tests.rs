@@ -187,13 +187,8 @@ async fn adding_a_host_measures_its_chat_models_and_names_the_rest() {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
     script_probe(&stub);
     let t = TempDir::new("app-host").expect("temp");
-    let app = App::open(
-        t.path().join("data"),
-        &MockKeychain::new(),
-        IfMissing::Create,
-        HOLDER,
-    )
-    .expect("open");
+    let kc = MockKeychain::new();
+    let app = App::open(t.path().join("data"), &kc, IfMissing::Create, HOLDER).expect("open");
 
     let mut steps = Vec::new();
     let r = app
@@ -222,7 +217,13 @@ async fn adding_a_host_measures_its_chat_models_and_names_the_rest() {
 
     let log = JsonlFileSink::read_all(app.data_dir().root().join(OUTBOUND_LOG)).expect("log");
     assert!(!log.is_empty(), "every call is in the outbound log");
-    cc_egress::verify_chain(&log).expect("an unbroken chain");
+    let keys = cc_keychain::unlock(&kc, cc_keychain::DataDirState::HasData).expect("keys");
+    cc_egress::verify_chain_keyed(&log, &log_key(keys.data_key.as_bytes()))
+        .expect("an unbroken chain, each link under the log's key");
+    assert!(
+        r.trusted_for_private,
+        "a host on this computer is trusted when added"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -684,4 +685,62 @@ async fn an_asking_tool_needs_a_valid_approval_and_runs_once_on_it() {
         )
         .unwrap_err();
     assert_eq!(e, cc_approvals::ApprovalError::BadSignature);
+}
+
+// ---- Private projects use only hosts trusted with them ----
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_private_project_is_refused_an_untrusted_host_until_the_person_trusts_it() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let t = TempDir::new("app-trust").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let host = app
+        .add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    app.new_project("Demo", &demo_folder()).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+
+    app.set_host_trust(&host.id, false).expect("untrusted");
+    assert!(!app.list_hosts().await.expect("hosts")[0].trusted_for_private);
+    let routes = app.routes().await.expect("routes");
+    assert!(routes.get(Role::Planner).is_none());
+    let e = app
+        .ask(
+            &entry,
+            "Who decided?",
+            &routes,
+            |_| {},
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect_err("refused");
+    assert_eq!(e.entry().problem, "models/no-trusted-host");
+    assert!(
+        e.entry()
+            .message
+            .starts_with("No model host is trusted with Private projects"),
+        "{}",
+        e.entry().message
+    );
+    let x = app
+        .extract(&entry, &routes, |_| {})
+        .await
+        .expect_err("extraction refused too");
+    assert_eq!(x.entry().problem, "models/no-trusted-host");
+
+    app.set_host_trust(&host.id, true).expect("trusted");
+    let routes = app.routes().await.expect("routes");
+    assert_eq!(
+        routes.get(Role::Planner).map(|r| r.model.as_str()),
+        Some("qwen3.8:27b")
+    );
 }

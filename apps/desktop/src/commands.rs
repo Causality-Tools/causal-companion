@@ -3,7 +3,7 @@
 
 use crate::core::{Core, Reader};
 use crate::jobs;
-use cc_app::{App, AppError, ExtractStep, Extraction, HostReport, ModelKind, Transport};
+use cc_app::{App, AppError, ExtractStep, Extraction, HostReport, ModelKind};
 use cc_catalogue::{Catalogued, Entry};
 use cc_codex::{Block, Codex};
 use cc_graph::{EvidenceOf, Graph, NodeId, TimelineQuery};
@@ -312,8 +312,8 @@ pub async fn map_project(
 fn host_view(r: HostReport) -> HostView {
     HostView {
         reachable: r.problem.is_none(),
-        // Private data goes only over HTTPS, to this machine, or across a private network.
-        trusted_for_private: r.transport != Transport::PlainHttpAccepted,
+        // The person's own choice, kept with the host: only a trusted host reads Private projects.
+        trusted_for_private: r.trusted_for_private,
         id: r.id,
         base_url: r.base_url,
         models: r
@@ -356,6 +356,20 @@ fn host_view(r: HostReport) -> HostView {
 /// Every saved host with its models and what each was measured to do.
 pub async fn list_hosts(core: &Core) -> Result<Vec<HostView>, Failure> {
     core.call(|app, rt| {
+        let reports = rt.block_on(app.list_hosts()).map_err(fail)?;
+        Ok(reports.into_iter().map(host_view).collect())
+    })
+    .await
+}
+
+/// Marks whether a host is trusted with Private projects, and lists the hosts again.
+pub async fn set_host_trust(
+    core: &Core,
+    id: String,
+    trusted: bool,
+) -> Result<Vec<HostView>, Failure> {
+    core.call(move |app, rt| {
+        app.set_host_trust(&id, trusted).map_err(fail)?;
         let reports = rt.block_on(app.list_hosts()).map_err(fail)?;
         Ok(reports.into_iter().map(host_view).collect())
     })

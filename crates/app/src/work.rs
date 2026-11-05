@@ -13,8 +13,8 @@ use cc_extract::{Estimate, ExtractReport};
 use cc_graph::{DEFAULT_LINE, DEFAULT_PAIR_CAP, EvidenceOf, Graph, Judgement, NodeId, Ontology};
 use cc_host::{Cancel, Host, ModelCall, Performer, TokenSink};
 use cc_models::{
-    Abilities, Answer, ChatFrame, ChatMessage, ChatRequest, DecisionModel, ModelsError,
-    OllamaClient, OllamaSystemOne, Role,
+    Abilities, Answer, ChatFrame, ChatMessage, ChatRequest, DecisionModel, HostView, ModelsError,
+    OllamaClient, OllamaSystemOne, Role, Sensitivity,
 };
 use cc_store::{ProjectEntry, ProjectStore, Val};
 use cc_tools::{ToolCall, ToolResult};
@@ -62,11 +62,23 @@ impl Routed {
 pub struct Routes {
     roles: BTreeMap<Role, Routed>,
     system_one: Option<Routed>,
+    /// Roles a model fits, but only on hosts not trusted with Private projects.
+    untrusted: std::collections::BTreeSet<Role>,
 }
 
 impl Routes {
     pub fn get(&self, role: Role) -> Option<&Routed> {
         self.roles.get(&role)
+    }
+
+    /// Why a role has no model for a Private project: none is trusted with it (when a model fits on
+    /// an untrusted host), or none fits at all.
+    pub fn missing(&self, role: Role) -> ModelsError {
+        if self.untrusted.contains(&role) {
+            ModelsError::NoTrustedHost { role }
+        } else {
+            ModelsError::NoModelForRole { role }
+        }
     }
 
     /// The System One decision model: `tev1:4b` by name first, otherwise any decision model a host
@@ -235,8 +247,19 @@ impl App {
         let pool = hosts.pool()?;
         let views = hosts.list().await?;
         let mut routes = BTreeMap::new();
+        let mut untrusted = std::collections::BTreeSet::new();
+        // Every project counts as Private until levels are set per project: the extractor, the
+        // answerer and System One read its documents, so only hosts trusted with Private are used.
         for role in Role::ALL {
-            if let Some((config, model)) = pool.route(role) {
+            let (config, model) = match pool.route_for(role, Sensitivity::Private) {
+                Ok(found) => found,
+                Err(ModelsError::NoTrustedHost { .. }) => {
+                    untrusted.insert(role);
+                    continue;
+                }
+                Err(_) => continue,
+            };
+            {
                 let abilities = views
                     .iter()
                     .filter(|v| v.id == config.id)
@@ -255,7 +278,8 @@ impl App {
             }
         }
         let mut system_one = None;
-        let preferred = views.iter().find_map(|v| {
+        let trusted: Vec<&HostView> = views.iter().filter(|v| v.trusted_for_private).collect();
+        let preferred = trusted.iter().find_map(|v| {
             v.models
                 .iter()
                 .find(|m| m.name == SYSTEM_ONE_MODEL)
@@ -265,7 +289,7 @@ impl App {
             Some(found) => Some(found),
             None => {
                 let mut found = None;
-                'hosts: for v in views.iter().filter(|v| v.problem.is_none()) {
+                'hosts: for v in trusted.iter().filter(|v| v.problem.is_none()) {
                     let client = hosts.client(&v.id)?;
                     for m in v.models.iter().filter(|m| may_decide(&m.name)) {
                         if let Ok(d) = client.show(&m.name).await
@@ -290,6 +314,7 @@ impl App {
         Ok(Routes {
             roles: routes,
             system_one,
+            untrusted,
         })
     }
 
@@ -317,7 +342,10 @@ impl App {
         stop: &dyn Fn() -> bool,
     ) -> Result<Extraction> {
         let Some(routed) = routes.get(Role::Extractor) else {
-            return Ok(Extraction::NoChatModel);
+            return match routes.missing(Role::Extractor) {
+                e @ ModelsError::NoTrustedHost { .. } => Err(e.into()),
+                _ => Ok(Extraction::NoChatModel),
+            };
         };
         let store = self.open_project(&project.id)?;
         let ontology = Ontology::base();
@@ -529,10 +557,7 @@ impl App {
         cancel: &Cancel,
     ) -> Result<Asked> {
         if routes.get(Role::Planner).is_none() {
-            return Err(ModelsError::NoModelForRole {
-                role: Role::Planner,
-            }
-            .into());
+            return Err(routes.missing(Role::Planner).into());
         }
         let store = self.open_project(&project.id)?;
         store.migrate(crate::MIGRATIONS)?;

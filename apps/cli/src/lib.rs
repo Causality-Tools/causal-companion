@@ -141,9 +141,21 @@ enum HostAction {
         /// Add a plain-HTTP host the app cannot place on your private network.
         #[arg(long)]
         accept_plain_http: bool,
+        /// Trust it with Private projects: only a trusted host reads them (one on this computer is
+        /// trusted when added).
+        #[arg(long)]
+        trust_private: bool,
     },
     /// List the hosts, their models and what each measured.
     List,
+    /// Trust a host with Private projects, or with --off stop trusting it.
+    Trust {
+        /// The host's id, as `harness host list` shows it.
+        id: String,
+        /// Stop trusting it.
+        #[arg(long)]
+        off: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -273,6 +285,15 @@ impl Catalogued for HarnessError {
                     "Add it only if it is on a network you trust, such as Tailscale or your own LAN: run the command again with --accept-plain-http.",
                 )
             }
+            // The command's own way to trust a host with Private projects.
+            HarnessError::App(AppError::Models(e @ ModelsError::NoTrustedHost { .. })) => {
+                let entry = e.entry();
+                Entry::new(
+                    entry.problem,
+                    entry.message,
+                    "Trust a host you control with them: run `harness host trust <id>` (ids are in `harness host list`), or add one with `harness host add <address> --trust-private`.",
+                )
+            }
             HarnessError::App(e) => e.entry(),
         }
     }
@@ -312,8 +333,14 @@ enum Line {
         id: String,
         address: String,
         transport: Transport,
+        trusted_for_private: bool,
         version: Option<String>,
         problem: Option<String>,
+    },
+    /// A host's trust with Private projects, changed.
+    Trust {
+        id: String,
+        trusted_for_private: bool,
     },
     Model {
         host: String,
@@ -497,6 +524,7 @@ impl Line {
                 id,
                 address,
                 transport,
+                trusted_for_private,
                 version,
                 problem,
             } => {
@@ -506,12 +534,26 @@ impl Line {
                     Transport::PrivateNetwork => "plain HTTP on your private network",
                     Transport::PlainHttpAccepted => "plain HTTP, accepted",
                 };
-                match (version, problem) {
+                let line = match (version, problem) {
                     (_, Some(p)) => format!("{id}  {address}  ({how})  not answering: {p}"),
                     (Some(v), None) => format!("{id}  {address}  ({how})  Ollama {v}"),
                     (None, None) => format!("{id}  {address}  ({how})"),
+                };
+                if *trusted_for_private {
+                    line
+                } else {
+                    format!(
+                        "{line}\n  not trusted with Private projects: `harness host trust {id}` to use it with them"
+                    )
                 }
             }
+            Line::Trust {
+                id,
+                trusted_for_private: true,
+            } => format!("{id} is trusted with Private projects."),
+            Line::Trust { id, .. } => format!(
+                "{id} is no longer trusted with Private projects: they will not be sent to it."
+            ),
             Line::Model {
                 name,
                 model_kind,
@@ -1030,6 +1072,7 @@ fn perform(
                 HostAction::Add {
                     url,
                     accept_plain_http,
+                    trust_private,
                 },
         } => {
             let address = url.trim().trim_end_matches('/').to_string();
@@ -1043,7 +1086,21 @@ fn perform(
                     model: model.to_string(),
                 }),
             }))??;
+            let mut report = report;
+            if *trust_private && !report.trusted_for_private {
+                app.set_host_trust(&report.id, true)?;
+                report.trusted_for_private = true;
+            }
             say_host(&report, say);
+        }
+        Action::Host {
+            action: HostAction::Trust { id, off },
+        } => {
+            app.set_host_trust(id, !off)?;
+            say(Line::Trust {
+                id: id.clone(),
+                trusted_for_private: !off,
+            });
         }
         Action::Host {
             action: HostAction::List,
@@ -1417,6 +1474,7 @@ fn say_host(h: &HostReport, say: &mut dyn FnMut(Line)) {
         id: h.id.clone(),
         address: h.base_url.clone(),
         transport: h.transport,
+        trusted_for_private: h.trusted_for_private,
         version: h.version.clone(),
         problem: h.problem.clone(),
     });

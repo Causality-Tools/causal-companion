@@ -276,3 +276,50 @@ async fn system_one_s_shadow_route_shows_in_how_the_answer_was_made() {
     assert_eq!(sent["model"], "tev1:4b");
     assert_eq!(sent["questions"]["q"]["type"], "choice");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_untrusted_host_is_refused_for_a_private_project_in_words_that_say_what_to_do() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("ask-trust").expect("temp");
+    let core = core(&t);
+    let (project, _) = mapped_with_a_model(&core, &stub).await;
+    let host = crate::commands::list_hosts(&core)
+        .await
+        .expect("hosts")
+        .remove(0);
+    assert!(
+        host.trusted_for_private,
+        "a host on this computer is trusted when added"
+    );
+
+    let hosts = crate::commands::set_host_trust(&core, host.id.clone(), false)
+        .await
+        .expect("untrusted");
+    assert!(
+        !hosts[0].trusted_for_private,
+        "the stored choice is what the window shows"
+    );
+    let e = ask(
+        &core,
+        project.clone(),
+        "Who decided?".into(),
+        Cancel::new(),
+        |_| {},
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.problem, "models/no-trusted-host");
+    assert_eq!(e.message, "No model host is trusted with Private projects.");
+    assert!(e.next_step.contains("Model hosts"), "{}", e.next_step);
+
+    crate::commands::set_host_trust(&core, host.id, true)
+        .await
+        .expect("trusted again");
+    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let asked = ask(&core, project, "Who decided?".into(), Cancel::new(), |_| {})
+        .await
+        .expect("asked");
+    assert_eq!(asked.ending, Ending::Delivered);
+}
