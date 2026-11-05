@@ -9,6 +9,7 @@
 
 mod error;
 mod hosts;
+mod openai;
 mod pool;
 mod probe;
 pub mod schema;
@@ -18,6 +19,7 @@ pub use error::ModelsError;
 pub use hosts::{
     HostView, Hosts, MIGRATIONS, ModelView, host_id_for, plain_http_risk, plain_http_risk_resolved,
 };
+pub use openai::{OpenAiClient, ServedModel};
 pub use pool::{Abilities, MIN_READING_CONTEXT, Pool, Role, Sensitivity, is_remote_model};
 pub use probe::{Probe, probe};
 pub use systemone::{
@@ -314,40 +316,10 @@ impl OllamaClient {
         req: &ChatRequest,
         schema: &Value,
     ) -> Result<StructuredReply, ModelsError> {
-        let mut req = ChatRequest {
-            format: Some(schema.clone()),
-            ..req.clone()
-        };
-        let mut retried = false;
-        loop {
-            let reply = self.chat_reply(&req).await?;
-            let problems = match serde_json::from_str::<Value>(reply.text.trim()) {
-                Ok(value) => {
-                    let p = schema::check(&value, schema);
-                    if p.is_empty() {
-                        return Ok(StructuredReply {
-                            value,
-                            reply,
-                            retried,
-                        });
-                    }
-                    p.join("; ")
-                }
-                Err(e) => format!("the answer is not JSON ({e})"),
-            };
-            if retried {
-                return Err(ModelsError::MalformedAnswer {
-                    model: req.model.clone(),
-                    problems,
-                });
-            }
-            retried = true;
-            req.messages.push(ChatMessage::assistant(reply.text));
-            req.messages.push(ChatMessage::user(format!(
-                "Your answer did not fit the required JSON Schema: {problems}. \
-                 Answer again with JSON only, fitting the schema exactly."
-            )));
-        }
+        structured(req, schema, async |r: &ChatRequest| {
+            self.chat_reply(r).await
+        })
+        .await
     }
 
     /// The same client, recording its calls against a project in the outbound log.
@@ -554,6 +526,50 @@ impl OllamaClient {
             },
             _ => e,
         }
+    }
+}
+
+/// A chat whose answer must fit `schema`, whichever server answers: the schema goes with the request,
+/// an answer that is not JSON or does not fit is asked again once with the validator's words, and a
+/// second miss fails.
+pub(crate) async fn structured(
+    req: &ChatRequest,
+    schema: &Value,
+    chat: impl AsyncFn(&ChatRequest) -> Result<ChatReply, ModelsError>,
+) -> Result<StructuredReply, ModelsError> {
+    let mut req = ChatRequest {
+        format: Some(schema.clone()),
+        ..req.clone()
+    };
+    let mut retried = false;
+    loop {
+        let reply = chat(&req).await?;
+        let problems = match serde_json::from_str::<Value>(reply.text.trim()) {
+            Ok(value) => {
+                let p = schema::check(&value, schema);
+                if p.is_empty() {
+                    return Ok(StructuredReply {
+                        value,
+                        reply,
+                        retried,
+                    });
+                }
+                p.join("; ")
+            }
+            Err(e) => format!("the answer is not JSON ({e})"),
+        };
+        if retried {
+            return Err(ModelsError::MalformedAnswer {
+                model: req.model.clone(),
+                problems,
+            });
+        }
+        retried = true;
+        req.messages.push(ChatMessage::assistant(reply.text));
+        req.messages.push(ChatMessage::user(format!(
+            "Your answer did not fit the required JSON Schema: {problems}. \
+             Answer again with JSON only, fitting the schema exactly."
+        )));
     }
 }
 

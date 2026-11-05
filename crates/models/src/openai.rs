@@ -1,0 +1,426 @@
+//! An OpenAI-compatible server's chat API on one host (SGLang, vLLM), through the egress gateway
+//! (ADR 0064): `/v1/chat/completions` streamed as server-sent events, the step's JSON Schema in
+//! `response_format`, thinking turned on or off through the chat template. Its frames are the Ollama
+//! client's, so a caller reads one kind of stream whichever server answers.
+//!
+//! Both servers refuse a prompt longer than the context they were started with, with an error, where
+//! Ollama would cut it: that refusal reaches the person as the host's words.
+
+use crate::{
+    CALL_TIMEOUT, ChatFrame, ChatReply, ChatRequest, ChatStream, HostConfig, IDLE_TIMEOUT,
+    ModelsError, StructuredReply, Usage, is_remote_model, structured,
+};
+use cc_egress::{
+    EgressError, Gateway, Method, OutboundRequest, OutboundResponse, Purpose, StreamingResponse,
+};
+use futures_util::{Stream, StreamExt};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+/// A model an OpenAI-compatible server serves (`/v1/models`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServedModel {
+    pub id: String,
+    /// The context it was started with, where the server says (`max_model_len`).
+    pub context_length: Option<u32>,
+}
+
+/// An OpenAI-compatible server's API on one host, through the egress gateway.
+#[derive(Clone)]
+pub struct OpenAiClient {
+    gateway: Gateway,
+    host: HostConfig,
+    base: String,
+    project: Option<String>,
+    idle: Duration,
+}
+
+impl OpenAiClient {
+    pub fn new(gateway: Gateway, host: HostConfig) -> Self {
+        let base = host.base_url.trim_end_matches('/').to_string();
+        Self {
+            gateway,
+            host,
+            base,
+            project: None,
+            idle: IDLE_TIMEOUT,
+        }
+    }
+
+    /// The longest a chat may go without sending anything.
+    pub fn with_idle_timeout(mut self, idle: Duration) -> Self {
+        self.idle = idle;
+        self
+    }
+
+    /// The same client, recording its calls against a project in the outbound log.
+    pub fn for_project(mut self, project: Option<String>) -> Self {
+        self.project = project;
+        self
+    }
+
+    pub fn host(&self) -> &HostConfig {
+        &self.host
+    }
+
+    /// The `/v1/chat/completions` body: streamed, with usage in the last event, thinking through the
+    /// chat template, and the schema as `response_format` when there is one. The context is the one
+    /// the server was started with, so `num_ctx` is not sent.
+    pub fn body(req: &ChatRequest) -> Value {
+        let mut messages = Vec::new();
+        if let Some(s) = &req.system {
+            messages.push(json!({"role": "system", "content": s}));
+        }
+        for m in &req.messages {
+            messages.push(json!(m));
+        }
+        let mut body = json!({
+            "model": req.model,
+            "messages": messages,
+            "stream": true,
+            "stream_options": {"include_usage": true},
+            "chat_template_kwargs": {"enable_thinking": req.think},
+        });
+        if let Some(f) = &req.format {
+            body["response_format"] = json!({
+                "type": "json_schema",
+                "json_schema": {"name": "answer", "schema": f},
+            });
+        }
+        body
+    }
+
+    /// The server is up (`/health`).
+    pub async fn health(&self) -> Result<(), ModelsError> {
+        self.call(Method::Get, "/health", None).await.map(|_| ())
+    }
+
+    /// The models it serves, with their context where it says.
+    pub async fn models(&self) -> Result<Vec<ServedModel>, ModelsError> {
+        #[derive(Deserialize)]
+        struct List {
+            data: Vec<Entry>,
+        }
+        #[derive(Deserialize)]
+        struct Entry {
+            id: String,
+            #[serde(default)]
+            max_model_len: Option<u32>,
+        }
+        let resp = self.call(Method::Get, "/v1/models", None).await?;
+        let list: List = serde_json::from_slice(&resp.body).map_err(|e| self.bad(e.to_string()))?;
+        Ok(list
+            .data
+            .into_iter()
+            .map(|e| ServedModel {
+                id: e.id,
+                context_length: e.max_model_len,
+            })
+            .collect())
+    }
+
+    /// A streamed chat call. Refused before sending when `num_ctx` is zero (the caller must know
+    /// the context it fits its prompt to) or the model is served remotely.
+    pub async fn chat(&self, req: &ChatRequest) -> Result<ChatStream, ModelsError> {
+        if req.num_ctx == 0 {
+            return Err(ModelsError::NoContextSet {
+                model: req.model.clone(),
+            });
+        }
+        if is_remote_model(&req.model) {
+            return Err(ModelsError::RemoteModelRefused {
+                model: req.model.clone(),
+            });
+        }
+        let body = Self::body(req);
+        let out =
+            OutboundRequest::post_json(self.url("/v1/chat/completions"), Purpose::ModelCall, &body)
+                .for_project(self.project.clone());
+        let started = Instant::now();
+        let resp = tokio::time::timeout(self.idle, self.gateway.stream(out))
+            .await
+            .map_err(|_| self.timed_out(self.idle))?
+            .map_err(|e| self.egress(e))?;
+        if !resp.is_success() {
+            let status = resp.status;
+            let said = resp.collect().await.map_err(|e| self.egress(e))?;
+            return Err(self.missing_model(self.refused(status, &said), &req.model));
+        }
+        Ok(ChatStream {
+            inner: Box::pin(events(resp, req.model.clone(), self.clone(), started)),
+        })
+    }
+
+    /// Reads a whole chat answer.
+    pub async fn chat_reply(&self, req: &ChatRequest) -> Result<ChatReply, ModelsError> {
+        self.chat(req).await?.reply().await
+    }
+
+    /// A chat whose answer must fit `schema`: retried once with the validator's words, then failed.
+    pub async fn chat_json(
+        &self,
+        req: &ChatRequest,
+        schema: &Value,
+    ) -> Result<StructuredReply, ModelsError> {
+        structured(req, schema, async |r: &ChatRequest| {
+            self.chat_reply(r).await
+        })
+        .await
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+
+    async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<OutboundResponse, ModelsError> {
+        let out = match body {
+            Some(b) => OutboundRequest::post_json(self.url(path), Purpose::ModelCall, &b),
+            None => OutboundRequest::get(self.url(path), Purpose::ModelCall),
+        };
+        let out = OutboundRequest { method, ..out }.for_project(self.project.clone());
+        let resp = tokio::time::timeout(CALL_TIMEOUT, self.gateway.send(out))
+            .await
+            .map_err(|_| self.timed_out(CALL_TIMEOUT))?
+            .map_err(|e| self.egress(e))?;
+        if resp.is_success() {
+            Ok(resp)
+        } else {
+            Err(self.refused(resp.status, &resp.body))
+        }
+    }
+
+    fn bad(&self, detail: impl Into<String>) -> ModelsError {
+        ModelsError::BadAnswer {
+            host: self.host.id.clone(),
+            detail: detail.into(),
+        }
+    }
+
+    fn egress(&self, e: EgressError) -> ModelsError {
+        match e {
+            EgressError::Unreachable { .. } | EgressError::TimedOut { .. } => {
+                ModelsError::HostUnreachable {
+                    host: self.host.id.clone(),
+                    address: self.base.clone(),
+                }
+            }
+            other => ModelsError::Egress(other),
+        }
+    }
+
+    fn timed_out(&self, after: Duration) -> ModelsError {
+        ModelsError::TimedOut {
+            host: self.host.id.clone(),
+            secs: after.as_secs(),
+        }
+    }
+
+    /// The server's own words: `{"error": {"message": …}}`, `{"message": …}` or the body's start.
+    fn refused(&self, status: u16, body: &[u8]) -> ModelsError {
+        let said = error_words(&serde_json::from_slice::<Value>(body).unwrap_or(Value::Null))
+            .unwrap_or_else(|| String::from_utf8_lossy(body).chars().take(200).collect());
+        ModelsError::HostRefused {
+            host: self.host.id.clone(),
+            status,
+            said,
+        }
+    }
+
+    /// Both servers answer 404 "The model `…` does not exist" for a model they do not serve.
+    fn missing_model(&self, e: ModelsError, model: &str) -> ModelsError {
+        match &e {
+            ModelsError::HostRefused {
+                status: 404, said, ..
+            } if said.contains("does not exist") || said.contains("not found") => {
+                ModelsError::ModelMissing {
+                    model: model.to_string(),
+                    host: self.host.id.clone(),
+                }
+            }
+            _ => e,
+        }
+    }
+}
+
+/// The message in an OpenAI-style error: `{"error": {"message": …}}`, `{"error": "…"}` or
+/// `{"object": "error", "message": …}`.
+fn error_words(v: &Value) -> Option<String> {
+    match &v["error"] {
+        Value::String(s) => Some(s.clone()),
+        Value::Object(o) => o.get("message").and_then(Value::as_str).map(str::to_string),
+        _ => (v["object"] == "error")
+            .then(|| v["message"].as_str().map(str::to_string))
+            .flatten(),
+    }
+}
+
+/// One server-sent event's data.
+#[derive(Deserialize)]
+struct Chunk {
+    #[serde(default)]
+    choices: Vec<Choice>,
+    #[serde(default)]
+    usage: Option<ChunkUsage>,
+}
+
+#[derive(Deserialize)]
+struct Choice {
+    #[serde(default)]
+    delta: Delta,
+}
+
+#[derive(Default, Deserialize)]
+struct Delta {
+    #[serde(default)]
+    content: Option<String>,
+    /// The thinking, where the server was started with a reasoning parser.
+    #[serde(default)]
+    reasoning_content: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ChunkUsage {
+    #[serde(default)]
+    prompt_tokens: u32,
+    #[serde(default)]
+    completion_tokens: u32,
+}
+
+struct Events {
+    body: StreamingResponse,
+    client: OpenAiClient,
+    model: String,
+    started: Instant,
+    buf: Vec<u8>,
+    text: String,
+    usage: Usage,
+    pending: VecDeque<ChatFrame>,
+    done: bool,
+    ended: bool,
+}
+
+impl Events {
+    fn take_line(&mut self, line: &[u8]) -> Result<(), ModelsError> {
+        let line = String::from_utf8_lossy(line);
+        let Some(data) = line.trim().strip_prefix("data:") else {
+            return Ok(()); // blank lines, comments and other fields carry nothing
+        };
+        let data = data.trim();
+        if data == "[DONE]" {
+            self.done = true;
+            self.usage.total_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(0);
+            self.pending.push_back(ChatFrame::Done {
+                text: std::mem::take(&mut self.text),
+                usage: std::mem::take(&mut self.usage),
+            });
+            return Ok(());
+        }
+        let v: Value = serde_json::from_str(data).map_err(|e| self.client.bad(e.to_string()))?;
+        if let Some(said) = error_words(&v) {
+            return Err(ModelsError::FailedMidAnswer {
+                host: self.client.host.id.clone(),
+                model: self.model.clone(),
+                said,
+            });
+        }
+        let chunk: Chunk = serde_json::from_value(v).map_err(|e| self.client.bad(e.to_string()))?;
+        for c in chunk.choices {
+            if let Some(t) = c.delta.reasoning_content.filter(|t| !t.is_empty()) {
+                self.pending.push_back(ChatFrame::Thinking(t));
+            }
+            if let Some(t) = c.delta.content.filter(|t| !t.is_empty()) {
+                self.text.push_str(&t);
+                self.pending.push_back(ChatFrame::Token(t));
+            }
+        }
+        if let Some(u) = chunk.usage {
+            self.usage.tokens_in = u.prompt_tokens;
+            self.usage.tokens_out = u.completion_tokens;
+        }
+        Ok(())
+    }
+}
+
+/// Turns the event stream's chunks into frames, across chunk boundaries.
+fn events(
+    body: StreamingResponse,
+    model: String,
+    client: OpenAiClient,
+    started: Instant,
+) -> impl Stream<Item = Result<ChatFrame, ModelsError>> + Send {
+    let state = Events {
+        body,
+        client,
+        model,
+        started,
+        buf: Vec::new(),
+        text: String::new(),
+        usage: Usage::default(),
+        pending: VecDeque::new(),
+        done: false,
+        ended: false,
+    };
+    futures_util::stream::unfold(state, |mut s| async move {
+        loop {
+            if let Some(f) = s.pending.pop_front() {
+                return Some((Ok(f), s));
+            }
+            if s.done || s.ended {
+                return None;
+            }
+            if let Some(i) = s.buf.iter().position(|b| *b == b'\n') {
+                let line: Vec<u8> = s.buf.drain(..=i).collect();
+                if let Err(e) = s.take_line(&line) {
+                    s.ended = true;
+                    return Some((Err(e), s));
+                }
+                continue;
+            }
+            let idle = s.client.idle;
+            let Ok(next) = tokio::time::timeout(idle, s.body.next()).await else {
+                s.ended = true;
+                let err = s.client.timed_out(idle);
+                return Some((Err(err), s));
+            };
+            match next {
+                Some(Ok(chunk)) => s.buf.extend_from_slice(&chunk),
+                Some(Err(e)) => {
+                    s.ended = true;
+                    let err = s.client.egress(e);
+                    return Some((Err(err), s));
+                }
+                None => {
+                    // A last line with no newline, then the end: an answer without [DONE] stopped.
+                    if !s.buf.is_empty() {
+                        let line = std::mem::take(&mut s.buf);
+                        if let Err(e) = s.take_line(&line) {
+                            s.ended = true;
+                            return Some((Err(e), s));
+                        }
+                        if s.done {
+                            continue;
+                        }
+                    }
+                    s.ended = true;
+                    return Some((
+                        Err(ModelsError::StoppedMidStream {
+                            host: s.client.host.id.clone(),
+                            model: s.model.clone(),
+                        }),
+                        s,
+                    ));
+                }
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests;

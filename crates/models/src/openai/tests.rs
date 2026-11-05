@@ -1,0 +1,223 @@
+//! The OpenAI-compatible client against a stub server, through a real gateway: the body it sends,
+//! a streamed structured answer, and each failure in its words.
+
+use super::*;
+use crate::ChatMessage;
+use cc_catalogue::Catalogued;
+use cc_egress::testing::StubServer;
+use cc_egress::{EgressConfig, Mode, OutboundLog};
+
+const MODEL: &str = "Qwen/Qwen3.8-27B-FP8";
+
+async fn setup() -> (StubServer, OpenAiClient) {
+    let stub = StubServer::start().await.expect("stub");
+    let (log, _) = OutboundLog::memory();
+    let gw = Gateway::new(
+        EgressConfig {
+            mode: Mode::Standard,
+            model_hosts: vec![stub.host_port()],
+        },
+        log,
+    )
+    .expect("gateway");
+    let host = HostConfig {
+        id: "spark-1".into(),
+        base_url: stub.url(),
+        trusted_for_private: true,
+    };
+    (stub, OpenAiClient::new(gw, host))
+}
+
+fn request() -> ChatRequest {
+    ChatRequest {
+        model: MODEL.into(),
+        system: Some("Answer briefly.".into()),
+        messages: vec![ChatMessage::user("Name the colours.")],
+        format: None,
+        think: false,
+        num_ctx: 32_768,
+    }
+}
+
+fn schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {"colours": {"type": "array", "items": {"type": "string"}}},
+        "required": ["colours"],
+        "additionalProperties": false
+    })
+}
+
+/// A server-sent event stream: one event per piece of content, then usage, then `[DONE]`.
+fn sse(pieces: &[&str], done: bool) -> String {
+    let mut s = String::new();
+    for p in pieces {
+        let chunk =
+            json!({"choices": [{"index": 0, "delta": {"content": p}, "finish_reason": null}]});
+        s.push_str(&format!("data: {chunk}\n\n"));
+    }
+    let usage = json!({"choices": [], "usage": {"prompt_tokens": 42, "completion_tokens": 7}});
+    s.push_str(&format!("data: {usage}\n\n"));
+    if done {
+        s.push_str("data: [DONE]\n\n");
+    }
+    s
+}
+
+#[test]
+fn the_body_streams_with_usage_turns_thinking_off_and_carries_the_schema() {
+    let mut req = request();
+    req.format = Some(schema());
+    let body = OpenAiClient::body(&req);
+    assert_eq!(
+        body["messages"][0],
+        json!({"role": "system", "content": "Answer briefly."})
+    );
+    assert_eq!(body["messages"][1]["role"], "user");
+    assert_eq!(body["stream"], true);
+    assert_eq!(body["stream_options"]["include_usage"], true);
+    assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
+    assert_eq!(body["response_format"]["type"], "json_schema");
+    assert_eq!(body["response_format"]["json_schema"]["schema"], schema());
+    assert!(
+        body.get("options").is_none(),
+        "the server's own context, never num_ctx"
+    );
+}
+
+#[tokio::test]
+async fn a_streamed_structured_answer_is_read_whole_with_its_usage() {
+    let (stub, c) = setup().await;
+    stub.respond(
+        "/v1/chat/completions",
+        200,
+        "text/event-stream",
+        sse(&[r#"{"colours": ["#, r#""red", "green", "blue"]}"#], true),
+    );
+    let out = c
+        .chat_json(&request(), &schema())
+        .await
+        .expect("structured");
+    assert_eq!(out.value, json!({"colours": ["red", "green", "blue"]}));
+    assert!(!out.retried);
+    assert_eq!(
+        (out.reply.usage.tokens_in, out.reply.usage.tokens_out),
+        (42, 7)
+    );
+    let sent = stub
+        .requests()
+        .into_iter()
+        .find(|r| r.path == "/v1/chat/completions")
+        .expect("sent");
+    assert_eq!(
+        sent.json()["response_format"]["json_schema"]["schema"],
+        schema()
+    );
+}
+
+#[tokio::test]
+async fn an_answer_that_breaks_its_schema_twice_fails_in_words() {
+    let (stub, c) = setup().await;
+    stub.respond(
+        "/v1/chat/completions",
+        200,
+        "text/event-stream",
+        sse(&[r#"{"shades": []}"#], true),
+    );
+    let e = c.chat_json(&request(), &schema()).await.expect_err("twice");
+    assert!(matches!(e, ModelsError::MalformedAnswer { .. }), "{e:?}");
+    let asked = stub
+        .requests()
+        .iter()
+        .filter(|r| r.path == "/v1/chat/completions")
+        .count();
+    assert_eq!(asked, 2, "asked once more, with the validator's words");
+}
+
+#[tokio::test]
+async fn a_stream_that_ends_without_done_has_stopped() {
+    let (stub, c) = setup().await;
+    stub.respond(
+        "/v1/chat/completions",
+        200,
+        "text/event-stream",
+        sse(&["half an answer"], false),
+    );
+    let e = c.chat_reply(&request()).await.expect_err("stopped");
+    assert!(matches!(e, ModelsError::StoppedMidStream { .. }), "{e:?}");
+}
+
+#[tokio::test]
+async fn an_error_inside_the_stream_is_a_failed_answer_with_the_servers_words() {
+    let (stub, c) = setup().await;
+    let event = json!({"error": {"message": "out of memory", "code": 500}});
+    stub.respond(
+        "/v1/chat/completions",
+        200,
+        "text/event-stream",
+        format!("data: {event}\n\n"),
+    );
+    let e = c.chat_reply(&request()).await.expect_err("failed");
+    match e {
+        ModelsError::FailedMidAnswer { said, .. } => assert_eq!(said, "out of memory"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_prompt_past_the_servers_context_is_refused_in_its_words_never_cut() {
+    let (stub, c) = setup().await;
+    stub.respond_json(
+        "/v1/chat/completions",
+        400,
+        &json!({"object": "error", "message": "This model's maximum context length is 32768 tokens.", "code": 400}),
+    );
+    let e = c.chat_reply(&request()).await.expect_err("refused");
+    match &e {
+        ModelsError::HostRefused { status, said, .. } => {
+            assert_eq!(*status, 400);
+            assert_eq!(said, "This model's maximum context length is 32768 tokens.");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_model_the_server_does_not_serve_is_named() {
+    let (stub, c) = setup().await;
+    stub.respond_json(
+        "/v1/chat/completions",
+        404,
+        &json!({"error": {"message": "The model `Qwen/Qwen3.8-27B-FP8` does not exist."}}),
+    );
+    let e = c.chat_reply(&request()).await.expect_err("missing");
+    assert!(matches!(e, ModelsError::ModelMissing { .. }), "{e:?}");
+    assert_eq!(e.entry().problem, "models/model-missing");
+}
+
+#[tokio::test]
+async fn the_served_model_and_its_context_are_listed_and_health_is_checked() {
+    let (stub, c) = setup().await;
+    stub.respond_json(
+        "/v1/models",
+        200,
+        &json!({"object": "list", "data": [{"id": MODEL, "object": "model", "max_model_len": 32768}]}),
+    );
+    stub.respond("/health", 200, "text/plain", "");
+    c.health().await.expect("healthy");
+    assert_eq!(
+        c.models().await.expect("models"),
+        vec![ServedModel {
+            id: MODEL.into(),
+            context_length: Some(32_768)
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_is_not_there_is_not_answering() {
+    let (stub, c) = setup().await;
+    drop(stub);
+    let e = c.chat_reply(&request()).await.expect_err("gone");
+    assert_eq!(e.entry().problem, "models/host-unreachable");
+}
