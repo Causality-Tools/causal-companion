@@ -5,6 +5,8 @@ import { notAnswering } from "./failures";
 
 /** The catalogue's problem type for plain HTTP off a private network, which needs the person's yes. */
 const PLAIN_HTTP = "models/plain-http-risk";
+/** How the core words a model whose measurement failed, in its abilities. */
+const NOT_MEASURED = "not measured";
 
 /** The saved model hosts with what each was measured to do, and a form to add one. */
 export function Hosts() {
@@ -14,6 +16,8 @@ export function Hosts() {
   const [plainYes, setPlainYes] = useState(false);
   const [busy, setBusy] = useState(false);
   const [addFailure, setAddFailure] = useState<Failure | null>(null);
+  const [measuring, setMeasuring] = useState<string | null>(null);
+  const [measureFailure, setMeasureFailure] = useState<{ id: string; failure: Failure } | null>(null);
 
   const load = () => {
     commands
@@ -32,6 +36,21 @@ export function Hosts() {
       .setHostTrust(id, on)
       .then((r) => (r.status === "ok" ? setHosts(r.data) : setListFailure(r.error)))
       .catch((e: unknown) => setListFailure(notAnswering("The host's trust could not be changed", e)));
+  };
+
+  // Measures a host's chat models again and puts the host as the core now sees it in place of its row.
+  const measure = (id: string) => {
+    setMeasuring(id);
+    setMeasureFailure(null);
+    commands
+      .remeasureHost(id)
+      .then((r) =>
+        r.status === "ok"
+          ? setHosts((hs) => (hs ?? []).map((h) => (h.id === id ? r.data : h)))
+          : setMeasureFailure({ id, failure: r.error }),
+      )
+      .catch((e: unknown) => setMeasureFailure({ id, failure: notAnswering("The host could not be measured again", e) }))
+      .finally(() => setMeasuring(null));
   };
 
   const add = (e: FormEvent) => {
@@ -74,6 +93,12 @@ export function Hosts() {
                 </li>
               ))}
             </ul>
+            {h.models.some((m) => m.abilities.some((a) => a.startsWith(NOT_MEASURED))) || measuring === h.id ? (
+              <button type="button" className="host-measure" disabled={measuring !== null} onClick={() => measure(h.id)}>
+                {measuring === h.id ? "Measuring…" : "Measure again"}
+              </button>
+            ) : null}
+            {measureFailure?.id === h.id ? <FailureNotice failure={measureFailure.failure} /> : null}
           </li>
         ))}
       </ul>

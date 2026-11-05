@@ -212,3 +212,4 @@ button { font: inherit; color: inherit; }
 .ask button:disabled { opacity: 0.5; cursor: default; }
 .turn-ending { margin: 0; color: var(--muted); }
 .turn-ending.failed, .turn-ending.overBudget, .turn-ending.needsApproval { color: var(--fail); }
+.host-measure { align-self: flex-start; margin-top: 4px; }

@@ -1,8 +1,8 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostView } from "../bindings";
 
-vi.mock("../bindings", () => ({ commands: { listHosts: vi.fn(), addHost: vi.fn() } }));
+vi.mock("../bindings", () => ({ commands: { listHosts: vi.fn(), addHost: vi.fn(), setHostTrust: vi.fn(), remeasureHost: vi.fn() } }));
 
 import { commands } from "../bindings";
 import { Hosts } from "./Hosts";
@@ -70,5 +70,48 @@ describe("the model hosts", () => {
     fireEvent.submit(form);
     expect((await within(form).findByRole("alert")).textContent).toContain("Nothing answered at http://nowhere:11434.");
     expect(within(form).queryByRole("checkbox")).toBeNull();
+  });
+
+  it("measures a host again when a model's measurement failed, then shows what it measured", async () => {
+    const unmeasured: HostView = {
+      ...remote,
+      models: [{ name: "qwen3.8:27b", roles: [], abilities: ["chat", "not measured: the host took too long to answer; measure it again"] }],
+    };
+    vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [unmeasured] });
+    let settle: (r: { status: "ok"; data: HostView }) => void = () => undefined;
+    vi.mocked(commands.remeasureHost).mockReturnValue(new Promise((r) => (settle = r)));
+    render(<Hosts />);
+    const again = await screen.findByRole("button", { name: "Measure again" });
+    fireEvent.click(again);
+    expect(commands.remeasureHost).toHaveBeenCalledWith("h1");
+    expect(screen.getByRole("button", { name: "Measuring…" })).toHaveProperty("disabled", true);
+    await act(async () => settle({ status: "ok", data: remote }));
+    const host = screen.getByText("http://studio.local:31434").closest("li") as HTMLElement;
+    expect(host.textContent).toContain("planner, checker");
+    expect(host.textContent).toContain("structured output, 32k context");
+    expect(within(host).queryByRole("button", { name: /Measure again|Measuring/ })).toBeNull();
+  });
+
+  it("shows a failed measurement in place, under its host", async () => {
+    vi.mocked(commands.listHosts).mockResolvedValue({
+      status: "ok",
+      data: [{ ...remote, models: [{ name: "qwen3.8:27b", roles: [], abilities: ["not measured: no answer; measure it again"] }] }],
+    });
+    vi.mocked(commands.remeasureHost).mockResolvedValue({
+      status: "error",
+      error: { problem: "models/timed-out", message: "studio.local took longer than 300 seconds to answer.", nextStep: "Try again when it is less busy." },
+    });
+    render(<Hosts />);
+    fireEvent.click(await screen.findByRole("button", { name: "Measure again" }));
+    const host = screen.getByText("http://studio.local:31434").closest("li") as HTMLElement;
+    expect((await within(host).findByRole("alert")).textContent).toContain("took longer than 300 seconds to answer.");
+    expect(within(host).getByRole("button", { name: "Measure again" })).toBeTruthy();
+  });
+
+  it("offers no Measure again for a host whose models are all measured", async () => {
+    vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [remote] });
+    render(<Hosts />);
+    await screen.findByText("qwen3.8:27b");
+    expect(screen.queryByRole("button", { name: "Measure again" })).toBeNull();
   });
 });
