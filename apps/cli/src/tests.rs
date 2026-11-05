@@ -769,10 +769,10 @@ fn eval_scores_each_run_against_the_key_and_gives_the_spread() {
         format!("Evaluating Demo against {key}: Who set the opening date?\n"),
         "The key has 4 rows; 3 can be scored. Not scored: 4 (07-fire-safety-inspection.pdf: the project did not read it).\n".into(),
         "Run 1 of 2: asking...\n".into(),
-        "Run 1 of 2: 2 of 3 rows covered (2 of 3 sentences), 2 claims, verified, 0 left out, 1 warning, ".into(),
+        "Run 1 of 2: 2 of 3 sentences covered (2 of 3 rows), 2 claims, verified, 0 left out, 1 warning, ".into(),
         "  Not covered: 3 (09-steering-group-minutes.docx)\n  Names in the answer: 1 of 2; missing: Fen Whitlock\n".into(),
-        "Run 2 of 2: 2 of 3 rows covered".into(),
-        "Across 2 runs: rows covered 2.0 of 3 on average (least 2, most 2, deviation 0.0); sentences 2.0 of 3 (least 2, most 2, deviation 0.0); claims 2.0 (2 to 2); ".into(),
+        "Run 2 of 2: 2 of 3 sentences covered".into(),
+        "Across 2 runs: sentences covered 2.0 of 3 on average (least 2, most 2, deviation 0.0); rows 2.0 of 3 (least 2, most 2, deviation 0.0); claims 2.0 (2 to 2); ".into(),
     ] {
         assert!(out.contains(&words), "missing {words:?} in:\n{out}");
     }

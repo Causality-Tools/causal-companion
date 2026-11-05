@@ -16,7 +16,13 @@ meeting; a volunteers' newsletter gets the decision wrong and is corrected; a ca
 **Every person, organisation, place, event and email address is invented.** Email domains use the reserved
 `.example` top-level domain.
 
-`demo-folder.key.md` is the answer key: the expected answer and the verbatim quote behind each sentence.
+`demo-folder.key.md` is the answer key: the expected answer and the verbatim quotes behind each sentence. Rows
+that share a sentence number are alternatives (the primary document, or the minutes and the Director's correction
+that restate it). Score answers against it with:
+
+```sh
+cargo run -p cc-cli -- eval Demo --key ./samples/demo-folder.key.md --runs 3
+```
 
 ## Regenerating the binaries
 

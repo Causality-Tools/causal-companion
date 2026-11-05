@@ -251,7 +251,7 @@ fn the_demo_folder_is_parsed_chunked_searchable_and_skipped_when_unchanged() {
 
     let quotes =
         key_quotes(&std::fs::read_to_string(root.join("demo-folder.key.md")).expect("key"));
-    assert_eq!(quotes.len(), 13);
+    assert_eq!(quotes.len(), 22);
     let mut missed_by_search = Vec::new();
     let mut waiting = Vec::new();
     for (file, quote) in &quotes {

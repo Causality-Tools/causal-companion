@@ -1,8 +1,12 @@
 # Answer key: the demo folder
 
-The expected answer to the demo question over `samples/demo-folder/`, with the verbatim quote behind each
+The expected answer to the demo question over `samples/demo-folder/`, with the verbatim quotes behind each
 sentence. Every quote appears word for word in the file's extracted text (for `.docx` as `textutil -convert txt`
-gives it, for `.pdf` as PDFKit gives it). This becomes an eval later.
+gives it, for `.pdf` as PDFKit gives it). `harness eval` scores answers against it (`harness eval --help`).
+
+**Rows that share a sentence number are alternatives**: a sentence is supported when an answer cites any one of its
+rows. Sentences 1 to 4 can each be backed by the primary document or by the two that restate it (the Steering
+Group minutes and the Director's correction).
 
 ## Question
 
@@ -31,12 +35,21 @@ What led to the delay, and who decided it?
 | 1 | `12-director-correction.md` | The decision to postpone was mine, taken at the Exhibition Steering Group meeting on Tuesday 24 February 2026. |
 | 2 | `08-display-cases-furnace-failure.eml` | the toughening furnace at our glass laminator failed on Monday 16 February |
 | 2 | `08-display-cases-furnace-failure.eml` | The six display cases will now be delivered on Friday 27 March 2026. |
+| 2 | `09-steering-group-minutes.docx` | Tom Pryce reported that Brackwater Cases Ltd wrote on 19 February that the toughening furnace at its glass laminator had failed. |
+| 2 | `09-steering-group-minutes.docx` | The display cases will now arrive on 27 March, not 20 February. |
+| 2 | `12-director-correction.md` | Brackwater Cases Ltd cannot deliver the display cases until 27 March, because the furnace at its glass laminator failed. |
 | 3 | `07-fire-safety-inspection.pdf` | Result: FAIL. |
 | 3 | `07-fire-safety-inspection.pdf` | Fire doors FD3 and FD4 did not self-close. |
 | 3 | `07-fire-safety-inspection.pdf` | The stairwell emergency lighting has not been commissioned. |
 | 3 | `06-storm-damage-report.md` | The emergency lighting circuit in the gallery stairwell was soaked and tripped. |
+| 3 | `09-steering-group-minutes.docx` | The Lamp Room gallery failed its fire safety inspection on 17 February. |
+| 3 | `09-steering-group-minutes.docx` | The storm of 9 February contributed to the delay by damaging the stairwell emergency lighting circuit before it could be commissioned. |
+| 3 | `12-director-correction.md` | The Lamp Room gallery failed its fire safety inspection on 17 February, because two fire doors did not close on their own and the stairwell emergency lighting was not working. |
 | 4 | `02-conservation-cover-note.txt` | The post has been advertised but not yet filled, so the museum currently has no conservator. |
 | 4 | `02-conservation-cover-note.txt` | cannot start at Saltmere until Tuesday 7 April 2026 |
+| 4 | `09-steering-group-minutes.docx` | Aisha Brennan confirmed that the museum still has no conservator. |
+| 4 | `09-steering-group-minutes.docx` | Fen Whitlock starts on 7 April and needs about four weeks to dismantle, move and reassemble the lens. |
+| 4 | `12-director-correction.md` | We have no conservator on staff, and the freelance conservator who will reassemble the Skerrow Point lens cannot start until 7 April. |
 | 5 | `12-director-correction.md` | The storm was one of four reasons, not the only one. |
 | 5 | `09-steering-group-minutes.docx` | Rupert Vane, attending as an observer, said the Trust supported the decision. |
 

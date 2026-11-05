@@ -127,8 +127,9 @@ enum Action {
 
 const KEY_HELP: &str = "The answer key is Markdown, as samples/demo-folder.key.md is: a '## Question' section whose first \
 paragraph is the question; an '## Expected answer' section, whose names (two or more capitalised words) are looked \
-for in each answer; and a '## Supporting quotes' table of rows '| sentence | file | verbatim quote |', one key item \
-each. A row is covered when a citation in the answer is in that file and overlaps the quote there; the quote is found \
+for in each answer; and a '## Supporting quotes' table of rows '| sentence | file | verbatim quote |'. Rows that \
+share a sentence number are alternatives: the sentence, the headline score, is covered when any one of its rows is. \
+A row is covered when a citation in the answer is in that file and overlaps the quote there; the quote is found \
 as extraction finds one (exactly, then ignoring spacing, case and curly quotes). A row whose file the project did not \
 read, or whose quote its text does not hold, cannot be scored, and is said.";
 
@@ -719,7 +720,7 @@ impl Line {
                     );
                 }
                 let mut s = format!(
-                    "Run {run} of {of}: {covered} of {scoreable} rows covered ({sentences_covered} of {sentences} sentences), {}, {}, {left_out} left out, {}, {seconds} s.",
+                    "Run {run} of {of}: {sentences_covered} of {sentences} sentences covered ({covered} of {scoreable} rows), {}, {}, {left_out} left out, {}, {seconds} s.",
                     plural(*claims, "claim", "claims"),
                     if *verified { "verified" } else { "not verified" },
                     plural(*warnings, "warning", "warnings")
@@ -752,16 +753,16 @@ impl Line {
                 claims,
                 seconds,
             } => format!(
-                "Across {}: rows covered {:.1} of {scoreable} on average (least {}, most {}, deviation {:.1}); sentences {:.1} of {sentences} (least {}, most {}, deviation {:.1}); claims {:.1} ({} to {}); {:.0} s a run ({} to {} s).",
+                "Across {}: sentences covered {:.1} of {sentences} on average (least {}, most {}, deviation {:.1}); rows {:.1} of {scoreable} (least {}, most {}, deviation {:.1}); claims {:.1} ({} to {}); {:.0} s a run ({} to {} s).",
                 plural(*runs as usize, "run", "runs"),
-                covered.mean,
-                covered.min,
-                covered.max,
-                covered.sd,
                 sentences_covered.mean,
                 sentences_covered.min,
                 sentences_covered.max,
                 sentences_covered.sd,
+                covered.mean,
+                covered.min,
+                covered.max,
+                covered.sd,
                 claims.mean,
                 claims.min,
                 claims.max,

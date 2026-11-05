@@ -6,7 +6,8 @@
 //! - an `## Expected answer` section, whose names (runs of two or more capitalised words) are looked
 //!   for in each answer;
 //! - a `## Supporting quotes` section holding a table whose rows are `| sentence | file | verbatim
-//!   quote |`, the file in backticks or not. Each row is one key item.
+//!   quote |`, the file in backticks or not. Rows that share a sentence number are alternatives: the
+//!   sentence, which is the headline score, is covered when any one of its rows is.
 //!
 //! A row is covered when some citation in the answer is in the row's file and overlaps the quote's
 //! span there. The span is found in the project's parsed text with extraction's own matching rules
@@ -292,7 +293,7 @@ mod tests {
     fn the_demo_key_reads_as_its_question_rows_and_names() {
         let key = demo_key();
         assert_eq!(key.question, "What led to the delay, and who decided it?");
-        assert_eq!(key.rows.len(), 13);
+        assert_eq!(key.rows.len(), 22);
         assert_eq!(
             key.rows[0],
             KeyRow {
@@ -314,6 +315,39 @@ mod tests {
             );
         }
         assert!(!key.names.iter().any(|n| n.contains("Okafor Director")));
+    }
+
+    /// Every quote in the demo key is in its document's parsed text, as extraction finds a quote; only
+    /// the three in the unread PDF cannot be scored.
+    #[test]
+    fn every_quote_in_the_demo_key_is_found_in_the_mapped_folder() {
+        let key = demo_key();
+        let root = std::env::temp_dir().join(format!("cc-eval-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let kc = cc_keychain::MockKeychain::new();
+        let app =
+            cc_app::App::open(&root, &kc, cc_app::IfMissing::Create, "the key test").expect("open");
+        let folder =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/demo-folder");
+        app.new_project("Demo", &folder).expect("project");
+        let entry = app.projects().expect("projects").remove(0);
+        app.map(&entry, |_| {}).expect("mapped");
+        let store = app.open_project(&entry.id).expect("store");
+        let placed = place_rows(&store, &key).expect("placed");
+        let mut unread = Vec::new();
+        for (row, p) in key.rows.iter().zip(&placed) {
+            match p {
+                Placed::At { .. } => {}
+                Placed::FileNotRead => unread.push(row.file.as_str()),
+                Placed::QuoteNotFound => panic!("not in {}: {:?}", row.file, row.quote),
+            }
+        }
+        assert_eq!(unread, ["07-fire-safety-inspection.pdf"; 3]);
+        let all = vec![true; key.rows.len()];
+        assert_eq!(sentences(&key, &placed, &all), (5, 5));
+        drop(store);
+        drop(app);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
