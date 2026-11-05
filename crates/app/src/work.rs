@@ -73,6 +73,8 @@ pub struct Routes {
     system_one: Option<Routed>,
     /// Roles a model fits, but only on hosts not trusted with Private projects.
     untrusted: std::collections::BTreeSet<Role>,
+    /// Models whose measurement failed, so they are never routed, those on trusted hosts first.
+    unmeasured: Vec<ModelsError>,
 }
 
 impl Routes {
@@ -81,10 +83,13 @@ impl Routes {
     }
 
     /// Why a role has no model for a Private project: none is trusted with it (when a model fits on
-    /// an untrusted host), or none fits at all.
+    /// an untrusted host), a model that might fit has not been measured because its measurement
+    /// failed (named, with how to measure it again), or none fits at all.
     pub fn missing(&self, role: Role) -> ModelsError {
         if self.untrusted.contains(&role) {
             ModelsError::NoTrustedHost { role }
+        } else if let Some(e) = self.unmeasured.first() {
+            e.clone()
         } else {
             ModelsError::NoModelForRole { role }
         }
@@ -323,10 +328,32 @@ impl App {
                 abilities: None,
             });
         }
+        let mut unmeasured: Vec<(bool, ModelsError)> = views
+            .iter()
+            .flat_map(|v| {
+                v.models
+                    .iter()
+                    .filter(|m| m.abilities.is_none())
+                    .filter_map(move |m| {
+                        let why = m.problem.clone()?;
+                        Some((
+                            !v.trusted_for_private,
+                            ModelsError::NotMeasured {
+                                model: m.name.clone(),
+                                address: address_of(&v.base_url),
+                                id: v.id.clone(),
+                                why,
+                            },
+                        ))
+                    })
+            })
+            .collect();
+        unmeasured.sort_by_key(|(untrusted, _)| *untrusted);
         Ok(Routes {
             roles: routes,
             system_one,
             untrusted,
+            unmeasured: unmeasured.into_iter().map(|(_, e)| e).collect(),
         })
     }
 
@@ -355,7 +382,9 @@ impl App {
     ) -> Result<Extraction> {
         let Some(routed) = routes.get(Role::Extractor) else {
             return match routes.missing(Role::Extractor) {
-                e @ ModelsError::NoTrustedHost { .. } => Err(e.into()),
+                e @ (ModelsError::NoTrustedHost { .. } | ModelsError::NotMeasured { .. }) => {
+                    Err(e.into())
+                }
                 _ => Ok(Extraction::NoChatModel),
             };
         };

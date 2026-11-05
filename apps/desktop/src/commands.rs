@@ -352,7 +352,7 @@ fn host_view(r: HostReport) -> HostView {
                     abilities.push(format!("{}k context", a.context_length / 1024));
                 }
                 if let Some(p) = m.problem {
-                    abilities.push(format!("not measured: {p}"));
+                    abilities.push(format!("not measured: {p}; measure it again"));
                 }
                 ModelView {
                     name: m.name,
@@ -398,6 +398,16 @@ pub async fn add_host(
         let report = rt
             .block_on(app.add_host(&url, accept_plain_http, |_| {}))
             .map_err(fail)?;
+        Ok(host_view(report))
+    })
+    .await
+}
+
+/// Measures each chat model on a saved host again, as adding it did, and returns the host: for a
+/// model whose measurement failed (the host was busy, say). A model that fails again says why.
+pub async fn remeasure_host(core: &Core, id: String) -> Result<HostView, Failure> {
+    core.call(move |app, rt| {
+        let report = rt.block_on(app.remeasure_host(&id, |_| {})).map_err(fail)?;
         Ok(host_view(report))
     })
     .await

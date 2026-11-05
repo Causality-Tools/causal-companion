@@ -149,6 +149,12 @@ enum HostAction {
     },
     /// List the hosts, their models and what each measured.
     List,
+    /// Measure each chat model on a host again, as adding it did: for a model whose measurement
+    /// failed (the host was busy, say), or after the host changed.
+    Measure {
+        /// The host's id, as `harness host list` shows it.
+        id: String,
+    },
     /// Trust a host with Private projects, or with --off stop trusting it.
     Trust {
         /// The host's id, as `harness host list` shows it.
@@ -564,16 +570,22 @@ impl Line {
                 "{id} is no longer trusted with Private projects: they will not be sent to it."
             ),
             Line::Model {
+                host,
                 name,
                 model_kind,
                 abilities,
                 fits,
                 problem,
                 ..
-            } => format!(
-                "  {name}  {}",
-                model_words(model_kind, abilities, fits, problem)
-            ),
+            } => match problem {
+                Some(p) => format!(
+                    "  {name}  could not be measured: {p}; measure it again with `harness host measure {host}`"
+                ),
+                None => format!(
+                    "  {name}  {}",
+                    model_words(model_kind, abilities, fits)
+                ),
+            },
             Line::NoChatModel { host, system_one } => {
                 if *system_one {
                     format!(
@@ -884,15 +896,7 @@ fn answer_words(a: &AnswerReport) -> String {
     s
 }
 
-fn model_words(
-    kind: &ModelKind,
-    abilities: &Option<Abilities>,
-    fits: &[Role],
-    problem: &Option<String>,
-) -> String {
-    if let Some(p) = problem {
-        return format!("could not be measured: {p}");
-    }
+fn model_words(kind: &ModelKind, abilities: &Option<Abilities>, fits: &[Role]) -> String {
     match kind {
         ModelKind::Chat => match abilities {
             None => "chat model, not measured yet".into(),
@@ -1085,6 +1089,22 @@ fn perform(
                 app.set_host_trust(&report.id, true)?;
                 report.trusted_for_private = true;
             }
+            say_host(&report, say);
+        }
+        Action::Host {
+            action: HostAction::Measure { id },
+        } => {
+            let address = app.hosts()?.config(id).map_err(AppError::from)?.base_url;
+            let report = block_on(app.remeasure_host(id, |step| match step {
+                HostStep::Found { version, models } => say(Line::HostFound {
+                    address: address.clone(),
+                    version: version.to_string(),
+                    models,
+                }),
+                HostStep::Measuring { model } => say(Line::Measuring {
+                    model: model.to_string(),
+                }),
+            }))??;
             say_host(&report, say);
         }
         Action::Host {

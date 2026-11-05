@@ -30,6 +30,8 @@ export const commands = {
 	listHosts: () => typedError<HostView[], Failure>(__TAURI_INVOKE("list_hosts")),
 	/**  Adds a model host and measures its chat models; plain HTTP off a private network needs the person's yes. */
 	addHost: (url: string, acceptPlainHttp: boolean) => typedError<HostView, Failure>(__TAURI_INVOKE("add_host", { url, acceptPlainHttp })),
+	/**  Measures each chat model on a saved host again (after a measurement failed, say) and returns the host. */
+	remeasureHost: (id: string) => typedError<HostView, Failure>(__TAURI_INVOKE("remeasure_host", { id })),
 	/**
 	 *  Marks whether a host is trusted with Private projects (only a trusted host reads them); returns the
 	 *  hosts again.

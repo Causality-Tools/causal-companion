@@ -153,6 +153,16 @@ async fn add_host(
     commands::add_host(&core, url, accept_plain_http).await
 }
 
+/// Measures each chat model on a saved host again (after a measurement failed, say) and returns the host.
+#[tauri::command]
+#[specta::specta]
+async fn remeasure_host(
+    id: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<HostView, Failure> {
+    commands::remeasure_host(&core, id).await
+}
+
 /// Part of a project's graph, around a node or over its dated nodes, each edge with its reason and spans.
 #[tauri::command]
 #[specta::specta]
@@ -287,6 +297,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             map_project,
             list_hosts,
             add_host,
+            remeasure_host,
             set_host_trust,
             graph_slice,
             codex_tree,

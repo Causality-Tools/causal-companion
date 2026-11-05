@@ -792,3 +792,93 @@ fn system_one_s_reading_of_the_task_type_is_in_plain_words() {
     );
     assert_eq!(routing_words(&Decision::Absent), None);
 }
+
+// ---- A failed measurement is never silent ----
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_measurement_is_kept_named_in_refusals_and_measured_again() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    // The host is busy: the probe's first call is refused.
+    stub.script_chat(ChatScript::error(503, "server busy"));
+    let t = TempDir::new("app-remeasure").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let host = app
+        .add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("added all the same");
+    let why = "the host refused it with status 503";
+    assert_eq!(host.models[0].abilities, None);
+    assert_eq!(host.models[0].problem.as_deref(), Some(why));
+    let listed = app.list_hosts().await.expect("listed");
+    assert_eq!(
+        listed[0].models[0].problem.as_deref(),
+        Some(why),
+        "the failure is kept, not only shown once"
+    );
+    assert!(listed[0].models[0].fits.is_empty());
+
+    app.new_project("Demo", &demo_folder()).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let routes = app.routes().await.expect("routes");
+    assert!(
+        routes.get(Role::Planner).is_none(),
+        "never routed unmeasured"
+    );
+    let address = format!("127.0.0.1:{}", stub.host_port().port);
+    let words = format!(
+        "qwen3.8:27b on {address} has not been measured ({why}). Measure it again: `harness host measure {}`, or Measure again in Model hosts.",
+        host.id
+    );
+    let e = app
+        .ask(
+            &entry,
+            "Who decided?",
+            &routes,
+            |_| {},
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect_err("refused");
+    assert_eq!(e.entry().problem, "models/not-measured");
+    assert_eq!(e.entry().words(), words);
+    let x = app
+        .extract(&entry, &routes, |_| {})
+        .await
+        .expect_err("extraction refused, not skipped");
+    assert_eq!(x.entry().words(), words);
+
+    script_probe(&stub);
+    let mut steps = Vec::new();
+    let again = app
+        .remeasure_host(&host.id, |s| steps.push(format!("{s:?}")))
+        .await
+        .expect("measured again");
+    assert_eq!(steps[1], "Measuring { model: \"qwen3.8:27b\" }");
+    assert_eq!(again.models[0].problem, None);
+    assert!(again.models[0].abilities.is_some());
+    assert_eq!(
+        app.list_hosts().await.expect("listed")[0].models[0].problem,
+        None
+    );
+    let routes = app.routes().await.expect("routes");
+    assert_eq!(
+        routes.get(Role::Planner).map(|r| r.model.as_str()),
+        Some("qwen3.8:27b")
+    );
+
+    let none = app
+        .remeasure_host("nowhere-1", |_| {})
+        .await
+        .expect_err("no such host");
+    assert_eq!(
+        none.entry().words(),
+        "There is no model host called nowhere-1. List your hosts to see their names."
+    );
+}

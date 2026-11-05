@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 /// The tables this crate owns in the person's file. Append a step; never edit one.
 pub const MIGRATIONS: Migrations = (
     "models",
-    &["CREATE TABLE model_host (
+    &[
+        "CREATE TABLE model_host (
             id TEXT PRIMARY KEY CHECK (length(trim(id)) > 0),
             base_url TEXT NOT NULL UNIQUE,
             trusted_for_private INTEGER NOT NULL DEFAULT 0,
@@ -29,7 +30,17 @@ pub const MIGRATIONS: Migrations = (
             notes TEXT NOT NULL,
             measured_at INTEGER NOT NULL,
             PRIMARY KEY (host_id, model, digest, ollama_version)
-        );"],
+        );",
+        // A measurement that failed, so the person is told why a model is not used and can measure
+        // it again; a later measurement that succeeds removes it.
+        "CREATE TABLE model_measure_failure (
+            host_id TEXT NOT NULL REFERENCES model_host(id) ON DELETE CASCADE,
+            model TEXT NOT NULL,
+            why TEXT NOT NULL CHECK (length(trim(why)) > 0),
+            failed_at INTEGER NOT NULL,
+            PRIMARY KEY (host_id, model)
+        );",
+    ],
 );
 
 /// A model on a host, as the person sees it.
@@ -41,6 +52,9 @@ pub struct ModelView {
     pub loaded: bool,
     /// The latest measurement for this digest on this Ollama version, if probed.
     pub abilities: Option<Abilities>,
+    /// When it has no measurement and its last one failed: why, in a few plain words ("it timed
+    /// out"), from [`ModelsError::measure_failure`].
+    pub problem: Option<String>,
 }
 
 /// A host, as the person sees it.
@@ -235,13 +249,46 @@ impl<'s> Hosts<'s> {
             "DELETE FROM model_measure WHERE host_id = ?1",
             &[Val::from(id)],
         )?;
+        db.exec(
+            "DELETE FROM model_measure_failure WHERE host_id = ?1",
+            &[Val::from(id)],
+        )?;
         db.exec("DELETE FROM model_host WHERE id = ?1", &[Val::from(id)])?;
         self.gateway.remove_model_host(&c.host_port()?);
         Ok(())
     }
 
-    /// Measures a model on a host and stores the result by host, model, digest and version.
+    /// Measures a model on a host and stores the result by host, model, digest and version. A
+    /// measurement that fails is recorded with why, so the model shows why it is not used (an
+    /// unmeasured model is never routed) until a later measurement succeeds.
     pub async fn probe(&self, id: &str, model: &str) -> Result<Probe, ModelsError> {
+        let found = self.probe_once(id, model).await;
+        let db = self.store.db();
+        match &found {
+            Ok(_) => {
+                db.exec(
+                    "DELETE FROM model_measure_failure WHERE host_id = ?1 AND model = ?2",
+                    &[Val::from(id), Val::from(model)],
+                )?;
+            }
+            Err(ModelsError::NoSuchHost { .. }) => {}
+            Err(e) => {
+                db.exec(
+                    "INSERT OR REPLACE INTO model_measure_failure (host_id, model, why, failed_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    &[
+                        Val::from(id),
+                        Val::from(model),
+                        Val::from(e.measure_failure()),
+                        Val::Int(now_secs()),
+                    ],
+                )?;
+            }
+        }
+        found
+    }
+
+    async fn probe_once(&self, id: &str, model: &str) -> Result<Probe, ModelsError> {
         let client = self.client(id)?;
         let version = client.check_version().await?;
         let digest = client
@@ -329,6 +376,25 @@ impl<'s> Hosts<'s> {
             .and_then(|t| serde_json::from_str(t).ok()))
     }
 
+    /// Why a model's last measurement failed, if it did.
+    fn measure_failed(&self, id: &str, model: &str) -> Result<Option<String>, ModelsError> {
+        let rows = self.store.db().rows(
+            "SELECT why FROM model_measure_failure WHERE host_id = ?1 AND model = ?2",
+            &[Val::from(id), Val::from(model)],
+        )?;
+        Ok(rows
+            .first()
+            .and_then(|r| r.text(0).ok())
+            .map(str::to_string))
+    }
+
+    /// One saved host with its models now and their measurements.
+    pub async fn host(&self, id: &str) -> Result<HostView, ModelsError> {
+        let c = self.config(id)?;
+        let client = OllamaClient::new(self.gateway.clone(), c.clone());
+        Ok(self.view(&client, &c).await)
+    }
+
     async fn view(&self, client: &OllamaClient, c: &HostConfig) -> HostView {
         let mut view = HostView {
             id: c.id.clone(),
@@ -355,12 +421,17 @@ impl<'s> Hosts<'s> {
                         .measured(&c.id, &m.name, Some((&m.digest, &version)))
                         .ok()
                         .flatten();
+                    let problem = match abilities {
+                        Some(_) => None,
+                        None => self.measure_failed(&c.id, &m.name).ok().flatten(),
+                    };
                     view.models.push(ModelView {
                         loaded: loaded.contains(&m.name),
                         name: m.name,
                         size: m.size,
                         digest: m.digest,
                         abilities,
+                        problem,
                     });
                 }
                 view.version = Some(version);

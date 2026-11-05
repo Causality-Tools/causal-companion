@@ -5,7 +5,7 @@ use super::*;
 use crate::core::HOLDER;
 use cc_app::IfMissing;
 use cc_codex::{Basis, Page, Writer};
-use cc_egress::testing::StubServer;
+use cc_egress::testing::{ChatScript, StubServer};
 use cc_graph::{NewEdge, NewEvidence, NewNode, Reason};
 use cc_keychain::MockKeychain;
 use cc_store::testing::TempDir;
@@ -489,4 +489,43 @@ fn a_map_note_names_what_was_left_out_in_words_not_codes() {
         drop_note("quote-not-found", 1),
         "A quote not found in the document: 1 left out."
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_measurement_shows_on_the_model_and_measure_again_fixes_it() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    stub.script_chat(ChatScript::error(503, "server busy"));
+    let (_t, core) = core("cmd-remeasure");
+    let h = add_host(&core, stub.url(), false).await.expect("added");
+    let not_measured = vec![
+        "chat".to_string(),
+        "not measured: the host refused it with status 503; measure it again".to_string(),
+    ];
+    assert_eq!(h.models[0].abilities, not_measured);
+    assert!(h.models[0].roles.is_empty(), "never routed unmeasured");
+    let listed = list_hosts(&core).await.expect("listed");
+    assert_eq!(
+        listed[0].models[0].abilities, not_measured,
+        "kept, not shown once"
+    );
+
+    crate::testing::script_probe(&stub);
+    let again = remeasure_host(&core, h.id.clone()).await.expect("measured");
+    assert!(
+        again.models[0]
+            .roles
+            .contains(&"planner and answerer".to_string())
+    );
+    assert!(
+        !again.models[0]
+            .abilities
+            .iter()
+            .any(|a| a.starts_with("not measured")),
+        "{:?}",
+        again.models[0].abilities
+    );
+    assert_eq!(list_hosts(&core).await.expect("listed"), vec![again]);
+
+    let e = remeasure_host(&core, "nowhere-1".into()).await.unwrap_err();
+    assert_eq!(e.problem, "models/no-such-host");
 }

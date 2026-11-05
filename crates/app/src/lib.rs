@@ -471,6 +471,32 @@ impl App {
     ) -> Result<HostReport> {
         let hosts = self.hosts()?;
         let view = hosts.add(url, accept_plain_http).await?;
+        self.measure(&hosts, view, &mut progress).await
+    }
+
+    /// Measures every chat model on a saved host again, as adding it did: for a model whose
+    /// measurement failed (the host was busy, say), or after the host changed. A model that fails
+    /// again is listed with why, and stays unused.
+    pub async fn remeasure_host(
+        &self,
+        id: &str,
+        mut progress: impl FnMut(HostStep<'_>),
+    ) -> Result<HostReport> {
+        let hosts = self.hosts()?;
+        let view = hosts.host(id).await?;
+        if view.problem.is_some() {
+            return self.report(&hosts, view).await;
+        }
+        self.measure(&hosts, view, &mut progress).await
+    }
+
+    /// Measures each chat model on a host just read, and reports it.
+    async fn measure(
+        &self,
+        hosts: &Hosts<'_>,
+        view: HostView,
+        progress: &mut impl FnMut(HostStep<'_>),
+    ) -> Result<HostReport> {
         let version = view.version.clone().unwrap_or_default();
         progress(HostStep::Found {
             version: &version,
@@ -501,7 +527,7 @@ impl App {
                 }
                 Err(e) => {
                     let mut r = ModelReport::new(&m.name, kind);
-                    r.problem = Some(e.entry().message);
+                    r.problem = Some(e.measure_failure());
                     r
                 }
             };
@@ -546,8 +572,11 @@ impl App {
                     r
                 }
             };
-            if let Some(a) = m.abilities {
-                r = r.measured(a);
+            match (m.abilities, m.problem) {
+                (Some(a), _) => r = r.measured(a),
+                // Its last measurement failed: why, until it is measured again.
+                (None, Some(why)) => r.problem = r.problem.or(Some(why)),
+                (None, None) => {}
             }
             models.push(r);
         }

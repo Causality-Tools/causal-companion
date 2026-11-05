@@ -56,6 +56,16 @@ pub enum ModelsError {
     PlainHttpRisk { address: String },
     /// No host with this id.
     NoSuchHost { id: String },
+    /// No model fits a role, and a chat model that might was never measured because its
+    /// measurement failed: an unmeasured model is never routed.
+    NotMeasured {
+        model: String,
+        /// The host's address as the person typed it (`host:port`).
+        address: String,
+        id: String,
+        /// Why its measurement failed, from [`ModelsError::measure_failure`].
+        why: String,
+    },
     /// The person's file could not be read or written.
     Store(Entry),
 }
@@ -161,6 +171,18 @@ impl Catalogued for ModelsError {
                 format!("There is no model host called {id}."),
                 "List your hosts to see their names.",
             ),
+            Self::NotMeasured {
+                model,
+                address,
+                id,
+                why,
+            } => Entry::new(
+                "models/not-measured",
+                format!("{model} on {address} has not been measured ({why})."),
+                format!(
+                    "Measure it again: `harness host measure {id}`, or Measure again in Model hosts."
+                ),
+            ),
             Self::Store(entry) => entry.clone(),
             Self::NoTrustedHost { .. } => Entry::new(
                 "models/no-trusted-host",
@@ -183,6 +205,41 @@ impl Catalogued for ModelsError {
                 ),
                 "Add a host with a model that fits, or pin one to this role.",
             ),
+        }
+    }
+}
+
+impl ModelsError {
+    /// Why a measurement failed, in a few plain words that read after "has not been measured", such
+    /// as "it timed out". Kept with the model until a measurement succeeds.
+    pub fn measure_failure(&self) -> String {
+        match self {
+            Self::TimedOut { .. } | Self::Egress(EgressError::TimedOut { .. }) => {
+                "it timed out".into()
+            }
+            Self::HostUnreachable { .. } | Self::Egress(EgressError::Unreachable { .. }) => {
+                "the host was not answering".into()
+            }
+            Self::StoppedMidStream { .. } | Self::FailedMidAnswer { .. } => {
+                "it stopped part way through an answer".into()
+            }
+            Self::BadAnswer { .. } | Self::MalformedAnswer { .. } => {
+                "its answer could not be read".into()
+            }
+            Self::HostRefused { status, .. } => format!("the host refused it with status {status}"),
+            Self::ModelMissing { .. } => "it is no longer on the host".into(),
+            Self::VersionTooOld { found, needed, .. } => {
+                format!("the host runs Ollama {found}, older than {needed}")
+            }
+            other => {
+                let message = other.entry().message;
+                let message = message.trim_end_matches('.');
+                let mut chars = message.chars();
+                chars
+                    .next()
+                    .map(|c| c.to_lowercase().chain(chars).collect())
+                    .unwrap_or_else(|| "it failed".into())
+            }
         }
     }
 }

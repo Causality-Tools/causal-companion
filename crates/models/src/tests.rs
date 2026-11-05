@@ -525,3 +525,40 @@ async fn a_host_that_fails_its_checks_is_not_kept_or_allowed() {
     let err = hosts.add("http://8.8.8.8:11434", false).await.unwrap_err();
     assert_eq!(err.entry().problem, "models/plain-http-risk");
 }
+
+#[test]
+fn a_failed_measurement_says_why_in_a_few_words_and_how_to_measure_again() {
+    let timed_out = ModelsError::TimedOut {
+        host: "h".into(),
+        secs: 120,
+    };
+    assert_eq!(timed_out.measure_failure(), "it timed out");
+    assert_eq!(
+        ModelsError::Egress(cc_egress::EgressError::TimedOut { host: "h".into() })
+            .measure_failure(),
+        "it timed out"
+    );
+    assert_eq!(
+        ModelsError::StoppedMidStream {
+            host: "h".into(),
+            model: "m".into()
+        }
+        .measure_failure(),
+        "it stopped part way through an answer"
+    );
+    assert_eq!(
+        ModelsError::NoContextSet { model: "m".into() }.measure_failure(),
+        "the call to m did not say how much it may read"
+    );
+    let e = ModelsError::NotMeasured {
+        model: "qwen3.8:27b".into(),
+        address: "100.64.0.1:31434".into(),
+        id: "100-64-0-1-31434".into(),
+        why: timed_out.measure_failure(),
+    };
+    assert_eq!(e.entry().problem, "models/not-measured");
+    assert_eq!(
+        e.entry().words(),
+        "qwen3.8:27b on 100.64.0.1:31434 has not been measured (it timed out). Measure it again: `harness host measure 100-64-0-1-31434`, or Measure again in Model hosts."
+    );
+}

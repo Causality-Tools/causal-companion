@@ -972,3 +972,60 @@ fn harness_map_says_what_was_left_out_in_words_not_codes() {
         "Extracted 3 parts: 4 things and 2 links added, 0 links merged; 3 left out: another name not found in the document (1), a link to something the passage never named (2)."
     );
 }
+
+#[test]
+fn a_failed_measurement_is_listed_named_in_a_refusal_and_measured_again() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    stub.script_chat(ChatScript::error(503, "server busy"));
+    let t = TempDir::new("measure");
+    let kc = MockKeychain::new();
+    let url = stub.url();
+    let id = format!("127-0-0-1-{}", stub.host_port().port);
+    let address = format!("127.0.0.1:{}", stub.host_port().port);
+    assert_eq!(harness(&["host", "add", &url], &kc, Some(&t)).code, EXIT_OK);
+
+    let r = harness(&["host", "list"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(
+        r.out.contains(&format!(
+            "  qwen3.8:27b  could not be measured: the host refused it with status 503; measure it again with `harness host measure {id}`"
+        )),
+        "{}",
+        r.out
+    );
+
+    let folder = demo_folder();
+    harness(
+        &["project", "new", "Demo", "--folder", &folder],
+        &kc,
+        Some(&t),
+    );
+    let r = harness(&["ask", "Demo", "Who decided?"], &kc, Some(&t));
+    assert_eq!(r.code, 1, "{}", r.out);
+    assert!(
+        r.err.replace('\n', " ").contains(&format!(
+            "qwen3.8:27b on {address} has not been measured (the host refused it with status 503). Measure it again: `harness host measure {id}`, or Measure again in Model hosts."
+        )),
+        "{}",
+        r.err
+    );
+
+    script_probe(&stub);
+    let r = harness(&["host", "measure", &id], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let lines: Vec<&str> = r.out.lines().collect();
+    assert_eq!(lines[1], "Measuring qwen3.8:27b: a few short calls...");
+    assert!(
+        lines[3].starts_with("  qwen3.8:27b  chat model: thinks yes"),
+        "{}",
+        r.out
+    );
+
+    let r = harness(&["host", "measure", "nowhere-1"], &kc, Some(&t));
+    assert_eq!(r.code, 1);
+    assert!(
+        r.err.contains("There is no model host called nowhere-1."),
+        "{}",
+        r.err
+    );
+}
