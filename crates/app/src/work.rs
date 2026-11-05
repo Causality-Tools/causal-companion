@@ -650,6 +650,11 @@ impl App {
         };
         let mut input = RunInput::new(TaskKind::Answer, question);
         input.tools = cc_tools::offers(&cc_tools::read_tool_set());
+        // Every prompt within the answering model's measured context, and a reading well inside it.
+        if let Some(planner) = routes.get(Role::Planner) {
+            input.limits.prompt_chars = cc_core::Limits::prompt_chars_for(planner.num_ctx());
+            input.limits.read_chars = input.limits.read_chars.min(input.limits.prompt_chars / 2);
+        }
         input.orientation = Some(orientation);
         let run_id = format!("ask-{}", now_secs());
         let performer = AppPerformer {

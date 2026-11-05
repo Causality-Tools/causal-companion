@@ -241,6 +241,11 @@ pub struct Limits {
     /// The most of a chat's earlier turns a prompt carries, in characters; past it, the summariser
     /// writes a structured summary in their place (60 % of a reading, an assumption).
     pub history_chars: u32,
+    /// The most characters one model call may send, its instructions, prompt and schema together: the
+    /// model's measured context less room for its reply ([`Limits::prompt_chars_for`]), set by the
+    /// composition root. Past it, the oldest tool results are set aside and the run says so, so a host
+    /// never cuts a prompt without a word.
+    pub prompt_chars: u32,
 }
 
 impl Default for Limits {
@@ -255,7 +260,18 @@ impl Default for Limits {
             read_chars: 24_000,
             plan: true,
             history_chars: 14_400,
+            prompt_chars: Limits::prompt_chars_for(32_768),
         }
+    }
+}
+
+impl Limits {
+    /// The characters a prompt may hold for a model with `context` tokens: an eighth of the context
+    /// (at least 1,024 tokens) kept for the reply, and three characters a token, below the four that
+    /// plain English averages, so a dense prompt still fits (an assumption, to be measured).
+    pub fn prompt_chars_for(context: u32) -> u32 {
+        let reply = (context / 8).max(1_024);
+        context.saturating_sub(reply).saturating_mul(3)
     }
 }
 
@@ -276,11 +292,27 @@ pub struct Reading {
     pub not_read: Vec<String>,
     pub parts: u32,
     pub parts_read: u32,
+    /// Tool results set aside, oldest first, so a prompt fitted the model's context.
+    #[serde(default)]
+    pub set_aside: u32,
 }
 
 impl Reading {
     /// What was read, in one line of plain words.
     pub fn words(&self) -> String {
+        let words = self.read_words();
+        match self.set_aside {
+            0 => words,
+            1 => format!(
+                "{words} To fit the model's context, the first tool result was set aside before the answer was written."
+            ),
+            n => format!(
+                "{words} To fit the model's context, the first {n} tool results were set aside before the answer was written."
+            ),
+        }
+    }
+
+    fn read_words(&self) -> String {
         let read = if self.parts > 0 {
             if self.parts_read == self.parts {
                 format!("Read in full, in {} parts side by side.", self.parts)
@@ -582,6 +614,9 @@ pub struct Run {
     /// The material's parts, when it is read in parts.
     parts: Vec<Part>,
     notes: Vec<String>,
+    /// The first note still shown: those before it were set aside to fit the model's context.
+    #[serde(default)]
+    notes_from: usize,
     corrections: Vec<String>,
     records: Vec<StepRecord>,
     plan: Option<Plan>,
@@ -666,6 +701,7 @@ impl Run {
             material,
             parts,
             notes: Vec::new(),
+            notes_from: 0,
             corrections: Vec::new(),
             records: Vec::new(),
             plan: None,
@@ -717,6 +753,7 @@ impl Run {
         let mut r = Reading {
             searched_only: self.searched.clone(),
             places: self.mapped.clone(),
+            set_aside: count(self.notes_from),
             ..Reading::default()
         };
         if self.parts.is_empty() {
@@ -1229,7 +1266,14 @@ impl Run {
             TaskKind::Draft => DRAFT_SYSTEM,
             TaskKind::Answer | TaskKind::Research | TaskKind::General => ANSWER_SYSTEM,
         };
-        let prompt = self.render_prompt(may_call);
+        let schema = {
+            let parts = count(self.plan_parts().len());
+            let call_parts = self
+                .steering_from(self.rounds)
+                .unwrap_or_else(|| (1..=parts).collect());
+            turn_schema_with_parts(self.kind, &self.input.tools, may_call, parts, &call_parts)
+        };
+        let prompt = self.fitted_prompt(may_call, system, &schema);
         self.corrections.clear();
         let mut record = StepRecord::new(self.step, operation, Some(Role::Planner), &reason);
         record.after = (after > 0).then_some(after).or(record.after);
@@ -1246,19 +1290,7 @@ impl Run {
                 role: Role::Planner,
                 system: system.to_string(),
                 prompt,
-                schema: Some({
-                    let parts = count(self.plan_parts().len());
-                    let call_parts = self
-                        .steering_from(self.rounds)
-                        .unwrap_or_else(|| (1..=parts).collect());
-                    turn_schema_with_parts(
-                        self.kind,
-                        &self.input.tools,
-                        may_call,
-                        parts,
-                        &call_parts,
-                    )
-                }),
+                schema: Some(schema),
             },
         ];
         let effects = self.with_records(effects);
@@ -1268,6 +1300,25 @@ impl Run {
             pending: effects.clone(),
         };
         effects
+    }
+
+    /// The step's prompt, within the model's context: while the instructions, prompt and schema
+    /// together pass [`Limits::prompt_chars`], the oldest tool result is set aside, and the prompt says
+    /// how many were. The latest result is always kept.
+    fn fitted_prompt(
+        &mut self,
+        may_call: bool,
+        system: &str,
+        schema: &serde_json::Value,
+    ) -> String {
+        let budget = usize::try_from(self.input.limits.prompt_chars).unwrap_or(usize::MAX);
+        let fixed = system.chars().count() + schema.to_string().chars().count();
+        let mut prompt = self.render_prompt(may_call);
+        while fixed + prompt.chars().count() > budget && self.notes_from + 1 < self.notes.len() {
+            self.notes_from += 1;
+            prompt = self.render_prompt(may_call);
+        }
+        prompt
     }
 
     fn class_of(&self, tool: &str) -> ToolClass {
@@ -1931,7 +1982,16 @@ impl Run {
         }
         if !self.notes.is_empty() {
             p.push_str("\nWhat the tools showed:\n");
-            for n in &self.notes {
+            match self.notes_from {
+                0 => {}
+                1 => p.push_str(
+                    "(The first result was set aside to fit your context; ask for it again if you still need it.)\n",
+                ),
+                n => p.push_str(&format!(
+                    "(The first {n} results were set aside to fit your context; ask for any of them again if you still need it.)\n"
+                )),
+            }
+            for n in &self.notes[self.notes_from.min(self.notes.len())..] {
                 p.push_str(n);
                 p.push('\n');
             }
