@@ -16,13 +16,17 @@ use cc_catalogue::{Catalogued, Entry};
 use serde::{Deserialize, Serialize};
 
 mod answer;
+mod deck;
 mod docx;
+mod pptx;
 
 pub use answer::{ClaimInput, SectionInput};
+pub use deck::{DeckDraft, SlideDraft};
 pub use docx::{
     Explanation, Markup, MarkupItem, MarkupKind, ParagraphTarget, Revision, Written, docx_text,
     read_anchors, read_markup, replace_paragraph_tracked, write_docx, write_docx_reporting,
 };
+pub use pptx::{read_deck_anchors, write_pptx};
 
 /// A document the agent writes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +180,8 @@ pub enum OfficeError {
     NotWritten { part: String },
     #[error("{target} was not found in the document")]
     ParagraphNotFound { target: String },
+    #[error("not a PowerPoint file")]
+    NotAPowerPointFile,
 }
 
 impl Catalogued for OfficeError {
@@ -219,6 +225,11 @@ impl Catalogued for OfficeError {
                     "The Word document could not be put together ({part}), so nothing was written."
                 ),
                 "Try again. If it happens again, ask the agent to write the draft afresh.",
+            ),
+            OfficeError::NotAPowerPointFile => Entry::new(
+                "office/not-a-powerpoint-file",
+                "This file is not a PowerPoint presentation.",
+                "Choose a .pptx file.",
             ),
             OfficeError::ParagraphNotFound { target } => Entry::new(
                 "office/paragraph-not-found",
@@ -292,6 +303,16 @@ mod tests {
         assert_eq!(
             e.words(),
             "This file is not a Word document. Choose a .docx file."
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_deck_reads_in_plain_words() {
+        let e = OfficeError::NotAPowerPointFile.entry();
+        assert_eq!(e.problem, "office/not-a-powerpoint-file");
+        assert_eq!(
+            e.words(),
+            "This file is not a PowerPoint presentation. Choose a .pptx file."
         );
     }
 

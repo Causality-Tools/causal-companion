@@ -332,7 +332,7 @@ pub(crate) fn core_props(title: &str) -> String {
     )
 }
 
-fn app_props() -> String {
+pub(crate) fn app_props() -> String {
     format!(
         r#"{XML_DECL}<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><Application>Causal Companion</Application></Properties>"#
     )

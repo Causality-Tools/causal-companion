@@ -1,0 +1,407 @@
+//! Writing a deck in a template: a `.potx`, or a `.pptx` used as one.
+//!
+//! The template's master, layouts, theme and everything else they use are kept byte for byte. Its own
+//! slides are left out, with every part only they used (their notes, pictures, charts). The deck's
+//! slides use the template's Title Slide and Title and Content layouts, found by layout type, which
+//! does not change with the language, then by name; and they fill the placeholders those layouts have.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::io::Cursor;
+
+use quick_xml::NsReader;
+use quick_xml::events::Event;
+use zip::ZipArchive;
+
+use super::parts::{P, R, notes_master, theme};
+use super::write::{LayoutUse, MAIN, PROPS_TYPE, build, free_name, relative_link};
+use crate::docx::package::{
+    Rel, Types, fresh_id, parse_rels, rebuild, rels_part_for, rels_xml, resolve, stale_maps,
+};
+use crate::docx::read::{attributes, in_ns, part};
+use crate::docx::write::{MAP_PART, MAP_RELS_PART, OFFICE_REL, core_props, map_props, map_rels};
+use crate::{DeckDraft, OfficeError};
+
+const TEMPLATE_MAIN: &str =
+    "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml";
+
+/// A layout of the template: its part, type, name and the placeholders it offers.
+struct Layout {
+    part: String,
+    ty: Option<String>,
+    name: Option<String>,
+    title: Option<String>,
+    body: Option<String>,
+}
+
+pub(crate) fn write_in_template(
+    draft: &DeckDraft,
+    template: &[u8],
+) -> Result<Vec<u8>, OfficeError> {
+    let bad = |_| OfficeError::TemplateUnreadable;
+    let mut zip =
+        ZipArchive::new(Cursor::new(template)).map_err(|_| OfficeError::TemplateUnreadable)?;
+    let names: Vec<String> = zip
+        .file_names()
+        .filter_map(Result::ok)
+        .map(|n| n.into_owned())
+        .collect();
+    if names
+        .iter()
+        .any(|n| n.to_lowercase().ends_with("vbaproject.bin"))
+    {
+        return Err(OfficeError::TemplateHasMacros);
+    }
+    let text = |zip: &mut ZipArchive<Cursor<&[u8]>>, name: &str| {
+        part(zip, name)
+            .map_err(|_| OfficeError::TemplateUnreadable)?
+            .ok_or(OfficeError::TemplateUnreadable)
+    };
+    let mut types = Types::parse(&text(&mut zip, "[Content_Types].xml")?).map_err(bad)?;
+    let package_rels = parse_rels(&text(&mut zip, "_rels/.rels")?).map_err(bad)?;
+    let main = package_rels
+        .iter()
+        .find(|r| r.ty.ends_with("/relationships/officeDocument"))
+        .map(|r| resolve("", &r.target))
+        .ok_or(OfficeError::TemplateUnreadable)?;
+    match types.of(&main) {
+        Some(t) if t.to_lowercase().contains("macroenabled") => {
+            return Err(OfficeError::TemplateHasMacros);
+        }
+        Some(MAIN) => {}
+        Some(TEMPLATE_MAIN) => types.set(&main, MAIN),
+        _ => return Err(OfficeError::TemplateUnreadable),
+    }
+    let presentation = text(&mut zip, &main)?;
+    let pres_rels_name = rels_part_for(&main);
+    let mut pres_rels = parse_rels(&text(&mut zip, &pres_rels_name)?).map_err(bad)?;
+
+    // The master's layouts, and the two the deck uses.
+    let master = pres_rels
+        .iter()
+        .find(|r| r.ty.ends_with("/relationships/slideMaster"))
+        .map(|r| resolve(&main, &r.target))
+        .ok_or(OfficeError::TemplateUnreadable)?;
+    let master_rels = parse_rels(&text(&mut zip, &rels_part_for(&master))?).map_err(bad)?;
+    let mut layouts = Vec::new();
+    for r in master_rels
+        .iter()
+        .filter(|r| r.ty.ends_with("/relationships/slideLayout"))
+    {
+        let name = resolve(&master, &r.target);
+        let xml = text(&mut zip, &name)?;
+        layouts.push(layout(&name, &xml).map_err(bad)?);
+    }
+    let pick = |ty: &str, name: &str| {
+        layouts
+            .iter()
+            .find(|l| l.ty.as_deref() == Some(ty))
+            .or_else(|| layouts.iter().find(|l| l.name.as_deref() == Some(name)))
+    };
+    let content = pick("obj", "Title and Content")
+        .or_else(|| pick("tx", "Title and Text"))
+        .or_else(|| {
+            layouts
+                .iter()
+                .find(|l| l.title.is_some() && l.body.is_some())
+        })
+        .ok_or(OfficeError::TemplateUnreadable)?;
+    let title = pick("title", "Title Slide").unwrap_or(content);
+    let title_use = LayoutUse {
+        part: title.part.clone(),
+        title: title.title.clone().ok_or(OfficeError::TemplateUnreadable)?,
+        body: None,
+    };
+    let content_use = LayoutUse {
+        part: content.part.clone(),
+        title: content
+            .title
+            .clone()
+            .ok_or(OfficeError::TemplateUnreadable)?,
+        body: content.body.clone(),
+    };
+
+    // The template's own slides go, with every part only they used, and any older citation map.
+    let mut removed: BTreeSet<String> = pres_rels
+        .iter()
+        .filter(|r| r.ty.ends_with("/relationships/slide"))
+        .map(|r| resolve(&main, &r.target))
+        .collect();
+    removed.extend(stale_maps(&mut zip, &names).map_err(|_| OfficeError::TemplateUnreadable)?);
+    collect_unused(&mut zip, &names, &mut removed)?;
+    pres_rels.retain(|r| r.mode.is_some() || !removed.contains(&resolve(&main, &r.target)));
+    types.overrides.retain(|(p, _)| !removed.contains(p));
+    let mut changed: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let taken: BTreeSet<String> = names
+        .iter()
+        .filter(|n| !removed.contains(*n))
+        .cloned()
+        .collect();
+
+    // A notes master: the template's, or a plain one with its own theme.
+    let mut notes_master_id = None;
+    let notes_master_part = match pres_rels
+        .iter()
+        .find(|r| r.ty.ends_with("/relationships/notesMaster"))
+    {
+        Some(r) => resolve(&main, &r.target),
+        None => {
+            let nm = free_name("ppt/notesMasters/notesMaster", &taken, &BTreeSet::new());
+            let th = free_name("ppt/theme/theme", &taken, &BTreeSet::new());
+            changed.insert(nm.clone(), notes_master().into_bytes());
+            changed.insert(
+                rels_part_for(&nm),
+                rels_xml(&[Rel::new(
+                    "rId1",
+                    &format!("{OFFICE_REL}/theme"),
+                    &relative_link(&nm, &th),
+                )])
+                .into_bytes(),
+            );
+            changed.insert(th.clone(), theme("Plain notes").into_bytes());
+            types.set(
+                &nm,
+                "application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml",
+            );
+            types.set(
+                &th,
+                "application/vnd.openxmlformats-officedocument.theme+xml",
+            );
+            let id = fresh_id(&pres_rels);
+            pres_rels.push(Rel::new(
+                &id,
+                &format!("{OFFICE_REL}/notesMaster"),
+                &relative_link(&main, &nm),
+            ));
+            notes_master_id = Some(id);
+            nm
+        }
+    };
+    let mut taken_now = taken.clone();
+    taken_now.extend(changed.keys().cloned());
+    let built = build(
+        draft,
+        &title_use,
+        &content_use,
+        &notes_master_part,
+        &taken_now,
+    );
+
+    let mut ids = String::new();
+    for (i, slide) in built.slides.iter().enumerate() {
+        let rid = fresh_id(&pres_rels);
+        let _ = write!(ids, r#"<p:sldId id="{}" r:id="{rid}"/>"#, 256 + i);
+        pres_rels.push(Rel::new(
+            &rid,
+            &format!("{OFFICE_REL}/slide"),
+            &relative_link(&main, slide),
+        ));
+    }
+    let presentation = with_slides(&presentation, &ids, notes_master_id.as_deref()).map_err(bad)?;
+
+    // The citation map.
+    let props = free_name("customXml/itemProps", &taken_now, &BTreeSet::new());
+    let id = fresh_id(&pres_rels);
+    pres_rels.push(Rel::new(
+        &id,
+        &format!("{OFFICE_REL}/customXml"),
+        &relative_link(&main, MAP_PART),
+    ));
+    types.set(&props, PROPS_TYPE);
+    changed.insert(props.clone(), map_props(&built.map).into_bytes());
+    changed.insert(
+        MAP_RELS_PART.into(),
+        map_rels(props.trim_start_matches("customXml/")).into_bytes(),
+    );
+    changed.insert(MAP_PART.into(), built.map.into_bytes());
+    for (name, ty) in &built.types {
+        types.set(name, ty);
+    }
+    changed.extend(built.parts);
+    if let Some(core) = package_rels
+        .iter()
+        .find(|r| r.ty.ends_with("/metadata/core-properties"))
+    {
+        changed.insert(
+            resolve("", &core.target),
+            core_props(&draft.title).into_bytes(),
+        );
+    }
+    for name in changed.keys() {
+        removed.remove(name);
+    }
+    changed.insert(main, presentation.into_bytes());
+    changed.insert(pres_rels_name, rels_xml(&pres_rels).into_bytes());
+    changed.insert("[Content_Types].xml".into(), types.xml().into_bytes());
+    rebuild(&mut zip, &changed, &removed)
+}
+
+/// Adds to `removed` every part that only removed parts point at, and the relationships of every
+/// removed part, until nothing more goes.
+fn collect_unused(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+    names: &[String],
+    removed: &mut BTreeSet<String>,
+) -> Result<(), OfficeError> {
+    // Every internal relationship in the package: its source part and its target.
+    let mut links: Vec<(String, String)> = Vec::new();
+    for rels_name in names.iter().filter(|n| n.ends_with(".rels")) {
+        let source = rels_name
+            .replace("_rels/", "")
+            .trim_end_matches(".rels")
+            .to_string();
+        let Some(xml) = part(zip, rels_name)? else {
+            continue;
+        };
+        let rels = parse_rels(&xml).map_err(|_| OfficeError::TemplateUnreadable)?;
+        for r in rels.iter().filter(|r| r.mode.is_none()) {
+            let from = if rels_name == "_rels/.rels" {
+                ""
+            } else {
+                source.as_str()
+            };
+            links.push((source.clone(), resolve(from, &r.target)));
+        }
+    }
+    loop {
+        let before = removed.len();
+        let kept_targets: BTreeSet<&String> = links
+            .iter()
+            .filter(|(s, _)| !removed.contains(s))
+            .map(|(_, t)| t)
+            .collect();
+        let orphans: Vec<String> = links
+            .iter()
+            .filter(|(s, t)| removed.contains(s) && !kept_targets.contains(t))
+            .map(|(_, t)| t.clone())
+            .collect();
+        removed.extend(orphans);
+        if removed.len() == before {
+            break;
+        }
+    }
+    let rels: Vec<String> = removed.iter().map(|p| rels_part_for(p)).collect();
+    removed.extend(rels);
+    Ok(())
+}
+
+/// A layout's type, name and title and body placeholders, written as the slide's `p:ph` will be.
+fn layout(part: &str, xml: &str) -> Result<Layout, ()> {
+    let mut out = Layout {
+        part: part.to_string(),
+        ty: None,
+        name: None,
+        title: None,
+        body: None,
+    };
+    let mut reader = NsReader::from_str(xml);
+    loop {
+        let (is_p, event) = match reader.read_resolved_event() {
+            Ok((ns, e)) => (in_ns(&ns, P), e),
+            Err(_) => return Err(()),
+        };
+        match &event {
+            Event::Start(e) | Event::Empty(e) if is_p => {
+                let a = attributes(e)?;
+                match e.local_name().into_inner() {
+                    "sldLayout" => out.ty = a.get("type").cloned(),
+                    "cSld" => out.name = a.get("name").cloned(),
+                    "ph" => {
+                        let ty = a.get("type").map(String::as_str);
+                        let idx = a.get("idx");
+                        let ph = format!(
+                            "<p:ph{}{}/>",
+                            ty.map_or(String::new(), |t| format!(r#" type="{t}""#)),
+                            idx.map_or(String::new(), |i| format!(r#" idx="{i}""#))
+                        );
+                        match ty {
+                            Some("title" | "ctrTitle") if out.title.is_none() => {
+                                out.title = Some(ph)
+                            }
+                            Some("body" | "obj" | "subTitle") | None if out.body.is_none() => {
+                                out.body = Some(ph);
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// The presentation part with its slide list replaced by `ids` (and a notes master list added when
+/// one was added), every other byte as it was.
+fn with_slides(xml: &str, ids: &str, notes_master: Option<&str>) -> Result<String, ()> {
+    let mut reader = NsReader::from_str(xml);
+    let mut depth = 0usize;
+    let (mut list, mut after_masters, mut after_lists) = (None, None, None);
+    let mut list_start = None;
+    loop {
+        let before = usize::try_from(reader.buffer_position()).map_err(|_| ())?;
+        let (is_p, event) = match reader.read_resolved_event() {
+            Ok((ns, e)) => (in_ns(&ns, P), e),
+            Err(_) => return Err(()),
+        };
+        let after = usize::try_from(reader.buffer_position()).map_err(|_| ())?;
+        match &event {
+            Event::Start(e) => {
+                // The slide list is written with the `p` and `r` prefixes, so the root must bind them.
+                if depth == 0
+                    && (e.name().into_inner() != "p:presentation"
+                        || !e.attributes_raw().contains(&format!(r#"xmlns:r="{R}""#)))
+                {
+                    return Err(());
+                }
+                if is_p && depth == 1 && e.local_name().into_inner() == "sldIdLst" {
+                    list_start = Some(before);
+                }
+                depth += 1;
+            }
+            Event::Empty(e) if is_p && depth == 1 => match e.local_name().into_inner() {
+                "sldIdLst" => list = Some((before, after)),
+                "notesMasterIdLst" | "handoutMasterIdLst" => after_lists = Some(after),
+                _ => {}
+            },
+            Event::End(e) => {
+                depth = depth.saturating_sub(1);
+                if is_p && depth == 1 {
+                    match e.local_name().into_inner() {
+                        "sldIdLst" => list = list_start.take().map(|s| (s, after)),
+                        "sldMasterIdLst" => {
+                            after_masters = Some(after);
+                            after_lists = Some(after);
+                        }
+                        "notesMasterIdLst" | "handoutMasterIdLst" => after_lists = Some(after),
+                        _ => {}
+                    }
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    let after_masters = after_masters.ok_or(())?;
+    let new_list = if ids.is_empty() {
+        String::new()
+    } else {
+        format!("<p:sldIdLst>{ids}</p:sldIdLst>")
+    };
+    let notes = notes_master.map_or(String::new(), |id| {
+        format!(r#"<p:notesMasterIdLst><p:notesMasterId r:id="{id}"/></p:notesMasterIdLst>"#)
+    });
+    // Edits from the end backwards, so earlier offsets stay true.
+    let mut out = xml.to_string();
+    match list {
+        Some((s, e)) => out.replace_range(s..e, &new_list),
+        None => out.insert_str(after_lists.unwrap_or(after_masters), &new_list),
+    }
+    if !notes.is_empty() {
+        out.insert_str(after_masters, &notes);
+    }
+    Ok(out)
+}

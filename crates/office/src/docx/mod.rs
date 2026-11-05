@@ -2,12 +2,12 @@
 //! file as tracked changes.
 
 mod markup;
-mod package;
-mod read;
+pub(crate) mod package;
+pub(crate) mod read;
 mod template;
 mod update;
-mod write;
-mod xml;
+pub(crate) mod write;
+pub(crate) mod xml;
 
 pub use markup::{Markup, MarkupItem, MarkupKind, docx_text, read_markup};
 pub use read::read_anchors;

@@ -23,7 +23,10 @@ const PART_LIMIT: u64 = 256 * 1024 * 1024;
 /// One anchor as the map lists it.
 pub(crate) struct Mapped {
     pub(crate) id: String,
-    pub(crate) bookmark: String,
+    /// Where the claim is: the bookmark's name in Word, the shape's key in a deck.
+    pub(crate) place: String,
+    /// The claim's length in characters (decks only, where the claim is found inside its shape).
+    pub(crate) length: Option<u64>,
     pub(crate) text_hash: String,
 }
 
@@ -39,7 +42,7 @@ pub fn read_anchors(docx: &[u8]) -> Result<Vec<AnchorState>, OfficeError> {
         bookmarked_text(&document, &mapped).map_err(|_| OfficeError::Damaged { part: main })?;
     Ok(mapped
         .into_iter()
-        .map(|m| match found.get(&m.bookmark) {
+        .map(|m| match found.get(&m.place) {
             None => AnchorState::Gone { id: m.id },
             Some(Some(text)) if text_hash(text) == m.text_hash => {
                 AnchorState::Standing { id: m.id }
@@ -161,7 +164,8 @@ fn parse_map(text: &str) -> Result<Option<Vec<Mapped>>, ()> {
                         let get = |k: &str| a.get(k).cloned().ok_or(());
                         mapped.push(Mapped {
                             id: get("id")?,
-                            bookmark: get("bookmark")?,
+                            place: get("bookmark").or_else(|_| get("shape"))?,
+                            length: a.get("length").and_then(|l| l.parse().ok()),
                             text_hash: get("text-hash")?,
                         });
                     }
@@ -184,7 +188,7 @@ fn bookmarked_text(
     document: &str,
     mapped: &[Mapped],
 ) -> Result<HashMap<String, Option<String>>, ()> {
-    let wanted: HashSet<&str> = mapped.iter().map(|m| m.bookmark.as_str()).collect();
+    let wanted: HashSet<&str> = mapped.iter().map(|m| m.place.as_str()).collect();
     let mut found: HashMap<String, Option<String>> = HashMap::new();
     // Open bookmarks by their `w:id`: the bookmark's name and the text read so far.
     let mut open: BTreeMap<String, (String, String)> = BTreeMap::new();

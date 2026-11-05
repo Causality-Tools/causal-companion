@@ -209,6 +209,65 @@ pub(crate) fn rebuild(
     Ok(cursor.into_inner())
 }
 
+/// The parts of any citation map already in the package: the map, its relationships and the item
+/// properties they point at.
+pub(crate) fn stale_maps(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+    names: &[String],
+) -> Result<BTreeSet<String>, OfficeError> {
+    let mut out = BTreeSet::new();
+    for name in names
+        .iter()
+        .filter(|n| n.starts_with("customXml/") && n.ends_with(".xml") && !n.contains("/_rels/"))
+    {
+        let Some(x) = super::read::part(zip, name)? else {
+            continue;
+        };
+        if !root_in(&x, super::xml::CITATIONS_NS) {
+            continue;
+        }
+        let rels_name = rels_part_for(name);
+        if let Some(r) = super::read::part(zip, &rels_name)? {
+            for rel in parse_rels(&r).map_err(|_| OfficeError::Damaged {
+                part: rels_name.clone(),
+            })? {
+                out.insert(resolve(name, &rel.target));
+            }
+        }
+        out.insert(rels_name);
+        out.insert(name.clone());
+    }
+    Ok(out)
+}
+
+/// Whether the part's root element is in this namespace.
+pub(crate) fn root_in(xml: &str, ns: &str) -> bool {
+    let mut reader = quick_xml::NsReader::from_str(xml);
+    loop {
+        match reader.read_resolved_event() {
+            Ok((n, Event::Start(_) | Event::Empty(_))) => return super::read::in_ns(&n, ns),
+            Ok((_, Event::Eof)) | Err(_) => return false,
+            Ok(_) => {}
+        }
+    }
+}
+
+/// A new package from parts written in this order.
+pub(crate) fn zip_new(parts: &[(String, Vec<u8>)]) -> Result<Vec<u8>, OfficeError> {
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, body) in parts {
+        let failed = || OfficeError::NotWritten { part: name.clone() };
+        out.start_file(name.as_str(), options)
+            .map_err(|_| failed())?;
+        out.write_all(body).map_err(|_| failed())?;
+    }
+    let cursor = out.finish().map_err(|_| OfficeError::NotWritten {
+        part: "the zip directory".into(),
+    })?;
+    Ok(cursor.into_inner())
+}
+
 /// Every element with this local name, as a map of its attributes.
 pub(crate) fn elements(xml: &str, local: &str) -> Result<Vec<Attrs>, ()> {
     Ok(all_elements(xml)?

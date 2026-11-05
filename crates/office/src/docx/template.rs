@@ -16,13 +16,14 @@ use zip::ZipArchive;
 
 use super::package::{
     Rel, Types, fresh_id, parse_rels, rebuild, relative, rels_part_for, rels_xml, resolve,
+    stale_maps,
 };
 use super::read::{attributes, in_ns, part};
 use super::write::{
     MAP_PART, MAP_RELS_PART, OFFICE_REL, PLAIN_SECTION, StyleIds, Written, body_and_map,
     core_props, map_props, map_rels, plain_style,
 };
-use super::xml::{CITATIONS_NS, W_NS};
+use super::xml::W_NS;
 use crate::{DocumentDraft, OfficeError};
 
 const MAIN_DOCUMENT: &str =
@@ -119,25 +120,7 @@ pub(crate) fn write_in_template(
     };
 
     // An older citation map (a document the app wrote, used as a template) goes, with its parts.
-    for name in names
-        .iter()
-        .filter(|n| n.starts_with("customXml/") && n.ends_with(".xml") && !n.contains("/_rels/"))
-    {
-        let Some(x) = part(&mut zip, name).map_err(|_| OfficeError::TemplateUnreadable)? else {
-            continue;
-        };
-        if !root_in(&x, CITATIONS_NS) {
-            continue;
-        }
-        let rels_name = rels_part_for(name);
-        if let Some(r) = part(&mut zip, &rels_name).map_err(|_| OfficeError::TemplateUnreadable)? {
-            for rel in parse_rels(&r).map_err(unreadable)? {
-                removed.insert(resolve(name, &rel.target));
-            }
-        }
-        removed.insert(rels_name);
-        removed.insert(name.clone());
-    }
+    removed.extend(stale_maps(&mut zip, &names).map_err(|_| OfficeError::TemplateUnreadable)?);
     doc_rels.retain(|r| r.mode.is_some() || !removed.contains(&resolve(&main, &r.target)));
     types.overrides.retain(|(p, _)| !removed.contains(p));
 
@@ -338,16 +321,4 @@ fn with_body(document: &str, body: &str) -> Result<String, ()> {
         &document[..open],
         &document[close..]
     ))
-}
-
-/// Whether the part's root element is in this namespace.
-fn root_in(xml: &str, ns: &str) -> bool {
-    let mut reader = NsReader::from_str(xml);
-    loop {
-        match reader.read_resolved_event() {
-            Ok((n, Event::Start(_) | Event::Empty(_))) => return in_ns(&n, ns),
-            Ok((_, Event::Eof)) | Err(_) => return false,
-            Ok(_) => {}
-        }
-    }
 }

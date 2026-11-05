@@ -88,7 +88,7 @@ pub fn replace_paragraph_tracked(
             citation_map(&mut zip)?
                 .into_iter()
                 .find(|m| &m.id == id)
-                .map(|m| m.bookmark)
+                .map(|m| m.place)
                 .ok_or_else(|| OfficeError::ParagraphNotFound {
                     target: target.to_string(),
                 })?,
