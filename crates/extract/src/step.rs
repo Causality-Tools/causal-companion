@@ -43,6 +43,14 @@ pub const MIGRATIONS: Migrations = (
             problem TEXT,
             written_at TEXT NOT NULL DEFAULT (datetime('now'))
         );",
+        // Each chunk's System One answer to "anything here worth the graph?" (S127), by model: the
+        // probability of yes, kept so the gate's line can be calibrated on labels (S021).
+        "CREATE TABLE chunk_gate (
+            chunk_n INTEGER NOT NULL,
+            model TEXT NOT NULL,
+            yes REAL NOT NULL CHECK (yes >= 0 AND yes <= 1),
+            PRIMARY KEY (chunk_n, model)
+        );",
     ],
 );
 

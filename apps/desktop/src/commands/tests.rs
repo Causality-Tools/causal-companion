@@ -432,7 +432,7 @@ async fn mapping_goes_on_to_extract_the_map_and_says_what_it_added() {
     }));
     match frames.last() {
         Some(JobFrame::Finished { words, .. }) => assert!(
-            words.ends_with(" Extracted 11 parts (0 unchanged): 2 things and 1 links added, 0 links merged, 0 dropped. Summaries: 11 written, 0 unchanged. Same events not joined: no System One model."),
+            words.ends_with(" Extracted 11 parts (0 unchanged): 2 things and 1 links added, 0 links merged, 0 dropped. Summaries: 11 written, 0 unchanged. Same events not joined: no System One model. The System One gate did not run: no System One model; every passage was extracted."),
             "{words}"
         ),
         other => panic!("expected Finished, got {other:?}"),

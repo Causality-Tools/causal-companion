@@ -310,6 +310,8 @@ pub async fn map_project(
                 }));
                 summary.push(' ');
                 summary.push_str(&ran.joining.words());
+                summary.push(' ');
+                summary.push_str(&ran.gate.words());
                 if let cc_app::Joining::Ran(j) = &ran.joining {
                     notes.extend(j.failures.iter().map(|f| format!("A pair of events was not judged: {f}")));
                 }

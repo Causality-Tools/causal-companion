@@ -450,6 +450,9 @@ enum Line {
     Summaries {
         words: String,
     },
+    Gate {
+        words: String,
+    },
     SummaryFailed {
         path: String,
         why: String,
@@ -770,7 +773,7 @@ impl Line {
                 format!("  {path}: not extracted ({why}); it is tried again next time.")
             }
             Line::ExtractStopped { words } => words.clone(),
-            Line::Summaries { words } => words.clone(),
+            Line::Summaries { words } | Line::Gate { words } => words.clone(),
             Line::SummaryFailed { path, why } => {
                 format!("  {path}: not summarised ({why}); it is tried again next time.")
             }
@@ -1380,6 +1383,7 @@ fn perform(
                         lost,
                         stopped,
                         summaries,
+                        gate,
                         ..
                     } = *ran;
                     let paths = doc_paths(&app, &p)?;
@@ -1434,6 +1438,9 @@ fn perform(
                         judged,
                         linked,
                         unsure,
+                    });
+                    say(Line::Gate {
+                        words: gate.words(),
                     });
                 }
             }

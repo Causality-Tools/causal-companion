@@ -1037,13 +1037,20 @@ fn with_a_system_one_host_map_says_how_many_same_events_were_joined() {
     }
     let r = harness(&["map", "Demo"], &kc, Some(&t));
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
-    let last = r.out.lines().last().expect("a line");
+    let lines: Vec<&str> = r.out.lines().collect();
     let address = format!("127.0.0.1:{}", tev1.host_port().port);
     assert_eq!(
-        last,
+        lines[lines.len() - 2],
         format!(
             "Same events joined: 0 linked and 0 left for you to decide, of 0 pairs judged; 0 decided by System One (tev1:4b at {address}), 0 by the chat model."
         )
+    );
+    // The gate asked System One of every passage; this stub answers only joining's question, so each
+    // answer failed and counted as yes.
+    assert!(
+        lines[lines.len() - 1].starts_with("The System One gate, in shadow, read 14 passages: it would skip 0 (0%); every passage was extracted."),
+        "{}",
+        lines[lines.len() - 1]
     );
 }
 

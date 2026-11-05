@@ -7,8 +7,10 @@
 //!
 //! Specified on the Causal Companion wiki: Product/Knowledge/Ingest.md (Extraction), Causal-Graph.md.
 
+mod gate;
 mod step;
 mod summary;
+pub use gate::{GATE_QUESTION, GateReport, gate_chunks};
 pub use summary::{
     Summarised, Summary, SummarySentence, summaries, summarise_document, summary_schema,
 };

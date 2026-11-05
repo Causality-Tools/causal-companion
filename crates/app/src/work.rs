@@ -186,6 +186,30 @@ pub struct ExtractionRan {
     pub joining: Joining,
     /// Each document's summary, written as it was extracted (S125).
     pub summaries: SummaryReport,
+    /// The System One gate on each chunk (S127).
+    pub gate: Gate,
+}
+
+/// What the System One gate on each chunk did (S127).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Gate {
+    /// No System One model is set up, so every chunk was extracted unasked.
+    NotRun,
+    /// It read the chunks in shadow: every chunk was extracted, and it says what it would skip.
+    Shadow(cc_extract::GateReport),
+}
+
+impl Gate {
+    /// In the person's words.
+    pub fn words(&self) -> String {
+        match self {
+            Gate::NotRun => {
+                "The System One gate did not run: no System One model; every passage was extracted."
+                    .to_string()
+            }
+            Gate::Shadow(r) => r.words(),
+        }
+    }
 }
 
 /// What summarising the documents did.
@@ -526,6 +550,47 @@ impl App {
                     entry
                 })
         };
+        // The System One gate on each chunk, in shadow until calibrated (S127): every chunk is still
+        // extracted; it says what it would skip.
+        let gate = match routes
+            .system_one()
+            .and_then(|r| r.client.ollama().map(|c| (r, c)))
+        {
+            Some((r, c)) => {
+                let s1 = OllamaSystemOne::new(
+                    c.clone().for_project(Some(project.id.clone())),
+                    r.model.clone(),
+                );
+                let qs: BTreeMap<String, cc_models::Question> = [(
+                    "worth".to_string(),
+                    cc_models::Question::Noul {
+                        instructions: cc_extract::GATE_QUESTION.to_string(),
+                    },
+                )]
+                .into_iter()
+                .collect();
+                let judge = async |text: &str| -> std::result::Result<f64, Entry> {
+                    match s1
+                        .decide(text, &qs)
+                        .await
+                        .map_err(|e| e.entry())?
+                        .get("worth")
+                    {
+                        Some(Answer::Noul { yes, .. }) => Ok(*yes),
+                        Some(Answer::TooLong) => {
+                            Err(system_one_unanswered("the passage is longer than it reads"))
+                        }
+                        _ => Err(system_one_unanswered("it gave no yes-or-no answer")),
+                    }
+                };
+                Gate::Shadow(
+                    cc_extract::gate_chunks(&store, &r.model, &judge, stop)
+                        .await
+                        .map_err(|e| AppError::Work(e.entry()))?,
+                )
+            }
+            None => Gate::NotRun,
+        };
         let run = format!("map-{}", now_secs());
         let mut report = ExtractReport::default();
         let mut rows = Vec::new();
@@ -724,6 +789,7 @@ impl App {
             lost,
             joining,
             summaries: summarised,
+            gate,
         })))
     }
 
