@@ -264,11 +264,12 @@ async fn system_one_s_shadow_route_shows_in_how_the_answer_was_made() {
     let routing = made
         .checks
         .iter()
-        .find(|c| c.name == "Routing (shadow)")
-        .expect("the routing check");
+        .find(|c| c.name == "Task type (System One)")
+        .expect("the task type check");
+    assert!(routing.passed, "watching never fails an answer");
     assert_eq!(
         routing.words,
-        "System One would route this as: answer, 0.93."
+        "System One read this as a question to answer (0.93); it is watching, not yet choosing."
     );
     let sent = tev1
         .requests()

@@ -755,3 +755,40 @@ fn the_codex_is_given_the_time_in_iso_8601_utc() {
     assert_eq!(now.len(), 20, "{now}");
     assert!(now.ends_with('Z') && now.as_bytes()[10] == b'T', "{now}");
 }
+
+#[test]
+fn system_one_s_reading_of_the_task_type_is_in_plain_words() {
+    use crate::work::routing_words;
+    use cc_core::Decision;
+    let read = |choice: &str| {
+        routing_words(&Decision::Choice {
+            choice: choice.into(),
+            probabilities: std::collections::BTreeMap::new(),
+            confidence: 930,
+        })
+    };
+    assert_eq!(
+        read("answer").as_deref(),
+        Some(
+            "System One read this as a question to answer (0.93); it is watching, not yet choosing."
+        )
+    );
+    assert_eq!(
+        read("draft").as_deref(),
+        Some(
+            "System One read this as a document to draft (0.93); it is watching, not yet choosing."
+        )
+    );
+    assert_eq!(
+        routing_words(&Decision::TooLong).as_deref(),
+        Some("System One could not read the task type: the task is longer than it can read.")
+    );
+    assert_eq!(
+        routing_words(&Decision::Failed {
+            words: "The host did not answer.".into()
+        })
+        .as_deref(),
+        Some("System One could not read the task type: The host did not answer.")
+    );
+    assert_eq!(routing_words(&Decision::Absent), None);
+}

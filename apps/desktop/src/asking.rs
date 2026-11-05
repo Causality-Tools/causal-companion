@@ -190,8 +190,9 @@ pub fn answer_view(
                 words: format!("{} {sources}", r.verdict),
             })
             .chain(r.routing.map(|words| CheckView {
-                // Routing runs in shadow: what System One would pick is shown, and the kind given stands.
-                name: "Routing (shadow)".into(),
+                // Routing runs in shadow: what System One read the task as is shown, and the kind
+                // given stands.
+                name: "Task type (System One)".into(),
                 passed: true,
                 words,
             }))

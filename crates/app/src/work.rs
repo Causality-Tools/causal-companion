@@ -226,7 +226,7 @@ pub struct AnswerReport {
     pub warnings: Vec<String>,
     /// What was read, in a sentence.
     pub reading: String,
-    /// What System One would route the task as (routing runs in shadow: the kind given stands), in a
+    /// What System One read the task type as (routing runs in shadow: the kind given stands), in a
     /// sentence, when it was asked.
     #[serde(default)]
     pub routing: Option<String>,
@@ -765,20 +765,35 @@ impl App {
     }
 }
 
-/// What System One would route a task as, in a sentence; nothing when no decision model was asked.
-fn routing_words(d: &Decision) -> Option<String> {
+/// What System One read the task as, in a sentence; nothing when no decision model was asked.
+/// Routing runs in shadow, so the words say System One is watching and the kind given stands.
+pub(crate) fn routing_words(d: &Decision) -> Option<String> {
     match d {
         Decision::Choice {
             choice, confidence, ..
         } => Some(format!(
-            "System One would route this as: {choice}, {:.2}.",
+            "System One read this as {} ({:.2}); it is watching, not yet choosing.",
+            task_type_words(choice),
             f64::from(*confidence) / 1000.0
         )),
-        Decision::TooLong => {
-            Some("System One could not route this: the task is longer than it reads.".into())
+        Decision::TooLong => Some(
+            "System One could not read the task type: the task is longer than it can read.".into(),
+        ),
+        Decision::Failed { words } => {
+            Some(format!("System One could not read the task type: {words}"))
         }
-        Decision::Failed { words } => Some(format!("System One could not route this: {words}")),
         Decision::Absent => None,
+    }
+}
+
+/// A task type System One chose, in plain words.
+fn task_type_words(choice: &str) -> String {
+    match choice {
+        "answer" => "a question to answer".into(),
+        "research" => "research to do".into(),
+        "draft" => "a document to draft".into(),
+        "general" => "a general task".into(),
+        other => format!("the task type {other}"),
     }
 }
 
