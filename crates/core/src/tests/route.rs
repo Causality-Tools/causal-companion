@@ -151,7 +151,7 @@ fn below_the_line_the_kind_given_stands_and_with_a_plan_the_planner_chooses() {
             _ => None,
         })
         .collect();
-    assert_eq!(schemas[0]["required"][3], "kind");
+    assert_eq!(schemas[0]["required"][4], "kind");
     assert!(matches!(
         log.outcome,
         Some(Outcome::Delivered {

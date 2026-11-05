@@ -29,13 +29,22 @@ pub struct AskedCall {
     pub args: Value,
     /// The model's stated purpose: the work-graph step's reason.
     pub why: String,
+    /// Which part of the question the call is for (1-based), when the plan split it.
+    #[serde(default)]
+    pub part: Option<u32>,
 }
 
 /// What a model step answered.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Reply {
     Calls(Vec<AskedCall>),
-    Deliver(Delivery),
+    Deliver {
+        delivery: Delivery,
+        /// Each claim's part, in the order of `Delivery::claims`.
+        parts: Vec<Option<u32>>,
+        /// The parts the model says it could not answer, and why.
+        gaps: Vec<(u32, String)>,
+    },
 }
 
 pub(crate) const CALL_TOOLS: &str = "call_tools";
@@ -51,7 +60,35 @@ pub fn delivery_step(kind: TaskKind) -> &'static str {
 /// The schema of one model step. With `may_call`, the step is either `call_tools` with its calls or
 /// the delivery; without, only the delivery.
 pub fn turn_schema(kind: TaskKind, tools: &[ToolOffer], may_call: bool) -> Value {
+    turn_schema_with_parts(kind, tools, may_call, 0, &[])
+}
+
+/// As [`turn_schema`] for a question the plan split into `parts`: each call names the part it is for,
+/// from `call_parts` (narrowed to the parts still without material when rounds run low); each claim
+/// names its part; and `gaps` names a part the delivery could not answer.
+pub fn turn_schema_with_parts(
+    kind: TaskKind,
+    tools: &[ToolOffer],
+    may_call: bool,
+    parts: u32,
+    call_parts: &[u32],
+) -> Value {
     let deliver = delivery_step(kind);
+    let all_parts: Vec<u32> = (1..=parts).collect();
+    let claim = if parts > 0 {
+        json!({
+            "type": "object",
+            "properties": {
+                "text": { "type": "string" },
+                "cites": { "type": "array", "items": { "type": "string" } },
+                "part": { "type": "integer", "enum": all_parts }
+            },
+            "required": ["text", "cites", "part"],
+            "additionalProperties": false
+        })
+    } else {
+        claim_schema()
+    };
     let mut props = Map::new();
     let steps: Vec<&str> = if may_call {
         vec![CALL_TOOLS, deliver]
@@ -61,22 +98,21 @@ pub fn turn_schema(kind: TaskKind, tools: &[ToolOffer], may_call: bool) -> Value
     props.insert("step".into(), json!({ "type": "string", "enum": steps }));
     if may_call {
         let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
-        props.insert(
-            "calls".into(),
-            json!({
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "name": { "type": "string", "enum": names },
-                        "args": { "type": "object" },
-                        "why": { "type": "string" }
-                    },
-                    "required": ["name", "args", "why"],
-                    "additionalProperties": false
-                }
-            }),
-        );
+        let mut item = json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "enum": names },
+                "args": { "type": "object" },
+                "why": { "type": "string" }
+            },
+            "required": ["name", "args", "why"],
+            "additionalProperties": false
+        });
+        if parts > 0 {
+            item["properties"]["part"] = json!({ "type": "integer", "enum": call_parts });
+            item["required"] = json!(["name", "args", "why", "part"]);
+        }
+        props.insert("calls".into(), json!({ "type": "array", "items": item }));
     }
     let caveats = json!({ "type": "array", "items": { "type": "string" } });
     let mut required = vec!["step"];
@@ -91,7 +127,7 @@ pub fn turn_schema(kind: TaskKind, tools: &[ToolOffer], may_call: bool) -> Value
                         "type": "object",
                         "properties": {
                             "heading": { "type": "string" },
-                            "claims": { "type": "array", "items": claim_schema() }
+                            "claims": { "type": "array", "items": claim }
                         },
                         "required": ["heading", "claims"],
                         "additionalProperties": false
@@ -103,16 +139,30 @@ pub fn turn_schema(kind: TaskKind, tools: &[ToolOffer], may_call: bool) -> Value
             }
         }
         TaskKind::Answer | TaskKind::Research | TaskKind::General => {
-            props.insert(
-                "claims".into(),
-                json!({ "type": "array", "items": claim_schema() }),
-            );
+            props.insert("claims".into(), json!({ "type": "array", "items": claim }));
             if !may_call {
                 required.extend(["claims", "caveats"]);
             }
         }
     }
     props.insert("caveats".into(), caveats);
+    if parts > 0 {
+        props.insert(
+            "gaps".into(),
+            json!({
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "part": { "type": "integer", "enum": all_parts },
+                        "words": { "type": "string" }
+                    },
+                    "required": ["part", "words"],
+                    "additionalProperties": false
+                }
+            }),
+        );
+    }
     json!({
         "type": "object",
         "properties": props,
@@ -126,10 +176,12 @@ struct Raw {
     step: Option<String>,
     #[serde(default)]
     calls: Vec<RawCall>,
-    claims: Option<Vec<Claim>>,
+    claims: Option<Vec<RawClaim>>,
     caveats: Option<Vec<String>>,
     title: Option<String>,
-    sections: Option<Vec<DraftSection>>,
+    sections: Option<Vec<RawSection>>,
+    #[serde(default)]
+    gaps: Vec<RawGap>,
 }
 
 #[derive(Deserialize)]
@@ -139,6 +191,41 @@ struct RawCall {
     args: Value,
     #[serde(default)]
     why: String,
+    #[serde(default)]
+    part: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct RawClaim {
+    text: String,
+    cites: Vec<crate::handle::Handle>,
+    #[serde(default)]
+    part: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct RawSection {
+    heading: String,
+    claims: Vec<RawClaim>,
+}
+
+#[derive(Deserialize)]
+struct RawGap {
+    part: u32,
+    #[serde(default)]
+    words: String,
+}
+
+fn split(raw: Vec<RawClaim>, parts: &mut Vec<Option<u32>>) -> Vec<Claim> {
+    raw.into_iter()
+        .map(|c| {
+            parts.push(c.part);
+            Claim {
+                text: c.text,
+                cites: c.cites,
+            }
+        })
+        .collect()
 }
 
 /// Reads a model step's reply. The error is the words that go back to the model.
@@ -173,25 +260,42 @@ pub(crate) fn parse_reply(text: &str, kind: TaskKind, may_call: bool) -> Result<
                 name: c.name,
                 args: c.args,
                 why: c.why,
+                part: c.part,
             })
             .collect();
         return Ok(Reply::Calls(calls));
     }
     let caveats = raw.caveats.unwrap_or_default();
-    match kind {
+    let gaps = raw.gaps.into_iter().map(|g| (g.part, g.words)).collect();
+    let mut parts = Vec::new();
+    let delivery = match kind {
         TaskKind::Draft => match (raw.title, raw.sections) {
-            (Some(title), Some(sections)) => Ok(Reply::Deliver(Delivery::Document {
+            (Some(title), Some(sections)) => Delivery::Document {
                 title,
-                sections,
+                sections: sections
+                    .into_iter()
+                    .map(|s| DraftSection {
+                        heading: s.heading,
+                        claims: split(s.claims, &mut parts),
+                    })
+                    .collect(),
                 caveats,
-            })),
-            _ => Err(format!("{deliver} needs a title and its sections")),
+            },
+            _ => return Err(format!("{deliver} needs a title and its sections")),
         },
         TaskKind::Answer | TaskKind::Research | TaskKind::General => match raw.claims {
-            Some(claims) => Ok(Reply::Deliver(Delivery::Answer { claims, caveats })),
-            None => Err(format!("{deliver} needs its claims")),
+            Some(claims) => Delivery::Answer {
+                claims: split(claims, &mut parts),
+                caveats,
+            },
+            None => return Err(format!("{deliver} needs its claims")),
         },
-    }
+    };
+    Ok(Reply::Deliver {
+        delivery,
+        parts,
+        gaps,
+    })
 }
 
 /// Checks a call against the offered tools. The error is the one-line correction for the model.
@@ -264,10 +368,25 @@ pub struct Plan {
     pub look_for: Vec<String>,
     /// The tools it means to use.
     pub tools: Vec<String>,
+    /// The question's parts, each with what to look for: every part must be answered or named as
+    /// unanswered.
+    #[serde(default)]
+    pub parts: Vec<PlanPart>,
     /// The task kind, when routing left the choice to the planner.
     #[serde(default)]
     pub kind: Option<TaskKind>,
 }
+
+/// One part of the question, as the plan split it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanPart {
+    pub part: String,
+    #[serde(default)]
+    pub look_for: Vec<String>,
+}
+
+/// The most parts a plan may split a question into.
+pub const MAX_PARTS: usize = 4;
 
 /// The schema of the plan step; with `choose_kind`, the plan also picks the task kind.
 pub fn plan_schema(tools: &[ToolOffer], choose_kind: bool) -> Value {
@@ -277,15 +396,29 @@ pub fn plan_schema(tools: &[ToolOffer], choose_kind: bool) -> Value {
         "properties": {
             "approach": { "type": "string" },
             "look_for": { "type": "array", "items": { "type": "string" } },
-            "tools": { "type": "array", "items": { "type": "string", "enum": names } }
+            "tools": { "type": "array", "items": { "type": "string", "enum": names } },
+            "parts": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": MAX_PARTS,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "part": { "type": "string" },
+                        "look_for": { "type": "array", "items": { "type": "string" } }
+                    },
+                    "required": ["part", "look_for"],
+                    "additionalProperties": false
+                }
+            }
         },
-        "required": ["approach", "look_for", "tools"],
+        "required": ["approach", "look_for", "tools", "parts"],
         "additionalProperties": false
     });
     if choose_kind {
         schema["properties"]["kind"] =
             json!({ "type": "string", "enum": ["answer", "research", "draft", "general"] });
-        schema["required"] = json!(["approach", "look_for", "tools", "kind"]);
+        schema["required"] = json!(["approach", "look_for", "tools", "parts", "kind"]);
     }
     schema
 }
@@ -349,6 +482,7 @@ mod tests {
             name: name.into(),
             args,
             why: String::new(),
+            part: None,
         }
     }
 
@@ -401,7 +535,10 @@ mod tests {
         );
         assert!(matches!(
             deliver,
-            Ok(Reply::Deliver(Delivery::Answer { .. }))
+            Ok(Reply::Deliver {
+                delivery: Delivery::Answer { .. },
+                ..
+            })
         ));
         let late = parse_reply(
             r#"{"step":"call_tools","calls":[{"name":"x","args":{},"why":""}]}"#,

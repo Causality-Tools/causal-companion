@@ -26,8 +26,8 @@ use crate::error::CoreError;
 use crate::handle::{Handle, HandleBook, HandleKind};
 use crate::ledger::Ledger;
 use crate::turn::{
-    AskedCall, Plan, Reply, ToolOffer, check_call, delivery_step, notes_schema, parse_notes,
-    parse_plan, parse_reply, plan_schema, turn_schema,
+    AskedCall, MAX_PARTS, Plan, PlanPart, Reply, ToolOffer, check_call, delivery_step,
+    notes_schema, parse_notes, parse_plan, parse_reply, plan_schema, turn_schema_with_parts,
 };
 
 const ANSWER_SYSTEM: &str = include_str!("../prompts/answer.md");
@@ -241,11 +241,11 @@ pub struct Limits {
 }
 
 impl Default for Limits {
-    /// Starting values (an assumption, to be measured): 6 rounds of at most 4 calls, 1 repair round,
+    /// Starting values (an assumption, to be measured): 8 rounds of at most 4 calls, 1 repair round,
     /// 4,000 characters of index, 24,000 characters a reading, and a plan.
     fn default() -> Self {
         Limits {
-            tool_rounds: 6,
+            tool_rounds: 8,
             calls_per_round: 4,
             repair_rounds: 1,
             orientation_chars: 4_000,
@@ -402,7 +402,15 @@ pub enum Next {
 struct Repair {
     first: Delivery,
     verification: Verification,
+    labels: Labels,
     brief: String,
+}
+
+/// Which part of the question each claim of a delivery answers, and the parts it said it could not.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Labels {
+    parts: Vec<Option<u32>>,
+    said: Vec<u32>,
 }
 
 /// One part of the material, for a reading in parts.
@@ -470,6 +478,7 @@ enum Phase {
     Checked {
         delivery: Delivery,
         verification: Verification,
+        labels: Labels,
     },
     Closing {
         outcome: Outcome,
@@ -508,6 +517,10 @@ pub struct Run {
     planner_routes: bool,
     /// The summary this run wrote of its chat's earlier turns, if it compacted them.
     summary: Option<String>,
+    /// For each part of the question, how many things the tools showed for it.
+    covered: std::collections::BTreeMap<u32, u32>,
+    /// Whether a delivery that left a part without material was already sent back once.
+    pushed_back: bool,
     phase: Phase,
 }
 
@@ -556,6 +569,8 @@ impl Run {
             kind,
             planner_routes: false,
             summary: None,
+            covered: std::collections::BTreeMap::new(),
+            pushed_back: false,
             input,
             book,
             ledger,
@@ -661,7 +676,8 @@ impl Run {
             Phase::Checked {
                 delivery,
                 verification,
-            } => Next::Effects(self.after_check(delivery, verification)),
+                labels,
+            } => Next::Effects(self.after_check(delivery, verification, labels)),
             other => {
                 if let Some(c) = self.input.budget.reached(&self.spent) {
                     return self.over_budget(c);
@@ -690,7 +706,7 @@ impl Run {
     /// repair it returns the first delivery as checked, saying so.
     fn over_budget(&mut self, ceiling: Ceiling) -> Next {
         let outcome = match self.repair.take() {
-            Some(r) => self.delivered(r.first, &r.verification, Some(ceiling)),
+            Some(r) => self.delivered(r.first, &r.verification, Some(ceiling), &r.labels),
             None => Outcome::OverBudget {
                 ceiling,
                 spent: self.spent,
@@ -705,8 +721,26 @@ impl Run {
         delivery: Delivery,
         verification: &Verification,
         cut_short: Option<Ceiling>,
+        labels: &Labels,
     ) -> Outcome {
         let (mut kept, dropped) = drop_unsupported(&delivery, verification);
+        // Every part of the question is answered by a claim that stands, or named as not answered.
+        let answered: Vec<u32> = labels
+            .parts
+            .iter()
+            .zip(&verification.claims)
+            .filter(|(_, check)| check.supported())
+            .filter_map(|(part, _)| *part)
+            .collect();
+        for (i, part) in self.plan_parts().iter().enumerate() {
+            let n = count(i + 1);
+            if !answered.contains(&n) && !labels.said.contains(&n) {
+                kept.caveats_mut().push(format!(
+                    "This answer does not cover part {n} of the question, {}: nothing the run read answers it.",
+                    part.part.trim()
+                ));
+            }
+        }
         if let Some(c) = cut_short {
             kept.caveats_mut().push(format!(
                 "The run used all its {} before it could repair this answer, so it is the first answer, as checked.",
@@ -721,6 +755,39 @@ impl Run {
             cut_short,
             reading: self.reading(),
         }
+    }
+
+    /// The question's parts, as the plan split it; none without a plan.
+    fn plan_parts(&self) -> &[PlanPart] {
+        self.plan
+            .as_ref()
+            .map_or(&[], |p| &p.parts[..p.parts.len().min(MAX_PARTS)])
+    }
+
+    fn part_text(&self, n: u32) -> String {
+        self.plan_parts()
+            .get((n as usize).saturating_sub(1))
+            .map(|p| p.part.trim().to_string())
+            .unwrap_or_default()
+    }
+
+    fn part_name(&self, n: u32) -> String {
+        format!("part {n} ({})", self.part_text(n))
+    }
+
+    /// The parts no tool has shown anything for yet.
+    fn uncovered(&self) -> Vec<u32> {
+        (1..=count(self.plan_parts().len()))
+            .filter(|n| !self.covered.contains_key(n))
+            .collect()
+    }
+
+    /// When the rounds left are no more than the parts still without material, every call must be
+    /// for one of those parts, so no part is starved.
+    fn steering_from(&self, rounds_used: u32) -> Option<Vec<u32>> {
+        let open = self.uncovered();
+        let left = self.allowed_rounds().saturating_sub(rounds_used);
+        (self.repair.is_none() && !open.is_empty() && left <= count(open.len())).then_some(open)
     }
 
     fn allowed_rounds(&self) -> u32 {
@@ -1051,7 +1118,19 @@ impl Run {
                 role: Role::Planner,
                 system: system.to_string(),
                 prompt,
-                schema: Some(turn_schema(self.kind, &self.input.tools, may_call)),
+                schema: Some({
+                    let parts = count(self.plan_parts().len());
+                    let call_parts = self
+                        .steering_from(self.rounds)
+                        .unwrap_or_else(|| (1..=parts).collect());
+                    turn_schema_with_parts(
+                        self.kind,
+                        &self.input.tools,
+                        may_call,
+                        parts,
+                        &call_parts,
+                    )
+                }),
             },
         ];
         let effects = self.with_records(effects);
@@ -1148,7 +1227,12 @@ impl Run {
         effects
     }
 
-    fn after_check(&mut self, delivery: Delivery, verification: Verification) -> Vec<Effect> {
+    fn after_check(
+        &mut self,
+        delivery: Delivery,
+        verification: Verification,
+        labels: Labels,
+    ) -> Vec<Effect> {
         self.step += 1;
         let mut record = StepRecord::new(
             self.step,
@@ -1180,7 +1264,7 @@ impl Run {
         ];
         let effects = self.with_records(effects);
         self.phase = if verification.verified || self.repair.is_some() {
-            let outcome = self.delivered(delivery, &verification, None);
+            let outcome = self.delivered(delivery, &verification, None, &labels);
             self.repair = None;
             Phase::Closing { outcome }
         } else {
@@ -1188,6 +1272,7 @@ impl Run {
             self.repair = Some(Repair {
                 first: delivery,
                 verification,
+                labels,
                 brief,
             });
             self.rounds = 0;
@@ -1305,6 +1390,11 @@ impl Run {
                     match results.iter().find(|r| r.id() == *id) {
                         Some(EffectResult::Tool { output, .. }) => {
                             self.note_searched(output);
+                            if let Some(part) = call.part
+                                && !output.shown.is_empty()
+                            {
+                                *self.covered.entry(part).or_insert(0) += count(output.shown.len());
+                            }
                             let text = render_output(&mut self.book, &mut self.ledger, output);
                             self.notes.push(format!("{}({args}):\n{text}", call.name));
                         }
@@ -1407,7 +1497,7 @@ impl Run {
     fn failed_step(&mut self, failure: Failure) -> Phase {
         match self.repair.take() {
             Some(r) => Phase::Closing {
-                outcome: self.delivered(r.first, &r.verification, None),
+                outcome: self.delivered(r.first, &r.verification, None, &r.labels),
             },
             None => Phase::Finished {
                 outcome: Outcome::Failed { failure },
@@ -1418,12 +1508,43 @@ impl Run {
     fn read_reply(&mut self, text: &str) -> Phase {
         let may_call = self.may_call();
         match parse_reply(text, self.kind, may_call) {
-            Ok(Reply::Deliver(delivery)) => {
+            Ok(Reply::Deliver {
+                mut delivery,
+                parts,
+                gaps,
+            }) => {
                 self.unreadable = 0;
+                let open = self.uncovered();
+                if may_call && !open.is_empty() && !self.pushed_back {
+                    self.pushed_back = true;
+                    let names: Vec<String> = open.iter().map(|n| self.part_name(*n)).collect();
+                    self.corrections.push(format!(
+                        "Not yet: nothing has been found for {}. Look into it with the tools first; if the project holds nothing on it, answer and name it in gaps.",
+                        names.join(" or ")
+                    ));
+                    return Phase::Think;
+                }
+                let mut said = Vec::new();
+                for (n, words) in gaps {
+                    if n >= 1 && (n as usize) <= self.plan_parts().len() && !said.contains(&n) {
+                        let words = words.trim().trim_end_matches('.');
+                        let why = if words.is_empty() {
+                            String::new()
+                        } else {
+                            format!(": {words}")
+                        };
+                        delivery.caveats_mut().push(format!(
+                            "Part {n} of the question, {}, is not answered{why}.",
+                            self.part_text(n)
+                        ));
+                        said.push(n);
+                    }
+                }
                 let verification = verify(&delivery, &self.ledger);
                 Phase::Checked {
                     delivery,
                     verification,
+                    labels: Labels { parts, said },
                 }
             }
             Ok(Reply::Calls(asked)) => {
@@ -1435,8 +1556,20 @@ impl Run {
                         "Only the first {cap} calls ran; ask for the others in the next step if you still need them."
                     ));
                 }
+                let steer = self.steering_from(self.rounds - 1);
                 let mut calls = Vec::new();
                 for call in asked.into_iter().take(cap) {
+                    if let Some(open) = &steer
+                        && !call.part.is_some_and(|p| open.contains(&p))
+                    {
+                        let names: Vec<String> = open.iter().map(|n| self.part_name(*n)).collect();
+                        self.corrections.push(format!(
+                            "{} did not run: with few rounds left, every call must be for {}, which has nothing yet.",
+                            call.name,
+                            names.join(" or ")
+                        ));
+                        continue;
+                    }
                     match check_call(&self.input.tools, &call) {
                         Ok(()) => calls.push(Checked {
                             call,
@@ -1456,7 +1589,7 @@ impl Run {
                 if self.unreadable >= REPLY_ATTEMPTS {
                     match self.repair.take() {
                         Some(r) => Phase::Closing {
-                            outcome: self.delivered(r.first, &r.verification, None),
+                            outcome: self.delivered(r.first, &r.verification, None, &r.labels),
                         },
                         None => failed(CoreError::DeliveryUnreadable { words }),
                     }
@@ -1468,6 +1601,45 @@ impl Run {
                 }
             }
         }
+    }
+
+    /// The question's parts and what has been found for each, steering to the parts with nothing yet.
+    fn parts_section(&self, may_call: bool) -> String {
+        let parts = self.plan_parts();
+        if parts.is_empty() {
+            return String::new();
+        }
+        let mut p = String::from("Parts of the question:\n");
+        for (i, part) in parts.iter().enumerate() {
+            let n = count(i + 1);
+            let found = match self.covered.get(&n) {
+                Some(k) => format!("{k} found so far"),
+                None => "nothing found yet".to_string(),
+            };
+            p.push_str(&format!("{n}. {}: {found}", part.part.trim()));
+            if !part.look_for.is_empty() {
+                p.push_str(&format!(". Look for: {}", part.look_for.join("; ")));
+            }
+            p.push('\n');
+        }
+        if may_call {
+            match self.steering_from(self.rounds) {
+                Some(open) => {
+                    let names: Vec<String> = open.iter().map(|n| self.part_name(*n)).collect();
+                    p.push_str(&format!(
+                        "Rounds are running low: spend this round on {}, which has nothing yet.\n",
+                        names.join(" and ")
+                    ));
+                }
+                None => p.push_str("Label each call with the part it is for.\n"),
+            }
+        } else {
+            p.push_str(
+                "Answer every part: label each claim with its part, and name in gaps any part you cannot answer.\n",
+            );
+        }
+        p.push('\n');
+        p
     }
 
     fn tools_section(&self) -> String {
@@ -1558,6 +1730,7 @@ impl Run {
             }
             p.push('\n');
         }
+        p.push_str(&self.parts_section(may_call));
         p.push_str(&self.history_section());
         p.push_str(&format!("Task: {}\n", self.input.task.text));
         if !self.material.is_empty() {

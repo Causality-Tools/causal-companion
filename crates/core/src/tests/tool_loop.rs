@@ -150,7 +150,10 @@ fn every_prompt_differs_shows_handles_never_keys_and_carries_its_corrections() {
     assert_eq!(all.len(), 6);
     let (plan, p) = (&all[0], &all[1..]);
     assert!(plan.0.starts_with("Tools you may call:"));
-    assert_eq!(plan.1["required"], json!(["approach", "look_for", "tools"]));
+    assert_eq!(
+        plan.1["required"],
+        json!(["approach", "look_for", "tools", "parts"])
+    );
     assert!(p[0].0.contains(
         "Your plan: Find the delay, then what led to it and who decided.\nLook for: the delay; who decided"
     ));

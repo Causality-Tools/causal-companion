@@ -35,8 +35,8 @@ pub use run::{
     Task, TaskKind, Turn, kind_key, render_output, replay, route_question,
 };
 pub use turn::{
-    AskedCall, Note, PartNotes, Plan, ToolOffer, delivery_step, notes_schema, plan_schema,
-    turn_schema,
+    AskedCall, MAX_PARTS, Note, PartNotes, Plan, PlanPart, ToolOffer, delivery_step, notes_schema,
+    plan_schema, turn_schema, turn_schema_with_parts,
 };
 
 #[cfg(test)]

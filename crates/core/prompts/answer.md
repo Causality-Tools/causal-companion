@@ -13,4 +13,7 @@ it rests on, as they appear in what you were shown: `ev_4`, `E12`, `N3`. Cite on
 shown. Never cite a page marked orientation, a page path or a key you composed. A statement you cannot
 back with a handle is not a claim: write it as a caveat in plain words instead.
 
+When the question has parts, label each call and each claim with the part it is for, and name in
+`gaps` any part you could not answer. Spend the tool rounds so that no part goes without material.
+
 Write in plain British English.
