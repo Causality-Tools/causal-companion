@@ -1,7 +1,7 @@
 //! What the window's commands do, Tauri-free: each runs on the core's thread and maps the crates' types
 //! to the `cc-ipc` views, in Rust, so the window only draws. Every failure is a catalogue entry.
 
-use crate::core::Core;
+use crate::core::{Core, Reader};
 use crate::jobs;
 use cc_app::{App, AppError, ExtractStep, Extraction, HostReport, ModelKind, Transport};
 use cc_catalogue::{Catalogued, Entry};
@@ -63,20 +63,27 @@ pub(crate) fn entry_of(app: &App, id: &str) -> Result<ProjectEntry, Failure> {
         .ok_or_else(|| fail(CommandError::NoSuchProject(id.to_string())))
 }
 
-fn open(app: &App, id: &str) -> Result<ProjectStore, Failure> {
-    entry_of(app, id)?;
-    app.open_project(id).map_err(fail)
+/// Opens a project on the reader, sharing the lock of any job of this app that holds it.
+fn open(reader: &Reader, id: &str) -> Result<ProjectStore, Failure> {
+    reader
+        .projects()?
+        .into_iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| fail(CommandError::NoSuchProject(id.to_string())))?;
+    reader.open_project(id).map_err(fail)
 }
 
-fn summary(app: &App, p: ProjectEntry) -> Result<ProjectSummary, Failure> {
-    // A project another process holds, or one that won't open, is still listed, saying why.
-    let store = match app.open_project(&p.id) {
+/// A project as the rail lists it: a project another process holds, or one that won't open, is still
+/// listed, saying why.
+fn summary(
+    opened: std::result::Result<ProjectStore, StoreError>,
+    p: ProjectEntry,
+) -> Result<ProjectSummary, Failure> {
+    let store = match opened {
         Ok(store) => store,
         Err(e) => {
             let why = match &e {
-                AppError::Store(StoreError::ProjectInUse { holder }) => {
-                    format!("Open in {holder}.")
-                }
+                StoreError::ProjectInUse { holder } => format!("Open in {holder}."),
                 other => other.entry().message,
             };
             return Ok(ProjectSummary {
@@ -103,11 +110,11 @@ fn summary(app: &App, p: ProjectEntry) -> Result<ProjectSummary, Failure> {
 
 /// Every project, in the order made, with its folder and how many documents it holds.
 pub async fn list_projects(core: &Core) -> Result<Vec<ProjectSummary>, Failure> {
-    core.call(|app, _| {
-        app.projects()
-            .map_err(fail)?
+    core.read(|reader| {
+        reader
+            .projects()?
             .into_iter()
-            .map(|p| summary(app, p))
+            .map(|p| summary(reader.open_project(&p.id), p))
             .collect()
     })
     .await
@@ -124,7 +131,7 @@ pub async fn new_project(
             .new_project(&name, &PathBuf::from(folder))
             .map_err(fail)?;
         summary(
-            app,
+            app.person().open_project(&made.id, app.holder()),
             ProjectEntry {
                 id: made.id,
                 name: made.name,
@@ -406,8 +413,8 @@ pub async fn graph_slice(
     around: Option<String>,
     limit: u32,
 ) -> Result<GraphSlice, Failure> {
-    core.call(move |app, _| {
-        let store = open(app, &project)?;
+    core.read(move |reader| {
+        let store = open(reader, &project)?;
         let graph = Graph::new(&store).map_err(fail)?;
         let titles = titles(&store)?;
         let limit = limit.clamp(1, MAX_SLICE) as usize;
@@ -473,8 +480,8 @@ pub async fn graph_slice(
 
 /// The project's Codex as folders of pages, each marked when out of date.
 pub async fn codex_tree(core: &Core, project: String) -> Result<CodexTree, Failure> {
-    core.call(move |app, _| {
-        let store = open(app, &project)?;
+    core.read(move |reader| {
+        let store = open(reader, &project)?;
         let pages = Codex::new(&store).map_err(fail)?.list().map_err(fail)?;
         let mut folders: BTreeMap<String, Vec<CodexEntryView>> = BTreeMap::new();
         for p in pages {
@@ -515,8 +522,8 @@ pub async fn codex_page(
     project: String,
     path: String,
 ) -> Result<CodexPageView, Failure> {
-    core.call(move |app, _| {
-        let store = open(app, &project)?;
+    core.read(move |reader| {
+        let store = open(reader, &project)?;
         let page = Codex::new(&store)
             .map_err(fail)?
             .page(&path)
@@ -546,8 +553,8 @@ pub async fn document_text(
     project: String,
     doc: String,
 ) -> Result<DocumentText, Failure> {
-    core.call(move |app, _| {
-        let store = open(app, &project)?;
+    core.read(move |reader| {
+        let store = open(reader, &project)?;
         let missing = || fail(CommandError::NoSuchDocument(doc.clone()));
         let listed = cc_ingest::documents(&store)
             .map_err(fail)?

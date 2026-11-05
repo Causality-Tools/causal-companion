@@ -1,10 +1,14 @@
 //! The opened data folder, held on its own thread. The store's connections and the host registry's futures
 //! are not `Send`, so one thread owns the `cc_app::App` and a current-thread runtime, and commands hand it
-//! work and await the answer. Tauri-free, so it can move to the shared wiring in Phase 2.
+//! work and await the answer. A second thread, the reader, holds its own connection to the person's file
+//! and answers the views' reads (projects, graph, Codex, documents), so a long job on the core's thread
+//! never makes them wait: a project the job holds is shared with the reader (the store's same-holder lock).
+//! Tauri-free, so it can move to the shared wiring in Phase 2.
 
 use cc_app::App;
 use cc_catalogue::{Catalogued, Entry};
 use cc_ipc::Failure;
+use cc_store::{PersonStore, ProjectEntry, ProjectStore};
 use std::sync::mpsc;
 use tokio::runtime::Runtime;
 
@@ -18,6 +22,30 @@ struct Opened {
 }
 
 type Work = Box<dyn FnOnce(Result<&Opened, &Failure>) + Send>;
+
+/// The reader's own connection to the person's file, and the holder its project locks are taken for.
+pub struct Reader {
+    person: PersonStore,
+    holder: &'static str,
+}
+
+impl Reader {
+    pub fn person(&self) -> &PersonStore {
+        &self.person
+    }
+
+    /// The projects, in the order made.
+    pub fn projects(&self) -> Result<Vec<ProjectEntry>, Failure> {
+        self.person.projects().map_err(|e| e.entry().into())
+    }
+
+    /// Opens a project for reading, sharing the lock if a job of this app holds it.
+    pub fn open_project(&self, id: &str) -> Result<ProjectStore, cc_store::StoreError> {
+        self.person.open_project(id, self.holder)
+    }
+}
+
+type ReadWork = Box<dyn FnOnce(Result<&Reader, &Failure>) + Send>;
 
 /// Why the core could not take the work. Each has its catalogue entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +77,7 @@ impl Catalogued for CoreError {
 #[derive(Clone)]
 pub struct Core {
     tx: mpsc::Sender<Work>,
+    read_tx: mpsc::Sender<ReadWork>,
 }
 
 impl Core {
@@ -56,17 +85,60 @@ impl Core {
     /// and returned by every call, so the window shows it where the person meets it.
     pub fn start(open: impl FnOnce() -> Result<App, Failure> + Send + 'static) -> Self {
         let (tx, rx) = mpsc::channel::<Work>();
+        let (read_tx, read_rx) = mpsc::channel::<ReadWork>();
+        let (person_tx, person_rx) = mpsc::channel::<Result<Reader, Failure>>();
         std::thread::spawn(move || {
             let opened = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .map_err(|e| Failure::from(CoreError::NoRuntime(e.to_string()).entry()))
                 .and_then(|rt| open().map(|app| Opened { app, rt }));
+            let reader = match &opened {
+                Ok(o) => o
+                    .app
+                    .person()
+                    .reopen()
+                    .map(|person| Reader {
+                        person,
+                        holder: o.app.holder(),
+                    })
+                    .map_err(|e| Failure::from(e.entry())),
+                Err(f) => Err(f.clone()),
+            };
+            let _ = person_tx.send(reader);
             for work in rx {
                 work(opened.as_ref());
             }
         });
-        Self { tx }
+        std::thread::spawn(move || {
+            let reader = person_rx
+                .recv()
+                .unwrap_or_else(|_| Err(Failure::from(CoreError::Gone.entry())));
+            for work in read_rx {
+                work(reader.as_ref());
+            }
+        });
+        Self { tx, read_tx }
+    }
+
+    /// Runs `f` on the reader's thread with its own connection, beside any long job on the core's.
+    pub async fn read<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Reader) -> Result<T, Failure> + Send + 'static,
+    ) -> Result<T, Failure> {
+        let (otx, orx) = tokio::sync::oneshot::channel();
+        let work: ReadWork = Box::new(move |reader| {
+            let answer = match reader {
+                Ok(r) => f(r),
+                Err(failure) => Err(failure.clone()),
+            };
+            let _ = otx.send(answer);
+        });
+        self.read_tx
+            .send(work)
+            .map_err(|_| Failure::from(CoreError::Gone.entry()))?;
+        orx.await
+            .map_err(|_| Failure::from(CoreError::Gone.entry()))?
     }
 
     /// Runs `f` on the core's thread with the opened app and its runtime, and returns its answer.

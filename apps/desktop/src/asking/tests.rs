@@ -161,3 +161,68 @@ async fn with_no_chat_model_an_ask_says_what_is_missing() {
     assert!(!e.message.is_empty() && !e.next_step.is_empty(), "{e:?}");
     assert_eq!(last_answer(&core, p.id).await.expect("read"), None);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_document_opens_while_a_slow_ask_is_running_and_the_ask_still_stops() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("ask-slow").expect("temp");
+    let core = core(&t);
+    let (project, _) = mapped_with_a_model(&core, &stub).await;
+    // The planner's call falls silent: the ask waits on it until it is stopped.
+    stub.script_chat(ChatScript::answer(PLAN).hanging_after(0));
+
+    let cancel = Cancel::new();
+    let asking = {
+        let (core, project, cancel) = (core.clone(), project.clone(), cancel.clone());
+        tokio::spawn(
+            async move { ask(&core, project, "Who decided?".into(), cancel, |_| {}).await },
+        )
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(
+        !asking.is_finished(),
+        "the ask is still waiting on its model"
+    );
+
+    let id = project.clone();
+    let doc = core
+        .read(move |r| {
+            let store = r.open_project(&id).map_err(crate::commands::fail)?;
+            let docs = cc_ingest::documents(&store).map_err(crate::commands::fail)?;
+            Ok(docs
+                .into_iter()
+                .find(|d| d.kind == "md")
+                .expect("a document")
+                .id)
+        })
+        .await
+        .expect("listed beside the ask");
+    let text = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        crate::commands::document_text(&core, project.clone(), doc),
+    )
+    .await
+    .expect("answered at once, not after the ask")
+    .expect("the text");
+    assert!(!text.text.is_empty());
+    let listed = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        crate::commands::list_projects(&core),
+    )
+    .await
+    .expect("answered at once")
+    .expect("listed");
+    assert_eq!(
+        listed[0].unavailable, None,
+        "this app's own job does not lock its views out"
+    );
+
+    let stopped_at = std::time::Instant::now();
+    cancel.cancel();
+    let asked = asking.await.expect("joined").expect("asked");
+    assert!(
+        stopped_at.elapsed() < std::time::Duration::from_secs(1),
+        "stopped within a second"
+    );
+    assert_eq!(asked.ending, Ending::Stopped);
+}
