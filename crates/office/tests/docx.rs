@@ -7,8 +7,9 @@ use std::io::{Cursor, Read, Write};
 
 use cc_catalogue::Catalogued;
 use cc_office::{
-    Anchor, AnchorState, ClaimInput, DocumentDraft, EvidenceRef, OfficeError, Paragraph,
-    ParagraphTarget, Revision, Section, Span, read_anchors, replace_paragraph_tracked, write_docx,
+    Anchor, AnchorState, ClaimInput, DocumentDraft, EvidenceRef, Explanation, OfficeError,
+    Paragraph, ParagraphTarget, Revision, Section, Span, read_anchors, replace_paragraph_tracked,
+    write_docx,
 };
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -554,6 +555,7 @@ fn a_claim_replaced_is_a_tracked_deletion_and_insertion_by_the_agent() {
         &ParagraphTarget::Anchor("a1".into()),
         "The supplier missed the April delivery & said so.",
         &Revision::agent(WHEN),
+        None,
     )
     .expect("updates");
     let before = parts(&docx);
@@ -609,6 +611,7 @@ fn someone_elses_tracked_changes_are_never_accepted_or_rejected() {
         &ParagraphTarget::Index(4),
         "A new line.",
         &Revision::agent(WHEN),
+        None,
     )
     .expect("updates");
     let new = &parts(&updated)["word/document.xml"];
@@ -633,6 +636,7 @@ fn an_empty_paragraph_can_be_filled_and_a_missing_one_is_refused() {
         &ParagraphTarget::Index(0),
         "An opening line.",
         &Revision::agent(WHEN),
+        None,
     )
     .expect("updates");
     let new = &parts(&updated)["word/document.xml"];
@@ -643,7 +647,7 @@ fn an_empty_paragraph_can_be_filled_and_a_missing_one_is_refused() {
         ParagraphTarget::Anchor("nope".into()),
         ParagraphTarget::Index(99),
     ] {
-        let e = replace_paragraph_tracked(&docx, &target, "x", &Revision::agent(WHEN))
+        let e = replace_paragraph_tracked(&docx, &target, "x", &Revision::agent(WHEN), None)
             .expect_err("not found");
         assert_eq!(
             e,
@@ -652,4 +656,89 @@ fn an_empty_paragraph_can_be_filled_and_a_missing_one_is_refused() {
             }
         );
     }
+}
+
+fn explanation() -> Explanation {
+    Explanation {
+        why: "The minutes give April, not March.".into(),
+        sources: vec![EvidenceRef {
+            doc: "minutes.pdf".into(),
+            start: 120,
+            end: 180,
+            snippet_hash: "cd".into(),
+        }],
+    }
+}
+
+#[test]
+fn a_change_with_an_explanation_carries_a_comment_saying_why_and_citing_its_sources() {
+    let docx = write_docx(&draft(), None).expect("writes");
+    let updated = replace_paragraph_tracked(
+        &docx,
+        &ParagraphTarget::Anchor("a1".into()),
+        "The supplier missed the April delivery.",
+        &Revision::agent(WHEN),
+        Some(&explanation()),
+    )
+    .expect("updates");
+    let after = parts(&updated);
+    let comments = &after["word/comments.xml"];
+    elements(comments);
+    assert!(comments.contains(&format!(
+        r#"<w:comment w:id="5" w:author="Causal Companion" w:date="{WHEN}" w:initials="CC"><w:p><w:r><w:annotationRef/></w:r><w:r><w:t xml:space="preserve">The minutes give April, not March.</w:t></w:r></w:p><w:p><w:r><w:t xml:space="preserve">Sources: minutes.pdf, characters 120 to 180</w:t></w:r></w:p></w:comment>"#
+    )));
+    let doc = &after["word/document.xml"];
+    elements(doc);
+    assert!(doc.contains(&format!(
+        r#"<w:commentRangeStart w:id="5"/><w:ins w:id="7" w:author="Causal Companion" w:date="{WHEN}">"#
+    )));
+    assert!(doc.contains(
+        r#"</w:ins><w:commentRangeEnd w:id="5"/><w:r><w:commentReference w:id="5"/></w:r></w:p>"#
+    ));
+    assert!(after["word/_rels/document.xml.rels"].contains(r#"Target="comments.xml""#));
+    assert!(after["[Content_Types].xml"].contains(
+        r#"<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>"#
+    ));
+    assert_eq!(
+        document_text(doc)[2],
+        "The supplier missed the April delivery."
+    );
+}
+
+#[test]
+fn the_documents_own_comments_are_kept_and_the_agents_follows_them() {
+    let theirs = r#"<w:comment w:id="40" w:author="Them" w:date="2026-01-01T00:00:00Z"><w:p><w:r><w:t>Check this.</w:t></w:r></w:p></w:comment>"#;
+    let docx = write_docx(&draft(), None).expect("writes");
+    let mut p = parts(&docx);
+    p.insert(
+        "word/comments.xml".into(),
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{theirs}</w:comments>"#
+        ),
+    );
+    let rels = p["word/_rels/document.xml.rels"].replace(
+        "</Relationships>",
+        r#"<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/></Relationships>"#,
+    );
+    p.insert("word/_rels/document.xml.rels".into(), rels);
+    let with_comments = rezip(&p);
+    let updated = replace_paragraph_tracked(
+        &with_comments,
+        &ParagraphTarget::Index(4),
+        "A new line.",
+        &Revision::agent(WHEN),
+        Some(&explanation()),
+    )
+    .expect("updates");
+    let after = parts(&updated);
+    let comments = &after["word/comments.xml"];
+    assert!(comments.contains(&format!(
+        r#"{theirs}<w:comment w:id="41" w:author="Causal Companion""#
+    )));
+    // The relationships and content types were already right, so they are as they were.
+    assert_eq!(
+        after["word/_rels/document.xml.rels"],
+        p["word/_rels/document.xml.rels"]
+    );
+    assert_eq!(after["[Content_Types].xml"], p["[Content_Types].xml"]);
 }

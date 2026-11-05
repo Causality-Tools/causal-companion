@@ -1,22 +1,39 @@
 //! Updates a Word file as tracked changes: a paragraph's text replaced, its old runs deleted and the new
 //! text inserted, both under the agent's name and the time given (Outputs.md, "Updating a document").
 //!
+//! With an [`Explanation`], the change carries a Word comment saying why and citing its sources; the
+//! document's own comments are kept, and the agent's is added after them.
+//!
 //! This is the spike S4 fallback: every part but the main document is copied as it is, compressed bytes
 //! and all, and in the main document only the changed paragraph is rewritten; every other byte is kept.
 //! Anyone else's tracked changes are left alone and never accepted or rejected: their deletions stay as
 //! they are, and text they inserted is marked deleted inside their insertion, as Word itself does.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::io::{Cursor, Write as _};
+use std::io::Cursor;
 
 use quick_xml::events::Event;
 use quick_xml::{NsReader, Reader};
 use zip::ZipArchive;
-use zip::write::SimpleFileOptions;
 
+use super::package::{
+    Rel, Types, XML_DECL, fresh_id, parse_rels, rebuild, rels_part_for, rels_xml, resolve,
+};
 use super::read::{attributes, citation_map, in_ns, main_document_part, part};
+use super::write::OFFICE_REL;
 use super::xml::{W_NS, esc, writable};
-use crate::OfficeError;
+use crate::{EvidenceRef, OfficeError};
+
+const COMMENTS_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml";
+
+/// Why a change was made, and the evidence it stands on: written as a Word comment on the change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Explanation {
+    pub why: String,
+    pub sources: Vec<EvidenceRef>,
+}
 
 /// Who made a change, and when (ISO 8601, for example `2026-11-04T23:50:00Z`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,12 +71,14 @@ impl std::fmt::Display for ParagraphTarget {
 }
 
 /// Replaces one paragraph's text as a tracked deletion of what it says now and a tracked insertion of
-/// `text`, and returns the new file. The original bytes are not touched.
+/// `text`, with a comment giving the explanation if there is one, and returns the new file. The
+/// original bytes are not touched.
 pub fn replace_paragraph_tracked(
     docx: &[u8],
     target: &ParagraphTarget,
     text: &str,
     revision: &Revision,
+    explanation: Option<&Explanation>,
 ) -> Result<Vec<u8>, OfficeError> {
     let mut zip = ZipArchive::new(Cursor::new(docx)).map_err(|_| OfficeError::NotAWordFile)?;
     let main = main_document_part(&mut zip)?;
@@ -83,31 +102,150 @@ pub fn replace_paragraph_tracked(
         .ok_or_else(|| OfficeError::ParagraphNotFound {
             target: target.to_string(),
         })?;
-    let rewritten = rewrite_paragraph(&document[start..end], text, revision, scan.max_id + 1)
+    let mut changed: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut next_id = scan.max_id + 1;
+    let comment_id = match explanation {
+        Some(e) => {
+            let id = add_comment(&mut zip, &main, e, revision, scan.max_id, &mut changed)?;
+            next_id = id + 1;
+            Some(id)
+        }
+        None => None,
+    };
+    let rewritten = rewrite_paragraph(&document[start..end], text, revision, next_id, comment_id)
         .map_err(|_| damaged())?;
     let updated = format!("{}{rewritten}{}", &document[..start], &document[end..]);
+    changed.insert(main, updated.into_bytes());
+    rebuild(&mut zip, &changed, &BTreeSet::new())
+}
 
-    let not_written = |part: &str| OfficeError::NotWritten {
+/// Adds the agent's comment to the document's comments part, making the part if there is none, and
+/// returns the comment's id: past every id in the document and in the comments.
+fn add_comment(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+    main: &str,
+    explanation: &Explanation,
+    revision: &Revision,
+    document_max_id: u64,
+    changed: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<u64, OfficeError> {
+    let rels_name = rels_part_for(main);
+    let damaged = |part: &str| OfficeError::Damaged {
         part: part.to_string(),
     };
-    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for i in 0..zip.len() {
-        let file = zip.by_index_raw(i).map_err(|_| damaged())?;
-        let name = file.name().map_err(|_| damaged())?.into_owned();
-        if name == main {
-            drop(file);
-            let options =
-                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-            out.start_file(name.as_str(), options)
-                .map_err(|_| not_written(&name))?;
-            out.write_all(updated.as_bytes())
-                .map_err(|_| not_written(&name))?;
-        } else {
-            out.raw_copy_file(file).map_err(|_| not_written(&name))?;
+    let mut rels = match part(zip, &rels_name)? {
+        Some(x) => parse_rels(&x).map_err(|_| damaged(&rels_name))?,
+        None => Vec::new(),
+    };
+    let existing = rels
+        .iter()
+        .find(|r| r.ty.ends_with("/relationships/comments"))
+        .map(|r| resolve(main, &r.target));
+    let (name, xml) = match existing {
+        Some(name) => {
+            let xml = part(zip, &name)?.ok_or_else(|| damaged(&name))?;
+            (name, Some(xml))
+        }
+        None => (resolve(main, "comments.xml"), None),
+    };
+    let (comments_max, root_end, prefix) = match &xml {
+        Some(x) => comments_layout(x).map_err(|_| damaged(&name))?,
+        None => (0, 0, "w:".to_string()),
+    };
+    let id = document_max_id.max(comments_max) + 1;
+    let comment = comment_xml(&prefix, id, explanation, revision);
+    let body = match xml {
+        Some(x) => format!("{}{comment}{}", &x[..root_end], &x[root_end..]),
+        None => {
+            let rel_id = fresh_id(&rels);
+            let target = name
+                .rsplit('/')
+                .next()
+                .unwrap_or("comments.xml")
+                .to_string();
+            rels.push(Rel::new(
+                &rel_id,
+                &format!("{OFFICE_REL}/comments"),
+                &target,
+            ));
+            changed.insert(rels_name, rels_xml(&rels).into_bytes());
+            let types_xml = part(zip, "[Content_Types].xml")?.ok_or(OfficeError::NotAWordFile)?;
+            let mut types = Types::parse(&types_xml).map_err(|_| damaged("[Content_Types].xml"))?;
+            types.set(&name, COMMENTS_TYPE);
+            changed.insert("[Content_Types].xml".into(), types.xml().into_bytes());
+            format!(r#"{XML_DECL}<w:comments xmlns:w="{W_NS}">{comment}</w:comments>"#)
+        }
+    };
+    changed.insert(name, body.into_bytes());
+    Ok(id)
+}
+
+/// The largest comment id, where the root's end tag starts, and the root's prefix.
+fn comments_layout(xml: &str) -> Result<(u64, usize, String), ()> {
+    let mut reader = NsReader::from_str(xml);
+    let (mut max, mut depth, mut end, mut prefix) = (0u64, 0usize, None, None);
+    loop {
+        let before = usize::try_from(reader.buffer_position()).map_err(|_| ())?;
+        let (is_w, event) = match reader.read_resolved_event() {
+            Ok((ns, e)) => (in_ns(&ns, W_NS), e),
+            Err(_) => return Err(()),
+        };
+        match &event {
+            Event::Start(e) | Event::Empty(e) => {
+                if depth == 0 {
+                    if !is_w || e.local_name().into_inner() != "comments" {
+                        return Err(());
+                    }
+                    prefix = Some(qualified_prefix(e.name().into_inner()));
+                }
+                if is_w
+                    && e.local_name().into_inner() == "comment"
+                    && let Some(id) = attributes(e)?.get("id").and_then(|v| v.parse::<u64>().ok())
+                {
+                    max = max.max(id);
+                }
+                if matches!(event, Event::Start(_)) {
+                    depth += 1;
+                }
+            }
+            Event::End(_) => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    end = Some(before);
+                }
+            }
+            Event::Eof => break,
+            _ => {}
         }
     }
-    let cursor = out.finish().map_err(|_| not_written("the zip directory"))?;
-    Ok(cursor.into_inner())
+    Ok((max, end.ok_or(())?, prefix.ok_or(())?))
+}
+
+/// The agent's comment: why, then its sources, under its name and the time.
+fn comment_xml(prefix: &str, id: u64, e: &Explanation, revision: &Revision) -> String {
+    let p = prefix;
+    let para = |text: &str, mark: bool| {
+        let mark = if mark {
+            format!("<{p}r><{p}annotationRef/></{p}r>")
+        } else {
+            String::new()
+        };
+        format!("<{p}p>{mark}{}</{p}p>", run(p, &writable(text)))
+    };
+    let mut body = para(&e.why, true);
+    if !e.sources.is_empty() {
+        let spans: Vec<String> = e
+            .sources
+            .iter()
+            .map(|s| format!("{}, characters {} to {}", s.doc, s.start, s.end))
+            .collect();
+        body.push_str(&para(&format!("Sources: {}", spans.join("; ")), false));
+    }
+    format!(
+        r#"<{p}comment {p}id="{id}" {p}author="{}" {p}date="{}" {p}initials="CC">{body}</{p}comment>"#,
+        esc(&revision.author),
+        esc(&revision.date)
+    )
 }
 
 struct Scan {
@@ -179,6 +317,7 @@ fn rewrite_paragraph(
     text: &str,
     revision: &Revision,
     first_id: u64,
+    comment: Option<u64>,
 ) -> Result<String, ()> {
     // The paragraph alone does not declare its namespaces: an element is WordprocessingML when it shares
     // the paragraph's prefix, which the whole-document scan resolved.
@@ -191,10 +330,16 @@ fn rewrite_paragraph(
     let mut stack: Vec<String> = Vec::new();
     let mut prefix = String::new();
     let insertion = |prefix: &str, id: u64| {
-        format!(
+        let ins = format!(
             r#"<{prefix}ins {prefix}id="{id}" {prefix}author="{author}" {prefix}date="{date}">{}</{prefix}ins>"#,
             run(prefix, &writable(text))
-        )
+        );
+        match comment {
+            Some(c) => format!(
+                r#"<{prefix}commentRangeStart {prefix}id="{c}"/>{ins}<{prefix}commentRangeEnd {prefix}id="{c}"/><{prefix}r><{prefix}commentReference {prefix}id="{c}"/></{prefix}r>"#
+            ),
+            None => ins,
+        }
     };
     loop {
         let before = usize::try_from(reader.buffer_position()).map_err(|_| ())?;

@@ -4,7 +4,7 @@
 //! `textutil -convert txt -stdout /tmp/sample.docx` on a Mac.
 
 use cc_office::{
-    ClaimInput, DocumentDraft, EvidenceRef, ParagraphTarget, Revision, read_anchors,
+    ClaimInput, DocumentDraft, EvidenceRef, Explanation, ParagraphTarget, Revision, read_anchors,
     replace_paragraph_tracked, write_docx_reporting,
 };
 
@@ -56,6 +56,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &ParagraphTarget::Anchor("claim-3".into()),
         "The board chose to wait a fortnight.",
         &Revision::agent("2026-11-04T23:50:00Z"),
+        Some(&Explanation {
+            why: "The minutes say the board chose a fortnight's wait.".into(),
+            sources: vec![EvidenceRef {
+                doc: "minutes.pdf".into(),
+                start: 120,
+                end: 180,
+                snippet_hash: "cd".into(),
+            }],
+        }),
     )?;
     let changed_out = format!("{}-changed.docx", out.trim_end_matches(".docx"));
     std::fs::write(&changed_out, &changed)?;

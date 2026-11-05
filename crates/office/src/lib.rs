@@ -20,8 +20,8 @@ mod docx;
 
 pub use answer::{ClaimInput, SectionInput};
 pub use docx::{
-    ParagraphTarget, Revision, Written, read_anchors, replace_paragraph_tracked, write_docx,
-    write_docx_reporting,
+    Explanation, ParagraphTarget, Revision, Written, read_anchors, replace_paragraph_tracked,
+    write_docx, write_docx_reporting,
 };
 
 /// A document the agent writes.
