@@ -1048,7 +1048,7 @@ fn with_a_system_one_host_map_says_how_many_same_events_were_joined() {
     // The gate asked System One of every passage; this stub answers only joining's question, so each
     // answer failed and counted as yes.
     assert!(
-        lines[lines.len() - 1].starts_with("The System One gate, in shadow, read 14 passages: it would skip 0 (0%); every passage was extracted."),
+        lines[lines.len() - 1].starts_with("The System One gate, in shadow, read 14 passages: it would skip 0 (0%), but skips none until it is calibrated."),
         "{}",
         lines[lines.len() - 1]
     );

@@ -35,7 +35,7 @@ impl GateReport {
             .checked_div(self.total)
             .unwrap_or(0);
         let mut s = format!(
-            "The System One gate, in shadow, read {} passages: it would skip {} ({share}%); every passage was extracted.",
+            "The System One gate, in shadow, read {} passages: it would skip {} ({share}%), but skips none until it is calibrated.",
             self.total, self.would_skip
         );
         if self.failed > 0 {

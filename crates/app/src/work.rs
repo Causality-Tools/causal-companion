@@ -204,7 +204,7 @@ impl Gate {
     pub fn words(&self) -> String {
         match self {
             Gate::NotRun => {
-                "The System One gate did not run: no System One model; every passage was extracted."
+                "The System One gate did not run: no System One model, so no passage was asked."
                     .to_string()
             }
             Gate::Shadow(r) => r.words(),

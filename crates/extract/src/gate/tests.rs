@@ -44,7 +44,7 @@ async fn each_chunk_is_asked_once_and_the_share_it_would_skip_is_said() {
     );
     assert_eq!(
         r.words(),
-        "The System One gate, in shadow, read 3 passages: it would skip 1 (33%); every passage was extracted."
+        "The System One gate, in shadow, read 3 passages: it would skip 1 (33%), but skips none until it is calibrated."
     );
     let again = gate_chunks(&store, "tev1:4b", &judge, &|| false)
         .await
