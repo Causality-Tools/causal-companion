@@ -146,6 +146,7 @@ describe("how this answer was made", () => {
     );
     expect(screen.getByText("How this answer was made")).toBeTruthy();
     expect(screen.getByText("4 passed, 0 failed")).toBeTruthy();
+    expect(screen.getAllByText("Sources", { selector: ".check-name" })).toHaveLength(1);
     expect(screen.getByText("All 2 statements are backed by what it read.")).toBeTruthy();
     expect(screen.getByText("Files it opened")).toBeTruthy();
     expect(screen.getByText("Nothing Private left this computer.")).toBeTruthy();
@@ -172,8 +173,10 @@ describe("how this answer was made", () => {
     expect(onAsk).toHaveBeenCalledTimes(1);
   });
 
-  it("says so when the app has not reported what it read or who answered", () => {
+  it("says so when the app has not reported what it read or who answered, checking the sources itself", () => {
     render(<HowMade answer={{ ...verifiedAnswer, made: null }} frames={[]} onOpenCitation={vi.fn()} onAskAgainInFull={vi.fn()} />);
+    expect(screen.getByText("1 passed, 0 failed")).toBeTruthy();
+    expect(screen.getAllByText("Sources", { selector: ".check-name" })).toHaveLength(1);
     expect(screen.getByText("The app has not said what it read for this answer.")).toBeTruthy();
     expect(screen.getByText("The app has not said who answered.")).toBeTruthy();
   });

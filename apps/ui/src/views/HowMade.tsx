@@ -20,7 +20,8 @@ export function HowMade({ answer, frames, onOpenCitation, onAskAgainInFull }: Ho
       ? `All ${v.supported} statements are backed by what it read.`
       : `${v.supported} of ${v.supported + v.unsupported} statements are backed by what it read. ${v.unsupported} ${v.unsupported === 1 ? "isn't" : "aren't"}: see below.`,
   };
-  const checks = [sources, ...(made?.checks ?? [])];
+  // The core's checks include its own Sources check; the window's stands in only when the core sent none.
+  const checks = made ? made.checks : [sources];
   const failed = checks.filter((c) => !c.passed).length;
   const first = firstNumbers(answer.claims);
   const reading = made?.reading;

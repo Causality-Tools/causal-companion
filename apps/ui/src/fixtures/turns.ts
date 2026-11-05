@@ -26,6 +26,7 @@ export const doneFrames: TurnFrame[] = [
 
 export const made: MadeView = {
   checks: [
+    { name: "Sources", passed: true, words: "All 2 statements are backed by what it read." },
     { name: "Files it opened", passed: true, words: "All 13 opened without a problem." },
     { name: "Sensitivity", passed: true, words: "Nothing Private left this computer." },
     { name: "Internet access", passed: true, words: "Offline. No web search and no web pages." },
@@ -86,5 +87,11 @@ export const caveatAnswer: AnswerView = {
   ],
   caveats: ["The new opening date rests on a note that was only searched, never read in full."],
   verification: { verified: false, supported: 1, unsupported: 1 },
-  made,
+  made: {
+    ...made,
+    checks: [
+      { name: "Sources", passed: false, words: "1 of 2 statements are backed by what it read. 1 isn't: see below." },
+      ...made.checks.slice(1),
+    ],
+  },
 };
