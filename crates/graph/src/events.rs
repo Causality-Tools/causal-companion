@@ -17,7 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// model. The state it is asked about is "A: … B: …" with the two summaries.
 pub const EVENT_QUESTION: &str = "A and B each describe an event from the project's documents. Do they \
 describe the same real event: one occurrence, told twice? Answer yes only if they are the same \
-occurrence, not two similar or related events.";
+occurrence, not two similar or related events. A meeting and a decision taken at it are different \
+events, and so are an event and its cause or its outcome.";
 
 /// The confidence a "same" judgement needs before the pair is joined.
 pub const DEFAULT_LINE: f64 = 0.8;

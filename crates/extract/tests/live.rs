@@ -313,3 +313,189 @@ async fn live_map_of_the_whole_demo_folder() {
     }
     assert!(r.nodes_added > 0);
 }
+
+/// Joins the same event across documents on the real graph of the five documents that tell of the
+/// postponement and the café: every candidate pair is put to the local System One model (`tev1:4b`
+/// through `/v1/systemone`) and to the chat model, and the chat model's judgements are applied.
+/// `CC_LIVE_EVENTS=1`, with `CC_LIVE_SYSTEMONE=http://localhost:11434` to include System One.
+#[tokio::test]
+async fn live_event_identity() {
+    use cc_graph::{DEFAULT_LINE, Judgement};
+    use cc_models::{Answer, DecisionModel, OllamaSystemOne, Question};
+    let Some((client, model)) = live() else {
+        return;
+    };
+    if std::env::var("CC_LIVE_EVENTS").is_err() {
+        println!("set CC_LIVE_EVENTS=1 to judge events");
+        return;
+    }
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/demo-folder");
+    let (_t, store) = temp_project("live-events").expect("project");
+    cc_ingest::map_folder(&folder, &store, |_| {}).expect("map");
+    let ontology = Ontology::base();
+    let call = async |system: &str, user: &str, schema: &Value| -> Result<String, Entry> {
+        let req = ChatRequest {
+            model: model.clone(),
+            system: Some(system.to_string()),
+            messages: vec![ChatMessage::user(user)],
+            format: None,
+            think: false,
+            num_ctx: 16_384,
+        };
+        Ok(client
+            .chat_json(&req, schema)
+            .await
+            .map_err(|e| e.entry())?
+            .value
+            .to_string())
+    };
+    let started = std::time::Instant::now();
+    for path in [
+        "04-harbour-cafe-notice.txt",
+        "09-steering-group-minutes.docx",
+        "10-project-log.md",
+        "11-volunteer-newsletter.txt",
+        "12-director-correction.md",
+    ] {
+        let doc = cc_ingest::document_by_path(&store, path)
+            .expect("ok")
+            .expect(path);
+        extract_document(&store, &doc.id, &ontology, &call, |_| {})
+            .await
+            .expect("extract");
+    }
+    println!(
+        "extracted five documents in {:.0} s",
+        started.elapsed().as_secs_f32()
+    );
+    let graph = Graph::new(&store).expect("graph");
+    let pairs = graph
+        .event_pairs(cc_graph::DEFAULT_PAIR_CAP)
+        .expect("pairs");
+    println!("{} candidate pairs", pairs.len());
+
+    // The chat model's judge.
+    let schema = serde_json::json!({"type": "object", "required": ["same", "confidence"],
+        "properties": {"same": {"type": "boolean"}, "confidence": {"type": "number"}}});
+    let chat_judge = async |q: &str, a: &str, b: &str| -> Result<Judgement, Entry> {
+        let req = ChatRequest {
+            model: model.clone(),
+            system: Some("You answer one yes-or-no question about two descriptions, in JSON: `same`, and `confidence` from 0 to 1 that your answer is right.".into()),
+            messages: vec![ChatMessage::user(format!("{q}\n\nA: {a}\n\nB: {b}"))],
+            format: None,
+            think: false,
+            num_ctx: 8_192,
+        };
+        let v = client
+            .chat_json(&req, &schema)
+            .await
+            .map_err(|e| e.entry())?
+            .value;
+        Ok(Judgement {
+            same: v["same"].as_bool().unwrap_or(false),
+            confidence: v["confidence"].as_f64().unwrap_or(0.0),
+        })
+    };
+    // The System One judge, when a local decision model is offered.
+    let s1 = std::env::var("CC_LIVE_SYSTEMONE").ok().and_then(|url| {
+        let gw = Gateway::new(
+            EgressConfig {
+                mode: Mode::Standard,
+                model_hosts: vec![HostPort::from_url(&url).ok()?],
+            },
+            OutboundLog::memory().0,
+        )
+        .ok()?;
+        let host = HostConfig {
+            id: "local".into(),
+            base_url: url,
+            trusted_for_private: false,
+        };
+        Some(OllamaSystemOne::new(OllamaClient::new(gw, host), "tev1:4b"))
+    });
+    let s1_judge = async |q: &str, a: &str, b: &str| -> Result<Judgement, Entry> {
+        let Some(s1) = &s1 else {
+            return Err(Entry::new(
+                "live/no-systemone",
+                "No System One host was given.",
+                "Set CC_LIVE_SYSTEMONE.",
+            ));
+        };
+        let qs = [(
+            "same".to_string(),
+            Question::Noul {
+                instructions: q.to_string(),
+            },
+        )]
+        .into_iter()
+        .collect();
+        let answers = s1
+            .decide(&format!("A: {a}\n\nB: {b}"), &qs)
+            .await
+            .map_err(|e| e.entry())?;
+        match answers.get("same") {
+            Some(Answer::Noul { yes, .. }) => Ok(Judgement {
+                same: *yes >= 0.5,
+                confidence: yes.max(1.0 - yes),
+            }),
+            other => Err(Entry::new(
+                "live/systemone",
+                format!("System One gave {other:?}"),
+                "",
+            )),
+        }
+    };
+    let mut agree = 0;
+    for p in &pairs {
+        let t = std::time::Instant::now();
+        let c = chat_judge(cc_graph::EVENT_QUESTION, &p.a_summary, &p.b_summary).await;
+        let ct = t.elapsed().as_secs_f32();
+        let t = std::time::Instant::now();
+        let s = s1_judge(cc_graph::EVENT_QUESTION, &p.a_summary, &p.b_summary).await;
+        let st = t.elapsed().as_secs_f32();
+        if let (Ok(c), Ok(s)) = (&c, &s)
+            && c.same == s.same
+        {
+            agree += 1;
+        }
+        println!(
+            "pair {} / {} [{}]\n  chat {:?} ({ct:.1} s)  system-one {:?} ({st:.2} s)",
+            p.a,
+            p.b,
+            p.signals,
+            c.map(|j| (j.same, (j.confidence * 100.0).round() / 100.0))
+                .map_err(|e| e.message),
+            s.map(|j| (j.same, (j.confidence * 100.0).round() / 100.0))
+                .map_err(|e| e.message),
+        );
+    }
+    println!(
+        "chat and System One agree on {agree} of {} pairs",
+        pairs.len()
+    );
+    let report = graph
+        .join_events(&chat_judge, DEFAULT_LINE, cc_graph::DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    println!(
+        "join_events (chat): candidates {}, judged {}, linked {}, unsure {}, failures {}",
+        report.candidates,
+        report.judged,
+        report.linked.len(),
+        report.unsure.len(),
+        report.failures.len()
+    );
+    for l in &report.linked {
+        println!("  linked {} = {} | {}", l.from, l.to, l.reason);
+    }
+    for u in &report.unsure {
+        println!(
+            "  unsure {} / {} (same {}, {:.2})",
+            u.a, u.b, u.same, u.confidence
+        );
+    }
+    for r in store.db().rows("SELECT id FROM graph_node WHERE type = 'EVENT' AND (id LIKE '%postpone%' OR id LIKE '%cafe%' OR id LIKE '%reopen%') ORDER BY id", &[]).expect("events") {
+        let id = cc_graph::NodeId::from_stored(r.text(0).expect("id"));
+        println!("identity of {id}: {:?}", graph.identity(&id).expect("identity").iter().map(|n| n.as_str()).collect::<Vec<_>>());
+    }
+}
