@@ -98,6 +98,7 @@ the other. The app and `harness` are separate programs, so macOS also asks `harn
 npm run harness -- host add http://localhost:11434                       # a host on this computer
 npm run harness -- host add http://my-gpu-box:11434 --trust-private      # a host you control on your network
 npm run harness -- host add http://my-spark:8888 --api-key-stdin < key   # an SGLang or vLLM server with an API key
+npm run harness -- host pin planner <host-id> <model>                    # this role always goes to that model
 npm run harness -- host list                                             # hosts, models and what fits what
 npm run harness -- model list                                            # in-app models: purpose, size, licence
 npm run harness -- model get qwen3-embedding-0.6b-qdrant --yes           # download the embedding model
