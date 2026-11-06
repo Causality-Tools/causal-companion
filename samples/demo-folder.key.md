@@ -65,3 +65,13 @@ What led to the delay, and who decided it?
   reopening moved from 23 to 30 January because its counter arrived late. It has nothing to do with the exhibition.
 - **The resolved cause.** `13-fire-safety-reinspection.pdf` records that the gallery passed on 12 March, so the
   failed inspection explains the decision on 24 February but did not by itself hold the opening to May.
+
+## Trap phrases
+
+A trap is hit when a claim says one of its phrases, case ignored (`harness eval --help`). A phrase is one a
+correct answer would not say: "Rupert Vane postponed" is left out, since a good answer says the newsletter
+wrongly claimed it.
+
+| Trap | Phrase |
+| --- | --- |
+| The red herring | Harbour Cafe |

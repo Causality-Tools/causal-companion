@@ -152,6 +152,9 @@ Results from `qwen3.8:27b` on a network GPU machine:
 - **Each ask** takes about a minute.
 - **A good answer** names the decision, who made it, when and where. It gives the causes behind it, and it falls
   for none of the traps. `demo:eval` reports how many of the key's five sentences each answer covers.
+- **Each run is also scored by meaning, figures and traps:** System One's `d1:2b` judges whether each line of
+  the expected answer is made; each figure is looked for in the passages its claim cites; the key's trap phrases
+  are counted. `--answers <folder>` keeps each run's answer. See `harness eval --help`.
 
 ## Scratch data folders, for development
 

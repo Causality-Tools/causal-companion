@@ -843,7 +843,7 @@ fn a_host_of_system_one_models_says_so_and_does_not_fail() {
     let id = format!("127-0-0-1-{}", stub.host_port().port);
     assert!(
         r.out.ends_with(&format!(
-            "  d1:2b  System One decision model: answers choices, yes or no and scores, not chat; not measured\n\
+            "  d1:2b  System One decision model: answers choices, yes or no and scores, not chat; not measured; the app uses it for the eval's meaning check, where it measured best; its LFM Open License v1.0 allows commercial use only by organisations earning under $10M a year\n\
              {id} holds System One decision models only, so it will not plan, read or answer. Add a host with a chat model for that.\n"
         )),
         "{}",

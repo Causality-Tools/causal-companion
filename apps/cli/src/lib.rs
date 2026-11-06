@@ -127,6 +127,9 @@ enum Action {
         /// How many times to ask.
         #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..=50))]
         runs: u32,
+        /// A folder to write each run's answer to, as `harness ask` prints it (run-1.txt and so on).
+        #[arg(long, value_name = "FOLDER")]
+        answers: Option<PathBuf>,
     },
 }
 
@@ -136,7 +139,13 @@ for in each answer; and a '## Supporting quotes' table of rows '| sentence | fil
 share a sentence number are alternatives: the sentence, the headline score, is covered when any one of its rows is. \
 A row is covered when a citation in the answer is in that file and overlaps the quote there; the quote is found \
 as extraction finds one (exactly, then ignoring spacing, case and curly quotes). A row whose file the project did not \
-read, or whose quote its text does not hold, cannot be scored, and is said.";
+read, or whose quote its text does not hold, cannot be scored, and is said.\n\n\
+Each run is also scored four other ways. By meaning: System One is asked of each of the expected answer's numbered \
+lines whether some claim makes it, in substance if not in the same words; a line is made at 0.3 and stated at 0.7 \
+(it needs the decision model measured for it, d1:2b). Figures: each figure a claim states is looked for in the \
+passages it cites, then anywhere in the folder; one found nowhere was invented or computed. Traps: an optional \
+'## Trap phrases' table of rows '| trap | phrase |'; a trap is hit when a claim says one of its phrases, case \
+ignored.";
 
 #[derive(Debug, Subcommand)]
 enum HostAction {
@@ -625,6 +634,11 @@ enum Line {
     EvalRun {
         run: u32,
         of: u32,
+        /// The meaning check (S135), or why it did not run.
+        meaning: Result<eval::Meaning, String>,
+        figures: eval::FigureCheck,
+        traps_hit: Vec<String>,
+        traps: usize,
         covered: usize,
         scoreable: usize,
         sentences_covered: usize,
@@ -648,6 +662,15 @@ enum Line {
         sentences_covered: eval::Spread,
         claims: eval::Spread,
         seconds: eval::Spread,
+        /// Key lines made and stated by meaning, when the check ran on every run.
+        lines: usize,
+        made: Option<eval::Spread>,
+        stated: Option<eval::Spread>,
+        /// The share of figures a cited passage holds, and the folder holds, over runs with figures.
+        figures_cited: Option<eval::Spread>,
+        figures_folder: Option<eval::Spread>,
+        traps_hit: eval::Spread,
+        traps: usize,
     },
     Drafted {
         file: String,
@@ -824,7 +847,7 @@ impl Line {
                     Some(p) => format!(
                         "  {name}  could not be measured: {p}; measure it again with `harness host measure {host}`"
                     ),
-                    None => format!("  {name}  {}", model_words(model_kind, abilities, fits)),
+                    None => format!("  {name}  {}", model_words(name, model_kind, abilities, fits)),
                 };
                 let line = match effort {
                     Some(e) => format!("{line}; thinking effort: {}", e.words()),
@@ -1017,6 +1040,10 @@ impl Line {
             Line::EvalRun {
                 run,
                 of,
+                meaning,
+                figures,
+                traps_hit,
+                traps,
                 covered,
                 scoreable,
                 sentences_covered,
@@ -1060,6 +1087,7 @@ impl Line {
                 if !names_missing.is_empty() {
                     s.push_str(&format!("; missing: {}", names_missing.join(", ")));
                 }
+                s.push_str(&eval_measures_words(meaning, figures, traps_hit, *traps));
                 s
             }
             Line::EvalSummary {
@@ -1070,7 +1098,15 @@ impl Line {
                 sentences_covered,
                 claims,
                 seconds,
-            } => format!(
+                lines,
+                made,
+                stated,
+                figures_cited,
+                figures_folder,
+                traps_hit,
+                traps,
+            } => {
+                let mut s = format!(
                 "Across {}: sentences covered {:.1} of {sentences} on average (least {}, most {}, deviation {:.1}); rows {:.1} of {scoreable} (least {}, most {}, deviation {:.1}); claims {:.1} ({} to {}); {:.0} s a run ({} to {} s).",
                 plural(*runs as usize, "run", "runs"),
                 sentences_covered.mean,
@@ -1087,7 +1123,32 @@ impl Line {
                 seconds.mean,
                 seconds.min,
                 seconds.max
-            ),
+            );
+                if let (Some(m), Some(st)) = (made, stated) {
+                    s.push_str(&format!(
+                        "\nBy meaning: key lines made {:.1} of {lines} on average (least {}, most {}, deviation {:.1}); stated {:.1} (least {}, most {}, deviation {:.1}).",
+                        m.mean, m.min, m.max, m.sd, st.mean, st.min, st.max, st.sd
+                    ));
+                }
+                if let (Some(c), Some(f)) = (figures_cited, figures_folder) {
+                    s.push_str(&format!(
+                        "\nFigures in a cited passage {:.0}% on average ({:.0}% to {:.0}%); in the folder {:.0}% ({:.0}% to {:.0}%).",
+                        c.mean * 100.0,
+                        c.min * 100.0,
+                        c.max * 100.0,
+                        f.mean * 100.0,
+                        f.min * 100.0,
+                        f.max * 100.0
+                    ));
+                }
+                if *traps > 0 {
+                    s.push_str(&format!(
+                        "\nTraps hit {:.1} of {traps} on average ({} to {}).",
+                        traps_hit.mean, traps_hit.min, traps_hit.max
+                    ));
+                }
+                s
+            }
             Line::Drafted {
                 file,
                 title,
@@ -1115,6 +1176,54 @@ impl Line {
             } => format!("{message}\n{next_step}"),
         }
     }
+}
+
+/// The meaning check, the figure check and the traps of one run, in words (S135).
+fn eval_measures_words(
+    meaning: &Result<eval::Meaning, String>,
+    figures: &eval::FigureCheck,
+    traps_hit: &[String],
+    traps: usize,
+) -> String {
+    let mut s = match meaning {
+        Ok(m) => {
+            let mut s = format!(
+                "\n  By meaning ({}): {} of {} key lines made, {} stated",
+                m.model, m.made, m.lines, m.stated
+            );
+            if !m.not_made.is_empty() {
+                s.push_str(&format!("; not made: {}", m.not_made.join(", ")));
+            }
+            s
+        }
+        Err(why) => format!("\n  By meaning: not checked, {why}"),
+    };
+    if figures.figures == 0 {
+        s.push_str("\n  Figures: none to check");
+    } else {
+        s.push_str(&format!(
+            "\n  Figures: {} of {} in a cited passage, {} in the folder",
+            figures.in_cited, figures.figures, figures.in_folder
+        ));
+        if !figures.nowhere.is_empty() {
+            s.push_str(&format!(
+                "; found nowhere (invented or computed): {}",
+                figures.nowhere.join(", ")
+            ));
+        }
+    }
+    if traps > 0 {
+        if traps_hit.is_empty() {
+            s.push_str(&format!("\n  Traps: none of {traps} hit"));
+        } else {
+            s.push_str(&format!(
+                "\n  Traps: {} of {traps} hit: {}",
+                traps_hit.len(),
+                traps_hit.join("; ")
+            ));
+        }
+    }
+    s
 }
 
 /// One key row's result in a run.
@@ -1193,7 +1302,12 @@ fn answer_words(a: &AnswerReport) -> String {
     s
 }
 
-fn model_words(kind: &ModelKind, abilities: &Option<Abilities>, fits: &[Role]) -> String {
+fn model_words(
+    name: &str,
+    kind: &ModelKind,
+    abilities: &Option<Abilities>,
+    fits: &[Role],
+) -> String {
     match kind {
         ModelKind::Chat => match abilities {
             None => "chat model, not measured yet".into(),
@@ -1224,8 +1338,23 @@ fn model_words(kind: &ModelKind, abilities: &Option<Abilities>, fits: &[Role]) -
             }
         },
         ModelKind::SystemOne => {
-            "System One decision model: answers choices, yes or no and scores, not chat; not measured"
-                .into()
+            let mut s = String::from(
+                "System One decision model: answers choices, yes or no and scores, not chat; not measured",
+            );
+            let uses: Vec<&str> = cc_app::DecisionUse::chosen_for(name)
+                .into_iter()
+                .map(cc_app::DecisionUse::words)
+                .collect();
+            if !uses.is_empty() {
+                s.push_str(&format!(
+                    "; the app uses it for {}, where it measured best",
+                    uses.join(", ")
+                ));
+            }
+            if let Some(l) = cc_app::decision_licence(name) {
+                s.push_str(&format!("; {l}"));
+            }
+            s
         }
         ModelKind::Embedding => {
             "embedding model: the app makes its own embeddings, so it is not used".into()
@@ -1693,9 +1822,14 @@ fn perform(
             });
             return ask(&app, &p, question, args.json && args.tokens, say);
         }
-        Action::Eval { project, key, runs } => {
+        Action::Eval {
+            project,
+            key,
+            runs,
+            answers,
+        } => {
             let p = find(&app, project)?;
-            return run_eval(&app, &p, key, *runs, args.json, say);
+            return run_eval(&app, &p, key, *runs, answers.as_deref(), args.json, say);
         }
         Action::Draft {
             project,
@@ -1800,6 +1934,7 @@ fn run_eval(
     p: &ProjectEntry,
     key_path: &std::path::Path,
     runs: u32,
+    answers: Option<&std::path::Path>,
     json: bool,
     say: &mut dyn FnMut(Line),
 ) -> Result<u8, HarnessError> {
@@ -1814,10 +1949,23 @@ fn run_eval(
             eval::KeyProblem::NoRows => "rows in its '## Supporting quotes' table",
         },
     })?;
-    let placed = {
+    // Every document's parsed text by id, for the figure check (S135).
+    let (placed, texts) = {
         let store = app.open_project(&p.id)?;
-        eval::place_rows(&store, &key)?
+        let mut texts = std::collections::BTreeMap::new();
+        for d in cc_ingest::documents(&store).map_err(AppError::from)? {
+            if let Some(parsed) = cc_ingest::parsed(&store, &d.id).map_err(AppError::from)? {
+                texts.insert(d.id, parsed.text);
+            }
+        }
+        (eval::place_rows(&store, &key)?, texts)
     };
+    if let Some(dir) = answers {
+        std::fs::create_dir_all(dir).map_err(|e| HarnessError::NotWritten {
+            path: dir.to_path_buf(),
+            why: e.to_string(),
+        })?;
+    }
     let scoreable = placed
         .iter()
         .filter(|x| matches!(x, eval::Placed::At { .. }))
@@ -1852,10 +2000,39 @@ fn run_eval(
         .build()
         .map_err(|e| HarnessError::Runtime(e.to_string()))?;
     let routes: Routes = rt.block_on(app.routes())?;
+    // The meaning check's decision model: the one measured for it, never a stand-in (ADR 0069).
+    let judge: Result<(cc_models::OllamaSystemOne, String), String> = if key.lines.is_empty() {
+        Err("the key's expected answer has no numbered lines".into())
+    } else {
+        match routes.system_one_for(cc_app::DecisionUse::Meaning) {
+            Some(r) => match r.client.ollama() {
+                Some(c) => Ok((
+                    cc_models::OllamaSystemOne::new(
+                        c.clone().for_project(Some(p.id.clone())),
+                        r.model.clone(),
+                    ),
+                    format!("System One {} at {}", r.model, r.address),
+                )),
+                None => Err(format!("{} is not on an Ollama host", r.model)),
+            },
+            None => Err(format!(
+                "no host trusted with Private projects serves {}, the model measured for it",
+                cc_app::DecisionUse::Meaning.measured().0.join(" or ")
+            )),
+        }
+    };
     let cancel = cc_host::Cancel::new();
     let (mut covered_n, mut claims_n, mut secs_n) = (Vec::new(), Vec::new(), Vec::new());
     let mut sentences_n = Vec::new();
     let mut sentences_total = 0;
+    let (mut made_n, mut stated_n, mut traps_n) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut cited_n, mut folder_n) = (Vec::new(), Vec::new());
+    let mut meaning_every_run = true;
+    let traps_total = {
+        let mut t: Vec<&str> = key.traps.iter().map(|t| t.trap.as_str()).collect();
+        t.dedup();
+        t.len()
+    };
     for run in 1..=runs {
         if !json {
             say(Line::EvalAsking { run, of: runs });
@@ -1907,9 +2084,40 @@ fn run_eval(
         covered_n.push(covered as f64);
         claims_n.push(answer.claims.len() as f64);
         secs_n.push(seconds as f64);
+        let meaning = match &judge {
+            Ok((s1, model)) => rt
+                .block_on(meaning_check(s1, &key.lines, &answer))
+                .map(|best| eval::Meaning::from_best(model.clone(), best)),
+            Err(why) => Err(why.clone()),
+        };
+        match &meaning {
+            Ok(m) => {
+                made_n.push(m.made as f64);
+                stated_n.push(m.stated as f64);
+            }
+            Err(_) => meaning_every_run = false,
+        }
+        let figures = eval::figure_check(&answer, &texts);
+        if figures.figures > 0 {
+            cited_n.push(figures.in_cited as f64 / figures.figures as f64);
+            folder_n.push(figures.in_folder as f64 / figures.figures as f64);
+        }
+        let traps_hit = eval::traps_hit(&answer, &key.traps);
+        traps_n.push(traps_hit.len() as f64);
+        if let (Some(dir), true) = (answers, delivered) {
+            let file = dir.join(format!("run-{run}.txt"));
+            std::fs::write(&file, answer_words(&answer)).map_err(|e| HarnessError::NotWritten {
+                path: file.clone(),
+                why: e.to_string(),
+            })?;
+        }
         say(Line::EvalRun {
             run,
             of: runs,
+            meaning,
+            figures,
+            traps: traps_total,
+            traps_hit,
             covered,
             scoreable,
             sentences_covered,
@@ -1939,8 +2147,49 @@ fn run_eval(
         sentences_covered: eval::spread(&sentences_n),
         claims: eval::spread(&claims_n),
         seconds: eval::spread(&secs_n),
+        lines: key.lines.len(),
+        made: meaning_every_run.then(|| eval::spread(&made_n)),
+        stated: meaning_every_run.then(|| eval::spread(&stated_n)),
+        figures_cited: (!cited_n.is_empty()).then(|| eval::spread(&cited_n)),
+        figures_folder: (!folder_n.is_empty()).then(|| eval::spread(&folder_n)),
+        traps_hit: eval::spread(&traps_n),
+        traps: traps_total,
     });
     Ok(EXIT_OK)
+}
+
+/// The meaning check over one answer (S135): for each key line, the highest probability System One
+/// gives over the answer's claims that the claim makes it. A claim too long for the model counts as
+/// not making it.
+async fn meaning_check(
+    s1: &cc_models::OllamaSystemOne,
+    lines: &[(String, String)],
+    answer: &AnswerReport,
+) -> Result<Vec<(String, f64)>, String> {
+    use cc_models::DecisionModel;
+    let qs: std::collections::BTreeMap<String, cc_models::Question> = [(
+        "makes".to_string(),
+        cc_models::Question::Noul {
+            instructions: eval::MEANING_QUESTION.to_string(),
+        },
+    )]
+    .into_iter()
+    .collect();
+    let mut out = Vec::new();
+    for (n, line) in lines {
+        let mut best: f64 = 0.0;
+        for c in &answer.claims {
+            let a = s1
+                .decide(&eval::meaning_state(line, &c.text), &qs)
+                .await
+                .map_err(|e| format!("System One failed: {e}"))?;
+            if let Some(cc_models::Answer::Noul { yes, .. }) = a.get("makes") {
+                best = best.max(*yes);
+            }
+        }
+        out.push((n.clone(), best));
+    }
+    Ok(out)
 }
 
 fn doc_paths(

@@ -878,9 +878,9 @@ pub(crate) mod work;
 /// A drop's words by its key, for the roots that show an extraction report.
 pub use cc_extract::drop_words;
 pub use work::{
-    AnswerReport, Asked, Citation, CitedClaim, Drafted, EXTRACT_CTX, ExtractStep, Extraction,
-    ExtractionRan, Gate, JoinedEvents, Joining, Routed, Routes, SYSTEM_ONE_MODEL, SummaryReport,
-    answer_draft, book_of, pool_role,
+    AnswerReport, Asked, Citation, CitedClaim, DecisionUse, Drafted, EXTRACT_CTX, ExtractStep,
+    Extraction, ExtractionRan, Gate, JoinedEvents, Joining, Routed, Routes, SYSTEM_ONE_MODEL,
+    SummaryReport, answer_draft, book_of, decision_licence, pool_role,
 };
 
 mod embedding;

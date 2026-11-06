@@ -71,6 +71,8 @@ impl Routed {
 pub struct Routes {
     roles: BTreeMap<Role, Routed>,
     system_one: Option<Routed>,
+    /// Each decision model a use was measured on, by name, where a trusted host serves it (ADR 0069).
+    decision: BTreeMap<String, Routed>,
     /// Roles a model fits, but only on hosts not trusted with Private projects.
     untrusted: std::collections::BTreeSet<Role>,
     /// Models whose measurement failed, so they are never routed, those on trusted hosts first.
@@ -111,14 +113,83 @@ impl Routes {
     pub fn system_one(&self) -> Option<&Routed> {
         self.system_one.as_ref()
     }
+
+    /// The decision model for a use: the first its measurement chose that a trusted host serves,
+    /// else, where the use allows it, the general one ([`Routes::system_one`]) (ADR 0069).
+    pub fn system_one_for(&self, use_: DecisionUse) -> Option<&Routed> {
+        let (measured, stand_in) = use_.measured();
+        measured
+            .iter()
+            .find_map(|m| self.decision.get(*m))
+            .or_else(|| stand_in.then(|| self.system_one()).flatten())
+    }
 }
 
-/// The System One model the app prefers by name.
+/// The System One model the app prefers by name when a use has no measured model.
 pub const SYSTEM_ONE_MODEL: &str = "tev1:4b";
 
-/// Whether a model may serve as System One by its name: `d1` never may.
+/// Whether a model may stand in as System One, by its name, for a use with no measured model: `d1`
+/// acts only where a use's measurement chose it, since its licence limits commercial use (ADR 0069).
 fn may_decide(name: &str) -> bool {
     !name.trim().to_ascii_lowercase().starts_with("d1")
+}
+
+/// What System One is asked to do. Each use takes the decision model its measurement chose, when a
+/// trusted host serves it, never one it was not measured on unless the use allows a stand-in
+/// (ADR 0069).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecisionUse {
+    /// The gate on each chunk before extraction (S127); not measured yet.
+    Gate,
+    /// Whether two events are the same (joining after extraction); not measured yet.
+    Join,
+    /// The task's kind, in shadow (S031); not measured yet.
+    TaskKind,
+    /// `harness eval`'s meaning check: does an answer line make a key point? (S135)
+    Meaning,
+}
+
+impl DecisionUse {
+    pub const ALL: [DecisionUse; 4] = [Self::Gate, Self::Join, Self::TaskKind, Self::Meaning];
+
+    /// The models measured for this use, best first, and whether another decision model may stand
+    /// in when none of them is served.
+    pub fn measured(self) -> (&'static [&'static str], bool) {
+        match self {
+            // On four answers' 40 line judgements d1:2b agreed with a reading by hand on 35; tev1:4b
+            // credited nearly every line, so nothing stands in (investigation of 6 November 2026).
+            Self::Meaning => (&["d1:2b"], false),
+            Self::Gate | Self::Join | Self::TaskKind => (&[], true),
+        }
+    }
+
+    /// The use in the person's words.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Gate => "the gate before extraction",
+            Self::Join => "joining the same events",
+            Self::TaskKind => "reading the task's kind",
+            Self::Meaning => "the eval's meaning check",
+        }
+    }
+
+    /// The uses whose measurement chose this model.
+    pub fn chosen_for(model: &str) -> Vec<DecisionUse> {
+        Self::ALL
+            .into_iter()
+            .filter(|u| u.measured().0.contains(&model))
+            .collect()
+    }
+}
+
+/// A decision model's licence limit, in the person's words, when it has one the person should see
+/// before relying on it: d1's LFM Open License v1.0 (ADR 0069).
+pub fn decision_licence(model: &str) -> Option<&'static str> {
+    model
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with("d1")
+        .then_some("its LFM Open License v1.0 allows commercial use only by organisations earning under $10M a year")
 }
 
 /// How the same events across documents were joined after extraction.
@@ -408,6 +479,31 @@ impl App {
                 abilities: None,
             });
         }
+        // Each model a use was measured on, from the first trusted host that serves it (ADR 0069).
+        let mut decision = BTreeMap::new();
+        for name in DecisionUse::ALL
+            .into_iter()
+            .flat_map(|u| u.measured().0.iter().copied())
+        {
+            if decision.contains_key(name) {
+                continue;
+            }
+            if let Some(v) = trusted
+                .iter()
+                .find(|v| v.models.iter().any(|m| m.name == name))
+            {
+                decision.insert(
+                    name.to_string(),
+                    Routed {
+                        client: hosts.client(&v.id)?,
+                        address: address_of(&v.base_url),
+                        host: v.id.clone(),
+                        model: name.to_string(),
+                        abilities: None,
+                    },
+                );
+            }
+        }
         let mut unmeasured: Vec<(bool, ModelsError)> = views
             .iter()
             .flat_map(|v| {
@@ -453,6 +549,7 @@ impl App {
         Ok(Routes {
             roles: routes,
             system_one,
+            decision,
             untrusted,
             unmeasured: unmeasured.into_iter().map(|(_, e)| e).collect(),
             spread,
