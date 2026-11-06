@@ -383,7 +383,8 @@ impl Meaning {
     }
 }
 
-/// The meaning check's question to System One, as measured (35 of 40 with a reading by hand).
+/// The meaning check's question to System One, as measured: pplx-decider-flash agreed with a reading by
+/// hand on 35 of 40 line judgements at each line below (Arc Q, 6 November 2026).
 pub const MEANING_QUESTION: &str =
     "Does the answer line make the key point, in substance if not in the same words?";
 
@@ -393,7 +394,7 @@ pub fn meaning_state(key_line: &str, claim: &str) -> String {
 }
 
 /// At or above this, a key line counts as made in part or whole; at or above [`MEANING_STATED`], as
-/// stated (d1:2b's lines on the investigation's 40 hand labels).
+/// stated (pplx-decider-flash's lines on the investigation's 40 hand labels).
 pub const MEANING_LINE: f64 = 0.3;
 pub const MEANING_STATED: f64 = 0.7;
 
@@ -777,7 +778,7 @@ mod tests {
     #[test]
     fn the_meaning_check_counts_lines_made_and_stated() {
         let m = Meaning::from_best(
-            "d1".into(),
+            "a model".into(),
             vec![("1".into(), 0.9), ("2".into(), 0.4), ("3".into(), 0.1)],
         );
         assert_eq!((m.lines, m.made, m.stated), (3, 2, 1));

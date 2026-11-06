@@ -142,7 +142,7 @@ as extraction finds one (exactly, then ignoring spacing, case and curly quotes).
 read, or whose quote its text does not hold, cannot be scored, and is said.\n\n\
 Each run is also scored four other ways. By meaning: System One is asked of each of the expected answer's numbered \
 lines whether some claim makes it, in substance if not in the same words; a line is made at 0.3 and stated at 0.7 \
-(it needs the decision model measured for it, d1:2b). Figures: each figure a claim states is looked for in the \
+(it needs the app's System One model, pplx-decider-flash). Figures: each figure a claim states is looked for in the \
 passages it cites, then anywhere in the folder; one found nowhere was invented or computed. Traps: an optional \
 '## Trap phrases' table of rows '| trap | phrase |'; a trap is hit when a claim says one of its phrases, case \
 ignored.";
@@ -1338,23 +1338,10 @@ fn model_words(
             }
         },
         ModelKind::SystemOne => {
-            let mut s = String::from(
-                "System One decision model: answers choices, yes or no and scores, not chat; not measured",
-            );
-            let uses: Vec<&str> = cc_app::DecisionUse::chosen_for(name)
-                .into_iter()
-                .map(cc_app::DecisionUse::words)
-                .collect();
-            if !uses.is_empty() {
-                s.push_str(&format!(
-                    "; the app uses it for {}, where it measured best",
-                    uses.join(", ")
-                ));
-            }
-            if let Some(l) = cc_app::decision_licence(name) {
-                s.push_str(&format!("; {l}"));
-            }
-            s
+            format!(
+                "System One decision model: answers choices, yes or no and scores, not chat; {}",
+                cc_app::decision_words(name)
+            )
         }
         ModelKind::Embedding => {
             "embedding model: the app makes its own embeddings, so it is not used".into()
@@ -2000,11 +1987,11 @@ fn run_eval(
         .build()
         .map_err(|e| HarnessError::Runtime(e.to_string()))?;
     let routes: Routes = rt.block_on(app.routes())?;
-    // The meaning check's decision model: the one measured for it, never a stand-in (ADR 0069).
+    // The meaning check's decision model: the app's System One model (ADR 0069).
     let judge: Result<(cc_models::OllamaSystemOne, String), String> = if key.lines.is_empty() {
         Err("the key's expected answer has no numbered lines".into())
     } else {
-        match routes.system_one_for(cc_app::DecisionUse::Meaning) {
+        match routes.system_one() {
             Some(r) => match r.client.ollama() {
                 Some(c) => Ok((
                     cc_models::OllamaSystemOne::new(
@@ -2016,8 +2003,8 @@ fn run_eval(
                 None => Err(format!("{} is not on an Ollama host", r.model)),
             },
             None => Err(format!(
-                "no host trusted with Private projects serves {}, the model measured for it",
-                cc_app::DecisionUse::Meaning.measured().0.join(" or ")
+                "no host trusted with Private projects serves {}, the app's System One model",
+                cc_app::SYSTEM_ONE_MODEL
             )),
         }
     };

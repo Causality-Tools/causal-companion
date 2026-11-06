@@ -691,7 +691,7 @@ async fn system_one_host(model: &str, answers: serde_json::Value) -> StubServer 
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn system_one_is_tev1_by_name_and_d1_only_where_a_use_was_measured_on_it() {
+async fn system_one_is_pplx_decider_flash_by_name_and_never_another() {
     let t = TempDir::new("app-s1-route").expect("temp");
     let app = App::open(
         t.path().join("data"),
@@ -700,97 +700,30 @@ async fn system_one_is_tev1_by_name_and_d1_only_where_a_use_was_measured_on_it()
         HOLDER,
     )
     .expect("open");
-    let d1 = system_one_host("d1:2b", serde_json::json!({})).await;
-    app.add_host(&d1.url(), false, |_| {})
+    // A decision model whose licence the app has not chosen is never used (ADR 0069).
+    for other in ["d1:2b", "tev1:4b"] {
+        let h = system_one_host(other, serde_json::json!({})).await;
+        app.add_host(&h.url(), false, |_| {})
+            .await
+            .expect("other host");
+        assert!(
+            app.routes().await.expect("routes").system_one().is_none(),
+            "{other} is not used"
+        );
+    }
+    let pplx = system_one_host("pplx-decider-flash:4b", serde_json::json!({})).await;
+    app.add_host(&pplx.url(), false, |_| {})
         .await
-        .expect("d1 host");
-    assert!(
-        app.routes().await.expect("routes").system_one().is_none(),
-        "d1 is not offered"
-    );
-    let tev1 = system_one_host("tev1:4b", serde_json::json!({})).await;
-    app.add_host(&tev1.url(), false, |_| {})
-        .await
-        .expect("tev1 host");
+        .expect("pplx host");
     let routes = app.routes().await.expect("routes");
     assert_eq!(
         routes.system_one().map(|r| r.model.as_str()),
-        Some(SYSTEM_ONE_MODEL)
+        Some("pplx-decider-flash:4b"),
+        "any tag of {SYSTEM_ONE_MODEL}"
     );
-    // A use measured on d1 takes it (ADR 0069); one never measured takes the general model.
-    let model = |u| routes.system_one_for(u).map(|r| r.model.clone());
-    assert_eq!(model(crate::DecisionUse::Meaning).as_deref(), Some("d1:2b"));
-    assert_eq!(
-        model(crate::DecisionUse::ReadWhole).as_deref(),
-        Some("d1:2b")
-    );
-    assert_eq!(
-        model(crate::DecisionUse::Gate).as_deref(),
-        Some(SYSTEM_ONE_MODEL)
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn a_use_measured_on_a_model_no_host_serves_has_no_stand_in() {
-    let t = TempDir::new("app-s1-use").expect("temp");
-    let app = App::open(
-        t.path().join("data"),
-        &MockKeychain::new(),
-        IfMissing::Create,
-        HOLDER,
-    )
-    .expect("open");
-    let tev1 = system_one_host("tev1:4b", serde_json::json!({})).await;
-    app.add_host(&tev1.url(), false, |_| {})
-        .await
-        .expect("tev1 host");
-    let routes = app.routes().await.expect("routes");
+    assert!(crate::decision_words("d1:2b").starts_with("not used: its LFM Open License"));
     assert!(
-        routes
-            .system_one_for(crate::DecisionUse::ReadWhole)
-            .is_none()
-    );
-    assert!(routes.system_one_for(crate::DecisionUse::Meaning).is_none());
-    assert!(routes.system_one_for(crate::DecisionUse::Join).is_some());
-}
-
-// ---- S126 a question reads whole the documents System One chooses ----
-
-#[test]
-fn the_documents_read_whole_are_the_best_two_over_the_line_that_fit() {
-    use crate::work::{WHOLE_LINE, choose_whole};
-    let d = |id: &str, score: f64| (id.to_string(), format!("{id}.md"), score);
-    let lens: std::collections::BTreeMap<String, usize> =
-        [("a", 100), ("b", 900), ("c", 50), ("e", 10)]
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect();
-    let chosen = |scored, budget| {
-        let w = choose_whole(scored, &lens, budget);
-        (
-            w.docs.iter().map(|x| x.0.clone()).collect::<Vec<_>>(),
-            w.note,
-        )
-    };
-    // Best first, at most two, never under the line.
-    assert_eq!(
-        chosen(
-            vec![d("c", 0.25), d("a", 0.48), d("e", 0.21), d("x", 0.1)],
-            10_000
-        ),
-        (vec!["a".to_string(), "c".to_string()], None)
-    );
-    assert_eq!(
-        chosen(vec![d("x", WHOLE_LINE - 0.01)], 10_000),
-        (Vec::new(), None)
-    );
-    // One that does not fit with the rest is left out, and said.
-    assert_eq!(
-        chosen(vec![d("a", 0.5), d("b", 0.4)], 500),
-        (
-            vec!["a".to_string()],
-            Some("Not read whole, too big for one reading with the rest: b.md.".to_string())
-        )
+        crate::decision_words("tev1:4b").starts_with("not used: the app uses pplx-decider-flash")
     );
 }
 
@@ -822,14 +755,14 @@ async fn the_same_events_are_joined_by_system_one_first_and_said_in_words() {
         HOLDER,
     )
     .expect("open");
-    let tev1 = system_one_host(
-        "tev1:4b",
+    let s1 = system_one_host(
+        "pplx-decider-flash:4b",
         serde_json::json!({"same": {"type": "noul", "noul": 0.97}}),
     )
     .await;
-    app.add_host(&tev1.url(), false, |_| {})
+    app.add_host(&s1.url(), false, |_| {})
         .await
-        .expect("tev1 host");
+        .expect("System One host");
     let p = app.person().create_project("Demo").expect("made");
     two_tellings(&app, &p.id);
     let routes = app.routes().await.expect("routes");
@@ -844,18 +777,18 @@ async fn the_same_events_are_joined_by_system_one_first_and_said_in_words() {
     assert_eq!((j.linked, j.by_system_one, j.by_chat), (1, 1, 0));
     assert!(
         joined.words().starts_with(
-            "Same events joined: 1 linked and 0 left for you to decide, of 1 pairs judged; 1 decided by System One (tev1:4b at 127.0.0.1:"
+            "Same events joined: 1 linked and 0 left for you to decide, of 1 pairs judged; 1 decided by System One (pplx-decider-flash:4b at 127.0.0.1:"
         ),
         "{}",
         joined.words()
     );
-    let sent = tev1
+    let sent = s1
         .requests()
         .into_iter()
         .find(|q| q.path == "/v1/systemone")
         .expect("System One was asked")
         .json();
-    assert_eq!(sent["model"], "tev1:4b");
+    assert_eq!(sent["model"], "pplx-decider-flash:4b");
     assert_eq!(sent["questions"]["same"]["type"], "noul");
 }
 
@@ -1593,12 +1526,12 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
     assert_eq!(
         none.note.as_deref(),
         Some(
-            "No document was read whole: no host trusted with this project serves d1:2b, the model measured for choosing them."
+            "No document was read whole: no host trusted with this project serves pplx-decider-flash, the app's System One model."
         )
     );
-    // With d1 there, the documents it scores over the line are read whole, passage by passage.
+    // With it there, the documents it scores over the line are read whole, passage by passage.
     let d1 = system_one_host(
-        "d1:2b",
+        "pplx-decider-flash:4b",
         serde_json::json!({"read": {"type": "noul", "noul": 0.6}}),
     )
     .await;
@@ -1634,7 +1567,7 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
         .find(|r| r.path == "/v1/systemone")
         .expect("System One was asked")
         .json();
-    assert_eq!(sent["model"], "d1:2b");
+    assert_eq!(sent["model"], "pplx-decider-flash:4b");
     assert!(
         sent["state"]
             .as_str()

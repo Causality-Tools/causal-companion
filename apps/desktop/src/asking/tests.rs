@@ -236,7 +236,7 @@ async fn system_one_s_shadow_route_shows_in_how_the_answer_was_made() {
     let t = TempDir::new("ask-route").expect("temp");
     let core = core(&t);
     let (project, _) = mapped_with_a_model(&core, &stub).await;
-    let tev1 = StubServer::ollama("tev1:4b")
+    let tev1 = StubServer::ollama("pplx-decider-flash:4b")
         .await
         .expect("System One stub");
     tev1.respond_json(
@@ -271,13 +271,15 @@ async fn system_one_s_shadow_route_shows_in_how_the_answer_was_made() {
         routing.words,
         "System One read this as a question to answer (0.93); it is watching, not yet choosing."
     );
+    // The task's kind is asked as question `q`, beside the other uses of the same model.
     let sent = tev1
         .requests()
         .into_iter()
-        .find(|q| q.path == "/v1/systemone")
-        .expect("System One was asked")
-        .json();
-    assert_eq!(sent["model"], "tev1:4b");
+        .filter(|q| q.path == "/v1/systemone")
+        .map(|q| q.json())
+        .find(|j| j["questions"].get("q").is_some())
+        .expect("System One was asked the task's kind");
+    assert_eq!(sent["model"], "pplx-decider-flash:4b");
     assert_eq!(sent["questions"]["q"]["type"], "choice");
 }
 

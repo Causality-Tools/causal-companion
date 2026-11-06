@@ -843,7 +843,7 @@ fn a_host_of_system_one_models_says_so_and_does_not_fail() {
     let id = format!("127-0-0-1-{}", stub.host_port().port);
     assert!(
         r.out.ends_with(&format!(
-            "  d1:2b  System One decision model: answers choices, yes or no and scores, not chat; not measured; the app uses it for the eval's meaning check, choosing the documents a question reads whole, where it measured best; its LFM Open License v1.0 allows commercial use only by organisations earning under $10M a year\n\
+            "  d1:2b  System One decision model: answers choices, yes or no and scores, not chat; not used: its LFM Open License v1.0 allows commercial use only by organisations earning under $10M a year; the app uses pplx-decider-flash\n\
              {id} holds System One decision models only, so it will not plan, read or answer. Add a host with a chat model for that.\n"
         )),
         "{}",
@@ -1182,7 +1182,7 @@ fn a_host_not_trusted_with_private_projects_is_refused_with_the_command_that_tru
 fn with_a_system_one_host_map_says_how_many_same_events_were_joined() {
     let (_rt, stub) = stub_host("qwen3.8:27b");
     script_probe(&stub);
-    let (_rt1, tev1) = stub_host("tev1:4b");
+    let (_rt1, tev1) = stub_host("pplx-decider-flash:4b");
     tev1.respond_json(
         "/api/show",
         200,
@@ -1220,7 +1220,7 @@ fn with_a_system_one_host_map_says_how_many_same_events_were_joined() {
     assert_eq!(
         lines[lines.len() - 2],
         format!(
-            "Same events joined: 0 linked and 0 left for you to decide, of 0 pairs judged; 0 decided by System One (tev1:4b at {address}), 0 by the chat model."
+            "Same events joined: 0 linked and 0 left for you to decide, of 0 pairs judged; 0 decided by System One (pplx-decider-flash:4b at {address}), 0 by the chat model."
         )
     );
     // The gate asked System One of every passage; this stub answers only joining's question, so each

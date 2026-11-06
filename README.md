@@ -32,10 +32,13 @@ macOS for now; Linux and then Windows come later.
 host, the app measures each model on it: whether it thinks, structured outputs, tool calls, how much it reads and
 how fast it answers. It then says which jobs each model fits. A small model may fit none.
 
-**Optionally, a System One decision model.** `tev1:4b` joins the same event across documents when a folder is
-mapped. It must be on a host trusted with Private projects; this computer's Ollama is trusted when you add it.
-Without one, mapping skips that step and says so. The same model asks each passage, before extraction, whether it
-holds anything worth the graph; until it is calibrated it skips nothing and only says what it would skip.
+**Optionally, a System One decision model: `pplx-decider-flash`** (`ollama pull pplx-decider-flash:4b`, 5.6 GB,
+Apache-2.0), the one the app uses, chosen by measurement among permissively licensed decision models. It joins the
+same event across documents when a folder is mapped, chooses which documents a question reads whole, and scores
+`harness eval` by meaning. It must be on a host trusted with Private projects; this computer's Ollama is trusted
+when you add it. Without it, those steps are skipped and say so. It also asks each passage, before extraction,
+whether it holds anything worth the graph; until it is calibrated it skips nothing and only says what it would
+skip. Other decision models, such as `d1` or `tev1`, are listed but never used.
 
 **Optionally, the embedding model**, so search finds passages by meaning as well as by words. It runs inside the
 app, on this computer's CPU. `harness model list` shows it with its size and licence, and
@@ -152,9 +155,9 @@ Results from `qwen3.8:27b` on a network GPU machine:
 - **Each ask** takes about a minute.
 - **A good answer** names the decision, who made it, when and where. It gives the causes behind it, and it falls
   for none of the traps. `demo:eval` reports how many of the key's five sentences each answer covers.
-- **Each run is also scored by meaning, figures and traps:** System One's `d1:2b` judges whether each line of
-  the expected answer is made; each figure is looked for in the passages its claim cites; the key's trap phrases
-  are counted. `--answers <folder>` keeps each run's answer. See `harness eval --help`.
+- **Each run is also scored by meaning, figures and traps:** System One (`pplx-decider-flash`) judges whether each
+  line of the expected answer is made; each figure is looked for in the passages its claim cites; the key's trap
+  phrases are counted. `--answers <folder>` keeps each run's answer. See `harness eval --help`.
 
 ## Scratch data folders, for development
 

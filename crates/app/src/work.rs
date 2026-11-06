@@ -13,7 +13,7 @@ use cc_extract::{Estimate, ExtractReport};
 use cc_graph::{DEFAULT_LINE, DEFAULT_PAIR_CAP, EvidenceOf, Graph, Judgement, NodeId, Ontology};
 use cc_host::{Cancel, Host, ModelCall, Performer, TokenSink};
 use cc_models::{
-    Abilities, Answer, ChatFrame, ChatMessage, ChatRequest, DecisionModel, HostView, ModelClient,
+    Abilities, Answer, ChatFrame, ChatMessage, ChatRequest, DecisionModel, ModelClient,
     ModelsError, OllamaSystemOne, Role, Sensitivity,
 };
 use cc_store::{ProjectEntry, ProjectStore, Val};
@@ -71,8 +71,6 @@ impl Routed {
 pub struct Routes {
     roles: BTreeMap<Role, Routed>,
     system_one: Option<Routed>,
-    /// Each decision model a use was measured on, by name, where a trusted host serves it (ADR 0069).
-    decision: BTreeMap<String, Routed>,
     /// Roles a model fits, but only on hosts not trusted with Private projects.
     untrusted: std::collections::BTreeSet<Role>,
     /// Models whose measurement failed, so they are never routed, those on trusted hosts first.
@@ -108,101 +106,35 @@ impl Routes {
         }
     }
 
-    /// The System One decision model: `tev1:4b` by name first, otherwise any decision model a host
-    /// declares, never `d1` (In-App-Models: not offered, for licence reasons).
+    /// The System One decision model: [`SYSTEM_ONE_MODEL`], any tag, on a host trusted with Private
+    /// projects; never another, whose licence the app has not read (ADR 0069).
     pub fn system_one(&self) -> Option<&Routed> {
         self.system_one.as_ref()
     }
-
-    /// The decision model for a use: the first its measurement chose that a trusted host serves,
-    /// else, where the use allows it, the general one ([`Routes::system_one`]) (ADR 0069).
-    pub fn system_one_for(&self, use_: DecisionUse) -> Option<&Routed> {
-        let (measured, stand_in) = use_.measured();
-        measured
-            .iter()
-            .find_map(|m| self.decision.get(*m))
-            .or_else(|| stand_in.then(|| self.system_one()).flatten())
-    }
 }
 
-/// The System One model the app prefers by name when a use has no measured model.
-pub const SYSTEM_ONE_MODEL: &str = "tev1:4b";
+/// The System One model the app uses, by name, for every decision: chosen by measurement on the sales
+/// folder's labels among permissively licensed decision models (ADR 0069). Apache-2.0.
+pub const SYSTEM_ONE_MODEL: &str = "pplx-decider-flash";
 
-/// Whether a model may stand in as System One, by its name, for a use with no measured model: `d1`
-/// acts only where a use's measurement chose it, since its licence limits commercial use (ADR 0069).
-fn may_decide(name: &str) -> bool {
-    !name.trim().to_ascii_lowercase().starts_with("d1")
+/// Whether a model is the app's System One model: its name before the tag.
+pub fn is_system_one(model: &str) -> bool {
+    model.trim().split(':').next() == Some(SYSTEM_ONE_MODEL)
 }
 
-/// What System One is asked to do. Each use takes the decision model its measurement chose, when a
-/// trusted host serves it, never one it was not measured on unless the use allows a stand-in
-/// (ADR 0069).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DecisionUse {
-    /// The gate on each chunk before extraction (S127); not measured yet.
-    Gate,
-    /// Whether two events are the same (joining after extraction); not measured yet.
-    Join,
-    /// The task's kind, in shadow (S031); not measured yet.
-    TaskKind,
-    /// `harness eval`'s meaning check: does an answer line make a key point? (S135)
-    Meaning,
-    /// Which documents a question reads whole, from their summaries (S126).
-    ReadWhole,
-}
-
-impl DecisionUse {
-    pub const ALL: [DecisionUse; 5] = [
-        Self::Gate,
-        Self::Join,
-        Self::TaskKind,
-        Self::Meaning,
-        Self::ReadWhole,
-    ];
-
-    /// The models measured for this use, best first, and whether another decision model may stand
-    /// in when none of them is served.
-    pub fn measured(self) -> (&'static [&'static str], bool) {
-        match self {
-            // On four answers' 40 line judgements d1:2b agreed with a reading by hand on 35; tev1:4b
-            // credited nearly every line, so nothing stands in (investigation of 6 November 2026).
-            Self::Meaning => (&["d1:2b"], false),
-            // On 22 questions over the sales folder d1:2b ranked the document that answers first for
-            // 15 and in its top three for 19 (MRR 0.79); tev1:4b ranked the strategy page ninth for
-            // the trial, so nothing stands in (Arc Q, 6 November 2026).
-            Self::ReadWhole => (&["d1:2b"], false),
-            Self::Gate | Self::Join | Self::TaskKind => (&[], true),
-        }
+/// Why the app does or does not use a decision model a host holds, in the person's words (ADR 0069).
+pub fn decision_words(model: &str) -> String {
+    if is_system_one(model) {
+        "the app's System One model (Apache-2.0)".into()
+    } else if model.trim().to_ascii_lowercase().starts_with("d1") {
+        format!(
+            "not used: its LFM Open License v1.0 allows commercial use only by organisations earning under $10M a year; the app uses {SYSTEM_ONE_MODEL}"
+        )
+    } else {
+        format!(
+            "not used: the app uses {SYSTEM_ONE_MODEL}, chosen by measurement among permissively licensed decision models"
+        )
     }
-
-    /// The use in the person's words.
-    pub fn words(self) -> &'static str {
-        match self {
-            Self::Gate => "the gate before extraction",
-            Self::Join => "joining the same events",
-            Self::TaskKind => "reading the task's kind",
-            Self::Meaning => "the eval's meaning check",
-            Self::ReadWhole => "choosing the documents a question reads whole",
-        }
-    }
-
-    /// The uses whose measurement chose this model.
-    pub fn chosen_for(model: &str) -> Vec<DecisionUse> {
-        Self::ALL
-            .into_iter()
-            .filter(|u| u.measured().0.contains(&model))
-            .collect()
-    }
-}
-
-/// A decision model's licence limit, in the person's words, when it has one the person should see
-/// before relying on it: d1's LFM Open License v1.0 (ADR 0069).
-pub fn decision_licence(model: &str) -> Option<&'static str> {
-    model
-        .trim()
-        .to_ascii_lowercase()
-        .starts_with("d1")
-        .then_some("its LFM Open License v1.0 allows commercial use only by organisations earning under $10M a year")
 }
 
 /// How the same events across documents were joined after extraction.
@@ -458,31 +390,15 @@ impl App {
             }
         }
         let mut system_one = None;
-        let trusted: Vec<&HostView> = views.iter().filter(|v| v.trusted_for_private).collect();
-        let preferred = trusted.iter().find_map(|v| {
-            v.models
-                .iter()
-                .find(|m| m.name == SYSTEM_ONE_MODEL)
-                .map(|m| (v.id.clone(), m.name.clone()))
-        });
-        let found = match preferred {
-            Some(found) => Some(found),
-            None => {
-                let mut found = None;
-                'hosts: for v in trusted.iter().filter(|v| v.problem.is_none()) {
-                    let client = hosts.client(&v.id)?;
-                    for m in v.models.iter().filter(|m| may_decide(&m.name)) {
-                        if let Ok(d) = client.show(&m.name).await
-                            && d.capabilities.iter().any(|c| c == "decision")
-                        {
-                            found = Some((v.id.clone(), m.name.clone()));
-                            break 'hosts;
-                        }
-                    }
-                }
-                found
-            }
-        };
+        let found = views
+            .iter()
+            .filter(|v| v.trusted_for_private)
+            .find_map(|v| {
+                v.models
+                    .iter()
+                    .find(|m| is_system_one(&m.name))
+                    .map(|m| (v.id.clone(), m.name.clone()))
+            });
         if let Some((host, model)) = found {
             system_one = Some(Routed {
                 client: hosts.client(&host)?,
@@ -491,31 +407,6 @@ impl App {
                 model,
                 abilities: None,
             });
-        }
-        // Each model a use was measured on, from the first trusted host that serves it (ADR 0069).
-        let mut decision = BTreeMap::new();
-        for name in DecisionUse::ALL
-            .into_iter()
-            .flat_map(|u| u.measured().0.iter().copied())
-        {
-            if decision.contains_key(name) {
-                continue;
-            }
-            if let Some(v) = trusted
-                .iter()
-                .find(|v| v.models.iter().any(|m| m.name == name))
-            {
-                decision.insert(
-                    name.to_string(),
-                    Routed {
-                        client: hosts.client(&v.id)?,
-                        address: address_of(&v.base_url),
-                        host: v.id.clone(),
-                        model: name.to_string(),
-                        abilities: None,
-                    },
-                );
-            }
         }
         let mut unmeasured: Vec<(bool, ModelsError)> = views
             .iter()
@@ -562,7 +453,6 @@ impl App {
         Ok(Routes {
             roles: routes,
             system_one,
-            decision,
             untrusted,
             unmeasured: unmeasured.into_iter().map(|(_, e)| e).collect(),
             spread,
@@ -1588,14 +1478,13 @@ impl App {
             return Ok(ReadWhole::default());
         }
         let Some((r, client)) = routes
-            .system_one_for(DecisionUse::ReadWhole)
+            .system_one()
             .and_then(|r| r.client.ollama().map(|c| (r, c)))
         else {
             return Ok(ReadWhole {
                 docs: Vec::new(),
                 note: Some(format!(
-                    "No document was read whole: no host trusted with this project serves {}, the model measured for choosing them.",
-                    DecisionUse::ReadWhole.measured().0.join(" or ")
+                    "No document was read whole: no host trusted with this project serves {SYSTEM_ONE_MODEL}, the app's System One model."
                 )),
             });
         };
