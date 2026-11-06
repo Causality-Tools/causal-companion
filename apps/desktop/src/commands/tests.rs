@@ -247,6 +247,65 @@ async fn a_graph_slice_carries_each_edge_s_reason_and_the_spans_behind_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn with_nothing_dated_the_overview_still_shows_every_link_among_what_it_holds() {
+    let (_t, core) = core("cmd-graph-overview");
+    let (p, _) = mapped(&core).await;
+    let id = p.id.clone();
+    let acme = core
+        .call(move |app, _| {
+            let store = app.open_project(&id).map_err(fail)?;
+            let doc = cc_ingest::documents(&store).map_err(fail)?.remove(0);
+            let g = Graph::new(&store).map_err(fail)?;
+            let [acme, bolt, corva] = ["Acme", "Bolt", "Corva"].map(|name| {
+                g.add_node(NewNode::new("ORGANISATION", name))
+                    .expect("node")
+            });
+            g.add_node(NewNode::new("PLACE", "The café"))
+                .map_err(fail)?;
+            for (i, (from, to)) in [(&acme, &bolt), (&acme, &corva), (&bolt, &corva)]
+                .into_iter()
+                .enumerate()
+            {
+                g.add_edge(NewEdge {
+                    from: from.clone(),
+                    kind: "CONCERNS".into(),
+                    to: to.clone(),
+                    reason: Reason::new("they trade").map_err(fail)?,
+                    deterministic: false,
+                    evidence: vec![NewEvidence {
+                        doc_id: doc.id.clone(),
+                        start: i,
+                        end: i + 1,
+                        snippet: "x".into(),
+                    }],
+                })
+                .map_err(fail)?;
+            }
+            Ok(acme.to_string())
+        })
+        .await
+        .expect("graph rows");
+
+    let overview = graph_slice(&core, p.id.clone(), None, 50)
+        .await
+        .expect("overview");
+    assert_eq!((overview.nodes.len(), overview.edges.len()), (4, 3));
+
+    // Around Acme: its two neighbours, and the link between them that does not touch Acme.
+    let around = graph_slice(&core, p.id.clone(), Some(acme), 50)
+        .await
+        .expect("around");
+    assert_eq!((around.nodes.len(), around.edges.len()), (3, 3));
+
+    // The best-connected come first when the limit bites; the unlinked café is left out.
+    let two = graph_slice(&core, p.id.clone(), None, 3)
+        .await
+        .expect("limited");
+    assert!(two.nodes.iter().all(|n| n.label != "The café"), "{two:?}");
+    assert_eq!(two.edges.len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_codex_lists_pages_in_folders_and_draws_a_page_as_blocks() {
     let (_t, core) = core("cmd-codex");
     let (p, _) = mapped(&core).await;

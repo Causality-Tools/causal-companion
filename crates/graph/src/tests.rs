@@ -818,3 +818,53 @@ async fn the_mixed_judge_asks_system_one_first_and_the_chat_model_only_when_it_i
         .expect("join");
     assert_eq!((r2.by_system_one, r2.by_chat), (0, r2.judged));
 }
+
+#[test]
+fn the_shape_counts_groups_and_the_overview_starts_from_the_best_connected() {
+    let (_t, s) = project("shape");
+    let g = Graph::new(&s).expect("graph");
+    let (ada, miss, delay, late) = story(&g);
+    let cafe = g
+        .add_node(NewNode::new("PLACE", "The café"))
+        .expect("an unlinked node");
+    let a = g.add_node(NewNode::new("ORGANISATION", "Acme")).expect("a");
+    let b = g.add_node(NewNode::new("ORGANISATION", "Bolt")).expect("b");
+    g.add_edge(edge(
+        &a,
+        "CONCERNS",
+        &b,
+        "they trade",
+        vec![ev("d3", 0, "trade")],
+    ))
+    .expect("a second group");
+
+    let shape = g.shape().expect("shape");
+    assert_eq!(
+        (shape.nodes, shape.edges, shape.dated, shape.unlinked),
+        (7, 4, 3, 1)
+    );
+    assert_eq!((shape.groups, shape.largest_group), (2, 4));
+    assert_eq!(shape.edge_kinds[0], ("CAUSED".to_string(), 2));
+    assert_eq!(shape.node_kinds[0], ("EVENT".to_string(), 3));
+
+    // The delay has three links, so it leads; the unlinked café comes last.
+    let top = g.best_connected(10).expect("overview");
+    assert_eq!(top.items[0].id, delay);
+    assert_eq!(top.items.last().map(|n| n.id.clone()), Some(cafe));
+    assert!(!top.stopped_at_budget);
+    assert!(g.best_connected(2).expect("budget").stopped_at_budget);
+
+    // Among Ada, the missed delivery and the late launch no edge joins two of them; add the delay and
+    // its three edges all show.
+    assert!(
+        g.edges_among(&[ada.clone(), miss.clone(), late.clone()])
+            .expect("none")
+            .is_empty()
+    );
+    assert_eq!(
+        g.edges_among(&[ada, miss, delay, late])
+            .expect("three")
+            .len(),
+        3
+    );
+}

@@ -6,7 +6,7 @@ use crate::jobs;
 use cc_app::{App, AppError, ExtractStep, Extraction, HostReport, ModelKind};
 use cc_catalogue::{Catalogued, Entry};
 use cc_codex::{Block, Codex};
-use cc_graph::{EvidenceOf, Graph, NodeId, TimelineQuery};
+use cc_graph::{EvidenceOf, Graph, NodeId};
 use cc_ipc::{
     CitationView, CodexBlock, CodexEntryView, CodexFolderView, CodexPageView, CodexTree,
     DocumentText, Failure, GraphEdgeView, GraphNodeView, GraphSlice, HostView, JobFrame, ModelView,
@@ -501,8 +501,9 @@ fn citations(
         .collect())
 }
 
-/// Part of a project's graph: around a node (it and what touches it), or else the dated nodes and what
-/// touches them, up to `limit` nodes. Each edge carries its reason and the spans behind it.
+/// Part of a project's graph, up to `limit` nodes: around a node (it and what touches it), or else the
+/// best-connected nodes, so a folder with few dated events still shows its structure. Every edge among
+/// the nodes it holds comes with it, each with its reason and the spans behind it.
 pub async fn graph_slice(
     core: &Core,
     project: String,
@@ -514,57 +515,46 @@ pub async fn graph_slice(
         let graph = Graph::new(&store).map_err(fail)?;
         let titles = titles(&store)?;
         let limit = limit.clamp(1, MAX_SLICE) as usize;
-        let seeds: Vec<NodeId> = match &around {
-            Some(id) => vec![NodeId::from_stored(id.clone())],
-            None => graph
-                .timeline(&TimelineQuery::default(), limit)
-                .map_err(fail)?
-                .items
-                .into_iter()
-                .map(|n| n.id)
-                .collect(),
+        let picked = match &around {
+            Some(id) => {
+                let seed = NodeId::from_stored(id.clone());
+                let near = graph.neighbourhood(&seed, &[], limit).map_err(fail)?;
+                graph
+                    .node(&seed)
+                    .map_err(fail)?
+                    .into_iter()
+                    .chain(near.items.into_iter().map(|nb| nb.node))
+                    .collect()
+            }
+            None => graph.best_connected(limit).map_err(fail)?.items,
         };
         let mut nodes: BTreeMap<String, GraphNodeView> = BTreeMap::new();
-        let mut edges: BTreeMap<String, GraphEdgeView> = BTreeMap::new();
-        for seed in seeds {
+        for n in picked {
             if nodes.len() >= limit {
                 break;
             }
-            if let Some(n) = graph.node(&seed).map_err(fail)? {
-                nodes.entry(n.id.to_string()).or_insert(GraphNodeView {
-                    id: n.id.to_string(),
-                    label: n.name,
-                    kind: n.kind,
-                });
-            }
-            for nb in graph.neighbourhood(&seed, &[], limit).map_err(fail)?.items {
-                if nodes.len() >= limit && !nodes.contains_key(nb.node.id.as_str()) {
-                    continue;
-                }
-                nodes
-                    .entry(nb.node.id.to_string())
-                    .or_insert(GraphNodeView {
-                        id: nb.node.id.to_string(),
-                        label: nb.node.name.clone(),
-                        kind: nb.node.kind.clone(),
-                    });
-                let e = nb.edge;
-                let id = format!("{}|{}|{}", e.from, e.kind, e.to);
-                if !edges.contains_key(&id) {
-                    let evidence = citations(&graph, &titles, &e.evidence_ids)?;
-                    edges.insert(
-                        id.clone(),
-                        GraphEdgeView {
-                            id,
-                            from: e.from.to_string(),
-                            to: e.to.to_string(),
-                            kind: e.kind,
-                            reason: e.reason.as_str().to_string(),
-                            evidence,
-                        },
-                    );
-                }
-            }
+            nodes.entry(n.id.to_string()).or_insert(GraphNodeView {
+                id: n.id.to_string(),
+                label: n.name,
+                kind: n.kind,
+            });
+        }
+        let ids: Vec<NodeId> = nodes.keys().cloned().map(NodeId::from_stored).collect();
+        let mut edges: BTreeMap<String, GraphEdgeView> = BTreeMap::new();
+        for e in graph.edges_among(&ids).map_err(fail)? {
+            let id = format!("{}|{}|{}", e.from, e.kind, e.to);
+            let evidence = citations(&graph, &titles, &e.evidence_ids)?;
+            edges.insert(
+                id.clone(),
+                GraphEdgeView {
+                    id,
+                    from: e.from.to_string(),
+                    to: e.to.to_string(),
+                    kind: e.kind,
+                    reason: e.reason.as_str().to_string(),
+                    evidence,
+                },
+            );
         }
         Ok(GraphSlice {
             nodes: nodes.into_values().collect(),

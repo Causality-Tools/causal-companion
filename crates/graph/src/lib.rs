@@ -12,6 +12,7 @@
 mod events;
 mod identity;
 mod ontology;
+mod shape;
 
 pub use events::{
     DEFAULT_LINE, DEFAULT_PAIR_CAP, DecidedBy, EVENT_QUESTION, EventIdentityReport, EventPair,
@@ -19,6 +20,7 @@ pub use events::{
 };
 pub use identity::{IdentityReport, SameAs, Unsure};
 pub use ontology::{BASE_EDGES, BASE_TYPES, Ontology, OverlayError};
+pub use shape::GraphShape;
 
 use cc_catalogue::{Catalogued, Entry};
 use cc_store::{Migrations, ProjectStore, Row, StoreError, Tx, Val};
