@@ -34,3 +34,9 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 url = "2"
 zip = { version = "9.3", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 quick-xml = "0.42"
+
+# A model file's SHA-256 is checked before it is loaded (cc-local-models). Unoptimised, sha2 hashed the
+# 3.4 GB of embedding model files at about 33 MB/s: 73 s before a development build's first search, on every
+# `harness ask`. Optimised here so a development build runs as the app does.
+[profile.dev.package.sha2]
+opt-level = 3
