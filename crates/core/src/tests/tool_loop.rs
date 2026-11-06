@@ -197,8 +197,12 @@ fn every_prompt_differs_shows_handles_never_keys_and_carries_its_corrections() {
         json!(["final_answer"])
     );
     assert_eq!(
-        p[0].1["properties"]["step"]["enum"],
-        json!(["call_tools", "final_answer"])
+        p[0].1["anyOf"][0]["properties"]["step"]["enum"],
+        json!(["call_tools"])
+    );
+    assert_eq!(
+        p[0].1["anyOf"][1]["properties"]["step"]["enum"],
+        json!(["final_answer"])
     );
 }
 

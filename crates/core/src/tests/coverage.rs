@@ -104,12 +104,12 @@ fn a_run_chasing_part_one_is_steered_to_part_two_and_answers_both() {
     assert!(m[1].0.contains("Parts of the question:\n1. what led to the delay: nothing found yet. Look for: causes\n2. who decided it: nothing found yet. Look for: decision; decided\nLabel each call with the part it is for."));
     assert!(m[2].0.contains("1. what led to the delay: 3 found so far"));
     assert_eq!(
-        m[2].1["properties"]["calls"]["items"]["properties"]["part"]["enum"],
+        m[2].1["anyOf"][0]["properties"]["calls"]["items"]["properties"]["part"]["enum"],
         json!([1, 2])
     );
     assert!(m[3].0.contains("Rounds are running low: spend this round on part 2 (who decided it), which has nothing yet."));
     assert_eq!(
-        m[3].1["properties"]["calls"]["items"]["properties"]["part"]["enum"],
+        m[3].1["anyOf"][0]["properties"]["calls"]["items"]["properties"]["part"]["enum"],
         json!([2])
     );
     assert!(m[4].0.contains("resolve did not run: with few rounds left, every call must be for part 2 (who decided it), which has nothing yet."));

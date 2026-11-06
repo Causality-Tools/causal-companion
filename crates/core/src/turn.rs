@@ -57,8 +57,8 @@ pub fn delivery_step(kind: TaskKind) -> &'static str {
     }
 }
 
-/// The schema of one model step. With `may_call`, the step is either `call_tools` with its calls or
-/// the delivery; without, only the delivery.
+/// The schema of one model step. With `may_call`, the step is either `call_tools` with at least one
+/// call or the delivery with all it carries (`anyOf` the two); without, only the delivery.
 pub fn turn_schema(kind: TaskKind, tools: &[ToolOffer], may_call: bool) -> Value {
     turn_schema_with_parts(kind, tools, may_call, 0, &[])
 }
@@ -89,32 +89,13 @@ pub fn turn_schema_with_parts(
     } else {
         claim_schema()
     };
+    // The delivery: its step, and everything it carries, required, so a model cannot close the
+    // object after the step and send an empty delivery.
     let mut props = Map::new();
-    let steps: Vec<&str> = if may_call {
-        vec![CALL_TOOLS, deliver]
-    } else {
-        vec![deliver]
-    };
-    props.insert("step".into(), json!({ "type": "string", "enum": steps }));
-    if may_call {
-        let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
-        let mut item = json!({
-            "type": "object",
-            "properties": {
-                "name": { "type": "string", "enum": names },
-                "args": { "type": "object" },
-                "why": { "type": "string" }
-            },
-            "required": ["name", "args", "why"],
-            "additionalProperties": false
-        });
-        if parts > 0 {
-            item["properties"]["part"] = json!({ "type": "integer", "enum": call_parts });
-            item["required"] = json!(["name", "args", "why", "part"]);
-        }
-        props.insert("calls".into(), json!({ "type": "array", "items": item }));
-    }
-    let caveats = json!({ "type": "array", "items": { "type": "string" } });
+    props.insert(
+        "step".into(),
+        json!({ "type": "string", "enum": [deliver] }),
+    );
     let mut required = vec!["step"];
     match kind {
         TaskKind::Draft => {
@@ -134,18 +115,17 @@ pub fn turn_schema_with_parts(
                     }
                 }),
             );
-            if !may_call {
-                required.extend(["title", "sections", "caveats"]);
-            }
+            required.extend(["title", "sections", "caveats"]);
         }
         TaskKind::Answer | TaskKind::Research | TaskKind::General => {
             props.insert("claims".into(), json!({ "type": "array", "items": claim }));
-            if !may_call {
-                required.extend(["claims", "caveats"]);
-            }
+            required.extend(["claims", "caveats"]);
         }
     }
-    props.insert("caveats".into(), caveats);
+    props.insert(
+        "caveats".into(),
+        json!({ "type": "array", "items": { "type": "string" } }),
+    );
     if parts > 0 {
         props.insert(
             "gaps".into(),
@@ -163,12 +143,42 @@ pub fn turn_schema_with_parts(
             }),
         );
     }
-    json!({
+    let delivery = json!({
         "type": "object",
         "properties": props,
         "required": required,
         "additionalProperties": false
-    })
+    });
+    if !may_call {
+        return delivery;
+    }
+    // Or the calls: at least one, so `call_tools` is never sent empty. Either form is one branch of
+    // `anyOf`, so a constrained decoder holds the model to the form of the step it chose.
+    let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+    let mut item = json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string", "enum": names },
+            "args": { "type": "object" },
+            "why": { "type": "string" }
+        },
+        "required": ["name", "args", "why"],
+        "additionalProperties": false
+    });
+    if parts > 0 {
+        item["properties"]["part"] = json!({ "type": "integer", "enum": call_parts });
+        item["required"] = json!(["name", "args", "why", "part"]);
+    }
+    let calls = json!({
+        "type": "object",
+        "properties": {
+            "step": { "type": "string", "enum": [CALL_TOOLS] },
+            "calls": { "type": "array", "items": item, "minItems": 1 }
+        },
+        "required": ["step", "calls"],
+        "additionalProperties": false
+    });
+    json!({ "anyOf": [calls, delivery] })
 }
 
 #[derive(Deserialize)]
@@ -563,14 +573,21 @@ mod tests {
     #[test]
     fn the_schema_offers_tools_only_while_calls_are_allowed() {
         let open = turn_schema(TaskKind::Answer, &tools(), true);
+        let (calls, delivery) = (&open["anyOf"][0], &open["anyOf"][1]);
+        assert_eq!(calls["properties"]["step"]["enum"], json!(["call_tools"]));
         assert_eq!(
-            open["properties"]["step"]["enum"],
-            json!(["call_tools", "final_answer"])
-        );
-        assert_eq!(
-            open["properties"]["calls"]["items"]["properties"]["name"]["enum"],
+            calls["properties"]["calls"]["items"]["properties"]["name"]["enum"],
             json!(["neighbourhood"])
         );
+        // Each step must carry what it is for: a call at least, or the claims and caveats.
+        assert_eq!(calls["required"], json!(["step", "calls"]));
+        assert_eq!(calls["properties"]["calls"]["minItems"], json!(1));
+        assert_eq!(
+            delivery["properties"]["step"]["enum"],
+            json!(["final_answer"])
+        );
+        assert_eq!(delivery["required"], json!(["step", "claims", "caveats"]));
+        assert!(delivery["properties"].get("calls").is_none());
         let closed = turn_schema(TaskKind::Answer, &tools(), false);
         assert_eq!(
             closed["properties"]["step"]["enum"],

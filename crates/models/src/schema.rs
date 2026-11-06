@@ -1,6 +1,6 @@
 //! A light JSON Schema check for structured answers: the subset the harness's own schemas use
 //! (`type`, `properties`, `required`, `additionalProperties: false`, `items`, `enum`, `minItems`,
-//! `maxItems`, `minLength`, `minimum`, `maximum`). Anything else in a schema is not checked.
+//! `maxItems`, `minLength`, `minimum`, `maximum`, `anyOf`). Anything else in a schema is not checked.
 //! Problems come back in plain words, ready to send to the model on its one retry.
 
 use serde_json::Value;
@@ -26,6 +26,9 @@ fn type_fits(value: &Value, wanted: &str) -> bool {
 }
 
 fn walk(value: &Value, schema: &Value, at: &str, problems: &mut Vec<String>) {
+    if let Some(branches) = schema["anyOf"].as_array() {
+        any_of(value, branches, at, problems);
+    }
     match &schema["type"] {
         Value::String(t) if !type_fits(value, t) => {
             problems.push(format!("{at} should be of type {t}"));
@@ -106,6 +109,44 @@ fn walk(value: &Value, schema: &Value, at: &str, problems: &mut Vec<String>) {
     }
 }
 
+/// A value fits `anyOf` when it fits one branch. When it fits none, the problems are those of the
+/// branch it was meant for: the one whose single-valued `enum` properties (such as `step`) it matches,
+/// then the one with the fewest problems, so the retry is told what its own form still needs.
+fn any_of(value: &Value, branches: &[Value], at: &str, problems: &mut Vec<String>) {
+    let mut closest: Option<(usize, Vec<String>)> = None;
+    for branch in branches {
+        let mut found = Vec::new();
+        walk(value, branch, at, &mut found);
+        if found.is_empty() {
+            return;
+        }
+        let misses = tag_misses(value, branch);
+        if closest
+            .as_ref()
+            .is_none_or(|(m, p)| (misses, found.len()) < (*m, p.len()))
+        {
+            closest = Some((misses, found));
+        }
+    }
+    problems.extend(closest.map(|(_, p)| p).unwrap_or_default());
+}
+
+/// How many of a branch's one-value `enum` properties the value holds a different value for.
+fn tag_misses(value: &Value, branch: &Value) -> usize {
+    let Some(props) = branch["properties"].as_object() else {
+        return 0;
+    };
+    props
+        .iter()
+        .filter(|(k, p)| {
+            p["enum"].as_array().is_some_and(|e| e.len() == 1)
+                && value
+                    .get(k.as_str())
+                    .is_some_and(|v| !p["enum"].as_array().is_some_and(|e| e.contains(v)))
+        })
+        .count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,6 +195,26 @@ mod tests {
         assert!(
             p.contains(&"the answer is missing `name`".to_string()),
             "{p:?}"
+        );
+    }
+
+    #[test]
+    fn any_of_fits_one_branch_or_names_what_the_meant_one_needs() {
+        let s = json!({"anyOf": [
+            {"type": "object", "required": ["step", "calls"], "additionalProperties": false,
+             "properties": {"step": {"enum": ["call_tools"]}, "calls": {"type": "array", "minItems": 1}}},
+            {"type": "object", "required": ["step", "claims"], "additionalProperties": false,
+             "properties": {"step": {"enum": ["final_answer"]}, "claims": {"type": "array"}}}
+        ]});
+        assert!(check(&json!({"step": "call_tools", "calls": [1]}), &s).is_empty());
+        assert!(check(&json!({"step": "final_answer", "claims": []}), &s).is_empty());
+        assert_eq!(
+            check(&json!({"step": "final_answer"}), &s),
+            ["the answer is missing `claims`"]
+        );
+        assert_eq!(
+            check(&json!({"step": "call_tools", "calls": []}), &s),
+            ["`calls` should have at least 1 items"]
         );
     }
 }
