@@ -246,6 +246,13 @@ pub struct Limits {
     /// composition root. Past it, the oldest tool results are set aside and the run says so, so a host
     /// never cuts a prompt without a word.
     pub prompt_chars: u32,
+    /// Tool rounds for looking into what a first answer says is missing (S035), once a run.
+    #[serde(default = "investigate_rounds")]
+    pub investigate_rounds: u32,
+}
+
+fn investigate_rounds() -> u32 {
+    3
 }
 
 impl Default for Limits {
@@ -261,6 +268,7 @@ impl Default for Limits {
             plan: true,
             history_chars: 14_400,
             prompt_chars: Limits::prompt_chars_for(32_768),
+            investigate_rounds: investigate_rounds(),
         }
     }
 }
@@ -295,12 +303,18 @@ pub struct Reading {
     /// Tool results set aside, oldest first, so a prompt fitted the model's context.
     #[serde(default)]
     pub set_aside: u32,
+    /// It looked into what its first answer said was missing (S035).
+    #[serde(default)]
+    pub investigated: bool,
 }
 
 impl Reading {
     /// What was read, in one line of plain words.
     pub fn words(&self) -> String {
-        let words = self.read_words();
+        let mut words = self.read_words();
+        if self.investigated {
+            words.push_str(" Then it looked into what its first answer said was missing.");
+        }
         match self.set_aside {
             0 => words,
             1 => format!(
@@ -617,6 +631,9 @@ pub struct Run {
     /// The first note still shown: those before it were set aside to fit the model's context.
     #[serde(default)]
     notes_from: usize,
+    /// Its first answer named gaps and was sent to look into them; the rounds it may use until.
+    #[serde(default)]
+    investigate_until: Option<u32>,
     corrections: Vec<String>,
     records: Vec<StepRecord>,
     plan: Option<Plan>,
@@ -702,6 +719,7 @@ impl Run {
             parts,
             notes: Vec::new(),
             notes_from: 0,
+            investigate_until: None,
             corrections: Vec::new(),
             records: Vec::new(),
             plan: None,
@@ -754,6 +772,7 @@ impl Run {
             searched_only: self.searched.clone(),
             places: self.mapped.clone(),
             set_aside: count(self.notes_from),
+            investigated: self.investigate_until.is_some(),
             ..Reading::default()
         };
         if self.parts.is_empty() {
@@ -956,9 +975,10 @@ impl Run {
     }
 
     fn allowed_rounds(&self) -> u32 {
-        match self.repair {
-            Some(_) => self.input.limits.repair_rounds,
-            None => self.input.limits.tool_rounds,
+        match (&self.repair, self.investigate_until) {
+            (Some(_), _) => self.input.limits.repair_rounds,
+            (None, Some(until)) => until.min(self.input.limits.tool_rounds),
+            (None, None) => self.input.limits.tool_rounds,
         }
     }
 
@@ -1741,6 +1761,27 @@ impl Run {
                     self.corrections.push(format!(
                         "Not yet: nothing has been found for {}. Look into it with the tools first; if the project holds nothing on it, answer and name it in gaps.",
                         names.join(" or ")
+                    ));
+                    return Phase::Think;
+                }
+                // A first answer that names what is missing, when the run read material and has
+                // tools, is sent once to look for it, with rounds of its own (S035).
+                let missing: Vec<String> = gaps
+                    .iter()
+                    .map(|(_, w)| w.trim().trim_end_matches('.').to_string())
+                    .filter(|w| !w.is_empty())
+                    .collect();
+                if may_call
+                    && !missing.is_empty()
+                    && self.investigate_until.is_none()
+                    && self.repair.is_none()
+                    && !self.input.material.is_empty()
+                {
+                    let n = self.input.limits.investigate_rounds;
+                    self.investigate_until = Some(self.rounds + n);
+                    self.corrections.push(format!(
+                        "Before you answer, look for what you say is missing: {}. Find it in the project with the tools: search_project for its words, read_document for the documents your notes cite. You have {n} tool rounds for it; if the project does not hold it, answer and name it in gaps again.",
+                        missing.join("; ")
                     ));
                     return Phase::Think;
                 }

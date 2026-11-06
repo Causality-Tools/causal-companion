@@ -298,6 +298,7 @@ mod approvals;
 mod chat;
 mod coverage;
 mod fit;
+mod investigate;
 mod parts;
 mod route;
 mod tool_loop;
