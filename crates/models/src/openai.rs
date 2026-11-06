@@ -166,11 +166,26 @@ impl OpenAiClient {
         {
             body["chat_template_kwargs"]["reasoning_effort"] = json!(effort);
         }
+        let started = Instant::now();
+        let resp = self.open(&body, &req.model).await?;
+        Ok(ChatStream {
+            inner: Box::pin(events(
+                resp,
+                body,
+                req.model.clone(),
+                req.reply_cap(),
+                self.clone(),
+                started,
+            )),
+        })
+    }
+
+    /// Sends a chat body and opens its stream.
+    async fn open(&self, body: &Value, model: &str) -> Result<StreamingResponse, ModelsError> {
         let out =
-            OutboundRequest::post_json(self.url("/v1/chat/completions"), Purpose::ModelCall, &body)
+            OutboundRequest::post_json(self.url("/v1/chat/completions"), Purpose::ModelCall, body)
                 .for_project(self.project.clone());
         let out = ApiKey::authorise(self.host.api_key.as_ref(), out);
-        let started = Instant::now();
         let resp = tokio::time::timeout(self.idle, self.gateway.stream(out))
             .await
             .map_err(|_| self.timed_out(self.idle))?
@@ -178,17 +193,9 @@ impl OpenAiClient {
         if !resp.is_success() {
             let status = resp.status;
             let said = resp.collect().await.map_err(|e| self.egress(e))?;
-            return Err(self.missing_model(self.refused(status, &said), &req.model));
+            return Err(self.missing_model(self.refused(status, &said), model));
         }
-        Ok(ChatStream {
-            inner: Box::pin(events(
-                resp,
-                req.model.clone(),
-                req.reply_cap(),
-                self.clone(),
-                started,
-            )),
-        })
+        Ok(resp)
     }
 
     /// Reads a whole chat answer.
@@ -340,6 +347,9 @@ struct ChunkUsage {
 
 struct Events {
     body: StreamingResponse,
+    /// The request, sent again once, without thinking, if the reply reaches its cap (S140).
+    request: Value,
+    retried: bool,
     client: OpenAiClient,
     model: String,
     /// The reply's cap, for the words when it is reached.
@@ -409,6 +419,7 @@ impl Events {
 /// Turns the event stream's chunks into frames, across chunk boundaries.
 fn events(
     body: StreamingResponse,
+    request: Value,
     model: String,
     cap: u32,
     client: OpenAiClient,
@@ -416,6 +427,8 @@ fn events(
 ) -> impl Stream<Item = Result<ChatFrame, ModelsError>> + Send {
     let state = Events {
         body,
+        request,
+        retried: false,
         client,
         model,
         cap,
@@ -438,6 +451,27 @@ fn events(
             if let Some(i) = s.buf.iter().position(|b| *b == b'\n') {
                 let line: Vec<u8> = s.buf.drain(..=i).collect();
                 if let Err(e) = s.take_line(&line) {
+                    // A reply cut at its cap is asked once more, without thinking, as Ollama's is.
+                    // Frames from the cut attempt may have been seen; `Done` carries the answer that
+                    // finished, whole.
+                    if matches!(e, ModelsError::ReplyCut { .. }) && !s.retried {
+                        s.retried = true;
+                        s.request["chat_template_kwargs"] = json!({"enable_thinking": false});
+                        match s.client.open(&s.request, &s.model).await {
+                            Ok(body) => {
+                                s.body = body;
+                                s.buf.clear();
+                                s.text.clear();
+                                s.pending.clear();
+                                s.usage = Usage::default();
+                                continue;
+                            }
+                            Err(again) => {
+                                s.ended = true;
+                                return Some((Err(again), s));
+                            }
+                        }
+                    }
                     s.ended = true;
                     return Some((Err(e), s));
                 }

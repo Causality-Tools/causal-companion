@@ -195,8 +195,9 @@ pub struct ChatRequest {
 }
 
 /// The most a reply may run to, thinking included, in tokens (S140, an `assumption`): on the sales
-/// folder's trial, qwen3.8-flash-next at medium effort wrote at most 2,272 tokens in a normal call (one
-/// profiled ask), while two asks in four once ran on without end, past 14,000.
+/// folder's trial, qwen3.8-flash-next at medium effort wrote at most 4,451 tokens in a normal call (two
+/// profiled asks, 19 calls), while three asks in five once ran on without end, past 8,000. A reply cut
+/// at the cap is asked once more without thinking.
 pub const MAX_REPLY_TOKENS: u32 = 8_192;
 
 /// The least room a reply is given, whatever its prompt.

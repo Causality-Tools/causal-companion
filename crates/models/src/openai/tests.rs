@@ -92,7 +92,7 @@ fn the_body_streams_with_usage_turns_thinking_off_and_carries_the_schema() {
 }
 
 #[tokio::test]
-async fn a_reply_that_reaches_its_cap_is_named_never_waited_on() {
+async fn a_reply_that_reaches_its_cap_is_asked_again_without_thinking_then_named() {
     let (stub, c) = setup().await;
     let cut =
         json!({"choices": [{"index": 0, "delta": {"content": " and"}, "finish_reason": "length"}]});
@@ -102,8 +102,23 @@ async fn a_reply_that_reaches_its_cap_is_named_never_waited_on() {
         "text/event-stream",
         format!("{}data: {cut}\n\ndata: [DONE]\n\n", sse(&["so on"], false)),
     );
-    let err = c.chat_reply(&request()).await.unwrap_err();
+    let mut thinking = request();
+    thinking.think = true;
+    let err = c.chat_reply(&thinking).await.unwrap_err();
     assert_eq!(err.entry().problem, "models/reply-cut");
+    let sent: Vec<Value> = stub
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/v1/chat/completions")
+        .map(|r| r.json())
+        .collect();
+    assert_eq!(sent.len(), 2, "asked once more, then named");
+    assert_eq!(sent[0]["chat_template_kwargs"]["enable_thinking"], true);
+    assert_eq!(
+        sent[1]["chat_template_kwargs"]["enable_thinking"], false,
+        "the second time without thinking"
+    );
+    assert_eq!(sent[1]["max_tokens"], sent[0]["max_tokens"]);
     assert!(
         err.to_string().starts_with(&format!(
             "The model {MODEL} on spark-1 wrote past its limit of {} tokens",
