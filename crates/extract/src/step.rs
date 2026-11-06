@@ -51,6 +51,17 @@ pub const MIGRATIONS: Migrations = (
             yes REAL NOT NULL CHECK (yes >= 0 AND yes <= 1),
             PRIMARY KEY (chunk_n, model)
         );",
+        // Each folder's summary (S128), written from its documents' and subfolders' summaries; the
+        // whole project is the folder "". Kept for the input it was written from.
+        "CREATE TABLE folder_summary (
+            folder TEXT PRIMARY KEY,
+            input_hash TEXT NOT NULL,
+            version TEXT NOT NULL,
+            sentences TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(sentences)),
+            dropped INTEGER NOT NULL DEFAULT 0,
+            problem TEXT,
+            written_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );",
     ],
 );
 

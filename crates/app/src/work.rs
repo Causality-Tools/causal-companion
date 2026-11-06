@@ -188,6 +188,8 @@ pub struct ExtractionRan {
     pub summaries: SummaryReport,
     /// The System One gate on each chunk (S127).
     pub gate: Gate,
+    /// Each folder's summary from its documents' (S128); none when extraction did not finish.
+    pub folders: Option<cc_extract::FolderReport>,
 }
 
 /// What the System One gate on each chunk did (S127).
@@ -686,6 +688,19 @@ impl App {
                 .collect();
             futures_util::future::join_all(workers).await;
         }
+        // Then each folder's summary from what is in it, bottom up (S128), once every document's is.
+        let folders = if !stop() && !left_by_extraction && !is_lost(0) {
+            let call = async |system: &str, user: &str, schema: &Value| {
+                call_on(0, system, user, schema).await
+            };
+            Some(
+                cc_extract::summarise_folders(&store, &call)
+                    .await
+                    .map_err(extract_error)?,
+            )
+        } else {
+            None
+        };
         let mut summarised = SummaryReport::default();
         let stop_words = stopped_entry().message;
         for (doc, summary) in summaries_done
@@ -790,6 +805,7 @@ impl App {
             joining,
             summaries: summarised,
             gate,
+            folders,
         })))
     }
 
@@ -1266,6 +1282,7 @@ fn span_of(
 /// What a question started from, for "How this answer was made".
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct StartedFrom {
+    pub folders: usize,
     pub summaries: usize,
     pub sentences: usize,
     pub passages: usize,
@@ -1280,7 +1297,12 @@ impl StartedFrom {
                 format!("{k} {many}")
             }
         };
-        match (self.summaries, self.passages) {
+        let folders = match self.folders {
+            0 => String::new(),
+            1 => "the whole project's summary, ".to_string(),
+            n => format!("the summaries of the whole project and {} folders, ", n - 1),
+        };
+        let words = match (self.summaries, self.passages) {
             (0, 0) => None,
             (0, p) => Some(format!(
                 "Started from {} search found for the question.",
@@ -1297,7 +1319,11 @@ impl StartedFrom {
                 n(self.sentences, "sentence", "sentences"),
                 n(p, "passage", "passages")
             )),
-        }
+        };
+        words.map(|w| match folders.is_empty() {
+            true => w,
+            false => w.replacen("Started from ", &format!("Started from {folders}"), 1),
+        })
     }
 }
 
@@ -1359,6 +1385,28 @@ impl App {
         let path = |id: &str| paths.get(id).cloned().unwrap_or_else(|| id.to_string());
         let mut material = Vec::new();
         let mut started = StartedFrom::default();
+        // What matters across the whole project first, then across each folder (S128).
+        let mut folders =
+            cc_extract::folder_summaries(store).map_err(|e| AppError::Work(e.entry()))?;
+        folders.sort_by_key(|f| (!f.folder.is_empty(), f.folder.clone()));
+        for f in folders.iter().filter(|f| f.problem.is_none()) {
+            started.folders += 1;
+            let whose = if f.folder.is_empty() {
+                "the whole project".to_string()
+            } else {
+                format!("the folder {}", f.folder)
+            };
+            for x in &f.sentences {
+                let Some((doc, start, end)) = x.spans.first() else {
+                    continue;
+                };
+                material.push(cc_core::Material {
+                    kind: HandleKind::Evidence,
+                    key: span(doc, *start, *end),
+                    text: format!("{} (summary of {whose})", x.text),
+                });
+            }
+        }
         for s in cc_extract::summaries(store).map_err(|e| AppError::Work(e.entry()))? {
             if s.problem.is_some() || s.sentences.is_empty() {
                 continue;

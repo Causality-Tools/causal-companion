@@ -305,6 +305,13 @@ pub async fn map_project(
                 ));
                 summary.push(' ');
                 summary.push_str(&ran.summaries.words());
+                if let Some(folders) = &ran.folders {
+                    summary.push(' ');
+                    summary.push_str(&folders.words());
+                    notes.extend(folders.failed.iter().map(|(name, why)| {
+                        format!("The summary of {name} was not written: {why} It is tried again next time.")
+                    }));
+                }
                 notes.extend(ran.summaries.failed.iter().map(|(path, why)| {
                     format!("{path} was not summarised: {why} It is tried again next time.")
                 }));

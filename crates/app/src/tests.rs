@@ -1345,6 +1345,9 @@ async fn each_document_is_summarised_after_extraction_and_not_again_while_unchan
             r#"{"sentences":[{"text":"It is part of the demo.","quote":"the"},{"text":"It names no one.","quote":"words not in any file"}]}"#,
         ));
     }
+    stub.script_chat(ChatScript::answer(
+        r#"{"sentences":[{"text":"The demo tells one story.","rests_on":["S1"]}]}"#,
+    ));
     let Extraction::Ran(ran) = app.extract(&entry, &routes, |_| {}).await.expect("ran") else {
         panic!("ran");
     };

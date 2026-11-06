@@ -1,0 +1,274 @@
+//! Summaries of summaries (S128): each folder summarised from its documents' summaries and its
+//! subfolders', bottom up, to the whole project (the folder ""), so a question across everything
+//! reads what matters across it first. Each sentence rests on the summary sentences it names, and so
+//! on their passages; a sentence that names none it was shown is left out and counted.
+
+use crate::{ExtractError, summaries};
+use cc_catalogue::Entry;
+use cc_store::{ProjectStore, Val};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+
+const SYSTEM: &str = "You summarise a folder of documents from the summaries of what it holds, for \
+someone who will answer questions across the whole folder. Write three to eight sentences: what the \
+folder is for, then what matters most across it: the decisions, priorities, plans, figures and names a \
+question would turn on. Where its documents differ, prefer the one that says it plans or decides, and \
+the newest. Give each sentence, in rests_on, the numbers of the summary sentences it rests on, such as \
+\"S3\". Write only what those sentences say. Plain British English.";
+
+/// The passages a folder's sentence rests on: (document, start, end) in characters.
+pub type Span = (String, usize, usize);
+
+/// One sentence of a folder's summary and the passages it rests on.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FolderSentence {
+    pub text: String,
+    pub spans: Vec<Span>,
+}
+
+/// A folder's summary as kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderSummary {
+    /// The folder's path in the project, "" for the whole project.
+    pub folder: String,
+    pub sentences: Vec<FolderSentence>,
+    pub dropped: usize,
+    pub problem: Option<String>,
+}
+
+/// What summarising the folders did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FolderReport {
+    pub written: usize,
+    pub unchanged: usize,
+    /// Folders not summarised, with why; tried again next time.
+    pub failed: Vec<(String, String)>,
+}
+
+impl FolderReport {
+    pub fn words(&self) -> String {
+        let mut s = format!(
+            "Folder summaries: {} written, {} unchanged",
+            self.written, self.unchanged
+        );
+        if !self.failed.is_empty() {
+            s.push_str(&format!(", {} not summarised", self.failed.len()));
+        }
+        s.push('.');
+        s
+    }
+}
+
+fn schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["sentences"],
+        "additionalProperties": false,
+        "properties": {"sentences": {"type": "array", "minItems": 1, "maxItems": 8, "items": {
+            "type": "object",
+            "required": ["text", "rests_on"],
+            "additionalProperties": false,
+            "properties": {
+                "text": {"type": "string"},
+                "rests_on": {"type": "array", "minItems": 1, "items": {"type": "string"}}
+            }
+        }}}
+    })
+}
+
+fn version() -> String {
+    let mut h = Sha256::new();
+    h.update(SYSTEM.as_bytes());
+    h.update(schema().to_string().as_bytes());
+    hex::encode(&h.finalize()[..8])
+}
+
+/// The folder a path is in: `a/b/c.md` is in `a/b`; `c.md` in "".
+fn parent(path: &str) -> String {
+    path.rsplit_once('/')
+        .map_or(String::new(), |(dir, _)| dir.to_string())
+}
+
+/// The most passages a folder's sentence carries.
+const SPANS_PER_SENTENCE: usize = 4;
+
+/// Summarises every folder, deepest first, from what is in it, unless its input is as it was.
+pub async fn summarise_folders(
+    store: &ProjectStore,
+    call: impl AsyncFn(&str, &str, &Value) -> Result<String, Entry>,
+) -> Result<FolderReport, ExtractError> {
+    store.migrate(crate::MIGRATIONS)?;
+    let paths: BTreeMap<String, String> = cc_ingest::documents(store)?
+        .into_iter()
+        .map(|d| (d.id, d.path))
+        .collect();
+    // Every folder that holds a summarised document, and every folder above it.
+    let docs = summaries(store)?;
+    let mut folders: Vec<String> = Vec::new();
+    for s in docs.iter().filter(|s| s.problem.is_none()) {
+        let mut f = parent(paths.get(&s.doc_id).map_or("", String::as_str));
+        loop {
+            if !folders.contains(&f) {
+                folders.push(f.clone());
+            }
+            if f.is_empty() {
+                break;
+            }
+            f = parent(&f);
+        }
+    }
+    folders.sort_by_key(|f| {
+        std::cmp::Reverse(if f.is_empty() {
+            0
+        } else {
+            f.matches('/').count() + 1
+        })
+    });
+    let (version, schema) = (version(), schema());
+    let mut done: BTreeMap<String, FolderSummary> = BTreeMap::new();
+    let mut report = FolderReport::default();
+    for folder in folders {
+        // Its input: each document directly in it, then each subfolder directly under it.
+        let mut items: Vec<(String, String, Vec<Span>)> = Vec::new();
+        for s in docs.iter().filter(|s| s.problem.is_none()) {
+            let path = paths.get(&s.doc_id).cloned().unwrap_or_default();
+            if parent(&path) == folder {
+                for x in &s.sentences {
+                    items.push((
+                        path.clone(),
+                        x.text.clone(),
+                        vec![(s.doc_id.clone(), x.start, x.end)],
+                    ));
+                }
+            }
+        }
+        for (sub, summary) in &done {
+            if !sub.is_empty() && parent(sub) == folder {
+                for x in &summary.sentences {
+                    items.push((format!("folder {sub}"), x.text.clone(), x.spans.clone()));
+                }
+            }
+        }
+        if items.is_empty() {
+            continue;
+        }
+        let listing: String = items
+            .iter()
+            .enumerate()
+            .map(|(i, (from, text, _))| format!("S{} ({from}): {text}\n", i + 1))
+            .collect();
+        let name = if folder.is_empty() {
+            "the whole project".to_string()
+        } else {
+            format!("the folder {folder}")
+        };
+        let input_hash = hex::encode(Sha256::digest(listing.as_bytes()));
+        let kept = store.db().rows(
+            "SELECT sentences, dropped FROM folder_summary
+             WHERE folder = ?1 AND input_hash = ?2 AND version = ?3 AND problem IS NULL",
+            &[
+                Val::from(&folder),
+                Val::from(&input_hash),
+                Val::from(&version),
+            ],
+        )?;
+        if let Some(r) = kept.first() {
+            done.insert(
+                folder.clone(),
+                FolderSummary {
+                    folder: folder.clone(),
+                    sentences: serde_json::from_str(r.text(0)?).unwrap_or_default(),
+                    dropped: usize::try_from(r.int(1)?).unwrap_or(0),
+                    problem: None,
+                },
+            );
+            report.unchanged += 1;
+            continue;
+        }
+        let user = format!("What {name} holds, as numbered summary sentences:\n\n{listing}");
+        let mut summary = FolderSummary {
+            folder: folder.clone(),
+            sentences: Vec::new(),
+            dropped: 0,
+            problem: None,
+        };
+        match call(SYSTEM, &user, &schema).await {
+            Ok(raw) => {
+                let v: Value = serde_json::from_str(raw.trim()).unwrap_or(Value::Null);
+                for s in v["sentences"].as_array().into_iter().flatten() {
+                    let text = s["text"].as_str().unwrap_or_default().trim().to_string();
+                    let mut spans: Vec<Span> = Vec::new();
+                    for id in s["rests_on"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                    {
+                        let n: Option<usize> =
+                            id.trim().trim_start_matches(['S', 's']).parse().ok();
+                        if let Some((_, _, sp)) =
+                            n.and_then(|n| n.checked_sub(1)).and_then(|i| items.get(i))
+                        {
+                            for x in sp {
+                                if spans.len() < SPANS_PER_SENTENCE && !spans.contains(x) {
+                                    spans.push(x.clone());
+                                }
+                            }
+                        }
+                    }
+                    if text.is_empty() || spans.is_empty() {
+                        summary.dropped += 1;
+                    } else {
+                        summary.sentences.push(FolderSentence { text, spans });
+                    }
+                }
+                if summary.sentences.is_empty() {
+                    summary.problem =
+                        Some("no sentence of it rested on a summary sentence it was shown".into());
+                }
+            }
+            Err(e) => summary.problem = Some(e.message),
+        }
+        store.db().exec(
+            "INSERT OR REPLACE INTO folder_summary (folder, input_hash, version, sentences, dropped, problem)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            &[
+                Val::from(&folder),
+                Val::from(&input_hash),
+                Val::from(&version),
+                Val::from(serde_json::to_string(&summary.sentences).unwrap_or_else(|_| "[]".into())),
+                Val::Int(i64::try_from(summary.dropped).unwrap_or(0)),
+                summary.problem.as_deref().map_or(Val::Null, Val::from),
+            ],
+        )?;
+        match &summary.problem {
+            Some(why) => report.failed.push((name, why.clone())),
+            None => report.written += 1,
+        }
+        done.insert(folder, summary);
+    }
+    Ok(report)
+}
+
+/// Every folder's summary as kept, the whole project first, then by folder.
+pub fn folder_summaries(store: &ProjectStore) -> Result<Vec<FolderSummary>, cc_store::StoreError> {
+    store.migrate(crate::MIGRATIONS)?;
+    let rows = store.db().rows(
+        "SELECT folder, sentences, dropped, problem FROM folder_summary ORDER BY folder",
+        &[],
+    )?;
+    rows.iter()
+        .map(|r| {
+            Ok(FolderSummary {
+                folder: r.text(0)?.to_string(),
+                sentences: serde_json::from_str(r.text(1)?).unwrap_or_default(),
+                dropped: usize::try_from(r.int(2)?).unwrap_or(0),
+                problem: r.opt_text(3)?.map(str::to_string),
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

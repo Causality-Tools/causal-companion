@@ -1384,6 +1384,7 @@ fn perform(
                         stopped,
                         summaries,
                         gate,
+                        folders,
                         ..
                     } = *ran;
                     let paths = doc_paths(&app, &p)?;
@@ -1424,6 +1425,17 @@ fn perform(
                     say(Line::Summaries {
                         words: summaries.words(),
                     });
+                    if let Some(folders) = &folders {
+                        for (name, why) in &folders.failed {
+                            say(Line::SummaryFailed {
+                                path: name.clone(),
+                                why: why.clone(),
+                            });
+                        }
+                        say(Line::Summaries {
+                            words: folders.words(),
+                        });
+                    }
                     say(Line::CodexWritten {
                         source_pages,
                         extraction_pages,

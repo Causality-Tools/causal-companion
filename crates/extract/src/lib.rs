@@ -7,7 +7,11 @@
 //!
 //! Specified on the Causal Companion wiki: Product/Knowledge/Ingest.md (Extraction), Causal-Graph.md.
 
+mod folders;
 mod gate;
+pub use folders::{
+    FolderReport, FolderSentence, FolderSummary, folder_summaries, summarise_folders,
+};
 mod step;
 mod summary;
 pub use gate::{GATE_QUESTION, GateReport, gate_chunks};

@@ -63,6 +63,10 @@ pub async fn mapped_with_a_model(core: &Core, stub: &StubServer) -> (String, Vec
             r#"{"sentences":[{"text":"A document of the demo.","quote":"the"}]}"#,
         ));
     }
+    // Then the whole project's summary, from those.
+    stub.script_chat(ChatScript::answer(
+        r#"{"sentences":[{"text":"The demo tells one story.","rests_on":["S1"]}]}"#,
+    ));
     let frames = Arc::new(Mutex::new(Vec::new()));
     let sink = frames.clone();
     map_project(
