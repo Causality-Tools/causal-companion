@@ -1568,6 +1568,10 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
         .expect("System One was asked")
         .json();
     assert_eq!(sent["model"], "pplx-decider-flash:4b");
+    assert_eq!(
+        sent["questions"]["read"]["instructions"],
+        "Does this document hold what the question asks for?"
+    );
     assert!(
         sent["state"]
             .as_str()

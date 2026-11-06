@@ -1354,11 +1354,14 @@ impl StartedFrom {
 }
 
 /// What System One is asked of each document's summary, to choose what a question reads whole (S126).
-pub const WHOLE_QUESTION: &str = "Should this document be read in full to answer the question?";
+/// On 22 questions over the sales folder pplx-decider-flash ranked the answering document with an MRR
+/// of 0.77 asked this way, and 0.30 asked "should this document be read in full to answer the
+/// question?" (Arc Q, 6 November 2026).
+pub const WHOLE_QUESTION: &str = "Does this document hold what the question asks for?";
 
-/// A document is read whole at or above this (an assumption): on 22 questions over the sales folder,
-/// with at most [`WHOLE_MAX`], it read whole the document that answers for 17, about 1.5 a question;
-/// 0.3 read it for 15.
+/// A document is read whole at or above this (an assumption): on the 22 questions, with at most
+/// [`WHOLE_MAX`], pplx-decider-flash read whole the document that answers for 17, 1.5 documents a
+/// question; at 0.1 also 17, with more read; at 0.3, 16.
 pub const WHOLE_LINE: f64 = 0.2;
 
 /// The most documents a question reads whole (an assumption): a third added none of the 22's answers.
