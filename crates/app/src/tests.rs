@@ -691,7 +691,7 @@ async fn system_one_host(model: &str, answers: serde_json::Value) -> StubServer 
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn system_one_is_tev1_by_name_and_never_d1() {
+async fn system_one_is_tev1_by_name_and_d1_only_where_a_use_was_measured_on_it() {
     let t = TempDir::new("app-s1-route").expect("temp");
     let app = App::open(
         t.path().join("data"),
@@ -716,6 +716,81 @@ async fn system_one_is_tev1_by_name_and_never_d1() {
     assert_eq!(
         routes.system_one().map(|r| r.model.as_str()),
         Some(SYSTEM_ONE_MODEL)
+    );
+    // A use measured on d1 takes it (ADR 0069); one never measured takes the general model.
+    let model = |u| routes.system_one_for(u).map(|r| r.model.clone());
+    assert_eq!(model(crate::DecisionUse::Meaning).as_deref(), Some("d1:2b"));
+    assert_eq!(
+        model(crate::DecisionUse::ReadWhole).as_deref(),
+        Some("d1:2b")
+    );
+    assert_eq!(
+        model(crate::DecisionUse::Gate).as_deref(),
+        Some(SYSTEM_ONE_MODEL)
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_use_measured_on_a_model_no_host_serves_has_no_stand_in() {
+    let t = TempDir::new("app-s1-use").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let tev1 = system_one_host("tev1:4b", serde_json::json!({})).await;
+    app.add_host(&tev1.url(), false, |_| {})
+        .await
+        .expect("tev1 host");
+    let routes = app.routes().await.expect("routes");
+    assert!(
+        routes
+            .system_one_for(crate::DecisionUse::ReadWhole)
+            .is_none()
+    );
+    assert!(routes.system_one_for(crate::DecisionUse::Meaning).is_none());
+    assert!(routes.system_one_for(crate::DecisionUse::Join).is_some());
+}
+
+// ---- S126 a question reads whole the documents System One chooses ----
+
+#[test]
+fn the_documents_read_whole_are_the_best_two_over_the_line_that_fit() {
+    use crate::work::{WHOLE_LINE, choose_whole};
+    let d = |id: &str, score: f64| (id.to_string(), format!("{id}.md"), score);
+    let lens: std::collections::BTreeMap<String, usize> =
+        [("a", 100), ("b", 900), ("c", 50), ("e", 10)]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+    let chosen = |scored, budget| {
+        let w = choose_whole(scored, &lens, budget);
+        (
+            w.docs.iter().map(|x| x.0.clone()).collect::<Vec<_>>(),
+            w.note,
+        )
+    };
+    // Best first, at most two, never under the line.
+    assert_eq!(
+        chosen(
+            vec![d("c", 0.25), d("a", 0.48), d("e", 0.21), d("x", 0.1)],
+            10_000
+        ),
+        (vec!["a".to_string(), "c".to_string()], None)
+    );
+    assert_eq!(
+        chosen(vec![d("x", WHOLE_LINE - 0.01)], 10_000),
+        (Vec::new(), None)
+    );
+    // One that does not fit with the rest is left out, and said.
+    assert_eq!(
+        chosen(vec![d("a", 0.5), d("b", 0.4)], 500),
+        (
+            vec!["a".to_string()],
+            Some("Not read whole, too big for one reading with the rest: b.md.".to_string())
+        )
     );
 }
 
@@ -1427,7 +1502,11 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
 
     // Before any summary: the passages search finds, alone.
     let (material, started) = app
-        .ask_material(&store, "Who decided to postpone the opening?")
+        .ask_material(
+            &store,
+            "Who decided to postpone the opening?",
+            &crate::work::ReadWhole::default(),
+        )
         .expect("material");
     assert_eq!((started.summaries, started.passages), (0, 5));
     assert!(material.iter().all(|m| m.key.starts_with("span:")));
@@ -1457,7 +1536,11 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
         .await
         .expect("extracted");
     let (material, started) = app
-        .ask_material(&store, "Who decided to postpone the opening?")
+        .ask_material(
+            &store,
+            "Who decided to postpone the opening?",
+            &crate::work::ReadWhole::default(),
+        )
         .expect("material");
     assert_eq!((started.summaries, started.sentences), (11, 11));
     assert!(started.passages <= 5);
@@ -1483,5 +1566,66 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
         crate::work::not_yet_mapped(&store).expect("caveat"),
         None,
         "a finished map adds no caveat"
+    );
+
+    // S126: with no host serving the model measured for choosing, nothing is read whole, and it says so.
+    let q = "Who decided to postpone the opening?";
+    let none = app
+        .read_whole(&store, &entry.id, q, &routes, 1_000_000)
+        .await
+        .expect("whole");
+    assert!(none.docs.is_empty());
+    assert_eq!(
+        none.note.as_deref(),
+        Some(
+            "No document was read whole: no host trusted with this project serves d1:2b, the model measured for choosing them."
+        )
+    );
+    // With d1 there, the documents it scores over the line are read whole, passage by passage.
+    let d1 = system_one_host(
+        "d1:2b",
+        serde_json::json!({"read": {"type": "noul", "noul": 0.6}}),
+    )
+    .await;
+    app.add_host(&d1.url(), false, |_| {})
+        .await
+        .expect("d1 host");
+    let routes = app.routes().await.expect("routes");
+    let whole = app
+        .read_whole(&store, &entry.id, q, &routes, 1_000_000)
+        .await
+        .expect("whole");
+    assert_eq!(whole.docs.len(), crate::work::WHOLE_MAX);
+    let (material, started) = app.ask_material(&store, q, &whole).expect("material");
+    assert_eq!(started.whole.len(), crate::work::WHOLE_MAX);
+    let first = &started.whole[0];
+    let doc = &whole.docs[0].0;
+    let chunks = cc_ingest::chunks(&store, doc).expect("chunks");
+    let read: Vec<&cc_core::Material> = material
+        .iter()
+        .filter(|m| m.text.ends_with(&format!("({first}, read whole)")))
+        .collect();
+    assert_eq!(read.len(), chunks.len(), "every passage of the document");
+    assert!(
+        started.words().unwrap().contains(&format!(
+            "Read whole, as System One chose for the question: {first}, "
+        )),
+        "{:?}",
+        started.words()
+    );
+    let sent = d1
+        .requests()
+        .into_iter()
+        .find(|r| r.path == "/v1/systemone")
+        .expect("System One was asked")
+        .json();
+    assert_eq!(sent["model"], "d1:2b");
+    assert!(
+        sent["state"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("Question: {q}\n\nDocument: ")),
+        "{}",
+        sent["state"]
     );
 }

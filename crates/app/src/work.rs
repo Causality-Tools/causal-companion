@@ -147,10 +147,18 @@ pub enum DecisionUse {
     TaskKind,
     /// `harness eval`'s meaning check: does an answer line make a key point? (S135)
     Meaning,
+    /// Which documents a question reads whole, from their summaries (S126).
+    ReadWhole,
 }
 
 impl DecisionUse {
-    pub const ALL: [DecisionUse; 4] = [Self::Gate, Self::Join, Self::TaskKind, Self::Meaning];
+    pub const ALL: [DecisionUse; 5] = [
+        Self::Gate,
+        Self::Join,
+        Self::TaskKind,
+        Self::Meaning,
+        Self::ReadWhole,
+    ];
 
     /// The models measured for this use, best first, and whether another decision model may stand
     /// in when none of them is served.
@@ -159,6 +167,10 @@ impl DecisionUse {
             // On four answers' 40 line judgements d1:2b agreed with a reading by hand on 35; tev1:4b
             // credited nearly every line, so nothing stands in (investigation of 6 November 2026).
             Self::Meaning => (&["d1:2b"], false),
+            // On 22 questions over the sales folder d1:2b ranked the document that answers first for
+            // 15 and in its top three for 19 (MRR 0.79); tev1:4b ranked the strategy page ninth for
+            // the trial, so nothing stands in (Arc Q, 6 November 2026).
+            Self::ReadWhole => (&["d1:2b"], false),
             Self::Gate | Self::Join | Self::TaskKind => (&[], true),
         }
     }
@@ -170,6 +182,7 @@ impl DecisionUse {
             Self::Join => "joining the same events",
             Self::TaskKind => "reading the task's kind",
             Self::Meaning => "the eval's meaning check",
+            Self::ReadWhole => "choosing the documents a question reads whole",
         }
     }
 
@@ -1048,8 +1061,18 @@ impl App {
             input.limits.prompt_chars = cc_core::Limits::prompt_chars_for(planner.num_ctx());
             input.limits.read_chars = input.limits.prompt_chars / 2;
         }
-        // What the question starts from (ADR 0061): every summary, then what search finds for it.
-        let (material, started) = self.ask_material(&store, question)?;
+        // What the question starts from (ADR 0061): every summary, the documents System One chose to
+        // read whole (S126), then what search finds for it.
+        let whole = self
+            .read_whole(
+                &store,
+                &project.id,
+                question,
+                routes,
+                usize::try_from(input.limits.read_chars).unwrap_or(usize::MAX),
+            )
+            .await?;
+        let (material, started) = self.ask_material(&store, question, &whole)?;
         // What the map does not hold yet, said beside the answer (S046).
         let unmapped = not_yet_mapped(&store)?;
         input.material = material;
@@ -1377,12 +1400,15 @@ fn span_of(
 /// Each claim's citations resolved through the book to evidence spans in documents. A span keeps one
 /// number throughout the answer, and is listed once under a claim however many of its handles reach it.
 /// What a question started from, for "How this answer was made".
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct StartedFrom {
     pub folders: usize,
     pub summaries: usize,
     pub sentences: usize,
     pub passages: usize,
+    /// What was read whole, and why not more (S126).
+    pub whole: Vec<String>,
+    pub whole_note: Option<String>,
 }
 
 impl StartedFrom {
@@ -1417,11 +1443,85 @@ impl StartedFrom {
                 n(p, "passage", "passages")
             )),
         };
-        words.map(|w| match folders.is_empty() {
-            true => w,
-            false => w.replacen("Started from ", &format!("Started from {folders}"), 1),
+        words.map(|w| {
+            let mut w = match folders.is_empty() {
+                true => w,
+                false => w.replacen("Started from ", &format!("Started from {folders}"), 1),
+            };
+            if !self.whole.is_empty() {
+                w.push_str(&format!(
+                    " Read whole, as System One chose for the question: {}.",
+                    self.whole.join(", ")
+                ));
+            }
+            if let Some(note) = &self.whole_note {
+                w.push(' ');
+                w.push_str(note);
+            }
+            w
         })
     }
+}
+
+/// What System One is asked of each document's summary, to choose what a question reads whole (S126).
+pub const WHOLE_QUESTION: &str = "Should this document be read in full to answer the question?";
+
+/// A document is read whole at or above this (an assumption): on 22 questions over the sales folder,
+/// with at most [`WHOLE_MAX`], it read whole the document that answers for 17, about 1.5 a question;
+/// 0.3 read it for 15.
+pub const WHOLE_LINE: f64 = 0.2;
+
+/// The most documents a question reads whole (an assumption): a third added none of the 22's answers.
+pub const WHOLE_MAX: usize = 2;
+
+/// The documents a question reads whole, best first, and what it could not.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ReadWhole {
+    /// Each document's id and path, and System One's score.
+    pub docs: Vec<(String, String, f64)>,
+    /// Why fewer were read whole than chosen, or none could be chosen, in plain words.
+    pub note: Option<String>,
+}
+
+/// Chooses what a question reads whole from System One's scores: the best [`WHOLE_MAX`] at or above
+/// [`WHOLE_LINE`], each only when it fits within `budget` characters with those chosen before it.
+pub(crate) fn choose_whole(
+    mut scored: Vec<(String, String, f64)>,
+    lens: &BTreeMap<String, usize>,
+    budget: usize,
+) -> ReadWhole {
+    scored.sort_by(|a, b| b.2.total_cmp(&a.2));
+    let mut out = ReadWhole::default();
+    let mut used = 0;
+    let mut too_big = Vec::new();
+    for (doc, path, yes) in scored
+        .into_iter()
+        .filter(|x| x.2 >= WHOLE_LINE)
+        .take(WHOLE_MAX)
+    {
+        let len = lens.get(&doc).copied().unwrap_or(0);
+        if used + len > budget {
+            too_big.push(path);
+            continue;
+        }
+        used += len;
+        out.docs.push((doc, path, yes));
+    }
+    if !too_big.is_empty() {
+        out.note = Some(format!(
+            "Not read whole, too big for one reading with the rest: {}.",
+            too_big.join(", ")
+        ));
+    }
+    out
+}
+
+/// The state System One reads for one document: the question, the document's path and its summary.
+pub(crate) fn whole_state(question: &str, path: &str, sentences: &[&str]) -> String {
+    format!(
+        "Question: {question}\n\nDocument: {path}\nSummary: {}",
+        sentences.join(" ")
+    )
 }
 
 /// A caveat when the map is not finished: documents with parts not yet extracted, and documents with
@@ -1467,13 +1567,96 @@ fn span(doc_id: &str, start: usize, end: usize) -> String {
 }
 
 impl App {
+    /// The documents a question reads whole (S126): System One's model chosen for it scores each
+    /// document's summary, and the best [`WHOLE_MAX`] at or above [`WHOLE_LINE`] are read, within
+    /// `budget` characters together. System One failing, or absent, reads none and says so; it never
+    /// stops the question.
+    pub(crate) async fn read_whole(
+        &self,
+        store: &ProjectStore,
+        project: &str,
+        question: &str,
+        routes: &Routes,
+        budget: usize,
+    ) -> Result<ReadWhole> {
+        let summaries: Vec<cc_extract::Summary> = cc_extract::summaries(store)
+            .map_err(|e| AppError::Work(e.entry()))?
+            .into_iter()
+            .filter(|s| s.problem.is_none() && !s.sentences.is_empty())
+            .collect();
+        if summaries.is_empty() {
+            return Ok(ReadWhole::default());
+        }
+        let Some((r, client)) = routes
+            .system_one_for(DecisionUse::ReadWhole)
+            .and_then(|r| r.client.ollama().map(|c| (r, c)))
+        else {
+            return Ok(ReadWhole {
+                docs: Vec::new(),
+                note: Some(format!(
+                    "No document was read whole: no host trusted with this project serves {}, the model measured for choosing them.",
+                    DecisionUse::ReadWhole.measured().0.join(" or ")
+                )),
+            });
+        };
+        let s1 = OllamaSystemOne::new(
+            client.clone().for_project(Some(project.to_string())),
+            r.model.clone(),
+        );
+        let qs: BTreeMap<String, cc_models::Question> = [(
+            "read".to_string(),
+            cc_models::Question::Noul {
+                instructions: WHOLE_QUESTION.to_string(),
+            },
+        )]
+        .into_iter()
+        .collect();
+        let paths: BTreeMap<String, String> = cc_ingest::documents(store)?
+            .into_iter()
+            .map(|d| (d.id, d.path))
+            .collect();
+        let mut scored: Vec<(String, String, f64)> = Vec::new();
+        for s in &summaries {
+            let path = paths
+                .get(&s.doc_id)
+                .cloned()
+                .unwrap_or_else(|| s.doc_id.clone());
+            let sentences: Vec<&str> = s.sentences.iter().map(|x| x.text.as_str()).collect();
+            let state = whole_state(question, &path, &sentences);
+            match s1.decide(&state, &qs).await {
+                Ok(a) => {
+                    if let Some(Answer::Noul { yes, .. }) = a.get("read") {
+                        scored.push((s.doc_id.clone(), path, *yes));
+                    }
+                }
+                Err(e) => {
+                    return Ok(ReadWhole {
+                        docs: Vec::new(),
+                        note: Some(format!(
+                            "No document was read whole: System One could not be asked ({}).",
+                            e.entry().message
+                        )),
+                    });
+                }
+            }
+        }
+        let mut lens = BTreeMap::new();
+        for (doc, _, _) in &scored {
+            let len = cc_ingest::parsed(store, doc)?.map_or(0, |p| p.text.chars().count());
+            lens.insert(doc.clone(), len);
+        }
+        Ok(choose_whole(scored, &lens, budget))
+    }
+
     /// The material a question starts from (ADR 0061): each summary sentence, shown with the handle
-    /// of the passage it rests on, so a claim citing it cites that passage; then the passages that
-    /// full-text and meaning search find for the question.
+    /// of the passage it rests on, so a claim citing it cites that passage; then the documents chosen
+    /// to be read whole, passage by passage (S126); then the passages that full-text and meaning
+    /// search find for the question.
     pub(crate) fn ask_material(
         &self,
         store: &ProjectStore,
         question: &str,
+        whole: &ReadWhole,
     ) -> Result<(Vec<cc_core::Material>, StartedFrom)> {
         let paths: BTreeMap<String, String> = cc_ingest::documents(store)?
             .into_iter()
@@ -1518,6 +1701,17 @@ impl App {
                 });
             }
         }
+        for (doc, p, _) in &whole.docs {
+            for c in cc_ingest::chunks(store, doc)? {
+                material.push(cc_core::Material {
+                    kind: HandleKind::Evidence,
+                    key: span(&c.doc_id, c.start, c.end),
+                    text: format!("{} ({p}, read whole)", c.text),
+                });
+            }
+            started.whole.push(p.clone());
+        }
+        started.whole_note = whole.note.clone();
         let (embedding, models) = self.embedding();
         let vector = crate::embedding::query_vector(&embedding, &models, question);
         let hits = cc_ingest::search_hybrid(
