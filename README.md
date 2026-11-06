@@ -65,7 +65,8 @@ the keychain; choose **Always Allow**.
 
 1. **Add a model host.** Open the **Model hosts** tab in the side panel, type the host's address (such as
    `http://localhost:11434`), and choose **Add host**. The app measures each model on it, which takes a minute or
-   so on a large model.
+   so on a large model. An SGLang or vLLM server started with `--api-key` needs its key: paste it in **API key**
+   (or `harness host add <address> --api-key-stdin < key-file`); the app keeps it and never shows it again.
 2. **Trust it with your documents.** Tick **Trust with Private projects** on the host. Only a trusted host is
    ever sent a project's documents. A host on this computer is trusted when it is added; tick the box for
    another only if you control that machine.
@@ -96,6 +97,7 @@ the other. The app and `harness` are separate programs, so macOS also asks `harn
 ```sh
 npm run harness -- host add http://localhost:11434                       # a host on this computer
 npm run harness -- host add http://my-gpu-box:11434 --trust-private      # a host you control on your network
+npm run harness -- host add http://my-spark:8888 --api-key-stdin < key   # an SGLang or vLLM server with an API key
 npm run harness -- host list                                             # hosts, models and what fits what
 npm run harness -- model list                                            # in-app models: purpose, size, licence
 npm run harness -- model get qwen3-embedding-0.6b-qdrant --yes           # download the embedding model
