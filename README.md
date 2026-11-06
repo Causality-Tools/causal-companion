@@ -5,11 +5,14 @@ knowledge graph and a Codex of living pages. All of its logic is Rust, in one Ta
 with no logic in it.
 
 **Status:** early build. Today it can:
-- map a folder of documents: Markdown, text, email and Word files are read, but PDFs are not read yet;
-- answer questions about them, with every claim cited to the passage it rests on;
+- map a folder of documents: Markdown, text, email and Word files are read, but PDFs are not read yet. Each
+  passage is indexed by its words and, with the embedding model, by meaning; the graph is extracted; and each
+  document and folder is summarised;
+- answer questions about them, starting from those summaries and the passages search finds, with every claim
+  cited to the passage it rests on;
 - draft a Word document from an answer, with each claim anchored to its sources.
 
-The specification (goals, ADRs, product pages and the backlog of stories S001 to S121) lives in the Causal
+The specification (goals, ADRs, product pages and the backlog of stories S001 to S128) lives in the Causal
 Companion wiki, the `docs/` folder of the `PROD_Causal_AI_Harness` repo.
 
 ## What you need
@@ -23,7 +26,7 @@ macOS for now; Linux and then Windows come later.
 | Node.js 22.12 or newer | The window's build tools (Vite, TypeScript, Vitest) | [nodejs.org](https://nodejs.org) |
 | Tauri's command, 2.12 | Builds and runs the window | `cargo install tauri-cli --version "^2.12" --locked` |
 | cargo-deny and cargo-vet | Only for the gate's supply-chain step | `cargo install --locked cargo-deny cargo-vet` |
-| Ollama with a chat model | Every answer comes from a model you run: on this computer or on a machine on your network | [ollama.com](https://ollama.com), then `ollama pull <model>` |
+| A model server with a chat model | Every answer comes from a model you run: on this computer or on a machine on your network | [Ollama](https://ollama.com), then `ollama pull <model>`; or SGLang or vLLM, started with the model |
 
 **The chat model** must do structured outputs and tool calls. `qwen3.8:27b` is the one tested. When you add a
 host, the app measures each model on it: whether it thinks, structured outputs, tool calls, how much it reads and
@@ -31,7 +34,13 @@ how fast it answers. It then says which jobs each model fits. A small model may 
 
 **Optionally, a System One decision model.** `tev1:4b` joins the same event across documents when a folder is
 mapped. It must be on a host trusted with Private projects; this computer's Ollama is trusted when you add it.
-Without one, mapping skips that step and says so.
+Without one, mapping skips that step and says so. The same model asks each passage, before extraction, whether it
+holds anything worth the graph; until it is calibrated it skips nothing and only says what it would skip.
+
+**Optionally, the embedding model**, so search finds passages by meaning as well as by words. It runs inside the
+app, on this computer's CPU. `harness model list` shows it with its size and licence, and
+`harness model get qwen3-embedding-0.6b-qdrant --yes` downloads it (about 2.4 GB) into the data folder's
+`models/`, checking every file's hash. Without it, search is by words only, and mapping says so.
 
 Then, once, from the repo's folder:
 
@@ -64,15 +73,16 @@ the keychain; choose **Always Allow**.
    - For a host anywhere else, the window asks you to say yes to plain HTTP first.
 3. **Make a project.** Choose **New project** in the left rail. Give it a name, type the folder's full path, and
    choose **Make the project**. There is no folder dialog yet.
-4. **Map it.** Choose the project, then **Map this folder**. The app parses, chunks and indexes each document,
-   then extracts what happened, who did it and why into the graph, and writes the Codex pages. Mapping again
+4. **Map it.** A new project starts mapping on its own; **Map this folder** maps it again. The app parses, chunks
+   and indexes each document, embeds its passages, then extracts what happened, who did it and why into the graph,
+   summarises each document and then each folder, and writes the Codex pages. Mapping again
    reads only what changed. **Stop** ends the job and keeps what it mapped, and the next map carries on from
    there.
 5. **Ask.** Type a question in the chat and choose **Ask**. The steps show as it works. The answer cites its
    sources with numbers: choose one to open the document at the quoted passage. **How this answer was made**
    shows what it read and which model answered.
-6. **Look around.** The **Graph** tab shows the project's graph in 2D or 3D: choose a node or a link to see
-   why it is there and the evidence for it. The **Codex** tab holds the pages that mapping writes.
+6. **Look around.** The **Graph** tab shows the project's graph in 2D or 3D, opening on the best-connected
+   things and every link among them: choose a node or a link to see why it is there and the evidence for it. The **Codex** tab holds the pages that mapping writes.
 
 The window runs one command at a time, so other actions wait while a map runs. While the window is hidden or
 minimised, its progress stops updating, though the job carries on. Bring the window back to see where it has got
@@ -87,8 +97,11 @@ the other. The app and `harness` are separate programs, so macOS also asks `harn
 npm run harness -- host add http://localhost:11434                       # a host on this computer
 npm run harness -- host add http://my-gpu-box:11434 --trust-private      # a host you control on your network
 npm run harness -- host list                                             # hosts, models and what fits what
+npm run harness -- model list                                            # in-app models: purpose, size, licence
+npm run harness -- model get qwen3-embedding-0.6b-qdrant --yes           # download the embedding model
 npm run harness -- project new "Demo" --folder ./samples/demo-folder
 npm run harness -- map Demo
+npm run harness -- inspect Demo                                          # the project's file and its graph's shape
 npm run harness -- ask Demo "What led to the delay, and who decided it?"
 npm run harness -- draft Demo --last-answer --out ~/Desktop/answer.docx
 npm run harness -- eval Demo --key samples/demo-folder.key.md --runs 3   # scores answers against a key
@@ -186,7 +199,7 @@ Every failure says what happened and what to do. These are the common ones:
 | --- | --- |
 | "No model host is trusted with Private projects" | Tick **Trust with Private projects** on a host you control, or run `harness host trust <id>` |
 | "… holds System One decision models only, so it will not plan, read or answer" | Add a host with a chat model too |
-| "The model host … is not answering" | Check that Ollama is running there. A host on another machine must listen beyond itself: start it with `OLLAMA_HOST=0.0.0.0` |
+| "The model host … is not answering" | Check that the server is running there. A host on another machine must listen beyond itself: start Ollama with `OLLAMA_HOST` set to that machine's private-network address, or SGLang or vLLM with `--host` set to it |
 | A model's measurement failed | The host was probably busy: choose **Measure again**, or run `harness host measure <id>` |
 | "The folder … could not be found" | The project's folder was moved or renamed. Make the project again over the folder's new path |
 | "apps/ui has no node_modules" | Run `npm run setup` |
