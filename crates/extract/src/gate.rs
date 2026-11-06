@@ -7,7 +7,7 @@ use cc_catalogue::Entry;
 use cc_store::{ProjectStore, Val};
 
 /// What the gate asks of each chunk.
-pub const GATE_QUESTION: &str = "Does this passage hold anything worth recording in a map of who and \\
+pub const GATE_QUESTION: &str = "Does this passage hold anything worth recording in a map of who and \
 what, what happened and why: people, organisations, events, decisions, causes, dates or figures?";
 
 /// The line below which the gate would skip a chunk, until calibrated (`assumption`).
