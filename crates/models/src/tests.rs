@@ -880,3 +880,89 @@ fn an_address_given_with_v1_is_the_servers_address() {
         assert_eq!(normalise_base_url(given), kept, "{given}");
     }
 }
+
+// ---- S013 the person's pins, kept ----
+
+#[tokio::test]
+async fn a_pin_is_kept_routes_its_role_and_is_dropped_with_its_host() {
+    let a = StubServer::ollama("stub:1b").await.unwrap();
+    let b = StubServer::ollama("other:2b").await.unwrap();
+    let (_t, store) = person();
+    let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let hosts = Hosts::open(&store, gw.clone()).unwrap();
+    let ha = hosts.add(&a.url(), false, None).await.unwrap();
+    let hb = hosts.add(&b.url(), false, None).await.unwrap();
+    script_probe(&a, false);
+    hosts.probe(&ha.id, "stub:1b").await.unwrap();
+
+    // Only a measured model can be pinned, on a host that is there.
+    let e = hosts.pin(Role::Planner, &hb.id, "other:2b").unwrap_err();
+    assert_eq!(e.entry().problem, "models/pin-unmeasured");
+    assert_eq!(
+        e.entry().words(),
+        format!(
+            "other:2b has not been measured on {id}, so no role can be pinned to it. Measure it first: `harness host measure {id}`, or Measure again in Model hosts. Only a chat model is measured.",
+            id = hb.id
+        )
+    );
+    assert_eq!(
+        hosts
+            .pin(Role::Planner, "nope", "stub:1b")
+            .unwrap_err()
+            .entry()
+            .problem,
+        "models/no-such-host"
+    );
+
+    script_probe(&b, false);
+    hosts.probe(&hb.id, "other:2b").await.unwrap();
+    let first = hosts.pool().unwrap().route(Role::Extractor).unwrap();
+    assert_eq!(first.0.id, ha.id, "unpinned, the earlier host");
+
+    hosts.pin(Role::Extractor, &hb.id, "other:2b").unwrap();
+    hosts.pin(Role::Planner, &ha.id, "stub:1b").unwrap();
+    assert_eq!(
+        hosts.pins().unwrap(),
+        vec![
+            (Role::Planner, ha.id.clone(), "stub:1b".to_string()),
+            (Role::Extractor, hb.id.clone(), "other:2b".to_string()),
+        ]
+    );
+    // Kept in the person file: a registry opened again routes by them.
+    let again = Hosts::open(&store, gw.clone()).unwrap();
+    let pool = again.pool().unwrap();
+    assert_eq!(
+        pool.route(Role::Extractor).unwrap(),
+        (hosts.config(&hb.id).unwrap(), "other:2b".to_string())
+    );
+    assert_eq!(
+        pool.spread_for(Role::Extractor, Sensitivity::Private)
+            .into_iter()
+            .map(|(c, _)| c.id)
+            .collect::<Vec<_>>(),
+        std::slice::from_ref(&hb.id),
+        "a pinned role goes only to its pin"
+    );
+
+    // A second pin of a role takes the first one's place; unpinning routes by measurement again.
+    hosts.pin(Role::Extractor, &ha.id, "stub:1b").unwrap();
+    assert_eq!(
+        hosts.pool().unwrap().route(Role::Extractor).unwrap().0.id,
+        ha.id
+    );
+    assert!(hosts.unpin(Role::Extractor).unwrap());
+    assert!(!hosts.unpin(Role::Extractor).unwrap(), "it was not pinned");
+
+    // Removing a host drops its pins.
+    hosts.remove(&ha.id).unwrap();
+    assert!(hosts.pins().unwrap().is_empty());
+}
+
+#[test]
+fn a_role_has_one_key_and_is_found_by_it() {
+    for r in Role::ALL {
+        assert_eq!(Role::from_key(r.key()), Some(r));
+    }
+    assert_eq!(Role::from_key(" part-reader "), Some(Role::PartReader));
+    assert_eq!(Role::from_key("answerer"), None);
+}

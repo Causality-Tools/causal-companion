@@ -138,6 +138,22 @@ pub struct ModelView {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[specta(optional)]
     pub needs_measuring: bool,
+    /// Each role the person may pin to this model, and whether it is pinned here (S013). Empty for
+    /// a model that cannot be pinned: one not measured, or not a chat model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub pins: Vec<PinChoice>,
+}
+
+/// One role a model can be pinned to, in words, and whether it is pinned to it now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PinChoice {
+    /// The role's key, sent back to pin or unpin it: `planner`, `part-reader`, ...
+    pub role: String,
+    /// The role in words: "planner and answerer".
+    pub words: String,
+    pub pinned: bool,
 }
 
 /// The approval class a card asks under.

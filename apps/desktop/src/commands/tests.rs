@@ -402,6 +402,55 @@ async fn a_host_is_added_and_listed_with_what_its_models_are() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_role_is_pinned_and_unpinned_from_the_window_and_the_hosts_say_so() {
+    let stub = StubServer::ollama("stub:1b").await.expect("stub");
+    crate::testing::script_probe(&stub);
+    let (_t, core) = core("cmd-pins");
+    let h = add_host(&core, stub.url(), false, None)
+        .await
+        .expect("added");
+    let choices = &h.models[0].pins;
+    assert_eq!(
+        choices.iter().map(|c| c.role.as_str()).collect::<Vec<_>>(),
+        [
+            "planner",
+            "part-reader",
+            "extractor",
+            "summariser",
+            "checker"
+        ]
+    );
+    assert!(choices.iter().all(|c| !c.pinned));
+    assert_eq!(choices[0].words, "planner and answerer");
+
+    let hosts = set_role_pin(&core, "planner".into(), h.id.clone(), "stub:1b".into())
+        .await
+        .expect("pinned");
+    let pinned: Vec<&str> = hosts[0].models[0]
+        .pins
+        .iter()
+        .filter(|c| c.pinned)
+        .map(|c| c.role.as_str())
+        .collect();
+    assert_eq!(pinned, ["planner"]);
+
+    let hosts = clear_role_pin(&core, "planner".into())
+        .await
+        .expect("unpinned");
+    assert!(hosts[0].models[0].pins.iter().all(|c| !c.pinned));
+
+    let e = set_role_pin(&core, "answerer".into(), h.id.clone(), "stub:1b".into())
+        .await
+        .unwrap_err();
+    assert_eq!(e.problem, "models/no-such-role");
+    assert_eq!(e.message, "No role is called answerer.");
+    let e = set_role_pin(&core, "planner".into(), h.id, "not-there:1b".into())
+        .await
+        .unwrap_err();
+    assert_eq!(e.problem, "models/pin-unmeasured");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn when_the_data_cannot_be_opened_every_command_says_why() {
     let t = TempDir::new("cmd-locked").expect("temp");
     let root = t.path().join("data");

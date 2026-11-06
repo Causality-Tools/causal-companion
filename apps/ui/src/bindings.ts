@@ -42,6 +42,10 @@ export const commands = {
 	setHostTrust: (id: string, trusted: boolean) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("set_host_trust", { id, trusted })),
 	/**  Sets a host's API key, pasted, or removes it with none, and lists the hosts again. */
 	setHostKey: (id: string, apiKey: string | null) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("set_host_key", { id, apiKey })),
+	/**  Pins a role (its key, such as `planner`) to a measured model on a host, and lists the hosts again. */
+	setRolePin: (role: string, hostId: string, model: string) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("set_role_pin", { role, hostId, model })),
+	/**  Unpins a role, so it is routed by what each model measured, and lists the hosts again. */
+	clearRolePin: (role: string) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("clear_role_pin", { role })),
 	/**  Part of a project's graph, around a node or over its dated nodes, each edge with its reason and spans. */
 	graphSlice: (project: string, around: string | null, limit: number) => typedError<GraphSlice_Serialize, Failure>(__TAURI_INVOKE("graph_slice", { project, around, limit })),
 	/**  The project's Codex as folders of pages, each marked when out of date. */
@@ -430,6 +434,11 @@ export type ModelView_Deserialize = {
 	 *  window can offer "Measure again" without reading the words.
 	 */
 	needsMeasuring?: boolean,
+	/**
+	 *  Each role the person may pin to this model, and whether it is pinned here (S013). Empty for
+	 *  a model that cannot be pinned: one not measured, or not a chat model.
+	 */
+	pins?: PinChoice[],
 };
 
 /**  One model on a host, with its measured abilities in words. */
@@ -444,6 +453,20 @@ export type ModelView_Serialize = {
 	 *  window can offer "Measure again" without reading the words.
 	 */
 	needsMeasuring?: boolean,
+	/**
+	 *  Each role the person may pin to this model, and whether it is pinned here (S013). Empty for
+	 *  a model that cannot be pinned: one not measured, or not a chat model.
+	 */
+	pins?: PinChoice[],
+};
+
+/**  One role a model can be pinned to, in words, and whether it is pinned to it now. */
+export type PinChoice = {
+	/**  The role's key, sent back to pin or unpin it: `planner`, `part-reader`, ... */
+	role: string,
+	/**  The role in words: "planner and answerer". */
+	words: string,
+	pinned: boolean,
 };
 
 /**  A project in the list. */

@@ -4,7 +4,7 @@
 
 use crate::{
     Abilities, ApiKey, HostConfig, HostKind, ModelClient, ModelsError, OllamaClient, OpenAiClient,
-    Pool, Probe, is_remote_model, normalise_base_url, probe,
+    Pool, Probe, Role, is_remote_model, normalise_base_url, probe,
 };
 use cc_egress::{Gateway, HostPort};
 use cc_store::{Migrations, PersonStore, Val};
@@ -48,6 +48,13 @@ pub const MIGRATIONS: Migrations = (
         // The server's API key (S133), sent only to this host; the person file is encrypted.
         "ALTER TABLE model_host ADD COLUMN api_key TEXT
             CHECK (api_key IS NULL OR length(api_key) > 0);",
+        // The person's pins (S013): this role always goes to this model on this host.
+        "CREATE TABLE role_pin (
+            role TEXT PRIMARY KEY CHECK (length(trim(role)) > 0),
+            host_id TEXT NOT NULL REFERENCES model_host(id) ON DELETE CASCADE,
+            model TEXT NOT NULL CHECK (length(trim(model)) > 0),
+            pinned_at INTEGER NOT NULL
+        );",
     ],
 );
 
@@ -210,6 +217,54 @@ impl<'s> Hosts<'s> {
         Ok(())
     }
 
+    /// The person's pins: each role pinned, with its host and model, in role order.
+    pub fn pins(&self) -> Result<Vec<(Role, String, String)>, ModelsError> {
+        let rows = self
+            .store
+            .db()
+            .rows("SELECT role, host_id, model FROM role_pin", &[])?;
+        let mut pins = Vec::new();
+        for r in rows {
+            if let Some(role) = Role::from_key(r.text(0)?) {
+                pins.push((role, r.text(1)?.to_string(), r.text(2)?.to_string()));
+            }
+        }
+        pins.sort_by_key(|(role, _, _)| *role);
+        Ok(pins)
+    }
+
+    /// Pins a role to a model on a host, in place of any pin it had (S013). The model must have
+    /// been measured there: the pool routes only measured models.
+    pub fn pin(&self, role: Role, host_id: &str, model: &str) -> Result<(), ModelsError> {
+        self.config(host_id)?;
+        if self.measured(host_id, model, None)?.is_none() {
+            return Err(ModelsError::PinUnmeasured {
+                model: model.to_string(),
+                host: host_id.to_string(),
+            });
+        }
+        self.store.db().exec(
+            "INSERT INTO role_pin (role, host_id, model, pinned_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(role) DO UPDATE SET host_id = excluded.host_id, model = excluded.model,
+                pinned_at = excluded.pinned_at",
+            &[
+                Val::from(role.key()),
+                Val::from(host_id),
+                Val::from(model),
+                Val::Int(now_secs()),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Unpins a role, so the pool routes it by measurement again. Whether it was pinned.
+    pub fn unpin(&self, role: Role) -> Result<bool, ModelsError> {
+        Ok(self.store.db().exec(
+            "DELETE FROM role_pin WHERE role = ?1",
+            &[Val::from(role.key())],
+        )? > 0)
+    }
+
     /// A client for a saved host.
     pub fn client(&self, id: &str) -> Result<ModelClient, ModelsError> {
         let config = self.config(id)?;
@@ -346,6 +401,7 @@ impl<'s> Hosts<'s> {
             "DELETE FROM model_measure_failure WHERE host_id = ?1",
             &[Val::from(id)],
         )?;
+        db.exec("DELETE FROM role_pin WHERE host_id = ?1", &[Val::from(id)])?;
         db.exec("DELETE FROM model_host WHERE id = ?1", &[Val::from(id)])?;
         self.gateway.remove_model_host(&c.host_port()?);
         Ok(())
@@ -445,6 +501,9 @@ impl<'s> Hosts<'s> {
                 let abilities = serde_json::from_str(r.text(1)?).ok();
                 pool.add_model(&c.id, r.text(0)?, abilities);
             }
+        }
+        for (role, host_id, model) in self.pins()? {
+            pool.pin(role, &host_id, &model);
         }
         Ok(pool)
     }

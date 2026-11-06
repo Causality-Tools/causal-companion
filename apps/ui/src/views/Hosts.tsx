@@ -92,6 +92,13 @@ export function Hosts() {
       .catch((e: unknown) => setListFailure(notAnswering("The host's trust could not be changed", e)));
   };
 
+  // Pins a role to this model, or unpins it; the core keeps the pin and says where each role now goes.
+  const pin = (hostId: string, model: string, role: string, on: boolean) => {
+    (on ? commands.setRolePin(role, hostId, model) : commands.clearRolePin(role))
+      .then((r) => (r.status === "ok" ? setHosts(r.data) : setListFailure(r.error)))
+      .catch((e: unknown) => setListFailure(notAnswering("The role could not be pinned", e)));
+  };
+
   // Measures a host's chat models again and puts the host as the core now sees it in place of its row.
   const measure = (id: string) => {
     setMeasuring(id);
@@ -147,6 +154,25 @@ export function Hosts() {
                   <strong>{m.name}</strong>
                   {m.roles.length > 0 ? <span> · {m.roles.join(", ")}</span> : null}
                   {m.abilities.length > 0 ? <span className="muted"> · {m.abilities.join(", ")}</span> : null}
+                  {(m.pins ?? []).some((p) => p.pinned) ? (
+                    <span className="model-pinned">
+                      {" "}
+                      · pinned: {(m.pins ?? []).filter((p) => p.pinned).map((p) => p.words).join(", ")}
+                    </span>
+                  ) : null}
+                  {(m.pins ?? []).length > 0 ? (
+                    <details className="model-pins">
+                      <summary>Pin roles</summary>
+                      <fieldset aria-label={`Roles pinned to ${m.name} on ${h.baseUrl}`}>
+                        {(m.pins ?? []).map((p) => (
+                          <label key={p.role}>
+                            <input type="checkbox" checked={p.pinned} onChange={(e) => pin(h.id, m.name, p.role, e.target.checked)} />
+                            {p.words}
+                          </label>
+                        ))}
+                      </fieldset>
+                    </details>
+                  ) : null}
                 </li>
               ))}
             </ul>

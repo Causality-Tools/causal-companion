@@ -10,8 +10,9 @@ use cc_graph::{EvidenceOf, Graph, NodeId};
 use cc_ipc::{
     CitationView, CodexBlock, CodexEntryView, CodexFolderView, CodexPageView, CodexTree,
     DocumentText, Failure, GraphEdgeView, GraphNodeView, GraphSlice, HostView, JobFrame, ModelView,
-    ProjectSummary,
+    PinChoice, ProjectSummary,
 };
+use cc_models::Role;
 use cc_store::{ProjectEntry, ProjectStore, StoreError};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -410,11 +411,25 @@ fn host_view(r: HostReport) -> HostView {
                 if let Some(p) = m.problem {
                     abilities.push(format!("not measured: {p}; measure it again"));
                 }
+                // Only a measured chat model is in the pool, so only it can be pinned.
+                let pins = if matches!(m.kind, ModelKind::Chat) && m.abilities.is_some() {
+                    Role::ALL
+                        .into_iter()
+                        .map(|r| PinChoice {
+                            role: r.key().to_string(),
+                            words: r.words().to_string(),
+                            pinned: m.pinned.contains(&r),
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 ModelView {
                     name: m.name,
                     roles: m.fits.iter().map(|r| r.words().to_string()).collect(),
                     abilities,
                     needs_measuring,
+                    pins,
                 }
             })
             .collect(),
@@ -424,6 +439,43 @@ fn host_view(r: HostReport) -> HostView {
 /// Every saved host with its models and what each was measured to do.
 pub async fn list_hosts(core: &Core) -> Result<Vec<HostView>, Failure> {
     core.call(|app, rt| {
+        let reports = rt.block_on(app.list_hosts()).map_err(fail)?;
+        Ok(reports.into_iter().map(host_view).collect())
+    })
+    .await
+}
+
+/// The role with this key, or the failure that names the roles there are.
+fn role_of(key: &str) -> Result<Role, Failure> {
+    Role::from_key(key).ok_or_else(|| {
+        fail(cc_models::ModelsError::NoSuchRole {
+            key: key.to_string(),
+        })
+    })
+}
+
+/// Pins a role to a measured model on a host, in place of any pin it had (S013), and lists the
+/// hosts again.
+pub async fn set_role_pin(
+    core: &Core,
+    role: String,
+    host_id: String,
+    model: String,
+) -> Result<Vec<HostView>, Failure> {
+    let role = role_of(&role)?;
+    core.call(move |app, rt| {
+        app.set_role_pin(role, &host_id, &model).map_err(fail)?;
+        let reports = rt.block_on(app.list_hosts()).map_err(fail)?;
+        Ok(reports.into_iter().map(host_view).collect())
+    })
+    .await
+}
+
+/// Unpins a role, so it is routed by measurement again, and lists the hosts again.
+pub async fn clear_role_pin(core: &Core, role: String) -> Result<Vec<HostView>, Failure> {
+    let role = role_of(&role)?;
+    core.call(move |app, rt| {
+        app.clear_role_pin(role).map_err(fail)?;
         let reports = rt.block_on(app.list_hosts()).map_err(fail)?;
         Ok(reports.into_iter().map(host_view).collect())
     })

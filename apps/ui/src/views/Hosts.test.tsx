@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostView } from "../bindings";
 
-vi.mock("../bindings", () => ({ commands: { listHosts: vi.fn(), addHost: vi.fn(), setHostTrust: vi.fn(), remeasureHost: vi.fn(), setHostKey: vi.fn() } }));
+vi.mock("../bindings", () => ({ commands: { listHosts: vi.fn(), addHost: vi.fn(), setHostTrust: vi.fn(), remeasureHost: vi.fn(), setHostKey: vi.fn(), setRolePin: vi.fn(), clearRolePin: vi.fn() } }));
 
 import { commands } from "../bindings";
 import { Hosts } from "./Hosts";
@@ -181,5 +181,42 @@ describe("the model hosts", () => {
     expect(commands.setHostKey).toHaveBeenLastCalledWith("h1", null);
     expect(await within(host).findByRole("button", { name: "Set API key" })).toBeTruthy();
     expect(within(host).queryByText("API key set")).toBeNull();
+  });
+
+  it("pins a role to a measured model and unpins it, showing where each role is pinned", async () => {
+    const choices = (pinned: string[]) =>
+      [
+        ["planner", "planner and answerer"],
+        ["extractor", "extractor"],
+      ].map(([role, words]) => ({ role, words, pinned: pinned.includes(role) }));
+    const spark: HostView = {
+      ...remote,
+      id: "spark",
+      baseUrl: "http://spark-a798:8888",
+      server: "SGLang",
+      models: [{ name: "qwen3.8-flash-next", roles: ["planner and answerer"], abilities: ["chat"], pins: choices([]) }],
+    };
+    const pinnedSpark = { ...spark, models: [{ ...spark.models[0], pins: choices(["planner"]) }] };
+    const group = "Roles pinned to qwen3.8-flash-next on http://spark-a798:8888";
+    vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [spark, remote] });
+    vi.mocked(commands.setRolePin).mockResolvedValue({ status: "ok", data: [pinnedSpark, remote] });
+    vi.mocked(commands.clearRolePin).mockResolvedValue({ status: "ok", data: [spark, remote] });
+    render(<Hosts />);
+    const roles = await screen.findByRole("group", { name: group });
+    expect(within(roles).getByRole("checkbox", { name: "planner and answerer" })).toHaveProperty("checked", false);
+    fireEvent.click(within(roles).getByRole("checkbox", { name: "planner and answerer" }));
+    expect(commands.setRolePin).toHaveBeenLastCalledWith("planner", "spark", "qwen3.8-flash-next");
+    expect(await screen.findByText(/pinned: planner and answerer/)).toBeTruthy();
+    fireEvent.click(within(screen.getByRole("group", { name: group })).getByRole("checkbox", { name: "planner and answerer" }));
+    expect(commands.clearRolePin).toHaveBeenLastCalledWith("planner");
+    await screen.findByRole("group", { name: group });
+    expect(screen.queryByText(/pinned: planner and answerer/)).toBeNull();
+  });
+
+  it("offers no pins for a model that cannot be pinned", async () => {
+    vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [remote] });
+    render(<Hosts />);
+    await screen.findByText("qwen3.8:27b");
+    expect(screen.queryByText("Pin roles")).toBeNull();
   });
 });

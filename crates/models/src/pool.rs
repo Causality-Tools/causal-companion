@@ -29,6 +29,22 @@ impl Role {
         Role::Checker,
     ];
 
+    /// The role's key, as `harness host pin` takes it and the person file keeps it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Role::Planner => "planner",
+            Role::PartReader => "part-reader",
+            Role::Extractor => "extractor",
+            Role::Summariser => "summariser",
+            Role::Checker => "checker",
+        }
+    }
+
+    /// The role with this key, if there is one.
+    pub fn from_key(key: &str) -> Option<Role> {
+        Role::ALL.into_iter().find(|r| r.key() == key.trim())
+    }
+
     /// The role in plain words.
     pub fn words(self) -> &'static str {
         match self {

@@ -164,6 +164,23 @@ enum HostAction {
         /// The host's id, as `harness host list` shows it.
         id: String,
     },
+    /// Pin a role to a model on a host: that role always goes there while the host is allowed.
+    /// Roles: planner (plans and answers), part-reader, extractor, summariser, checker.
+    Pin {
+        /// The role: planner, part-reader, extractor, summariser or checker.
+        #[arg(value_parser = parse_role)]
+        role: Role,
+        /// The host's id, as `harness host list` shows it.
+        id: String,
+        /// The model on that host, as `harness host list` shows it.
+        model: String,
+    },
+    /// Unpin a role, so it is routed by what each model measured again.
+    Unpin {
+        /// The role: planner, part-reader, extractor, summariser or checker.
+        #[arg(value_parser = parse_role)]
+        role: Role,
+    },
     /// Set a host's API key from standard input (paste it when asked, or pipe it in), or with
     /// --clear remove it.
     Key {
@@ -207,6 +224,17 @@ enum ProjectAction {
         #[arg(long, value_name = "PATH")]
         folder: PathBuf,
     },
+}
+
+/// A role by its key, for `harness host pin` and `unpin`.
+fn parse_role(key: &str) -> Result<Role, String> {
+    Role::from_key(key).ok_or_else(|| {
+        let keys: Vec<&str> = Role::ALL.iter().map(|r| r.key()).collect();
+        format!(
+            "no role is called `{key}`; the roles are {}",
+            keys.join(", ")
+        )
+    })
 }
 
 /// What a run takes from outside: the keychain, and where the data lives when no folder is named.
@@ -402,12 +430,22 @@ enum Line {
         id: String,
         set: bool,
     },
+    Pinned {
+        role: Role,
+        host: String,
+        model: String,
+    },
+    Unpinned {
+        role: Role,
+        was_pinned: bool,
+    },
     Model {
         host: String,
         name: String,
         model_kind: ModelKind,
         abilities: Option<Abilities>,
         fits: Vec<Role>,
+        pinned: Vec<Role>,
         notes: Vec<String>,
         problem: Option<String>,
     },
@@ -723,23 +761,41 @@ impl Line {
             ),
             Line::ApiKey { id, set: true } => format!("{id}'s API key is set."),
             Line::ApiKey { id, set: false } => format!("{id} has no API key now."),
+            Line::Pinned { role, host, model } => format!(
+                "The {} is pinned to {model} on {host}: it goes there while that host is allowed.",
+                role.words()
+            ),
+            Line::Unpinned {
+                role,
+                was_pinned: true,
+            } => format!(
+                "The {} is no longer pinned: it goes to the model that fits best.",
+                role.words()
+            ),
+            Line::Unpinned { role, .. } => format!("The {} was not pinned.", role.words()),
             Line::Model {
                 host,
                 name,
                 model_kind,
                 abilities,
                 fits,
+                pinned,
                 problem,
                 ..
-            } => match problem {
-                Some(p) => format!(
-                    "  {name}  could not be measured: {p}; measure it again with `harness host measure {host}`"
-                ),
-                None => format!(
-                    "  {name}  {}",
-                    model_words(model_kind, abilities, fits)
-                ),
-            },
+            } => {
+                let line = match problem {
+                    Some(p) => format!(
+                        "  {name}  could not be measured: {p}; measure it again with `harness host measure {host}`"
+                    ),
+                    None => format!("  {name}  {}", model_words(model_kind, abilities, fits)),
+                };
+                if pinned.is_empty() {
+                    line
+                } else {
+                    let roles: Vec<&str> = pinned.iter().map(|r| r.words()).collect();
+                    format!("{line}; pinned: {}", roles.join(", "))
+                }
+            }
             Line::NoChatModel { host, system_one } => {
                 if *system_one {
                     format!(
@@ -1330,6 +1386,25 @@ fn perform(
             say_host(&report, say);
         }
         Action::Host {
+            action: HostAction::Pin { role, id, model },
+        } => {
+            app.set_role_pin(*role, id, model)?;
+            say(Line::Pinned {
+                role: *role,
+                host: id.clone(),
+                model: model.clone(),
+            });
+        }
+        Action::Host {
+            action: HostAction::Unpin { role },
+        } => {
+            let was_pinned = app.clear_role_pin(*role)?;
+            say(Line::Unpinned {
+                role: *role,
+                was_pinned,
+            });
+        }
+        Action::Host {
             action: HostAction::Key { id, clear },
         } => {
             let key = if *clear {
@@ -1846,6 +1921,7 @@ fn say_host(h: &HostReport, say: &mut dyn FnMut(Line)) {
             model_kind: m.kind.clone(),
             abilities: m.abilities.clone(),
             fits: m.fits.clone(),
+            pinned: m.pinned.clone(),
             notes: m.notes.clone(),
             problem: m.problem.clone(),
         });

@@ -75,6 +75,10 @@ pub enum ModelsError {
     /// A pasted API key that cannot be one: empty, or holding a space, a line break or a character
     /// a key never has.
     ApiKeyUnusable,
+    /// A pin to a model that has not been measured on that host: the pool routes only measured ones.
+    PinUnmeasured { model: String, host: String },
+    /// A role asked for by a key no role has.
+    NoSuchRole { key: String },
 }
 
 impl From<cc_store::StoreError> for ModelsError {
@@ -222,6 +226,18 @@ impl Catalogued for ModelsError {
                 "models/api-key-unusable",
                 "That API key cannot be used: it is empty, or holds a space, a line break or a character a key never has.",
                 "Paste the key alone, on one line.",
+            ),
+            Self::PinUnmeasured { model, host } => Entry::new(
+                "models/pin-unmeasured",
+                format!("{model} has not been measured on {host}, so no role can be pinned to it."),
+                format!(
+                    "Measure it first: `harness host measure {host}`, or Measure again in Model hosts. Only a chat model is measured."
+                ),
+            ),
+            Self::NoSuchRole { key } => Entry::new(
+                "models/no-such-role",
+                format!("No role is called {key}."),
+                "Choose one of: planner, part-reader, extractor, summariser, checker.",
             ),
             Self::NoModelForRole { role } => Entry::new(
                 "models/no-model-for-role",

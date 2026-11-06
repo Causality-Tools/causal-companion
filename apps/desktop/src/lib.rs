@@ -155,6 +155,28 @@ async fn add_host(
     commands::add_host(&core, url, accept_plain_http, api_key).await
 }
 
+/// Pins a role (its key, such as `planner`) to a measured model on a host, and lists the hosts again.
+#[tauri::command]
+#[specta::specta]
+async fn set_role_pin(
+    role: String,
+    host_id: String,
+    model: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<HostView>, Failure> {
+    commands::set_role_pin(&core, role, host_id, model).await
+}
+
+/// Unpins a role, so it is routed by what each model measured, and lists the hosts again.
+#[tauri::command]
+#[specta::specta]
+async fn clear_role_pin(
+    role: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<HostView>, Failure> {
+    commands::clear_role_pin(&core, role).await
+}
+
 /// Sets a host's API key, pasted, or removes it with none, and lists the hosts again.
 #[tauri::command]
 #[specta::specta]
@@ -313,6 +335,8 @@ pub fn ipc() -> Builder<tauri::Wry> {
             remeasure_host,
             set_host_trust,
             set_host_key,
+            set_role_pin,
+            clear_role_pin,
             graph_slice,
             codex_tree,
             codex_page,

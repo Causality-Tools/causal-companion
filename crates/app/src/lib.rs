@@ -283,6 +283,8 @@ pub struct ModelReport {
     pub abilities: Option<Abilities>,
     /// The roles those measurements fit.
     pub fits: Vec<Role>,
+    /// The roles the person pinned to this model on this host (S013).
+    pub pinned: Vec<Role>,
     /// How the probe measured each ability, one line each (only just after a probe).
     pub notes: Vec<String>,
     /// Why it could not be read or measured, in plain words.
@@ -296,6 +298,7 @@ impl ModelReport {
             kind,
             abilities: None,
             fits: Vec::new(),
+            pinned: Vec::new(),
             notes: Vec::new(),
             problem: None,
         }
@@ -592,6 +595,14 @@ impl App {
             };
             models.push(report);
         }
+        let pins = hosts.pins()?;
+        for r in &mut models {
+            r.pinned = pins
+                .iter()
+                .filter(|(_, host, model)| *host == view.id && *model == r.name)
+                .map(|(role, _, _)| *role)
+                .collect();
+        }
         Ok(HostReport {
             transport: Transport::of(&view.base_url).await?,
             trusted_for_private: view.trusted_for_private,
@@ -614,6 +625,17 @@ impl App {
             out.push(self.report(&hosts, view).await?);
         }
         Ok(out)
+    }
+
+    /// Pins a role to a measured model on a host, in place of any pin it had (S013): the person's
+    /// choice wins over routing by measurement wherever the host is allowed.
+    pub fn set_role_pin(&self, role: Role, host_id: &str, model: &str) -> Result<()> {
+        Ok(self.hosts()?.pin(role, host_id, model)?)
+    }
+
+    /// Unpins a role, so it is routed by measurement again. Whether it was pinned.
+    pub fn clear_role_pin(&self, role: Role) -> Result<bool> {
+        Ok(self.hosts()?.unpin(role)?)
     }
 
     /// Marks whether a host is trusted with Private projects (the person's choice, kept with it).
@@ -640,6 +662,14 @@ impl App {
                 (None, None) => {}
             }
             models.push(r);
+        }
+        let pins = hosts.pins()?;
+        for r in &mut models {
+            r.pinned = pins
+                .iter()
+                .filter(|(_, host, model)| *host == view.id && *model == r.name)
+                .map(|(role, _, _)| *role)
+                .collect();
         }
         Ok(HostReport {
             transport: Transport::of(&view.base_url).await?,

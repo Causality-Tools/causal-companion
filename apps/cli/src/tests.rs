@@ -383,6 +383,60 @@ fn an_api_key_is_read_from_standard_input_never_printed_and_can_be_changed_or_cl
 }
 
 #[test]
+fn a_role_is_pinned_shown_in_the_host_list_and_unpinned() {
+    let (_rt, stub) = stub_host("stub:1b");
+    script_probe(&stub);
+    let t = TempDir::new("pins");
+    let kc = MockKeychain::new();
+    let id = format!("127-0-0-1-{}", stub.host_port().port);
+    let r = harness(&["host", "add", &stub.url()], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+
+    let r = harness(&["host", "pin", "planner", &id, "stub:1b"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        format!(
+            "The planner and answerer is pinned to stub:1b on {id}: it goes there while that host is allowed.\n"
+        )
+    );
+    let r = harness(&["host", "pin", "extractor", &id, "stub:1b"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let listed = harness(&["host", "list"], &kc, Some(&t));
+    let model = listed
+        .out
+        .lines()
+        .find(|l| l.starts_with("  stub:1b"))
+        .expect("the model's line");
+    assert!(
+        model.ends_with("; pinned: planner and answerer, extractor"),
+        "{model}"
+    );
+    let json = harness(&["--json", "host", "list"], &kc, Some(&t));
+    assert!(
+        json.out.contains(r#""pinned":["planner","extractor"]"#),
+        "{}",
+        json.out
+    );
+
+    let r = harness(&["host", "unpin", "planner"], &kc, Some(&t));
+    assert_eq!(
+        r.out,
+        "The planner and answerer is no longer pinned: it goes to the model that fits best.\n"
+    );
+    let r = harness(&["host", "unpin", "planner"], &kc, Some(&t));
+    assert_eq!(r.out, "The planner and answerer was not pinned.\n");
+
+    let r = harness(&["host", "pin", "answerer", &id, "stub:1b"], &kc, Some(&t));
+    assert_ne!(r.code, EXIT_OK);
+    assert!(
+        r.err.contains("no role is called `answerer`; the roles are planner, part-reader, extractor, summariser, checker"),
+        "{}",
+        r.err
+    );
+}
+
+#[test]
 fn an_in_app_model_is_offered_and_downloads_only_with_a_yes() {
     let t = TempDir::new("models");
     let kc = MockKeychain::new();
