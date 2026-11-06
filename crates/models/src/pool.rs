@@ -57,6 +57,65 @@ impl Role {
     }
 }
 
+/// How hard a thinking model reasons before it answers, for a model on an OpenAI-compatible host
+/// whose chat template takes `reasoning_effort` (Qwen3.8-Flash-Next: xhigh, medium, low; gpt-oss: low,
+/// medium, high). A template that does not take it ignores it. On the demo eval, Flash-Next at medium
+/// answered as fully as at its own xhigh in a sixth of the time, so medium is the default there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Effort {
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    /// Nothing sent: the model's own default.
+    Model,
+}
+
+impl Effort {
+    pub const ALL: [Effort; 5] = [
+        Effort::Low,
+        Effort::Medium,
+        Effort::High,
+        Effort::Xhigh,
+        Effort::Model,
+    ];
+
+    /// The level's key, as `harness host effort` takes it and the person file keeps it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Effort::Low => "low",
+            Effort::Medium => "medium",
+            Effort::High => "high",
+            Effort::Xhigh => "xhigh",
+            Effort::Model => "model",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Effort> {
+        Effort::ALL.into_iter().find(|e| e.key() == key.trim())
+    }
+
+    /// The level in plain words.
+    pub fn words(self) -> &'static str {
+        match self {
+            Effort::Low => "low",
+            Effort::Medium => "medium",
+            Effort::High => "high",
+            Effort::Xhigh => "extra high",
+            Effort::Model => "the model's own",
+        }
+    }
+
+    /// What is sent as `reasoning_effort`, if anything.
+    pub fn sent(self) -> Option<&'static str> {
+        match self {
+            Effort::Model => None,
+            e => Some(e.key()),
+        }
+    }
+}
+
 /// How sensitive the material a call carries is (Product/Security/Sensitivity-and-Egress.md). A
 /// turn takes the highest level in its context; anything unlabelled counts as Private.
 #[derive(

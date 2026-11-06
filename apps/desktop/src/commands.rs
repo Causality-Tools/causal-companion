@@ -9,10 +9,10 @@ use cc_codex::{Block, Codex};
 use cc_graph::{EvidenceOf, Graph, NodeId};
 use cc_ipc::{
     CitationView, CodexBlock, CodexEntryView, CodexFolderView, CodexPageView, CodexTree,
-    DocumentText, Failure, GraphEdgeView, GraphNodeView, GraphSlice, HostView, JobFrame, ModelView,
-    PinChoice, ProjectSummary,
+    DocumentText, EffortChoice, Failure, GraphEdgeView, GraphNodeView, GraphSlice, HostView,
+    JobFrame, ModelView, PinChoice, ProjectSummary,
 };
-use cc_models::Role;
+use cc_models::{Effort, Role};
 use cc_store::{ProjectEntry, ProjectStore, StoreError};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -424,12 +424,24 @@ fn host_view(r: HostReport) -> HostView {
                 } else {
                     Vec::new()
                 };
+                let efforts = match m.effort {
+                    Some(now) => Effort::ALL
+                        .into_iter()
+                        .map(|e| EffortChoice {
+                            effort: e.key().to_string(),
+                            words: e.words().to_string(),
+                            chosen: e == now,
+                        })
+                        .collect(),
+                    None => Vec::new(),
+                };
                 ModelView {
                     name: m.name,
                     roles: m.fits.iter().map(|r| r.words().to_string()).collect(),
                     abilities,
                     needs_measuring,
                     pins,
+                    efforts,
                 }
             })
             .collect(),
@@ -465,6 +477,27 @@ pub async fn set_role_pin(
     let role = role_of(&role)?;
     core.call(move |app, rt| {
         app.set_role_pin(role, &host_id, &model).map_err(fail)?;
+        let reports = rt.block_on(app.list_hosts()).map_err(fail)?;
+        Ok(reports.into_iter().map(host_view).collect())
+    })
+    .await
+}
+
+/// Sets how hard a model on an OpenAI-compatible host thinks (S134), and lists the hosts again.
+pub async fn set_model_effort(
+    core: &Core,
+    host_id: String,
+    model: String,
+    effort: String,
+) -> Result<Vec<HostView>, Failure> {
+    let effort = Effort::from_key(&effort).ok_or_else(|| {
+        fail(cc_models::ModelsError::NoSuchEffort {
+            key: effort.clone(),
+        })
+    })?;
+    core.call(move |app, rt| {
+        app.set_model_effort(&host_id, &model, effort)
+            .map_err(fail)?;
         let reports = rt.block_on(app.list_hosts()).map_err(fail)?;
         Ok(reports.into_iter().map(host_view).collect())
     })

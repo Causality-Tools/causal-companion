@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostView } from "../bindings";
 
-vi.mock("../bindings", () => ({ commands: { listHosts: vi.fn(), addHost: vi.fn(), setHostTrust: vi.fn(), remeasureHost: vi.fn(), setHostKey: vi.fn(), setRolePin: vi.fn(), clearRolePin: vi.fn() } }));
+vi.mock("../bindings", () => ({ commands: { listHosts: vi.fn(), addHost: vi.fn(), setHostTrust: vi.fn(), remeasureHost: vi.fn(), setHostKey: vi.fn(), setRolePin: vi.fn(), clearRolePin: vi.fn(), setModelEffort: vi.fn() } }));
 
 import { commands } from "../bindings";
 import { Hosts } from "./Hosts";
@@ -218,5 +218,41 @@ describe("the model hosts", () => {
     render(<Hosts />);
     await screen.findByText("qwen3.8:27b");
     expect(screen.queryByText("Pin roles")).toBeNull();
+  });
+
+  it("asks a model to think at another effort, showing the one it thinks at", async () => {
+    const efforts = (chosen: string) =>
+      [
+        ["low", "low"],
+        ["medium", "medium"],
+        ["xhigh", "extra high"],
+        ["model", "the model's own"],
+      ].map(([effort, words]) => ({ effort, words, chosen: effort === chosen }));
+    const spark: HostView = {
+      ...remote,
+      id: "spark",
+      baseUrl: "http://spark-a798:8888",
+      server: "SGLang",
+      models: [{ name: "qwen3.8-flash-next", roles: [], abilities: ["chat"], efforts: efforts("medium") }],
+    };
+    vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [spark] });
+    vi.mocked(commands.setModelEffort).mockResolvedValue({
+      status: "ok",
+      data: [{ ...spark, models: [{ ...spark.models[0], efforts: efforts("xhigh") }] }],
+    });
+    render(<Hosts />);
+    const select = (await screen.findByLabelText(/Thinking effort/)) as HTMLSelectElement;
+    expect(select.value).toBe("medium");
+    fireEvent.change(select, { target: { value: "xhigh" } });
+    expect(commands.setModelEffort).toHaveBeenLastCalledWith("spark", "qwen3.8-flash-next", "xhigh");
+    await act(async () => undefined);
+    expect((screen.getByLabelText(/Thinking effort/) as HTMLSelectElement).value).toBe("xhigh");
+  });
+
+  it("offers no thinking effort where the host takes none", async () => {
+    vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [remote] });
+    render(<Hosts />);
+    await screen.findByText("qwen3.8:27b");
+    expect(screen.queryByLabelText(/Thinking effort/)).toBeNull();
   });
 });

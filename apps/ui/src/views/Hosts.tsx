@@ -99,6 +99,14 @@ export function Hosts() {
       .catch((e: unknown) => setListFailure(notAnswering("The role could not be pinned", e)));
   };
 
+  // Asks a model to think harder or less; the core keeps the choice and lists the hosts again.
+  const setEffort = (hostId: string, model: string, effort: string) => {
+    commands
+      .setModelEffort(hostId, model, effort)
+      .then((r) => (r.status === "ok" ? setHosts(r.data) : setListFailure(r.error)))
+      .catch((e: unknown) => setListFailure(notAnswering("The thinking effort could not be changed", e)));
+  };
+
   // Measures a host's chat models again and puts the host as the core now sees it in place of its row.
   const measure = (id: string) => {
     setMeasuring(id);
@@ -159,6 +167,22 @@ export function Hosts() {
                       {" "}
                       · pinned: {(m.pins ?? []).filter((p) => p.pinned).map((p) => p.words).join(", ")}
                     </span>
+                  ) : null}
+                  {(m.efforts ?? []).length > 0 ? (
+                    <label className="model-effort">
+                      {" "}
+                      Thinking effort{" "}
+                      <select
+                        value={(m.efforts ?? []).find((e) => e.chosen)?.effort ?? ""}
+                        onChange={(e) => setEffort(h.id, m.name, e.target.value)}
+                      >
+                        {(m.efforts ?? []).map((e) => (
+                          <option key={e.effort} value={e.effort}>
+                            {e.words}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                   ) : null}
                   {(m.pins ?? []).length > 0 ? (
                     <details className="model-pins">

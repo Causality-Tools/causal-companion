@@ -285,6 +285,8 @@ pub struct ModelReport {
     pub fits: Vec<Role>,
     /// The roles the person pinned to this model on this host (S013).
     pub pinned: Vec<Role>,
+    /// The thinking effort it is asked for, on a host that takes one (S134): none on Ollama.
+    pub effort: Option<cc_models::Effort>,
     /// How the probe measured each ability, one line each (only just after a probe).
     pub notes: Vec<String>,
     /// Why it could not be read or measured, in plain words.
@@ -299,6 +301,7 @@ impl ModelReport {
             abilities: None,
             fits: Vec::new(),
             pinned: Vec::new(),
+            effort: None,
             notes: Vec::new(),
             problem: None,
         }
@@ -602,6 +605,9 @@ impl App {
                 .filter(|(_, host, model)| *host == view.id && *model == r.name)
                 .map(|(role, _, _)| *role)
                 .collect();
+            if view.kind == cc_models::HostKind::OpenAi && r.kind == ModelKind::Chat {
+                r.effort = Some(hosts.effort_of(&view.id, &r.name)?);
+            }
         }
         Ok(HostReport {
             transport: Transport::of(&view.base_url).await?,
@@ -631,6 +637,16 @@ impl App {
     /// choice wins over routing by measurement wherever the host is allowed.
     pub fn set_role_pin(&self, role: Role, host_id: &str, model: &str) -> Result<()> {
         Ok(self.hosts()?.pin(role, host_id, model)?)
+    }
+
+    /// Sets how hard a model on an OpenAI-compatible host thinks (S134).
+    pub fn set_model_effort(
+        &self,
+        host_id: &str,
+        model: &str,
+        effort: cc_models::Effort,
+    ) -> Result<()> {
+        Ok(self.hosts()?.set_effort(host_id, model, effort)?)
     }
 
     /// Unpins a role, so it is routed by measurement again. Whether it was pinned.
@@ -670,6 +686,9 @@ impl App {
                 .filter(|(_, host, model)| *host == view.id && *model == r.name)
                 .map(|(role, _, _)| *role)
                 .collect();
+            if view.kind == cc_models::HostKind::OpenAi && r.kind == ModelKind::Chat {
+                r.effort = Some(hosts.effort_of(&view.id, &r.name)?);
+            }
         }
         Ok(HostReport {
             transport: Transport::of(&view.base_url).await?,

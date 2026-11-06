@@ -3,8 +3,8 @@
 //! gateway, by exact host and port; removing one never touches the models on it.
 
 use crate::{
-    Abilities, ApiKey, HostConfig, HostKind, ModelClient, ModelsError, OllamaClient, OpenAiClient,
-    Pool, Probe, Role, is_remote_model, normalise_base_url, probe,
+    Abilities, ApiKey, Effort, HostConfig, HostKind, ModelClient, ModelsError, OllamaClient,
+    OpenAiClient, Pool, Probe, Role, is_remote_model, normalise_base_url, probe,
 };
 use cc_egress::{Gateway, HostPort};
 use cc_store::{Migrations, PersonStore, Val};
@@ -54,6 +54,13 @@ pub const MIGRATIONS: Migrations = (
             host_id TEXT NOT NULL REFERENCES model_host(id) ON DELETE CASCADE,
             model TEXT NOT NULL CHECK (length(trim(model)) > 0),
             pinned_at INTEGER NOT NULL
+        );",
+        // The person's thinking effort for a model on a host; none kept means the host's default.
+        "CREATE TABLE model_effort (
+            host_id TEXT NOT NULL REFERENCES model_host(id) ON DELETE CASCADE,
+            model TEXT NOT NULL CHECK (length(trim(model)) > 0),
+            effort TEXT NOT NULL CHECK (length(trim(effort)) > 0),
+            PRIMARY KEY (host_id, model)
         );",
     ],
 );
@@ -265,6 +272,56 @@ impl<'s> Hosts<'s> {
         )? > 0)
     }
 
+    /// The thinking effort a model on a host is asked for: the person's choice, else `medium` on an
+    /// OpenAI-compatible host (where the default xhigh of Qwen3.8-Flash-Next took six times as long
+    /// for no fuller answer) and the model's own on Ollama, which takes no effort.
+    pub fn effort_of(&self, host_id: &str, model: &str) -> Result<Effort, ModelsError> {
+        let rows = self.store.db().rows(
+            "SELECT effort FROM model_effort WHERE host_id = ?1 AND model = ?2",
+            &[Val::from(host_id), Val::from(model)],
+        )?;
+        if let Some(chosen) = rows
+            .first()
+            .and_then(|r| r.text(0).ok())
+            .and_then(Effort::from_key)
+        {
+            return Ok(chosen);
+        }
+        Ok(match self.kind(host_id)? {
+            HostKind::OpenAi => Effort::Medium,
+            HostKind::Ollama => Effort::Model,
+        })
+    }
+
+    /// Sets the thinking effort for a model on a host (S134). Only an OpenAI-compatible host takes one.
+    pub fn set_effort(
+        &self,
+        host_id: &str,
+        model: &str,
+        effort: Effort,
+    ) -> Result<(), ModelsError> {
+        if self.kind(host_id)? != HostKind::OpenAi {
+            return Err(ModelsError::EffortNotTaken {
+                host: host_id.to_string(),
+            });
+        }
+        self.store.db().exec(
+            "INSERT INTO model_effort (host_id, model, effort) VALUES (?1, ?2, ?3)
+             ON CONFLICT(host_id, model) DO UPDATE SET effort = excluded.effort",
+            &[
+                Val::from(host_id),
+                Val::from(model),
+                Val::from(effort.key()),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// A client for a model on a saved host, asking for the model's thinking effort.
+    pub fn client_for(&self, id: &str, model: &str) -> Result<ModelClient, ModelsError> {
+        Ok(self.client(id)?.with_effort(self.effort_of(id, model)?))
+    }
+
     /// A client for a saved host.
     pub fn client(&self, id: &str) -> Result<ModelClient, ModelsError> {
         let config = self.config(id)?;
@@ -402,6 +459,10 @@ impl<'s> Hosts<'s> {
             &[Val::from(id)],
         )?;
         db.exec("DELETE FROM role_pin WHERE host_id = ?1", &[Val::from(id)])?;
+        db.exec(
+            "DELETE FROM model_effort WHERE host_id = ?1",
+            &[Val::from(id)],
+        )?;
         db.exec("DELETE FROM model_host WHERE id = ?1", &[Val::from(id)])?;
         self.gateway.remove_model_host(&c.host_port()?);
         Ok(())

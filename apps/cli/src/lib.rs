@@ -13,7 +13,7 @@ use cc_catalogue::{Catalogued, Entry};
 use cc_core::{Frame, Outcome};
 use cc_ingest::{FileNote, MapReport};
 use cc_keychain::{Keychain, KeychainError};
-use cc_models::{Abilities, ModelsError, Role};
+use cc_models::{Abilities, Effort, ModelsError, Role};
 use cc_store::{ProjectEntry, StoreError};
 use clap::{CommandFactory, Parser, Subcommand};
 use serde::Serialize;
@@ -175,6 +175,17 @@ enum HostAction {
         /// The model on that host, as `harness host list` shows it.
         model: String,
     },
+    /// Set how hard a model on an SGLang or vLLM host thinks before it answers: low, medium (the
+    /// default there), high, xhigh, or model (the model's own default).
+    Effort {
+        /// The host's id, as `harness host list` shows it.
+        id: String,
+        /// The model on that host.
+        model: String,
+        /// low, medium, high, xhigh or model.
+        #[arg(value_parser = parse_effort)]
+        effort: Effort,
+    },
     /// Unpin a role, so it is routed by what each model measured again.
     Unpin {
         /// The role: planner, part-reader, extractor, summariser or checker.
@@ -232,6 +243,17 @@ fn parse_role(key: &str) -> Result<Role, String> {
         let keys: Vec<&str> = Role::ALL.iter().map(|r| r.key()).collect();
         format!(
             "no role is called `{key}`; the roles are {}",
+            keys.join(", ")
+        )
+    })
+}
+
+/// A thinking effort by its key, for `harness host effort`.
+fn parse_effort(key: &str) -> Result<Effort, String> {
+    Effort::from_key(key).ok_or_else(|| {
+        let keys: Vec<&str> = Effort::ALL.iter().map(|e| e.key()).collect();
+        format!(
+            "no thinking effort is called `{key}`; the levels are {}",
             keys.join(", ")
         )
     })
@@ -439,6 +461,11 @@ enum Line {
         role: Role,
         was_pinned: bool,
     },
+    EffortSet {
+        host: String,
+        model: String,
+        effort: Effort,
+    },
     Model {
         host: String,
         name: String,
@@ -446,6 +473,7 @@ enum Line {
         abilities: Option<Abilities>,
         fits: Vec<Role>,
         pinned: Vec<Role>,
+        effort: Option<Effort>,
         notes: Vec<String>,
         problem: Option<String>,
     },
@@ -773,6 +801,14 @@ impl Line {
                 role.words()
             ),
             Line::Unpinned { role, .. } => format!("The {} was not pinned.", role.words()),
+            Line::EffortSet {
+                host,
+                model,
+                effort,
+            } => format!(
+                "{model} on {host} now thinks at {} effort.",
+                effort.words()
+            ),
             Line::Model {
                 host,
                 name,
@@ -780,6 +816,7 @@ impl Line {
                 abilities,
                 fits,
                 pinned,
+                effort,
                 problem,
                 ..
             } => {
@@ -788,6 +825,10 @@ impl Line {
                         "  {name}  could not be measured: {p}; measure it again with `harness host measure {host}`"
                     ),
                     None => format!("  {name}  {}", model_words(model_kind, abilities, fits)),
+                };
+                let line = match effort {
+                    Some(e) => format!("{line}; thinking effort: {}", e.words()),
+                    None => line,
                 };
                 if pinned.is_empty() {
                     line
@@ -1396,6 +1437,16 @@ fn perform(
             });
         }
         Action::Host {
+            action: HostAction::Effort { id, model, effort },
+        } => {
+            app.set_model_effort(id, model, *effort)?;
+            say(Line::EffortSet {
+                host: id.clone(),
+                model: model.clone(),
+                effort: *effort,
+            });
+        }
+        Action::Host {
             action: HostAction::Unpin { role },
         } => {
             let was_pinned = app.clear_role_pin(*role)?;
@@ -1922,6 +1973,7 @@ fn say_host(h: &HostReport, say: &mut dyn FnMut(Line)) {
             abilities: m.abilities.clone(),
             fits: m.fits.clone(),
             pinned: m.pinned.clone(),
+            effort: m.effort,
             notes: m.notes.clone(),
             problem: m.problem.clone(),
         });

@@ -143,6 +143,22 @@ pub struct ModelView {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[specta(optional)]
     pub pins: Vec<PinChoice>,
+    /// The thinking efforts it may be asked for, and the one it is (S134). Empty for a model on a host
+    /// that takes none (Ollama) or that is not a chat model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub efforts: Vec<EffortChoice>,
+}
+
+/// One thinking effort a model can be asked for, in words, and whether it is the one it is asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EffortChoice {
+    /// The level's key, sent back to set it: `low`, `medium`, `high`, `xhigh`, `model`.
+    pub effort: String,
+    /// The level in words: "extra high", "the model's own".
+    pub words: String,
+    pub chosen: bool,
 }
 
 /// One role a model can be pinned to, in words, and whether it is pinned to it now.

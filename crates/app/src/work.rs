@@ -364,7 +364,7 @@ impl App {
                 routes.insert(
                     role,
                     Routed {
-                        client: hosts.client(&config.id)?,
+                        client: hosts.client_for(&config.id, &model)?,
                         host: config.id.clone(),
                         address: address_of(&config.base_url),
                         model,
@@ -443,7 +443,7 @@ impl App {
                 .find(|m| m.name == model)
                 .and_then(|m| m.abilities.clone());
             spread.push(Routed {
-                client: hosts.client(&config.id)?,
+                client: hosts.client_for(&config.id, &model)?,
                 host: config.id.clone(),
                 address: address_of(&config.base_url),
                 model,

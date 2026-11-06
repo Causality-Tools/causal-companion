@@ -222,3 +222,43 @@ async fn a_server_that_is_not_there_is_not_answering() {
     let e = c.chat_reply(&request()).await.expect_err("gone");
     assert_eq!(e.entry().problem, "models/host-unreachable");
 }
+
+// ---- S134 thinking effort ----
+
+#[tokio::test]
+async fn a_thinking_call_carries_its_effort_and_a_call_without_thinking_does_not() {
+    let (stub, client) = setup().await;
+    let client = client.with_effort(Effort::Medium);
+    for _ in 0..3 {
+        stub.respond(
+            "/v1/chat/completions",
+            200,
+            "text/event-stream",
+            sse(&["ok"], true),
+        );
+    }
+    let mut thinking = request();
+    thinking.think = true;
+    client.chat_reply(&thinking).await.expect("thinking");
+    client.chat_reply(&request()).await.expect("not thinking");
+    client
+        .clone()
+        .with_effort(Effort::Model)
+        .chat_reply(&thinking)
+        .await
+        .expect("the model's own");
+    let sent: Vec<Value> = stub
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/v1/chat/completions")
+        .map(|r| r.json()["chat_template_kwargs"].clone())
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            json!({"enable_thinking": true, "reasoning_effort": "medium"}),
+            json!({"enable_thinking": false}),
+            json!({"enable_thinking": true}),
+        ]
+    );
+}

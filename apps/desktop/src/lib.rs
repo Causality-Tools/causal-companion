@@ -167,6 +167,19 @@ async fn set_role_pin(
     commands::set_role_pin(&core, role, host_id, model).await
 }
 
+/// Sets how hard a model on an SGLang or vLLM host thinks (`low`, `medium`, `high`, `xhigh`, `model`),
+/// and lists the hosts again.
+#[tauri::command]
+#[specta::specta]
+async fn set_model_effort(
+    host_id: String,
+    model: String,
+    effort: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<HostView>, Failure> {
+    commands::set_model_effort(&core, host_id, model, effort).await
+}
+
 /// Unpins a role, so it is routed by what each model measured, and lists the hosts again.
 #[tauri::command]
 #[specta::specta]
@@ -337,6 +350,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             set_host_key,
             set_role_pin,
             clear_role_pin,
+            set_model_effort,
             graph_slice,
             codex_tree,
             codex_page,

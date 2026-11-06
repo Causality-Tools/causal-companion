@@ -46,6 +46,11 @@ export const commands = {
 	setRolePin: (role: string, hostId: string, model: string) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("set_role_pin", { role, hostId, model })),
 	/**  Unpins a role, so it is routed by what each model measured, and lists the hosts again. */
 	clearRolePin: (role: string) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("clear_role_pin", { role })),
+	/**
+	 *  Sets how hard a model on an SGLang or vLLM host thinks (`low`, `medium`, `high`, `xhigh`, `model`),
+	 *  and lists the hosts again.
+	 */
+	setModelEffort: (hostId: string, model: string, effort: string) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("set_model_effort", { hostId, model, effort })),
 	/**  Part of a project's graph, around a node or over its dated nodes, each edge with its reason and spans. */
 	graphSlice: (project: string, around: string | null, limit: number) => typedError<GraphSlice_Serialize, Failure>(__TAURI_INVOKE("graph_slice", { project, around, limit })),
 	/**  The project's Codex as folders of pages, each marked when out of date. */
@@ -284,6 +289,15 @@ export type DocumentText = {
 	text: string,
 };
 
+/**  One thinking effort a model can be asked for, in words, and whether it is the one it is asked for. */
+export type EffortChoice = {
+	/**  The level's key, sent back to set it: `low`, `medium`, `high`, `xhigh`, `model`. */
+	effort: string,
+	/**  The level in words: "extra high", "the model's own". */
+	words: string,
+	chosen: boolean,
+};
+
 /**  How a turn ended, in one word. */
 export type Ending = "delivered" | "overBudget" | "stopped" | "failed" | 
 /**  The run needs an approval it does not have (no approver present, as in the headless command). */
@@ -439,6 +453,11 @@ export type ModelView_Deserialize = {
 	 *  a model that cannot be pinned: one not measured, or not a chat model.
 	 */
 	pins?: PinChoice[],
+	/**
+	 *  The thinking efforts it may be asked for, and the one it is (S134). Empty for a model on a host
+	 *  that takes none (Ollama) or that is not a chat model.
+	 */
+	efforts?: EffortChoice[],
 };
 
 /**  One model on a host, with its measured abilities in words. */
@@ -458,6 +477,11 @@ export type ModelView_Serialize = {
 	 *  a model that cannot be pinned: one not measured, or not a chat model.
 	 */
 	pins?: PinChoice[],
+	/**
+	 *  The thinking efforts it may be asked for, and the one it is (S134). Empty for a model on a host
+	 *  that takes none (Ollama) or that is not a chat model.
+	 */
+	efforts?: EffortChoice[],
 };
 
 /**  One role a model can be pinned to, in words, and whether it is pinned to it now. */

@@ -966,3 +966,64 @@ fn a_role_has_one_key_and_is_found_by_it() {
     assert_eq!(Role::from_key(" part-reader "), Some(Role::PartReader));
     assert_eq!(Role::from_key("answerer"), None);
 }
+
+// ---- S134 the thinking effort a model is asked for ----
+
+#[tokio::test]
+async fn an_openai_compatible_model_thinks_at_medium_unless_the_person_chooses() {
+    let sglang = StubServer::openai(SERVED).await.unwrap();
+    let ollama = StubServer::ollama("stub:1b").await.unwrap();
+    let (_t, store) = person();
+    let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let hosts = Hosts::open(&store, gw.clone()).unwrap();
+    let s = hosts.add(&sglang.url(), false, None).await.unwrap();
+    let o = hosts.add(&ollama.url(), false, None).await.unwrap();
+
+    assert_eq!(hosts.effort_of(&s.id, SERVED).unwrap(), Effort::Medium);
+    assert_eq!(hosts.effort_of(&o.id, "stub:1b").unwrap(), Effort::Model);
+    hosts.set_effort(&s.id, SERVED, Effort::Xhigh).unwrap();
+    assert_eq!(
+        Hosts::open(&store, gw.clone())
+            .unwrap()
+            .effort_of(&s.id, SERVED)
+            .unwrap(),
+        Effort::Xhigh,
+        "kept in the person file"
+    );
+    hosts.set_effort(&s.id, SERVED, Effort::Model).unwrap();
+    assert_eq!(hosts.effort_of(&s.id, SERVED).unwrap(), Effort::Model);
+
+    let e = hosts.set_effort(&o.id, "stub:1b", Effort::Low).unwrap_err();
+    assert_eq!(
+        e.entry().words(),
+        format!(
+            "{} is an Ollama host, which takes no thinking effort. Set a thinking effort on an SGLang or vLLM host.",
+            o.id
+        )
+    );
+    assert_eq!(
+        hosts
+            .set_effort("nope", SERVED, Effort::Low)
+            .unwrap_err()
+            .entry()
+            .problem,
+        "models/no-such-host"
+    );
+
+    hosts.remove(&s.id).unwrap();
+    let rows = store
+        .db()
+        .rows("SELECT count(*) FROM model_effort", &[])
+        .unwrap();
+    assert_eq!(rows[0].opt_int(0).unwrap(), Some(0));
+}
+
+#[test]
+fn an_effort_has_one_key_and_says_what_it_sends() {
+    for e in Effort::ALL {
+        assert_eq!(Effort::from_key(e.key()), Some(e));
+    }
+    assert_eq!(Effort::Medium.sent(), Some("medium"));
+    assert_eq!(Effort::Model.sent(), None);
+    assert_eq!(Effort::Xhigh.words(), "extra high");
+}

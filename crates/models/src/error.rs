@@ -79,6 +79,10 @@ pub enum ModelsError {
     PinUnmeasured { model: String, host: String },
     /// A role asked for by a key no role has.
     NoSuchRole { key: String },
+    /// A thinking effort for a host whose server takes none (Ollama).
+    EffortNotTaken { host: String },
+    /// An effort asked for by a key no level has.
+    NoSuchEffort { key: String },
 }
 
 impl From<cc_store::StoreError> for ModelsError {
@@ -233,6 +237,16 @@ impl Catalogued for ModelsError {
                 format!(
                     "Measure it first: `harness host measure {host}`, or Measure again in Model hosts. Only a chat model is measured."
                 ),
+            ),
+            Self::EffortNotTaken { host } => Entry::new(
+                "models/effort-not-taken",
+                format!("{host} is an Ollama host, which takes no thinking effort."),
+                "Set a thinking effort on an SGLang or vLLM host.",
+            ),
+            Self::NoSuchEffort { key } => Entry::new(
+                "models/no-such-effort",
+                format!("No thinking effort is called {key}."),
+                "Choose one of: low, medium, high, xhigh, model (the model's own).",
             ),
             Self::NoSuchRole { key } => Entry::new(
                 "models/no-such-role",

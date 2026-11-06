@@ -7,8 +7,8 @@
 //! Ollama would cut it: that refusal reaches the person as the host's words.
 
 use crate::{
-    ApiKey, CALL_TIMEOUT, ChatFrame, ChatReply, ChatRequest, ChatStream, HostConfig, IDLE_TIMEOUT,
-    ModelsError, StructuredReply, Usage, is_remote_model, key_refusal, structured,
+    ApiKey, CALL_TIMEOUT, ChatFrame, ChatReply, ChatRequest, ChatStream, Effort, HostConfig,
+    IDLE_TIMEOUT, ModelsError, StructuredReply, Usage, is_remote_model, key_refusal, structured,
 };
 use cc_egress::{
     EgressError, Gateway, Method, OutboundRequest, OutboundResponse, Purpose, StreamingResponse,
@@ -35,6 +35,8 @@ pub struct OpenAiClient {
     base: String,
     project: Option<String>,
     idle: Duration,
+    /// Sent as `chat_template_kwargs.reasoning_effort` on a thinking call, when set.
+    effort: Option<&'static str>,
 }
 
 impl OpenAiClient {
@@ -46,7 +48,14 @@ impl OpenAiClient {
             base,
             project: None,
             idle: IDLE_TIMEOUT,
+            effort: None,
         }
+    }
+
+    /// The same client, asking its model to think at `effort` on each thinking call.
+    pub fn with_effort(mut self, effort: Effort) -> Self {
+        self.effort = effort.sent();
+        self
     }
 
     /// The longest a chat may go without sending anything.
@@ -149,7 +158,12 @@ impl OpenAiClient {
                 model: req.model.clone(),
             });
         }
-        let body = Self::body(req);
+        let mut body = Self::body(req);
+        if req.think
+            && let Some(effort) = self.effort
+        {
+            body["chat_template_kwargs"]["reasoning_effort"] = json!(effort);
+        }
         let out =
             OutboundRequest::post_json(self.url("/v1/chat/completions"), Purpose::ModelCall, &body)
                 .for_project(self.project.clone());

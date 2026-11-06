@@ -451,6 +451,48 @@ async fn a_role_is_pinned_and_unpinned_from_the_window_and_the_hosts_say_so() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_models_thinking_effort_is_offered_and_set_from_the_window() {
+    let stub = StubServer::openai("qwen3.8-flash-next")
+        .await
+        .expect("stub");
+    crate::testing::script_probe(&stub);
+    let (_t, core) = core("cmd-effort");
+    let h = add_host(&core, stub.url(), false, None)
+        .await
+        .expect("added");
+    let chosen = |hs: &[HostView]| -> Vec<String> {
+        hs[0].models[0]
+            .efforts
+            .iter()
+            .filter(|e| e.chosen)
+            .map(|e| e.effort.clone())
+            .collect()
+    };
+    assert_eq!(
+        h.models[0]
+            .efforts
+            .iter()
+            .map(|e| e.words.as_str())
+            .collect::<Vec<_>>(),
+        ["low", "medium", "high", "extra high", "the model's own"]
+    );
+    assert_eq!(chosen(std::slice::from_ref(&h)), ["medium"]);
+    let hosts = set_model_effort(
+        &core,
+        h.id.clone(),
+        "qwen3.8-flash-next".into(),
+        "low".into(),
+    )
+    .await
+    .expect("set");
+    assert_eq!(chosen(&hosts), ["low"]);
+    let e = set_model_effort(&core, h.id, "qwen3.8-flash-next".into(), "max".into())
+        .await
+        .unwrap_err();
+    assert_eq!(e.problem, "models/no-such-effort");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn when_the_data_cannot_be_opened_every_command_says_why() {
     let t = TempDir::new("cmd-locked").expect("temp");
     let root = t.path().join("data");

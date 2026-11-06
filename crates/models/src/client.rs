@@ -75,6 +75,15 @@ impl ModelClient {
         }
     }
 
+    /// The same client, its model thinking at `effort` where the server takes one (an
+    /// OpenAI-compatible server's `reasoning_effort`); Ollama's client is unchanged.
+    pub fn with_effort(self, effort: crate::Effort) -> Self {
+        match self {
+            ModelClient::OpenAi(c) => ModelClient::OpenAi(c.with_effort(effort)),
+            other => other,
+        }
+    }
+
     /// The same client, recording its calls against a project in the outbound log.
     pub fn for_project(self, project: Option<String>) -> Self {
         match self {

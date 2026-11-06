@@ -437,6 +437,61 @@ fn a_role_is_pinned_shown_in_the_host_list_and_unpinned() {
 }
 
 #[test]
+fn a_models_thinking_effort_is_shown_and_set() {
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let stub = rt
+        .block_on(StubServer::openai("qwen3.8-flash-next"))
+        .expect("stub");
+    script_probe(&stub);
+    let t = TempDir::new("effort");
+    let kc = MockKeychain::new();
+    let id = format!("127-0-0-1-{}", stub.host_port().port);
+    let r = harness(&["host", "add", &stub.url()], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let model_line = |out: &str| {
+        out.lines()
+            .find(|l| l.starts_with("  qwen3.8-flash-next"))
+            .expect("the model's line")
+            .to_string()
+    };
+    assert!(
+        model_line(&r.out).ends_with("; thinking effort: medium"),
+        "{}",
+        r.out
+    );
+
+    let r = harness(
+        &["host", "effort", &id, "qwen3.8-flash-next", "xhigh"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        format!("qwen3.8-flash-next on {id} now thinks at extra high effort.\n")
+    );
+    let listed = harness(&["host", "list"], &kc, Some(&t));
+    assert!(
+        model_line(&listed.out).ends_with("; thinking effort: extra high"),
+        "{}",
+        listed.out
+    );
+    let r = harness(
+        &["host", "effort", &id, "qwen3.8-flash-next", "max"],
+        &kc,
+        Some(&t),
+    );
+    assert_ne!(r.code, EXIT_OK);
+    assert!(
+        r.err.contains(
+            "no thinking effort is called `max`; the levels are low, medium, high, xhigh, model"
+        ),
+        "{}",
+        r.err
+    );
+}
+
+#[test]
 fn an_in_app_model_is_offered_and_downloads_only_with_a_yes() {
     let t = TempDir::new("models");
     let kc = MockKeychain::new();
