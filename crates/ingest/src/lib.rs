@@ -72,8 +72,15 @@ pub const MIGRATIONS: Migrations = (
         CREATE TRIGGER chunk_vd AFTER DELETE ON chunk BEGIN
             DELETE FROM chunk_vector WHERE chunk_n = old.n;
         END;",
+        // What the document says it is, and the rules its date and status were last read with (S125).
+        "ALTER TABLE document ADD COLUMN doc_status TEXT;
+        ALTER TABLE document ADD COLUMN stated INTEGER;",
     ],
 );
+
+/// The rules a document's own date and status are read from its text with; a change reads them again
+/// for every mapped document, with no new parse (S125).
+const STATED_RULES: i64 = 1;
 
 /// The caps carried from causality-tools: characters a document, chunks a document, folder depth.
 pub const MAX_CHARS: usize = 1_000_000;
@@ -295,8 +302,11 @@ pub struct Document {
     pub state: DocState,
     /// Why it was read in part or not read, in plain words.
     pub problem: Option<String>,
-    /// The document's own date, `YYYY-MM-DD`, when it states one (an email's `Date:`, a `Date:` line).
+    /// The document's own date, `YYYY-MM-DD`, when it states one (an email's `Date:`, a `Date:` or
+    /// `Last updated:` field, an Office file's properties).
     pub date: Option<String>,
+    /// What the document says it is, from a `Status:` field near its top (S125).
+    pub status: Option<String>,
 }
 
 /// One page's place in the parsed text, in characters. Text and Markdown are one page.
@@ -540,8 +550,9 @@ fn map_file(
         && r.text(0)? == sha
         && matches!(r.text(1)?, "parsed" | "read_in_part")
     {
-        // Unchanged and read: skipped. A file not read before is tried again, since a newer parser
-        // may read it now.
+        // Unchanged and read: skipped, its date and status read again if their rules changed. A
+        // file not read before is tried again, since a newer parser may read it now.
+        restate(store, &id)?;
         report.unchanged += 1;
         return Ok(());
     }
@@ -584,6 +595,7 @@ fn map_file(
         &chunks,
         out.date,
     )?;
+    restate(store, &id)?;
     report.parsed += 1;
     report.chunks += chunks.len();
     if let Some(p) = in_part {
@@ -672,7 +684,7 @@ fn write_doc(
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (id) DO UPDATE SET sha256 = excluded.sha256, bytes = excluded.bytes,
                  kind = excluded.kind, state = excluded.state, problem = excluded.problem,
-                 doc_date = excluded.doc_date, mapped_at = datetime('now')",
+                 doc_date = excluded.doc_date, stated = NULL, mapped_at = datetime('now')",
             &[
                 id.into(),
                 rel.into(),
@@ -717,13 +729,53 @@ fn write_doc(
     Ok(())
 }
 
+impl Document {
+    /// The document as a summary or a question names it: its path, then its own date and status when
+    /// it states them: "plan.md, dated 2026-10-21, status: plan" (S125).
+    pub fn label(&self) -> String {
+        let mut s = self.path.clone();
+        if let Some(d) = &self.date {
+            s.push_str(&format!(", dated {d}"));
+        }
+        if let Some(st) = &self.status {
+            s.push_str(&format!(", status: {st}"));
+        }
+        s
+    }
+}
+
+/// Reads a mapped document's own date and status from its parsed text, unless they were read with
+/// today's rules: a date field and a `Status:` field near its top. A date the parse took from an email
+/// header or the file's properties stays when the text states none.
+fn restate(store: &ProjectStore, id: &str) -> Result<()> {
+    let rows = store
+        .db()
+        .rows("SELECT stated FROM document WHERE id = ?", &[id.into()])?;
+    if rows.first().map(|r| r.opt_int(0)).transpose()?.flatten() == Some(STATED_RULES) {
+        return Ok(());
+    }
+    let Some(p) = parsed(store, id)? else {
+        return Ok(());
+    };
+    store.db().exec(
+        "UPDATE document SET doc_date = COALESCE(?1, doc_date), doc_status = ?2, stated = ?3 WHERE id = ?4",
+        &[
+            parse::date_line(&p.text).into(),
+            parse::status_line(&p.text).into(),
+            Val::Int(STATED_RULES),
+            id.into(),
+        ],
+    )?;
+    Ok(())
+}
+
 /// Every document the project lists, by path.
 pub fn documents(store: &ProjectStore) -> Result<Vec<Document>> {
     store.migrate(MIGRATIONS)?;
     store
         .db()
         .rows(
-            "SELECT id, path, kind, sha256, state, problem, doc_date FROM document ORDER BY path",
+            "SELECT id, path, kind, sha256, state, problem, doc_date, doc_status FROM document ORDER BY path",
             &[],
         )?
         .iter()
@@ -736,6 +788,7 @@ pub fn documents(store: &ProjectStore) -> Result<Vec<Document>> {
                 state: DocState::parse(r.text(4)?),
                 problem: r.opt_text(5)?.map(str::to_string),
                 date: r.opt_text(6)?.map(str::to_string),
+                status: r.opt_text(7)?.map(str::to_string),
             })
         })
         .collect()

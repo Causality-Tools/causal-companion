@@ -55,6 +55,24 @@ pub fn docx_text(docx: &[u8]) -> Result<String, OfficeError> {
     read_markup(docx).map(|m| m.text)
 }
 
+/// The date an Office file's properties give it, `YYYY-MM-DD`: its last change (`dcterms:modified`),
+/// else its creation (`dcterms:created`). None when it has no properties part, neither date, or is not
+/// an Office file (S125: a document's own date, when its text states none).
+pub fn office_date(file: &[u8]) -> Option<String> {
+    let mut zip = ZipArchive::new(Cursor::new(file)).ok()?;
+    let core = part(&mut zip, "docProps/core.xml").ok()??;
+    ["modified", "created"].into_iter().find_map(|tag| {
+        let at = core.find(&format!(":{tag}"))?;
+        let value = &core[at..];
+        let value = &value[value.find('>')? + 1..];
+        let day = value.get(..10)?;
+        let b = day.as_bytes();
+        let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+        (b[4] == b'-' && b[7] == b'-' && digits(0..4) && digits(5..7) && digits(8..10))
+            .then(|| day.to_string())
+    })
+}
+
 /// Reads a Word file's tracked insertions, deletions and comments, in the order they appear.
 pub fn read_markup(docx: &[u8]) -> Result<Markup, OfficeError> {
     let mut zip = ZipArchive::new(Cursor::new(docx)).map_err(|_| OfficeError::NotAWordFile)?;

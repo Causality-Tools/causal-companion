@@ -14,7 +14,8 @@ use std::time::Duration;
 pub(crate) struct ParseOut {
     pub text: String,
     pub pages: Vec<PageSpan>,
-    /// The document's own date, `YYYY-MM-DD`, from an email's `Date:` header or a `Date…:` line.
+    /// The document's own date, `YYYY-MM-DD`: an email's `Date:` header, else a date field in its
+    /// text, else an Office file's properties.
     pub date: Option<String>,
     /// Why only part was read, when a cap cut it short.
     pub in_part: Option<FileProblem>,
@@ -64,16 +65,18 @@ pub(crate) fn parse_with_limit(
 }
 
 fn parse(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, FileProblem> {
-    let (pages, date_hint) = match kind {
-        "docx" => (vec![docx(bytes)?], None),
+    // An email's header is its date; an Office file's properties are only when its text states none.
+    let (pages, date_hint, properties) = match kind {
+        "docx" => (vec![docx(bytes)?], None, cc_office::office_date(bytes)),
         "eml" => {
             let (text, date) = eml(bytes)?;
-            (vec![text], date)
+            (vec![text], date, None)
         }
         _ => {
             let text = std::str::from_utf8(bytes).map_err(|_| FileProblem::NotText)?;
             (
                 vec![text.strip_prefix('\u{feff}').unwrap_or(text).to_string()],
+                None,
                 None,
             )
         }
@@ -119,7 +122,7 @@ fn parse(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, FileProblem>
             cap: caps.max_chars,
         });
     }
-    let date = date_hint.or_else(|| date_line(&text));
+    let date = date_hint.or_else(|| date_line(&text)).or(properties);
     Ok(ParseOut {
         text,
         pages: spans,
@@ -180,18 +183,46 @@ fn eml(bytes: &[u8]) -> Result<(String, Option<String>), FileProblem> {
     Ok((text, iso))
 }
 
-/// The document's own date from a `Date: …` or `Date of …: …` line near its top.
+/// Each `label: value` field in a text's first `lines` lines, a line's fields split at `·`: the label
+/// lower case without Markdown's marks, the value trimmed. A label in code marks or quotes is not a
+/// field (`status: "published"` in a page about a site's code).
+fn fields(text: &str, lines: usize) -> impl Iterator<Item = (String, String)> + '_ {
+    text.lines().take(lines).flat_map(|line| {
+        line.split('·')
+            .filter_map(|f| {
+                let (label, value) = f.split_once(':')?;
+                if label.contains(['`', '"']) {
+                    return None;
+                }
+                let label = label
+                    .trim()
+                    .trim_matches(['#', '*', '_', ' '])
+                    .to_lowercase();
+                (label.len() <= 30).then(|| (label, value.trim().to_string()))
+            })
+            .collect::<Vec<_>>()
+    })
+}
+
+/// The document's own date from a `Date: …`, `Date of …: …` or `Last updated: …` field near its top.
 pub(crate) fn date_line(text: &str) -> Option<String> {
-    text.lines().take(40).find_map(|line| {
-        let (label, value) = line.split_once(':')?;
-        let label = label
-            .trim()
-            .trim_start_matches(['#', '*', ' '])
-            .to_lowercase();
-        if label.len() > 30 || !label.split_whitespace().any(|w| w == "date") {
-            return None;
-        }
-        parse_date(value)
+    fields(text, 40).find_map(|(label, value)| {
+        label
+            .split_whitespace()
+            .any(|w| matches!(w, "date" | "updated" | "modified"))
+            .then(|| parse_date(&value))
+            .flatten()
+    })
+}
+
+/// What the document says it is, from a `Status: …` field in its first lines: "draft for leadership
+/// decision", without Markdown's marks; none when the value is longer than a status (S125).
+pub(crate) fn status_line(text: &str) -> Option<String> {
+    fields(text, 12).find_map(|(label, value)| {
+        let value = value
+            .trim_matches(['*', '_', '`', ' ', '.'])
+            .replace(['*', '`'], "");
+        (label == "status" && !value.is_empty() && value.chars().count() <= 60).then_some(value)
     })
 }
 

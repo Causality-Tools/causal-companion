@@ -1556,6 +1556,21 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
         first.key.starts_with("span:"),
         "a summary sentence is shown as its passage"
     );
+    // ...with the passage's own words, and the document's own date on its first sentence (S125).
+    assert!(
+        material
+            .iter()
+            .filter(|m| m.text.contains("(summary of "))
+            .all(|m| m.text.contains(") Its passage: \"")),
+        "{}",
+        first.text
+    );
+    assert!(
+        material
+            .iter()
+            .any(|m| m.text.contains("(summary of ") && m.text.contains(", dated 2026-")),
+        "a dated document says its date"
+    );
     assert!(
         started
             .words()

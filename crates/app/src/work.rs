@@ -1658,11 +1658,28 @@ impl App {
         question: &str,
         whole: &ReadWhole,
     ) -> Result<(Vec<cc_core::Material>, StartedFrom)> {
-        let paths: BTreeMap<String, String> = cc_ingest::documents(store)?
-            .into_iter()
-            .map(|d| (d.id, d.path))
+        let docs = cc_ingest::documents(store)?;
+        let paths: BTreeMap<String, String> = docs
+            .iter()
+            .map(|d| (d.id.clone(), d.path.clone()))
             .collect();
+        let labels: BTreeMap<String, String> =
+            docs.iter().map(|d| (d.id.clone(), d.label())).collect();
         let path = |id: &str| paths.get(id).cloned().unwrap_or_else(|| id.to_string());
+        // A summary sentence is shown with its passage's own words, so a claim citing it rests on what
+        // the model read, not on the paraphrase (S125).
+        let mut texts: BTreeMap<String, Vec<char>> = BTreeMap::new();
+        let mut passage = |doc: &str, start: usize, end: usize| -> Result<String> {
+            if !texts.contains_key(doc) {
+                let t = cc_ingest::parsed(store, doc)?
+                    .map(|p| p.text)
+                    .unwrap_or_default();
+                texts.insert(doc.to_string(), t.chars().collect());
+            }
+            let t = &texts[doc];
+            let words: String = t[start.min(t.len())..end.min(t.len())].iter().collect();
+            Ok(words.split_whitespace().collect::<Vec<_>>().join(" "))
+        };
         let mut material = Vec::new();
         let mut started = StartedFrom::default();
         // What matters across the whole project first, then across each folder (S128).
@@ -1683,7 +1700,11 @@ impl App {
                 material.push(cc_core::Material {
                     kind: HandleKind::Evidence,
                     key: span(doc, *start, *end),
-                    text: format!("{} (summary of {whose})", x.text),
+                    text: format!(
+                        "{} (summary of {whose}) Its passage: \"{}\"",
+                        x.text,
+                        passage(doc, *start, *end)?
+                    ),
                 });
             }
         }
@@ -1692,12 +1713,24 @@ impl App {
                 continue;
             }
             started.summaries += 1;
-            for x in &s.sentences {
+            for (i, x) in s.sentences.iter().enumerate() {
                 started.sentences += 1;
+                // The first sentence names the document with its own date and status.
+                let whose = match i {
+                    0 => labels
+                        .get(&s.doc_id)
+                        .cloned()
+                        .unwrap_or_else(|| path(&s.doc_id)),
+                    _ => path(&s.doc_id),
+                };
                 material.push(cc_core::Material {
                     kind: HandleKind::Evidence,
                     key: span(&s.doc_id, x.start, x.end),
-                    text: format!("{} (summary of {})", x.text, path(&s.doc_id)),
+                    text: format!(
+                        "{} (summary of {whose}) Its passage: \"{}\"",
+                        x.text,
+                        passage(&s.doc_id, x.start, x.end)?
+                    ),
                 });
             }
         }

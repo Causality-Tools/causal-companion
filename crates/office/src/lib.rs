@@ -24,7 +24,8 @@ pub use answer::{ClaimInput, SectionInput};
 pub use deck::{DeckDraft, SlideDraft};
 pub use docx::{
     Explanation, Markup, MarkupItem, MarkupKind, ParagraphTarget, Revision, Written, docx_text,
-    read_anchors, read_markup, replace_paragraph_tracked, write_docx, write_docx_reporting,
+    office_date, read_anchors, read_markup, replace_paragraph_tracked, write_docx,
+    write_docx_reporting,
 };
 pub use pptx::{read_deck_anchors, write_pptx, write_pptx_reporting};
 

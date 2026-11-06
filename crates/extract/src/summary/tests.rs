@@ -123,3 +123,27 @@ async fn a_long_document_is_summarised_in_parts_with_its_places_kept() {
         "places count from the document's start"
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_summary_has_more_sentences_the_longer_its_part_spread_over_its_sections() {
+    assert_eq!(sentence_budget(800), MIN_SENTENCES);
+    assert_eq!(sentence_budget(14_300), 10);
+    assert_eq!(sentence_budget(200_000), MAX_SENTENCES);
+    let text = "A section on what we sell, with its detail.\n\n".repeat(320);
+    let (_folder, _data, store, doc) = project(&text);
+    let asked = RefCell::new(Vec::new());
+    let call = async |system: &str, user: &str, schema: &Value| {
+        asked.borrow_mut().push((
+            system.to_string(),
+            schema["properties"]["sentences"]["maxItems"].clone(),
+            user.chars().count(),
+        ));
+        Ok::<_, Entry>(ANSWER.to_string())
+    };
+    summarise_document(&store, &doc, &call).await.unwrap();
+    let (system, max, chars) = asked.borrow()[0].clone();
+    let n = sentence_budget(chars - "The document:\n\n".chars().count());
+    assert_eq!(max, serde_json::json!(n));
+    assert!(system.contains(&format!("Write {n} sentences")), "{system}");
+    assert!(system.contains("the last as well as the first"));
+}

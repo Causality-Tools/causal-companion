@@ -99,10 +99,14 @@ pub async fn summarise_folders(
     call: impl AsyncFn(&str, &str, &Value) -> Result<String, Entry>,
 ) -> Result<FolderReport, ExtractError> {
     store.migrate(crate::MIGRATIONS)?;
-    let paths: BTreeMap<String, String> = cc_ingest::documents(store)?
-        .into_iter()
-        .map(|d| (d.id, d.path))
+    let listed = cc_ingest::documents(store)?;
+    let paths: BTreeMap<String, String> = listed
+        .iter()
+        .map(|d| (d.id.clone(), d.path.clone()))
         .collect();
+    // Each document named with its own date and status, so the newest and the plan can be preferred.
+    let labels: BTreeMap<String, String> =
+        listed.iter().map(|d| (d.id.clone(), d.label())).collect();
     // Every folder that holds a summarised document, and every folder above it.
     let docs = summaries(store)?;
     let mut folders: Vec<String> = Vec::new();
@@ -134,9 +138,10 @@ pub async fn summarise_folders(
         for s in docs.iter().filter(|s| s.problem.is_none()) {
             let path = paths.get(&s.doc_id).cloned().unwrap_or_default();
             if parent(&path) == folder {
+                let label = labels.get(&s.doc_id).cloned().unwrap_or(path);
                 for x in &s.sentences {
                     items.push((
-                        path.clone(),
+                        label.clone(),
                         x.text.clone(),
                         vec![(s.doc_id.clone(), x.start, x.end)],
                     ));

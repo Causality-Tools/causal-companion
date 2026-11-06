@@ -822,3 +822,41 @@ fn someone_elses_changes_read_with_their_name_and_tables_and_tab_stops_read_as_i
     assert_eq!(del.start, ins.end);
     assert_eq!(read_markup(b"not a zip"), Err(OfficeError::NotAWordFile));
 }
+
+/// A package holding only a properties part with `core` as its body.
+fn with_core(core: &str) -> Vec<u8> {
+    let mut out = Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut out);
+        zip.start_file("docProps/core.xml", SimpleFileOptions::default())
+            .expect("part");
+        zip.write_all(core.as_bytes()).expect("written");
+        zip.finish().expect("finished");
+    }
+    out.into_inner()
+}
+
+#[test]
+fn an_office_files_date_is_its_last_change_else_its_creation() {
+    let props = |inner: &str| {
+        format!(
+            r#"<cp:coreProperties xmlns:cp="c" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="x">{inner}</cp:coreProperties>"#
+        )
+    };
+    let both = props(
+        r#"<dcterms:created xsi:type="dcterms:W3CDTF">2026-01-05T09:00:00Z</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">2026-03-02T10:30:00Z</dcterms:modified>"#,
+    );
+    assert_eq!(
+        cc_office::office_date(&with_core(&both)).as_deref(),
+        Some("2026-03-02")
+    );
+    let created = props(
+        r#"<dcterms:created xsi:type="dcterms:W3CDTF">2026-01-05T09:00:00Z</dcterms:created>"#,
+    );
+    assert_eq!(
+        cc_office::office_date(&with_core(&created)).as_deref(),
+        Some("2026-01-05")
+    );
+    assert_eq!(cc_office::office_date(&with_core(&props(""))), None);
+    assert_eq!(cc_office::office_date(b"not a zip"), None);
+}

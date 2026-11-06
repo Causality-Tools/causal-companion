@@ -12,11 +12,31 @@ use sha2::{Digest, Sha256};
 /// their sentences kept together in order.
 pub const SUMMARY_PART_CHARS: usize = 40_000;
 
+/// One summary sentence for about this many characters of a part, at least [`MIN_SENTENCES`] and at
+/// most [`MAX_SENTENCES`] (an assumption). Three to eight for every document left a 14,000-character
+/// strategy page with eight sentences, all from its first fifth (Arc Q, 6 November 2026).
+pub const CHARS_PER_SENTENCE: usize = 1_500;
+pub const MIN_SENTENCES: usize = 3;
+pub const MAX_SENTENCES: usize = 20;
+
+/// How many sentences a part of this many characters is summarised in.
+pub fn sentence_budget(chars: usize) -> usize {
+    chars
+        .div_ceil(CHARS_PER_SENTENCE)
+        .clamp(MIN_SENTENCES, MAX_SENTENCES)
+}
+
+/// The instructions, with `{n}` for the part's sentence budget.
 const SYSTEM: &str = "You summarise one document for someone who will answer questions across many \
-documents and cannot read them all. Write three to eight sentences: what the document is, then the \
-facts, decisions, figures, names and dates in it that a question might turn on. Give each sentence a \
-quote: a short passage copied word for word from the document that the sentence rests on. Write only \
-what the document says. Plain British English.";
+documents and cannot read them all. Write {n} sentences: first what the document is, then the facts, \
+decisions, figures, names and dates in it that a question might turn on. Spread them over the whole \
+document: take from each of its sections, the last as well as the first. Give each sentence a quote: a \
+short passage copied word for word from the document that the sentence rests on. Write only what the \
+document says. Plain British English.";
+
+fn instructions(n: usize) -> String {
+    SYSTEM.replace("{n}", &n.to_string())
+}
 
 /// One sentence of a summary and the passage it rests on, in characters of the parsed text.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -47,13 +67,13 @@ pub enum Summarised {
     Failed(Summary),
 }
 
-/// The schema a summary call answers to.
-pub fn summary_schema() -> Value {
+/// The schema a summary call answers to, for a budget of `n` sentences.
+pub fn summary_schema(n: usize) -> Value {
     json!({
         "type": "object",
         "required": ["sentences"],
         "additionalProperties": false,
-        "properties": {"sentences": {"type": "array", "minItems": 1, "maxItems": 8, "items": {
+        "properties": {"sentences": {"type": "array", "minItems": 1, "maxItems": n, "items": {
             "type": "object",
             "required": ["text", "quote"],
             "additionalProperties": false,
@@ -69,7 +89,8 @@ fn version() -> String {
     let mut h = Sha256::new();
     h.update(SYSTEM.as_bytes());
     h.update(MATCHER.as_bytes());
-    h.update(summary_schema().to_string().as_bytes());
+    h.update(summary_schema(0).to_string().as_bytes());
+    h.update(format!("{CHARS_PER_SENTENCE} {MIN_SENTENCES} {MAX_SENTENCES}").as_bytes());
     hex::encode(&h.finalize()[..8])
 }
 
@@ -116,7 +137,6 @@ pub async fn summarise_document(
     if !kept.is_empty() {
         return Ok(Summarised::Unchanged);
     }
-    let schema = summary_schema();
     let mut summary = Summary {
         doc_id: doc_id.to_string(),
         sentences: Vec::new(),
@@ -125,7 +145,8 @@ pub async fn summarise_document(
     };
     for (offset, part) in parts(&parsed.text) {
         let user = format!("The document:\n\n{part}");
-        match call(SYSTEM, &user, &schema).await {
+        let n = sentence_budget(part.chars().count());
+        match call(&instructions(n), &user, &summary_schema(n)).await {
             Ok(raw) => {
                 let v: Value = serde_json::from_str(raw.trim()).unwrap_or(Value::Null);
                 for s in v["sentences"].as_array().into_iter().flatten() {

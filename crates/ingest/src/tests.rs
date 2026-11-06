@@ -373,6 +373,62 @@ fn dates_are_read_in_the_common_forms() {
 }
 
 #[test]
+fn a_documents_date_and_status_are_read_from_the_fields_at_its_top() {
+    let page = "# Strategy\n\n_Part of: Workshop · Owner: Sales · Last updated: 2026-10-21 · Status: **draft for leadership decision**_\n\nBody.";
+    assert_eq!(parse::date_line(page).as_deref(), Some("2026-10-21"));
+    assert_eq!(
+        parse::status_line(page).as_deref(),
+        Some("draft for leadership decision")
+    );
+    assert_eq!(
+        parse::date_line("Date: Tuesday 24 February 2026").as_deref(),
+        Some("2026-02-24")
+    );
+    // A field in code marks is about code, not the page; a long value is a sentence, not a status.
+    assert_eq!(
+        parse::status_line("*   **`status: \"published\"`** is the switch for sectors"),
+        None
+    );
+    assert_eq!(
+        parse::status_line(&format!("Status: {}", "very long ".repeat(10))),
+        None
+    );
+}
+
+#[test]
+fn a_mapped_documents_date_and_status_are_read_again_when_their_rules_change() {
+    let t = TempDir::new("ingest-stated").expect("temp");
+    write(
+        t.path(),
+        "plan.md",
+        "_Owner: Sales · Last updated: 2026-10-21 · Status: **plan**_\n\nWe will do it.".as_bytes(),
+    );
+    let (_t, store) = temp_project("stated").expect("project");
+    map_folder(t.path(), &store, |_| {}).expect("map");
+    let doc = |store: &ProjectStore| documents(store).expect("docs").remove(0);
+    let d = doc(&store);
+    assert_eq!(
+        (d.date.as_deref(), d.status.as_deref()),
+        (Some("2026-10-21"), Some("plan"))
+    );
+    // As if mapped under older rules: the next mapping reads them again with no new parse.
+    store
+        .db()
+        .exec(
+            "UPDATE document SET doc_date = NULL, doc_status = NULL, stated = NULL",
+            &[],
+        )
+        .expect("cleared");
+    let again = map_folder(t.path(), &store, |_| {}).expect("again");
+    assert_eq!((again.parsed, again.unchanged), (0, 1));
+    let d = doc(&store);
+    assert_eq!(
+        (d.date.as_deref(), d.status.as_deref()),
+        (Some("2026-10-21"), Some("plan"))
+    );
+}
+
+#[test]
 fn the_walk_skips_links_and_deep_folders_and_never_writes_a_source() {
     let f = folder();
     let deep: String = (0..=MAX_DEPTH).map(|i| format!("d{i}/")).collect();
