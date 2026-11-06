@@ -12,10 +12,10 @@ use sha2::{Digest, Sha256};
 /// their sentences kept together in order.
 pub const SUMMARY_PART_CHARS: usize = 40_000;
 
-const SYSTEM: &str = "You summarise one document for someone who will answer questions across many \\
-documents and cannot read them all. Write three to eight sentences: what the document is, then the \\
-facts, decisions, figures, names and dates in it that a question might turn on. Give each sentence a \\
-quote: a short passage copied word for word from the document that the sentence rests on. Write only \\
+const SYSTEM: &str = "You summarise one document for someone who will answer questions across many \
+documents and cannot read them all. Write three to eight sentences: what the document is, then the \
+facts, decisions, figures, names and dates in it that a question might turn on. Give each sentence a \
+quote: a short passage copied word for word from the document that the sentence rests on. Write only \
 what the document says. Plain British English.";
 
 /// One sentence of a summary and the passage it rests on, in characters of the parsed text.
