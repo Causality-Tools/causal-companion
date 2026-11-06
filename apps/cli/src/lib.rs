@@ -344,6 +344,13 @@ enum Line {
         file: String,
         migrations: i64,
         edges: i64,
+        nodes: i64,
+        dated: i64,
+        unlinked: i64,
+        groups: i64,
+        largest_group: i64,
+        edge_kinds: Vec<(String, i64)>,
+        node_kinds: Vec<(String, i64)>,
     },
     /// A host answered as Ollama.
     HostFound {
@@ -606,10 +613,37 @@ impl Line {
                 file,
                 migrations,
                 edges,
-            } => format!(
-                "Project     {name}\nId          {id}\nFile        {file}\nMigrations  {migrations} run\nGraph       {edges} {}",
-                if *edges == 1 { "edge" } else { "edges" }
-            ),
+                nodes,
+                dated,
+                unlinked,
+                groups,
+                largest_group,
+                edge_kinds,
+                node_kinds,
+            } => {
+                let n = |v: &i64| usize::try_from(*v).unwrap_or(0);
+                let mut out = format!(
+                    "Project     {name}\nId          {id}\nFile        {file}\nMigrations  {migrations} run\nGraph       {} among {}: {dated} dated, {unlinked} with no link; {}, the largest {}",
+                    plural(n(edges), "edge", "edges"),
+                    plural(n(nodes), "thing", "things"),
+                    plural(n(groups), "connected group", "connected groups"),
+                    plural(n(largest_group), "thing", "things"),
+                );
+                let list = |kinds: &[(String, i64)]| {
+                    kinds
+                        .iter()
+                        .map(|(k, c)| format!("{k} {c}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                if !edge_kinds.is_empty() {
+                    out.push_str(&format!("\nLinks       {}", list(edge_kinds)));
+                }
+                if !node_kinds.is_empty() {
+                    out.push_str(&format!("\nThings      {}", list(node_kinds)));
+                }
+                out
+            }
             Line::HostFound {
                 address,
                 version,
@@ -1191,10 +1225,18 @@ fn perform(
         Action::Inspect { project } => {
             let p = find(&app, project)?;
             let store = app.open_project(&p.id)?;
+            let shape = cc_graph::Graph::new(&store)?.shape()?;
             say(Line::Inspect {
                 file: app.data_dir().project_db(&p.id).display().to_string(),
                 migrations: store.version()?,
-                edges: cc_graph::Graph::new(&store)?.stats()?.edges,
+                edges: shape.edges,
+                nodes: shape.nodes,
+                dated: shape.dated,
+                unlinked: shape.unlinked,
+                groups: shape.groups,
+                largest_group: shape.largest_group,
+                edge_kinds: shape.edge_kinds,
+                node_kinds: shape.node_kinds,
                 name: p.name,
                 id: p.id,
             });

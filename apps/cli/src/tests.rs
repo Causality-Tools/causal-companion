@@ -110,7 +110,7 @@ fn inspect_prints_the_project_its_file_migrations_and_graph() {
     assert_eq!(
         r.out,
         format!(
-            "Project     Demo\nId          {id}\nFile        {file}\nMigrations  1 run\nGraph       1 edge\n"
+            "Project     Demo\nId          {id}\nFile        {file}\nMigrations  1 run\nGraph       1 edge among 2 things: 0 dated, 0 with no link; 1 connected group, the largest 2 things\nLinks       PRECEDED 1\nThings      EVENT 2\n"
         )
     );
 
@@ -124,6 +124,9 @@ fn inspect_prints_the_project_its_file_migrations_and_graph() {
     assert_eq!(lines[0]["file"], file.as_str());
     assert_eq!(lines[0]["migrations"], 1);
     assert_eq!(lines[0]["edges"], 1);
+    assert_eq!(lines[0]["nodes"], 2);
+    assert_eq!(lines[0]["largest_group"], 2);
+    assert_eq!(lines[0]["edge_kinds"][0][0], "PRECEDED");
 }
 
 #[test]
