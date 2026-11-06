@@ -194,7 +194,35 @@ pub struct ChatRequest {
     pub num_ctx: u32,
 }
 
+/// The most a reply may run to, thinking included, in tokens (S140, an `assumption`): on the sales
+/// folder's trial, qwen3.8-flash-next at medium effort wrote at most 2,272 tokens in a normal call (one
+/// profiled ask), while two asks in four once ran on without end, past 14,000.
+pub const MAX_REPLY_TOKENS: u32 = 8_192;
+
+/// The least room a reply is given, whatever its prompt.
+pub const MIN_REPLY_TOKENS: u32 = 1_024;
+
 impl ChatRequest {
+    /// The cap on this call's reply, thinking included, in tokens (S140): what its context leaves after
+    /// its prompt (at three characters a token, as prompts are sized), at most [`MAX_REPLY_TOKENS`] and
+    /// at least [`MIN_REPLY_TOKENS`].
+    pub fn reply_cap(&self) -> u32 {
+        let chars = self.system.as_ref().map_or(0, |s| s.chars().count())
+            + self
+                .messages
+                .iter()
+                .map(|m| m.content.chars().count())
+                .sum::<usize>()
+            + self
+                .format
+                .as_ref()
+                .map_or(0, |f| f.to_string().chars().count());
+        let prompt = u32::try_from(chars / 3).unwrap_or(u32::MAX);
+        self.num_ctx
+            .saturating_sub(prompt)
+            .clamp(MIN_REPLY_TOKENS, MAX_REPLY_TOKENS)
+    }
+
     /// The `/api/chat` body.
     pub fn body(&self) -> Value {
         let mut messages = Vec::new();
@@ -209,7 +237,7 @@ impl ChatRequest {
             "messages": messages,
             "stream": true,
             "think": self.think,
-            "options": {"num_ctx": self.num_ctx},
+            "options": {"num_ctx": self.num_ctx, "num_predict": self.reply_cap()},
         });
         if let Some(f) = &self.format {
             body["format"] = f.clone();
@@ -657,6 +685,9 @@ struct Frame {
     total_duration: u64,
     #[serde(default)]
     load_duration: u64,
+    /// Why the answer ended: "length" when it reached `num_predict`.
+    #[serde(default)]
+    done_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -692,7 +723,9 @@ impl Parse {
     async fn retry_or(&mut self, e: ModelsError) -> Result<(), ModelsError> {
         let failed = matches!(
             e,
-            ModelsError::FailedMidAnswer { .. } | ModelsError::StoppedMidStream { .. }
+            ModelsError::FailedMidAnswer { .. }
+                | ModelsError::StoppedMidStream { .. }
+                | ModelsError::ReplyCut { .. }
         );
         if !failed || self.retried {
             return Err(e);
@@ -737,6 +770,16 @@ impl Parse {
             }
         }
         if f.done {
+            if f.done_reason.as_deref() == Some("length") {
+                return Err(ModelsError::ReplyCut {
+                    host: self.host.clone(),
+                    model: self.model.clone(),
+                    cap: u32::try_from(
+                        self.request["options"]["num_predict"].as_u64().unwrap_or(0),
+                    )
+                    .unwrap_or(u32::MAX),
+                });
+            }
             self.done = true;
             self.pending.push_back(ChatFrame::Done {
                 text: std::mem::take(&mut self.text),

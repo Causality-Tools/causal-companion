@@ -37,6 +37,12 @@ pub enum ModelsError {
     TimedOut { host: String, secs: u64 },
     /// The model stopped before it finished its answer.
     StoppedMidStream { host: String, model: String },
+    /// The model wrote up to its reply cap without finishing its answer (S140).
+    ReplyCut {
+        host: String,
+        model: String,
+        cap: u32,
+    },
     /// The host sent an error part way through an answer (inside a stream it had begun with
     /// success), and again when asked once more.
     FailedMidAnswer {
@@ -147,6 +153,13 @@ impl Catalogued for ModelsError {
                 "models/stopped-mid-stream",
                 format!("The model {model} on {host} stopped before it finished its answer."),
                 "Try again; if it keeps happening, check the host has enough memory for the model.",
+            ),
+            Self::ReplyCut { host, model, cap } => Entry::new(
+                "models/reply-cut",
+                format!(
+                    "The model {model} on {host} wrote past its limit of {cap} tokens without finishing its answer, so it was stopped."
+                ),
+                "Ask again; if it keeps happening, lower its thinking effort in the Model hosts tab.",
             ),
             Self::FailedMidAnswer { host, model, said } => Entry::new(
                 "models/failed-mid-answer",
@@ -279,6 +292,7 @@ impl ModelsError {
             Self::StoppedMidStream { .. } | Self::FailedMidAnswer { .. } => {
                 "it stopped part way through an answer".into()
             }
+            Self::ReplyCut { .. } => "it wrote past its limit without finishing".into(),
             Self::BadAnswer { .. } | Self::MalformedAnswer { .. } => {
                 "its answer could not be read".into()
             }

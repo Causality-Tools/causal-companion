@@ -84,6 +84,33 @@ fn the_body_streams_with_usage_turns_thinking_off_and_carries_the_schema() {
         body.get("options").is_none(),
         "the server's own context, never num_ctx"
     );
+    assert_eq!(
+        body["max_tokens"],
+        req.reply_cap(),
+        "every call has a reply cap"
+    );
+}
+
+#[tokio::test]
+async fn a_reply_that_reaches_its_cap_is_named_never_waited_on() {
+    let (stub, c) = setup().await;
+    let cut =
+        json!({"choices": [{"index": 0, "delta": {"content": " and"}, "finish_reason": "length"}]});
+    stub.respond(
+        "/v1/chat/completions",
+        200,
+        "text/event-stream",
+        format!("{}data: {cut}\n\ndata: [DONE]\n\n", sse(&["so on"], false)),
+    );
+    let err = c.chat_reply(&request()).await.unwrap_err();
+    assert_eq!(err.entry().problem, "models/reply-cut");
+    assert!(
+        err.to_string().starts_with(&format!(
+            "The model {MODEL} on spark-1 wrote past its limit of {} tokens",
+            request().reply_cap()
+        )),
+        "{err}"
+    );
 }
 
 #[tokio::test]

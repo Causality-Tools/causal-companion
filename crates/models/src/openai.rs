@@ -75,8 +75,9 @@ impl OpenAiClient {
     }
 
     /// The `/v1/chat/completions` body: streamed, with usage in the last event, thinking through the
-    /// chat template, and the schema as `response_format` when there is one. The context is the one
-    /// the server was started with, so `num_ctx` is not sent.
+    /// chat template, the schema as `response_format` when there is one, and the reply's cap as
+    /// `max_tokens`, thinking included (S140). The context is the one the server was started with, so
+    /// `num_ctx` is not sent.
     pub fn body(req: &ChatRequest) -> Value {
         let mut messages = Vec::new();
         if let Some(s) = &req.system {
@@ -91,6 +92,7 @@ impl OpenAiClient {
             "stream": true,
             "stream_options": {"include_usage": true},
             "chat_template_kwargs": {"enable_thinking": req.think},
+            "max_tokens": req.reply_cap(),
         });
         if let Some(f) = &req.format {
             body["response_format"] = json!({
@@ -179,7 +181,13 @@ impl OpenAiClient {
             return Err(self.missing_model(self.refused(status, &said), &req.model));
         }
         Ok(ChatStream {
-            inner: Box::pin(events(resp, req.model.clone(), self.clone(), started)),
+            inner: Box::pin(events(
+                resp,
+                req.model.clone(),
+                req.reply_cap(),
+                self.clone(),
+                started,
+            )),
         })
     }
 
@@ -308,6 +316,9 @@ struct Chunk {
 struct Choice {
     #[serde(default)]
     delta: Delta,
+    /// Why the answer ended: "length" when it reached `max_tokens`.
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -331,6 +342,8 @@ struct Events {
     body: StreamingResponse,
     client: OpenAiClient,
     model: String,
+    /// The reply's cap, for the words when it is reached.
+    cap: u32,
     started: Instant,
     buf: Vec<u8>,
     text: String,
@@ -365,6 +378,17 @@ impl Events {
             });
         }
         let chunk: Chunk = serde_json::from_value(v).map_err(|e| self.client.bad(e.to_string()))?;
+        if chunk
+            .choices
+            .iter()
+            .any(|c| c.finish_reason.as_deref() == Some("length"))
+        {
+            return Err(ModelsError::ReplyCut {
+                host: self.client.host.id.clone(),
+                model: self.model.clone(),
+                cap: self.cap,
+            });
+        }
         for c in chunk.choices {
             if let Some(t) = c.delta.reasoning_content.filter(|t| !t.is_empty()) {
                 self.pending.push_back(ChatFrame::Thinking(t));
@@ -386,6 +410,7 @@ impl Events {
 fn events(
     body: StreamingResponse,
     model: String,
+    cap: u32,
     client: OpenAiClient,
     started: Instant,
 ) -> impl Stream<Item = Result<ChatFrame, ModelsError>> + Send {
@@ -393,6 +418,7 @@ fn events(
         body,
         client,
         model,
+        cap,
         started,
         buf: Vec::new(),
         text: String::new(),

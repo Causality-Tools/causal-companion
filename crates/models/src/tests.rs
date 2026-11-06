@@ -1027,3 +1027,55 @@ fn an_effort_has_one_key_and_says_what_it_sends() {
     assert_eq!(Effort::Model.sent(), None);
     assert_eq!(Effort::Xhigh.words(), "extra high");
 }
+
+// ---- S140 every model call has a reply cap ----
+
+#[test]
+fn a_reply_is_capped_by_what_its_context_leaves_within_the_bounds() {
+    let mut req = request();
+    req.num_ctx = 32_768;
+    assert_eq!(req.reply_cap(), crate::MAX_REPLY_TOKENS);
+    // A prompt of 90,000 characters, about 30,000 tokens, leaves 2,768.
+    req.messages = vec![ChatMessage::user("x".repeat(90_000))];
+    (req.system, req.format) = (None, None);
+    assert_eq!(req.reply_cap(), 2_768);
+    req.messages = vec![ChatMessage::user("x".repeat(200_000))];
+    assert_eq!(req.reply_cap(), crate::MIN_REPLY_TOKENS);
+    assert_eq!(
+        request().body()["options"]["num_predict"],
+        request().reply_cap()
+    );
+}
+
+#[tokio::test]
+async fn a_reply_cut_at_its_cap_is_asked_again_without_thinking_then_named() {
+    let (stub, c) = setup().await;
+    let cut = r#"{"message":{"role":"assistant","content":"and so on"},"done":true,"done_reason":"length","eval_count":4096}"#;
+    stub.script_chat(ChatScript::raw(&[cut]));
+    stub.script_chat(ChatScript::answer("It was the supplier."));
+    let r = c.chat_reply(&request()).await.unwrap();
+    assert_eq!(r.text, "It was the supplier.");
+    let chats: Vec<_> = stub
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/api/chat")
+        .collect();
+    assert_eq!(
+        chats[1].json()["think"],
+        false,
+        "asked again without thinking"
+    );
+
+    stub.script_chat(ChatScript::raw(&[cut]));
+    stub.script_chat(ChatScript::raw(&[cut]));
+    let err = c.chat_reply(&request()).await.unwrap_err();
+    assert_eq!(err.entry().problem, "models/reply-cut");
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "The model stub:1b on stub wrote past its limit of {} tokens without finishing its answer, so it was stopped. \
+             Ask again; if it keeps happening, lower its thinking effort in the Model hosts tab.",
+            request().reply_cap()
+        )
+    );
+}
