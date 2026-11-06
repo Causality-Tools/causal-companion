@@ -65,9 +65,17 @@ struct Ran {
 }
 
 fn harness(args: &[&str], kc: &dyn Keychain, data: Option<&TempDir>) -> Ran {
+    harness_given(args, kc, data, "")
+}
+
+/// [`harness`] with `secret` as the line a person pastes or pipes in when asked for a key.
+fn harness_given(args: &[&str], kc: &dyn Keychain, data: Option<&TempDir>, secret: &str) -> Ran {
+    let secret = secret.to_string();
+    let read = move || Ok(secret.clone());
     let env = Env {
         keychain: kc,
         default_data_dir: data.map(|t| t.0.clone()),
+        read_secret: &read,
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let argv = std::iter::once("harness").chain(args.iter().copied());
@@ -318,6 +326,60 @@ fn an_openai_compatible_server_is_added_named_by_its_server_and_measured() {
         "{}",
         lines[3]
     );
+}
+
+#[test]
+fn an_api_key_is_read_from_standard_input_never_printed_and_can_be_changed_or_cleared() {
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let stub = rt
+        .block_on(StubServer::openai("qwen3.8-flash-next"))
+        .expect("stub");
+    script_probe(&stub);
+    let t = TempDir::new("keyed-host");
+    let kc = MockKeychain::new();
+    let url = stub.url();
+    let id = format!("127-0-0-1-{}", stub.host_port().port);
+    let key = "sk-cli-test-4242";
+
+    let r = harness_given(
+        &["host", "add", &format!("{url}/v1"), "--api-key-stdin"],
+        &kc,
+        Some(&t),
+        &format!("{key}\n"),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(
+        r.out.contains(&format!(
+            "{id}  {url}  (on this computer)  vLLM 0.29.0  API key set"
+        )),
+        "{}",
+        r.out
+    );
+    assert!(stub.requests().iter().all(|q| {
+        q.headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("authorization") && v == &format!("Bearer {key}"))
+    }));
+    let listed = harness(&["--json", "host", "list"], &kc, Some(&t));
+    for out in [&r.out, &r.err, &listed.out, &listed.err] {
+        assert!(!out.contains(key), "the key was printed: {out}");
+    }
+    assert!(listed.out.contains(r#""api_key":true"#), "{}", listed.out);
+
+    let r = harness_given(&["host", "key", &id], &kc, Some(&t), "two words\n");
+    assert_eq!(r.code, EXIT_FAILED);
+    assert_eq!(
+        r.err,
+        "That API key cannot be used: it is empty, or holds a space, a line break or a character a key never has.\n\
+         Paste the key alone, on one line.\n"
+    );
+    let r = harness_given(&["host", "key", &id], &kc, Some(&t), "sk-replaced\n");
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(r.out, format!("{id}'s API key is set.\n"));
+    let r = harness(&["host", "key", &id, "--clear"], &kc, Some(&t));
+    assert_eq!(r.out, format!("{id} has no API key now.\n"));
+    let listed = harness(&["--json", "host", "list"], &kc, Some(&t));
+    assert!(listed.out.contains(r#""api_key":false"#), "{}", listed.out);
 }
 
 #[test]

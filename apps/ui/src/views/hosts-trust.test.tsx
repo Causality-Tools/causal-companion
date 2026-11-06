@@ -12,6 +12,7 @@ const remote: HostView = {
   server: "Ollama 0.40.13",
   reachable: true,
   trustedForPrivate: false,
+  hasApiKey: false,
   models: [],
 };
 

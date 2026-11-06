@@ -21,6 +21,7 @@ fn live() -> Option<(OllamaClient, String)> {
         id: "live".to_string(),
         base_url: url,
         trusted_for_private: false,
+        api_key: None,
     };
     Some((OllamaClient::new(gw, host), model))
 }

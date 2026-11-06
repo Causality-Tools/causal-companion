@@ -375,6 +375,7 @@ fn host_view(r: HostReport) -> HostView {
         reachable: r.problem.is_none(),
         // The person's own choice, kept with the host: only a trusted host reads Private projects.
         trusted_for_private: r.trusted_for_private,
+        has_api_key: r.has_api_key,
         id: r.id,
         base_url: r.base_url,
         models: r
@@ -429,6 +430,20 @@ pub async fn list_hosts(core: &Core) -> Result<Vec<HostView>, Failure> {
     .await
 }
 
+/// Sets a host's API key from a pasted one, or removes it with `None` (S133), and lists the hosts again.
+pub async fn set_host_key(
+    core: &Core,
+    id: String,
+    api_key: Option<String>,
+) -> Result<Vec<HostView>, Failure> {
+    core.call(move |app, rt| {
+        app.set_host_key(&id, api_key.as_deref()).map_err(fail)?;
+        let reports = rt.block_on(app.list_hosts()).map_err(fail)?;
+        Ok(reports.into_iter().map(host_view).collect())
+    })
+    .await
+}
+
 /// Marks whether a host is trusted with Private projects, and lists the hosts again.
 pub async fn set_host_trust(
     core: &Core,
@@ -444,15 +459,16 @@ pub async fn set_host_trust(
 }
 
 /// Adds a model host and measures its chat models. Plain HTTP beyond a private network needs
-/// `accept_plain_http`, the person's yes.
+/// `accept_plain_http`, the person's yes; a server started with an API key is given `api_key`, pasted.
 pub async fn add_host(
     core: &Core,
     url: String,
     accept_plain_http: bool,
+    api_key: Option<String>,
 ) -> Result<HostView, Failure> {
     core.call(move |app, rt| {
         let report = rt
-            .block_on(app.add_host(&url, accept_plain_http, |_| {}))
+            .block_on(app.add_host_with_key(&url, accept_plain_http, api_key.as_deref(), |_| {}))
             .map_err(fail)?;
         Ok(host_view(report))
     })

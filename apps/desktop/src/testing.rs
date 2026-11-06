@@ -49,7 +49,9 @@ pub fn core(t: &TempDir) -> Core {
 /// A host with a measured chat model, and the demo project made and mapped with extraction.
 pub async fn mapped_with_a_model(core: &Core, stub: &StubServer) -> (String, Vec<JobFrame>) {
     script_probe(stub);
-    add_host(core, stub.url(), false).await.expect("host added");
+    add_host(core, stub.url(), false, None)
+        .await
+        .expect("host added");
     let p = new_project(core, "Demo".into(), demo_folder())
         .await
         .expect("made");

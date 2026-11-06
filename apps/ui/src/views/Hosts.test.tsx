@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostView } from "../bindings";
 
-vi.mock("../bindings", () => ({ commands: { listHosts: vi.fn(), addHost: vi.fn(), setHostTrust: vi.fn(), remeasureHost: vi.fn() } }));
+vi.mock("../bindings", () => ({ commands: { listHosts: vi.fn(), addHost: vi.fn(), setHostTrust: vi.fn(), remeasureHost: vi.fn(), setHostKey: vi.fn() } }));
 
 import { commands } from "../bindings";
 import { Hosts } from "./Hosts";
@@ -13,6 +13,7 @@ const remote: HostView = {
   server: "Ollama 0.40.13",
   reachable: true,
   trustedForPrivate: false,
+  hasApiKey: false,
   models: [{ name: "qwen3.8:27b", roles: ["planner", "checker"], abilities: ["structured output", "32k context"] }],
 };
 
@@ -60,12 +61,12 @@ describe("the model hosts", () => {
     expect(within(form).queryByRole("checkbox")).toBeNull();
     fireEvent.change(within(form).getByLabelText("Address"), { target: { value: "http://studio.local:31434" } });
     fireEvent.submit(form);
-    expect(commands.addHost).toHaveBeenLastCalledWith("http://studio.local:31434", false);
+    expect(commands.addHost).toHaveBeenLastCalledWith("http://studio.local:31434", false, null);
     expect((await within(form).findByRole("alert")).textContent).toContain("is plain HTTP off a private network.");
     vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [remote] });
     fireEvent.click(within(form).getByRole("checkbox", { name: /Yes, use plain HTTP with this host/ }));
     fireEvent.submit(form);
-    expect(commands.addHost).toHaveBeenLastCalledWith("http://studio.local:31434", true);
+    expect(commands.addHost).toHaveBeenLastCalledWith("http://studio.local:31434", true, null);
     expect(await screen.findByText("qwen3.8:27b")).toBeTruthy();
     expect(within(form).queryByRole("alert")).toBeNull();
   });
@@ -124,5 +125,61 @@ describe("the model hosts", () => {
     render(<Hosts />);
     await screen.findByText("qwen3.8:27b");
     expect(screen.queryByRole("button", { name: "Measure again" })).toBeNull();
+  });
+
+  it("sends a pasted API key with the address in a hidden field, and clears it once added", async () => {
+    vi.mocked(commands.addHost).mockResolvedValue({ status: "ok", data: { ...remote, hasApiKey: true } });
+    render(<Hosts />);
+    const form = screen.getByRole("form", { name: "Add a model host" });
+    const field = within(form).getByLabelText(/^API key/) as HTMLInputElement;
+    expect(field.type).toBe("password");
+    fireEvent.change(within(form).getByLabelText("Address"), { target: { value: "http://spark-a798:8888/v1" } });
+    fireEvent.change(field, { target: { value: "sk-window-1" } });
+    vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [{ ...remote, hasApiKey: true }] });
+    fireEvent.submit(form);
+    expect(commands.addHost).toHaveBeenLastCalledWith("http://spark-a798:8888/v1", false, "sk-window-1");
+    expect(await screen.findByText("API key set")).toBeTruthy();
+    expect(field.value).toBe("");
+    expect(document.body.textContent).not.toContain("sk-window-1");
+  });
+
+  it("says in place when a server needs an API key", async () => {
+    vi.mocked(commands.addHost).mockResolvedValue({
+      status: "error",
+      error: {
+        problem: "models/needs-api-key",
+        message: "The model server at http://spark-a798:8888 needs an API key.",
+        nextStep: "Paste the server's key in the host's API key field.",
+      },
+    });
+    render(<Hosts />);
+    const form = screen.getByRole("form", { name: "Add a model host" });
+    fireEvent.change(within(form).getByLabelText("Address"), { target: { value: "http://spark-a798:8888" } });
+    fireEvent.submit(form);
+    expect((await within(form).findByRole("alert")).textContent).toContain("needs an API key.");
+    expect(within(form).queryByRole("checkbox")).toBeNull();
+  });
+
+  it("changes or removes a host's API key, showing only that one is set", async () => {
+    const keyed = { ...remote, hasApiKey: true };
+    vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [keyed] });
+    vi.mocked(commands.setHostKey).mockResolvedValue({ status: "ok", data: [keyed] });
+    render(<Hosts />);
+    const host = (await screen.findByText("http://studio.local:31434")).closest("li") as HTMLElement;
+    expect(within(host).getByText("API key set")).toBeTruthy();
+    fireEvent.click(within(host).getByRole("button", { name: "Change API key" }));
+    const keyForm = within(host).getByRole("form", { name: "API key for http://studio.local:31434" });
+    const field = within(keyForm).getByLabelText("API key") as HTMLInputElement;
+    expect(field.type).toBe("password");
+    fireEvent.change(field, { target: { value: "sk-new-2" } });
+    fireEvent.submit(keyForm);
+    expect(commands.setHostKey).toHaveBeenLastCalledWith("h1", "sk-new-2");
+    expect(await within(host).findByRole("button", { name: "Change API key" })).toBeTruthy();
+    expect(document.body.textContent).not.toContain("sk-new-2");
+    vi.mocked(commands.setHostKey).mockResolvedValue({ status: "ok", data: [remote] });
+    fireEvent.click(within(host).getByRole("button", { name: "Remove API key" }));
+    expect(commands.setHostKey).toHaveBeenLastCalledWith("h1", null);
+    expect(await within(host).findByRole("button", { name: "Set API key" })).toBeTruthy();
+    expect(within(host).queryByText("API key set")).toBeNull();
   });
 });

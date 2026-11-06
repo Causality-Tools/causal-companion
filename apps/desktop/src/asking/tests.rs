@@ -251,7 +251,7 @@ async fn system_one_s_shadow_route_shows_in_how_the_answer_was_made() {
             "probabilities": {"answer": 0.95, "research": 0.03, "draft": 0.01, "general": 0.01},
             "confidence": 0.93}}}),
     );
-    crate::commands::add_host(&core, tev1.url(), false)
+    crate::commands::add_host(&core, tev1.url(), false, None)
         .await
         .expect("System One host");
     for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {

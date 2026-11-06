@@ -28,8 +28,11 @@ export const commands = {
 	mapProject: (project: string, onFrame: Channel<JobFrame_Deserialize>) => __TAURI_INVOKE<number>("map_project", { project, onFrame }),
 	/**  Every saved model host, with its models and what each was measured to do. */
 	listHosts: () => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("list_hosts")),
-	/**  Adds a model host and measures its chat models; plain HTTP off a private network needs the person's yes. */
-	addHost: (url: string, acceptPlainHttp: boolean) => typedError<HostView_Serialize, Failure>(__TAURI_INVOKE("add_host", { url, acceptPlainHttp })),
+	/**
+	 *  Adds a model host and measures its chat models; plain HTTP off a private network needs the person's yes,
+	 *  and a server started with an API key is given it, pasted.
+	 */
+	addHost: (url: string, acceptPlainHttp: boolean, apiKey: string | null) => typedError<HostView_Serialize, Failure>(__TAURI_INVOKE("add_host", { url, acceptPlainHttp, apiKey })),
 	/**  Measures each chat model on a saved host again (after a measurement failed, say) and returns the host. */
 	remeasureHost: (id: string) => typedError<HostView_Serialize, Failure>(__TAURI_INVOKE("remeasure_host", { id })),
 	/**
@@ -37,6 +40,8 @@ export const commands = {
 	 *  hosts again.
 	 */
 	setHostTrust: (id: string, trusted: boolean) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("set_host_trust", { id, trusted })),
+	/**  Sets a host's API key, pasted, or removes it with none, and lists the hosts again. */
+	setHostKey: (id: string, apiKey: string | null) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("set_host_key", { id, apiKey })),
 	/**  Part of a project's graph, around a node or over its dated nodes, each edge with its reason and spans. */
 	graphSlice: (project: string, around: string | null, limit: number) => typedError<GraphSlice_Serialize, Failure>(__TAURI_INVOKE("graph_slice", { project, around, limit })),
 	/**  The project's Codex as folders of pages, each marked when out of date. */
@@ -345,6 +350,8 @@ export type HostView_Deserialize = {
 	server: string,
 	reachable: boolean,
 	trustedForPrivate: boolean,
+	/**  The host has an API key set (S133). The key itself never comes to the window. */
+	hasApiKey: boolean,
 	models: ModelView_Deserialize[],
 };
 
@@ -356,6 +363,8 @@ export type HostView_Serialize = {
 	server: string,
 	reachable: boolean,
 	trustedForPrivate: boolean,
+	/**  The host has an API key set (S133). The key itself never comes to the window. */
+	hasApiKey: boolean,
 	models: ModelView_Serialize[],
 };
 

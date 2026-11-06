@@ -256,3 +256,16 @@ fn each_purpose_has_a_time_limit() {
     assert_eq!(Purpose::PageRead.timeout().as_secs(), 60);
     assert!(Purpose::Download.timeout() > Purpose::ModelCall.timeout());
 }
+
+#[test]
+fn a_requests_debug_print_hides_its_authorization_header() {
+    let mut req = OutboundRequest::get("http://localhost:1/v1/models", Purpose::ModelCall);
+    req.headers
+        .push(("Authorization".into(), "Bearer sk-secret-123".into()));
+    req.headers
+        .push(("accept".into(), "application/json".into()));
+    let shown = format!("{req:?}");
+    assert!(!shown.contains("sk-secret-123"), "{shown}");
+    assert!(shown.contains("(hidden)"), "{shown}");
+    assert!(shown.contains("application/json"), "{shown}");
+}

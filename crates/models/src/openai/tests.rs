@@ -24,6 +24,7 @@ async fn setup() -> (StubServer, OpenAiClient) {
         id: "spark-1".into(),
         base_url: stub.url(),
         trusted_for_private: true,
+        api_key: None,
     };
     (stub, OpenAiClient::new(gw, host))
 }

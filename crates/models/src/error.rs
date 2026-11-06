@@ -68,6 +68,13 @@ pub enum ModelsError {
     },
     /// The person's file could not be read or written.
     Store(Entry),
+    /// The server needs an API key and was given none (S133).
+    NeedsApiKey { host: String, address: String },
+    /// The server refused the API key it was given.
+    ApiKeyRefused { host: String, address: String },
+    /// A pasted API key that cannot be one: empty, or holding a space, a line break or a character
+    /// a key never has.
+    ApiKeyUnusable,
 }
 
 impl From<cc_store::StoreError> for ModelsError {
@@ -196,6 +203,25 @@ impl Catalogued for ModelsError {
                     role.words()
                 ),
                 "Use a host on this computer, on your private network or behind HTTPS, or mark one as trusted in Model hosts.",
+            ),
+            Self::NeedsApiKey { host, address } => Entry::new(
+                "models/needs-api-key",
+                format!("The model server at {address} needs an API key."),
+                format!(
+                    "Paste the server's key in the host's API key field, or give it to `harness host add --api-key-stdin` (`harness host key {host}` for a host already added)."
+                ),
+            ),
+            Self::ApiKeyRefused { host, address } => Entry::new(
+                "models/api-key-refused",
+                format!("The model server at {address} refused the API key it was given."),
+                format!(
+                    "Check the key with whoever runs the server, then set it again in the host's API key field or with `harness host key {host}`."
+                ),
+            ),
+            Self::ApiKeyUnusable => Entry::new(
+                "models/api-key-unusable",
+                "That API key cannot be used: it is empty, or holds a space, a line break or a character a key never has.",
+                "Paste the key alone, on one line.",
             ),
             Self::NoModelForRole { role } => Entry::new(
                 "models/no-model-for-role",

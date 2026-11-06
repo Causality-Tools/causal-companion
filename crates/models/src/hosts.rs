@@ -3,8 +3,8 @@
 //! gateway, by exact host and port; removing one never touches the models on it.
 
 use crate::{
-    Abilities, HostConfig, HostKind, ModelClient, ModelsError, OllamaClient, OpenAiClient, Pool,
-    Probe, is_remote_model, probe,
+    Abilities, ApiKey, HostConfig, HostKind, ModelClient, ModelsError, OllamaClient, OpenAiClient,
+    Pool, Probe, is_remote_model, normalise_base_url, probe,
 };
 use cc_egress::{Gateway, HostPort};
 use cc_store::{Migrations, PersonStore, Val};
@@ -45,6 +45,9 @@ pub const MIGRATIONS: Migrations = (
         // vLLM). `ollama_version` holds whichever server's version.
         "ALTER TABLE model_host ADD COLUMN kind TEXT NOT NULL DEFAULT 'ollama'
             CHECK (kind IN ('ollama', 'openai'));",
+        // The server's API key (S133), sent only to this host; the person file is encrypted.
+        "ALTER TABLE model_host ADD COLUMN api_key TEXT
+            CHECK (api_key IS NULL OR length(api_key) > 0);",
     ],
 );
 
@@ -68,6 +71,9 @@ pub struct HostView {
     pub id: String,
     pub base_url: String,
     pub trusted_for_private: bool,
+    /// The host has an API key set. The key itself never leaves the person file.
+    #[serde(default)]
+    pub has_api_key: bool,
     /// What serves there.
     #[serde(default)]
     pub kind: HostKind,
@@ -154,7 +160,7 @@ impl<'s> Hosts<'s> {
     /// Every saved host, in the order added.
     pub fn configs(&self) -> Result<Vec<HostConfig>, ModelsError> {
         let rows = self.store.db().rows(
-            "SELECT id, base_url, trusted_for_private FROM model_host ORDER BY added_at, id",
+            "SELECT id, base_url, trusted_for_private, api_key FROM model_host ORDER BY added_at, id",
             &[],
         )?;
         rows.iter()
@@ -163,6 +169,7 @@ impl<'s> Hosts<'s> {
                     id: r.text(0)?.to_string(),
                     base_url: r.text(1)?.to_string(),
                     trusted_for_private: r.bool(2)?,
+                    api_key: r.opt_text(3)?.map(|k| ApiKey(k.to_string())),
                 })
             })
             .collect()
@@ -181,6 +188,21 @@ impl<'s> Hosts<'s> {
         let changed = self.store.db().exec(
             "UPDATE model_host SET trusted_for_private = ?1 WHERE id = ?2",
             &[Val::from(trusted), Val::from(id)],
+        )?;
+        if changed == 0 {
+            return Err(ModelsError::NoSuchHost { id: id.to_string() });
+        }
+        Ok(())
+    }
+
+    /// Sets a saved host's API key, or removes it with `None` (S133).
+    pub fn set_api_key(&self, id: &str, key: Option<&ApiKey>) -> Result<(), ModelsError> {
+        let changed = self.store.db().exec(
+            "UPDATE model_host SET api_key = ?1 WHERE id = ?2",
+            &[
+                key.map_or(Val::Null, |k| Val::from(k.expose())),
+                Val::from(id),
+            ],
         )?;
         if changed == 0 {
             return Err(ModelsError::NoSuchHost { id: id.to_string() });
@@ -244,9 +266,15 @@ impl<'s> Hosts<'s> {
 
     /// Adds a host by its address: checks it is Ollama and new enough, lists its models, and
     /// allows it in the gateway. Plain HTTP the app cannot place on a private network is refused
-    /// with [`ModelsError::PlainHttpRisk`] unless `accept_plain_http` (the person's yes).
-    pub async fn add(&self, url: &str, accept_plain_http: bool) -> Result<HostView, ModelsError> {
-        let base_url = url.trim().trim_end_matches('/').to_string();
+    /// with [`ModelsError::PlainHttpRisk`] unless `accept_plain_http` (the person's yes). A server
+    /// started with an API key is given `api_key`; adding a saved host again without one keeps its key.
+    pub async fn add(
+        &self,
+        url: &str,
+        accept_plain_http: bool,
+        api_key: Option<ApiKey>,
+    ) -> Result<HostView, ModelsError> {
+        let base_url = normalise_base_url(url);
         let risk = plain_http_risk_resolved(&base_url).await?;
         if let Some(risk) = risk.clone()
             && !accept_plain_http
@@ -258,8 +286,14 @@ impl<'s> Hosts<'s> {
             id: host_id_for(&base_url)?,
             base_url: base_url.clone(),
             trusted_for_private: hp.is_loopback(),
+            api_key: None,
         };
-        let known = self.configs()?.iter().any(|c| c.base_url == base_url);
+        let saved = self.configs()?.into_iter().find(|c| c.base_url == base_url);
+        let known = saved.is_some();
+        let config = HostConfig {
+            api_key: api_key.or(saved.and_then(|c| c.api_key)),
+            ..config
+        };
         self.gateway.allow_model_host(hp.clone());
         let (client, version) = match self.detect(&config).await {
             Ok(found) => found,
@@ -271,9 +305,10 @@ impl<'s> Hosts<'s> {
             }
         };
         self.store.db().exec(
-            "INSERT INTO model_host (id, base_url, trusted_for_private, plain_http_accepted, ollama_version, added_at, kind)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(id) DO UPDATE SET ollama_version = excluded.ollama_version, kind = excluded.kind",
+            "INSERT INTO model_host (id, base_url, trusted_for_private, plain_http_accepted, ollama_version, added_at, kind, api_key)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET ollama_version = excluded.ollama_version, kind = excluded.kind,
+                api_key = excluded.api_key",
             &[
                 Val::from(&config.id),
                 Val::from(&base_url),
@@ -282,6 +317,7 @@ impl<'s> Hosts<'s> {
                 Val::from(&version),
                 Val::Int(now_secs()),
                 Val::from(client.kind().key()),
+                config.api_key.as_ref().map_or(Val::Null, |k| Val::from(k.expose())),
             ],
         )?;
         Ok(self.view(&client, &config).await)
@@ -466,6 +502,7 @@ impl<'s> Hosts<'s> {
             id: c.id.clone(),
             base_url: c.base_url.clone(),
             trusted_for_private: c.trusted_for_private,
+            has_api_key: c.api_key.is_some(),
             kind: client.kind(),
             version: None,
             models: Vec::new(),

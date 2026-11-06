@@ -142,15 +142,28 @@ async fn set_host_trust(
     commands::set_host_trust(&core, id, trusted).await
 }
 
-/// Adds a model host and measures its chat models; plain HTTP off a private network needs the person's yes.
+/// Adds a model host and measures its chat models; plain HTTP off a private network needs the person's yes,
+/// and a server started with an API key is given it, pasted.
 #[tauri::command]
 #[specta::specta]
 async fn add_host(
     url: String,
     accept_plain_http: bool,
+    api_key: Option<String>,
     core: tauri::State<'_, core::Core>,
 ) -> Result<HostView, Failure> {
-    commands::add_host(&core, url, accept_plain_http).await
+    commands::add_host(&core, url, accept_plain_http, api_key).await
+}
+
+/// Sets a host's API key, pasted, or removes it with none, and lists the hosts again.
+#[tauri::command]
+#[specta::specta]
+async fn set_host_key(
+    id: String,
+    api_key: Option<String>,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<HostView>, Failure> {
+    commands::set_host_key(&core, id, api_key).await
 }
 
 /// Measures each chat model on a saved host again (after a measurement failed, say) and returns the host.
@@ -299,6 +312,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             add_host,
             remeasure_host,
             set_host_trust,
+            set_host_key,
             graph_slice,
             codex_tree,
             codex_page,

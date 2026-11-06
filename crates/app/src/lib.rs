@@ -349,6 +349,8 @@ pub struct HostReport {
     /// Whether the person trusts it with Private projects: only then do Private projects' map,
     /// questions and answers go to it. Hosts on this computer are trusted when added.
     pub trusted_for_private: bool,
+    /// The host has an API key set (S133); the key itself is never in a report.
+    pub has_api_key: bool,
     /// What serves there: Ollama, or an OpenAI-compatible server (SGLang, vLLM).
     pub kind: cc_models::HostKind,
     /// The server's version when it answered: Ollama's, or "vLLM 0.29.0" and the like.
@@ -504,11 +506,31 @@ impl App {
         &self,
         url: &str,
         accept_plain_http: bool,
+        progress: impl FnMut(HostStep<'_>),
+    ) -> Result<HostReport> {
+        self.add_host_with_key(url, accept_plain_http, None, progress)
+            .await
+    }
+
+    /// [`App::add_host`] for a server started with an API key (S133): the pasted key is checked,
+    /// kept with the host in the person file and sent only to it.
+    pub async fn add_host_with_key(
+        &self,
+        url: &str,
+        accept_plain_http: bool,
+        api_key: Option<&str>,
         mut progress: impl FnMut(HostStep<'_>),
     ) -> Result<HostReport> {
+        let key = api_key.map(cc_models::ApiKey::parse).transpose()?;
         let hosts = self.hosts()?;
-        let view = hosts.add(url, accept_plain_http).await?;
+        let view = hosts.add(url, accept_plain_http, key).await?;
         self.measure(&hosts, view, &mut progress).await
+    }
+
+    /// Replaces a host's API key with a pasted one, or removes it with `None` (S133).
+    pub fn set_host_key(&self, id: &str, api_key: Option<&str>) -> Result<()> {
+        let key = api_key.map(cc_models::ApiKey::parse).transpose()?;
+        Ok(self.hosts()?.set_api_key(id, key.as_ref())?)
     }
 
     /// Measures every chat model on a saved host again, as adding it did: for a model whose
@@ -573,6 +595,7 @@ impl App {
         Ok(HostReport {
             transport: Transport::of(&view.base_url).await?,
             trusted_for_private: view.trusted_for_private,
+            has_api_key: view.has_api_key,
             id: view.id,
             base_url: view.base_url,
             kind: view.kind,
@@ -621,6 +644,7 @@ impl App {
         Ok(HostReport {
             transport: Transport::of(&view.base_url).await?,
             trusted_for_private: view.trusted_for_private,
+            has_api_key: view.has_api_key,
             id: view.id,
             base_url: view.base_url,
             kind: view.kind,

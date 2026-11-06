@@ -20,6 +20,7 @@ async fn setup() -> (StubServer, OllamaClient) {
         id: "stub".into(),
         base_url: stub.url(),
         trusted_for_private: true,
+        api_key: None,
     };
     (stub, OllamaClient::new(gw, host))
 }
@@ -215,6 +216,7 @@ async fn a_host_that_is_not_answering_is_named_with_its_address() {
             id: "spark-2".into(),
             base_url: base.clone(),
             trusted_for_private: false,
+            api_key: None,
         },
     );
     let err = c.version().await.unwrap_err();
@@ -237,6 +239,7 @@ async fn a_host_not_configured_in_the_gateway_is_blocked() {
             id: "stub".into(),
             base_url: stub.url(),
             trusted_for_private: false,
+            api_key: None,
         },
     );
     let err = c.version().await.unwrap_err();
@@ -430,7 +433,7 @@ async fn a_host_is_added_listed_probed_routed_and_removed() {
     let gw = Gateway::new(EgressConfig::default(), log).unwrap();
     let hosts = Hosts::open(&store, gw.clone()).unwrap();
 
-    let view = hosts.add(&stub.url(), false).await.unwrap();
+    let view = hosts.add(&stub.url(), false, None).await.unwrap();
     assert_eq!(view.version.as_deref(), Some("0.40.13"));
     assert_eq!(view.models[0].name, "stub:1b");
     assert!(view.models[0].loaded);
@@ -519,12 +522,15 @@ async fn a_host_that_fails_its_checks_is_not_kept_or_allowed() {
     let (_t, store) = person();
     let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
     let hosts = Hosts::open(&store, gw.clone()).unwrap();
-    let err = hosts.add(&stub.url(), false).await.unwrap_err();
+    let err = hosts.add(&stub.url(), false, None).await.unwrap_err();
     assert_eq!(err.entry().problem, "models/version-too-old");
     assert!(hosts.configs().unwrap().is_empty());
     assert!(gw.config().model_hosts.is_empty());
 
-    let err = hosts.add("http://8.8.8.8:11434", false).await.unwrap_err();
+    let err = hosts
+        .add("http://8.8.8.8:11434", false, None)
+        .await
+        .unwrap_err();
     assert_eq!(err.entry().problem, "models/plain-http-risk");
 }
 
@@ -576,7 +582,7 @@ async fn an_openai_compatible_server_is_found_added_measured_and_routed() {
     let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
     let hosts = Hosts::open(&store, gw.clone()).unwrap();
 
-    let view = hosts.add(&stub.url(), false).await.unwrap();
+    let view = hosts.add(&stub.url(), false, None).await.unwrap();
     assert_eq!(view.kind, HostKind::OpenAi);
     assert_eq!(view.version.as_deref(), Some("vLLM 0.29.0"));
     assert_eq!(view.models.len(), 1);
@@ -672,7 +678,10 @@ async fn a_server_that_is_neither_ollama_nor_openai_compatible_is_named() {
     let (_t, store) = person();
     let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
     let hosts = Hosts::open(&store, gw.clone()).unwrap();
-    let e = hosts.add(&stub.url(), false).await.expect_err("neither");
+    let e = hosts
+        .add(&stub.url(), false, None)
+        .await
+        .expect_err("neither");
     assert_eq!(e.entry().problem, "models/not-ollama");
     assert_eq!(
         e.entry().message,
@@ -690,4 +699,184 @@ async fn a_server_that_is_neither_ollama_nor_openai_compatible_is_named() {
         !gw.config().model_hosts.contains(&stub.host_port()),
         "and it is not allowed"
     );
+}
+
+// ---- S133 a host that needs an API key ----
+
+const KEY: &str = "sk-s133-test-key-0123456789";
+
+fn bearer_of(r: &cc_egress::testing::Recorded) -> Option<String> {
+    r.headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+        .map(|(_, v)| v.clone())
+}
+
+/// Every byte under a folder, for a search that must find nothing.
+fn every_byte_under(dir: &std::path::Path) -> Vec<u8> {
+    let mut all = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            all.extend(every_byte_under(&p));
+        } else {
+            all.extend(std::fs::read(&p).unwrap_or_default());
+        }
+    }
+    all
+}
+
+#[tokio::test]
+async fn an_api_key_goes_only_to_its_host_and_is_never_shown_logged_or_written_plain() {
+    let stub = StubServer::openai(SERVED).await.unwrap();
+    let other = StubServer::ollama("stub:1b").await.unwrap();
+    let (t, store) = person();
+    let (log, sink) = OutboundLog::memory();
+    let gw = Gateway::new(EgressConfig::default(), log).unwrap();
+    let hosts = Hosts::open(&store, gw.clone()).unwrap();
+
+    let pasted = ApiKey::parse(&format!("  {KEY}\n")).unwrap();
+    let view = hosts.add(&stub.url(), false, Some(pasted)).await.unwrap();
+    assert!(view.has_api_key);
+    let plain = hosts.add(&other.url(), false, None).await.unwrap();
+    assert!(!plain.has_api_key);
+
+    let sent = stub.requests();
+    assert!(!sent.is_empty());
+    for r in &sent {
+        assert_eq!(
+            bearer_of(r).as_deref(),
+            Some(format!("Bearer {KEY}").as_str()),
+            "{} {} went without the key",
+            r.method,
+            r.path
+        );
+    }
+    assert!(
+        other.requests().iter().all(|r| bearer_of(r).is_none()),
+        "the key went to another host"
+    );
+
+    let config = hosts.config(&view.id).unwrap();
+    let shown = [
+        format!("{config:?}"),
+        serde_json::to_string(&config).unwrap(),
+        serde_json::to_string(&hosts.list().await.unwrap()).unwrap(),
+        format!("{:?}", hosts.list().await.unwrap()),
+        serde_json::to_string(&sink.entries()).unwrap(),
+        format!("{:?}", sink.entries()),
+    ];
+    for s in &shown {
+        assert!(!s.contains(KEY), "the key showed in: {s}");
+    }
+    assert!(format!("{config:?}").contains("ApiKey(hidden)"));
+    let on_disk = every_byte_under(t.path());
+    assert!(
+        !on_disk.windows(KEY.len()).any(|w| w == KEY.as_bytes()),
+        "the key is on disk in plain text"
+    );
+
+    // Adding the host again without a key keeps it; removing it from the host stops sending it.
+    let again = hosts.add(&stub.url(), false, None).await.unwrap();
+    assert!(again.has_api_key);
+    hosts.set_api_key(&view.id, None).unwrap();
+    let before = stub.requests().len();
+    let cleared = hosts.host(&view.id).await.unwrap();
+    assert!(!cleared.has_api_key);
+    assert!(
+        stub.requests()[before..]
+            .iter()
+            .all(|r| bearer_of(r).is_none())
+    );
+    assert_eq!(
+        hosts
+            .set_api_key("no-such-host", None)
+            .unwrap_err()
+            .entry()
+            .problem,
+        "models/no-such-host"
+    );
+
+    // Removing the host deletes its key with it.
+    hosts
+        .set_api_key(&view.id, Some(&ApiKey::parse(KEY).unwrap()))
+        .unwrap();
+    hosts.remove(&view.id).unwrap();
+    let rows = store
+        .db()
+        .rows(
+            "SELECT count(*) FROM model_host WHERE api_key IS NOT NULL",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(rows[0].opt_int(0).unwrap(), Some(0));
+}
+
+#[tokio::test]
+async fn a_server_that_needs_a_key_or_refuses_one_says_so() {
+    let stub = StubServer::start().await.unwrap();
+    for path in ["/api/version", "/v1/models", "/health"] {
+        stub.respond_json(path, 401, &json!({"error": "Unauthorized"}));
+    }
+    let (_t, store) = person();
+    let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let hosts = Hosts::open(&store, gw.clone()).unwrap();
+    let address = stub.url();
+
+    let e = hosts.add(&address, false, None).await.expect_err("no key");
+    assert_eq!(e.entry().problem, "models/needs-api-key");
+    assert_eq!(
+        e.entry().message,
+        format!("The model server at {address} needs an API key.")
+    );
+    let id = host_id_for(&address).unwrap();
+    assert_eq!(
+        e.entry().next_step,
+        format!(
+            "Paste the server's key in the host's API key field, or give it to `harness host add --api-key-stdin` (`harness host key {id}` for a host already added)."
+        )
+    );
+    assert!(hosts.configs().unwrap().is_empty(), "not kept");
+
+    let e = hosts
+        .add(&address, false, Some(ApiKey::parse("wrong-key").unwrap()))
+        .await
+        .expect_err("refused");
+    assert_eq!(e.entry().problem, "models/api-key-refused");
+    assert_eq!(
+        e.entry().words(),
+        format!(
+            "The model server at {address} refused the API key it was given. Check the key with whoever runs the server, then set it again in the host's API key field or with `harness host key {id}`."
+        )
+    );
+    assert!(!e.entry().words().contains("wrong-key"));
+}
+
+#[test]
+fn a_pasted_key_is_trimmed_and_one_that_cannot_be_a_key_is_refused() {
+    assert_eq!(ApiKey::parse(" abc-123\r\n").unwrap().expose(), "abc-123");
+    for bad in ["", "   \n", "two words", "line\nbreak", "tab\there", "clé"] {
+        let e = ApiKey::parse(bad).expect_err(bad);
+        assert_eq!(e.entry().problem, "models/api-key-unusable", "{bad:?}");
+    }
+    assert_eq!(
+        ModelsError::ApiKeyUnusable.entry().words(),
+        "That API key cannot be used: it is empty, or holds a space, a line break or a character a key never has. Paste the key alone, on one line."
+    );
+}
+
+#[test]
+fn an_address_given_with_v1_is_the_servers_address() {
+    for (given, kept) in [
+        ("http://spark-a798:8888/v1", "http://spark-a798:8888"),
+        ("http://spark-a798:8888/v1/", "http://spark-a798:8888"),
+        (" http://spark-a798:8888/ ", "http://spark-a798:8888"),
+        ("http://localhost:11434", "http://localhost:11434"),
+        (
+            "https://models.example.org/serve/v1",
+            "https://models.example.org/serve",
+        ),
+    ] {
+        assert_eq!(normalise_base_url(given), kept, "{given}");
+    }
 }

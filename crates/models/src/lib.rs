@@ -79,6 +79,66 @@ pub struct HostConfig {
     pub base_url: String,
     /// The person marked it as allowed to read Private material.
     pub trusted_for_private: bool,
+    /// The server's API key, when it was started with one (S133). Never serialised.
+    #[serde(skip)]
+    pub api_key: Option<ApiKey>,
+}
+
+/// A host's API key, for an SGLang or vLLM server started with `--api-key` (S133). It is sent only
+/// to its own host, as `Authorization: Bearer`, and kept in the encrypted person file; it is never
+/// shown, logged, serialised or printed, so its `Debug` says only that it is hidden.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ApiKey(pub(crate) String);
+
+impl ApiKey {
+    /// A pasted key. Spaces and line breaks around it are dropped; an empty key, or one holding a
+    /// space, a line break or anything but printable ASCII, is refused before it is saved.
+    pub fn parse(pasted: &str) -> Result<Self, ModelsError> {
+        let key = pasted.trim();
+        if key.is_empty() || key.len() > 4096 || !key.chars().all(|c| c.is_ascii_graphic()) {
+            return Err(ModelsError::ApiKeyUnusable);
+        }
+        Ok(Self(key.to_string()))
+    }
+
+    /// The key itself, for the person file only.
+    pub(crate) fn expose(&self) -> &str {
+        &self.0
+    }
+
+    /// The request with this key's `Authorization` header added.
+    pub(crate) fn authorise(key: Option<&Self>, mut out: OutboundRequest) -> OutboundRequest {
+        if let Some(k) = key {
+            out.headers
+                .push(("authorization".into(), format!("Bearer {}", k.0)));
+        }
+        out
+    }
+}
+
+impl std::fmt::Debug for ApiKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ApiKey(hidden)")
+    }
+}
+
+/// A host's address as the app keeps it: trimmed, without a trailing slash, and without the `/v1`
+/// an OpenAI-compatible server's address is often given with, since the clients add their paths.
+pub fn normalise_base_url(url: &str) -> String {
+    let url = url.trim().trim_end_matches('/');
+    url.strip_suffix("/v1")
+        .unwrap_or(url)
+        .trim_end_matches('/')
+        .to_string()
+}
+
+/// A 401 in the person's words: the server needs a key it was not given, or refused the one it was.
+pub(crate) fn key_refusal(host: &HostConfig, address: &str) -> ModelsError {
+    let (id, address) = (host.id.clone(), address.to_string());
+    match host.api_key {
+        None => ModelsError::NeedsApiKey { host: id, address },
+        Some(_) => ModelsError::ApiKeyRefused { host: id, address },
+    }
 }
 
 impl HostConfig {
@@ -422,6 +482,7 @@ impl OllamaClient {
     ) -> Result<StreamingResponse, ModelsError> {
         let out = OutboundRequest::post_json(self.url("/api/chat"), Purpose::ModelCall, body)
             .for_project(self.project.clone());
+        let out = ApiKey::authorise(self.host.api_key.as_ref(), out);
         let resp = tokio::time::timeout(self.idle, self.gateway.stream(out))
             .await
             .map_err(|_| self.timed_out(self.idle))?
@@ -454,6 +515,7 @@ impl OllamaClient {
             None => OutboundRequest::get(self.url(path), Purpose::ModelCall),
         };
         let out = OutboundRequest { method, ..out }.for_project(self.project.clone());
+        let out = ApiKey::authorise(self.host.api_key.as_ref(), out);
         let resp = tokio::time::timeout(CALL_TIMEOUT, self.gateway.send(out))
             .await
             .map_err(|_| self.timed_out(CALL_TIMEOUT))?
@@ -506,6 +568,9 @@ impl OllamaClient {
     }
 
     fn refused(&self, status: u16, body: &[u8]) -> ModelsError {
+        if status == 401 {
+            return key_refusal(&self.host, &self.base);
+        }
         let said = serde_json::from_slice::<Value>(body)
             .ok()
             .and_then(|v| v["error"].as_str().map(str::to_string))

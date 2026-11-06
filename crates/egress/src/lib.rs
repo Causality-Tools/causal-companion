@@ -222,8 +222,8 @@ pub struct EgressConfig {
     pub model_hosts: Vec<HostPort>,
 }
 
-/// One outbound call.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One outbound call. Its `Debug` hides the value of an `Authorization` header (a host's API key).
+#[derive(Clone, PartialEq, Eq)]
 pub struct OutboundRequest {
     pub method: Method,
     pub url: String,
@@ -233,6 +233,36 @@ pub struct OutboundRequest {
     pub purpose: Purpose,
     /// The project the call is made for, recorded in the log.
     pub project: Option<String>,
+}
+
+impl fmt::Debug for OutboundRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let headers: Vec<(&str, &str)> = self
+            .headers
+            .iter()
+            .map(|(k, v)| {
+                let shown = if is_secret_header(k) {
+                    "(hidden)"
+                } else {
+                    v.as_str()
+                };
+                (k.as_str(), shown)
+            })
+            .collect();
+        f.debug_struct("OutboundRequest")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("headers", &headers)
+            .field("body_len", &self.body.len())
+            .field("purpose", &self.purpose)
+            .field("project", &self.project)
+            .finish()
+    }
+}
+
+/// A header whose value is a credential: hidden from debug prints and marked sensitive on the wire.
+fn is_secret_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("authorization")
 }
 
 impl OutboundRequest {
@@ -529,7 +559,12 @@ impl Gateway {
             .client
             .request(req.method.to_reqwest(), url.clone());
         for (k, v) in &req.headers {
-            builder = builder.header(k.as_str(), v.as_str());
+            let mut value =
+                reqwest::header::HeaderValue::from_str(v).map_err(|_| EgressError::Setup {
+                    detail: format!("the `{k}` header holds a character a header cannot"),
+                })?;
+            value.set_sensitive(is_secret_header(k));
+            builder = builder.header(k.as_str(), value);
         }
         if !req.body.is_empty() {
             builder = builder.body(req.body.clone());

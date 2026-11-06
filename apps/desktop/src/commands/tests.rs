@@ -383,7 +383,9 @@ async fn a_host_is_added_and_listed_with_what_its_models_are() {
     );
     let (_t, core) = core("cmd-hosts");
     assert_eq!(list_hosts(&core).await.expect("none"), vec![]);
-    let h = add_host(&core, stub.url(), false).await.expect("added");
+    let h = add_host(&core, stub.url(), false, None)
+        .await
+        .expect("added");
     assert!(h.reachable && h.trusted_for_private, "{h:?}");
     assert_eq!(h.models[0].name, "d1:2b");
     assert_eq!(
@@ -393,7 +395,7 @@ async fn a_host_is_added_and_listed_with_what_its_models_are() {
     assert!(h.models[0].roles.is_empty());
     assert_eq!(list_hosts(&core).await.expect("listed"), vec![h]);
 
-    let refused = add_host(&core, "http://93.184.216.34:11434".into(), false)
+    let refused = add_host(&core, "http://93.184.216.34:11434".into(), false, None)
         .await
         .unwrap_err();
     assert!(!refused.message.is_empty() && !refused.next_step.is_empty());
@@ -504,7 +506,7 @@ async fn a_host_that_stops_answering_stops_the_map_and_says_why_once() {
     let t = TempDir::new("map-lost-host").expect("temp");
     let core = crate::testing::core(&t);
     crate::testing::script_probe(&stub);
-    add_host(&core, stub.url(), false)
+    add_host(&core, stub.url(), false, None)
         .await
         .expect("host added");
     let p = new_project(&core, "Demo".into(), demo_folder())
@@ -600,7 +602,9 @@ async fn a_failed_measurement_shows_on_the_model_and_measure_again_fixes_it() {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
     stub.script_chat(ChatScript::error(503, "server busy"));
     let (_t, core) = core("cmd-remeasure");
-    let h = add_host(&core, stub.url(), false).await.expect("added");
+    let h = add_host(&core, stub.url(), false, None)
+        .await
+        .expect("added");
     let not_measured = vec![
         "chat".to_string(),
         "not measured: the host refused it with status 503; measure it again".to_string(),

@@ -6,11 +6,67 @@ import { notAnswering } from "./failures";
 /** The catalogue's problem type for plain HTTP off a private network, which needs the person's yes. */
 const PLAIN_HTTP = "models/plain-http-risk";
 
+/** A pasted key, or none when the field is blank: the core checks and keeps it, the window never holds it after. */
+const keyOrNone = (key: string) => (key.trim() === "" ? null : key);
+
+/** A host's API key: set it, change it or remove it. The key goes to the core and is never shown again. */
+function HostKey({ host, onHosts }: { host: HostView; onHosts: (hosts: HostView[]) => void }) {
+  const [open, setOpen] = useState(false);
+  const [key, setKey] = useState("");
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const send = (apiKey: string | null) => {
+    setFailure(null);
+    commands
+      .setHostKey(host.id, apiKey)
+      .then((r) => {
+        if (r.status === "error") return setFailure(r.error);
+        setKey("");
+        setOpen(false);
+        onHosts(r.data);
+      })
+      .catch((e: unknown) => setFailure(notAnswering("The host's API key could not be changed", e)));
+  };
+  return (
+    <div className="host-key">
+      {host.hasApiKey ? <span className="muted">API key set</span> : null}
+      {open ? (
+        <form
+          aria-label={`API key for ${host.baseUrl}`}
+          onSubmit={(e) => {
+            e.preventDefault();
+            send(keyOrNone(key));
+          }}
+        >
+          <label>
+            API key
+            <input type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} required />
+          </label>
+          <button type="submit">Save key</button>
+          <button type="button" onClick={() => setOpen(false)}>
+            Cancel
+          </button>
+        </form>
+      ) : (
+        <button type="button" onClick={() => setOpen(true)}>
+          {host.hasApiKey ? "Change API key" : "Set API key"}
+        </button>
+      )}
+      {host.hasApiKey && !open ? (
+        <button type="button" onClick={() => send(null)}>
+          Remove API key
+        </button>
+      ) : null}
+      {failure ? <FailureNotice failure={failure} /> : null}
+    </div>
+  );
+}
+
 /** The saved model hosts with what each was measured to do, and a form to add one. */
 export function Hosts() {
   const [hosts, setHosts] = useState<HostView[] | null>(null);
   const [listFailure, setListFailure] = useState<Failure | null>(null);
   const [url, setUrl] = useState("");
+  const [apiKey, setApiKey] = useState("");
   const [plainYes, setPlainYes] = useState(false);
   const [busy, setBusy] = useState(false);
   const [addFailure, setAddFailure] = useState<Failure | null>(null);
@@ -56,10 +112,11 @@ export function Hosts() {
     setBusy(true);
     setAddFailure(null);
     commands
-      .addHost(url, plainYes)
+      .addHost(url, plainYes, keyOrNone(apiKey))
       .then((r) => {
         if (r.status === "error") return setAddFailure(r.error);
         setUrl("");
+        setApiKey("");
         setPlainYes(false);
         load();
       })
@@ -82,6 +139,7 @@ export function Hosts() {
               <input type="checkbox" checked={h.trustedForPrivate} onChange={(e) => trust(h.id, e.target.checked)} />
               Trust with Private projects
             </label>
+            <HostKey host={h} onHosts={setHosts} />
             {h.models.length === 0 ? <span className="muted">No models found</span> : null}
             <ul className="host-models">
               {h.models.map((m) => (
@@ -105,6 +163,10 @@ export function Hosts() {
         <label>
           Address
           <input type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="http://localhost:11434" required />
+        </label>
+        <label>
+          API key <span className="muted">(only for a server started with one)</span>
+          <input type="password" autoComplete="off" value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
         </label>
         {addFailure ? <FailureNotice failure={addFailure} /> : null}
         {addFailure?.problem === PLAIN_HTTP || plainYes ? (

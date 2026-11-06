@@ -119,6 +119,8 @@ pub struct HostView {
     pub server: String,
     pub reachable: bool,
     pub trusted_for_private: bool,
+    /// The host has an API key set (S133). The key itself never comes to the window.
+    pub has_api_key: bool,
     pub models: Vec<ModelView>,
 }
 

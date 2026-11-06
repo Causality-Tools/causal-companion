@@ -151,6 +151,10 @@ enum HostAction {
         /// trusted when added).
         #[arg(long)]
         trust_private: bool,
+        /// Read the server's API key from standard input, for an SGLang or vLLM server started
+        /// with one. Paste it when asked, or pipe it in; never give it as an argument.
+        #[arg(long)]
+        api_key_stdin: bool,
     },
     /// List the hosts, their models and what each measured.
     List,
@@ -159,6 +163,15 @@ enum HostAction {
     Measure {
         /// The host's id, as `harness host list` shows it.
         id: String,
+    },
+    /// Set a host's API key from standard input (paste it when asked, or pipe it in), or with
+    /// --clear remove it.
+    Key {
+        /// The host's id, as `harness host list` shows it.
+        id: String,
+        /// Remove the key.
+        #[arg(long)]
+        clear: bool,
     },
     /// Trust a host with Private projects, or with --off stop trusting it.
     Trust {
@@ -200,6 +213,8 @@ enum ProjectAction {
 pub struct Env<'a> {
     pub keychain: &'a dyn Keychain,
     pub default_data_dir: Option<PathBuf>,
+    /// Reads a secret the person pastes or pipes in (a host's API key): one line of standard input.
+    pub read_secret: &'a dyn Fn() -> std::io::Result<String>,
 }
 
 /// The app's own data folder, as the app finds it.
@@ -220,6 +235,8 @@ pub enum HarnessError {
     AmbiguousProject { name: String, ids: Vec<String> },
     #[error("could not start the work: {0}")]
     Runtime(String),
+    #[error("the key could not be read from standard input: {0}")]
+    SecretNotRead(String),
     #[error("nothing named to draft from")]
     NothingToDraft,
     #[error("the answer key {path} could not be read: {why}")]
@@ -299,6 +316,11 @@ impl Catalogued for HarnessError {
                 format!("The command could not start its work ({why})."),
                 "Try again; if it keeps happening, restart the computer.",
             ),
+            HarnessError::SecretNotRead(why) => Entry::new(
+                "harness/secret-not-read",
+                format!("The key could not be read from standard input ({why})."),
+                "Paste the key when asked, or pipe it in: `harness host key <id> < key-file`.",
+            ),
             HarnessError::Keychain(e) => e.entry(),
             HarnessError::Store(e) => e.entry(),
             HarnessError::Graph(e) => e.entry(),
@@ -367,6 +389,7 @@ enum Line {
         address: String,
         transport: Transport,
         trusted_for_private: bool,
+        api_key: bool,
         version: Option<String>,
         problem: Option<String>,
     },
@@ -374,6 +397,10 @@ enum Line {
     Trust {
         id: String,
         trusted_for_private: bool,
+    },
+    ApiKey {
+        id: String,
+        set: bool,
     },
     Model {
         host: String,
@@ -659,6 +686,7 @@ impl Line {
                 address,
                 transport,
                 trusted_for_private,
+                api_key,
                 version,
                 problem,
             } => {
@@ -672,6 +700,11 @@ impl Line {
                     (_, Some(p)) => format!("{id}  {address}  ({how})  not answering: {p}"),
                     (Some(v), None) => format!("{id}  {address}  ({how})  {}", server_words(v)),
                     (None, None) => format!("{id}  {address}  ({how})"),
+                };
+                let line = if *api_key {
+                    format!("{line}  API key set")
+                } else {
+                    line
                 };
                 if *trusted_for_private {
                     line
@@ -688,6 +721,8 @@ impl Line {
             Line::Trust { id, .. } => format!(
                 "{id} is no longer trusted with Private projects: they will not be sent to it."
             ),
+            Line::ApiKey { id, set: true } => format!("{id}'s API key is set."),
+            Line::ApiKey { id, set: false } => format!("{id} has no API key now."),
             Line::Model {
                 host,
                 name,
@@ -1247,19 +1282,30 @@ fn perform(
                     url,
                     accept_plain_http,
                     trust_private,
+                    api_key_stdin,
                 },
         } => {
-            let address = url.trim().trim_end_matches('/').to_string();
-            let report = block_on(app.add_host(url, *accept_plain_http, |step| match step {
-                HostStep::Found { version, models } => say(Line::HostFound {
-                    address: address.clone(),
-                    version: version.to_string(),
-                    models,
-                }),
-                HostStep::Measuring { model } => say(Line::Measuring {
-                    model: model.to_string(),
-                }),
-            }))??;
+            let address = cc_models::normalise_base_url(url);
+            let key = if *api_key_stdin {
+                Some((env.read_secret)().map_err(|e| HarnessError::SecretNotRead(e.to_string()))?)
+            } else {
+                None
+            };
+            let report = block_on(app.add_host_with_key(
+                url,
+                *accept_plain_http,
+                key.as_deref(),
+                |step| match step {
+                    HostStep::Found { version, models } => say(Line::HostFound {
+                        address: address.clone(),
+                        version: version.to_string(),
+                        models,
+                    }),
+                    HostStep::Measuring { model } => say(Line::Measuring {
+                        model: model.to_string(),
+                    }),
+                },
+            ))??;
             let mut report = report;
             if *trust_private && !report.trusted_for_private {
                 app.set_host_trust(&report.id, true)?;
@@ -1282,6 +1328,20 @@ fn perform(
                 }),
             }))??;
             say_host(&report, say);
+        }
+        Action::Host {
+            action: HostAction::Key { id, clear },
+        } => {
+            let key = if *clear {
+                None
+            } else {
+                Some((env.read_secret)().map_err(|e| HarnessError::SecretNotRead(e.to_string()))?)
+            };
+            app.set_host_key(id, key.as_deref())?;
+            say(Line::ApiKey {
+                id: id.clone(),
+                set: !clear,
+            });
         }
         Action::Host {
             action: HostAction::Trust { id, off },
@@ -1775,6 +1835,7 @@ fn say_host(h: &HostReport, say: &mut dyn FnMut(Line)) {
         address: h.base_url.clone(),
         transport: h.transport,
         trusted_for_private: h.trusted_for_private,
+        api_key: h.has_api_key,
         version: h.version.clone(),
         problem: h.problem.clone(),
     });

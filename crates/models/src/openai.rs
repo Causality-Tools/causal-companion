@@ -7,8 +7,8 @@
 //! Ollama would cut it: that refusal reaches the person as the host's words.
 
 use crate::{
-    CALL_TIMEOUT, ChatFrame, ChatReply, ChatRequest, ChatStream, HostConfig, IDLE_TIMEOUT,
-    ModelsError, StructuredReply, Usage, is_remote_model, structured,
+    ApiKey, CALL_TIMEOUT, ChatFrame, ChatReply, ChatRequest, ChatStream, HostConfig, IDLE_TIMEOUT,
+    ModelsError, StructuredReply, Usage, is_remote_model, key_refusal, structured,
 };
 use cc_egress::{
     EgressError, Gateway, Method, OutboundRequest, OutboundResponse, Purpose, StreamingResponse,
@@ -153,6 +153,7 @@ impl OpenAiClient {
         let out =
             OutboundRequest::post_json(self.url("/v1/chat/completions"), Purpose::ModelCall, &body)
                 .for_project(self.project.clone());
+        let out = ApiKey::authorise(self.host.api_key.as_ref(), out);
         let started = Instant::now();
         let resp = tokio::time::timeout(self.idle, self.gateway.stream(out))
             .await
@@ -200,6 +201,7 @@ impl OpenAiClient {
             None => OutboundRequest::get(self.url(path), Purpose::ModelCall),
         };
         let out = OutboundRequest { method, ..out }.for_project(self.project.clone());
+        let out = ApiKey::authorise(self.host.api_key.as_ref(), out);
         let resp = tokio::time::timeout(CALL_TIMEOUT, self.gateway.send(out))
             .await
             .map_err(|_| self.timed_out(CALL_TIMEOUT))?
@@ -239,6 +241,9 @@ impl OpenAiClient {
 
     /// The server's own words: `{"error": {"message": …}}`, `{"message": …}` or the body's start.
     fn refused(&self, status: u16, body: &[u8]) -> ModelsError {
+        if status == 401 {
+            return key_refusal(&self.host, &self.base);
+        }
         let said = error_words(&serde_json::from_slice::<Value>(body).unwrap_or(Value::Null))
             .unwrap_or_else(|| String::from_utf8_lossy(body).chars().take(200).collect());
         ModelsError::HostRefused {

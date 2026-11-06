@@ -27,6 +27,7 @@ fn live() -> Option<(OllamaClient, String)> {
         id: "live".into(),
         base_url: url,
         trusted_for_private: false,
+        api_key: None,
     };
     Some((OllamaClient::new(gw, host), model))
 }
@@ -410,6 +411,7 @@ async fn live_event_identity() {
             id: "local".into(),
             base_url: url,
             trusted_for_private: false,
+            api_key: None,
         };
         Some(OllamaSystemOne::new(OllamaClient::new(gw, host), "tev1:4b"))
     });

@@ -240,6 +240,7 @@ mod tests {
                 id: "local".into(),
                 base_url: url.to_string(),
                 trusted_for_private: true,
+                api_key: None,
             },
         )
     }

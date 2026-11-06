@@ -309,6 +309,7 @@ mod tests {
             id: id.into(),
             base_url: format!("http://{id}:11434"),
             trusted_for_private: false,
+            api_key: None,
         }
     }
 
@@ -403,6 +404,7 @@ mod tests {
             id: id.into(),
             base_url: url.into(),
             trusted_for_private: trusted,
+            api_key: None,
         }
     }
 
