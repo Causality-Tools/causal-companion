@@ -257,4 +257,4 @@ xtask/         the gate's own checks
 
 ## Licence
 
-Apache-2.0. See [LICENSE](LICENSE).
+Copyright 2026 Jonathan Anthony. Apache-2.0: see [LICENSE](LICENSE) and [NOTICE](NOTICE).
