@@ -10,7 +10,7 @@ use cc_graph::{EvidenceOf, Graph, NodeId};
 use cc_ipc::{
     CitationView, CodexBlock, CodexEntryView, CodexFolderView, CodexPageView, CodexTree,
     DocumentText, EffortChoice, Failure, GraphEdgeView, GraphNodeView, GraphSlice, HostView,
-    JobFrame, ModelView, PinChoice, ProjectSummary,
+    JobFrame, ModelView, ModuleView, PinChoice, ProjectSummary,
 };
 use cc_models::{Effort, Role};
 use cc_store::{ProjectEntry, ProjectStore, StoreError};
@@ -786,6 +786,48 @@ pub async fn codex_page(
             description: some(page.description),
             stale: page.stale,
         })
+    })
+    .await
+}
+
+/// The modules the app carries, each saying whether the project has it on (S139).
+fn module_views(store: &ProjectStore) -> Result<Vec<ModuleView>, Failure> {
+    let on = cc_app::modules::active(store).map_err(fail)?;
+    Ok(cc_app::modules::available()
+        .map_err(fail)?
+        .into_iter()
+        .map(|m| ModuleView {
+            on: on.contains(&m.name),
+            name: m.name,
+            title: m.title,
+            about: m.about,
+            kinds: m.kinds,
+        })
+        .collect())
+}
+
+/// The modules a project may switch on, and which it has (S139).
+pub async fn project_modules(core: &Core, project: String) -> Result<Vec<ModuleView>, Failure> {
+    core.read(move |reader| module_views(&open(reader, &project)?))
+        .await
+}
+
+/// Switches a module on or off for a project, and lists the modules again. The next map reads every
+/// document again under the project's new ontology (its extraction version changes).
+pub async fn set_project_module(
+    core: &Core,
+    project: String,
+    name: String,
+    on: bool,
+) -> Result<Vec<ModuleView>, Failure> {
+    core.call(move |app, _| {
+        let entry = entry_of(app, &project)?;
+        let store = app
+            .person()
+            .open_project(&entry.id, app.holder())
+            .map_err(fail)?;
+        cc_app::modules::set(&store, &name, on).map_err(fail)?;
+        module_views(&store)
     })
     .await
 }

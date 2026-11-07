@@ -201,6 +201,28 @@ async fn set_host_key(
     commands::set_host_key(&core, id, api_key).await
 }
 
+/// The modules a project may switch on, each saying whether it is on (S139).
+#[tauri::command]
+#[specta::specta]
+async fn project_modules(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::ModuleView>, Failure> {
+    commands::project_modules(&core, project).await
+}
+
+/// Switches a module on or off for a project; the next map reads every document again with it.
+#[tauri::command]
+#[specta::specta]
+async fn set_project_module(
+    project: String,
+    name: String,
+    on: bool,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::ModuleView>, Failure> {
+    commands::set_project_module(&core, project, name, on).await
+}
+
 /// What each saved host is doing now: answering, busy or idle, and whether it can be stopped (S141).
 #[tauri::command]
 #[specta::specta]
@@ -362,6 +384,8 @@ pub fn ipc() -> Builder<tauri::Wry> {
             list_projects,
             new_project,
             map_project,
+            project_modules,
+            set_project_module,
             list_hosts,
             add_host,
             remeasure_host,

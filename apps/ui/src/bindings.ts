@@ -26,6 +26,10 @@ export const commands = {
 	 *  once. The last frame is `finished`, with a note for each file read in part or not read, or `failed`.
 	 */
 	mapProject: (project: string, onFrame: Channel<JobFrame_Deserialize>) => __TAURI_INVOKE<number>("map_project", { project, onFrame }),
+	/**  The modules a project may switch on, each saying whether it is on (S139). */
+	projectModules: (project: string) => typedError<ModuleView[], Failure>(__TAURI_INVOKE("project_modules", { project })),
+	/**  Switches a module on or off for a project; the next map reads every document again with it. */
+	setProjectModule: (project: string, name: string, on: boolean) => typedError<ModuleView[], Failure>(__TAURI_INVOKE("set_project_module", { project, name, on })),
 	/**  Every saved model host, with its models and what each was measured to do. */
 	listHosts: () => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("list_hosts")),
 	/**
@@ -524,6 +528,18 @@ export type ModelView_Serialize = {
 	 *  that takes none (Ollama) or that is not a chat model.
 	 */
 	efforts?: EffortChoice[],
+};
+
+/**
+ *  A module the person may switch on for a project (S139): its name, what it is about, its kinds of
+ *  thing and link, and whether the project has it on.
+ */
+export type ModuleView = {
+	name: string,
+	title: string,
+	about: string,
+	kinds: string[],
+	on: boolean,
 };
 
 /**  One role a model can be pinned to, in words, and whether it is pinned to it now. */

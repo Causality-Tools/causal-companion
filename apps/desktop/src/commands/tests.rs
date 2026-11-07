@@ -728,3 +728,47 @@ async fn a_failed_measurement_shows_on_the_model_and_measure_again_fixes_it() {
     let e = remeasure_host(&core, "nowhere-1".into()).await.unwrap_err();
     assert_eq!(e.problem, "models/no-such-host");
 }
+
+// ---- S139 the window lists a project's modules and switches one ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_s_modules_are_listed_and_one_is_switched_on_and_off() {
+    let (_t, core) = core("cmd-modules");
+    let p = new_project(&core, "Demo".into(), demo_folder())
+        .await
+        .expect("made");
+    let listed = project_modules(&core, p.id.clone()).await.expect("listed");
+    let org = listed
+        .iter()
+        .find(|m| m.name == "org")
+        .expect("the org module");
+    assert!(!org.on);
+    assert_eq!(org.title, "An organisation's own knowledge");
+    assert!(org.kinds.iter().any(|k| k == "org.OFFER"), "{org:?}");
+
+    let on = set_project_module(&core, p.id.clone(), "org".into(), true)
+        .await
+        .expect("on");
+    assert!(on.iter().any(|m| m.name == "org" && m.on), "{on:?}");
+    assert_eq!(
+        project_modules(&core, p.id.clone()).await.expect("listed"),
+        on
+    );
+    let off = set_project_module(&core, p.id.clone(), "org".into(), false)
+        .await
+        .expect("off");
+    assert!(off.iter().all(|m| !m.on), "{off:?}");
+
+    let none = set_project_module(&core, p.id.clone(), "nonesuch".into(), true)
+        .await
+        .unwrap_err();
+    assert_eq!(none.message, "There is no module called nonesuch.");
+    assert!(none.next_step.starts_with("The modules are: "), "{none:?}");
+    let nowhere = project_modules(&core, "no-such-project".into())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        nowhere.message,
+        "That project is not in your list any more."
+    );
+}

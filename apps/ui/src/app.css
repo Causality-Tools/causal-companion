@@ -184,6 +184,10 @@ button { font: inherit; color: inherit; }
 .project-head { max-width: 760px; width: 100%; margin: 0 auto 16px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
 .project-head h2 { font-size: 16px; margin: 0 0 2px; }
 .project-head .job { padding: 8px 0; }
+.modules { font-size: 13px; }
+.modules > summary { cursor: pointer; width: max-content; }
+.module-list { list-style: none; margin: 6px 0; padding: 0; }
+.module-list .muted { margin: 0 0 6px 22px; }
 .job-notes { margin: 0; padding-left: 18px; font-size: 13px; color: var(--muted); }
 .side-views { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .side-views[hidden] { display: none; }

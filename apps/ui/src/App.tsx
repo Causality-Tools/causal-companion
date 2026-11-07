@@ -10,6 +10,7 @@ import { ProjectChat } from "./views/ProjectChat";
 import { ProjectCodex } from "./views/ProjectCodex";
 import { ProjectDocument } from "./views/ProjectDocument";
 import { ProjectGraph } from "./views/ProjectGraph";
+import { ProjectModules } from "./views/ProjectModules";
 import { SideTabs, type SideTab } from "./views/SideTabs";
 import { ProjectRail } from "./views/ProjectRail";
 import { Thread } from "./views/Thread";
@@ -32,6 +33,8 @@ export function App() {
   const [fresh, setFresh] = useState<string | null>(null);
   // Counts finished maps, so the project's graph and Codex load afresh after each.
   const [maps, setMaps] = useState(0);
+  // The project whose map is running, if any: the core does one thing at a time, so a module switch waits.
+  const [mapping, setMapping] = useState<string | null>(null);
   // The question last asked in each project this session, since a reopened answer does not carry it.
   const [questions, setQuestions] = useState<Record<string, string>>({});
 
@@ -121,12 +124,17 @@ export function App() {
               key={current.id}
               project={current.id}
               startNow={current.id === fresh}
+              onRunning={(running) => {
+                const id = current.id;
+                setMapping((m) => (running ? id : m === id ? null : m));
+              }}
               onFinished={() => {
                 setFresh(null);
                 setMaps((n) => n + 1);
                 loadProjects();
               }}
             />
+            <ProjectModules key={current.id} project={current.id} mapping={mapping !== null} />
           </header>
         ) : null}
         {current ? (

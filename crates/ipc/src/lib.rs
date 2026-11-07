@@ -124,6 +124,18 @@ pub struct HostView {
     pub models: Vec<ModelView>,
 }
 
+/// A module the person may switch on for a project (S139): its name, what it is about, its kinds of
+/// thing and link, and whether the project has it on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ModuleView {
+    pub name: String,
+    pub title: String,
+    pub about: String,
+    pub kinds: Vec<String>,
+    pub on: bool,
+}
+
 /// What a host is doing now (S141): answering or not, busy or idle, in words, and whether the app can
 /// stop everything it runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]

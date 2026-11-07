@@ -8,7 +8,18 @@ import { JobProgress } from "./JobProgress";
  * `startNow` starts the mapping as the view appears, for a project just made: a folder starts mapping at
  * once, so nobody asks a project with nothing read.
  */
-export function MapJob({ project, onFinished, startNow = false }: { project: string; onFinished: () => void; startNow?: boolean }) {
+export function MapJob({
+  project,
+  onFinished,
+  onRunning,
+  startNow = false,
+}: {
+  project: string;
+  onFinished: () => void;
+  /** Told when a map starts and when it ends, however it ends. */
+  onRunning?: (running: boolean) => void;
+  startNow?: boolean;
+}) {
   const [frame, setFrame] = useState<JobFrame | null>(null);
   const [words, setWords] = useState<string | null>(null);
   const [job, setJob] = useState<number | null>(null);
@@ -23,12 +34,17 @@ export function MapJob({ project, onFinished, startNow = false }: { project: str
         setJob(f.job);
       }
       setFrame(f);
+      onRunning?.(f.kind === "started" || f.kind === "progress");
       if (f.kind === "finished") onFinished();
     };
+    onRunning?.(true);
     commands
       .mapProject(project, channel)
       .then(setJob)
-      .catch((e: unknown) => setFrame({ kind: "failed", failure: notAnswering("The folder could not be mapped", e) }));
+      .catch((e: unknown) => {
+        onRunning?.(false);
+        setFrame({ kind: "failed", failure: notAnswering("The folder could not be mapped", e) });
+      });
   };
   useEffect(() => {
     if (startNow && !started.current) {
