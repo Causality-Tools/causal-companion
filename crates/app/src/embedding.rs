@@ -66,6 +66,18 @@ pub(crate) fn query_vector(
     Some((MODEL.id.to_string(), v))
 }
 
+/// Why search cannot use meaning although the model is downloaded, in words; none when it can, or when
+/// the model is not downloaded, where search by words alone is expected.
+pub(crate) fn meaning_failure(embedding: &Embedding, models: &Path) -> Option<String> {
+    let mut slot = embedding.lock().unwrap_or_else(|p| p.into_inner());
+    ready(&mut slot, models).err().map(|e| {
+        format!(
+            "Search found passages by words alone: the meaning model is downloaded but did not load ({}).",
+            e.message.trim_end_matches('.')
+        )
+    })
+}
+
 impl App {
     /// The shared embedder and where its files are, for a run's searches.
     pub(crate) fn embedding(&self) -> (Embedding, std::path::PathBuf) {

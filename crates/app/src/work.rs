@@ -992,6 +992,11 @@ impl App {
         started.rerank_note = rerank_note;
         // What the map does not hold yet, said beside the answer (S046).
         let unmapped = not_yet_mapped(&store)?;
+        // A downloaded meaning model that will not load leaves search to words alone: said, never silent.
+        let words_only = {
+            let (embedding, models) = self.embedding();
+            crate::embedding::meaning_failure(&embedding, &models)
+        };
         input.material = material;
         input.orientation = Some(orientation);
         let run_id = format!("ask-{}", now_secs());
@@ -1047,6 +1052,7 @@ impl App {
                         .iter()
                         .cloned()
                         .chain(unmapped.clone())
+                        .chain(words_only.clone())
                         .collect(),
                     verified: verification.verified,
                     supported: verification.supported(),
