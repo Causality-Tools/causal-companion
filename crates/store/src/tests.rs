@@ -390,3 +390,11 @@ fn keys_never_print() {
         "FileKey(…)"
     );
 }
+
+#[test]
+fn a_relative_data_folder_is_held_as_an_absolute_one() {
+    let dir = DataDir::new(".dev-data");
+    assert!(dir.root().is_absolute(), "{}", dir.root().display());
+    assert!(dir.root().ends_with(".dev-data"));
+    assert_eq!(dir.root().parent(), std::env::current_dir().ok().as_deref());
+}

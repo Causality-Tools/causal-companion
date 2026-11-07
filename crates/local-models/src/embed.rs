@@ -345,7 +345,9 @@ fn link_external_data(
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
-            (models.join(f.sha256), dir.join(file))
+            // Absolute, so the link resolves from the model's folder whatever the current directory.
+            let from = models.join(f.sha256);
+            (std::path::absolute(&from).unwrap_or(from), dir.join(file))
         })
         .chain(std::iter::once((graph.to_path_buf(), linked_graph.clone())))
     {

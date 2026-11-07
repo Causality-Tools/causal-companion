@@ -146,8 +146,13 @@ pub struct DataDir {
 }
 
 impl DataDir {
+    /// The folder, made absolute against the current directory: a relative one written into a link
+    /// (the embedding model's folder) points nowhere from where the link sits.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        let root = root.into();
+        Self {
+            root: std::path::absolute(&root).unwrap_or(root),
+        }
     }
     pub fn root(&self) -> &Path {
         &self.root
