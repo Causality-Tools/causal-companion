@@ -758,6 +758,12 @@ impl App {
             .unwrap_or_else(|p| p.into_inner())
             .into_values()
             .next();
+        // What documents no longer in the folder held up leaves the answer path (S137).
+        if !stopped {
+            report
+                .retracted
+                .absorb(cc_extract::retract_missing(&store).map_err(extract_error)?);
+        }
         let joining = if stopped && lost.is_some() {
             Joining::Skipped("the model host stopped answering first".into())
         } else if stopped {
@@ -1261,6 +1267,7 @@ fn absorb(total: &mut ExtractReport, r: ExtractReport) {
     total.failures.extend(r.failures);
     total.parts_split += r.parts_split;
     total.parts_empty += r.parts_empty;
+    total.retracted.absorb(r.retracted);
 }
 
 fn extract_error(e: cc_extract::ExtractError) -> AppError {

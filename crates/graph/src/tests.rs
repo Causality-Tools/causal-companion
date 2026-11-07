@@ -868,3 +868,88 @@ fn the_shape_counts_groups_and_the_overview_starts_from_the_best_connected() {
         3
     );
 }
+
+// ---- S137 the graph forgets what a re-extraction replaces ----
+
+#[test]
+fn a_new_reading_takes_back_what_only_the_old_one_wrote() {
+    let (_t, store) = project("retract");
+    let g = Graph::new(&store).expect("graph");
+    let old = g.for_part("h1:v1");
+    let new = g.for_part("h1:v2");
+    // The old reading: Ada, a delay, and Ada DECIDED the delay, all on doc d.
+    let ada = old
+        .add_node(NewNode::new("PERSON", "Ada Byron").with_evidence(ev("d", 0, "Ada Byron")))
+        .expect("ada");
+    let delay = old
+        .add_node(NewNode::new("EVENT", "the delay").with_evidence(ev("d", 20, "the delay")))
+        .expect("delay");
+    old.add_edge(edge(
+        &ada,
+        "DECIDED",
+        &delay,
+        "she decided",
+        vec![ev("d", 0, "Ada Byron decided")],
+    ))
+    .expect("edge");
+    // A thing from before readings were recorded, and one another document holds up too.
+    g.add_node(NewNode::new("PLACE", "the quay").with_evidence(ev("d", 40, "the quay")))
+        .expect("legacy");
+    g.add_node(
+        NewNode::new("ORGANISATION", "Brackwater")
+            .with_evidence(ev("d", 60, "Brackwater"))
+            .with_evidence(ev("e", 0, "Brackwater")),
+    )
+    .expect("two documents");
+    // The new reading writes Ada again, from the same passage.
+    new.add_node(NewNode::new("PERSON", "Ada Byron").with_evidence(ev("d", 0, "Ada Byron")))
+        .expect("ada again");
+
+    let r = g
+        .retract_stale("d", &["h1:v2".to_string()])
+        .expect("retracted");
+    let names: Vec<String> = store
+        .db()
+        .rows("SELECT name FROM graph_node ORDER BY name", &[])
+        .expect("names")
+        .iter()
+        .map(|r| r.text(0).expect("name").to_string())
+        .collect();
+    assert!(
+        names.contains(&"Ada Byron".to_string()),
+        "the new reading wrote it: {names:?}"
+    );
+    assert!(
+        !names.contains(&"the delay".to_string()),
+        "only the old reading wrote it"
+    );
+    assert!(
+        !names.contains(&"the quay".to_string()),
+        "written before readings were recorded"
+    );
+    assert!(
+        names.contains(&"Brackwater".to_string()),
+        "another document holds it up"
+    );
+    assert_eq!((r.nodes, r.edges), (2, 1));
+    assert_eq!(g.stats().expect("stats").edges, 0);
+
+    // A document no longer there: everything its text held up goes.
+    let r = g.retract_stale("d", &[]).expect("missing");
+    let names: Vec<String> = store
+        .db()
+        .rows("SELECT name FROM graph_node ORDER BY name", &[])
+        .expect("names")
+        .iter()
+        .map(|r| r.text(0).expect("name").to_string())
+        .collect();
+    assert_eq!(names, ["Brackwater"], "held up by e only now");
+    assert_eq!(r.nodes, 1);
+    let left: i64 = store
+        .db()
+        .rows("SELECT count(*) FROM evidence WHERE doc_id = 'd'", &[])
+        .expect("count")[0]
+        .int(0)
+        .expect("n");
+    assert_eq!(left, 0, "evidence nothing cites is gone");
+}

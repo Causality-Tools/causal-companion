@@ -546,6 +546,8 @@ enum Line {
         /// Parts that answered empty and were asked again in halves, and those still empty (S046).
         parts_split: usize,
         parts_empty: usize,
+        /// What earlier readings wrote that the current ones replaced, taken back (S137).
+        retracted: (usize, usize, usize),
         nodes: i64,
         edges: i64,
         merged: usize,
@@ -939,6 +941,7 @@ impl Line {
                 parts_skipped,
                 parts_split,
                 parts_empty,
+                retracted,
                 nodes,
                 edges,
                 merged,
@@ -959,6 +962,15 @@ impl Line {
                         "; {} answered empty and {} asked again in halves, {parts_empty} still empty",
                         plural(*parts_split, "part", "parts"),
                         if *parts_split == 1 { "was" } else { "were" }
+                    ));
+                }
+                let (links, edges, nodes) = *retracted;
+                if links + edges + nodes > 0 {
+                    s.push_str(&format!(
+                        "; taken back what newer readings replaced: {} and {} ({})",
+                        plural(nodes, "thing", "things"),
+                        plural(edges, "link", "links"),
+                        plural(links, "tie to a passage", "ties to passages")
                     ));
                 }
                 let dropped: usize = drops.values().sum();
@@ -1777,6 +1789,11 @@ fn perform(
                         parts_skipped: report.parts_skipped,
                         parts_split: report.parts_split,
                         parts_empty: report.parts_empty,
+                        retracted: (
+                            report.retracted.evidence_links,
+                            report.retracted.edges,
+                            report.retracted.nodes,
+                        ),
                         nodes: report.nodes_added,
                         edges: report.edges_added,
                         merged: report.merged,

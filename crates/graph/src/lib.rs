@@ -97,6 +97,18 @@ pub const MIGRATIONS: Migrations = (
             PRIMARY KEY (a, b)
         );",
         "ALTER TABLE graph_identity_judged ADD COLUMN judged_by TEXT;",
+        // Which extraction part wrote each link of a thing or a link to its evidence (S137), so a
+        // reading that replaces the part takes back what the old one wrote. `item` is a node's id, or
+        // an edge's `from|type|to`; `part` is the part's text hash and prompt version.
+        "CREATE TABLE graph_link_part (
+            kind TEXT NOT NULL CHECK (kind IN ('node', 'edge')),
+            item TEXT NOT NULL,
+            evidence_id TEXT NOT NULL,
+            doc_id TEXT NOT NULL,
+            part TEXT NOT NULL,
+            PRIMARY KEY (kind, item, evidence_id, part)
+        );
+        CREATE INDEX graph_link_part_doc ON graph_link_part (doc_id);",
     ],
 );
 
@@ -463,6 +475,27 @@ pub struct GraphStats {
 pub struct Graph<'s> {
     store: &'s ProjectStore,
     ontology: Ontology,
+    /// The extraction part what is added comes from, recorded with each link to evidence (S137).
+    part: Option<String>,
+}
+
+/// What retracting a document's stale readings took back (S137).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Retracted {
+    /// Links of things and links to evidence no current reading wrote.
+    pub evidence_links: usize,
+    /// Links left with no evidence, taken out.
+    pub edges: usize,
+    /// Things left with no evidence, taken out with their links and other names.
+    pub nodes: usize,
+}
+
+impl Retracted {
+    pub fn absorb(&mut self, other: Retracted) {
+        self.evidence_links += other.evidence_links;
+        self.edges += other.edges;
+        self.nodes += other.nodes;
+    }
 }
 
 const NODE_COLS: &str = "n.id, n.type, n.apex, n.name, n.occurred_at, n.props, n.date_inferred";
@@ -478,7 +511,148 @@ impl<'s> Graph<'s> {
     /// The graph with a compiled ontology (the base and the project's overlays).
     pub fn with_ontology(store: &'s ProjectStore, ontology: Ontology) -> Result<Self> {
         store.migrate(MIGRATIONS)?;
-        Ok(Self { store, ontology })
+        Ok(Self {
+            store,
+            ontology,
+            part: None,
+        })
+    }
+
+    /// The same graph, recording `part` as the source of everything it adds (S137).
+    pub fn for_part(&self, part: impl Into<String>) -> Graph<'s> {
+        Graph {
+            store: self.store,
+            ontology: self.ontology.clone(),
+            part: Some(part.into()),
+        }
+    }
+
+    /// Takes back what earlier readings of a document wrote and no current reading did (S137): each
+    /// link of a thing or a link to evidence in `doc_id` whose recorded part is not in `current` (or
+    /// that has none, written before parts were recorded). A link left with no evidence goes, as does
+    /// a thing left with none, with its links and other names, and evidence nothing cites. With
+    /// `current` empty, everything the document's text holds up goes: for a document no longer there.
+    pub fn retract_stale(&self, doc_id: &str, current: &[String]) -> Result<Retracted> {
+        let mut out = Retracted::default();
+        self.store.db().tx(|tx| -> Result<()> {
+            let kept = |kind: &str, item: &str, ev: &str| -> Result<bool> {
+                for part in current {
+                    if !tx
+                        .rows(
+                            "SELECT 1 FROM graph_link_part WHERE kind = ? AND item = ? AND evidence_id = ? AND part = ?",
+                            &[kind.into(), item.into(), ev.into(), part.as_str().into()],
+                        )?
+                        .is_empty()
+                    {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            };
+            // Things' links to this document's evidence.
+            let links = tx.rows(
+                "SELECT ne.node_id, ne.evidence_id FROM graph_node_evidence ne
+                 JOIN evidence ev ON ev.id = ne.evidence_id WHERE ev.doc_id = ?",
+                &[doc_id.into()],
+            )?;
+            let mut touched: BTreeSet<String> = BTreeSet::new();
+            for r in &links {
+                let (node, ev) = (r.text(0)?.to_string(), r.text(1)?.to_string());
+                if !kept("node", &node, &ev)? {
+                    tx.exec(
+                        "DELETE FROM graph_node_evidence WHERE node_id = ? AND evidence_id = ?",
+                        &[node.as_str().into(), ev.as_str().into()],
+                    )?;
+                    out.evidence_links += 1;
+                    touched.insert(node);
+                }
+            }
+            // Links' evidence in this document.
+            let doc_ev: BTreeSet<String> = tx
+                .rows("SELECT id FROM evidence WHERE doc_id = ?", &[doc_id.into()])?
+                .iter()
+                .map(|r| r.text(0).map(str::to_string))
+                .collect::<std::result::Result<_, _>>()?;
+            for r in &tx.rows(
+                "SELECT from_id, type, to_id, deterministic, evidence_ids FROM graph_edge",
+                &[],
+            )? {
+                let (from, kind, to) = (r.text(0)?, r.text(1)?, r.text(2)?);
+                let deterministic = r.int(3)? == 1;
+                let ids = parse_ids(r.text(4)?);
+                let item = format!("{from}|{kind}|{to}");
+                let mut left = BTreeSet::new();
+                let mut dropped = 0;
+                for id in ids {
+                    if doc_ev.contains(&id) && !kept("edge", &item, &id)? {
+                        dropped += 1;
+                    } else {
+                        left.insert(id);
+                    }
+                }
+                if dropped == 0 {
+                    continue;
+                }
+                out.evidence_links += dropped;
+                let key = [Val::from(from), Val::from(kind), Val::from(to)];
+                if left.is_empty() && !deterministic {
+                    tx.exec(
+                        "DELETE FROM graph_edge WHERE from_id = ? AND type = ? AND to_id = ?",
+                        &key,
+                    )?;
+                    out.edges += 1;
+                } else {
+                    tx.exec(
+                        "UPDATE graph_edge SET evidence_ids = ? WHERE from_id = ? AND type = ? AND to_id = ?",
+                        &[ids_json(&left).into(), key[0].clone(), key[1].clone(), key[2].clone()],
+                    )?;
+                }
+            }
+            // Things this took the last evidence from.
+            for node in touched {
+                let left = tx.rows(
+                    "SELECT 1 FROM graph_node_evidence WHERE node_id = ? LIMIT 1",
+                    &[node.as_str().into()],
+                )?;
+                if !left.is_empty() {
+                    continue;
+                }
+                let gone = tx.rows(
+                    "SELECT count(*) FROM graph_edge WHERE from_id = ?1 OR to_id = ?1",
+                    &[node.as_str().into()],
+                )?;
+                out.edges += usize::try_from(gone.first().map_or(Ok(0), |r| r.int(0))?).unwrap_or(0);
+                tx.exec(
+                    "DELETE FROM graph_edge WHERE from_id = ?1 OR to_id = ?1",
+                    &[node.as_str().into()],
+                )?;
+                tx.exec("DELETE FROM graph_alias WHERE node_id = ?", &[node.as_str().into()])?;
+                tx.exec("DELETE FROM graph_node WHERE id = ?", &[node.as_str().into()])?;
+                out.nodes += 1;
+            }
+            // Records of parts no longer current, and evidence nothing cites.
+            let placeholders = vec!["?"; current.len()].join(", ");
+            let mut args: Vec<Val> = vec![doc_id.into()];
+            args.extend(current.iter().map(|p| Val::from(p.as_str())));
+            let not_current = if current.is_empty() {
+                String::new()
+            } else {
+                format!(" AND part NOT IN ({placeholders})")
+            };
+            tx.exec(
+                &format!("DELETE FROM graph_link_part WHERE doc_id = ?{not_current}"),
+                &args,
+            )?;
+            tx.exec(
+                "DELETE FROM evidence WHERE doc_id = ?
+                   AND NOT EXISTS (SELECT 1 FROM graph_node_evidence ne WHERE ne.evidence_id = evidence.id)
+                   AND NOT EXISTS (SELECT 1 FROM graph_edge e, json_each(e.evidence_ids) j
+                                   WHERE j.value = evidence.id)",
+                &[doc_id.into()],
+            )?;
+            Ok(())
+        })?;
+        Ok(out)
     }
 
     pub fn ontology(&self) -> &Ontology {
@@ -535,8 +709,20 @@ impl<'s> Graph<'s> {
                 let ev_id = put_evidence(tx, ev)?;
                 tx.exec(
                     "INSERT OR IGNORE INTO graph_node_evidence (node_id, evidence_id) VALUES (?, ?)",
-                    &[id.as_str().into(), ev_id.into()],
+                    &[id.as_str().into(), ev_id.as_str().into()],
                 )?;
+                if let Some(part) = &self.part {
+                    tx.exec(
+                        "INSERT OR IGNORE INTO graph_link_part (kind, item, evidence_id, doc_id, part)
+                         VALUES ('node', ?, ?, ?, ?)",
+                        &[
+                            id.as_str().into(),
+                            ev_id.into(),
+                            ev.doc_id.as_str().into(),
+                            part.as_str().into(),
+                        ],
+                    )?;
+                }
             }
             Ok(())
         })?;
@@ -575,8 +761,22 @@ impl<'s> Graph<'s> {
                 }
             }
             let mut ids = BTreeSet::new();
+            let item = format!("{}|{}|{}", edge.from.as_str(), edge.kind, edge.to.as_str());
             for ev in &edge.evidence {
-                ids.insert(put_evidence(tx, ev)?);
+                let ev_id = put_evidence(tx, ev)?;
+                if let Some(part) = &self.part {
+                    tx.exec(
+                        "INSERT OR IGNORE INTO graph_link_part (kind, item, evidence_id, doc_id, part)
+                         VALUES ('edge', ?, ?, ?, ?)",
+                        &[
+                            item.as_str().into(),
+                            ev_id.as_str().into(),
+                            ev.doc_id.as_str().into(),
+                            part.as_str().into(),
+                        ],
+                    )?;
+                }
+                ids.insert(ev_id);
             }
             let key = [
                 Val::from(edge.from.as_str()),

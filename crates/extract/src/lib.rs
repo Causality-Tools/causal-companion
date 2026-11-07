@@ -21,7 +21,7 @@ pub use summary::{
 
 pub use step::{
     Estimate, ExtractError, ExtractProgress, ExtractReport, MIGRATIONS, PART_CHARS, PartFailure,
-    estimate, extract_all, extract_document, prompt_version,
+    estimate, extract_all, extract_document, prompt_version, retract_missing,
 };
 
 use cc_catalogue::{Catalogued, Entry};

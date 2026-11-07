@@ -310,6 +310,13 @@ pub async fn map_project(
                         x.parts_split, x.parts_empty
                     ));
                 }
+                let r = &x.retracted;
+                if r.evidence_links + r.edges + r.nodes > 0 {
+                    summary.push_str(&format!(
+                        " Taken back what newer readings replaced: {} things and {} links ({} ties to passages).",
+                        r.nodes, r.edges, r.evidence_links
+                    ));
+                }
                 summary.push(' ');
                 summary.push_str(&ran.summaries.words());
                 if let Some(folders) = &ran.folders {

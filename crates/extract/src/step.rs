@@ -135,6 +135,8 @@ pub struct ExtractReport {
     pub parts_split: usize,
     /// Of those, parts still empty in both halves: recorded as done, and counted so it is said.
     pub parts_empty: usize,
+    /// What earlier readings wrote that the current ones replaced, taken back (S137).
+    pub retracted: cc_graph::Retracted,
 }
 
 impl ExtractReport {
@@ -150,6 +152,7 @@ impl ExtractReport {
         self.failures.extend(other.failures);
         self.parts_split += other.parts_split;
         self.parts_empty += other.parts_empty;
+        self.retracted.absorb(other.retracted);
         self.identities_linked += other.identities_linked;
         self.identities_unsure = other.identities_unsure;
     }
@@ -325,6 +328,24 @@ async fn extract_passage(
     Ok(Ok((n, e, counts)))
 }
 
+/// A part's key as the graph records it: its text's hash and the prompt's version.
+fn part_key(hash: &str, version: &str) -> String {
+    format!("{hash}:{version}")
+}
+
+/// Takes back everything the graph holds from documents no longer in the folder (S137): their text is
+/// kept, as ingest keeps it, but nothing of theirs answers a question.
+pub fn retract_missing(store: &ProjectStore) -> Result<cc_graph::Retracted, ExtractError> {
+    let graph = Graph::new(store)?;
+    let mut out = cc_graph::Retracted::default();
+    for doc in cc_ingest::documents(store)? {
+        if doc.state == cc_ingest::DocState::Missing {
+            out.absorb(graph.retract_stale(&doc.id, &[])?);
+        }
+    }
+    Ok(out)
+}
+
 fn text_hash(text: &str) -> String {
     hex::encode(Sha256::digest(text.as_bytes()))[..16].to_string()
 }
@@ -424,6 +445,8 @@ pub async fn extract_document(
     let mut report = ExtractReport::default();
     for (i, part) in all.iter().enumerate() {
         let hash = text_hash(&part.text);
+        // What this part adds is recorded as its own, so a later reading of it can take it back.
+        let graph = graph.for_part(part_key(&hash, &version));
         if already_done(store, doc_id, &hash, &version)? {
             report.parts_skipped += 1;
         } else {
@@ -522,6 +545,15 @@ pub async fn extract_document(
             done: i + 1,
             total: all.len(),
         });
+    }
+    // Once every part is read under this prompt, what earlier readings of the document wrote and these
+    // did not is taken back (S137). A part that failed keeps the document's old reading until it reads.
+    if report.failures.is_empty() {
+        let current: Vec<String> = all
+            .iter()
+            .map(|p| part_key(&text_hash(&p.text), &version))
+            .collect();
+        report.retracted = graph.retract_stale(doc_id, &current)?;
     }
     let linking_from = graph.stats()?;
     let identity = graph.link_identities()?;
