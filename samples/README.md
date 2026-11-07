@@ -49,3 +49,14 @@ Every word in them is invented. Regenerate them from this folder with:
 ```sh
 swift pdf.sources/make-pdfs.swift
 ```
+
+## The workbook reader's test file
+
+`xlsx/costs.xlsx` is written part by part from the Office Open XML standard, with Python's standard library
+only: a sheet `Cost model` (a name with a space) with an empty row and column, a cell holding a `|`, a formula
+saved with its value and a date; a hidden sheet `Rates`; and an empty sheet. Every word in it is invented.
+Regenerate it from this folder with:
+
+```sh
+python3 xlsx.sources/make-workbooks.py
+```

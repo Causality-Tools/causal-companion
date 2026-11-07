@@ -2,7 +2,8 @@
 //! tables (with their FTS5 index) in a project's file.
 //!
 //! The parsers run in process under caps (file size, pages, characters, chunks, time): text and
-//! Markdown, Word (`.docx`), email (`.eml`) and PDF, a span a page. Any other format is listed as not
+//! Markdown, Word (`.docx`), email (`.eml`), PDF and Excel (`.xlsx`), a span a page or a sheet. Any other
+//! format is listed as not
 //! read yet, never dropped quietly. The sandboxed parser worker is deferred.
 //!
 //! Specified on the Causal Companion wiki: Product/Knowledge/Ingest.md.
@@ -10,6 +11,7 @@
 mod chunk;
 mod parse;
 mod pdf;
+mod sheet;
 
 pub use chunk::{MAX_CHUNK_CHARS, chunk_text};
 pub use parse::parse_date;
@@ -382,12 +384,50 @@ pub struct Document {
     pub status: Option<String>,
 }
 
-/// One page's place in the parsed text, in characters. Text and Markdown are one page.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// One page's place in the parsed text, in characters. Text and Markdown are one page; a workbook's
+/// sheet is a page with its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageSpan {
     pub number: u32,
     pub start: usize,
     pub end: usize,
+    /// A workbook sheet's name; none for a numbered page.
+    pub name: Option<String>,
+}
+
+/// Where a span is, as a person cites it: a workbook's cell or cells (`Costs!C14`, `Costs!B3:C4`), else
+/// its sheet (`sheet Costs`), or a PDF's page (`page 3`). None in a document of one numbered page.
+pub fn place(parsed: &Parsed, start: usize, end: usize) -> Option<String> {
+    let page = parsed
+        .pages
+        .iter()
+        .find(|p| (p.start..p.end).contains(&start))
+        .or_else(|| parsed.pages.iter().find(|p| p.end == start))?;
+    let Some(name) = &page.name else {
+        return (parsed.pages.len() > 1).then(|| format!("page {}", page.number));
+    };
+    let text: String = parsed
+        .text
+        .chars()
+        .skip(page.start)
+        .take(page.end - page.start)
+        .collect();
+    let last = end
+        .saturating_sub(1)
+        .max(start)
+        .min(page.end.saturating_sub(1));
+    let cells = (
+        sheet::cell_at(&text, start - page.start),
+        sheet::cell_at(&text, last.saturating_sub(page.start)),
+    );
+    let sheet = sheet::sheet_ref(name);
+    Some(match cells {
+        (Some(a), Some(b)) if a == b => format!("{sheet}!{a}"),
+        (Some(a), Some(b)) => format!("{sheet}!{a}:{b}"),
+        (Some(a), None) => format!("{sheet}!{a}"),
+        // A span that begins at the sheet's heading or letters is the sheet, not its last cell.
+        (None, _) => format!("sheet {name}"),
+    })
 }
 
 /// A document's parsed text. Every offset in the project (chunks, evidence) counts characters in it.
@@ -775,7 +815,13 @@ fn write_doc(
             let pages = serde_json::Value::Array(
                 p.pages
                     .iter()
-                    .map(|s| serde_json::json!({ "number": s.number, "start": s.start, "end": s.end }))
+                    .map(|s| {
+                        let mut page = serde_json::json!({ "number": s.number, "start": s.start, "end": s.end });
+                        if let Some(name) = &s.name {
+                            page["name"] = name.as_str().into();
+                        }
+                        page
+                    })
                     .collect(),
             )
             .to_string();
@@ -949,6 +995,7 @@ pub fn parsed(store: &ProjectStore, doc_id: &str) -> Result<Option<Parsed>> {
                 .as_u64()
                 .and_then(|v| usize::try_from(v).ok())
                 .unwrap_or(n),
+            name: p["name"].as_str().map(str::to_string),
         })
         .collect();
     Ok(Some(Parsed {

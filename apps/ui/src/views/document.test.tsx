@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { verifiedAnswer } from "../fixtures/turns";
-import { DocumentView, spanWords } from "./DocumentView";
+import { DocumentView } from "./DocumentView";
 import { HowMade } from "./HowMade";
 
 // "𝄞" is one character (one Unicode scalar value) but two UTF-16 units, so slicing by units would be one off.
@@ -17,18 +17,11 @@ describe("a cited document", () => {
     expect(screen.getByRole("region", { name: "Document: Note, May.txt" }).textContent).toContain("Le café 𝄞 ferma. ");
   });
 
-  it("names the cited span's page in a document of pages", () => {
-    const pages = [
-      { number: 1, start: 0, end: 16 },
-      { number: 2, start: 18, end: 48 },
-      { number: 3, start: 50, end: 69 },
-    ];
-    render(<DocumentView title="Terms.pdf" text={text} start={26} end={48} pages={pages} onClose={vi.fn()} />);
-    expect(screen.getByText("Page 2 of 3 · characters 26–48")).toBeTruthy();
-    expect(spanWords(0, 5, pages)).toBe("Page 1 of 3 · characters 0–5");
-    expect(spanWords(69, 69, pages)).toBe("Page 3 of 3 · characters 69–69");
-    expect(spanWords(3, 9, [{ number: 1, start: 0, end: 69 }])).toBe("Characters 3–9");
-    expect(spanWords(3, 9)).toBe("Characters 3–9");
+  it("names where the cited span is, as the core names it: a page or a cell", () => {
+    render(<DocumentView title="Terms.pdf" text={text} start={26} end={48} place="page 2" onClose={vi.fn()} />);
+    expect(screen.getByText("page 2 · characters 26–48")).toBeTruthy();
+    render(<DocumentView title="Costs.xlsx" text={text} start={26} end={48} place="'Cost model'!C5" onClose={vi.fn()} />);
+    expect(screen.getByText("'Cost model'!C5 · characters 26–48")).toBeTruthy();
   });
 
   it("closes on the person's word", () => {

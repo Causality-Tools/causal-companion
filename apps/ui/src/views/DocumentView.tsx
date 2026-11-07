@@ -1,5 +1,4 @@
 import { useEffect, useRef } from "react";
-import type { PageMark } from "../bindings";
 
 export type DocumentViewProps = {
   title: string;
@@ -8,19 +7,13 @@ export type DocumentViewProps = {
   /** The cited span, in characters (Unicode scalar values) of the parsed text, end exclusive. */
   start: number;
   end: number;
-  /** Each page's place in the text; a document of one page names no page. */
-  pages?: PageMark[];
+  /** Where the span is, as the core names it (`page 3`, `Costs!C14`); absent in a document of one page. */
+  place?: string;
   onClose: () => void;
 };
 
-/** "Page 3 of 12 · characters 17–48" for a span on a document's page; "Characters 17–48" for one page. */
-export function spanWords(start: number, end: number, pages: PageMark[] = []): string {
-  const page = pages.find((p) => start >= p.start && start < p.end) ?? pages.find((p) => start === p.end);
-  return pages.length > 1 && page ? `Page ${page.number} of ${pages.length} · characters ${start}–${end}` : `Characters ${start}–${end}`;
-}
-
 /** A document's text with the cited span marked and scrolled into view. */
-export function DocumentView({ title, text, start, end, pages, onClose }: DocumentViewProps) {
+export function DocumentView({ title, text, start, end, place, onClose }: DocumentViewProps) {
   const mark = useRef<HTMLElement>(null);
   // Offsets count Unicode scalar values, as the core's parser does; a JavaScript string counts UTF-16 units.
   const chars = text === null ? [] : Array.from(text);
@@ -35,7 +28,7 @@ export function DocumentView({ title, text, start, end, pages, onClose }: Docume
       <header className="document-head">
         <div>
           <h2 className="document-title">{title}</h2>
-          <p className="document-span">{spanWords(start, end, pages)}</p>
+          <p className="document-span">{place ? `${place} · characters ${start}–${end}` : `Characters ${start}–${end}`}</p>
         </div>
         <button type="button" onClick={onClose}>
           Close

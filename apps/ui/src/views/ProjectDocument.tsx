@@ -41,7 +41,7 @@ export function ProjectDocument({ project, citation, onClose }: { project: strin
       text={doc?.text ?? null}
       start={citation.start}
       end={citation.end}
-      pages={doc?.pages}
+      place={citation.place ?? undefined}
       onClose={onClose}
     />
   );

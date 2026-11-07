@@ -536,6 +536,7 @@ async fn recite(
             start: c.start,
             end: c.end,
             snippet: c.text.clone(),
+            place: None,
         });
     }
     failing_before

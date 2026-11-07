@@ -24,7 +24,7 @@ fn folder() -> TempDir {
     );
     write(r, "broken.pdf", b"%PDF-1.7 not really a PDF");
     write(r, "broken.docx", b"PK not a Word package");
-    write(r, "sheet.xlsx", b"PK not read yet");
+    write(r, "sheet.numbers", b"PK not read yet");
     write(r, "bad.txt", &[0xff, 0xfe, 0x00, 0x41]);
     write(r, ".hidden.txt", b"never read");
     write(r, "node_modules/pkg/readme.txt", b"never read");
@@ -56,14 +56,14 @@ fn a_folder_is_mapped_chunked_and_searchable() {
             ("bad.txt", "ingest/not-text"),
             ("broken.docx", "ingest/damaged"),
             ("broken.pdf", "ingest/damaged"),
-            ("sheet.xlsx", "ingest/not-read-yet")
+            ("sheet.numbers", "ingest/not-read-yet")
         ]
     );
     assert_eq!(
         report.unreadable[0].why,
         "Couldn't open this file: it is not plain text (UTF-8)."
     );
-    assert_eq!(seen.last(), Some(&(6, 6, "sheet.xlsx".to_string())));
+    assert_eq!(seen.last(), Some(&(6, 6, "sheet.numbers".to_string())));
 
     let docs = documents(&store).expect("documents");
     assert_eq!(docs.len(), 6);
@@ -78,7 +78,8 @@ fn a_folder_is_mapped_chunked_and_searchable() {
         [PageSpan {
             number: 1,
             start: 0,
-            end: text.text.chars().count()
+            end: text.text.chars().count(),
+            name: None,
         }]
     );
     // Every chunk is a verbatim slice of the parsed text at its offsets.
@@ -562,4 +563,85 @@ fn pdfs_are_read_a_span_a_page_and_locked_or_scanned_ones_are_named() {
         .find(|d| d.path == "part-scan.pdf")
         .expect("part");
     assert_eq!(part.state, DocState::ReadInPart);
+}
+
+/// S144: a workbook is read a sheet a page, each page named by its sheet, and a span names its place as
+/// a person cites it: a cell (`'Cost model'!C5`), cells, or a sheet; a PDF's span names its page.
+#[test]
+fn a_workbook_is_read_a_sheet_a_page_and_a_span_names_its_cell() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+    let f = TempDir::new("xlsx-folder").expect("temp");
+    std::fs::copy(samples.join("xlsx/costs.xlsx"), f.path().join("costs.xlsx")).expect("copy");
+    std::fs::copy(samples.join("pdf/terms.pdf"), f.path().join("terms.pdf")).expect("copy");
+    write(f.path(), "note.txt", b"One page of plain text.");
+    let (_t, store) = temp_project("xlsx").expect("project");
+    let report = map_folder(f.path(), &store, |_| {}).expect("map");
+    assert_eq!(report.parsed, 3, "{:?}", report.unreadable);
+
+    let docs = documents(&store).expect("documents");
+    let doc = |path: &str| docs.iter().find(|d| d.path == path).expect(path);
+    let costs = doc("costs.xlsx");
+    assert_eq!(
+        costs.date.as_deref(),
+        Some("2026-03-14"),
+        "its properties' date"
+    );
+    let book = parsed(&store, &costs.id).expect("parsed").expect("text");
+    assert_eq!(
+        book.pages
+            .iter()
+            .map(|p| (p.number, p.name.as_deref()))
+            .collect::<Vec<_>>(),
+        [(1, Some("Cost model")), (2, Some("Rates"))]
+    );
+    let span = |p: &Parsed, quote: &str| {
+        let b = p.text.find(quote).expect(quote);
+        let start = p.text[..b].chars().count();
+        (start, start + quote.chars().count())
+    };
+    let place_of = |p: &Parsed, quote: &str| {
+        let (s, e) = span(p, quote);
+        place(p, s, e)
+    };
+    assert_eq!(
+        place_of(&book, "1525.5").as_deref(),
+        Some("'Cost model'!C5")
+    );
+    assert_eq!(
+        place_of(&book, "Travel | 2").as_deref(),
+        Some("'Cost model'!A3:B3")
+    );
+    assert_eq!(place_of(&book, "Day rate").as_deref(), Some("Rates!A1"));
+    assert_eq!(
+        place_of(&book, "| 3 | Travel | 2 | 1440 | Rail \\| coach |").as_deref(),
+        Some("'Cost model'!A3:E3"),
+        "a whole row names the row"
+    );
+    let whole = &book.text[..book.text.find("\n\n## Rates").expect("two sheets")];
+    assert_eq!(
+        place_of(&book, whole).as_deref(),
+        Some("sheet Cost model"),
+        "a whole sheet names the sheet"
+    );
+    assert_eq!(
+        place_of(&book, "## Rates").as_deref(),
+        Some("sheet Rates"),
+        "a span in no cell names its sheet"
+    );
+    // A figure the model quotes is found exactly, as extraction finds a quote.
+    let hits = search(&store, "1525.5", 5).expect("search");
+    assert!(hits.iter().any(|h| h.chunk.doc_id == costs.id));
+
+    let terms = parsed(&store, &doc("terms.pdf").id)
+        .expect("parsed")
+        .expect("text");
+    assert_eq!(place_of(&terms, "review closes").as_deref(), Some("page 3"));
+    let note = parsed(&store, &doc("note.txt").id)
+        .expect("parsed")
+        .expect("text");
+    assert_eq!(
+        place_of(&note, "plain text"),
+        None,
+        "one page names no place"
+    );
 }

@@ -83,6 +83,10 @@ criteria = "safe-to-deploy"
 version = "0.18.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.atoi_simd]]
+version = "0.18.1"
+criteria = "safe-to-deploy"
+
 [[exemptions.autocfg]]
 version = "1.5.1"
 criteria = "safe-to-deploy"
@@ -125,6 +129,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.cairo-sys-rs]]
 version = "0.18.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.calamine]]
+version = "0.38.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.cargo-platform]]
@@ -199,6 +207,10 @@ criteria = "safe-to-deploy"
 version = "1.1.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.codepage]]
+version = "0.1.3"
+criteria = "safe-to-deploy"
+
 [[exemptions.colorchoice]]
 version = "1.0.5"
 criteria = "safe-to-deploy"
@@ -225,6 +237,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.core-graphics]]
 version = "0.25.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.core_detect]]
+version = "1.0.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.cpufeatures]]
@@ -289,6 +305,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.dary_heap]]
 version = "0.3.9"
+criteria = "safe-to-deploy"
+
+[[exemptions.debug_unsafe]]
+version = "0.1.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.defmt]]
@@ -391,6 +411,10 @@ criteria = "safe-to-deploy"
 version = "1.0.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.encoding_rs]]
+version = "0.8.44"
+criteria = "safe-to-deploy"
+
 [[exemptions.equivalent]]
 version = "1.0.3"
 criteria = "safe-to-deploy"
@@ -409,6 +433,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.fancy-regex]]
 version = "0.14.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.fast-float2]]
+version = "0.2.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.fastrand]]
@@ -849,6 +877,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.muda]]
 version = "0.20.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.multiversion_no_op]]
+version = "1.0.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.ndarray]]
@@ -1921,4 +1953,8 @@ criteria = "safe-to-deploy"
 
 [[exemptions.zmij]]
 version = "1.0.23"
+criteria = "safe-to-deploy"
+
+[[exemptions.zopfli]]
+version = "0.8.4"
 criteria = "safe-to-deploy"

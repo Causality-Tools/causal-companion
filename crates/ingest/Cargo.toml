@@ -23,6 +23,8 @@ mail-parser = "1.0.1"
 # PDFs (S143), chosen on measures over real folders' PDFs. Pinned: its licence has changed three
 # times (GPL, MIT, AGPL, MIT since 2.0.0), so an upgrade re-checks it is still MIT.
 oxidize-pdf = { version = "=5.5.7", default-features = false, features = ["compression"] }
+# Excel workbooks (S144): each sheet's saved values, formulas as their results.
+calamine = { version = "0.38.0", default-features = false }
 
 [dev-dependencies]
 cc-store = { path = "../store", features = ["test-support"] }

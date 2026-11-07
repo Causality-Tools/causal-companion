@@ -610,6 +610,7 @@ mod tests {
                             start: *start,
                             end: *end,
                             snippet: String::new(),
+                            place: None,
                         })
                         .collect(),
                     support: None,

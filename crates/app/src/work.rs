@@ -299,6 +299,23 @@ pub struct Citation {
     pub start: usize,
     pub end: usize,
     pub snippet: String,
+    /// Where the span is, as a person cites it: a workbook's cell (`Costs!C14`) or a PDF's page
+    /// (`page 3`); none in a document of one page (S143, S144).
+    #[serde(default)]
+    pub place: Option<String>,
+}
+
+/// Sets each citation's place from its document's pages, reading each document once.
+pub(crate) fn place_citations(store: &ProjectStore, claims: &mut [CitedClaim]) {
+    let mut docs: BTreeMap<String, Option<cc_ingest::Parsed>> = BTreeMap::new();
+    for c in claims.iter_mut().flat_map(|c| c.citations.iter_mut()) {
+        let parsed = docs
+            .entry(c.doc_id.clone())
+            .or_insert_with(|| cc_ingest::parsed(store, &c.doc_id).ok().flatten());
+        c.place = parsed
+            .as_ref()
+            .and_then(|p| cc_ingest::place(p, c.start, c.end));
+    }
 }
 
 /// A claim that stood, with its sources.
@@ -1086,6 +1103,7 @@ impl App {
                     &chunks_of,
                 )
                 .await?;
+                place_citations(&store, &mut report.claims);
                 save_last_answer(&store, &report)?;
                 Some(report)
             }
@@ -1903,6 +1921,7 @@ pub(crate) fn resolve(
                     start: ev.start,
                     end: ev.end,
                     snippet: ev.snippet,
+                    place: None,
                 });
             }
         }

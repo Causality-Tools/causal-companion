@@ -1756,6 +1756,7 @@ fn two_claims() -> AnswerReport {
         start,
         end,
         snippet: String::new(),
+        place: None,
     };
     AnswerReport {
         run: "ask-1".into(),
@@ -2120,4 +2121,47 @@ fn a_module_the_app_carries_brings_its_kinds_ends_and_guidance_to_a_project() {
         "{}",
         err.entry().next_step
     );
+}
+
+/// S144: each citation of a finished answer names its place: a workbook's cell; none in a document of
+/// one page.
+#[test]
+fn each_citation_names_its_cell_or_page() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+    let f = TempDir::new("cite-places").expect("temp");
+    std::fs::copy(samples.join("xlsx/costs.xlsx"), f.path().join("costs.xlsx")).expect("copy");
+    std::fs::write(f.path().join("plan.md"), "The total cost is agreed.").expect("write");
+    let (_t, store) = cc_store::testing::temp_project("cite-places").expect("project");
+    cc_ingest::map_folder(f.path(), &store, |_| {}).expect("map");
+    let docs = cc_ingest::documents(&store).expect("docs");
+    let cite = |path: &str, quote: &str| {
+        let doc = docs.iter().find(|d| d.path == path).expect(path);
+        let text = cc_ingest::parsed(&store, &doc.id)
+            .expect("parsed")
+            .expect("text")
+            .text;
+        let start = text[..text.find(quote).expect(quote)].chars().count();
+        crate::Citation {
+            number: 1,
+            handle: "E1".into(),
+            doc_id: doc.id.clone(),
+            document: path.into(),
+            start,
+            end: start + quote.chars().count(),
+            snippet: quote.into(),
+            place: None,
+        }
+    };
+    let mut claims = vec![crate::CitedClaim {
+        text: "The total is 1525.5.".into(),
+        citations: vec![cite("costs.xlsx", "1525.5"), cite("plan.md", "total cost")],
+        support: None,
+    }];
+    crate::work::place_citations(&store, &mut claims);
+    let places: Vec<Option<&str>> = claims[0]
+        .citations
+        .iter()
+        .map(|c| c.place.as_deref())
+        .collect();
+    assert_eq!(places, [Some("'Cost model'!C5"), None]);
 }

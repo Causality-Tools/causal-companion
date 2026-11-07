@@ -307,6 +307,11 @@ pub struct CitationView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub found: Option<bool>,
+    /// Where the span is, as a person cites it: a workbook's cell (`Costs!C14`) or a PDF's page
+    /// (`page 3`); absent in a document of one page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub place: Option<String>,
 }
 
 /// One claim of an answer, its sources, and whether the verifier backed it.

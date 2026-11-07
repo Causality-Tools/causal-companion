@@ -172,6 +172,7 @@ pub fn answer_view(
                         snippet: s.snippet,
                         title: Some(s.document),
                         number: Some(count(s.number)),
+                        place: s.place,
                     })
                     .collect(),
                 // Only claims that stood reach the answer; a dropped claim became a caveat. One the

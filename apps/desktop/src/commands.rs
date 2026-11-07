@@ -641,9 +641,14 @@ fn titles(store: &ProjectStore) -> Result<HashMap<String, String>, Failure> {
         .collect())
 }
 
+/// Each document's parsed text, read once, for naming where its spans are.
+type ParsedDocs = HashMap<String, Option<cc_ingest::Parsed>>;
+
 fn citations(
+    store: &ProjectStore,
     graph: &Graph<'_>,
     titles: &HashMap<String, String>,
+    docs: &mut ParsedDocs,
     ids: &[String],
 ) -> Result<Vec<CitationView>, Failure> {
     if ids.is_empty() {
@@ -653,14 +658,22 @@ fn citations(
         .evidence(&EvidenceOf::Ids(ids.to_vec()))
         .map_err(fail)?
         .into_iter()
-        .map(|e| CitationView {
-            title: titles.get(&e.doc_id).cloned(),
-            doc: e.doc_id,
-            start: u32::try_from(e.start).unwrap_or(u32::MAX),
-            end: u32::try_from(e.end).unwrap_or(u32::MAX),
-            snippet: e.snippet,
-            number: None,
-            found: None,
+        .map(|e| {
+            let parsed = docs
+                .entry(e.doc_id.clone())
+                .or_insert_with(|| cc_ingest::parsed(store, &e.doc_id).ok().flatten());
+            CitationView {
+                title: titles.get(&e.doc_id).cloned(),
+                place: parsed
+                    .as_ref()
+                    .and_then(|p| cc_ingest::place(p, e.start, e.end)),
+                doc: e.doc_id,
+                start: u32::try_from(e.start).unwrap_or(u32::MAX),
+                end: u32::try_from(e.end).unwrap_or(u32::MAX),
+                snippet: e.snippet,
+                number: None,
+                found: None,
+            }
         })
         .collect())
 }
@@ -678,6 +691,7 @@ pub async fn graph_slice(
         let store = open(reader, &project)?;
         let graph = Graph::new(&store).map_err(fail)?;
         let titles = titles(&store)?;
+        let mut docs = ParsedDocs::new();
         let limit = limit.clamp(1, MAX_SLICE) as usize;
         let picked = match &around {
             Some(id) => {
@@ -707,7 +721,7 @@ pub async fn graph_slice(
         let mut edges: BTreeMap<String, GraphEdgeView> = BTreeMap::new();
         for e in graph.edges_among(&ids).map_err(fail)? {
             let id = format!("{}|{}|{}", e.from, e.kind, e.to);
-            let evidence = citations(&graph, &titles, &e.evidence_ids)?;
+            let evidence = citations(&store, &graph, &titles, &mut docs, &e.evidence_ids)?;
             edges.insert(
                 id.clone(),
                 GraphEdgeView {

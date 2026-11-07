@@ -1407,12 +1407,15 @@ fn answer_words(a: &AnswerReport) -> String {
             } else {
                 ""
             };
+            // A workbook's cell or a PDF's page, as a person cites it; else the characters (S144).
+            let place = c
+                .place
+                .clone()
+                .unwrap_or_else(|| format!("characters {}-{}", c.start, c.end));
             s.push_str(&format!(
-                "[{}] {}, characters {}-{}{found}: \"{}\"\n",
+                "[{}] {}, {place}{found}: \"{}\"\n",
                 c.number,
                 c.document,
-                c.start,
-                c.end,
                 c.snippet.split_whitespace().collect::<Vec<_>>().join(" ")
             ));
         }

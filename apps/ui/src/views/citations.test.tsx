@@ -33,6 +33,15 @@ describe("citations as the core numbers and names them", () => {
     expect(screen.queryByText(/d41c/)).toBeNull();
   });
 
+  it("names a workbook's cell and a PDF's page where the core gives a place", () => {
+    const cell: CitationView = { doc: "x1", start: 140, end: 146, snippet: "1525.5", title: "costs.xlsx", number: 1, place: "'Cost model'!C5" };
+    const page: CitationView = { doc: "p1", start: 120, end: 160, snippet: "The review closes", title: "terms.pdf", number: 2, place: "page 3" };
+    const placed: AnswerView = { ...answer, claims: [{ text: "The total is 1525.5, due by the review.", citations: [cell, page], supported: true }] };
+    render(<HowMade answer={placed} frames={[]} onOpenCitation={vi.fn()} onAskAgainInFull={vi.fn()} />);
+    expect(screen.getByText("[1] costs.xlsx, 'Cost model'!C5")).toBeTruthy();
+    expect(screen.getByText("[2] terms.pdf, page 3")).toBeTruthy();
+  });
+
   it("titles the sources in How this answer was made", () => {
     render(<HowMade answer={answer} frames={[]} onOpenCitation={vi.fn()} onAskAgainInFull={vi.fn()} />);
     expect(screen.getAllByText("[1] board/minutes-14-march.md, characters 412 to 530")).toHaveLength(2);

@@ -170,6 +170,11 @@ export type CitationView_Deserialize = {
 	 *  shown it (ADR 0076).
 	 */
 	found?: boolean | null,
+	/**
+	 *  Where the span is, as a person cites it: a workbook's cell (`Costs!C14`) or a PDF's page
+	 *  (`page 3`); absent in a document of one page.
+	 */
+	place?: string | null,
 };
 
 /**  One source of a claim: the document and span it rests on, with the snippet. */
@@ -188,6 +193,11 @@ export type CitationView_Serialize = {
 	 *  shown it (ADR 0076).
 	 */
 	found?: boolean,
+	/**
+	 *  Where the span is, as a person cites it: a workbook's cell (`Costs!C14`) or a PDF's page
+	 *  (`page 3`); absent in a document of one page.
+	 */
+	place?: string,
 };
 
 /**  One claim of an answer, its sources, and whether the verifier backed it. */

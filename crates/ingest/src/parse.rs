@@ -24,7 +24,7 @@ pub(crate) struct ParseOut {
 pub(crate) fn reads(kind: &str) -> bool {
     matches!(
         kind,
-        "txt" | "text" | "md" | "markdown" | "log" | "docx" | "eml" | "pdf"
+        "txt" | "text" | "md" | "markdown" | "log" | "docx" | "eml" | "pdf" | "xlsx" | "xlsm"
     )
 }
 
@@ -65,7 +65,9 @@ pub(crate) fn parse_with_limit(
 
 fn parse(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, FileProblem> {
     // An email's header is its date; an Office file's or a PDF's properties are only when its text
-    // states none. A PDF reads only the pages under the cap, and counts them all.
+    // states none. A PDF or a workbook reads only the pages under the cap, and counts them all; a
+    // workbook's pages are its sheets, by name.
+    let mut names: Vec<Option<String>> = Vec::new();
     let (pages, total_pages, date_hint, properties, mut in_part) = match kind {
         "docx" => (
             vec![docx(bytes)?],
@@ -83,6 +85,13 @@ fn parse(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, FileProblem>
             let no_text = (!pdf.no_text.is_empty())
                 .then_some(FileProblem::PagesNeedOcr { pages: pdf.no_text });
             (pdf.pages, pdf.total, None, pdf.date, no_text)
+        }
+        "xlsx" | "xlsm" => {
+            let (sheets, total) = crate::sheet::read(bytes, caps.max_pages)?;
+            let (sheet_names, texts): (Vec<_>, Vec<_>) =
+                sheets.into_iter().map(|s| (Some(s.name), s.text)).unzip();
+            names = sheet_names;
+            (texts, total, None, cc_office::office_date(bytes), None)
         }
         _ => {
             let text = std::str::from_utf8(bytes).map_err(|_| FileProblem::NotText)?;
@@ -119,6 +128,7 @@ fn parse(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, FileProblem>
             number: u32::try_from(i + 1).unwrap_or(u32::MAX),
             start: at,
             end: at + n,
+            name: names.get(i).cloned().flatten(),
         });
         text.push_str(&page);
         at += n;
