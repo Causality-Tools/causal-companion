@@ -1437,8 +1437,9 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
     let (material, started) = app
         .ask_material(
             &store,
-            "Who decided to postpone the opening?",
             &crate::work::ReadWhole::default(),
+            &app.fused_passages(&store, "Who decided to postpone the opening?", 5)
+                .expect("search"),
         )
         .expect("material");
     assert_eq!((started.summaries, started.passages), (0, 5));
@@ -1471,8 +1472,9 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
     let (material, started) = app
         .ask_material(
             &store,
-            "Who decided to postpone the opening?",
             &crate::work::ReadWhole::default(),
+            &app.fused_passages(&store, "Who decided to postpone the opening?", 5)
+                .expect("search"),
         )
         .expect("material");
     assert_eq!((started.summaries, started.sentences), (11, 11));
@@ -1544,7 +1546,10 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
         .await
         .expect("whole");
     assert_eq!(whole.docs.len(), crate::work::WHOLE_MAX);
-    let (material, started) = app.ask_material(&store, q, &whole).expect("material");
+    let passages = app.fused_passages(&store, q, 5).expect("search");
+    let (material, started) = app
+        .ask_material(&store, &whole, &passages)
+        .expect("material");
     assert_eq!(started.whole.len(), crate::work::WHOLE_MAX);
     let first = &started.whole[0];
     let doc = &whole.docs[0].0;
@@ -1580,4 +1585,103 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
         "{}",
         sent["state"]
     );
+}
+
+// ---- S136 System One reorders search ----
+
+fn hit(id: &str) -> cc_ingest::ChunkHit {
+    cc_ingest::ChunkHit {
+        chunk: cc_ingest::Chunk {
+            id: id.into(),
+            doc_id: "d".into(),
+            start: 0,
+            end: 1,
+            text: format!("passage {id}"),
+        },
+        snippet: String::new(),
+        rank: 0.0,
+    }
+}
+
+#[test]
+fn search_is_reordered_by_system_one_s_scores_and_the_rest_keep_their_order() {
+    let ids = |h: Vec<cc_ingest::ChunkHit>| h.into_iter().map(|h| h.chunk.id).collect::<Vec<_>>();
+    let hits = vec![hit("a"), hit("b"), hit("c"), hit("d")];
+    assert_eq!(
+        ids(crate::work::by_scores(hits.clone(), &[0.1, 0.9, 0.5])),
+        ["b", "c", "a", "d"]
+    );
+    assert_eq!(
+        ids(crate::work::by_scores(hits.clone(), &[0.5, 0.5])),
+        ["a", "b", "c", "d"],
+        "equal scores keep search's order"
+    );
+    assert_eq!(
+        ids(cc_tools::ordered(hits, &["c".into(), "a".into()])),
+        ["c", "a", "b", "d"]
+    );
+    let mut started = crate::work::StartedFrom {
+        passages: 5,
+        reranked: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        started.words().as_deref(),
+        Some("Started from 5 passages search found for the question, reordered by System One.")
+    );
+    started.reranked = false;
+    started.rerank_note = Some("Search's own order: why.".into());
+    assert_eq!(
+        started.words().as_deref(),
+        Some("Started from 5 passages search found for the question. Search's own order: why.")
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn without_system_one_search_keeps_its_own_order_and_says_why() {
+    let hits = vec![hit("a"), hit("b")];
+    let (out, note) = crate::work::rerank(None, "q", hits).await;
+    assert_eq!(out.len(), 2);
+    assert_eq!(
+        note.as_deref(),
+        Some(
+            "Search's own order: no host trusted with this project serves pplx-decider-flash, the app's System One model."
+        )
+    );
+    // A System One that answers every passage reorders them, and is asked the measured question.
+    let s1 = system_one_host(
+        "pplx-decider-flash:4b",
+        serde_json::json!({"answers": {"type": "noul", "noul": 0.7}}),
+    )
+    .await;
+    let client = cc_models::OllamaClient::new(
+        cc_egress::Gateway::new(
+            cc_egress::EgressConfig {
+                model_hosts: vec![cc_egress::HostPort::from_url(&s1.url()).unwrap()],
+                ..cc_egress::EgressConfig::default()
+            },
+            cc_egress::OutboundLog::memory().0,
+        )
+        .unwrap(),
+        cc_models::HostConfig {
+            id: "s1".into(),
+            base_url: s1.url(),
+            trusted_for_private: true,
+            api_key: None,
+        },
+    );
+    let model = cc_models::OllamaSystemOne::new(client, "pplx-decider-flash:4b");
+    let (out, note) = crate::work::rerank(Some(&model), "Who?", vec![hit("a"), hit("b")]).await;
+    assert_eq!((out.len(), note), (2, None));
+    let sent = s1
+        .requests()
+        .into_iter()
+        .find(|r| r.path == "/v1/systemone")
+        .expect("asked")
+        .json();
+    assert_eq!(
+        sent["questions"]["answers"]["instructions"],
+        crate::work::RERANK_QUESTION
+    );
+    assert_eq!(sent["state"], "Question: Who?\n\nPassage:\npassage a");
 }

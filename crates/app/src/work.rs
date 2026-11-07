@@ -962,7 +962,20 @@ impl App {
                 usize::try_from(input.limits.read_chars).unwrap_or(usize::MAX),
             )
             .await?;
-        let (material, started) = self.ask_material(&store, question, &whole)?;
+        // Search's first passages, reordered by System One (S136).
+        let s1 = routes.system_one().and_then(|r| {
+            r.client.ollama().map(|c| {
+                OllamaSystemOne::new(
+                    c.clone().for_project(Some(project.id.clone())),
+                    r.model.clone(),
+                )
+            })
+        });
+        let found = self.fused_passages(&store, question, RERANK_DEPTH)?;
+        let (passages, rerank_note) = rerank(s1.as_ref(), question, found).await;
+        let (material, mut started) = self.ask_material(&store, &whole, &passages)?;
+        started.reranked = rerank_note.is_none();
+        started.rerank_note = rerank_note;
         // What the map does not hold yet, said beside the answer (S046).
         let unmapped = not_yet_mapped(&store)?;
         input.material = material;
@@ -1299,6 +1312,9 @@ pub(crate) struct StartedFrom {
     /// What was read whole, and why not more (S126).
     pub whole: Vec<String>,
     pub whole_note: Option<String>,
+    /// Whether System One reordered search's passages, or why not (S136).
+    pub reranked: bool,
+    pub rerank_note: Option<String>,
 }
 
 impl StartedFrom {
@@ -1318,8 +1334,9 @@ impl StartedFrom {
         let words = match (self.summaries, self.passages) {
             (0, 0) => None,
             (0, p) => Some(format!(
-                "Started from {} search found for the question.",
-                n(p, "passage", "passages")
+                "Started from {} search found for the question{}.",
+                n(p, "passage", "passages"),
+                self.reordered()
             )),
             (d, 0) => Some(format!(
                 "Started from the summaries of {} ({}).",
@@ -1327,10 +1344,11 @@ impl StartedFrom {
                 n(self.sentences, "sentence", "sentences")
             )),
             (d, p) => Some(format!(
-                "Started from the summaries of {} ({}) and {} search found for the question.",
+                "Started from the summaries of {} ({}) and {} search found for the question{}.",
                 n(d, "document", "documents"),
                 n(self.sentences, "sentence", "sentences"),
-                n(p, "passage", "passages")
+                n(p, "passage", "passages"),
+                self.reordered()
             )),
         };
         words.map(|w| {
@@ -1348,9 +1366,111 @@ impl StartedFrom {
                 w.push(' ');
                 w.push_str(note);
             }
+            if let Some(note) = self.rerank_note.as_ref().filter(|_| self.passages > 0) {
+                w.push(' ');
+                w.push_str(note);
+            }
             w
         })
     }
+
+    fn reordered(&self) -> &'static str {
+        if self.reranked {
+            ", reordered by System One"
+        } else {
+            ""
+        }
+    }
+}
+
+/// What System One is asked of each passage search finds, to reorder them (S136). Asked so,
+/// pplx-decider-flash lifted the judged set's MRR@10 from 0.349 (search's own order) to 0.664.
+pub const RERANK_QUESTION: &str =
+    "Does this passage answer the question, or hold the fact the question asks for?";
+
+/// How many of search's first passages System One reorders (an `assumption`): on the 17 judged
+/// searches the top 30 did as well as all 50 (MRR@10 0.664), the top 20 a little worse (0.654).
+pub const RERANK_DEPTH: usize = 30;
+
+/// How many System One calls go at once: on this Mac's Ollama 8 halved the time of one at a time,
+/// 50 passages in 6 s, and 16 did no better.
+pub const RERANK_AT_ONCE: usize = 8;
+
+/// Search's first [`RERANK_DEPTH`] passages reordered by System One's yes to [`RERANK_QUESTION`],
+/// the rest after them in search's order (S136). With no System One, or when it fails, search's own
+/// order, and why in plain words.
+pub(crate) async fn rerank(
+    s1: Option<&OllamaSystemOne>,
+    question: &str,
+    hits: Vec<cc_ingest::ChunkHit>,
+) -> (Vec<cc_ingest::ChunkHit>, Option<String>) {
+    let Some(s1) = s1 else {
+        return (
+            hits,
+            Some(format!(
+                "Search's own order: no host trusted with this project serves {SYSTEM_ONE_MODEL}, the app's System One model."
+            )),
+        );
+    };
+    let qs: BTreeMap<String, cc_models::Question> = [(
+        "answers".to_string(),
+        cc_models::Question::Noul {
+            instructions: RERANK_QUESTION.to_string(),
+        },
+    )]
+    .into_iter()
+    .collect();
+    let depth = hits.len().min(RERANK_DEPTH);
+    let states: Vec<String> = hits[..depth]
+        .iter()
+        .map(|h| format!("Question: {question}\n\nPassage:\n{}", h.chunk.text))
+        .collect();
+    let scores: Vec<std::result::Result<f64, String>> = futures_util::stream::iter(states)
+        .map(|state| {
+            let (s1, qs) = (s1.clone(), qs.clone());
+            async move {
+                match s1.decide(&state, &qs).await {
+                    Ok(a) => match a.get("answers") {
+                        Some(Answer::Noul { yes, .. }) => Ok(*yes),
+                        // Too long for the model: kept, at the back of the reordered head.
+                        Some(Answer::TooLong) => Ok(-1.0),
+                        _ => Err("it gave no yes-or-no answer".to_string()),
+                    },
+                    Err(e) => Err(e.entry().message),
+                }
+            }
+        })
+        .buffered(RERANK_AT_ONCE)
+        .collect()
+        .await;
+    if let Some(Err(why)) = scores.iter().find(|s| s.is_err()) {
+        return (
+            hits,
+            Some(format!(
+                "Search's own order: System One could not be asked ({}).",
+                why.trim_end_matches('.')
+            )),
+        );
+    }
+    let scores: Vec<f64> = scores.into_iter().map(|s| s.unwrap_or(-1.0)).collect();
+    (by_scores(hits, &scores), None)
+}
+
+/// The first `scores.len()` hits by score, best first (equal scores keep their order), then the rest
+/// in their own order.
+pub(crate) fn by_scores(
+    hits: Vec<cc_ingest::ChunkHit>,
+    scores: &[f64],
+) -> Vec<cc_ingest::ChunkHit> {
+    let depth = scores.len().min(hits.len());
+    let mut hits = hits.into_iter();
+    let mut head: Vec<(f64, cc_ingest::ChunkHit)> = scores
+        .iter()
+        .copied()
+        .zip(hits.by_ref().take(depth))
+        .collect();
+    head.sort_by(|a, b| b.0.total_cmp(&a.0));
+    head.into_iter().map(|(_, h)| h).chain(hits).collect()
 }
 
 /// What System One is asked of each document's summary, to choose what a question reads whole (S126).
@@ -1544,11 +1664,28 @@ impl App {
     /// of the passage it rests on, so a claim citing it cites that passage; then the documents chosen
     /// to be read whole, passage by passage (S126); then the passages that full-text and meaning
     /// search find for the question.
-    pub(crate) fn ask_material(
+    /// Search's first passages for a question, by words and meaning fused, `limit` of them.
+    pub(crate) fn fused_passages(
         &self,
         store: &ProjectStore,
         question: &str,
+        limit: usize,
+    ) -> Result<Vec<cc_ingest::ChunkHit>> {
+        let (embedding, models) = self.embedding();
+        let vector = crate::embedding::query_vector(&embedding, &models, question);
+        Ok(cc_ingest::search_hybrid(
+            store,
+            question,
+            limit,
+            vector.as_ref().map(|(m, v)| (m.as_str(), v.as_slice())),
+        )?)
+    }
+
+    pub(crate) fn ask_material(
+        &self,
+        store: &ProjectStore,
         whole: &ReadWhole,
+        passages: &[cc_ingest::ChunkHit],
     ) -> Result<(Vec<cc_core::Material>, StartedFrom)> {
         let docs = cc_ingest::documents(store)?;
         let paths: BTreeMap<String, String> = docs
@@ -1637,15 +1774,7 @@ impl App {
             started.whole.push(p.clone());
         }
         started.whole_note = whole.note.clone();
-        let (embedding, models) = self.embedding();
-        let vector = crate::embedding::query_vector(&embedding, &models, question);
-        let hits = cc_ingest::search_hybrid(
-            store,
-            question,
-            ASK_PASSAGES,
-            vector.as_ref().map(|(m, v)| (m.as_str(), v.as_slice())),
-        )?;
-        for h in hits {
+        for h in passages.iter().take(ASK_PASSAGES).cloned() {
             let key = span(&h.chunk.doc_id, h.chunk.start, h.chunk.end);
             if material.iter().any(|m| m.key == key) {
                 continue;
@@ -1845,15 +1974,42 @@ impl Performer for AppPerformer {
         }
         let (embedding, models) = &self.embedding;
         let meaning = |q: &str| crate::embedding::query_vector(embedding, models, q);
-        self.with_store(|store| cc_tools::dispatch_with(store, book, &call, Some(&meaning)))
-            .map_err(|e| {
-                let entry = e.entry();
-                Failure {
-                    problem: entry.problem.to_string(),
-                    message: e.correction(),
-                    next_step: entry.next_step,
+        // A search's first passages are reordered by System One before it is shown (S136); with none,
+        // or when it fails, search's own order stands.
+        let order = match (call.name.as_str(), call.args["query"].as_str()) {
+            ("search_project", Some(q)) if !q.trim().is_empty() => {
+                let vector = meaning(q);
+                let found = self.with_store(|store| {
+                    cc_ingest::search_hybrid(
+                        store,
+                        q,
+                        RERANK_DEPTH,
+                        vector.as_ref().map(|(m, v)| (m.as_str(), v.as_slice())),
+                    )
+                });
+                match found {
+                    Ok(hits) => match rerank(self.system_one.as_ref(), q, hits).await {
+                        (hits, None) => {
+                            Some(hits.into_iter().map(|h| h.chunk.id).collect::<Vec<_>>())
+                        }
+                        (_, Some(_)) => None,
+                    },
+                    Err(_) => None,
                 }
-            })
+            }
+            _ => None,
+        };
+        self.with_store(|store| {
+            cc_tools::dispatch_ordered(store, book, &call, Some(&meaning), order.as_deref())
+        })
+        .map_err(|e| {
+            let entry = e.entry();
+            Failure {
+                problem: entry.problem.to_string(),
+                message: e.correction(),
+                next_step: entry.next_step,
+            }
+        })
     }
 
     /// A System One choice (the route step's, today) through the decision model; with none, absent.

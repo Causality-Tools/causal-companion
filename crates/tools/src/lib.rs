@@ -12,7 +12,10 @@
 mod read;
 mod schema;
 
-pub use read::{Meaning, READ_TOOLS, dispatch, dispatch_with, read_tool_set, read_tools};
+pub use read::{
+    Meaning, READ_TOOLS, dispatch, dispatch_ordered, dispatch_with, ordered, read_tool_set,
+    read_tools,
+};
 
 use cc_catalogue::{Catalogued, Entry};
 use serde::{Deserialize, Serialize};

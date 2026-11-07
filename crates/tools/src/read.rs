@@ -220,12 +220,25 @@ pub fn dispatch_with(
     call: &ToolCall,
     meaning: Option<Meaning<'_>>,
 ) -> Result<ToolOutput, ToolError> {
+    dispatch_ordered(store, book, call, meaning, None)
+}
+
+/// As [`dispatch_with`], with `order`: the chunk ids System One reordered `search_project`'s first
+/// results into, best first; they lead, and the rest follow in search's own order (S136).
+pub fn dispatch_ordered(
+    store: &ProjectStore,
+    book: &HandleBook,
+    call: &ToolCall,
+    meaning: Option<Meaning<'_>>,
+    order: Option<&[String]>,
+) -> Result<ToolOutput, ToolError> {
     checked_set().check(call)?;
     let cx = Cx {
         store,
         book,
         call,
         meaning,
+        order,
     };
     match call.name.as_str() {
         "resolve" => cx.resolve(),
@@ -482,6 +495,7 @@ struct Cx<'a> {
     book: &'a HandleBook,
     call: &'a ToolCall,
     meaning: Option<Meaning<'a>>,
+    order: Option<&'a [String]>,
 }
 
 type Out = Result<ToolOutput, ToolError>;
@@ -1158,6 +1172,10 @@ impl<'a> Cx<'a> {
                 )),
             );
         }
+        let hits = match self.order {
+            Some(order) => ordered(hits, order),
+            None => hits,
+        };
         let mut docs = Docs::new(self.store).map_err(|e| self.fail(&e))?;
         let lead = if hits.len() == GATHER {
             "At least "
@@ -1200,6 +1218,15 @@ impl<'a> Cx<'a> {
         ));
         self.paged(refs, Some(header), lines)
     }
+}
+
+/// The hits `order` names first, in its order, then the rest in their own.
+pub fn ordered(hits: Vec<cc_ingest::ChunkHit>, order: &[String]) -> Vec<cc_ingest::ChunkHit> {
+    let (mut first, rest): (Vec<_>, Vec<_>) =
+        hits.into_iter().partition(|h| order.contains(&h.chunk.id));
+    first.sort_by_key(|h| order.iter().position(|id| id == &h.chunk.id));
+    first.extend(rest);
+    first
 }
 
 /// `{n} "Name" (TYPE)`, and its date when it has one.
