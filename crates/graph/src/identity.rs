@@ -31,6 +31,56 @@ pub struct Unsure {
 pub struct IdentityReport {
     pub linked: Vec<SameAs>,
     pub unsure: Vec<Unsure>,
+    /// `WEBSITE_OF` links from a web address to the organisation its name gives (S138).
+    pub websites: usize,
+}
+
+/// Whether a name is a web address: one word with a dot, ending in a label of letters ("adappt.ai",
+/// "www.example.org"). A web address is never the same thing as its owner (S138).
+pub fn is_web_address(name: &str) -> bool {
+    let n = name.trim().trim_end_matches('/').to_lowercase();
+    let n = n
+        .strip_prefix("https://")
+        .or_else(|| n.strip_prefix("http://"))
+        .unwrap_or(&n);
+    !n.contains(char::is_whitespace)
+        && n.contains('.')
+        && n.rsplit('.').next().is_some_and(|tld| {
+            (2..=12).contains(&tld.len()) && tld.chars().all(|c| c.is_ascii_alphabetic())
+        })
+        && n.split('.').all(|l| !l.is_empty())
+}
+
+/// The names of the owner a web address gives, normalised: "www.adappt.ai" gives "adappt" and
+/// "adappt ai"; "causality.tools" gives "causality" and "causality tools".
+fn address_owner_names(name: &str) -> Vec<String> {
+    let n = name.trim().trim_end_matches('/').to_lowercase();
+    let n = n
+        .strip_prefix("https://")
+        .or_else(|| n.strip_prefix("http://"))
+        .unwrap_or(&n)
+        .to_string();
+    let n = n.strip_prefix("www.").unwrap_or(&n).to_string();
+    let labels: Vec<&str> = n.split('.').collect();
+    let mut out = vec![normalise(&labels.join(" "))];
+    if labels.len() >= 2 {
+        out.push(normalise(&labels[..labels.len() - 1].join(" ")));
+    }
+    out.dedup();
+    out
+}
+
+/// Whether one organisation's name holds the other's whole name and more ("WHO Global TB Programme" and
+/// "WHO"): a part of it, not the same body (S138).
+fn names_a_part(a: &str, b: &str) -> bool {
+    let (wa, wb): (Vec<String>, Vec<String>) = (
+        normalise(a).split(' ').map(str::to_string).collect(),
+        normalise(b).split(' ').map(str::to_string).collect(),
+    );
+    let holds = |long: &[String], short: &[String]| {
+        long.len() > short.len() && long.windows(short.len()).any(|w| w == short)
+    };
+    !wa.is_empty() && !wb.is_empty() && (holds(&wa, &wb) || holds(&wb, &wa))
 }
 
 const HONORIFICS: &[&str] = &[
@@ -215,6 +265,10 @@ impl Graph<'_> {
             .iter()
             .map(|n| ((n.kind.clone(), name_key(&n.name)), n.id.clone()))
             .collect();
+        let name_of: BTreeMap<NodeId, String> = nodes
+            .iter()
+            .map(|n| (n.id.clone(), n.name.clone()))
+            .collect();
         for r in self.store.db().rows(
             "SELECT a.node_id, a.alias, a.norm_alias, n.type, n.name FROM graph_alias a
              JOIN graph_node n ON n.id = a.node_id ORDER BY a.node_id, a.norm_alias",
@@ -224,6 +278,15 @@ impl Graph<'_> {
             if let Some(other) = by_norm.get(&(r.text(3)?.to_string(), r.text(2)?.to_string()))
                 && *other != owner
             {
+                // Never across a web address and a name, a part-of, or a name that holds the other's
+                // and more: those are parts or properties of a thing, not the thing (S138).
+                let (a, b) = (r.text(4)?, name_of.get(other).map_or("", String::as_str));
+                if is_web_address(a) != is_web_address(b)
+                    || names_a_part(a, b)
+                    || self.part_of_between(&owner, other)?
+                {
+                    continue;
+                }
                 let evidence = self.node_evidence(&owner)?;
                 proposals.push((
                     other.clone(),
@@ -285,7 +348,8 @@ impl Graph<'_> {
         for (i, a) in orgs.iter().enumerate() {
             for b in &orgs[i + 1..] {
                 let (ca, cb) = (org_core(&a.name), org_core(&b.name));
-                if !ca.is_empty() && ca == cb {
+                if !ca.is_empty() && ca == cb && is_web_address(&a.name) == is_web_address(&b.name)
+                {
                     proposals.push((
                         a.id.clone(),
                         b.id.clone(),
@@ -322,7 +386,50 @@ impl Graph<'_> {
             })?;
             report.linked.push(SameAs { from, to, reason });
         }
+
+        // A web address belongs to the organisation its name gives: a WEBSITE_OF link, never SAME_AS.
+        if self.ontology.allows_edge("WEBSITE_OF") {
+            let owners: Vec<&Node> = nodes
+                .iter()
+                .filter(|n| n.kind == "ORGANISATION" && !is_web_address(&n.name))
+                .collect();
+            for site in nodes.iter().filter(|n| is_web_address(&n.name)) {
+                let names = address_owner_names(&site.name);
+                for owner in owners.iter().filter(|o| names.contains(&org_core(&o.name))) {
+                    if site.id == owner.id
+                        || self.edge(&site.id, "WEBSITE_OF", &owner.id)?.is_some()
+                    {
+                        continue;
+                    }
+                    self.add_edge(NewEdge {
+                        from: site.id.clone(),
+                        kind: "WEBSITE_OF".into(),
+                        to: owner.id.clone(),
+                        reason: Reason::new(format!(
+                            "\"{}\" is a web address in {}'s name",
+                            site.name, owner.name
+                        ))?,
+                        deterministic: true,
+                        evidence: Vec::new(),
+                    })?;
+                    report.websites += 1;
+                }
+            }
+        }
         Ok(report)
+    }
+
+    /// Whether a PART_OF link joins two things, either way.
+    fn part_of_between(&self, a: &NodeId, b: &NodeId) -> Result<bool> {
+        Ok(!self
+            .store
+            .db()
+            .rows(
+                "SELECT 1 FROM graph_edge WHERE type = 'PART_OF'
+                 AND ((from_id = ?1 AND to_id = ?2) OR (from_id = ?2 AND to_id = ?1)) LIMIT 1",
+                &[a.as_str().into(), b.as_str().into()],
+            )?
+            .is_empty())
     }
 
     fn node_evidence(&self, id: &NodeId) -> Result<Vec<NewEvidence>> {

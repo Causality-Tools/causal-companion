@@ -34,6 +34,8 @@ pub const BASE_EDGES: &[&str] = &[
     "INVOLVES_AMOUNT",
     "MENTIONED_IN",
     "SAME_AS",
+    // A web address and the organisation or product it belongs to (S138): never the same thing.
+    "WEBSITE_OF",
 ];
 
 /// Why an overlay could not join the ontology.

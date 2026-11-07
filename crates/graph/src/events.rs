@@ -22,6 +22,10 @@ events, and so are an event and its cause or its outcome.";
 
 /// The confidence a "same" judgement needs before the pair is joined.
 pub const DEFAULT_LINE: f64 = 0.8;
+
+/// At or above this, System One's "different" stands and the chat model is not asked (S138, an
+/// `assumption`, not yet calibrated on pplx-decider-flash).
+pub const DIFFERENT_LINE: f64 = 0.6;
 /// The most pairs one pass puts to the judge.
 pub const DEFAULT_PAIR_CAP: usize = 30;
 /// The most pairs one run judges, over all its passes: passes go on until no unjudged candidate is
@@ -297,6 +301,11 @@ impl Graph<'_> {
                 let first = system_one(q, a, b).await.ok().map(clamped);
                 match first {
                     Some(s) if s.confidence >= line => Ok((s, DecidedBy::SystemOne)),
+                    // A "different" System One is fairly sure of stands: the chat model joined about
+                    // 9 of 28 pairs wrongly, most of them over System One's "different" (S138).
+                    Some(s) if !s.same && s.confidence >= DIFFERENT_LINE => {
+                        Ok((s, DecidedBy::SystemOne))
+                    }
                     s => chat(q, a, b)
                         .await
                         .map(|c| (c, DecidedBy::ChatModel { system_one: s })),

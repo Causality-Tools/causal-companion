@@ -953,3 +953,102 @@ fn a_new_reading_takes_back_what_only_the_old_one_wrote() {
         .expect("n");
     assert_eq!(left, 0, "evidence nothing cites is gone");
 }
+
+// ---- S138 one thing, one identity ----
+
+#[test]
+fn a_web_address_is_never_its_owner_and_is_linked_as_its_website() {
+    assert!(identity::is_web_address("adappt.ai"));
+    assert!(identity::is_web_address("www.example.org"));
+    assert!(identity::is_web_address("https://causality.tools/"));
+    for not in ["Adappt", "v2.5", "e.g.", "Dr. Smith", "U.S."] {
+        assert!(!identity::is_web_address(not), "{not}");
+    }
+    let (_t, s) = project("websites");
+    let g = Graph::new(&s).expect("graph");
+    let org = g
+        .add_node(
+            NewNode::new("ORGANISATION", "Acme Ltd")
+                .with_alias("acme.io")
+                .with_evidence(ev("d", 0, "Acme Ltd")),
+        )
+        .expect("org");
+    let site = g
+        .add_node(NewNode::new("ORGANISATION", "acme.io").with_evidence(ev("d", 20, "acme.io")))
+        .expect("site");
+    let r = g.link_identities().expect("linked");
+    assert!(
+        !g.identity(&org).expect("identity").contains(&site),
+        "never the same thing, even given as another name"
+    );
+    assert_eq!(r.websites, 1);
+    assert!(g.edge(&site, "WEBSITE_OF", &org).expect("edge").is_some());
+    // A second pass adds nothing again.
+    assert_eq!(g.link_identities().expect("again").websites, 0);
+}
+
+#[test]
+fn a_part_of_a_body_is_never_joined_to_it_by_another_name() {
+    let (_t, s) = project("parts");
+    let g = Graph::new(&s).expect("graph");
+    let who = g
+        .add_node(NewNode::new("ORGANISATION", "WHO").with_evidence(ev("d", 0, "WHO")))
+        .expect("who");
+    // The source calls a programme of WHO "WHO" too.
+    let tb = g
+        .add_node(
+            NewNode::new("ORGANISATION", "WHO Global TB Programme")
+                .with_alias("WHO")
+                .with_evidence(ev("d", 10, "WHO Global TB Programme")),
+        )
+        .expect("tb");
+    // And a network linked to WHO as part of it, also called "WHO".
+    let goarn = g
+        .add_node(
+            NewNode::new("ORGANISATION", "GOARN")
+                .with_alias("WHO")
+                .with_evidence(ev("d", 40, "GOARN")),
+        )
+        .expect("goarn");
+    g.add_edge(edge(
+        &goarn,
+        "PART_OF",
+        &who,
+        "a WHO network",
+        vec![ev("d", 40, "GOARN")],
+    ))
+    .expect("part of");
+    g.link_identities().expect("linked");
+    let class = g.identity(&who).expect("identity");
+    assert!(!class.contains(&tb), "its name holds WHO's and more");
+    assert!(!class.contains(&goarn), "a part of it");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn system_one_s_fairly_sure_different_stands_without_the_chat_model() {
+    let (_t, s) = project("events-different");
+    let g = Graph::new(&s).expect("graph");
+    tellings(&g);
+    let chat_calls = std::cell::Cell::new(0);
+    let different =
+        async |_: &str, _: &str, _: &str| -> std::result::Result<Judgement, cc_catalogue::Entry> {
+            Ok(Judgement {
+                same: false,
+                confidence: DIFFERENT_LINE,
+            })
+        };
+    let chat =
+        async |_: &str, _: &str, _: &str| -> std::result::Result<Judgement, cc_catalogue::Entry> {
+            chat_calls.set(chat_calls.get() + 1);
+            Ok(Judgement {
+                same: true,
+                confidence: 0.95,
+            })
+        };
+    let r = g
+        .join_events_mixed(&different, &chat, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    assert_eq!((chat_calls.get(), r.by_chat, r.linked.len()), (0, 0, 0));
+    assert_eq!(r.by_system_one, r.judged);
+}

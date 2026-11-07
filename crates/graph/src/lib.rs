@@ -15,10 +15,10 @@ mod ontology;
 mod shape;
 
 pub use events::{
-    DEFAULT_LINE, DEFAULT_PAIR_CAP, DecidedBy, EVENT_QUESTION, EventIdentityReport, EventPair,
-    Judgement, MAX_JUDGED_PER_RUN, UnsurePair,
+    DEFAULT_LINE, DEFAULT_PAIR_CAP, DIFFERENT_LINE, DecidedBy, EVENT_QUESTION, EventIdentityReport,
+    EventPair, Judgement, MAX_JUDGED_PER_RUN, UnsurePair,
 };
-pub use identity::{IdentityReport, SameAs, Unsure};
+pub use identity::{IdentityReport, SameAs, Unsure, is_web_address};
 pub use ontology::{BASE_EDGES, BASE_TYPES, Ontology, OverlayError};
 pub use shape::GraphShape;
 
