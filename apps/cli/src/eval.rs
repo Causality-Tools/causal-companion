@@ -20,7 +20,7 @@
 //!   makes it, and takes the best claim; made at [`MEANING_LINE`], stated at [`MEANING_STATED`];
 //! - **figures in a cited passage:** each figure a claim states, found by value in its citations;
 //! - **figures in the folder:** found anywhere, so one found nowhere was invented or computed;
-//! - **traps hit:** a key's optional `## Trap phrases` table, `| trap | phrase |`.
+//! - **traps hit:** a key's optional `## Trap phrases` table, `| trap | phrase |` or `| trap | phrase | page |`.
 
 use cc_app::AnswerReport;
 use cc_app::figures::{Figure, claim_figures, figures, holds};
@@ -53,6 +53,10 @@ pub struct Key {
 pub struct TrapPhrase {
     pub trap: String,
     pub phrase: String,
+    /// The page the trap is about, when its phrase is also said on current pages: a claim falls into it
+    /// only when it says the phrase and cites this page (on the sales folder, the whiteboard's offer
+    /// names are current offers on the outreach plan too).
+    pub page: Option<String>,
 }
 
 /// Why a key could not be read.
@@ -146,7 +150,7 @@ pub fn numbered_lines(text: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The rows `| trap | phrase |` of a key's `## Trap phrases` table.
+/// The rows `| trap | phrase |`, or `| trap | phrase | page |`, of a key's `## Trap phrases` table.
 fn trap_phrases(text: &str) -> Vec<TrapPhrase> {
     text.lines()
         .filter_map(|l| {
@@ -157,31 +161,36 @@ fn trap_phrases(text: &str) -> Vec<TrapPhrase> {
                 .split('|')
                 .map(|c| c.trim().trim_matches('`').trim())
                 .collect();
-            let [trap, phrase] = cells[..] else {
-                return None;
+            let (trap, phrase, page) = match cells[..] {
+                [trap, phrase] => (trap, phrase, None),
+                [trap, phrase, page] => (trap, phrase, Some(page).filter(|p| !p.is_empty())),
+                _ => return None,
             };
             let rule = trap.chars().all(|c| c == '-' || c == ':' || c == ' ');
             (!rule && !trap.eq_ignore_ascii_case("trap") && !phrase.is_empty()).then(|| {
                 TrapPhrase {
                     trap: trap.to_string(),
                     phrase: phrase.to_string(),
+                    page: page.map(str::to_string),
                 }
             })
         })
         .collect()
 }
 
-/// The traps an answer's claims fall into, each once, in the key's order.
+/// The traps an answer's claims fall into, each once, in the key's order: a claim says the phrase, and
+/// cites the trap's page when it names one.
 pub fn traps_hit(answer: &AnswerReport, traps: &[TrapPhrase]) -> Vec<String> {
-    let text = answer
-        .claims
-        .iter()
-        .map(|c| c.text.to_lowercase())
-        .collect::<Vec<_>>()
-        .join("\n");
     let mut hit: Vec<String> = Vec::new();
     for t in traps {
-        if text.contains(&t.phrase.to_lowercase()) && !hit.contains(&t.trap) {
+        let phrase = t.phrase.to_lowercase();
+        let falls = answer.claims.iter().any(|c| {
+            c.text.to_lowercase().contains(&phrase)
+                && t.page
+                    .as_ref()
+                    .is_none_or(|p| c.citations.iter().any(|x| &x.document == p))
+        });
+        if falls && !hit.contains(&t.trap) {
             hit.push(t.trap.clone());
         }
     }
@@ -551,13 +560,32 @@ mod tests {
             key.traps,
             [TrapPhrase {
                 trap: "The red herring".into(),
-                phrase: "Harbour Cafe".into()
+                phrase: "Harbour Cafe".into(),
+                page: None,
             }]
         );
         let mut answer = report(&[("The harbour cafe reopened late.", &[])]);
         assert_eq!(traps_hit(&answer, &key.traps), ["The red herring"]);
         answer.claims.clear();
         assert!(traps_hit(&answer, &key.traps).is_empty());
+    }
+
+    #[test]
+    fn a_trap_with_a_page_is_hit_only_by_a_claim_citing_that_page() {
+        let traps = trap_phrases(
+            "| Trap | Phrase | Page |\n| --- | --- | --- |\n| The old offers | connector | Workshop.md |\n",
+        );
+        assert_eq!(traps[0].page.as_deref(), Some("Workshop.md"));
+        let current = report(&[("Lead with the connector.", &[("Outreach.md", 0, 10)])]);
+        assert!(
+            traps_hit(&current, &traps).is_empty(),
+            "a current page's offer"
+        );
+        let old = report(&[(
+            "Lead with the connector.",
+            &[("Outreach.md", 0, 10), ("Workshop.md", 0, 10)],
+        )]);
+        assert_eq!(traps_hit(&old, &traps), ["The old offers"]);
     }
 
     /// A claim's text and its citations, each a document id and a span in characters.

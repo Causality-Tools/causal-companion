@@ -144,8 +144,8 @@ Each run is also scored four other ways. By meaning: System One is asked of each
 lines whether some claim makes it, in substance if not in the same words; a line is made at 0.3 and stated at 0.7 \
 (it needs the app's System One model, pplx-decider-flash). Figures: each figure a claim states is looked for in the \
 passages it cites, then anywhere in the folder; one found nowhere was invented or computed. Traps: an optional \
-'## Trap phrases' table of rows '| trap | phrase |'; a trap is hit when a claim says one of its phrases, case \
-ignored.";
+'## Trap phrases' table of rows '| trap | phrase |' or '| trap | phrase | page |'; a trap is hit when a claim says \
+one of its phrases, case ignored, and, when the row names a page, cites that page.";
 
 #[derive(Debug, Subcommand)]
 enum HostAction {
