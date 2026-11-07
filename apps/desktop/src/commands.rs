@@ -310,6 +310,12 @@ pub async fn map_project(
                         x.parts_split, x.parts_empty
                     ));
                 }
+                if x.parts_cut > 0 {
+                    summary.push_str(&format!(
+                        " {} parts too long to answer at once were asked again in halves.",
+                        x.parts_cut
+                    ));
+                }
                 let r = &x.retracted;
                 if r.evidence_links + r.edges + r.nodes > 0 {
                     summary.push_str(&format!(

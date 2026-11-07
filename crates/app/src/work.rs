@@ -1275,6 +1275,7 @@ fn absorb(total: &mut ExtractReport, r: ExtractReport) {
     total.failures.extend(r.failures);
     total.parts_split += r.parts_split;
     total.parts_empty += r.parts_empty;
+    total.parts_cut += r.parts_cut;
     total.retracted.absorb(r.retracted);
 }
 

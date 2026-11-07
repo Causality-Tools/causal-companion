@@ -592,6 +592,8 @@ enum Line {
         /// Parts that answered empty and were asked again in halves, and those still empty (S046).
         parts_split: usize,
         parts_empty: usize,
+        /// Parts whose answer outgrew its reply cap, asked again in halves (S046).
+        parts_cut: usize,
         /// What earlier readings wrote that the current ones replaced, taken back (S137).
         retracted: (usize, usize, usize),
         nodes: i64,
@@ -1024,6 +1026,7 @@ impl Line {
                 parts_skipped,
                 parts_split,
                 parts_empty,
+                parts_cut,
                 retracted,
                 nodes,
                 edges,
@@ -1045,6 +1048,13 @@ impl Line {
                         "; {} answered empty and {} asked again in halves, {parts_empty} still empty",
                         plural(*parts_split, "part", "parts"),
                         if *parts_split == 1 { "was" } else { "were" }
+                    ));
+                }
+                if *parts_cut > 0 {
+                    s.push_str(&format!(
+                        "; {} too long to answer at once {} asked again in halves",
+                        plural(*parts_cut, "part", "parts"),
+                        if *parts_cut == 1 { "was" } else { "were" }
                     ));
                 }
                 let (links, edges, nodes) = *retracted;
@@ -1920,6 +1930,7 @@ fn perform(
                         parts_skipped: report.parts_skipped,
                         parts_split: report.parts_split,
                         parts_empty: report.parts_empty,
+                        parts_cut: report.parts_cut,
                         retracted: (
                             report.retracted.evidence_links,
                             report.retracted.edges,

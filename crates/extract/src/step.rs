@@ -75,6 +75,9 @@ pub const PART_CHARS: usize = 12_000;
 /// while a short part with nothing to record is common.
 pub const SPLIT_EMPTY_ABOVE: usize = 4_000;
 
+/// The catalogue's problem for a model answer cut at its reply cap (S140).
+const REPLY_CUT: &str = "models/reply-cut";
+
 /// Why extraction could not run. A part the model fails on is not an error: it is counted in the report.
 #[derive(Debug, thiserror::Error)]
 pub enum ExtractError {
@@ -135,6 +138,9 @@ pub struct ExtractReport {
     pub parts_split: usize,
     /// Of those, parts still empty in both halves: recorded as done, and counted so it is said.
     pub parts_empty: usize,
+    /// Parts of more than one chunk whose answer outgrew its reply cap, asked again in halves (S046):
+    /// on the sales folder a rate card and an architecture page wrote past 8,192 tokens, twice.
+    pub parts_cut: usize,
     /// What earlier readings wrote that the current ones replaced, taken back (S137).
     pub retracted: cc_graph::Retracted,
 }
@@ -152,6 +158,7 @@ impl ExtractReport {
         self.failures.extend(other.failures);
         self.parts_split += other.parts_split;
         self.parts_empty += other.parts_empty;
+        self.parts_cut += other.parts_cut;
         self.retracted.absorb(other.retracted);
         self.identities_linked += other.identities_linked;
         self.identities_unsure = other.identities_unsure;
@@ -466,13 +473,20 @@ pub async fn extract_document(
             )
             .await?;
             // A part of several chunks that answers empty is asked again in halves, never recorded
-            // as done in silence (S046): on the sales folder 12 of 75 parts once answered empty.
-            if let Ok((0, 0, _)) = outcome
-                && part.chunks >= 2
-                && part.text.chars().count() > SPLIT_EMPTY_ABOVE
-            {
-                report.parts_split += 1;
+            // as done in silence (S046): on the sales folder 12 of 75 parts once answered empty. So
+            // is one whose answer outgrew its reply cap, even asked again without thinking: it holds
+            // more than one answer can carry.
+            let empty =
+                matches!(outcome, Ok((0, 0, _))) && part.text.chars().count() > SPLIT_EMPTY_ABOVE;
+            let cut = matches!(&outcome, Err(e) if e.problem == REPLY_CUT);
+            if (empty || cut) && part.chunks >= 2 {
+                if cut {
+                    report.parts_cut += 1;
+                } else {
+                    report.parts_split += 1;
+                }
                 let mut kept: Kept = (0, 0, BTreeMap::new());
+                let mut failed: Option<Entry> = None;
                 for half in halves(part, &chunks, &parsed.text) {
                     let p = Passage {
                         doc_id,
@@ -498,17 +512,21 @@ pub async fn extract_document(
                             }
                         }
                         Err(entry) => {
-                            outcome = Err(entry);
+                            failed = Some(entry);
                             break;
                         }
                     }
                 }
-                if outcome.is_ok() {
-                    if (kept.0, kept.1) == (0, 0) {
-                        report.parts_empty += 1;
+                outcome = match failed {
+                    // A half that fails fails the part, in its own words; it is tried again next time.
+                    Some(entry) => Err(entry),
+                    None => {
+                        if empty && (kept.0, kept.1) == (0, 0) {
+                            report.parts_empty += 1;
+                        }
+                        Ok(kept)
                     }
-                    outcome = Ok(kept);
-                }
+                };
             }
             match outcome {
                 Ok((n, e, counts)) => {
@@ -686,5 +704,56 @@ mod tests {
             .await
             .unwrap();
         assert_eq!((again.parts_skipped, asked.get()), (1, 3));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_part_whose_answer_outgrows_its_cap_is_asked_again_in_halves() {
+        let first = "Ada Byron decided to delay the launch. ".repeat(60);
+        let second = "The parts came late from Brackwater. ".repeat(60);
+        let folder = cc_store::testing::TempDir::new("extract-cut").unwrap();
+        std::fs::write(
+            folder.path().join("plan.md"),
+            format!("{first}\n\n{second}"),
+        )
+        .unwrap();
+        let (_data, store) = cc_store::testing::temp_project("cut").unwrap();
+        cc_ingest::map_folder(folder.path(), &store, |_| {}).unwrap();
+        let doc = cc_ingest::documents(&store).unwrap().remove(0).id;
+        let asked = std::cell::Cell::new(0);
+        let cut = || Entry::new(REPLY_CUT, "The model wrote past its limit.", "Try again.");
+        let call = async |_s: &str, user: &str, _schema: &Value| {
+            asked.set(asked.get() + 1);
+            let thing = |name: &str| {
+                format!(
+                    r#"{{"entities":[{{"type":"PERSON","name":"{name}","quote":"{name}"}}],"relations":[]}}"#
+                )
+            };
+            match (user.contains("Ada Byron"), user.contains("Brackwater")) {
+                // The whole part: more than one answer can carry.
+                (true, true) => Err(cut()),
+                (true, false) => Ok(thing("Ada Byron")),
+                _ => Ok(thing("Brackwater")),
+            }
+        };
+        let r = extract_document(&store, &doc, &Ontology::base(), &call, |_| {})
+            .await
+            .unwrap();
+        assert_eq!(asked.get(), 3, "the whole part, then each half");
+        assert_eq!(
+            (r.parts_done, r.parts_cut, r.parts_split, r.failures.len()),
+            (1, 1, 0, 0)
+        );
+        assert_eq!(r.nodes_added, 2);
+
+        // A half still cut fails the part, in its words, to be tried again next time.
+        let (_data2, store2) = cc_store::testing::temp_project("cut-twice").unwrap();
+        cc_ingest::map_folder(folder.path(), &store2, |_| {}).unwrap();
+        let doc2 = cc_ingest::documents(&store2).unwrap().remove(0).id;
+        let always = async |_s: &str, _u: &str, _schema: &Value| Err::<String, Entry>(cut());
+        let r = extract_document(&store2, &doc2, &Ontology::base(), &always, |_| {})
+            .await
+            .unwrap();
+        assert_eq!((r.parts_done, r.parts_cut, r.failures.len()), (0, 1, 1));
+        assert_eq!(r.failures[0].why, "The model wrote past its limit.");
     }
 }
