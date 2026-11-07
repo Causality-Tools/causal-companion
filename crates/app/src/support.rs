@@ -41,7 +41,8 @@ none has an empty list. Add nothing.";
 const REPAIR_SYSTEM: &str = "You correct claims that say more than the passages they cite. For each \
 numbered claim you are given its passages and the facts in it that they do not state. Rewrite the claim \
 to say only what its passages state, keeping what it says that they do state, or withdraw it when none of \
-it is stated. Keep it one claim in plain British English; it keeps its own citations.";
+it is stated. Keep it one claim in plain British English. Write its words only, with no citation markers such as \
+[3]: it keeps its own citations.";
 
 /// How many checker calls and System One calls go at once.
 const AT_ONCE: usize = 8;
@@ -329,7 +330,10 @@ impl Checkers<'_> {
             else {
                 continue;
             };
-            let text = c["text"].as_str().map(str::trim).unwrap_or_default();
+            // Its words only: the claim keeps its own citations, and markers written into the words
+            // would show twice (seen live, 7 November 2026).
+            let text = crate::figures::without_markers(c["text"].as_str().unwrap_or_default());
+            let text = text.as_str();
             let withdrawn = c["withdraw"].as_bool().unwrap_or(false) || text.is_empty();
             out.insert(n - 1, (!withdrawn).then(|| text.to_string()));
         }

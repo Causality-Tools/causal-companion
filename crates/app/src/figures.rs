@@ -93,6 +93,7 @@ pub fn figures(text: &str) -> Vec<Figure> {
 /// The figures a claim states that can be checked by value: years and bare numbers under 10 are left
 /// out, and so is a leading "Line N" label.
 pub fn claim_figures(text: &str) -> Vec<Figure> {
+    let text = without_markers(text);
     let t = text.trim_start();
     let t = t
         .strip_prefix("Line ")
@@ -107,6 +108,33 @@ pub fn claim_figures(text: &str) -> Vec<Figure> {
             f.marked || !(year || f.value < 10.0)
         })
         .collect()
+}
+
+/// A text without its citation markers ("[12]"), which are not figures, and with the spaces they leave
+/// closed up.
+pub fn without_markers(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '[' {
+            let digits = chars[i + 1..]
+                .iter()
+                .take_while(|c| c.is_ascii_digit())
+                .count();
+            if digits > 0 && chars.get(i + 1 + digits) == Some(&']') {
+                i += digits + 2;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    let mut joined = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    for p in [" .", " ,", " ;", " :"] {
+        joined = joined.replace(p, &p[1..]);
+    }
+    joined
 }
 
 /// Whether a text holds a figure of the same value and kind.

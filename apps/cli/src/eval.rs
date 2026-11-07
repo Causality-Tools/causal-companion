@@ -627,6 +627,16 @@ mod tests {
             .map(|f| f.raw)
             .collect();
         assert_eq!(c, ["20", "£5k"]);
+        // Citation markers are not figures, whether or not a correction wrote them into the words.
+        let c: Vec<String> = claim_figures("Turnover rose to £7.2m [15][16] [17].")
+            .into_iter()
+            .map(|f| f.raw)
+            .collect();
+        assert_eq!(c, ["£7.2m"]);
+        assert_eq!(
+            cc_app::figures::without_markers("B is 19 [2][3] , as [12] said ."),
+            "B is 19, as said."
+        );
         assert!(figures("v2.5 and W-07").iter().all(|f| f.raw != "5"));
         assert!(holds(&figures("£975k").remove(0), "a proposed £975,000"));
         assert!(!holds(&figures("40%").remove(0), "40 people"));

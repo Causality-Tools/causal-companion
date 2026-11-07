@@ -1806,8 +1806,9 @@ async fn a_claim_its_sources_do_not_state_is_corrected_once_and_checked_again() 
     // The first fact goes to the checker; the second fails the figure check with no call.
     stub.script_chat(ChatScript::answer(SPLIT_BOTH));
     stub.script_chat(ChatScript::answer(STATED));
+    // The correction writes its citation into its words; the claim keeps its words only.
     stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":2,"text":"B is 19.","withdraw":false}]}"#,
+        r#"{"claims":[{"n":2,"text":"B is 19. [2]","withdraw":false}]}"#,
     ));
     stub.script_chat(ChatScript::answer(
         r#"{"claims":[{"n":2,"facts":["B is 19."]}]}"#,
