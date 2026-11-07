@@ -728,6 +728,56 @@ async fn system_one_is_pplx_decider_flash_by_name_and_never_another() {
     );
 }
 
+// ---- S126 a question reads whole the documents System One chooses ----
+
+#[test]
+fn the_documents_read_whole_are_the_best_three_over_the_line_that_fit() {
+    use crate::work::{WHOLE_LINE, WHOLE_MAX, choose_whole};
+    assert_eq!(WHOLE_MAX, 3);
+    let d = |id: &str, score: f64| (id.to_string(), format!("{id}.md"), score);
+    let lens: std::collections::BTreeMap<String, usize> =
+        [("a", 100), ("b", 900), ("c", 50), ("e", 10), ("f", 5)]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+    let chosen = |scored, budget| {
+        let w = choose_whole(scored, &lens, budget);
+        (
+            w.docs.iter().map(|x| x.0.clone()).collect::<Vec<_>>(),
+            w.note,
+        )
+    };
+    // Best first, at most three, never under the line.
+    assert_eq!(
+        chosen(
+            vec![
+                d("c", 0.25),
+                d("a", 0.48),
+                d("e", 0.21),
+                d("f", 0.20),
+                d("x", 0.1)
+            ],
+            10_000
+        ),
+        (
+            vec!["a".to_string(), "c".to_string(), "e".to_string()],
+            None
+        )
+    );
+    assert_eq!(
+        chosen(vec![d("x", WHOLE_LINE - 0.01)], 10_000),
+        (Vec::new(), None)
+    );
+    // One that does not fit with those before it is left out, and said.
+    assert_eq!(
+        chosen(vec![d("a", 0.5), d("b", 0.4)], 500),
+        (
+            vec!["a".to_string()],
+            Some("Not read whole, too big with the rest: b.md.".to_string())
+        )
+    );
+}
+
 /// Two tellings of one postponement, in two documents.
 fn two_tellings(app: &App, project: &str) {
     let store = app.open_project(project).expect("open");

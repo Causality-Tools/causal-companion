@@ -971,7 +971,9 @@ impl App {
                 &project.id,
                 question,
                 routes,
-                usize::try_from(input.limits.read_chars).unwrap_or(usize::MAX),
+                usize::try_from(input.limits.read_chars)
+                    .unwrap_or(usize::MAX)
+                    .saturating_mul(WHOLE_READINGS),
             )
             .await?;
         // Search's first passages, reordered by System One (S136).
@@ -1514,8 +1516,15 @@ pub const WHOLE_QUESTION: &str = "Does this document hold what the question asks
 /// question; at 0.1 also 17, with more read; at 0.3, 16.
 pub const WHOLE_LINE: f64 = 0.2;
 
-/// The most documents a question reads whole (an assumption): a third added none of the 22's answers.
-pub const WHOLE_MAX: usize = 2;
+/// The most documents a question reads whole (an assumption). On the summaries written to the
+/// document's length (S125) the trial's top three scored 0.35, 0.34 and 0.32, its strategy page third;
+/// at most three, the 22 questions read the answering document for 15, against 13 at most two, about
+/// 1.8 documents a question.
+pub const WHOLE_MAX: usize = 3;
+
+/// The readings the documents read whole may fill together: two, so the trial's three (45,680
+/// characters) fit Flash-Next's 43,008-character reading twice over (an assumption).
+pub const WHOLE_READINGS: usize = 2;
 
 /// The documents a question reads whole, best first, and what it could not.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1552,7 +1561,7 @@ pub(crate) fn choose_whole(
     }
     if !too_big.is_empty() {
         out.note = Some(format!(
-            "Not read whole, too big for one reading with the rest: {}.",
+            "Not read whole, too big with the rest: {}.",
             too_big.join(", ")
         ));
     }
