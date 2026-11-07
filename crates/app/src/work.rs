@@ -1850,7 +1850,17 @@ impl App {
             material.push(cc_core::Material {
                 kind: HandleKind::Evidence,
                 key,
-                text: format!("{} ({})", h.chunk.text, path(&h.chunk.doc_id)),
+                // The passage's section, so a requirement is read with its heading (S146).
+                text: match &h.chunk.heading {
+                    Some(under) => {
+                        format!(
+                            "{} ({}, under {under})",
+                            h.chunk.text,
+                            path(&h.chunk.doc_id)
+                        )
+                    }
+                    None => format!("{} ({})", h.chunk.text, path(&h.chunk.doc_id)),
+                },
             });
         }
         Ok((material, started))

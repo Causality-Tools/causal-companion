@@ -1655,6 +1655,7 @@ fn hit(id: &str) -> cc_ingest::ChunkHit {
             start: 0,
             end: 1,
             text: format!("passage {id}"),
+            heading: None,
         },
         snippet: String::new(),
         rank: 0.0,
@@ -1995,6 +1996,7 @@ async fn a_fact_stated_elsewhere_in_a_cited_document_is_cited_before_any_correct
         start,
         end,
         text: text.chars().skip(start).take(end - start).collect(),
+        heading: None,
     };
     let chunks_of = |_: &str| vec![chunk("c1", 0, 7), chunk("c2", 8, 16)];
     let mut report = two_claims();

@@ -709,3 +709,39 @@ fn a_deck_is_read_a_slide_a_page_and_a_span_names_its_slide() {
     assert_eq!(place_of("960").as_deref(), Some("slide 2"));
     assert_eq!(place_of("An idea set aside.").as_deref(), Some("slide 3"));
 }
+
+/// S146: a Word file is read with its structure, and every chunk of it, found by words or listed, knows
+/// the headings it is under.
+#[test]
+fn a_word_files_chunks_know_their_headings() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+    let f = TempDir::new("docx-folder").expect("temp");
+    std::fs::copy(
+        samples.join("docx/structured.docx"),
+        f.path().join("invitation.docx"),
+    )
+    .expect("copy");
+    let (_t, store) = temp_project("docx").expect("project");
+    map_folder(f.path(), &store, |_| {}).expect("map");
+    let doc = &documents(&store).expect("documents")[0];
+    let text = parsed(&store, &doc.id).expect("parsed").expect("text").text;
+    assert!(text.contains("\n### 2.1.1 Hosting\na) The service is hosted in the UK.\n"));
+    let hit = &search(&store, "hosted", 5).expect("search")[0];
+    assert_eq!(
+        hit.chunk.heading.as_deref(),
+        Some("Invitation to respond"),
+        "the whole short file is one chunk, under its title"
+    );
+    // Listed chunks carry their headings too; a chunk starting under a heading names its path.
+    let listed = chunks(&store, &doc.id).expect("chunks");
+    assert_eq!(listed[0].heading.as_deref(), Some("Invitation to respond"));
+    let h = Headings::of(&text);
+    let at = text[..text.find("a) The service").expect("item")]
+        .chars()
+        .count();
+    // The title and the first-level headings share a level, so a section's path starts at its number.
+    assert_eq!(
+        h.path_at(at).as_deref(),
+        Some("2 Requirements > 2.1 Security > 2.1.1 Hosting")
+    );
+}

@@ -634,6 +634,7 @@ mod tests {
                 start,
                 end,
                 text,
+                heading: None,
             })
             .collect();
         let ps = parts(&text, &chunks);

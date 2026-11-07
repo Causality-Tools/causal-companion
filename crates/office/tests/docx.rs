@@ -785,10 +785,10 @@ fn tracked_changes_and_comments_read_back_with_who_when_and_where() {
     );
     assert_eq!((comment.start, comment.end), (ins.start, ins.end));
     assert_eq!(docx_text(&updated), Ok(m.text.clone()));
-    assert!(
-        m.text
-            .starts_with("What led to the delay\nCause\nThe supplier missed the April delivery.\n")
-    );
+    // Read with its structure (S146): the title and heading marked as headings.
+    assert!(m.text.starts_with(
+        "# What led to the delay\n# Cause\nThe supplier missed the April delivery.\n"
+    ));
 }
 
 #[test]
@@ -806,7 +806,11 @@ fn someone_elses_changes_read_with_their_name_and_tables_and_tab_stops_read_as_i
         )
     });
     let m = read_markup(&marked).expect("reads");
-    assert!(m.text.starts_with("A\tB\nWhat led to the delay\n"));
+    // A table reads as Markdown rows (S146).
+    assert!(
+        m.text
+            .starts_with("| A | B |\n|---|---|\n# What led to the delay\n")
+    );
     assert!(m.text.contains("\nA plain line & more.\n"));
     let ins = &m.items[0];
     assert_eq!(
@@ -859,4 +863,59 @@ fn an_office_files_date_is_its_last_change_else_its_creation() {
     );
     assert_eq!(cc_office::office_date(&with_core(&props(""))), None);
     assert_eq!(cc_office::office_date(b"not a zip"), None);
+}
+
+/// S146: a Word file reads as Markdown with its structure: headings from their styles' outline levels,
+/// automatic numbers as Word draws them, lists, tables, notes, and headers and footers once each; and each
+/// paragraph's place in the text maps to its place in the file.
+#[test]
+fn a_word_file_reads_with_its_structure_and_maps_each_paragraph() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/docx/structured.docx");
+    let docx = std::fs::read(&path).expect("the structured sample");
+    let m = read_markup(&docx).expect("reads");
+    assert_eq!(
+        m.text,
+        "# Invitation to respond\n\
+         # 1 Introduction\n\
+         Answer every requirement in order.[^1]\n\
+         # 2 Requirements\n\
+         ## 2.1 Security\n\
+         ### 2.1.1 Hosting\n\
+         a) The service is hosted in the UK.\n\
+         b) Backups are kept for 30 days.\n\
+         (i) Restores are tested monthly.\n\
+         ### 2.1.2 Access\n\
+         a) Staff sign in with two factors.\n\
+         - Logs are kept for a year.[^e1]\n\
+         ## 2.2 Pricing\n\
+         | Item | Price |\n\
+         |---|---|\n\
+         | Hosting \\| support | 1200 |\n\
+         \n\
+         \n\
+         # 3 Contact\n\
+         \n\
+         [^1]: Order matters for scoring.\n\
+         [^e1]: Retention follows the policy.\n\
+         Header: Invitation 7 of 2026\n\
+         Footer: Commercial in confidence"
+    );
+    assert_eq!(docx_text(&docx), Ok(m.text.clone()));
+    // Each mapped paragraph is the text at its span; empty paragraphs map to nothing.
+    let at = |p: &cc_office::ParagraphSpan| slice(&m.text, p.start, p.end);
+    let mapped: Vec<(u32, String)> = m.paragraphs.iter().map(|p| (p.index, at(p))).collect();
+    assert_eq!(mapped.len(), 18);
+    assert_eq!(mapped[5], (5, "### 2.1.1 Hosting".to_string()));
+    assert_eq!(
+        mapped[8],
+        (8, "(i) Restores are tested monthly.".to_string())
+    );
+    // A table cell's paragraph is one of the file's paragraphs, in order.
+    assert_eq!(mapped[15], (15, "Hosting \\| support".to_string()));
+    assert_eq!(
+        mapped[17],
+        (19, "# 3 Contact".to_string()),
+        "two empty paragraphs before it"
+    );
 }

@@ -51,3 +51,70 @@ fn best_break(chars: &[char], from: usize, to: usize) -> Option<usize> {
     let space = || window.clone().rev().find(|&i| chars[i].is_whitespace());
     paragraph.or_else(sentence).or_else(space)
 }
+
+/// A document's Markdown headings (`#` to `######` and a space at a line's start), each as its first
+/// character, its level and its title, in order. Word, sheets and slides are read with these marks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Headings(Vec<(usize, usize, String)>);
+
+impl Headings {
+    pub fn of(text: &str) -> Self {
+        let mut out = Vec::new();
+        let mut at = 0;
+        for line in text.split('\n') {
+            let level = line.chars().take_while(|c| *c == '#').count();
+            if (1..=6).contains(&level) && line[level..].starts_with(' ') {
+                let title = line[level..].trim();
+                if !title.is_empty() {
+                    out.push((at, level, title.to_string()));
+                }
+            }
+            at += line.chars().count() + 1;
+        }
+        Self(out)
+    }
+
+    /// The headings a character is under, outermost first (`2 Requirements > 2.1 Security`); a
+    /// heading line belongs to its own heading. None before the first heading.
+    pub fn path_at(&self, at: usize) -> Option<String> {
+        let mut stack: Vec<(usize, &str)> = Vec::new();
+        for (_, level, title) in self.0.iter().take_while(|(s, _, _)| *s <= at) {
+            stack.retain(|(l, _)| l < level);
+            stack.push((*level, title));
+        }
+        (!stack.is_empty()).then(|| {
+            stack
+                .iter()
+                .map(|(_, t)| *t)
+                .collect::<Vec<_>>()
+                .join(" > ")
+        })
+    }
+}
+
+#[cfg(test)]
+mod heading_tests {
+    use super::*;
+
+    #[test]
+    fn a_chunk_is_under_the_headings_before_it() {
+        let text = "# Invitation\nIntro.\n# 2 Requirements\n## 2.1 Security\nHosted in the UK.\n### 2.1.1 Hosting\nText.\n## 2.2 Pricing\n| a |\n#no space\n";
+        let h = Headings::of(text);
+        let at = |s: &str| text[..text.find(s).expect(s)].chars().count();
+        assert_eq!(h.path_at(0).as_deref(), Some("Invitation"));
+        assert_eq!(
+            h.path_at(at("Hosted")).as_deref(),
+            Some("2 Requirements > 2.1 Security")
+        );
+        assert_eq!(
+            h.path_at(at("### 2.1.1")).as_deref(),
+            Some("2 Requirements > 2.1 Security > 2.1.1 Hosting"),
+            "a heading line is under itself"
+        );
+        assert_eq!(
+            h.path_at(at("| a |")).as_deref(),
+            Some("2 Requirements > 2.2 Pricing")
+        );
+        assert_eq!(Headings::of("No headings here.").path_at(5), None);
+    }
+}

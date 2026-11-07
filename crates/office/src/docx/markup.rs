@@ -1,10 +1,12 @@
 //! Reading a Word file's tracked changes and comments, with who made them and when, as spans of the
 //! document's text so each can be cited as evidence (S085).
 //!
-//! The text is the document as it reads now: insertions in, deletions out, each paragraph on its own
-//! line and table cells separated by tabs. Offsets count characters in it, as chunk offsets do. A
-//! deletion is an empty span where the deleted text was, carrying that text; a comment spans the text
-//! it is anchored on and carries its own words.
+//! The text is the document as it reads now, as Markdown with its structure (S146): insertions in,
+//! deletions out; headings marked from their styles' outline levels; automatic numbers written out as
+//! Word draws them; bullets as list items; tables as Markdown rows; footnotes and endnotes after the body
+//! as `[^1]: ...`, and its headers and footers once each at the end. Offsets count characters in it, as
+//! chunk offsets do. A deletion is an empty span where the deleted text was, carrying that text; a
+//! comment spans the text it is anchored on and carries its own words.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
@@ -16,6 +18,7 @@ use zip::ZipArchive;
 
 use super::package::{parse_rels, rels_part_for, resolve};
 use super::read::{attributes, in_ns, main_document_part, part};
+use super::structure::{ParaProps, Structure};
 use super::xml::W_NS;
 use crate::OfficeError;
 
@@ -24,6 +27,19 @@ use crate::OfficeError;
 pub struct Markup {
     pub text: String,
     pub items: Vec<MarkupItem>,
+    /// Each body paragraph's place in [`Markup::text`] and its place in the file (S146).
+    #[serde(default)]
+    pub paragraphs: Vec<ParagraphSpan>,
+}
+
+/// One paragraph of the file: its order among the document's paragraphs (`w:p`, from 0, tables and
+/// text boxes included) and the characters of [`Markup::text`] it reads as, its number and heading
+/// marks included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParagraphSpan {
+    pub index: u32,
+    pub start: u64,
+    pub end: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,7 +95,163 @@ pub fn read_markup(docx: &[u8]) -> Result<Markup, OfficeError> {
     let main = main_document_part(&mut zip)?;
     let document = part(&mut zip, &main)?.ok_or(OfficeError::NotAWordFile)?;
     let comments = comments(&mut zip, &main)?;
-    walk(&document, &comments).map_err(|_| OfficeError::Damaged { part: main })
+    let parts = related(&mut zip, &main)?;
+    let read = |zip: &mut ZipArchive<Cursor<&[u8]>>,
+                kind: &str|
+     -> Result<Vec<(String, String)>, OfficeError> {
+        let mut out = Vec::new();
+        for name in parts.iter().filter(|(t, _)| t == kind).map(|(_, n)| n) {
+            if let Some(xml) = part(zip, name)? {
+                out.push((name.clone(), xml));
+            }
+        }
+        Ok(out)
+    };
+    let styles = read(&mut zip, "styles")?;
+    let numbering = read(&mut zip, "numbering")?;
+    let mut structure = Structure::parse(
+        styles.first().map(|(_, x)| x.as_str()),
+        numbering.first().map(|(_, x)| x.as_str()),
+    )
+    .map_err(|_| OfficeError::Damaged {
+        part: "the styles or numbering".into(),
+    })?;
+    let mut notes = Notes::default();
+    for (kind, label) in [("footnotes", "footnote"), ("endnotes", "endnote")] {
+        for (name, xml) in read(&mut zip, kind)? {
+            let found = plain_paragraphs(&xml, Some(label))
+                .map_err(|_| OfficeError::Damaged { part: name })?;
+            notes.text.extend(
+                found
+                    .into_iter()
+                    .map(|(id, t)| ((label.to_string(), id), t)),
+            );
+        }
+    }
+    let mut furniture = Vec::new();
+    for (kind, label) in [("header", "Header"), ("footer", "Footer")] {
+        for (name, xml) in read(&mut zip, kind)? {
+            let found =
+                plain_paragraphs(&xml, None).map_err(|_| OfficeError::Damaged { part: name })?;
+            let text = found
+                .into_iter()
+                .map(|(_, t)| t)
+                .collect::<Vec<_>>()
+                .join(" ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !text.is_empty() && !furniture.contains(&(label, text.clone())) {
+                furniture.push((label, text));
+            }
+        }
+    }
+    walk(&document, &comments, &mut structure, &mut notes, &furniture)
+        .map_err(|_| OfficeError::Damaged { part: main })
+}
+
+/// The parts the main document relates to, as (kind, part name): `styles`, `numbering`, `footnotes`,
+/// `endnotes`, `header`, `footer`, in the order the relationships list them.
+fn related(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+    main: &str,
+) -> Result<Vec<(String, String)>, OfficeError> {
+    let rels_name = rels_part_for(main);
+    let Some(rels) = part(zip, &rels_name)? else {
+        return Ok(Vec::new());
+    };
+    let rels = parse_rels(&rels).map_err(|_| OfficeError::Damaged { part: rels_name })?;
+    Ok(rels
+        .into_iter()
+        .filter(|r| r.mode.as_deref() != Some("External"))
+        .filter_map(|r| {
+            let kind = r.ty.rsplit('/').next()?.to_string();
+            [
+                "styles",
+                "numbering",
+                "footnotes",
+                "endnotes",
+                "header",
+                "footer",
+            ]
+            .contains(&kind.as_str())
+            .then(|| (kind, resolve(main, &r.target)))
+        })
+        .collect())
+}
+
+/// The footnotes and endnotes, and the order the body refers to them in.
+#[derive(Default)]
+struct Notes {
+    /// Each note's text by (`footnote` or `endnote`, its id).
+    text: BTreeMap<(String, String), String>,
+    /// The notes referred to so far, in order: (kind, id, the number shown).
+    referred: Vec<(String, String, usize)>,
+}
+
+/// A part's paragraphs as plain text: under each `w:footnote` or `w:endnote` (by its id; separators
+/// left out) when `under` names one, else every paragraph (id empty). Tabs read as spaces.
+fn plain_paragraphs(xml: &str, under: Option<&str>) -> Result<Vec<(String, String)>, ()> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut reader = NsReader::from_str(xml);
+    let mut current: Option<String> = if under.is_none() {
+        Some(String::new())
+    } else {
+        None
+    };
+    let mut buffer = String::new();
+    let mut in_text = false;
+    loop {
+        let (is_w, event) = match reader.read_resolved_event() {
+            Ok((ns, e)) => (in_ns(&ns, W_NS), e),
+            Err(_) => return Err(()),
+        };
+        match &event {
+            Event::Start(e) if is_w => {
+                let local = e.local_name().into_inner();
+                if Some(local) == under {
+                    let a = attributes(e)?;
+                    let separator = a.get("type").is_some_and(|t| t.contains("eparator"));
+                    current = (!separator).then(|| a.get("id").cloned().unwrap_or_default());
+                    buffer.clear();
+                } else if local == "t" {
+                    in_text = true;
+                }
+            }
+            Event::Empty(e) if is_w && e.local_name().into_inner() == "tab" => buffer.push(' '),
+            Event::End(e) if is_w => {
+                let local = e.local_name().into_inner();
+                if local == "t" {
+                    in_text = false;
+                } else if local == "p" {
+                    if under.is_none() {
+                        let t = buffer.trim().to_string();
+                        if !t.is_empty() {
+                            out.push((String::new(), t));
+                        }
+                        buffer.clear();
+                    } else {
+                        buffer.push(' ');
+                    }
+                } else if Some(local) == under {
+                    if let Some(id) = current.take() {
+                        let t = buffer.split_whitespace().collect::<Vec<_>>().join(" ");
+                        if !t.is_empty() {
+                            out.push((id, t));
+                        }
+                    }
+                    buffer.clear();
+                }
+            }
+            Event::Text(t) if in_text && current.is_some() => buffer.push_str(&t.xml10_content()),
+            Event::GeneralRef(r) if in_text && current.is_some() => {
+                buffer.push_str(&resolve_ref(r)?)
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(out)
 }
 
 /// A comment's author, date and words, by id.
@@ -178,6 +350,13 @@ struct Text {
 }
 
 impl Text {
+    /// Cuts the text back to `chars` characters.
+    fn truncate(&mut self, chars: u64) {
+        if let Some((b, _)) = self.s.char_indices().nth(chars as usize) {
+            self.s.truncate(b);
+            self.chars = chars;
+        }
+    }
     fn push(&mut self, s: &str) {
         self.s.push_str(s);
         self.chars += s.chars().count() as u64;
@@ -190,7 +369,54 @@ impl Text {
     }
 }
 
-fn walk(document: &str, comments: &Comments) -> Result<Markup, ()> {
+/// Writes a paragraph's heading and number marks before its first words, once: when its properties
+/// are read, or at its first run when it has none.
+fn start_words(
+    text: &mut Text,
+    structure: &mut Structure,
+    props: &ParaProps,
+    in_table: bool,
+    words_at: &mut Option<u64>,
+) {
+    if words_at.is_some() {
+        return;
+    }
+    let prefix = structure.prefix(props, in_table);
+    let mut marks = String::new();
+    if let Some(h) = prefix.heading {
+        marks.push_str(&"#".repeat(usize::from(h.min(6))));
+        marks.push(' ');
+    }
+    match prefix.number {
+        Some((n, level)) if n == "-" => {
+            if !in_table {
+                marks.push_str(&"  ".repeat(usize::from(level)));
+            }
+            marks.push_str("- ");
+        }
+        Some((n, _)) => {
+            marks.push_str(&n);
+            marks.push(' ');
+        }
+        None => {}
+    }
+    text.push(&marks);
+    *words_at = Some(text.chars);
+}
+
+/// A table being read: its depth's first row, and how many cells that row had.
+struct TableState {
+    rows: usize,
+    cells: usize,
+}
+
+fn walk(
+    document: &str,
+    comments: &Comments,
+    structure: &mut Structure,
+    notes: &mut Notes,
+    furniture: &[(&str, String)],
+) -> Result<Markup, ()> {
     let mut text = Text::default();
     let mut items: Vec<MarkupItem> = Vec::new();
     // Open changes: their index in `items`, so text read inside goes to them too.
@@ -199,6 +425,16 @@ fn walk(document: &str, comments: &Comments) -> Result<Markup, ()> {
     let mut emitted: BTreeSet<String> = BTreeSet::new();
     let (mut in_text, mut in_deleted_text, mut in_run, mut in_fallback) =
         (false, false, 0usize, 0usize);
+    // The paragraph being read: its order, where it starts, its properties, whether its number and
+    // heading marks are written, and where its own words start.
+    let mut paragraphs: Vec<ParagraphSpan> = Vec::new();
+    let mut para_index = 0u32;
+    let mut para: Option<(u32, u64, usize)> = None;
+    let mut props = ParaProps::default();
+    let (mut in_ppr, mut in_ppr_rpr) = (false, 0usize);
+    let mut words_at: Option<u64> = None;
+    let mut tables: Vec<TableState> = Vec::new();
+    let mut in_cell = 0usize;
     let mut reader = NsReader::from_str(document);
     loop {
         let (is_w, event) = match reader.read_resolved_event() {
@@ -231,7 +467,37 @@ fn walk(document: &str, comments: &Comments) -> Result<Markup, ()> {
                 if !is_w || in_fallback > 0 {
                     continue;
                 }
+                if in_ppr && in_ppr_rpr == 0 {
+                    let a = attributes(e)?;
+                    let v = a.get("val").cloned();
+                    match local {
+                        "pStyle" => props.style = v,
+                        "numId" => props.num_id = v,
+                        "ilvl" => props.ilvl = v.and_then(|v| v.parse().ok()),
+                        "outlineLvl" => props.outline = v.and_then(|v| v.parse().ok()),
+                        "rPr" if is_start => in_ppr_rpr += 1,
+                        _ => {}
+                    }
+                    continue;
+                }
                 match local {
+                    "p" if is_start => {
+                        para = Some((para_index, text.chars, items.len()));
+                        para_index += 1;
+                        props = ParaProps::default();
+                        words_at = None;
+                    }
+                    "pPr" if is_start => in_ppr = true,
+                    "tbl" if is_start => {
+                        tables.push(TableState { rows: 0, cells: 0 });
+                    }
+                    "tr" if is_start && tables.len() == 1 => {
+                        text.push("| ");
+                        if let Some(t) = tables.last_mut() {
+                            t.cells = 0;
+                        }
+                    }
+                    "tc" if is_start => in_cell += 1,
                     "ins" | "moveTo" | "del" | "moveFrom" if is_start => {
                         let a = attributes(e)?;
                         let kind = if matches!(local, "ins" | "moveTo") {
@@ -272,11 +538,38 @@ fn walk(document: &str, comments: &Comments) -> Result<Markup, ()> {
                             });
                         }
                     }
-                    "r" if is_start => in_run += 1,
+                    "footnoteReference" | "endnoteReference" => {
+                        let kind = local.trim_end_matches("Reference").to_string();
+                        if let Some(id) = attributes(e)?.remove("id")
+                            && notes.text.contains_key(&(kind.clone(), id.clone()))
+                        {
+                            let n = notes.referred.iter().filter(|r| r.0 == kind).count() + 1;
+                            let mark = if kind == "endnote" {
+                                format!("[^e{n}]")
+                            } else {
+                                format!("[^{n}]")
+                            };
+                            add(&mut text, &mut items, &open, &mark, false);
+                            notes.referred.push((kind, id, n));
+                        }
+                    }
+                    "r" if is_start => {
+                        in_run += 1;
+                        start_words(
+                            &mut text,
+                            structure,
+                            &props,
+                            !tables.is_empty(),
+                            &mut words_at,
+                        );
+                    }
                     "t" if is_start => in_text = true,
                     "delText" if is_start => in_deleted_text = true,
                     "tab" if in_run > 0 => add(&mut text, &mut items, &open, "\t", false),
-                    "br" | "cr" if in_run > 0 => add(&mut text, &mut items, &open, "\n", false),
+                    "br" | "cr" if in_run > 0 => {
+                        let br = if in_cell > 0 { " " } else { "\n" };
+                        add(&mut text, &mut items, &open, br, false);
+                    }
                     _ => {}
                 }
             }
@@ -289,6 +582,23 @@ fn walk(document: &str, comments: &Comments) -> Result<Markup, ()> {
                 if !is_w || in_fallback > 0 {
                     continue;
                 }
+                if in_ppr {
+                    match local {
+                        "rPr" if in_ppr_rpr > 0 => in_ppr_rpr -= 1,
+                        "pPr" => {
+                            in_ppr = false;
+                            start_words(
+                                &mut text,
+                                structure,
+                                &props,
+                                !tables.is_empty(),
+                                &mut words_at,
+                            );
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
                 match local {
                     "ins" | "moveTo" | "del" | "moveFrom" => {
                         if let Some(i) = open.pop() {
@@ -298,26 +608,70 @@ fn walk(document: &str, comments: &Comments) -> Result<Markup, ()> {
                     "r" => in_run = in_run.saturating_sub(1),
                     "t" => in_text = false,
                     "delText" => in_deleted_text = false,
-                    "p" => add(&mut text, &mut items, &open, "\n", false),
-                    "tc" => {
-                        text.pop_if('\n');
-                        text.push("\t");
+                    "p" => {
+                        start_words(
+                            &mut text,
+                            structure,
+                            &props,
+                            !tables.is_empty(),
+                            &mut words_at,
+                        );
+                        let Some((index, start, items_then)) = para.take() else {
+                            continue;
+                        };
+                        // A paragraph with no words keeps no marks, unless a change or comment
+                        // already points into it.
+                        if words_at == Some(text.chars) && items.len() == items_then {
+                            text.truncate(start);
+                        }
+                        if text.chars > start {
+                            paragraphs.push(ParagraphSpan {
+                                index,
+                                start,
+                                end: text.chars,
+                            });
+                        }
+                        let end = if in_cell > 0 { " " } else { "\n" };
+                        if text.chars > start || in_cell == 0 {
+                            add(&mut text, &mut items, &open, end, false);
+                        }
                     }
-                    "tr" => {
-                        text.pop_if('\t');
+                    "tc" => {
+                        in_cell = in_cell.saturating_sub(1);
+                        if tables.len() == 1 {
+                            text.pop_if(' ');
+                            text.push(" | ");
+                            if let Some(t) = tables.last_mut() {
+                                t.cells += 1;
+                            }
+                        } else {
+                            text.push(" ");
+                        }
+                    }
+                    "tr" if tables.len() == 1 => {
+                        text.pop_if(' ');
                         text.push("\n");
+                        if let Some(t) = tables.last_mut() {
+                            t.rows += 1;
+                            if t.rows == 1 {
+                                text.push(&format!("|{}\n", "---|".repeat(t.cells.max(1))));
+                            }
+                        }
+                    }
+                    "tbl" => {
+                        tables.pop();
                     }
                     _ => {}
                 }
             }
             Event::Text(t) if in_fallback == 0 && (in_text || in_deleted_text) => {
-                add(
-                    &mut text,
-                    &mut items,
-                    &open,
-                    &t.xml10_content(),
-                    in_deleted_text,
-                );
+                let s = t.xml10_content();
+                let s = if in_cell > 0 {
+                    s.replace('|', "\\|")
+                } else {
+                    s.to_string()
+                };
+                add(&mut text, &mut items, &open, &s, in_deleted_text);
             }
             Event::GeneralRef(r) if in_fallback == 0 && (in_text || in_deleted_text) => {
                 add(
@@ -332,8 +686,8 @@ fn walk(document: &str, comments: &Comments) -> Result<Markup, ()> {
             _ => {}
         }
     }
-    let trimmed = text.s.trim_end().to_string();
-    let len = trimmed.chars().count() as u64;
+    let body = text.s.trim_end().to_string();
+    let len = body.chars().count() as u64;
     for i in &mut items {
         i.start = i.start.min(len);
         i.end = i.end.min(len);
@@ -341,8 +695,34 @@ fn walk(document: &str, comments: &Comments) -> Result<Markup, ()> {
             i.text = i.text.trim_end_matches('\n').to_string();
         }
     }
+    for p in &mut paragraphs {
+        p.end = p.end.min(len);
+    }
+    // The notes the body refers to, then the headers and footers once each, after the body.
+    let mut tail = String::new();
+    for (kind, id, n) in &notes.referred {
+        if let Some(t) = notes.text.get(&(kind.clone(), id.clone())) {
+            let mark = if kind == "endnote" {
+                format!("e{n}")
+            } else {
+                n.to_string()
+            };
+            tail.push_str(&format!("\n[^{mark}]: {t}"));
+        }
+    }
+    let furniture: Vec<String> = furniture.iter().map(|(l, t)| format!("{l}: {t}")).collect();
+    if !furniture.is_empty() {
+        tail.push('\n');
+        tail.push_str(&furniture.join("\n"));
+    }
+    let text = if tail.is_empty() {
+        body
+    } else {
+        format!("{body}\n{tail}")
+    };
     Ok(Markup {
-        text: trimmed,
+        text,
         items,
+        paragraphs,
     })
 }

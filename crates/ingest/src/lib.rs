@@ -14,7 +14,7 @@ mod parse;
 mod pdf;
 mod sheet;
 
-pub use chunk::{MAX_CHUNK_CHARS, chunk_text};
+pub use chunk::{Headings, MAX_CHUNK_CHARS, chunk_text};
 pub use parse::parse_date;
 
 mod meaning;
@@ -458,6 +458,27 @@ pub struct Chunk {
     pub start: usize,
     pub end: usize,
     pub text: String,
+    /// The headings it is under in its document (`2 Requirements > 2.1 Security`), worked out from the
+    /// document's text when it is read (S146).
+    pub heading: Option<String>,
+}
+
+/// Sets each chunk's heading path from its document's headings, reading each document once.
+pub(crate) fn with_headings<'a>(
+    store: &ProjectStore,
+    chunks: impl IntoIterator<Item = &'a mut Chunk>,
+) -> Result<()> {
+    let mut docs: std::collections::HashMap<String, Headings> = std::collections::HashMap::new();
+    for c in chunks {
+        if !docs.contains_key(&c.doc_id) {
+            let h = parsed(store, &c.doc_id)?
+                .map(|p| Headings::of(&p.text))
+                .unwrap_or_default();
+            docs.insert(c.doc_id.clone(), h);
+        }
+        c.heading = docs.get(&c.doc_id).and_then(|h| h.path_at(c.start));
+    }
+    Ok(())
 }
 
 /// A chunk a search found, with the matching words marked `[` `]` in its snippet.
@@ -1030,7 +1051,7 @@ pub fn parsed(store: &ProjectStore, doc_id: &str) -> Result<Option<Parsed>> {
 /// A document's chunks, in order.
 pub fn chunks(store: &ProjectStore, doc_id: &str) -> Result<Vec<Chunk>> {
     store.migrate(MIGRATIONS)?;
-    store
+    let mut out = store
         .db()
         .rows(
             "SELECT id, doc_id, start_char, end_char, text FROM chunk WHERE doc_id = ? ORDER BY seq",
@@ -1038,7 +1059,9 @@ pub fn chunks(store: &ProjectStore, doc_id: &str) -> Result<Vec<Chunk>> {
         )?
         .iter()
         .map(chunk_from)
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    with_headings(store, out.iter_mut())?;
+    Ok(out)
 }
 
 /// Full-text search over every chunk, best first. Each word of the query is matched as written
@@ -1053,7 +1076,7 @@ pub fn search(store: &ProjectStore, query: &str, limit: usize) -> Result<Vec<Chu
     if terms.is_empty() {
         return Ok(Vec::new());
     }
-    store
+    let mut hits = store
         .db()
         .rows(
             "SELECT c.id, c.doc_id, c.start_char, c.end_char, c.text,
@@ -1072,7 +1095,9 @@ pub fn search(store: &ProjectStore, query: &str, limit: usize) -> Result<Vec<Chu
                 rank: r.real(6)?,
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    with_headings(store, hits.iter_mut().map(|h| &mut h.chunk))?;
+    Ok(hits)
 }
 
 fn chunk_from(r: &Row) -> Result<Chunk> {
@@ -1083,6 +1108,7 @@ fn chunk_from(r: &Row) -> Result<Chunk> {
         start: at(2)?,
         end: at(3)?,
         text: r.text(4)?.to_string(),
+        heading: None,
     })
 }
 

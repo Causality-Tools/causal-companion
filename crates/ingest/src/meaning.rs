@@ -106,6 +106,7 @@ pub fn search_by_meaning(
     }
     scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.id.cmp(&b.0.id)));
     scored.truncate(limit);
+    crate::with_headings(store, scored.iter_mut().map(|(c, _)| c))?;
     Ok(scored)
 }
 

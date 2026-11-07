@@ -72,3 +72,14 @@ hidden slide. Every word in it is invented. Regenerate it from this folder with:
 ```sh
 python3 pptx.sources/make-decks.py
 ```
+
+## The Word reader's structure test file
+
+`docx/structured.docx` is written part by part from the WordprocessingML standard, with Python's standard library
+only: a title; headings numbered by their styles' list to three levels (1, 2.1, 2.1.1); a lettered list with a
+roman sublevel, and a second list that starts again; bullets; a table with a `|`; a footnote and an endnote; a
+header, and the same footer on two sections. Every word in it is invented. Regenerate it from this folder with:
+
+```sh
+python3 docx.sources/make-structured.py
+```
