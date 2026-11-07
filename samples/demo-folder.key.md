@@ -2,7 +2,8 @@
 
 The expected answer to the demo question over `samples/demo-folder/`, with the verbatim quotes behind each
 sentence. Every quote appears word for word in the file's extracted text (for `.docx` as `textutil -convert txt`
-gives it, for `.pdf` as PDFKit gives it). `harness eval` scores answers against it (`harness eval --help`).
+gives it, for `.pdf` as PDFKit gives it, and as the app reads both). `harness eval` scores answers against it
+(`harness eval --help`).
 
 **Rows that share a sentence number are alternatives**: a sentence is supported when an answer cites any one of its
 rows. Sentences 1 to 4 can each be backed by the primary document or by the two that restate it (the Steering

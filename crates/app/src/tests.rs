@@ -13,6 +13,9 @@ fn demo_folder() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/demo-folder")
 }
 
+/// The demo folder's documents, every one read (its two PDFs since S143), each one part to extract.
+const DEMO_DOCS: usize = 13;
+
 fn script_probe(stub: &StubServer) {
     stub.script_chat(ChatScript::answer("ready"));
     stub.script_chat(ChatScript::answer("Light scatters.").with_thinking("Rayleigh."));
@@ -109,16 +112,17 @@ fn a_project_keeps_its_folder_and_maps_it() {
     assert_eq!(m.folder, p.folder);
     assert_eq!(m.report.files_seen, 13);
     assert_eq!(seen.last(), Some(&(13, 13)));
-    assert_eq!(m.report.parsed, 11);
+    assert_eq!(m.report.parsed, DEMO_DOCS);
     assert!(
-        m.report
-            .unreadable
-            .iter()
-            .all(|n| n.why == "Couldn't open this file: .pdf files are not read yet.")
+        m.report.unreadable.is_empty(),
+        "every file is read, PDFs too"
     );
 
     let again = app.map(&entry, |_| {}).expect("mapped again");
-    assert_eq!(again.report.unchanged, 11, "unchanged files are skipped");
+    assert_eq!(
+        again.report.unchanged, DEMO_DOCS,
+        "unchanged files are skipped"
+    );
 }
 
 #[test]
@@ -404,7 +408,7 @@ fn a_mapping_stopped_after_one_file_stops_before_the_second_and_the_next_picks_u
     assert!(!again.report.stopped);
     assert_eq!(
         (again.report.unchanged, again.report.parsed),
-        (1, 10),
+        (1, DEMO_DOCS - 1),
         "it picks up"
     );
 }
@@ -428,7 +432,7 @@ async fn an_extraction_stopped_after_one_document_makes_no_more_model_calls() {
     let entry = app.projects().expect("list").remove(0);
     app.map(&entry, |_| {}).expect("mapped");
     let routes = app.routes().await.expect("routes");
-    for _ in 0..11 {
+    for _ in 0..DEMO_DOCS {
         stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
     }
     let chats = || {
@@ -467,7 +471,7 @@ async fn an_extraction_stopped_after_one_document_makes_no_more_model_calls() {
     assert!(!ran.stopped);
     assert_eq!(
         (ran.report.parts_skipped, ran.report.parts_done),
-        (1, 10),
+        (1, DEMO_DOCS - 1),
         "it picks up"
     );
 }
@@ -499,7 +503,7 @@ async fn extract_with_slots(slots: u32) -> (usize, ExtractionRan) {
     let entry = app.projects().expect("list").remove(0);
     app.map(&entry, |_| {}).expect("mapped");
     let routes = app.routes().await.expect("routes");
-    for _ in 0..11 {
+    for _ in 0..DEMO_DOCS {
         stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#).delayed(60));
     }
     let x = app
@@ -521,7 +525,7 @@ async fn documents_are_extracted_side_by_side_up_to_the_hosts_slots() {
     );
     let (at_once, parallel) = extract_with_slots(4).await;
     assert_eq!(at_once, 4, "four calls at once on a host measured for four");
-    assert_eq!(parallel.report.parts_done, 11);
+    assert_eq!(parallel.report.parts_done, DEMO_DOCS);
     assert_eq!(parallel.report.parts_done, single.report.parts_done);
     assert!(parallel.report.failures.is_empty());
     assert!(!parallel.stopped);
@@ -565,7 +569,7 @@ async fn extraction_spreads_across_every_trusted_host_that_fits() {
     assert_eq!(routes.extractors().len(), 2);
     let (before_a, before_b) = (chats(&a), chats(&b));
     for stub in [&a, &b] {
-        for _ in 0..11 {
+        for _ in 0..DEMO_DOCS {
             stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#).delayed(40));
         }
     }
@@ -581,11 +585,11 @@ async fn extraction_spreads_across_every_trusted_host_that_fits() {
     let Extraction::Ran(ran) = x else {
         panic!("a chat model routes to the extractor");
     };
-    assert_eq!(ran.report.parts_done, 11);
+    assert_eq!(ran.report.parts_done, DEMO_DOCS);
     assert!(ran.report.failures.is_empty());
     assert!(!ran.stopped);
     let (on_a, on_b) = (chats(&a) - before_a, chats(&b) - before_b);
-    assert_eq!(on_a + on_b, 11, "each part asked once, on one host");
+    assert_eq!(on_a + on_b, DEMO_DOCS, "each part asked once, on one host");
     assert!(
         on_a > 0 && on_b > 0,
         "both hosts took a share: {on_a} and {on_b}"
@@ -600,7 +604,7 @@ async fn extraction_spreads_across_every_trusted_host_that_fits() {
 async fn a_host_lost_mid_extraction_stops_only_its_share() {
     let t = TempDir::new("app-spread-lost").expect("temp");
     let (a, b, app, entry, routes) = two_hosts(&t).await;
-    for _ in 0..11 {
+    for _ in 0..DEMO_DOCS {
         a.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#).delayed(20));
     }
     drop(b);
@@ -612,7 +616,7 @@ async fn a_host_lost_mid_extraction_stops_only_its_share() {
         panic!("ran");
     };
     assert!(!ran.stopped, "the other host finished the share");
-    assert_eq!(ran.report.parts_done, 10);
+    assert_eq!(ran.report.parts_done, DEMO_DOCS - 1);
     assert_eq!(
         ran.report.failures.len(),
         1,
@@ -1396,10 +1400,10 @@ async fn each_document_is_summarised_after_extraction_and_not_again_while_unchan
     let entry = app.projects().expect("list").remove(0);
     app.map(&entry, |_| {}).expect("mapped");
     let routes = app.routes().await.expect("routes");
-    for _ in 0..11 {
+    for _ in 0..DEMO_DOCS {
         stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
     }
-    for _ in 0..11 {
+    for _ in 0..DEMO_DOCS {
         stub.script_chat(ChatScript::answer(
             r#"{"sentences":[{"text":"It is part of the demo.","quote":"the"},{"text":"It names no one.","quote":"words not in any file"}]}"#,
         ));
@@ -1410,18 +1414,18 @@ async fn each_document_is_summarised_after_extraction_and_not_again_while_unchan
     let Extraction::Ran(ran) = app.extract(&entry, &routes, |_| {}).await.expect("ran") else {
         panic!("ran");
     };
-    assert_eq!(ran.report.parts_done, 11);
+    assert_eq!(ran.report.parts_done, DEMO_DOCS);
     assert_eq!(
         (
             ran.summaries.written,
             ran.summaries.unchanged,
             ran.summaries.dropped
         ),
-        (11, 0, 11)
+        (DEMO_DOCS, 0, DEMO_DOCS)
     );
     assert_eq!(
         ran.summaries.words(),
-        "Summaries: 11 written, 0 unchanged, 11 sentences left out for a passage not in the text."
+        "Summaries: 13 written, 0 unchanged, 13 sentences left out for a passage not in the text."
     );
     let store = app.open_project(&entry.id).expect("store");
     let doc = cc_ingest::documents(&store).expect("docs").remove(0);
@@ -1453,7 +1457,7 @@ async fn each_document_is_summarised_after_extraction_and_not_again_while_unchan
     };
     assert_eq!(
         (again.summaries.written, again.summaries.unchanged),
-        (0, 11)
+        (0, DEMO_DOCS)
     );
     assert_eq!(
         chats(),
@@ -1504,15 +1508,15 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
             .expect("caveat")
             .as_deref(),
         Some(
-            "The map is not finished: of the 11 documents, 11 are not yet extracted into the graph and 11 have no summary yet, so this answer reads those only where search found them."
+            "The map is not finished: of the 13 documents, 13 are not yet extracted into the graph and 13 have no summary yet, so this answer reads those only where search found them."
         )
     );
 
     let routes = app.routes().await.expect("routes");
-    for _ in 0..11 {
+    for _ in 0..DEMO_DOCS {
         stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
     }
-    for _ in 0..11 {
+    for _ in 0..DEMO_DOCS {
         stub.script_chat(ChatScript::answer(
             r#"{"sentences":[{"text":"It is part of the demo.","quote":"the"}]}"#,
         ));
@@ -1528,7 +1532,10 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
                 .expect("search"),
         )
         .expect("material");
-    assert_eq!((started.summaries, started.sentences), (11, 11));
+    assert_eq!(
+        (started.summaries, started.sentences),
+        (DEMO_DOCS, DEMO_DOCS)
+    );
     assert!(started.passages <= 5);
     let first = &material[0];
     assert!(
@@ -1561,7 +1568,7 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
         started
             .words()
             .unwrap()
-            .starts_with("Started from the summaries of 11 documents (11 sentences) and ")
+            .starts_with("Started from the summaries of 13 documents (13 sentences) and ")
     );
     assert_eq!(
         crate::work::not_yet_mapped(&store).expect("caveat"),

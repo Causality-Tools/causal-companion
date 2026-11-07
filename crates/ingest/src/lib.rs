@@ -1,14 +1,15 @@
 //! Folder walking, the parser worker, OCR order and chunking. Owns the document, parsed text and chunk
 //! tables (with their FTS5 index) in a project's file.
 //!
-//! Tonight the parsers run in process under caps (file size, pages, characters, chunks, time): text and
-//! Markdown, Word (`.docx`) and email (`.eml`). Any other format, PDF included for now, is listed as not
+//! The parsers run in process under caps (file size, pages, characters, chunks, time): text and
+//! Markdown, Word (`.docx`), email (`.eml`) and PDF, a span a page. Any other format is listed as not
 //! read yet, never dropped quietly. The sandboxed parser worker is deferred.
 //!
 //! Specified on the Causal Companion wiki: Product/Knowledge/Ingest.md.
 
 mod chunk;
 mod parse;
+mod pdf;
 
 pub use chunk::{MAX_CHUNK_CHARS, chunk_text};
 pub use parse::parse_date;
@@ -118,18 +119,64 @@ fn size_words(bytes: u64) -> String {
     }
 }
 
+/// "page 4 has", "pages 2 and 5 have", "pages 2, 3 and 9 have"; past six, the first five and how many more.
+fn page_list(pages: &[u32]) -> String {
+    let n = pages.len();
+    let shown: Vec<String> = pages
+        .iter()
+        .take(if n > 6 { 5 } else { n })
+        .map(u32::to_string)
+        .collect();
+    match shown.as_slice() {
+        [one] => format!("page {one} has"),
+        _ if n > 6 => format!("pages {} and {} more have", shown.join(", "), n - 5),
+        [rest @ .., last] => format!("pages {} and {last} have", rest.join(", ")),
+        [] => "no page has".to_string(),
+    }
+}
+
 /// Why a file was not read, or read only in part. Each has its catalogue entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileProblem {
     CouldNotOpen(String),
-    TooLarge { bytes: u64, cap: u64 },
-    TooSlow { seconds: u64 },
-    NotReadYet { kind: String },
+    TooLarge {
+        bytes: u64,
+        cap: u64,
+    },
+    TooSlow {
+        seconds: u64,
+    },
+    NotReadYet {
+        kind: String,
+    },
     NotText,
-    Damaged { kind: String, why: String },
-    TooManyPages { pages: usize, cap: usize },
-    TooLong { chars: usize, cap: usize },
-    TooManyChunks { cap: usize },
+    Damaged {
+        kind: String,
+        why: String,
+    },
+    /// Locked with a password the app does not have, or encrypted in a way it cannot undo.
+    Locked {
+        kind: String,
+    },
+    /// No page has a text layer: a scan, which needs OCR.
+    NeedsOcr {
+        pages: usize,
+    },
+    /// Read, but these pages (numbered from 1) have no text layer and need OCR.
+    PagesNeedOcr {
+        pages: Vec<u32>,
+    },
+    TooManyPages {
+        pages: usize,
+        cap: usize,
+    },
+    TooLong {
+        chars: usize,
+        cap: usize,
+    },
+    TooManyChunks {
+        cap: usize,
+    },
 }
 
 impl Catalogued for FileProblem {
@@ -175,6 +222,32 @@ impl Catalogued for FileProblem {
                 "ingest/damaged",
                 format!("Couldn't open this .{kind} file: {why}."),
                 again,
+            ),
+            FileProblem::Locked { kind } => Entry::new(
+                "ingest/locked",
+                format!("Couldn't open this .{kind} file: it is locked with a password."),
+                "Save a copy without the password in the folder, then map it again.",
+            ),
+            FileProblem::NeedsOcr { pages } => Entry::new(
+                "ingest/needs-ocr",
+                format!(
+                    "Couldn't read this file's text: {} text the app can read, so it needs OCR (it may be a scan).",
+                    if *pages == 1 {
+                        "its page has no".to_string()
+                    } else {
+                        format!("none of its {pages} pages has")
+                    }
+                ),
+                "It is kept on the list and will be read once the app reads scans.",
+            ),
+            FileProblem::PagesNeedOcr { pages } => Entry::new(
+                "ingest/pages-need-ocr",
+                format!(
+                    "Read in part: {} no text the app can read, and {} OCR.",
+                    page_list(pages),
+                    if pages.len() == 1 { "needs" } else { "need" }
+                ),
+                "The other pages are in the project; those pages will be read once the app reads scans.",
             ),
             FileProblem::TooManyPages { pages, cap } => Entry::new(
                 "ingest/too-many-pages",

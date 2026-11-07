@@ -305,6 +305,8 @@ export type DocumentText = {
 	/**  The document's path in its folder. */
 	title: string,
 	text: string,
+	/**  Each page's place in `text`, in order: a PDF's pages; one page for a file without pages. */
+	pages: PageMark[],
 };
 
 /**  One thinking effort a model can be asked for, in words, and whether it is the one it is asked for. */
@@ -550,6 +552,14 @@ export type ModuleView = {
 	about: string,
 	kinds: string[],
 	on: boolean,
+};
+
+/**  One page's place in a document's text, in characters (Unicode scalar values), end exclusive. */
+export type PageMark = {
+	/**  The page's number, from 1. */
+	number: number,
+	start: number,
+	end: number,
 };
 
 /**  One role a model can be pinned to, in words, and whether it is pinned to it now. */

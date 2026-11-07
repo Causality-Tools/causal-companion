@@ -507,8 +507,8 @@ mod tests {
         assert!(!key.names.iter().any(|n| n.contains("Okafor Director")));
     }
 
-    /// Every quote in the demo key is in its document's parsed text, as extraction finds a quote; only
-    /// the three in the unread PDF cannot be scored.
+    /// Every quote in the demo key is in its document's parsed text, as extraction finds a quote, the
+    /// three in a PDF included (S143).
     #[test]
     fn every_quote_in_the_demo_key_is_found_in_the_mapped_folder() {
         let key = demo_key();
@@ -532,7 +532,7 @@ mod tests {
                 Placed::QuoteNotFound => panic!("not in {}: {:?}", row.file, row.quote),
             }
         }
-        assert_eq!(unread, ["07-fire-safety-inspection.pdf"; 3]);
+        assert!(unread.is_empty(), "{unread:?}");
         let all = vec![true; key.rows.len()];
         assert_eq!(sentences(&key, &placed, &all), (5, 5));
         drop(store);

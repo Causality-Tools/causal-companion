@@ -38,3 +38,14 @@ for f in 07-fire-safety-inspection 13-fire-safety-reinspection; do
 
 `cupsfilter` writes a text PDF (a TrueType font with MacRoman encoding), so the text extracts. Keep the PDF sources
 in plain ASCII, one `Label: value` per line with no column alignment, or PDFKit reads the header out of order.
+
+## The PDF reader's test files
+
+`pdf/` holds four small PDFs the PDF reader is tested on, written by macOS's own Quartz so the reader meets
+another engine's output: `terms.pdf` (three pages of text), `locked.pdf` (a password to open it: `secret`),
+`scan.pdf` (two pages with no text layer) and `part-scan.pdf` (a page of text, a scanned page and a blank one).
+Every word in them is invented. Regenerate them from this folder with:
+
+```sh
+swift pdf.sources/make-pdfs.swift
+```

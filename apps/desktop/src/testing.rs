@@ -56,11 +56,11 @@ pub async fn mapped_with_a_model(core: &Core, stub: &StubServer) -> (String, Vec
         .await
         .expect("made");
     stub.script_chat(ChatScript::answer(EXTRACTED));
-    for _ in 0..10 {
+    for _ in 0..12 {
         stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
     }
-    // Then a summary of each of the 11 documents, resting on a word every one of them holds.
-    for _ in 0..11 {
+    // Then a summary of each of the 13 documents, resting on a word every one of them holds.
+    for _ in 0..13 {
         stub.script_chat(ChatScript::answer(
             r#"{"sentences":[{"text":"A document of the demo.","quote":"the"}]}"#,
         ));

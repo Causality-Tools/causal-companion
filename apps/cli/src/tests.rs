@@ -600,12 +600,12 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
     assert!(r.out.starts_with("Made the project Demo ("), "{}", r.out);
     assert!(r.out.ends_with(&format!(") over {folder}.\n")), "{}", r.out);
 
-    // Extraction: the first document gives two things and a decision; the other ten give nothing.
+    // Extraction: the first document gives two things and a decision; the other twelve give nothing.
     stub.script_chat(ChatScript::answer(EXTRACTED));
-    for _ in 0..10 {
+    for _ in 0..12 {
         stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
     }
-    for _ in 0..11 {
+    for _ in 0..13 {
         stub.script_chat(ChatScript::answer(
             r#"{"sentences":[{"text":"A document of the demo.","quote":"the"}]}"#,
         ));
@@ -619,42 +619,35 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
     assert_eq!(lines[0], format!("Mapping Demo from {folder}"));
     assert_eq!(lines[1], "  [1/13] 01-exhibition-plan.md");
     assert_eq!(lines[13], "  [13/13] 13-fire-safety-reinspection.pdf");
-    assert_eq!(
-        lines[14],
-        "  07-fire-safety-inspection.pdf: Couldn't open this file: .pdf files are not read yet."
-    );
+    // Every file is read, its two PDFs included (S143), so no file has a note.
     assert!(
-        lines[16].starts_with("Mapped 13 files: 11 parsed, 0 unchanged, "),
+        lines[14].starts_with("Mapped 13 files: 13 parsed, 0 unchanged, "),
         "{}",
-        lines[16]
+        lines[14]
     );
-    assert!(
-        lines[16].ends_with(" chunks indexed, 2 not read."),
-        "{}",
-        lines[16]
-    );
+    assert!(lines[14].ends_with(" chunks indexed."), "{}", lines[14]);
     assert_eq!(
-        lines[17],
+        lines[15],
         "Search by meaning waits for its model: `harness model get qwen3-embedding-0.6b-qdrant --yes` downloads it."
     );
     assert!(
-        lines[18].starts_with(&format!(
-            "Extraction: 11 documents to read, 11 model calls on qwen3.8:27b at 127.0.0.1:{}: ",
+        lines[16].starts_with(&format!(
+            "Extraction: 13 documents to read, 13 model calls on qwen3.8:27b at 127.0.0.1:{}: ",
             stub.host_port().port
         )),
         "{}",
-        lines[18]
+        lines[16]
     );
-    assert_eq!(lines[19], "  [1/1] 01-exhibition-plan.md");
+    assert_eq!(lines[17], "  [1/1] 01-exhibition-plan.md");
     assert_eq!(
         lines[30],
-        "Extracted 11 parts: 2 things and 1 link added, 0 links merged."
+        "Extracted 13 parts: 2 things and 1 link added, 0 links merged."
     );
-    assert_eq!(lines[31], "Summaries: 11 written, 0 unchanged.");
+    assert_eq!(lines[31], "Summaries: 13 written, 0 unchanged.");
     assert_eq!(lines[32], "Folder summaries: 1 written, 0 unchanged.");
     assert_eq!(
         lines[33],
-        "Codex: 13 source pages, 11 extraction pages and the case index written."
+        "Codex: 13 source pages, 13 extraction pages and the case index written."
     );
     assert_eq!(lines[34], "Same events not joined: no System One model.");
 
@@ -663,18 +656,13 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
     let kinds: Vec<&str> = lines.iter().filter_map(|l| l["kind"].as_str()).collect();
     assert_eq!(kinds[0], "mapping");
     assert_eq!(kinds.iter().filter(|k| **k == "map_progress").count(), 13);
-    let note = lines
-        .iter()
-        .find(|l| l["kind"] == "file_note")
-        .expect("a note");
-    assert_eq!(note["read"], "not_read");
-    assert_eq!(note["problem"], "ingest/not-read-yet");
+    assert!(!lines.iter().any(|l| l["kind"] == "file_note"));
     let mapped = lines
         .iter()
         .find(|l| l["kind"] == "mapped")
         .expect("mapped");
     assert_eq!(
-        mapped["unchanged"], 11,
+        mapped["unchanged"], 13,
         "the second mapping skips what is unchanged"
     );
     let est = lines
@@ -686,7 +674,7 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
         .iter()
         .find(|l| l["kind"] == "extracted")
         .expect("extracted");
-    assert_eq!(ex["parts_skipped"], 11);
+    assert_eq!(ex["parts_skipped"], 13);
     let joining = lines
         .iter()
         .find(|l| l["kind"] == "joining")
@@ -992,6 +980,67 @@ fn with_no_chat_model_map_skips_extraction_and_says_so() {
     );
 }
 
+/// S143: `harness map` names a PDF locked with a password and a PDF's scanned page, in words and in JSON.
+#[test]
+fn map_names_a_locked_pdf_and_a_scanned_page() {
+    let samples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/pdf");
+    let folder = TempDir::new("pdfs");
+    for name in ["locked.pdf", "part-scan.pdf"] {
+        std::fs::copy(samples.join(name), folder.0.join(name)).expect("copy");
+    }
+    let folder = folder.0.display().to_string();
+    for json in [false, true] {
+        let t = TempDir::new("pdf-map");
+        let kc = MockKeychain::new();
+        let made = harness(
+            &["project", "new", "Pdfs", "--folder", &folder],
+            &kc,
+            Some(&t),
+        );
+        assert_eq!(made.code, EXIT_OK, "{}", made.err);
+        let args: &[&str] = if json {
+            &["map", "Pdfs", "--json"]
+        } else {
+            &["map", "Pdfs"]
+        };
+        let r = harness(args, &kc, Some(&t));
+        assert_eq!(r.code, EXIT_OK, "{}", r.err);
+        if json {
+            let notes: Vec<(String, String, String)> = json_lines(&r.out)
+                .into_iter()
+                .filter(|l| l["kind"] == "file_note")
+                .map(|l| {
+                    let s = |k: &str| l[k].as_str().unwrap_or_default().to_string();
+                    (s("path"), s("read"), s("problem"))
+                })
+                .collect();
+            assert_eq!(
+                notes,
+                [
+                    (
+                        "part-scan.pdf".into(),
+                        "in_part".into(),
+                        "ingest/pages-need-ocr".into()
+                    ),
+                    (
+                        "locked.pdf".into(),
+                        "not_read".into(),
+                        "ingest/locked".into()
+                    )
+                ]
+            );
+        } else {
+            for line in [
+                "  part-scan.pdf: Read in part: page 2 has no text the app can read, and needs OCR.\n",
+                "  locked.pdf: Couldn't open this .pdf file: it is locked with a password.\n",
+                "Mapped 2 files: 1 parsed, 0 unchanged, 1 chunk indexed, 1 read in part, 1 not read.\n",
+            ] {
+                assert!(r.out.contains(line), "missing {line:?} in:\n{}", r.out);
+            }
+        }
+    }
+}
+
 // ---- harness eval: an answer key's question asked over and scored ----
 
 const EVAL_KEY: &str = "# A key\n\n## Question\n\nWho set the opening date?\n\n## Expected answer\n\n\
@@ -1000,7 +1049,7 @@ const EVAL_KEY: &str = "# A key\n\n## Question\n\nWho set the opening date?\n\n#
 | 1 | `01-exhibition-plan.md` | holds delegated authority to set and change the opening date |\n\
 | 2 | `01-exhibition-plan.md` | The exhibition opens to the public on Saturday 14 March 2026. |\n\
 | 3 | `09-steering-group-minutes.docx` | Helen Okafor decided to postpone the opening of Lanterns of the Estuary from Saturday 14 March 2026 to Saturday 16 May 2026. |\n\
-| 4 | `07-fire-safety-inspection.pdf` | Result: FAIL. |\n";
+| 4 | `14-press-cuttings.pdf` | The museum reopened in May. |\n";
 
 const EVAL_ANSWER: &str = r#"{"step":"final_answer","claims":[
   {"text":"Helen Okafor decided the opening date.","cites":["E1"]},
@@ -1051,7 +1100,7 @@ fn eval_scores_each_run_against_the_key_and_gives_the_spread() {
     let out = &r.out;
     for words in [
         format!("Evaluating Demo against {key}: Who set the opening date?\n"),
-        "The key has 4 rows; 3 can be scored. Not scored: 4 (07-fire-safety-inspection.pdf: the project did not read it).\n".into(),
+        "The key has 4 rows; 3 can be scored. Not scored: 4 (14-press-cuttings.pdf: the project did not read it).\n".into(),
         "Run 1 of 2: asking...\n".into(),
         "Run 1 of 2: 2 of 3 sentences covered (2 of 3 rows), 2 claims, verified, 0 left out, 1 warning, ".into(),
         "  Not covered: 3 (09-steering-group-minutes.docx)\n  Names in the answer: 1 of 2; missing: Fen Whitlock\n".into(),
@@ -1212,7 +1261,7 @@ fn with_a_system_one_host_map_says_how_many_same_events_were_joined() {
         EXIT_OK
     );
     stub.script_chat(ChatScript::answer(EXTRACTED));
-    for _ in 0..10 {
+    for _ in 0..12 {
         stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
     }
     let r = harness(&["map", "Demo"], &kc, Some(&t));
@@ -1228,7 +1277,7 @@ fn with_a_system_one_host_map_says_how_many_same_events_were_joined() {
     // The gate asked System One of every passage; this stub answers only joining's question, so each
     // answer failed and counted as yes.
     assert!(
-        lines[lines.len() - 1].starts_with("The System One gate, in shadow, read 14 passages: it would skip 0 (0%), but skips none until it is calibrated."),
+        lines[lines.len() - 1].starts_with("The System One gate, in shadow, read 16 passages: it would skip 0 (0%), but skips none until it is calibrated."),
         "{}",
         lines[lines.len() - 1]
     );

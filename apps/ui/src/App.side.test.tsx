@@ -74,7 +74,7 @@ describe("the side panel over the core", () => {
   it("loads the project's graph and opens a connection's evidence at its span", async () => {
     vi.mocked(commands.documentText).mockResolvedValue({
       status: "ok",
-      data: { title: "mail/director-14-march.eml", text: `From the Director. ${snippet}. Regards.` },
+      data: { title: "mail/director-14-march.eml", text: `From the Director. ${snippet}. Regards.`, pages: [] },
     });
     const side = await choose();
     expect(commands.graphSlice).toHaveBeenCalledWith("p1", null, 200);

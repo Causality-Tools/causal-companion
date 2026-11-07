@@ -22,7 +22,7 @@ fn folder() -> TempDir {
         "minutes.txt",
         "Le comit\u{e9} a vot\u{e9}. The delay was agreed on 1 March.".as_bytes(),
     );
-    write(r, "scan.pdf", b"%PDF-1.7 not read yet");
+    write(r, "broken.pdf", b"%PDF-1.7 not really a PDF");
     write(r, "broken.docx", b"PK not a Word package");
     write(r, "sheet.xlsx", b"PK not read yet");
     write(r, "bad.txt", &[0xff, 0xfe, 0x00, 0x41]);
@@ -55,7 +55,7 @@ fn a_folder_is_mapped_chunked_and_searchable() {
         [
             ("bad.txt", "ingest/not-text"),
             ("broken.docx", "ingest/damaged"),
-            ("scan.pdf", "ingest/not-read-yet"),
+            ("broken.pdf", "ingest/damaged"),
             ("sheet.xlsx", "ingest/not-read-yet")
         ]
     );
@@ -217,25 +217,9 @@ fn the_demo_folder_is_parsed_chunked_searchable_and_skipped_when_unchanged() {
     let (_t, store) = temp_project("demo").expect("project");
     let report = map_folder(&folder, &store, |_| {}).expect("map");
     assert_eq!(report.files_seen, 13);
-    // PDF waits on a supply-chain decision: its two files are listed as not read yet, never dropped.
-    assert_eq!(report.parsed, 11, "unreadable: {:?}", report.unreadable);
-    assert_eq!(
-        report
-            .unreadable
-            .iter()
-            .map(|n| (n.path.as_str(), n.why.as_str()))
-            .collect::<Vec<_>>(),
-        [
-            (
-                "07-fire-safety-inspection.pdf",
-                "Couldn't open this file: .pdf files are not read yet."
-            ),
-            (
-                "13-fire-safety-reinspection.pdf",
-                "Couldn't open this file: .pdf files are not read yet."
-            )
-        ]
-    );
+    // Every file is read, its two PDFs included (S143).
+    assert_eq!(report.parsed, 13, "unreadable: {:?}", report.unreadable);
+    assert!(report.unreadable.is_empty());
     assert!(report.read_in_part.is_empty());
     assert_eq!(report.caps, Caps::default());
 
@@ -253,13 +237,8 @@ fn the_demo_folder_is_parsed_chunked_searchable_and_skipped_when_unchanged() {
         key_quotes(&std::fs::read_to_string(root.join("demo-folder.key.md")).expect("key"));
     assert_eq!(quotes.len(), 22);
     let mut missed_by_search = Vec::new();
-    let mut waiting = Vec::new();
     for (file, quote) in &quotes {
         let doc = by_path(file);
-        if doc.state == DocState::Unreadable {
-            waiting.push(file.as_str());
-            continue;
-        }
         let text = parsed(&store, &doc.id).expect("parsed").expect("text").text;
         assert!(
             text.contains(quote.as_str()) || squash(&text).contains(&squash(quote)),
@@ -276,10 +255,6 @@ fn the_demo_folder_is_parsed_chunked_searchable_and_skipped_when_unchanged() {
     assert!(
         missed_by_search.is_empty(),
         "search's top five missed: {missed_by_search:#?}"
-    );
-    assert_eq!(
-        waiting, ["07-fire-safety-inspection.pdf"; 3],
-        "only PDF quotes wait"
     );
 
     // The documents' own dates, for the timeline.
@@ -302,11 +277,15 @@ fn the_demo_folder_is_parsed_chunked_searchable_and_skipped_when_unchanged() {
         by_path("05-fit-out-handover.docx").date.as_deref(),
         Some("2026-02-06")
     );
+    assert_eq!(
+        by_path("07-fire-safety-inspection.pdf").date.as_deref(),
+        Some("2026-02-17")
+    );
 
     let again = map_folder(&folder, &store, |_| {}).expect("again");
     assert_eq!(
         (again.unchanged, again.parsed),
-        (11, 0),
+        (13, 0),
         "a second mapping skips every unchanged file"
     );
 }
@@ -507,4 +486,80 @@ fn a_percent_encoded_name_is_found_in_either_spelling() {
         "encoded, of a plain name"
     );
     assert_eq!(by("Workshop/Strategy-26-28.md"), None);
+}
+
+/// S143: PDFs (made by macOS's Quartz, `samples/pdf.sources/`) are read a span a page; a locked one and a
+/// scan are named with why, and a scanned page among read ones is named, never dropped.
+#[test]
+fn pdfs_are_read_a_span_a_page_and_locked_or_scanned_ones_are_named() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/pdf");
+    let f = TempDir::new("pdf-folder").expect("temp");
+    for name in ["terms.pdf", "locked.pdf", "scan.pdf", "part-scan.pdf"] {
+        std::fs::copy(samples.join(name), f.path().join(name)).expect("copy");
+    }
+    let (_t, store) = temp_project("pdf").expect("project");
+    let report = map_folder(f.path(), &store, |_| {}).expect("map");
+    assert_eq!(report.parsed, 2);
+    let notes = |list: &[FileNote]| {
+        list.iter()
+            .map(|n| (n.path.clone(), n.why.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        notes(&report.unreadable),
+        [
+            (
+                "locked.pdf".to_string(),
+                "Couldn't open this .pdf file: it is locked with a password.".to_string()
+            ),
+            (
+                "scan.pdf".to_string(),
+                "Couldn't read this file's text: none of its 2 pages has text the app can read, so it needs OCR (it may be a scan).".to_string()
+            )
+        ]
+    );
+    assert_eq!(
+        notes(&report.read_in_part),
+        [(
+            "part-scan.pdf".to_string(),
+            "Read in part: page 2 has no text the app can read, and needs OCR.".to_string()
+        )]
+    );
+
+    let docs = documents(&store).expect("documents");
+    let terms = docs.iter().find(|d| d.path == "terms.pdf").expect("terms");
+    assert_eq!(terms.state, DocState::Parsed);
+    assert!(terms.date.is_some(), "a PDF's properties give its date");
+    let parsed = parsed(&store, &terms.id).expect("parsed").expect("text");
+    let page = |p: &PageSpan| -> String {
+        parsed
+            .text
+            .chars()
+            .skip(p.start)
+            .take(p.end - p.start)
+            .collect()
+    };
+    assert_eq!(
+        parsed.pages.iter().map(|p| p.number).collect::<Vec<_>>(),
+        [1, 2, 3]
+    );
+    assert_eq!(
+        page(&parsed.pages[1]),
+        "2. Budget\n2.1 The budget is 40,000 pounds, travel included."
+    );
+    // A search hit's span lies in the page its words are on.
+    let hit = &search(&store, "review closes", 5).expect("search")[0];
+    let at = hit.chunk.start + hit.chunk.text.find("review closes").expect("in the chunk");
+    let on = parsed
+        .pages
+        .iter()
+        .find(|p| (p.start..p.end).contains(&at))
+        .expect("on a page");
+    assert_eq!(on.number, 3);
+
+    let part = docs
+        .iter()
+        .find(|d| d.path == "part-scan.pdf")
+        .expect("part");
+    assert_eq!(part.state, DocState::ReadInPart);
 }

@@ -89,6 +89,18 @@ pub struct DocumentText {
     /// The document's path in its folder.
     pub title: String,
     pub text: String,
+    /// Each page's place in `text`, in order: a PDF's pages; one page for a file without pages.
+    pub pages: Vec<PageMark>,
+}
+
+/// One page's place in a document's text, in characters (Unicode scalar values), end exclusive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PageMark {
+    /// The page's number, from 1.
+    pub number: u32,
+    pub start: u32,
+    pub end: u32,
 }
 
 /// A project in the list.

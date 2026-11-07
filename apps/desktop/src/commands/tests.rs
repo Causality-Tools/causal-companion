@@ -98,19 +98,19 @@ async fn mapping_streams_a_frame_per_file_and_ends_with_each_file_s_note() {
     match frames.last() {
         Some(JobFrame::Finished { words, notes }) => {
             assert!(
-                words.starts_with("Mapped Demo: 13 files seen, 11 read, 0 unchanged,"),
+                words.starts_with("Mapped Demo: 13 files seen, 13 read, 0 unchanged,"),
                 "{words}"
             );
             assert!(
-                notes.iter().any(|n| n.ends_with(": Couldn't open this file: .pdf files are not read yet.")),
-                "{notes:?}"
+                !notes.iter().any(|n| n.contains("Couldn't")),
+                "every file is read, PDFs too: {notes:?}"
             );
         }
         other => panic!("expected Finished, got {other:?}"),
     }
     let listed = list_projects(&core).await.expect("list").remove(0);
     assert_eq!(listed.id, p.id);
-    assert!(listed.mapped && listed.documents >= 11, "{listed:?}");
+    assert!(listed.mapped && listed.documents >= 13, "{listed:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -134,6 +134,16 @@ async fn a_document_s_text_opens_by_its_id_and_a_gone_one_says_so() {
         .expect("text");
     assert_eq!(text.title, doc.path);
     assert!(!text.text.is_empty());
+    // A file without pages is one page, so a citation's page is always found (S143).
+    let len = u32::try_from(text.text.chars().count()).expect("short");
+    assert_eq!(
+        text.pages,
+        [cc_ipc::PageMark {
+            number: 1,
+            start: 0,
+            end: len
+        }]
+    );
 
     let gone = document_text(&core, p.id.clone(), "doc_nope".into())
         .await
@@ -568,10 +578,10 @@ async fn mapping_goes_on_to_extract_the_map_and_says_what_it_added() {
     assert_eq!(starts.len(), 2, "parsing, then extraction");
     match starts[1] {
         JobFrame::Started { job, words, total } => {
-            assert_eq!((*job, *total), (7, 11));
+            assert_eq!((*job, *total), (7, 13));
             assert!(
                 words.starts_with(
-                    "extracting the map: 11 documents to read, 11 model calls on qwen3.8:27b at 127.0.0.1:"
+                    "extracting the map: 13 documents to read, 13 model calls on qwen3.8:27b at 127.0.0.1:"
                 ),
                 "{words}"
             );
@@ -579,12 +589,12 @@ async fn mapping_goes_on_to_extract_the_map_and_says_what_it_added() {
         other => panic!("{other:?}"),
     }
     assert!(frames.contains(&JobFrame::Progress {
-        done: 11,
-        total: 11
+        done: 13,
+        total: 13
     }));
     match frames.last() {
         Some(JobFrame::Finished { words, .. }) => assert!(
-            words.ends_with(" Extracted 11 parts (0 unchanged): 2 things and 1 links added, 0 links merged, 0 dropped. Summaries: 11 written, 0 unchanged. Folder summaries: 1 written, 0 unchanged. Same events not joined: no System One model. The System One gate did not run: no System One model, so no passage was asked."),
+            words.ends_with(" Extracted 13 parts (0 unchanged): 2 things and 1 links added, 0 links merged, 0 dropped. Summaries: 13 written, 0 unchanged. Folder summaries: 1 written, 0 unchanged. Same events not joined: no System One model. The System One gate did not run: no System One model, so no passage was asked."),
             "{words}"
         ),
         other => panic!("expected Finished, got {other:?}"),
@@ -621,7 +631,7 @@ async fn a_host_that_stops_answering_stops_the_map_and_says_why_once() {
     let frames = frames.lock().expect("frames").clone();
     match frames.last() {
         Some(JobFrame::Stopped { total, words, .. }) => {
-            assert_eq!(*total, 11);
+            assert_eq!(*total, 13);
             let words = words.as_deref().unwrap_or_default();
             assert!(
                 words.starts_with("Extraction stopped: The model host ")

@@ -856,9 +856,19 @@ pub async fn document_text(
         let parsed = cc_ingest::parsed(&store, &doc)
             .map_err(fail)?
             .ok_or_else(missing)?;
+        let at = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         Ok(DocumentText {
             title: listed.path,
             text: parsed.text,
+            pages: parsed
+                .pages
+                .iter()
+                .map(|p| cc_ipc::PageMark {
+                    number: p.number,
+                    start: at(p.start),
+                    end: at(p.end),
+                })
+                .collect(),
         })
     })
     .await

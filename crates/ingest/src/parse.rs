@@ -1,7 +1,6 @@
-//! The parsers, in process tonight (the sandboxed parser worker is deferred): text and Markdown with the
-//! standard library, Word with `cc_office::docx_text`, email with `mail-parser`. PDF waits on a
-//! supply-chain decision (its pure-Rust parser needs an unmaintained font crate): it is listed as not
-//! read yet, never dropped.
+//! The parsers, in process (the sandboxed parser worker is deferred): text and Markdown with the
+//! standard library, Word with `cc_office::docx_text`, email with `mail-parser`, PDF with `oxidize-pdf`
+//! (the `pdf` module), a span a page.
 //! Each returns the parsed text with its page spans, and the document's own date when it states one.
 
 use crate::{Caps, FileProblem, PageSpan};
@@ -25,7 +24,7 @@ pub(crate) struct ParseOut {
 pub(crate) fn reads(kind: &str) -> bool {
     matches!(
         kind,
-        "txt" | "text" | "md" | "markdown" | "log" | "docx" | "eml"
+        "txt" | "text" | "md" | "markdown" | "log" | "docx" | "eml" | "pdf"
     )
 }
 
@@ -65,24 +64,37 @@ pub(crate) fn parse_with_limit(
 }
 
 fn parse(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, FileProblem> {
-    // An email's header is its date; an Office file's properties are only when its text states none.
-    let (pages, date_hint, properties) = match kind {
-        "docx" => (vec![docx(bytes)?], None, cc_office::office_date(bytes)),
+    // An email's header is its date; an Office file's or a PDF's properties are only when its text
+    // states none. A PDF reads only the pages under the cap, and counts them all.
+    let (pages, total_pages, date_hint, properties, mut in_part) = match kind {
+        "docx" => (
+            vec![docx(bytes)?],
+            1,
+            None,
+            cc_office::office_date(bytes),
+            None,
+        ),
         "eml" => {
             let (text, date) = eml(bytes)?;
-            (vec![text], date, None)
+            (vec![text], 1, date, None, None)
+        }
+        "pdf" => {
+            let pdf = crate::pdf::read(bytes, caps.max_pages)?;
+            let no_text = (!pdf.no_text.is_empty())
+                .then_some(FileProblem::PagesNeedOcr { pages: pdf.no_text });
+            (pdf.pages, pdf.total, None, pdf.date, no_text)
         }
         _ => {
             let text = std::str::from_utf8(bytes).map_err(|_| FileProblem::NotText)?;
             (
                 vec![text.strip_prefix('\u{feff}').unwrap_or(text).to_string()],
+                1,
+                None,
                 None,
                 None,
             )
         }
     };
-    let mut in_part = None;
-    let total_pages = pages.len();
     let pages: Vec<String> = if total_pages > caps.max_pages {
         in_part = Some(FileProblem::TooManyPages {
             pages: total_pages,
