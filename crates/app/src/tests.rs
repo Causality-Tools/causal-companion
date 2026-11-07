@@ -1921,3 +1921,60 @@ async fn a_claim_still_not_stated_is_marked_and_a_withdrawn_one_becomes_a_caveat
         Some("Not checked fact by fact: there is no model for the checker role.")
     );
 }
+
+// ---- S139 modules: an organisation's own knowledge ----
+
+#[test]
+fn a_module_the_app_carries_brings_its_kinds_ends_and_guidance_to_a_project() {
+    let mods = crate::modules::available().expect("modules");
+    let own = mods
+        .iter()
+        .find(|m| m.kinds.iter().any(|k| k.ends_with(".OFFER")))
+        .expect("the own-knowledge module");
+    let o = crate::modules::ontology_with(std::slice::from_ref(&own.name)).expect("ontology");
+    let offer = format!("{}.OFFER", own.name);
+    let sells = format!("{}.SELLS", own.name);
+    assert_eq!(o.apex(&offer), Some("OBJECT"));
+    assert!(o.allows_edge(&sells));
+    assert!(o.allows_ends(&sells, "ORGANISATION", &offer));
+    assert!(!o.allows_ends(&sells, "ORGANISATION", "PERSON"));
+    assert!(o.guidance().iter().any(|g| g.contains(&sells)));
+    assert!(
+        !cc_graph::Ontology::base().allows_edge(&sells),
+        "only where switched on"
+    );
+
+    // A project switches it on and off; an unknown name is refused in words naming the modules.
+    let (_t, store) = cc_store::testing::temp_project("modules").expect("project");
+    assert!(
+        crate::modules::ontology_of(&store)
+            .expect("base")
+            .guidance()
+            .is_empty()
+    );
+    crate::modules::set(&store, &own.name, true).expect("on");
+    assert_eq!(
+        crate::modules::active(&store).expect("active"),
+        std::slice::from_ref(&own.name)
+    );
+    assert!(
+        crate::modules::ontology_of(&store)
+            .expect("with")
+            .allows_node(&offer)
+    );
+    // Its guidance joins extraction's instructions, and so changes extraction's version.
+    let with = crate::modules::ontology_of(&store).expect("with");
+    assert!(cc_extract::prompts::system(&with).contains(&sells));
+    assert_ne!(
+        cc_extract::prompt_version(&with),
+        cc_extract::prompt_version(&cc_graph::Ontology::base())
+    );
+    crate::modules::set(&store, &own.name, false).expect("off");
+    assert!(crate::modules::active(&store).expect("active").is_empty());
+    let err = crate::modules::set(&store, "nothing", true).unwrap_err();
+    assert!(
+        err.entry().next_step.contains(&own.name),
+        "{}",
+        err.entry().next_step
+    );
+}

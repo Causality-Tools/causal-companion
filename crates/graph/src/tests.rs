@@ -1052,3 +1052,73 @@ async fn system_one_s_fairly_sure_different_stands_without_the_chat_model() {
     assert_eq!((chat_calls.get(), r.by_chat, r.linked.len()), (0, 0, 0));
     assert_eq!(r.by_system_one, r.judged);
 }
+
+// ---- S139 what each link type may join ----
+
+#[test]
+fn a_link_joining_kinds_its_type_does_not_allow_is_refused_in_words() {
+    let (_t, s) = project("ends");
+    let g = Graph::new(&s).expect("graph");
+    let site = g
+        .add_node(NewNode::new("DOCUMENT", "acme.io").with_evidence(ev("d", 0, "acme.io")))
+        .expect("site");
+    let org = g
+        .add_node(NewNode::new("ORGANISATION", "Acme").with_evidence(ev("d", 10, "Acme")))
+        .expect("org");
+    let amount = g
+        .add_node(NewNode::new("AMOUNT", "£5k").with_evidence(ev("d", 20, "£5k")))
+        .expect("amount");
+    // An amount link must point at an AMOUNT.
+    let wrong = g.add_edge(edge(
+        &site,
+        "INVOLVES_AMOUNT",
+        &org,
+        "a guess",
+        vec![ev("d", 0, "acme.io")],
+    ));
+    match wrong {
+        Err(GraphError::EndsNotAllowed(k, f, t)) => {
+            assert_eq!(
+                (k.as_str(), f.as_str(), t.as_str()),
+                ("INVOLVES_AMOUNT", "DOCUMENT", "ORGANISATION")
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        cc_catalogue::Catalogued::entry(&GraphError::EndsNotAllowed(
+            "INVOLVES_AMOUNT".into(),
+            "DOCUMENT".into(),
+            "ORGANISATION".into()
+        ))
+        .message,
+        "An INVOLVES_AMOUNT link from a DOCUMENT to an ORGANISATION does not fit what that link joins, so it was not saved."
+    );
+    g.add_edge(edge(
+        &org,
+        "INVOLVES_AMOUNT",
+        &amount,
+        "it spends it",
+        vec![ev("d", 10, "Acme")],
+    ))
+    .expect("an amount to an AMOUNT");
+    // A decision is taken by someone: a document decides nothing.
+    let doc_decides = g.add_edge(edge(
+        &site,
+        "DECIDED",
+        &amount,
+        "x",
+        vec![ev("d", 0, "acme.io")],
+    ));
+    assert!(matches!(doc_decides, Err(GraphError::EndsNotAllowed(..))));
+    // An overlay type passes where its apex is named.
+    let o = Ontology::base()
+        .with_node_overlay("m.PRODUCT", "TASK")
+        .expect("overlay");
+    assert!(o.allows_ends("WEBSITE_OF", "DOCUMENT", "m.PRODUCT"));
+    assert!(!o.allows_ends("WEBSITE_OF", "DOCUMENT", "AMOUNT"));
+    assert!(
+        o.allows_ends("CAUSED", "AMOUNT", "DATE"),
+        "a type with no rule joins anything"
+    );
+}

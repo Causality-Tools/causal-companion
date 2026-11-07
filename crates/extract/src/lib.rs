@@ -38,6 +38,16 @@ pub mod prompts {
     pub const SYSTEM: &str = include_str!("../prompts/system.md");
     const USER: &str = include_str!("../prompts/user.md");
 
+    /// The system prompt for this ontology: the base's, then each active module's guidance (S139).
+    pub fn system(ontology: &Ontology) -> String {
+        let mut s = SYSTEM.to_string();
+        for g in ontology.guidance() {
+            s.push_str("\n\n");
+            s.push_str(g);
+        }
+        s
+    }
+
     /// The user prompt for one passage, listing the types the ontology allows.
     pub fn user(passage: &Passage<'_>, ontology: &Ontology) -> String {
         USER.replace(

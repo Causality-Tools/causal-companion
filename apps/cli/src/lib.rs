@@ -244,6 +244,22 @@ enum ProjectAction {
         #[arg(long, value_name = "PATH")]
         folder: PathBuf,
     },
+    /// List the modules the app carries, and which are switched on for a project.
+    Modules {
+        /// The project's name or id.
+        project: String,
+    },
+    /// Switch a module on for a project (or off, with --off); the next map reads its documents again
+    /// with the module's kinds of thing and link.
+    Module {
+        /// The project's name or id.
+        project: String,
+        /// The module's name, as `harness project modules` lists it.
+        name: String,
+        /// Switch it off instead.
+        #[arg(long)]
+        off: bool,
+    },
 }
 
 /// A role by its key, for `harness host pin` and `unpin`.
@@ -496,6 +512,19 @@ enum Line {
         id: String,
         name: String,
         folder: String,
+    },
+    /// A module the app carries, and whether a project has it on (S139).
+    ModuleListed {
+        name: String,
+        title: String,
+        about: String,
+        kinds: Vec<String>,
+        on: bool,
+    },
+    ModuleSet {
+        project: String,
+        name: String,
+        on: bool,
     },
     Mapping {
         project: String,
@@ -883,6 +912,24 @@ impl Line {
             }
             Line::ProjectMade { id, name, folder } => {
                 format!("Made the project {name} ({id}) over {folder}.")
+            }
+            Line::ModuleListed {
+                name,
+                title,
+                about,
+                kinds,
+                on,
+            } => format!(
+                "{name}  {title}{}: {about}\n  Kinds: {}",
+                if *on { " (on)" } else { "" },
+                kinds.join(", ")
+            ),
+            Line::ModuleSet { project, name, on } => {
+                if *on {
+                    format!("The module {name} is on for {project}: the next map reads its documents again with its kinds of thing and link.")
+                } else {
+                    format!("The module {name} is off for {project}: the next map reads its documents again without it.")
+                }
             }
             Line::Mapping { project, folder } => format!("Mapping {project} from {folder}"),
             Line::MapProgress { done, total, path } => format!("  [{done}/{total}] {path}"),
@@ -1689,6 +1736,34 @@ fn perform(
                 id: p.id,
                 name: p.name,
                 folder: p.folder.display().to_string(),
+            });
+        }
+        Action::Project {
+            action: ProjectAction::Modules { project },
+        } => {
+            let p = find(&app, project)?;
+            let store = app.open_project(&p.id)?;
+            let on = cc_app::modules::active(&store)?;
+            for m in cc_app::modules::available()? {
+                say(Line::ModuleListed {
+                    on: on.contains(&m.name),
+                    name: m.name,
+                    title: m.title,
+                    about: m.about,
+                    kinds: m.kinds,
+                });
+            }
+        }
+        Action::Project {
+            action: ProjectAction::Module { project, name, off },
+        } => {
+            let p = find(&app, project)?;
+            let store = app.open_project(&p.id)?;
+            cc_app::modules::set(&store, name, !off)?;
+            say(Line::ModuleSet {
+                project: p.name.clone(),
+                name: name.clone(),
+                on: !off,
             });
         }
         Action::Map { project } => {

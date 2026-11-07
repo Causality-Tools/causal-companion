@@ -185,7 +185,7 @@ pub struct Estimate {
 /// re-extracts what was extracted before.
 pub fn prompt_version(ontology: &Ontology) -> String {
     let mut h = Sha256::new();
-    h.update(prompts::SYSTEM.as_bytes());
+    h.update(prompts::system(ontology).as_bytes());
     // How quotes are matched: a better matcher extracts again what it would now keep (S046).
     h.update(crate::MATCHER.as_bytes());
     h.update(
@@ -289,7 +289,7 @@ async fn extract_passage(
     report: &mut ExtractReport,
 ) -> Result<Result<Kept, Entry>, ExtractError> {
     let user = prompts::user(passage, ontology);
-    let raw = match call(prompts::SYSTEM, &user, schema).await {
+    let raw = match call(&prompts::system(ontology), &user, schema).await {
         Ok(raw) => raw,
         Err(entry) => return Ok(Err(entry)),
     };
@@ -369,7 +369,7 @@ fn already_done(
 pub fn estimate(store: &ProjectStore, ontology: &Ontology) -> Result<Estimate, ExtractError> {
     store.migrate(MIGRATIONS)?;
     let version = prompt_version(ontology);
-    let prompt_chars = prompts::SYSTEM.len()
+    let prompt_chars = prompts::system(ontology).len()
         + prompts::user(
             &Passage {
                 doc_id: "",

@@ -55,6 +55,8 @@ pub const MIGRATIONS: Migrations = (
             answer TEXT NOT NULL CHECK (json_valid(answer)),
             saved_at INTEGER NOT NULL
         );",
+        // The modules a project has switched on, by name (S139).
+        "CREATE TABLE project_module (name TEXT PRIMARY KEY CHECK (length(trim(name)) > 0));",
     ],
 );
 
@@ -887,6 +889,7 @@ mod embedding;
 pub use embedding::embedding_model;
 
 pub mod figures;
+pub mod modules;
 mod support;
 pub use support::{FACT_QUESTION, NOT_STATED_BELOW, SupportReport};
 

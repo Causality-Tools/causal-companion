@@ -38,6 +38,19 @@ pub const BASE_EDGES: &[&str] = &[
     "WEBSITE_OF",
 ];
 
+/// What a base link type may join, by the kinds or apexes at its ends (S139): an end not listed is
+/// open. On the sales folder 52 of 71 INVOLVES_AMOUNT links pointed at something that is not an amount,
+/// and a quarter of all links broke their own type's sense. An overlay type refining a base type
+/// carries its apex, so it passes where its apex is named.
+const BASE_ENDS: &[(&str, &[&str], &[&str])] = &[
+    ("INVOLVES_AMOUNT", &[], &["AMOUNT"]),
+    ("ON_DATE", &[], &["DATE"]),
+    ("LOCATED_AT", &[], &["LOCATION"]),
+    ("DECIDED", &["IDENTITY"], &[]),
+    ("PARTICIPATED_IN", &["IDENTITY"], &[]),
+    ("WEBSITE_OF", &[], &["IDENTITY", "OBJECT"]),
+];
+
 /// Why an overlay could not join the ontology.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OverlayError {
@@ -52,6 +65,10 @@ pub enum OverlayError {
 pub struct Ontology {
     node_types: BTreeMap<String, String>,
     edge_types: BTreeSet<String>,
+    /// What each link type may join, by kind or apex at each end; a type not here joins anything.
+    ends: BTreeMap<String, (Vec<String>, Vec<String>)>,
+    /// What the active modules add to extraction's instructions, each a paragraph.
+    guidance: Vec<String>,
 }
 
 impl Ontology {
@@ -63,7 +80,60 @@ impl Ontology {
                 .map(|(t, a)| ((*t).to_string(), (*a).to_string()))
                 .collect(),
             edge_types: BASE_EDGES.iter().map(|e| (*e).to_string()).collect(),
+            ends: BASE_ENDS
+                .iter()
+                .map(|(e, f, t)| {
+                    (
+                        (*e).to_string(),
+                        (
+                            f.iter().map(|x| (*x).to_string()).collect(),
+                            t.iter().map(|x| (*x).to_string()).collect(),
+                        ),
+                    )
+                })
+                .collect(),
+            guidance: Vec::new(),
         }
+    }
+
+    /// What a link type may join: the kinds or apexes allowed at each end, an empty list open.
+    pub fn with_ends(mut self, edge: &str, from: &[&str], to: &[&str]) -> Self {
+        self.ends.insert(
+            edge.to_string(),
+            (
+                from.iter().map(|x| (*x).to_string()).collect(),
+                to.iter().map(|x| (*x).to_string()).collect(),
+            ),
+        );
+        self
+    }
+
+    /// Adds a module's paragraph to extraction's instructions.
+    pub fn with_guidance(mut self, words: &str) -> Self {
+        let words = words.trim();
+        if !words.is_empty() {
+            self.guidance.push(words.to_string());
+        }
+        self
+    }
+
+    /// The active modules' paragraphs for extraction's instructions, in the order they were added.
+    pub fn guidance(&self) -> &[String] {
+        &self.guidance
+    }
+
+    /// Whether a link of `edge` may join a thing of kind `from` to one of kind `to` (S139).
+    pub fn allows_ends(&self, edge: &str, from: &str, to: &str) -> bool {
+        let Some((f, t)) = self.ends.get(edge) else {
+            return true;
+        };
+        let fits = |allowed: &[String], kind: &str| {
+            allowed.is_empty()
+                || allowed
+                    .iter()
+                    .any(|a| a == kind || self.apex(kind).is_some_and(|apex| apex == a))
+        };
+        fits(f, from) && fits(t, to)
     }
 
     /// Adds an overlay node type, `module.TYPE`, refining a base type and inheriting its apex.

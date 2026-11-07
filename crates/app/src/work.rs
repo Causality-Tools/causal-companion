@@ -10,7 +10,7 @@ use cc_core::{
     Outcome, Run, RunInput, RunLog, StepRecord, TaskKind,
 };
 use cc_extract::{Estimate, ExtractReport};
-use cc_graph::{DEFAULT_LINE, DEFAULT_PAIR_CAP, EvidenceOf, Graph, Judgement, NodeId, Ontology};
+use cc_graph::{DEFAULT_LINE, DEFAULT_PAIR_CAP, EvidenceOf, Graph, Judgement, NodeId};
 use cc_host::{Cancel, Host, ModelCall, Performer, TokenSink};
 use cc_models::{
     Abilities, Answer, ChatFrame, ChatMessage, ChatRequest, DecisionModel, ModelClient,
@@ -497,7 +497,7 @@ impl App {
             };
         };
         let store = self.open_project(&project.id)?;
-        let ontology = Ontology::base();
+        let ontology = crate::modules::ontology_of(&store)?;
         let estimate = cc_extract::estimate(&store, &ontology).map_err(extract_error)?;
         // Every host the extractor's work spreads across (ADR 0064), the first pick first.
         let extractors = routes.extractors();
@@ -1579,7 +1579,8 @@ pub(crate) fn whole_state(question: &str, path: &str, sentences: &[&str]) -> Str
 /// A caveat when the map is not finished: documents with parts not yet extracted, and documents with
 /// no summary yet, named by how many; none when the map is complete.
 pub(crate) fn not_yet_mapped(store: &ProjectStore) -> Result<Option<String>> {
-    let estimate = cc_extract::estimate(store, &Ontology::base()).map_err(extract_error)?;
+    let estimate =
+        cc_extract::estimate(store, &crate::modules::ontology_of(store)?).map_err(extract_error)?;
     let parsed: Vec<String> = cc_ingest::documents(store)?
         .into_iter()
         .filter_map(|d| match cc_ingest::parsed(store, &d.id) {

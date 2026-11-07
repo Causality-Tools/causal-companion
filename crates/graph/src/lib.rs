@@ -131,6 +131,8 @@ pub enum GraphError {
     BadSpan,
     #[error("no node with id {0}")]
     NoSuchNode(String),
+    #[error("a {0} link joined a {1} to a {2}, which its type does not allow")]
+    EndsNotAllowed(String, String, String),
     #[error("a same-as link joined a {0} to a {1}")]
     SameAsAcrossKinds(String, String),
     #[error("a same-as link was undone before: {0}")]
@@ -182,6 +184,16 @@ impl Catalogued for GraphError {
                 "graph/no-such-node",
                 format!("Nothing called {id} is in this project's map."),
                 "Search for it by name instead.",
+            ),
+            GraphError::EndsNotAllowed(kind, from, to) => Entry::new(
+                "graph/ends-not-allowed",
+                format!(
+                    "{} {kind} link from {} {from} to {} {to} does not fit what that link joins, so it was not saved.",
+                    article(kind, true),
+                    article(from, false),
+                    article(to, false)
+                ),
+                "Each link type joins only the kinds of thing it means: an amount to an AMOUNT, a date to a DATE.",
             ),
             GraphError::SameAsAcrossKinds(a, b) => Entry::new(
                 "graph/same-as-across-kinds",
@@ -752,6 +764,13 @@ impl<'s> Graph<'s> {
                     None => return Err(GraphError::MissingEnd(end.to_string())),
                 }
             }
+            if !self.ontology.allows_ends(&edge.kind, &kinds[0], &kinds[1]) {
+                return Err(GraphError::EndsNotAllowed(
+                    edge.kind.clone(),
+                    kinds[0].clone(),
+                    kinds[1].clone(),
+                ));
+            }
             if edge.kind == "SAME_AS" {
                 if kinds[0] != kinds[1] {
                     return Err(GraphError::SameAsAcrossKinds(kinds[0].clone(), kinds[1].clone()));
@@ -1180,6 +1199,20 @@ fn budgeted<T>(
         items: items.take(budget).collect::<Result<_>>()?,
         stopped_at_budget: total > budget,
     })
+}
+
+/// "a" or "an" before a word, by its first letter's sound as a vowel.
+fn article(word: &str, capital: bool) -> &'static str {
+    let vowel = word
+        .chars()
+        .next()
+        .is_some_and(|c| "AEIOUaeiou".contains(c));
+    match (vowel, capital) {
+        (true, true) => "An",
+        (true, false) => "an",
+        (false, true) => "A",
+        (false, false) => "a",
+    }
 }
 
 fn parse_ids(json: &str) -> Vec<String> {
