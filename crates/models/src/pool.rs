@@ -185,6 +185,10 @@ pub struct Abilities {
     /// Ollama serves by default.
     #[serde(default = "one_slot")]
     pub parallel_slots: u32,
+    /// The thinking efforts its server says it takes, by key, where it says (SGLang 0.5.23 takes low,
+    /// medium and xhigh, and refuses high); none when it did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub efforts: Option<Vec<String>>,
 }
 
 fn one_slot() -> u32 {
@@ -397,6 +401,7 @@ mod tests {
             first_token_ms: Some(300),
             tokens_per_second: Some(30.0),
             parallel_slots: 1,
+            efforts: None,
         }
     }
 

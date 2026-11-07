@@ -437,9 +437,17 @@ fn host_view(r: HostReport) -> HostView {
                 } else {
                     Vec::new()
                 };
+                // Only the levels the server says it takes, where it said (S134).
+                let taken = m.abilities.as_ref().and_then(|a| a.efforts.clone());
                 let efforts = match m.effort {
                     Some(now) => Effort::ALL
                         .into_iter()
+                        .filter(|e| {
+                            *e == Effort::Model
+                                || taken
+                                    .as_ref()
+                                    .is_none_or(|t| t.iter().any(|k| k == e.key()))
+                        })
                         .map(|e| EffortChoice {
                             effort: e.key().to_string(),
                             words: e.words().to_string(),

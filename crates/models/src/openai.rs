@@ -118,6 +118,26 @@ impl OpenAiClient {
         Ok("an OpenAI-compatible server".to_string())
     }
 
+    /// The thinking efforts the server takes, where it says (S134): asked for one no server takes, it
+    /// answers with those it does ("Supported types are xhigh (default), medium, and low"). None when it
+    /// takes the call or says nothing readable.
+    pub async fn accepted_efforts(&self, model: &str) -> Option<Vec<String>> {
+        let body = json!({
+            "model": model,
+            "messages": [{"role": "user", "content": "Reply with the single word: ready."}],
+            "max_tokens": 1,
+            "stream": false,
+            "chat_template_kwargs": {"enable_thinking": true, "reasoning_effort": "no-such-level"},
+        });
+        match self
+            .call(Method::Post, "/v1/chat/completions", Some(body))
+            .await
+        {
+            Err(ModelsError::HostRefused { said, .. }) => efforts_in(&said),
+            _ => None,
+        }
+    }
+
     /// The server's metrics page, as text (S141).
     pub async fn metrics(&self) -> Result<String, ModelsError> {
         let resp = self.call(Method::Get, "/metrics", None).await?;
@@ -431,6 +451,23 @@ impl Events {
         }
         Ok(())
     }
+}
+
+/// The effort levels a server's refusal names, in the order it names them: "Supported types are xhigh
+/// (default), medium, and low" gives xhigh, medium and low.
+pub(crate) fn efforts_in(said: &str) -> Option<Vec<String>> {
+    let (_, list) = said.split_once("upported types are")?;
+    let found: Vec<String> = list
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| crate::Effort::from_key(w).is_some() && *w != "model")
+        .map(str::to_string)
+        .fold(Vec::new(), |mut v, w| {
+            if !v.contains(&w) {
+                v.push(w);
+            }
+            v
+        });
+    (!found.is_empty()).then_some(found)
 }
 
 /// Turns the event stream's chunks into frames, across chunk boundaries.

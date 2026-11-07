@@ -109,6 +109,18 @@ pub async fn probe(client: &ModelClient, model: &str) -> Result<Probe, ModelsErr
         }
     };
     let parallel_slots = parallel_slots(client, model, &mut notes).await;
+    // Which thinking efforts the server takes, where it says (S134): a level it refuses would fail
+    // every call that asks for it.
+    let efforts = match client {
+        crate::ModelClient::OpenAi(c) if thought => c.accepted_efforts(model).await,
+        _ => None,
+    };
+    if let Some(e) = &efforts {
+        notes.push(format!(
+            "thinking efforts the server takes: {}",
+            e.join(", ")
+        ));
+    }
     let context_length = details.context_length.unwrap_or(2048).min(CONTEXT_CEILING);
     notes.push(format!(
         "context: {} tokens declared, {context_length} used until measured at depth",
@@ -125,6 +137,7 @@ pub async fn probe(client: &ModelClient, model: &str) -> Result<Probe, ModelsErr
             first_token_ms,
             tokens_per_second,
             parallel_slots,
+            efforts,
         },
         declared_context: details.context_length,
         notes,

@@ -358,3 +358,69 @@ async fn a_server_with_no_call_to_stop_all_is_refused_in_words() {
     );
     assert!(stub.requests().iter().all(|r| r.path != "/abort_request"));
 }
+
+// ---- S134 the thinking efforts a server takes ----
+
+#[test]
+fn a_servers_refusal_names_the_efforts_it_takes() {
+    assert_eq!(
+        efforts_in(
+            "Unexpected reasoning effort high. Supported types are xhigh (default), medium, and low."
+        ),
+        Some(vec!["xhigh".to_string(), "medium".into(), "low".into()])
+    );
+    assert_eq!(efforts_in("Bad request: no such model"), None);
+    use crate::{Effort, HostKind, effective_effort};
+    let taken = ["xhigh".to_string(), "medium".into(), "low".into()];
+    // A level the server dropped falls back to medium; one it takes stands; Ollama takes none.
+    assert_eq!(
+        effective_effort(Some(Effort::High), Some(&taken), HostKind::OpenAi),
+        Effort::Medium
+    );
+    assert_eq!(
+        effective_effort(Some(Effort::Low), Some(&taken), HostKind::OpenAi),
+        Effort::Low
+    );
+    assert_eq!(
+        effective_effort(None, None, HostKind::OpenAi),
+        Effort::Medium
+    );
+    assert_eq!(
+        effective_effort(Some(Effort::High), None, HostKind::OpenAi),
+        Effort::High
+    );
+    assert_eq!(
+        effective_effort(None, None, HostKind::Ollama),
+        Effort::Model
+    );
+    let only_xhigh = ["xhigh".to_string()];
+    assert_eq!(
+        effective_effort(None, Some(&only_xhigh), HostKind::OpenAi),
+        Effort::Model
+    );
+}
+
+#[tokio::test]
+async fn measuring_asks_the_server_which_efforts_it_takes() {
+    let (stub, c) = setup().await;
+    stub.respond_json(
+        "/v1/chat/completions",
+        400,
+        &json!({"object": "error", "message": "Unexpected reasoning effort no-such-level. Supported types are xhigh (default), medium, and low.", "code": 400}),
+    );
+    assert_eq!(
+        c.accepted_efforts(MODEL).await,
+        Some(vec!["xhigh".to_string(), "medium".into(), "low".into()])
+    );
+    let sent = stub
+        .requests()
+        .into_iter()
+        .find(|r| r.path == "/v1/chat/completions")
+        .expect("asked")
+        .json();
+    assert_eq!(
+        sent["chat_template_kwargs"]["reasoning_effort"],
+        "no-such-level"
+    );
+    assert_eq!(sent["max_tokens"], 1);
+}

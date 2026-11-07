@@ -903,7 +903,13 @@ impl Line {
                     None => format!("  {name}  {}", model_words(name, model_kind, abilities, fits)),
                 };
                 let line = match effort {
-                    Some(e) => format!("{line}; thinking effort: {}", e.words()),
+                    Some(e) => {
+                        let mut l = format!("{line}; thinking effort: {}", e.words());
+                        if let Some(taken) = abilities.as_ref().and_then(|a| a.efforts.as_ref()) {
+                            l.push_str(&format!(" (the server takes {})", taken.join(", ")));
+                        }
+                        l
+                    }
                     None => line,
                 };
                 if pinned.is_empty() {

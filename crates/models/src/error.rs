@@ -37,6 +37,12 @@ pub enum ModelsError {
     TimedOut { host: String, secs: u64 },
     /// The model stopped before it finished its answer.
     StoppedMidStream { host: String, model: String },
+    /// The server said it does not take this thinking effort (S134).
+    EffortNotOffered {
+        host: String,
+        effort: String,
+        taken: String,
+    },
     /// The host's server has no call to stop every request it runs (S141).
     CannotStopAll { host: String, why: String },
     /// The model wrote up to its reply cap without finishing its answer (S140).
@@ -155,6 +161,17 @@ impl Catalogued for ModelsError {
                 "models/stopped-mid-stream",
                 format!("The model {model} on {host} stopped before it finished its answer."),
                 "Try again; if it keeps happening, check the host has enough memory for the model.",
+            ),
+            Self::EffortNotOffered {
+                host,
+                effort,
+                taken,
+            } => Entry::new(
+                "models/effort-not-offered",
+                format!(
+                    "The server at {host} does not take the thinking effort {effort}; it takes {taken}."
+                ),
+                "Choose one of those, or the model's own.",
             ),
             Self::CannotStopAll { host, why } => Entry::new(
                 "models/cannot-stop-all",

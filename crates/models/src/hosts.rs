@@ -280,17 +280,24 @@ impl<'s> Hosts<'s> {
             "SELECT effort FROM model_effort WHERE host_id = ?1 AND model = ?2",
             &[Val::from(host_id), Val::from(model)],
         )?;
-        if let Some(chosen) = rows
+        let chosen = rows
             .first()
             .and_then(|r| r.text(0).ok())
-            .and_then(Effort::from_key)
-        {
-            return Ok(chosen);
-        }
-        Ok(match self.kind(host_id)? {
-            HostKind::OpenAi => Effort::Medium,
-            HostKind::Ollama => Effort::Model,
-        })
+            .and_then(Effort::from_key);
+        Ok(effective_effort(
+            chosen,
+            self.taken_efforts(host_id, model)?.as_deref(),
+            self.kind(host_id)?,
+        ))
+    }
+
+    /// The thinking efforts a model's server said it takes when it was last measured, by key.
+    pub fn taken_efforts(
+        &self,
+        host_id: &str,
+        model: &str,
+    ) -> Result<Option<Vec<String>>, ModelsError> {
+        Ok(self.measured(host_id, model, None)?.and_then(|a| a.efforts))
     }
 
     /// Sets the thinking effort for a model on a host (S134). Only an OpenAI-compatible host takes one.
@@ -303,6 +310,16 @@ impl<'s> Hosts<'s> {
         if self.kind(host_id)? != HostKind::OpenAi {
             return Err(ModelsError::EffortNotTaken {
                 host: host_id.to_string(),
+            });
+        }
+        if effort != Effort::Model
+            && let Some(taken) = self.taken_efforts(host_id, model)?
+            && !taken.iter().any(|k| k == effort.key())
+        {
+            return Err(ModelsError::EffortNotOffered {
+                host: host_id.to_string(),
+                effort: effort.key().to_string(),
+                taken: taken.join(", "),
             });
         }
         self.store.db().exec(
@@ -683,5 +700,24 @@ impl<'s> Hosts<'s> {
             Err(e) => view.problem = Some(e.to_string()),
         }
         view
+    }
+}
+
+/// The effort a call asks for: the person's choice when the server takes it, else `medium` on an
+/// OpenAI-compatible server that takes it, else the model's own (S134). A level an upgrade dropped
+/// falls back as if none was chosen.
+pub fn effective_effort(
+    chosen: Option<Effort>,
+    taken: Option<&[String]>,
+    kind: HostKind,
+) -> Effort {
+    let takes =
+        |e: Effort| e == Effort::Model || taken.is_none_or(|t| t.iter().any(|k| k == e.key()));
+    match chosen.filter(|e| takes(*e)) {
+        Some(e) => e,
+        None => match kind {
+            HostKind::OpenAi if takes(Effort::Medium) => Effort::Medium,
+            HostKind::OpenAi | HostKind::Ollama => Effort::Model,
+        },
     }
 }
