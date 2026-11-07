@@ -660,6 +660,7 @@ fn citations(
             end: u32::try_from(e.end).unwrap_or(u32::MAX),
             snippet: e.snippet,
             number: None,
+            found: None,
         })
         .collect())
 }

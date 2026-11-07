@@ -165,6 +165,7 @@ pub fn answer_view(
                     .citations
                     .into_iter()
                     .map(|s| CitationView {
+                        found: (s.handle == cc_app::FOUND_BY_CHECK).then_some(true),
                         doc: s.doc_id,
                         start: count(s.start),
                         end: count(s.end),

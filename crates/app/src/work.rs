@@ -1078,10 +1078,12 @@ impl App {
                         .flatten()
                         .map(|p| p.text.chars().collect())
                 };
+                let chunks_of = |doc: &str| cc_ingest::chunks(&store, doc).unwrap_or_default();
                 crate::support::check_answer(
                     &mut report,
                     crate::support::Checkers::from_routes(routes, &project.id),
                     &text_of,
+                    &chunks_of,
                 )
                 .await?;
                 save_last_answer(&store, &report)?;

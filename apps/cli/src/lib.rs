@@ -1401,8 +1401,14 @@ fn answer_words(a: &AnswerReport) -> String {
     if !cites.is_empty() {
         s.push_str("\nSources\n");
         for c in cites {
+            // A passage the support check found, which the run was not shown, says so (ADR 0076).
+            let found = if c.handle == cc_app::FOUND_BY_CHECK {
+                " (found by the support check)"
+            } else {
+                ""
+            };
             s.push_str(&format!(
-                "[{}] {}, characters {}-{}: \"{}\"\n",
+                "[{}] {}, characters {}-{}{found}: \"{}\"\n",
                 c.number,
                 c.document,
                 c.start,

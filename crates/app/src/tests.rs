@@ -1819,6 +1819,7 @@ async fn a_claim_its_sources_do_not_state_is_corrected_once_and_checked_again() 
         &mut report,
         crate::support::Checkers::from_routes(&routes, "p"),
         &text_of,
+        &|_| Vec::new(),
     )
     .await
     .expect("checked");
@@ -1880,6 +1881,7 @@ async fn a_claim_still_not_stated_is_marked_and_a_withdrawn_one_becomes_a_caveat
         &mut report,
         crate::support::Checkers::from_routes(&routes, "p"),
         &text_of,
+        &|_| Vec::new(),
     )
     .await
     .expect("checked");
@@ -1902,6 +1904,7 @@ async fn a_claim_still_not_stated_is_marked_and_a_withdrawn_one_becomes_a_caveat
         &mut report,
         crate::support::Checkers::from_routes(&routes, "p"),
         &text_of,
+        &|_| Vec::new(),
     )
     .await
     .expect("checked");
@@ -1915,7 +1918,7 @@ async fn a_claim_still_not_stated_is_marked_and_a_withdrawn_one_becomes_a_caveat
 
     // With no model for the checker role, nothing is checked, and it says so.
     let mut report = two_claims();
-    crate::support::check_answer(&mut report, None, &text_of)
+    crate::support::check_answer(&mut report, None, &text_of, &|_| Vec::new())
         .await
         .expect("checked");
     assert_eq!(
@@ -1956,6 +1959,7 @@ async fn after_a_correction_each_fact_is_checked_against_its_own_claim_s_passage
         &mut report,
         crate::support::Checkers::from_routes(&routes, "p"),
         &text_of,
+        &|_| Vec::new(),
     )
     .await
     .expect("checked");
@@ -1968,6 +1972,68 @@ async fn after_a_correction_each_fact_is_checked_against_its_own_claim_s_passage
     );
     let s = report.support.expect("ran");
     assert_eq!((s.stated, s.repaired, s.marked), (3, 2, 0));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_fact_stated_elsewhere_in_a_cited_document_is_cited_before_any_correction() {
+    let t = TempDir::new("app-support-recite").expect("temp");
+    let (app, stub) = checker_app(&t).await;
+    let routes = app.routes().await.expect("routes");
+    let text = "A rose. A is 15.";
+    let text_of = |_: &str| Some(text.chars().collect::<Vec<char>>());
+    let chunk = |id: &str, start: usize, end: usize| cc_ingest::Chunk {
+        id: id.into(),
+        doc_id: "d".into(),
+        start,
+        end,
+        text: text.chars().skip(start).take(end - start).collect(),
+    };
+    let chunks_of = |_: &str| vec![chunk("c1", 0, 7), chunk("c2", 8, 16)];
+    let mut report = two_claims();
+    report.claims.truncate(1);
+    // The claim cites "A rose.", which does not hold its 15; the document's next passage does.
+    (
+        report.claims[0].citations[0].start,
+        report.claims[0].citations[0].end,
+    ) = (0, 7);
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":1,"facts":["A is 15."]}]}"#,
+    ));
+    stub.script_chat(ChatScript::answer(STATED));
+    crate::support::check_answer(
+        &mut report,
+        crate::support::Checkers::from_routes(&routes, "p"),
+        &text_of,
+        &chunks_of,
+    )
+    .await
+    .expect("checked");
+    let c = &report.claims[0];
+    assert_eq!(c.text, "A is 15.", "not corrected");
+    assert!(c.support.is_none());
+    let found = c.citations.last().expect("a citation");
+    assert_eq!(
+        (found.handle.as_str(), found.number, found.start, found.end),
+        (crate::support::FOUND_BY_CHECK, 2, 8, 16)
+    );
+    let s = report.support.expect("ran");
+    assert_eq!((s.stated, s.recited, s.repaired, s.marked), (1, 1, 0, 0));
+    assert_eq!(
+        s.words(),
+        "Checked fact by fact against their sources: 1 of 1 claims stated (1 with a passage the check found in a document it cites)."
+    );
+    // Asked to split and to check once: no correction was asked for.
+    let chats = stub
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/api/chat")
+        .filter(|r| {
+            r.json()["messages"][0]["content"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("You correct claims"))
+        })
+        .count();
+    assert_eq!(chats, 0);
 }
 
 // ---- S139 modules: an organisation's own knowledge ----

@@ -165,6 +165,11 @@ export type CitationView_Deserialize = {
 	title?: string | null,
 	/**  The source's number in the answer, in reading order: the same span always has the same number. */
 	number?: number | null,
+	/**
+	 *  True for a passage the support check found in a document the claim cites: the run was not
+	 *  shown it (ADR 0076).
+	 */
+	found?: boolean | null,
 };
 
 /**  One source of a claim: the document and span it rests on, with the snippet. */
@@ -178,6 +183,11 @@ export type CitationView_Serialize = {
 	title?: string,
 	/**  The source's number in the answer, in reading order: the same span always has the same number. */
 	number?: number,
+	/**
+	 *  True for a passage the support check found in a document the claim cites: the run was not
+	 *  shown it (ADR 0076).
+	 */
+	found?: boolean,
 };
 
 /**  One claim of an answer, its sources, and whether the verifier backed it. */

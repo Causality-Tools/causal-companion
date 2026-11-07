@@ -44,6 +44,20 @@ to say only what its passages state, keeping what it says that they do state, or
 it is stated. Keep it one claim in plain British English. Write its words only, with no citation markers such as \
 [3]: it keeps its own citations.";
 
+/// The handle of a citation the check added: a passage it found in a document the claim cites, which
+/// states a fact the claim's own passages did not (ADR 0076). The run was not shown it.
+pub const FOUND_BY_CHECK: &str = "found by the support check";
+
+/// How many passages of its claim's documents a fact not stated is checked against, best first.
+const RECITE_TRIES: usize = 2;
+
+/// Words too common to rank a passage by.
+const COMMON: &[&str] = &[
+    "with", "from", "that", "this", "their", "they", "them", "have", "will", "into", "than",
+    "then", "every", "each", "more", "most", "only", "over", "such", "what", "when", "which",
+    "while", "would",
+];
+
 /// How many checker calls and System One calls go at once.
 const AT_ONCE: usize = 8;
 
@@ -57,6 +71,10 @@ pub struct SupportReport {
     pub repaired: usize,
     /// Claims withdrawn by the answering model, now caveats.
     pub withdrawn: usize,
+    /// Claims given a passage the check found in a document they cite, which states a fact their own
+    /// passages did not (ADR 0076).
+    #[serde(default)]
+    pub recited: usize,
     /// Claims kept but marked as not stated by their sources.
     pub marked: usize,
     pub facts: usize,
@@ -76,8 +94,17 @@ impl SupportReport {
             "Checked fact by fact against their sources: {} of {} claims stated",
             self.stated, self.claims
         );
-        if self.repaired > 0 {
-            s.push_str(&format!(" ({} after a correction)", self.repaired));
+        match (self.recited, self.repaired) {
+            (0, 0) => {}
+            (r, 0) => s.push_str(&format!(
+                " ({r} with a passage the check found in a document {} cites)",
+                if r == 1 { "it" } else { "they" }
+            )),
+            (0, c) => s.push_str(&format!(" ({c} after a correction)")),
+            (r, c) => s.push_str(&format!(
+                " ({r} with a passage the check found in a document {} cites, {c} after a correction)",
+                if r == 1 { "it" } else { "they" }
+            )),
         }
         if self.withdrawn > 0 {
             s.push_str(&format!(", {} withdrawn as caveats", self.withdrawn));
@@ -354,6 +381,163 @@ impl Checkers<'_> {
     }
 }
 
+/// The passages of a claim's documents that may state a fact, best first: chunks it does not already
+/// cite, ranked by how many of the fact's words and figures they hold, at most [`RECITE_TRIES`], none
+/// holding fewer than two.
+fn candidates<'c>(
+    fact: &str,
+    chunks: &'c [cc_ingest::Chunk],
+    cited: &[(String, usize, usize)],
+) -> Vec<&'c cc_ingest::Chunk> {
+    let lower = fact.to_lowercase();
+    let words: std::collections::BTreeSet<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 4 && !COMMON.contains(w))
+        .collect();
+    let figures = claim_figures(fact);
+    let mut scored: Vec<(usize, &cc_ingest::Chunk)> = chunks
+        .iter()
+        .filter(|c| {
+            !cited
+                .iter()
+                .any(|(d, s, e)| d == &c.doc_id && c.start >= *s && c.end <= *e)
+        })
+        .map(|c| {
+            let text = c.text.to_lowercase();
+            let held = words.iter().filter(|w| text.contains(*w)).count()
+                + 2 * figures.iter().filter(|f| holds(f, &c.text)).count();
+            (held, c)
+        })
+        .filter(|(held, _)| *held >= 2)
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.start.cmp(&b.1.start)));
+    scored
+        .into_iter()
+        .take(RECITE_TRIES)
+        .map(|(_, c)| c)
+        .collect()
+}
+
+/// Before any correction (ADR 0076): each fact not stated is checked against the passages of the
+/// documents its claim cites that score best for it; one that states it is added to the claim's
+/// citations, and the fact counts as stated. Returns how many failing claims this left with every fact
+/// stated.
+async fn recite(
+    checkers: &Checkers<'_>,
+    claims: &mut [CitedClaim],
+    checked: &mut BTreeMap<usize, Vec<FactCheck>>,
+    passages: &mut BTreeMap<usize, String>,
+    chunks_of: &dyn Fn(&str) -> Vec<cc_ingest::Chunk>,
+) -> usize {
+    let mut chunks: BTreeMap<String, Vec<cc_ingest::Chunk>> = BTreeMap::new();
+    let mut jobs: Vec<(usize, usize, String, Vec<cc_ingest::Chunk>)> = Vec::new();
+    for (n, facts) in checked.iter() {
+        let Some(claim) = claims.get(*n) else {
+            continue;
+        };
+        let cited: Vec<(String, usize, usize)> = claim
+            .citations
+            .iter()
+            .map(|c| (c.doc_id.clone(), c.start, c.end))
+            .collect();
+        let mut pool: Vec<cc_ingest::Chunk> = Vec::new();
+        let docs: std::collections::BTreeSet<&str> =
+            claim.citations.iter().map(|c| c.doc_id.as_str()).collect();
+        for d in docs {
+            pool.extend(
+                chunks
+                    .entry(d.to_string())
+                    .or_insert_with(|| chunks_of(d))
+                    .iter()
+                    .cloned(),
+            );
+        }
+        for (i, f) in facts.iter().enumerate().filter(|(_, f)| !f.stated) {
+            let tries: Vec<cc_ingest::Chunk> = candidates(&f.fact, &pool, &cited)
+                .into_iter()
+                .cloned()
+                .collect();
+            if !tries.is_empty() {
+                jobs.push((*n, i, f.fact.clone(), tries));
+            }
+        }
+    }
+    let found: Vec<(usize, usize, Option<cc_ingest::Chunk>)> = futures_util::stream::iter(jobs)
+        .map(|(n, i, fact, tries)| async move {
+            for c in tries {
+                let words = c.text.split_whitespace().collect::<Vec<_>>().join(" ");
+                if let Ok(check) = checkers
+                    .check_fact(&fact, &format!("[found] {words}"))
+                    .await
+                    && check.stated
+                {
+                    return (n, i, Some(c));
+                }
+            }
+            (n, i, None)
+        })
+        .buffered(AT_ONCE)
+        .collect()
+        .await;
+    let failing_before: std::collections::BTreeSet<usize> = checked
+        .iter()
+        .filter(|(_, fs)| fs.iter().any(|f| !f.stated))
+        .map(|(n, _)| *n)
+        .collect();
+    // A span keeps one number across the answer; a new one takes the next.
+    let mut numbers: BTreeMap<(String, usize, usize), usize> = claims
+        .iter()
+        .flat_map(|c| c.citations.iter())
+        .map(|c| ((c.doc_id.clone(), c.start, c.end), c.number))
+        .collect();
+    let mut next = numbers.values().max().copied().unwrap_or(0) + 1;
+    for (n, i, chunk) in found {
+        let Some(c) = chunk else {
+            continue;
+        };
+        if let Some(f) = checked.get_mut(&n).and_then(|fs| fs.get_mut(i)) {
+            f.stated = true;
+            f.why = "stated by a passage the check found".into();
+        }
+        let key = (c.doc_id.clone(), c.start, c.end);
+        let claim = &mut claims[n];
+        if claim
+            .citations
+            .iter()
+            .any(|x| (x.doc_id.as_str(), x.start, x.end) == (key.0.as_str(), key.1, key.2))
+        {
+            continue;
+        }
+        let number = *numbers.entry(key).or_insert_with(|| {
+            next += 1;
+            next - 1
+        });
+        let document = claim
+            .citations
+            .iter()
+            .find(|x| x.doc_id == c.doc_id)
+            .map(|x| x.document.clone())
+            .unwrap_or_default();
+        let words = c.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if let Some(p) = passages.get_mut(&n) {
+            p.push_str(&format!("\n[{number}] {words}"));
+        }
+        claim.citations.push(crate::work::Citation {
+            number,
+            handle: FOUND_BY_CHECK.to_string(),
+            doc_id: c.doc_id.clone(),
+            document,
+            start: c.start,
+            end: c.end,
+            snippet: c.text.clone(),
+        });
+    }
+    failing_before
+        .iter()
+        .filter(|n| checked.get(n).is_some_and(|fs| fs.iter().all(|f| f.stated)))
+        .count()
+}
+
 /// The text of each claim's cited passages, numbered as the answer numbers them.
 pub(crate) fn claim_passages(
     claims: &[CitedClaim],
@@ -394,6 +578,7 @@ pub(crate) async fn check_answer(
     report: &mut AnswerReport,
     checkers: Option<Checkers<'_>>,
     text_of: &dyn Fn(&str) -> Option<Vec<char>>,
+    chunks_of: &dyn Fn(&str) -> Vec<cc_ingest::Chunk>,
 ) -> Result<()> {
     let mut out = SupportReport {
         claims: report.claims.len(),
@@ -408,14 +593,14 @@ pub(crate) async fn check_answer(
         report.support = Some(out);
         return Ok(());
     }
-    let passages = claim_passages(&report.claims, text_of);
+    let mut passages = claim_passages(&report.claims, text_of);
     let all: Vec<(usize, String)> = report
         .claims
         .iter()
         .enumerate()
         .map(|(i, c)| (i, c.text.clone()))
         .collect();
-    let first = match checkers.check(&all, &passages).await {
+    let mut first = match checkers.check(&all, &passages).await {
         Ok(f) => f,
         Err(why) => {
             out.note = Some(format!(
@@ -426,6 +611,16 @@ pub(crate) async fn check_answer(
         }
     };
     out.facts = first.values().map(Vec::len).sum();
+    // A fact the claim's own passages do not state may be stated elsewhere in a document it cites: that
+    // passage is cited before anything is corrected (ADR 0076).
+    out.recited = recite(
+        &checkers,
+        &mut report.claims,
+        &mut first,
+        &mut passages,
+        chunks_of,
+    )
+    .await;
     let failing: Vec<(usize, String, Vec<FactCheck>)> = first
         .iter()
         .filter(|(_, fs)| fs.iter().any(|f| !f.stated))

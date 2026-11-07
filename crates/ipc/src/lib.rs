@@ -290,6 +290,11 @@ pub struct CitationView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub number: Option<u32>,
+    /// True for a passage the support check found in a document the claim cites: the run was not
+    /// shown it (ADR 0076).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub found: Option<bool>,
 }
 
 /// One claim of an answer, its sources, and whether the verifier backed it.

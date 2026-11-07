@@ -39,6 +39,16 @@ describe("citations as the core numbers and names them", () => {
     expect(screen.getByText("[2] mail/director.eml, characters 88 to 135")).toBeTruthy();
   });
 
+  it("says which source the support check found, in the answer and in How this answer was made", () => {
+    const found: CitationView = { ...email, number: 3, found: true };
+    const checked: AnswerView = { ...answer, claims: [{ text: "So the Director moved the opening.", citations: [email, found], supported: true }] };
+    render(<Answer answer={checked} onOpenCitation={vi.fn()} onAskAgainInFull={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "Source 3: mail/director.eml, found by the support check" }).textContent).toBe("[3]");
+    expect(screen.getByRole("button", { name: "Source 2: mail/director.eml" })).toBeTruthy();
+    render(<HowMade answer={checked} frames={[]} onOpenCitation={vi.fn()} onAskAgainInFull={vi.fn()} />);
+    expect(screen.getByText("[3] mail/director.eml, characters 88 to 135, found by the support check")).toBeTruthy();
+  });
+
   it("falls back to its own numbering and the document id when the core sends neither", () => {
     const bare: AnswerView = { ...answer, claims: [{ text: "One.", citations: [{ doc: "d41c", start: 0, end: 3, snippet: "One" }], supported: true }] };
     render(<Answer answer={bare} onOpenCitation={vi.fn()} onAskAgainInFull={vi.fn()} />);

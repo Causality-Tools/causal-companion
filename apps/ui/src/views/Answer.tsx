@@ -22,8 +22,9 @@ export function Answer({ answer, onOpenCitation, onAskAgainInFull }: AnswerProps
               <button
                 key={j}
                 type="button"
-                className="cite"
-                aria-label={`Source ${citeNumber(c, first[i] + j)}: ${citeName(c)}`}
+                className={c.found ? "cite found" : "cite"}
+                aria-label={`Source ${citeNumber(c, first[i] + j)}: ${citeName(c)}${c.found ? ", found by the support check" : ""}`}
+                title={c.found ? "Found by the support check in a document this claim cites; the answer was not written from it." : undefined}
                 onClick={() => onOpenCitation(c)}
               >
                 [{citeNumber(c, first[i] + j)}]

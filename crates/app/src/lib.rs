@@ -912,7 +912,7 @@ pub use embedding::embedding_model;
 pub mod figures;
 pub mod modules;
 mod support;
-pub use support::{FACT_QUESTION, NOT_STATED_BELOW, SupportReport};
+pub use support::{FACT_QUESTION, FOUND_BY_CHECK, NOT_STATED_BELOW, SupportReport};
 
 #[cfg(test)]
 mod tests;

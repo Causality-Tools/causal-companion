@@ -5,9 +5,9 @@ export function firstNumbers(claims: ClaimView[]): number[] {
   return claims.map((_, i) => claims.slice(0, i).reduce((n, c) => n + c.citations.length, 0) + 1);
 }
 
-/** A citation's span in plain words. */
+/** A citation's span in plain words, saying when the support check found it (ADR 0076). */
 export function spanWords(c: CitationView): string {
-  return `characters ${c.start} to ${c.end}`;
+  return `characters ${c.start} to ${c.end}${c.found ? ", found by the support check" : ""}`;
 }
 
 /** The number a citation shows: the core's, which keeps one number per span across claims, else the fallback. */
