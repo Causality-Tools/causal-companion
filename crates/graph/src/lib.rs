@@ -881,6 +881,40 @@ impl<'s> Graph<'s> {
                     name_key(name).into(),
                 ],
             )?;
+            // No name holds the query whole: things whose names hold the most of its words (a long
+            // name the planner made up, such as "display cases furnace failure" for "failure of the
+            // furnace"), at least two when it has two or more.
+            let rows = if rows.is_empty() {
+                let words: Vec<String> = norm
+                    .split(' ')
+                    .filter(|w| w.chars().count() >= 3 && !STOP_WORDS.contains(w))
+                    .map(str::to_string)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                if words.is_empty() {
+                    rows
+                } else {
+                    let score: Vec<String> = (0..words.len())
+                        .map(|i| {
+                            format!("(CASE WHEN ' ' || n.norm_name || ' ' LIKE ?{} THEN 1 ELSE 0 END)", i + 2)
+                        })
+                        .collect();
+                    let need = if words.len() >= 2 { 2 } else { 1 };
+                    let mut args: Vec<Val> = vec![Val::Int(need)];
+                    args.extend(words.iter().map(|w| Val::from(format!("% {w} %"))));
+                    tx.rows(
+                        &format!(
+                            "SELECT * FROM (SELECT {NODE_COLS}, -({sum}) AS rank FROM graph_node n)
+                             WHERE -rank >= ?1 ORDER BY rank, id",
+                            sum = score.join(" + ")
+                        ),
+                        &args,
+                    )?
+                }
+            } else {
+                rows
+            };
             let best = match rows.first() {
                 Some(r) => r.int(7)?,
                 None => -1,
@@ -1200,6 +1234,12 @@ fn budgeted<T>(
         stopped_at_budget: total > budget,
     })
 }
+
+/// Words too common to match a thing by (S138's lookup by words).
+const STOP_WORDS: &[&str] = &[
+    "the", "and", "for", "with", "from", "into", "that", "this", "its", "their", "our", "was",
+    "were", "are", "has", "had", "have", "not", "but", "out", "over", "under", "about",
+];
 
 /// "a" or "an" before a word, by its first letter's sound as a vowel.
 fn article(word: &str, capital: bool) -> &'static str {

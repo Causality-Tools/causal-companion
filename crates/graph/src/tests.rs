@@ -1122,3 +1122,38 @@ fn a_link_joining_kinds_its_type_does_not_allow_is_refused_in_words() {
         "a type with no rule joins anything"
     );
 }
+
+// ---- S138 a name the planner made up still finds what its words name ----
+
+#[test]
+fn a_long_made_up_name_finds_the_things_its_words_name() {
+    let (_t, s) = project("resolve-words");
+    let g = Graph::new(&s).expect("graph");
+    let fail = g
+        .add_node(NewNode::new("EVENT", "failure of the toughening furnace"))
+        .expect("failure");
+    let cases = g
+        .add_node(NewNode::new("ORGANISATION", "Brackwater Cases Ltd"))
+        .expect("cases");
+    g.add_node(NewNode::new("PLACE", "the furnace room"))
+        .expect("room");
+    let found: Vec<NodeId> = g
+        .resolve("display cases furnace failure Brackwater Cases", 10)
+        .expect("resolved")
+        .items
+        .into_iter()
+        .map(|n| n.id)
+        .collect();
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found.contains(&fail) && found.contains(&cases));
+    // One shared word is not enough for a name of several.
+    assert!(
+        g.resolve("furnace inspection report", 10)
+            .expect("r")
+            .items
+            .is_empty()
+    );
+    // A whole name still wins over words.
+    let exact = g.resolve("Brackwater Cases Ltd", 10).expect("exact").items;
+    assert_eq!(exact.len(), 1);
+}
