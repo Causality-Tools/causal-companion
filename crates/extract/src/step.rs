@@ -70,6 +70,11 @@ pub const MIGRATIONS: Migrations = (
 /// characters of overlap, rounded to a chunk).
 pub const PART_CHARS: usize = 12_000;
 
+/// A part longer than this that answers empty is asked again in halves (S046, an `assumption`): on the
+/// sales folder 12 of 75 parts once answered empty, among them whole pages of up to 12,000 characters,
+/// while a short part with nothing to record is common.
+pub const SPLIT_EMPTY_ABOVE: usize = 4_000;
+
 /// Why extraction could not run. A part the model fails on is not an error: it is counted in the report.
 #[derive(Debug, thiserror::Error)]
 pub enum ExtractError {
@@ -126,6 +131,10 @@ pub struct ExtractReport {
     pub identities_linked: usize,
     /// Names that may mean several people, listed for the person to decide.
     pub identities_unsure: usize,
+    /// Parts of more than one chunk that answered empty and were asked again in halves (S046).
+    pub parts_split: usize,
+    /// Of those, parts still empty in both halves: recorded as done, and counted so it is said.
+    pub parts_empty: usize,
 }
 
 impl ExtractReport {
@@ -139,6 +148,8 @@ impl ExtractReport {
             *self.drops.entry(k).or_insert(0) += v;
         }
         self.failures.extend(other.failures);
+        self.parts_split += other.parts_split;
+        self.parts_empty += other.parts_empty;
         self.identities_linked += other.identities_linked;
         self.identities_unsure = other.identities_unsure;
     }
@@ -172,6 +183,8 @@ pub struct Estimate {
 pub fn prompt_version(ontology: &Ontology) -> String {
     let mut h = Sha256::new();
     h.update(prompts::SYSTEM.as_bytes());
+    // How quotes are matched: a better matcher extracts again what it would now keep (S046).
+    h.update(crate::MATCHER.as_bytes());
     h.update(
         prompts::user(
             &Passage {
@@ -224,6 +237,92 @@ fn parts(text: &str, chunks: &[Chunk]) -> Vec<Part> {
         i = if last > first { last } else { last + 1 };
     }
     out
+}
+
+/// A part's two halves, by its chunks: the first half of them, then the rest.
+fn halves(part: &Part, chunks: &[Chunk], text: &str) -> [Part; 2] {
+    let chars: Vec<char> = text.chars().collect();
+    let slice = |s: usize, e: usize| -> String {
+        chars[s.min(chars.len())..e.min(chars.len())]
+            .iter()
+            .collect()
+    };
+    let inside: Vec<&Chunk> = chunks
+        .iter()
+        .filter(|c| c.start >= part.start && c.end <= part.end)
+        .collect();
+    let mid = (inside.len() / 2)
+        .max(1)
+        .min(inside.len().saturating_sub(1));
+    let (a, b) = inside.split_at(mid);
+    let half = |cs: &[&Chunk]| {
+        let (start, end) = (
+            cs.first().map_or(part.start, |c| c.start),
+            cs.last().map_or(part.end, |c| c.end),
+        );
+        Part {
+            start,
+            end,
+            text: slice(start, end),
+            chunks: cs.len(),
+        }
+    };
+    [half(a), half(b)]
+}
+
+/// The items one passage's answer kept, and its drops by reason.
+type Kept = (usize, usize, BTreeMap<&'static str, usize>);
+
+/// Asks the model for one passage, validates its answer against the passage, and writes what holds to
+/// the graph. The model call's failure, in its words, is returned for the part to record.
+#[allow(clippy::too_many_arguments)]
+async fn extract_passage(
+    graph: &Graph<'_>,
+    passage: &Passage<'_>,
+    ontology: &Ontology,
+    schema: &Value,
+    call: &impl AsyncFn(&str, &str, &Value) -> Result<String, Entry>,
+    doc_date: &Option<String>,
+    report: &mut ExtractReport,
+) -> Result<Result<Kept, Entry>, ExtractError> {
+    let user = prompts::user(passage, ontology);
+    let raw = match call(prompts::SYSTEM, &user, schema).await {
+        Ok(raw) => raw,
+        Err(entry) => return Ok(Err(entry)),
+    };
+    let (nodes, edges, mut drops) = validate(&raw, passage, ontology);
+    let (n, e) = (nodes.len(), edges.len());
+    // Counted around this passage's writes, which nothing else interleaves with (no await between
+    // them), so documents extracted side by side count only their own.
+    let written_from = graph.stats()?;
+    for mut node in nodes {
+        if node.kind == "EVENT"
+            && node.occurred_at.is_none()
+            && let Some(d) = doc_date
+        {
+            node = node.date_from_document(d.clone());
+        }
+        graph.add_node(node)?;
+    }
+    for edge in edges {
+        match graph.add_edge(edge.clone()) {
+            Ok(Added::Merged) => report.merged += 1,
+            Ok(Added::New) => {}
+            Err(GraphError::Store(s)) => return Err(s.into()),
+            Err(other) => drops.push(crate::Drop {
+                item: format!("{} {} {}", edge.from, edge.kind, edge.to),
+                reason: DropReason::RefusedByGraph(other.entry().message),
+            }),
+        }
+    }
+    let written = graph.stats()?;
+    report.nodes_added += written.nodes - written_from.nodes;
+    report.edges_added += written.edges - written_from.edges;
+    let counts = crate::count_drops(&drops);
+    for (k, v) in &counts {
+        *report.drops.entry(k).or_insert(0) += v;
+    }
+    Ok(Ok((n, e, counts)))
 }
 
 fn text_hash(text: &str) -> String {
@@ -333,41 +432,63 @@ pub async fn extract_document(
                 start: part.start,
                 text: &part.text,
             };
-            let user = prompts::user(&passage, ontology);
-            match call(prompts::SYSTEM, &user, &schema).await {
-                Ok(raw) => {
-                    let (nodes, edges, mut drops) = validate(&raw, &passage, ontology);
-                    let (n, e) = (nodes.len(), edges.len());
-                    // Counted around this part's writes, which nothing else interleaves with (no
-                    // await between them), so documents extracted side by side count only their own.
-                    let written_from = graph.stats()?;
-                    for mut node in nodes {
-                        if node.kind == "EVENT"
-                            && node.occurred_at.is_none()
-                            && let Some(d) = &doc_date
-                        {
-                            node = node.date_from_document(d.clone());
+            let mut outcome = extract_passage(
+                &graph,
+                &passage,
+                ontology,
+                &schema,
+                &call,
+                &doc_date,
+                &mut report,
+            )
+            .await?;
+            // A part of several chunks that answers empty is asked again in halves, never recorded
+            // as done in silence (S046): on the sales folder 12 of 75 parts once answered empty.
+            if let Ok((0, 0, _)) = outcome
+                && part.chunks >= 2
+                && part.text.chars().count() > SPLIT_EMPTY_ABOVE
+            {
+                report.parts_split += 1;
+                let mut kept: Kept = (0, 0, BTreeMap::new());
+                for half in halves(part, &chunks, &parsed.text) {
+                    let p = Passage {
+                        doc_id,
+                        start: half.start,
+                        text: &half.text,
+                    };
+                    match extract_passage(
+                        &graph,
+                        &p,
+                        ontology,
+                        &schema,
+                        &call,
+                        &doc_date,
+                        &mut report,
+                    )
+                    .await?
+                    {
+                        Ok((n, e, counts)) => {
+                            kept.0 += n;
+                            kept.1 += e;
+                            for (k, v) in counts {
+                                *kept.2.entry(k).or_insert(0) += v;
+                            }
                         }
-                        graph.add_node(node)?;
-                    }
-                    for edge in edges {
-                        match graph.add_edge(edge.clone()) {
-                            Ok(Added::Merged) => report.merged += 1,
-                            Ok(Added::New) => {}
-                            Err(GraphError::Store(s)) => return Err(s.into()),
-                            Err(other) => drops.push(crate::Drop {
-                                item: format!("{} {} {}", edge.from, edge.kind, edge.to),
-                                reason: DropReason::RefusedByGraph(other.entry().message),
-                            }),
+                        Err(entry) => {
+                            outcome = Err(entry);
+                            break;
                         }
                     }
-                    let written = graph.stats()?;
-                    report.nodes_added += written.nodes - written_from.nodes;
-                    report.edges_added += written.edges - written_from.edges;
-                    let counts = crate::count_drops(&drops);
-                    for (k, v) in &counts {
-                        *report.drops.entry(k).or_insert(0) += v;
+                }
+                if outcome.is_ok() {
+                    if (kept.0, kept.1) == (0, 0) {
+                        report.parts_empty += 1;
                     }
+                    outcome = Ok(kept);
+                }
+            }
+            match outcome {
+                Ok((n, e, counts)) => {
                     record(
                         store, doc_id, part, &hash, &version, "done", n, e, &counts, None,
                     )?;
@@ -479,5 +600,59 @@ mod tests {
             (ps[0].start, ps[ps.len() - 1].end),
             (chunks[0].start, chunks[chunks.len() - 1].end)
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_part_that_answers_empty_is_asked_again_in_halves_and_counted() {
+        let first = "Ada Byron decided to delay the launch. ".repeat(60);
+        let second = "The parts came late from Brackwater. ".repeat(60);
+        let folder = cc_store::testing::TempDir::new("extract-halves").unwrap();
+        std::fs::write(
+            folder.path().join("plan.md"),
+            format!("{first}\n\n{second}"),
+        )
+        .unwrap();
+        let (_data, store) = cc_store::testing::temp_project("halves").unwrap();
+        cc_ingest::map_folder(folder.path(), &store, |_| {}).unwrap();
+        let doc = cc_ingest::documents(&store).unwrap().remove(0).id;
+        assert!(cc_ingest::chunks(&store, &doc).unwrap().len() >= 2);
+        let asked = std::cell::Cell::new(0);
+        let call = async |_s: &str, user: &str, _schema: &Value| {
+            asked.set(asked.get() + 1);
+            let thing = |name: &str, quote: &str| {
+                format!(
+                    r#"{{"entities":[{{"type":"PERSON","name":"{name}","quote":"{quote}"}}],"relations":[]}}"#
+                )
+            };
+            Ok::<_, Entry>(
+                match (user.contains("Ada Byron"), user.contains("Brackwater")) {
+                    // The whole part, both halves in it: an empty answer.
+                    (true, true) => r#"{"entities":[],"relations":[]}"#.to_string(),
+                    (true, false) => thing("Ada Byron", "Ada Byron"),
+                    _ => thing("Brackwater", "Brackwater"),
+                },
+            )
+        };
+        let r = extract_document(&store, &doc, &Ontology::base(), &call, |_| {})
+            .await
+            .unwrap();
+        assert!(
+            cc_ingest::parsed(&store, &doc)
+                .unwrap()
+                .unwrap()
+                .text
+                .chars()
+                .count()
+                > SPLIT_EMPTY_ABOVE
+        );
+        assert_eq!(asked.get(), 3, "the whole part, then each half");
+        assert_eq!((r.parts_done, r.parts_split, r.parts_empty), (1, 1, 0));
+        assert_eq!(r.nodes_added, 2);
+
+        // Asked again under a changed matcher or prompt only: the same part is now skipped.
+        let again = extract_document(&store, &doc, &Ontology::base(), &call, |_| {})
+            .await
+            .unwrap();
+        assert_eq!((again.parts_skipped, asked.get()), (1, 3));
     }
 }

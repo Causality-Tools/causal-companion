@@ -1242,14 +1242,31 @@ fn harness_map_says_what_was_left_out_in_words_not_codes() {
     let line = Line::Extracted {
         parts_done: 3,
         parts_skipped: 0,
+        parts_split: 0,
+        parts_empty: 0,
         nodes: 4,
         edges: 2,
         merged: 0,
-        drops,
+        drops: drops.clone(),
     };
     assert_eq!(
         line.plain(),
         "Extracted 3 parts: 4 things and 2 links added, 0 links merged; 3 left out: another name not found in the document (1), a link to something the passage never named (2)."
+    );
+    // A part that answered empty was asked again in halves (S046), and it is said.
+    let line = Line::Extracted {
+        parts_done: 3,
+        parts_skipped: 0,
+        parts_split: 2,
+        parts_empty: 1,
+        nodes: 4,
+        edges: 2,
+        merged: 0,
+        drops: std::collections::BTreeMap::new(),
+    };
+    assert_eq!(
+        line.plain(),
+        "Extracted 3 parts: 4 things and 2 links added, 0 links merged; 2 parts answered empty and were asked again in halves, 1 still empty."
     );
 }
 

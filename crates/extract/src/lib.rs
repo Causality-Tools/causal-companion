@@ -256,6 +256,10 @@ pub fn count_drops(drops: &[Drop]) -> BTreeMap<&'static str, usize> {
     out
 }
 
+/// How [`find_quote`] matches, in the versions of extraction and summaries: a better matcher does both
+/// again, keeping what it would now find.
+pub const MATCHER: &str = "markdown marks folded";
+
 /// Finds a quote in the text: exactly, or else ignoring differences of spacing, case and curly quotes.
 /// Returns the span in characters and the text's own words there.
 pub fn find_quote(text: &str, quote: &str) -> Option<(usize, usize, String)> {

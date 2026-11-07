@@ -543,6 +543,9 @@ enum Line {
     Extracted {
         parts_done: usize,
         parts_skipped: usize,
+        /// Parts that answered empty and were asked again in halves, and those still empty (S046).
+        parts_split: usize,
+        parts_empty: usize,
         nodes: i64,
         edges: i64,
         merged: usize,
@@ -934,6 +937,8 @@ impl Line {
             Line::Extracted {
                 parts_done,
                 parts_skipped,
+                parts_split,
+                parts_empty,
                 nodes,
                 edges,
                 merged,
@@ -948,6 +953,13 @@ impl Line {
                 );
                 if *parts_skipped > 0 {
                     s.push_str(&format!(", {parts_skipped} unchanged and skipped"));
+                }
+                if *parts_split > 0 {
+                    s.push_str(&format!(
+                        "; {} answered empty and {} asked again in halves, {parts_empty} still empty",
+                        plural(*parts_split, "part", "parts"),
+                        if *parts_split == 1 { "was" } else { "were" }
+                    ));
                 }
                 let dropped: usize = drops.values().sum();
                 if dropped > 0 {
@@ -1763,6 +1775,8 @@ fn perform(
                     say(Line::Extracted {
                         parts_done: report.parts_done,
                         parts_skipped: report.parts_skipped,
+                        parts_split: report.parts_split,
+                        parts_empty: report.parts_empty,
                         nodes: report.nodes_added,
                         edges: report.edges_added,
                         merged: report.merged,

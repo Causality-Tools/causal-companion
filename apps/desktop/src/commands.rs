@@ -304,6 +304,12 @@ pub async fn map_project(
                     " Extracted {} parts ({} unchanged): {} things and {} links added, {} links merged, {} dropped.",
                     x.parts_done, x.parts_skipped, x.nodes_added, x.edges_added, x.merged, dropped
                 ));
+                if x.parts_split > 0 {
+                    summary.push_str(&format!(
+                        " {} parts answered empty and were asked again in halves; {} still empty.",
+                        x.parts_split, x.parts_empty
+                    ));
+                }
                 summary.push(' ');
                 summary.push_str(&ran.summaries.words());
                 if let Some(folders) = &ran.folders {

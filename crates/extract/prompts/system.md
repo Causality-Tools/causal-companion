@@ -20,6 +20,6 @@ Causes:
 Keep the map clean:
 - Use ISSUE only for a question the passage leaves open. Do not make a thing for a section heading, a list of actions or the document itself unless the passage is about it.
 - Prefer one thing per real person, organisation, place or event, named the same way each time.
-- If the passage holds nothing to record, answer with empty lists.
+- Nearly every passage names people, organisations, products, places, figures or events: record them, however long the passage. Answer with empty lists only for a passage of nothing but headings, links or layout.
 
 Answer with JSON only, in the shape of the schema you are given.

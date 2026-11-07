@@ -1259,6 +1259,8 @@ fn absorb(total: &mut ExtractReport, r: ExtractReport) {
         *total.drops.entry(k).or_insert(0) += v;
     }
     total.failures.extend(r.failures);
+    total.parts_split += r.parts_split;
+    total.parts_empty += r.parts_empty;
 }
 
 fn extract_error(e: cc_extract::ExtractError) -> AppError {
