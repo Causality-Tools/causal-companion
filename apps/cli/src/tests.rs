@@ -1036,7 +1036,9 @@ fn eval_scores_each_run_against_the_key_and_gives_the_spread() {
     let key = key.display().to_string();
 
     for _ in 0..2 {
-        for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER] {
+        // Each run's answer is then checked fact by fact (S038): its claims state no figure here.
+        let split = r#"{"claims":[{"n":1,"facts":[]},{"n":2,"facts":[]}]}"#;
+        for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, split] {
             stub.script_chat(ChatScript::answer(reply));
         }
     }

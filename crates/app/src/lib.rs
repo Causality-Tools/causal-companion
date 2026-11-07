@@ -886,5 +886,9 @@ pub use work::{
 mod embedding;
 pub use embedding::embedding_model;
 
+pub mod figures;
+mod support;
+pub use support::{FACT_QUESTION, NOT_STATED_BELOW, SupportReport};
+
 #[cfg(test)]
 mod tests;

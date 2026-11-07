@@ -152,7 +152,7 @@ fn a_scripted_answer_streams_its_steps_and_ends_verified() {
     );
     assert!(matches!(
         frames.last(),
-        Some(Frame::Ended { ending: Ending::Delivered, words }) if words == "Done. Every claim is backed by what was read."
+        Some(Frame::Ended { ending: Ending::Delivered, words }) if words == "Done. Every claim cites a passage the run was shown."
     ));
     assert_eq!(p.records.lock().map(|r| r.len()).unwrap_or(0), 2);
     let json = serde_json::to_string(&log).expect("the log serialises");

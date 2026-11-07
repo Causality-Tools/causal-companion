@@ -306,6 +306,9 @@ pub struct Citation {
 pub struct CitedClaim {
     pub text: String,
     pub citations: Vec<Citation>,
+    /// Why the claim is marked as not stated by its sources, when the support check found so (S038).
+    #[serde(default)]
+    pub support: Option<String>,
 }
 
 /// An answer as the person reads it: each claim with its sources resolved to document spans, the
@@ -331,6 +334,9 @@ pub struct AnswerReport {
     /// sentence, when it was asked.
     #[serde(default)]
     pub routing: Option<String>,
+    /// The support check fact by fact, when it ran (S038).
+    #[serde(default)]
+    pub support: Option<crate::SupportReport>,
 }
 
 /// What asking gave: the outcome, and for a delivery the answer resolved to its sources.
@@ -1048,7 +1054,22 @@ impl App {
                         None => reading.words(),
                     },
                     routing: routing.as_ref().and_then(routing_words),
+                    support: None,
                 };
+                let mut report = report;
+                // Each claim checked fact by fact against its sources, repaired once, then marked (S038).
+                let text_of = |doc: &str| -> Option<Vec<char>> {
+                    cc_ingest::parsed(&store, doc)
+                        .ok()
+                        .flatten()
+                        .map(|p| p.text.chars().collect())
+                };
+                crate::support::check_answer(
+                    &mut report,
+                    crate::support::Checkers::from_routes(routes, &project.id),
+                    &text_of,
+                )
+                .await?;
                 save_last_answer(&store, &report)?;
                 Some(report)
             }
@@ -1860,6 +1881,7 @@ pub(crate) fn resolve(
         out.push(CitedClaim {
             text: claim.text.clone(),
             citations,
+            support: None,
         });
     }
     Ok(out)

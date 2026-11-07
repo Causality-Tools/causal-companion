@@ -365,6 +365,7 @@ fn a_span_a_tool_showed_resolves_to_its_document_text_with_one_number() {
         warnings: vec![],
         reading: String::new(),
         routing: None,
+        support: None,
     };
     let (draft, unanchored) = answer_draft(&report, "harness 0.1.0");
     assert_eq!(unanchored, 0);
@@ -1684,4 +1685,189 @@ async fn without_system_one_search_keeps_its_own_order_and_says_why() {
         crate::work::RERANK_QUESTION
     );
     assert_eq!(sent["state"], "Question: Who?\n\nPassage:\npassage a");
+}
+
+// ---- S038 a support check per fact ----
+
+/// Two claims over "A is 15. B is 19.": the first states it, the second has the wrong figure.
+fn two_claims() -> AnswerReport {
+    let cite = |n: usize, start: usize, end: usize| crate::Citation {
+        number: n,
+        handle: String::new(),
+        doc_id: "d".into(),
+        document: "d.md".into(),
+        start,
+        end,
+        snippet: String::new(),
+    };
+    AnswerReport {
+        run: "ask-1".into(),
+        question: "What are A and B?".into(),
+        claims: vec![
+            crate::CitedClaim {
+                text: "A is 15.".into(),
+                citations: vec![cite(1, 0, 8)],
+                support: None,
+            },
+            crate::CitedClaim {
+                text: "B is 17.".into(),
+                citations: vec![cite(2, 9, 17)],
+                support: None,
+            },
+        ],
+        caveats: vec![],
+        verified: true,
+        supported: 2,
+        unsupported: 0,
+        verdict: String::new(),
+        warnings: vec![],
+        reading: String::new(),
+        routing: None,
+        support: None,
+    }
+}
+
+async fn checker_app(t: &TempDir) -> (App, StubServer) {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    (app, stub)
+}
+
+const SPLIT_BOTH: &str =
+    r#"{"claims":[{"n":1,"facts":["A is 15."]},{"n":2,"facts":["B is 17."]}]}"#;
+const STATED: &str = r#"{"stated":true,"why":"The passage says so."}"#;
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_claim_its_sources_do_not_state_is_corrected_once_and_checked_again() {
+    let t = TempDir::new("app-support").expect("temp");
+    let (app, stub) = checker_app(&t).await;
+    let routes = app.routes().await.expect("routes");
+    let text_of = |_: &str| Some("A is 15. B is 19.".chars().collect::<Vec<char>>());
+    // The first fact goes to the checker; the second fails the figure check with no call.
+    stub.script_chat(ChatScript::answer(SPLIT_BOTH));
+    stub.script_chat(ChatScript::answer(STATED));
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":2,"text":"B is 19.","withdraw":false}]}"#,
+    ));
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":2,"facts":["B is 19."]}]}"#,
+    ));
+    stub.script_chat(ChatScript::answer(STATED));
+    let mut report = two_claims();
+    crate::support::check_answer(
+        &mut report,
+        crate::support::Checkers::from_routes(&routes, "p"),
+        &text_of,
+    )
+    .await
+    .expect("checked");
+    assert_eq!(report.claims[1].text, "B is 19.");
+    assert!(report.claims.iter().all(|c| c.support.is_none()));
+    let s = report.support.expect("the check ran");
+    assert_eq!(
+        (
+            s.claims,
+            s.stated,
+            s.repaired,
+            s.marked,
+            s.withdrawn,
+            s.facts
+        ),
+        (2, 2, 1, 0, 0, 2)
+    );
+    assert_eq!(
+        s.words(),
+        "Checked fact by fact against their sources: 2 of 2 claims stated (1 after a correction)."
+    );
+    let repair = stub
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/api/chat")
+        .map(|r| r.json())
+        .find(|j| {
+            j["messages"][0]["content"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("You correct claims"))
+        })
+        .expect("the answering model was asked to correct it");
+    let asked = repair["messages"][1]["content"].as_str().unwrap();
+    assert!(asked.contains("Claim 2: B is 17."), "{asked}");
+    assert!(
+        asked.contains("- B is 17. (17 is not in its sources)"),
+        "{asked}"
+    );
+    assert!(asked.contains("[2] B is 19."), "{asked}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_claim_still_not_stated_is_marked_and_a_withdrawn_one_becomes_a_caveat() {
+    let t = TempDir::new("app-support-mark").expect("temp");
+    let (app, stub) = checker_app(&t).await;
+    let routes = app.routes().await.expect("routes");
+    let text_of = |_: &str| Some("A is 15. B is 19.".chars().collect::<Vec<char>>());
+    stub.script_chat(ChatScript::answer(SPLIT_BOTH));
+    stub.script_chat(ChatScript::answer(STATED));
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":2,"text":"B is 18.","withdraw":false}]}"#,
+    ));
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":2,"facts":["B is 18."]}]}"#,
+    ));
+    let mut report = two_claims();
+    crate::support::check_answer(
+        &mut report,
+        crate::support::Checkers::from_routes(&routes, "p"),
+        &text_of,
+    )
+    .await
+    .expect("checked");
+    assert_eq!(
+        report.claims[1].support.as_deref(),
+        Some("Not stated by its sources: \"B is 18.\": 18 is not in its sources.")
+    );
+    assert_eq!(
+        report.support.as_ref().map(|s| (s.stated, s.marked)),
+        Some((1, 1))
+    );
+
+    stub.script_chat(ChatScript::answer(SPLIT_BOTH));
+    stub.script_chat(ChatScript::answer(STATED));
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":2,"text":"","withdraw":true}]}"#,
+    ));
+    let mut report = two_claims();
+    crate::support::check_answer(
+        &mut report,
+        crate::support::Checkers::from_routes(&routes, "p"),
+        &text_of,
+    )
+    .await
+    .expect("checked");
+    assert_eq!(report.claims.len(), 1);
+    assert_eq!(
+        report.caveats,
+        ["Withdrawn when checked against its sources, which did not state it: B is 17."]
+    );
+    let s = report.support.expect("ran");
+    assert_eq!((s.claims, s.stated, s.withdrawn), (2, 1, 1));
+
+    // With no model for the checker role, nothing is checked, and it says so.
+    let mut report = two_claims();
+    crate::support::check_answer(&mut report, None, &text_of)
+        .await
+        .expect("checked");
+    assert_eq!(
+        report.support.map(|s| s.words()).as_deref(),
+        Some("Not checked fact by fact: there is no model for the checker role.")
+    );
 }

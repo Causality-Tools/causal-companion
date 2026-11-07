@@ -637,6 +637,8 @@ enum Line {
         /// The meaning check (S135), or why it did not run.
         meaning: Result<eval::Meaning, String>,
         figures: eval::FigureCheck,
+        /// The support check fact by fact, when it ran (S038).
+        support: Option<cc_app::SupportReport>,
         traps_hit: Vec<String>,
         traps: usize,
         covered: usize,
@@ -1042,6 +1044,7 @@ impl Line {
                 of,
                 meaning,
                 figures,
+                support,
                 traps_hit,
                 traps,
                 covered,
@@ -1088,6 +1091,9 @@ impl Line {
                     s.push_str(&format!("; missing: {}", names_missing.join(", ")));
                 }
                 s.push_str(&eval_measures_words(meaning, figures, traps_hit, *traps));
+                if let Some(sup) = support {
+                    s.push_str(&format!("\n  Support: {}", sup.words()));
+                }
                 s
             }
             Line::EvalSummary {
@@ -1267,6 +1273,9 @@ fn answer_words(a: &AnswerReport) -> String {
             .map(|x| format!("[{}]", x.number))
             .collect();
         s.push_str(&format!("{}. {} {marks}\n", i + 1, c.text));
+        if let Some(why) = &c.support {
+            s.push_str(&format!("   {why}\n"));
+        }
     }
     // A span cited by two claims keeps one number, and is listed once.
     let mut cites: Vec<_> = a.claims.iter().flat_map(|c| c.citations.iter()).collect();
@@ -1297,6 +1306,9 @@ fn answer_words(a: &AnswerReport) -> String {
         for w in &a.warnings {
             s.push_str(&format!("- {w}\n"));
         }
+    }
+    if let Some(support) = &a.support {
+        s.push_str(&format!("{}\n", support.words()));
     }
     s.push_str(&a.reading);
     s
@@ -2043,6 +2055,7 @@ fn run_eval(
             warnings: Vec::new(),
             reading: String::new(),
             routing: None,
+            support: None,
         };
         let delivered = asked.answer.is_some();
         let answer = asked.answer.unwrap_or(empty);
@@ -2103,6 +2116,7 @@ fn run_eval(
             of: runs,
             meaning,
             figures,
+            support: answer.support.clone(),
             traps: traps_total,
             traps_hit,
             covered,

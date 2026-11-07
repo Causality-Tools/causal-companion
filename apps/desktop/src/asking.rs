@@ -173,8 +173,9 @@ pub fn answer_view(
                         number: Some(count(s.number)),
                     })
                     .collect(),
-                // Only claims that stood reach the answer; a dropped claim became a caveat.
-                supported: true,
+                // Only claims that stood reach the answer; a dropped claim became a caveat. One the
+                // support check marked as not stated by its sources is shown as not backed (S038).
+                supported: c.support.is_none(),
             })
             .collect(),
         caveats: r.caveats,
@@ -189,6 +190,12 @@ pub fn answer_view(
                 passed: r.verified,
                 words: format!("{} {sources}", r.verdict),
             })
+            .chain(r.support.as_ref().map(|s| CheckView {
+                // The support check fact by fact (S038): passed when no claim is marked.
+                name: "Support (fact by fact)".into(),
+                passed: s.marked == 0 && s.note.is_none(),
+                words: s.words(),
+            }))
             .chain(r.routing.map(|words| CheckView {
                 // Routing runs in shadow: what System One read the task as is shown, and the kind
                 // given stands.

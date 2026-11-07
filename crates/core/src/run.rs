@@ -493,7 +493,7 @@ impl Outcome {
                         ceiling_words(*c)
                     ),
                     None if dropped.is_empty() => {
-                        "Done. Every claim is backed by what was read.".to_string()
+                        "Done. Every claim cites a passage the run was shown.".to_string()
                     }
                     None => format!("Done.{left_out}"),
                 }
