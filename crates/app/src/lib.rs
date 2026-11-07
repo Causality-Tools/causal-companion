@@ -506,6 +506,27 @@ impl App {
         Ok(Hosts::open(&self.person, self.gateway.clone())?)
     }
 
+    /// Each saved host's state now (S141): its id, address and state, read side by side. A host not
+    /// answering says why in its state; this never fails for one host.
+    pub async fn host_states(&self) -> Result<Vec<(String, String, cc_models::HostState)>> {
+        let hosts = self.hosts()?;
+        let mut asks = Vec::new();
+        for c in hosts.configs()? {
+            let client = hosts.client(&c.id)?;
+            asks.push(async move {
+                let state = client.state().await;
+                (c.id.clone(), crate::work::address_of(&c.base_url), state)
+            });
+        }
+        Ok(futures_util::future::join_all(asks).await)
+    }
+
+    /// Stops everything a host runs, where its server can (S141); how many requests were running.
+    pub async fn stop_all(&self, host: &str) -> Result<u32> {
+        let client = self.hosts()?.client(host)?;
+        Ok(client.stop_all().await?)
+    }
+
     /// Adds a host: checks it is Ollama, then measures each chat model on it. A model that is not a
     /// chat model (a System One decision model, an embedding model) is listed as what it is and not
     /// measured; a host with no chat model is added all the same. A model that fails its probe is

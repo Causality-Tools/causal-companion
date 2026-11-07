@@ -14,6 +14,7 @@ mod openai;
 mod pool;
 mod probe;
 pub mod schema;
+mod state;
 mod systemone;
 
 pub use client::{HostKind, ModelClient};
@@ -24,6 +25,7 @@ pub use hosts::{
 pub use openai::{OpenAiClient, ServedModel};
 pub use pool::{Abilities, Effort, MIN_READING_CONTEXT, Pool, Role, Sensitivity, is_remote_model};
 pub use probe::{Probe, probe};
+pub use state::HostState;
 pub use systemone::{
     Answer, Answers, DecisionModel, MAX_QUESTIONS, OllamaSystemOne, Question, confidence,
 };

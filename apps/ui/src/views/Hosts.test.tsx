@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostView } from "../bindings";
 
-vi.mock("../bindings", () => ({ commands: { listHosts: vi.fn(), addHost: vi.fn(), setHostTrust: vi.fn(), remeasureHost: vi.fn(), setHostKey: vi.fn(), setRolePin: vi.fn(), clearRolePin: vi.fn(), setModelEffort: vi.fn() } }));
+vi.mock("../bindings", () => ({ commands: { hostStates: vi.fn(), stopAllOnHost: vi.fn(), listHosts: vi.fn(), addHost: vi.fn(), setHostTrust: vi.fn(), remeasureHost: vi.fn(), setHostKey: vi.fn(), setRolePin: vi.fn(), clearRolePin: vi.fn(), setModelEffort: vi.fn() } }));
 
 import { commands } from "../bindings";
 import { Hosts } from "./Hosts";
@@ -17,7 +17,10 @@ const remote: HostView = {
   models: [{ name: "qwen3.8:27b", roles: ["planner", "checker"], abilities: ["structured output", "32k context"] }],
 };
 
-beforeEach(() => vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [] }));
+beforeEach(() => {
+  vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [] });
+  vi.mocked(commands.hostStates).mockResolvedValue({ status: "ok", data: [] });
+});
 
 describe("the model hosts", () => {
   it("says there are none yet", async () => {
@@ -254,5 +257,30 @@ describe("the model hosts", () => {
     render(<Hosts />);
     await screen.findByText("qwen3.8:27b");
     expect(screen.queryByLabelText(/Thinking effort/)).toBeNull();
+  });
+
+  it("says what each host is doing, and stops everything on one that can, after asking", async () => {
+    const spark = { ...remote, id: "h2", baseUrl: "http://spark-1:8888", server: "SGLang 0.5.23", models: [] };
+    vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [remote, spark] });
+    vi.mocked(commands.hostStates).mockResolvedValue({
+      status: "ok",
+      data: [
+        { id: "h1", answering: true, words: "answering; holds qwen3.8:27b", canStopAll: false, stopAllWhyNot: "Ollama stops a request when the app stops waiting for it" },
+        { id: "h2", answering: true, words: "answering; 2 running", running: 2, canStopAll: true },
+      ],
+    });
+    vi.mocked(commands.stopAllOnHost).mockResolvedValue({ status: "ok", data: "Asked the host to stop everything it runs: 2 requests were running just before." });
+    render(<Hosts />);
+    const first = (await screen.findByText("answering; holds qwen3.8:27b")).closest("li") as HTMLElement;
+    expect(within(first).queryByText("Stop all")).toBeNull();
+    expect(first.textContent).toContain("cannot stop all: Ollama stops a request");
+    const second = screen.getByText("answering; 2 running").closest("li") as HTMLElement;
+    fireEvent.click(within(second).getByText("Stop all"));
+    expect(vi.mocked(commands.stopAllOnHost)).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(within(second).getByText("Yes, stop all"));
+    });
+    expect(vi.mocked(commands.stopAllOnHost)).toHaveBeenCalledWith("h2");
+    expect(second.textContent).toContain("2 requests were running just before");
   });
 });

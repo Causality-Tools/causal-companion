@@ -1079,3 +1079,28 @@ async fn a_reply_cut_at_its_cap_is_asked_again_without_thinking_then_named() {
         )
     );
 }
+
+#[tokio::test]
+async fn an_ollama_host_says_what_it_holds_and_cannot_stop_all() {
+    let (stub, c) = setup().await;
+    stub.respond_json(
+        "/api/ps",
+        200,
+        &json!({"models": [{"name": "stub:1b", "size_vram": 1}]}),
+    );
+    let client = crate::ModelClient::Ollama(c);
+    let s = client.state().await;
+    assert_eq!(
+        (s.answering, s.loaded.clone(), s.can_stop_all),
+        (true, vec!["stub:1b".to_string()], false)
+    );
+    assert!(
+        s.stop_all_why_not
+            .unwrap()
+            .starts_with("Ollama stops a request")
+    );
+    assert_eq!(
+        client.stop_all().await.unwrap_err().entry().problem,
+        "models/cannot-stop-all"
+    );
+}

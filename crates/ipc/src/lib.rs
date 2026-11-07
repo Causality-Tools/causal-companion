@@ -124,6 +124,26 @@ pub struct HostView {
     pub models: Vec<ModelView>,
 }
 
+/// What a host is doing now (S141): answering or not, busy or idle, in words, and whether the app can
+/// stop everything it runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HostStateView {
+    pub id: String,
+    pub answering: bool,
+    /// "answering; 2 running, 1 waiting", "answering; holds qwen3.8:27b", "not answering (…)".
+    pub words: String,
+    /// Requests running now, where the server says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub running: Option<u32>,
+    pub can_stop_all: bool,
+    /// Why the app cannot stop everything it runs, when it cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub stop_all_why_not: Option<String>,
+}
+
 /// One model on a host, with its measured abilities in words.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

@@ -304,3 +304,57 @@ async fn a_thinking_call_carries_its_effort_and_a_call_without_thinking_does_not
         ]
     );
 }
+
+// ---- S141 a host's state, and stopping what it runs ----
+
+#[tokio::test]
+async fn an_sglang_host_says_what_it_runs_and_can_stop_it_all() {
+    let (stub, c) = setup().await;
+    stub.respond(
+        "/metrics",
+        200,
+        "text/plain",
+        "sglang:num_running_reqs{tp_rank=\"0\"} 2.0\nsglang:num_queue_reqs{tp_rank=\"0\"} 0.0\n"
+            .to_string(),
+    );
+    stub.respond_json("/abort_request", 200, &json!({}));
+    let client = crate::ModelClient::OpenAi(c);
+    let s = client.state().await;
+    assert_eq!(
+        (s.answering, s.running, s.waiting, s.can_stop_all),
+        (true, Some(2), Some(0), true)
+    );
+    assert_eq!(client.stop_all().await.expect("stopped"), 2);
+    let sent = stub
+        .requests()
+        .into_iter()
+        .find(|r| r.path == "/abort_request")
+        .expect("asked to stop")
+        .json();
+    assert_eq!(sent, json!({"rid": "", "abort_all": true}));
+}
+
+#[tokio::test]
+async fn a_server_with_no_call_to_stop_all_is_refused_in_words() {
+    let (stub, c) = setup().await;
+    stub.respond(
+        "/metrics",
+        200,
+        "text/plain",
+        "vllm:num_requests_running{model_name=\"m\"} 1.0\nvllm:num_requests_waiting{model_name=\"m\"} 3.0\n".to_string(),
+    );
+    let client = crate::ModelClient::OpenAi(c);
+    let s = client.state().await;
+    assert_eq!(
+        (s.running, s.waiting, s.can_stop_all),
+        (Some(1), Some(3), false)
+    );
+    let err = client.stop_all().await.unwrap_err();
+    assert_eq!(err.entry().problem, "models/cannot-stop-all");
+    assert!(
+        err.to_string()
+            .starts_with("The app cannot stop everything spark-1 runs: this server has no call"),
+        "{err}"
+    );
+    assert!(stub.requests().iter().all(|r| r.path != "/abort_request"));
+}

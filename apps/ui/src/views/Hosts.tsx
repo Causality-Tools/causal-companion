@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { commands, type Failure, type HostView } from "../bindings";
+import { commands, type Failure, type HostStateView, type HostView } from "../bindings";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 
@@ -61,6 +61,53 @@ function HostKey({ host, onHosts }: { host: HostView; onHosts: (hosts: HostView[
   );
 }
 
+/** How often the tab reads what each host is doing, while it is open. */
+const STATE_EVERY_MS = 5000;
+
+/** What a host is doing now, in the core's words, and a stop-all that asks first where the host can stop. */
+function HostNow({ state, onStopped }: { state: HostStateView | undefined; onStopped: () => void }) {
+  const [asking, setAsking] = useState(false);
+  const [said, setSaid] = useState<string | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  if (!state) return null;
+  const stop = () => {
+    setFailure(null);
+    commands
+      .stopAllOnHost(state.id)
+      .then((r) => {
+        setAsking(false);
+        if (r.status === "error") return setFailure(r.error);
+        setSaid(r.data);
+        onStopped();
+      })
+      .catch((e: unknown) => setFailure(notAnswering("The host could not be asked to stop", e)));
+  };
+  return (
+    <div className="host-now">
+      <span className={state.answering ? "host-busy" : "host-busy failed"}>{state.words}</span>
+      {state.canStopAll && !asking ? (
+        <button type="button" onClick={() => setAsking(true)}>
+          Stop all
+        </button>
+      ) : null}
+      {asking ? (
+        <span className="host-stop-ask" role="group" aria-label="Stop everything this host runs?">
+          Stop everything this host runs? Answers in progress end without one.{" "}
+          <button type="button" onClick={stop}>
+            Yes, stop all
+          </button>
+          <button type="button" onClick={() => setAsking(false)}>
+            Cancel
+          </button>
+        </span>
+      ) : null}
+      {!state.canStopAll && state.answering && state.stopAllWhyNot ? <span className="muted"> · cannot stop all: {state.stopAllWhyNot}</span> : null}
+      {said ? <span className="muted"> {said}</span> : null}
+      {failure ? <FailureNotice failure={failure} /> : null}
+    </div>
+  );
+}
+
 /** The saved model hosts with what each was measured to do, and a form to add one. */
 export function Hosts() {
   const [hosts, setHosts] = useState<HostView[] | null>(null);
@@ -83,6 +130,20 @@ export function Hosts() {
       .catch((e: unknown) => setListFailure(notAnswering("The model hosts could not be listed", e)));
   };
   useEffect(load, []);
+
+  // What each host is doing, read now and every few seconds while the tab is open (S141).
+  const [states, setStates] = useState<HostStateView[]>([]);
+  const readStates = () => {
+    commands
+      .hostStates()
+      .then((r) => (r.status === "ok" ? setStates(r.data) : undefined))
+      .catch(() => undefined);
+  };
+  useEffect(() => {
+    readStates();
+    const every = setInterval(readStates, STATE_EVERY_MS);
+    return () => clearInterval(every);
+  }, []);
 
   // Only a host the person trusts reads Private projects; the core keeps the choice with the host.
   const trust = (id: string, on: boolean) => {
@@ -154,6 +215,7 @@ export function Hosts() {
               <input type="checkbox" checked={h.trustedForPrivate} onChange={(e) => trust(h.id, e.target.checked)} />
               Trust with Private projects
             </label>
+            <HostNow state={states.find((s) => s.id === h.id)} onStopped={readStates} />
             <HostKey host={h} onHosts={setHosts} />
             {h.models.length === 0 ? <span className="muted">No models found</span> : null}
             <ul className="host-models">

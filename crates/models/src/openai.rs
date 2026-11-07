@@ -118,6 +118,23 @@ impl OpenAiClient {
         Ok("an OpenAI-compatible server".to_string())
     }
 
+    /// The server's metrics page, as text (S141).
+    pub async fn metrics(&self) -> Result<String, ModelsError> {
+        let resp = self.call(Method::Get, "/metrics", None).await?;
+        Ok(String::from_utf8_lossy(&resp.body).into_owned())
+    }
+
+    /// Asks SGLang to stop every request it runs (S141).
+    pub async fn abort_all(&self) -> Result<(), ModelsError> {
+        self.call(
+            Method::Post,
+            "/abort_request",
+            Some(json!({"rid": "", "abort_all": true})),
+        )
+        .await
+        .map(|_| ())
+    }
+
     /// The server is up (`/health`).
     pub async fn health(&self) -> Result<(), ModelsError> {
         self.call(Method::Get, "/health", None).await.map(|_| ())

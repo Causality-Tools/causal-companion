@@ -104,9 +104,12 @@ npm run harness -- host add http://my-spark:8888 --api-key-stdin < key   # an SG
 npm run harness -- host pin planner <host-id> <model>                    # this role always goes to that model
 npm run harness -- host effort <host-id> <model> medium                  # how hard an SGLang or vLLM model thinks
 npm run harness -- host list                                             # hosts, models and what fits what
+npm run harness -- host status                                           # each host now: answering, busy or idle
+npm run harness -- host stop-all <host-id>                               # stop everything an SGLang host runs
 npm run harness -- model list                                            # in-app models: purpose, size, licence
 npm run harness -- model get qwen3-embedding-0.6b-qdrant --yes           # download the embedding model
 npm run harness -- project new "Demo" --folder ./samples/demo-folder
+npm run harness -- project module Demo org                                # switch a module on (project modules lists them)
 npm run harness -- map Demo
 npm run harness -- inspect Demo                                          # the project's file and its graph's shape
 npm run harness -- ask Demo "What led to the delay, and who decided it?"

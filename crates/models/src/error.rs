@@ -37,6 +37,8 @@ pub enum ModelsError {
     TimedOut { host: String, secs: u64 },
     /// The model stopped before it finished its answer.
     StoppedMidStream { host: String, model: String },
+    /// The host's server has no call to stop every request it runs (S141).
+    CannotStopAll { host: String, why: String },
     /// The model wrote up to its reply cap without finishing its answer (S140).
     ReplyCut {
         host: String,
@@ -153,6 +155,11 @@ impl Catalogued for ModelsError {
                 "models/stopped-mid-stream",
                 format!("The model {model} on {host} stopped before it finished its answer."),
                 "Try again; if it keeps happening, check the host has enough memory for the model.",
+            ),
+            Self::CannotStopAll { host, why } => Entry::new(
+                "models/cannot-stop-all",
+                format!("The app cannot stop everything {host} runs: {why}."),
+                "Stop it on the host itself, or wait for it to finish.",
             ),
             Self::ReplyCut { host, model, cap } => Entry::new(
                 "models/reply-cut",

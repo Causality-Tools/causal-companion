@@ -201,6 +201,25 @@ async fn set_host_key(
     commands::set_host_key(&core, id, api_key).await
 }
 
+/// What each saved host is doing now: answering, busy or idle, and whether it can be stopped (S141).
+#[tauri::command]
+#[specta::specta]
+async fn host_states(
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::HostStateView>, Failure> {
+    commands::host_states(&core).await
+}
+
+/// Stops everything a host runs, where its server can, and says how many requests were running.
+#[tauri::command]
+#[specta::specta]
+async fn stop_all_on_host(
+    id: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<String, Failure> {
+    commands::stop_all_on_host(&core, id).await
+}
+
 /// Measures each chat model on a saved host again (after a measurement failed, say) and returns the host.
 #[tauri::command]
 #[specta::specta]
@@ -346,6 +365,8 @@ pub fn ipc() -> Builder<tauri::Wry> {
             list_hosts,
             add_host,
             remeasure_host,
+            host_states,
+            stop_all_on_host,
             set_host_trust,
             set_host_key,
             set_role_pin,

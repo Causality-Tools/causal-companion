@@ -461,6 +461,41 @@ fn host_view(r: HostReport) -> HostView {
     }
 }
 
+/// What each saved host is doing now (S141), read side by side.
+pub async fn host_states(core: &Core) -> Result<Vec<cc_ipc::HostStateView>, Failure> {
+    core.call(|app, rt| {
+        let states = rt.block_on(app.host_states()).map_err(fail)?;
+        Ok(states
+            .into_iter()
+            .map(|(id, _, s)| cc_ipc::HostStateView {
+                id,
+                answering: s.answering,
+                words: s.words(),
+                running: s.running,
+                can_stop_all: s.can_stop_all,
+                stop_all_why_not: s.stop_all_why_not,
+            })
+            .collect())
+    })
+    .await
+}
+
+/// Stops everything a host runs, where its server can (S141), and says how many were running.
+pub async fn stop_all_on_host(core: &Core, id: String) -> Result<String, Failure> {
+    core.call(move |app, rt| {
+        let n = rt.block_on(app.stop_all(&id)).map_err(fail)?;
+        Ok(format!(
+            "Asked the host to stop everything it runs: {n} {} running just before.",
+            if n == 1 {
+                "request was"
+            } else {
+                "requests were"
+            }
+        ))
+    })
+    .await
+}
+
 /// Every saved host with its models and what each was measured to do.
 pub async fn list_hosts(core: &Core) -> Result<Vec<HostView>, Failure> {
     core.call(|app, rt| {

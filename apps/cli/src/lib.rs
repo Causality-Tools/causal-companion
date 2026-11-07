@@ -167,6 +167,13 @@ enum HostAction {
     },
     /// List the hosts, their models and what each measured.
     List,
+    /// Show what each host is doing now: answering or not, requests running and waiting, models held.
+    Status,
+    /// Stop every request a host runs, where its server can (SGLang); say how many were running.
+    StopAll {
+        /// The host's id, as `harness host list` shows it.
+        host: String,
+    },
     /// Measure each chat model on a host again, as adding it did: for a model whose measurement
     /// failed (the host was busy, say), or after the host changed.
     Measure {
@@ -512,6 +519,16 @@ enum Line {
         id: String,
         name: String,
         folder: String,
+    },
+    /// A host's state now (S141).
+    HostState {
+        id: String,
+        address: String,
+        state: cc_models::HostState,
+    },
+    StoppedAll {
+        host: String,
+        running: u32,
     },
     /// A module the app carries, and whether a project has it on (S139).
     ModuleListed {
@@ -913,6 +930,19 @@ impl Line {
             Line::ProjectMade { id, name, folder } => {
                 format!("Made the project {name} ({id}) over {folder}.")
             }
+            Line::HostState { id, address, state } => {
+                let mut s = format!("{id}  {address}  {}", state.words());
+                if state.can_stop_all {
+                    s.push_str(&format!(
+                        "; `harness host stop-all {id}` stops what it runs"
+                    ));
+                }
+                s
+            }
+            Line::StoppedAll { host, running } => format!(
+                "Asked {host} to stop everything it runs: {} running just before.",
+                plural(*running as usize, "request was", "requests were")
+            ),
             Line::ModuleListed {
                 name,
                 title,
@@ -1675,6 +1705,26 @@ fn perform(
             say(Line::Trust {
                 id: id.clone(),
                 trusted_for_private: !off,
+            });
+        }
+        Action::Host {
+            action: HostAction::Status,
+        } => {
+            let states = block_on(app.host_states())??;
+            if states.is_empty() {
+                say(Line::NoHosts);
+            }
+            for (id, address, state) in states {
+                say(Line::HostState { id, address, state });
+            }
+        }
+        Action::Host {
+            action: HostAction::StopAll { host },
+        } => {
+            let running = block_on(app.stop_all(host))??;
+            say(Line::StoppedAll {
+                host: host.clone(),
+                running,
             });
         }
         Action::Host {

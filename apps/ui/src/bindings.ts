@@ -35,6 +35,10 @@ export const commands = {
 	addHost: (url: string, acceptPlainHttp: boolean, apiKey: string | null) => typedError<HostView_Serialize, Failure>(__TAURI_INVOKE("add_host", { url, acceptPlainHttp, apiKey })),
 	/**  Measures each chat model on a saved host again (after a measurement failed, say) and returns the host. */
 	remeasureHost: (id: string) => typedError<HostView_Serialize, Failure>(__TAURI_INVOKE("remeasure_host", { id })),
+	/**  What each saved host is doing now: answering, busy or idle, and whether it can be stopped (S141). */
+	hostStates: () => typedError<HostStateView_Serialize[], Failure>(__TAURI_INVOKE("host_states")),
+	/**  Stops everything a host runs, where its server can, and says how many requests were running. */
+	stopAllOnHost: (id: string) => typedError<string, Failure>(__TAURI_INVOKE("stop_all_on_host", { id })),
 	/**
 	 *  Marks whether a host is trusted with Private projects (only a trusted host reads them); returns the
 	 *  hosts again.
@@ -355,6 +359,44 @@ export type GraphSlice_Deserialize = {
 export type GraphSlice_Serialize = {
 	nodes: GraphNodeView[],
 	edges: GraphEdgeView_Serialize[],
+};
+
+/**
+ *  What a host is doing now (S141): answering or not, busy or idle, in words, and whether the app can
+ *  stop everything it runs.
+ */
+export type HostStateView = HostStateView_Serialize | HostStateView_Deserialize;
+
+/**
+ *  What a host is doing now (S141): answering or not, busy or idle, in words, and whether the app can
+ *  stop everything it runs.
+ */
+export type HostStateView_Deserialize = {
+	id: string,
+	answering: boolean,
+	/**  "answering; 2 running, 1 waiting", "answering; holds qwen3.8:27b", "not answering (…)". */
+	words: string,
+	/**  Requests running now, where the server says. */
+	running?: number | null,
+	canStopAll: boolean,
+	/**  Why the app cannot stop everything it runs, when it cannot. */
+	stopAllWhyNot?: string | null,
+};
+
+/**
+ *  What a host is doing now (S141): answering or not, busy or idle, in words, and whether the app can
+ *  stop everything it runs.
+ */
+export type HostStateView_Serialize = {
+	id: string,
+	answering: boolean,
+	/**  "answering; 2 running, 1 waiting", "answering; holds qwen3.8:27b", "not answering (…)". */
+	words: string,
+	/**  Requests running now, where the server says. */
+	running?: number,
+	canStopAll: boolean,
+	/**  Why the app cannot stop everything it runs, when it cannot. */
+	stopAllWhyNot?: string,
 };
 
 /**  A model host and what it was measured to hold. */

@@ -1,7 +1,14 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("../bindings", () => ({ commands: { listHosts: vi.fn(), addHost: vi.fn(), setHostTrust: vi.fn() } }));
+vi.mock("../bindings", () => ({
+  commands: {
+    listHosts: vi.fn(),
+    addHost: vi.fn(),
+    setHostTrust: vi.fn(),
+    hostStates: vi.fn().mockResolvedValue({ status: "ok", data: [] }),
+  },
+}));
 
 import { commands, type HostView } from "../bindings";
 import { Hosts } from "./Hosts";
