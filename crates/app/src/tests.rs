@@ -2022,6 +2022,18 @@ async fn a_fact_stated_elsewhere_in_a_cited_document_is_cited_before_any_correct
         s.words(),
         "Checked fact by fact against their sources: 1 of 1 claims stated (1 with a passage the check found in a document it cites)."
     );
+    let more = crate::support::SupportReport {
+        claims: 10,
+        stated: 6,
+        recited: 3,
+        repaired: 3,
+        marked: 4,
+        ..Default::default()
+    };
+    assert_eq!(
+        more.words(),
+        "Checked fact by fact against their sources: 6 of 10 claims stated (3 with a passage the check found in a document they cite, 3 after a correction), 4 marked as not stated by their sources."
+    );
     // Asked to split and to check once: no correction was asked for.
     let chats = stub
         .requests()

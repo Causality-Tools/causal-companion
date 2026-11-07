@@ -100,17 +100,17 @@ impl SupportReport {
             "Checked fact by fact against their sources: {} of {} claims stated",
             self.stated, self.claims
         );
+        let found = |r: usize| {
+            format!(
+                "{r} with a passage the check found in a document {}",
+                if r == 1 { "it cites" } else { "they cite" }
+            )
+        };
         match (self.recited, self.repaired) {
             (0, 0) => {}
-            (r, 0) => s.push_str(&format!(
-                " ({r} with a passage the check found in a document {} cites)",
-                if r == 1 { "it" } else { "they" }
-            )),
+            (r, 0) => s.push_str(&format!(" ({})", found(r))),
             (0, c) => s.push_str(&format!(" ({c} after a correction)")),
-            (r, c) => s.push_str(&format!(
-                " ({r} with a passage the check found in a document {} cites, {c} after a correction)",
-                if r == 1 { "it" } else { "they" }
-            )),
+            (r, c) => s.push_str(&format!(" ({}, {c} after a correction)", found(r))),
         }
         if self.withdrawn > 0 {
             s.push_str(&format!(", {} withdrawn as caveats", self.withdrawn));
