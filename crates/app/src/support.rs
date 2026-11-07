@@ -168,9 +168,13 @@ impl Checkers<'_> {
             "properties": {"claims": {"type": "array", "items": {"type": "object", "required": ["n", "facts"],
                 "additionalProperties": false, "properties": {"n": {"type": "integer"},
                 "facts": {"type": "array", "items": {"type": "string"}}}}}}});
+        // Numbered by place in this list, never by the claim's own number: given claims 1, 2, 3, 5 and
+        // on after a correction, the model answered 1, 2, 3, 4 and on, and every fact from the gap fell
+        // to the claim before it, judged against that claim's passages (seen live, 7 November 2026).
         let listing: String = claims
             .iter()
-            .map(|(n, t)| format!("{}. {t}\n", n + 1))
+            .enumerate()
+            .map(|(i, (_, t))| format!("{}. {t}\n", i + 1))
             .collect();
         let v = self
             .call(
@@ -201,7 +205,11 @@ impl Checkers<'_> {
                         .map(str::to_string)
                 })
                 .collect();
-            out.insert(n - 1, facts);
+            // Back from its place in the list to the claim's own number.
+            let Some((claim, _)) = claims.get(n - 1) else {
+                continue;
+            };
+            out.insert(*claim, facts);
         }
         for (n, t) in claims {
             out.entry(*n).or_insert_with(|| vec![t.clone()]);
@@ -302,9 +310,11 @@ impl Checkers<'_> {
                 "required": ["n", "text", "withdraw"], "additionalProperties": false,
                 "properties": {"n": {"type": "integer"}, "text": {"type": "string"},
                     "withdraw": {"type": "boolean"}}}}}});
+        // Numbered by place, as the split is: a model answering a list numbers it from 1.
         let listing: String = failing
             .iter()
-            .map(|(n, text, facts)| {
+            .enumerate()
+            .map(|(i, (n, text, facts))| {
                 let not: Vec<String> = facts
                     .iter()
                     .filter(|f| !f.stated)
@@ -312,7 +322,7 @@ impl Checkers<'_> {
                     .collect();
                 format!(
                     "Claim {}: {text}\nIts passages:\n{}\nNot stated by them:\n{}\n\n",
-                    n + 1,
+                    i + 1,
                     passages.get(n).map_or("", String::as_str),
                     not.join("\n")
                 )
@@ -335,7 +345,10 @@ impl Checkers<'_> {
             let text = crate::figures::without_markers(c["text"].as_str().unwrap_or_default());
             let text = text.as_str();
             let withdrawn = c["withdraw"].as_bool().unwrap_or(false) || text.is_empty();
-            out.insert(n - 1, (!withdrawn).then(|| text.to_string()));
+            let Some((claim, _, _)) = failing.get(n - 1) else {
+                continue;
+            };
+            out.insert(*claim, (!withdrawn).then(|| text.to_string()));
         }
         Ok(out)
     }

@@ -1808,10 +1808,10 @@ async fn a_claim_its_sources_do_not_state_is_corrected_once_and_checked_again() 
     stub.script_chat(ChatScript::answer(STATED));
     // The correction writes its citation into its words; the claim keeps its words only.
     stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":2,"text":"B is 19. [2]","withdraw":false}]}"#,
+        r#"{"claims":[{"n":1,"text":"B is 19. [2]","withdraw":false}]}"#,
     ));
     stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":2,"facts":["B is 19."]}]}"#,
+        r#"{"claims":[{"n":1,"facts":["B is 19."]}]}"#,
     ));
     stub.script_chat(ChatScript::answer(STATED));
     let mut report = two_claims();
@@ -1852,7 +1852,8 @@ async fn a_claim_its_sources_do_not_state_is_corrected_once_and_checked_again() 
         })
         .expect("the answering model was asked to correct it");
     let asked = repair["messages"][1]["content"].as_str().unwrap();
-    assert!(asked.contains("Claim 2: B is 17."), "{asked}");
+    // Numbered by place in the list of failing claims, as the model numbers its answer.
+    assert!(asked.contains("Claim 1: B is 17."), "{asked}");
     assert!(
         asked.contains("- B is 17. (17 is not in its sources)"),
         "{asked}"
@@ -1869,10 +1870,10 @@ async fn a_claim_still_not_stated_is_marked_and_a_withdrawn_one_becomes_a_caveat
     stub.script_chat(ChatScript::answer(SPLIT_BOTH));
     stub.script_chat(ChatScript::answer(STATED));
     stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":2,"text":"B is 18.","withdraw":false}]}"#,
+        r#"{"claims":[{"n":1,"text":"B is 18.","withdraw":false}]}"#,
     ));
     stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":2,"facts":["B is 18."]}]}"#,
+        r#"{"claims":[{"n":1,"facts":["B is 18."]}]}"#,
     ));
     let mut report = two_claims();
     crate::support::check_answer(
@@ -1894,7 +1895,7 @@ async fn a_claim_still_not_stated_is_marked_and_a_withdrawn_one_becomes_a_caveat
     stub.script_chat(ChatScript::answer(SPLIT_BOTH));
     stub.script_chat(ChatScript::answer(STATED));
     stub.script_chat(ChatScript::answer(
-        r#"{"claims":[{"n":2,"text":"","withdraw":true}]}"#,
+        r#"{"claims":[{"n":1,"text":"","withdraw":true}]}"#,
     ));
     let mut report = two_claims();
     crate::support::check_answer(
@@ -1921,6 +1922,52 @@ async fn a_claim_still_not_stated_is_marked_and_a_withdrawn_one_becomes_a_caveat
         report.support.map(|s| s.words()).as_deref(),
         Some("Not checked fact by fact: there is no model for the checker role.")
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn after_a_correction_each_fact_is_checked_against_its_own_claim_s_passages() {
+    let t = TempDir::new("app-support-gap").expect("temp");
+    let (app, stub) = checker_app(&t).await;
+    let routes = app.routes().await.expect("routes");
+    let text_of = |_: &str| Some("A is 15. B is 19. C is 30.".chars().collect::<Vec<char>>());
+    let mut report = two_claims();
+    report.claims[0].text = "A is 14.".into();
+    report.claims[1].text = "B is 19.".into();
+    let mut third = report.claims[1].clone();
+    third.text = "C is 31.".into();
+    third.citations[0].number = 3;
+    (third.citations[0].start, third.citations[0].end) = (18, 26);
+    report.claims.push(third);
+    // The first and third fail on their figures, so the correction and the second check list them
+    // as 1 and 2: the model's numbers are places in that list, never the claims' own.
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":1,"facts":["A is 14."]},{"n":2,"facts":["B is 19."]},{"n":3,"facts":["C is 31."]}]}"#,
+    ));
+    stub.script_chat(ChatScript::answer(STATED));
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":1,"text":"A is 15.","withdraw":false},{"n":2,"text":"C is 30.","withdraw":false}]}"#,
+    ));
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":1,"facts":["A is 15."]},{"n":2,"facts":["C is 30."]}]}"#,
+    ));
+    stub.script_chat(ChatScript::answer(STATED));
+    stub.script_chat(ChatScript::answer(STATED));
+    crate::support::check_answer(
+        &mut report,
+        crate::support::Checkers::from_routes(&routes, "p"),
+        &text_of,
+    )
+    .await
+    .expect("checked");
+    let texts: Vec<&str> = report.claims.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(texts, ["A is 15.", "B is 19.", "C is 30."]);
+    assert!(
+        report.claims.iter().all(|c| c.support.is_none()),
+        "{:?}",
+        report.claims.iter().map(|c| &c.support).collect::<Vec<_>>()
+    );
+    let s = report.support.expect("ran");
+    assert_eq!((s.stated, s.repaired, s.marked), (3, 2, 0));
 }
 
 // ---- S139 modules: an organisation's own knowledge ----
