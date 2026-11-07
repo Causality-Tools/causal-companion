@@ -169,7 +169,7 @@ impl Catalogued for ModelsError {
             } => Entry::new(
                 "models/effort-not-offered",
                 format!(
-                    "The server at {host} does not take the thinking effort {effort}; it takes {taken}."
+                    "The host {host} does not take the thinking effort {effort}; its server takes {taken}."
                 ),
                 "Choose one of those, or the model's own.",
             ),

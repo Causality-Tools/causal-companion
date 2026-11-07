@@ -1028,6 +1028,21 @@ fn an_effort_has_one_key_and_says_what_it_sends() {
     assert_eq!(Effort::Xhigh.words(), "extra high");
 }
 
+#[test]
+fn an_effort_the_server_does_not_take_is_refused_naming_the_host_and_those_it_takes() {
+    let e = ModelsError::EffortNotOffered {
+        host: "sparks".into(),
+        effort: "high".into(),
+        taken: "xhigh, medium, low".into(),
+    }
+    .entry();
+    assert_eq!(
+        e.message,
+        "The host sparks does not take the thinking effort high; its server takes xhigh, medium, low."
+    );
+    assert_eq!(e.next_step, "Choose one of those, or the model's own.");
+}
+
 // ---- S140 every model call has a reply cap ----
 
 #[test]
