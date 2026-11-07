@@ -185,6 +185,26 @@ async fn an_error_inside_a_200_stream_is_asked_again_once() {
 }
 
 #[tokio::test]
+async fn a_connection_that_breaks_part_way_is_asked_again_once() {
+    let (stub, c) = setup().await;
+    stub.script_chat(ChatScript::answer("It was the supplier.").broken_after(1));
+    stub.script_chat(ChatScript::answer("It was the supplier."));
+    let r = c.chat_reply(&request()).await.unwrap();
+    assert_eq!(r.text, "It was the supplier.");
+    let chats = stub
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/api/chat")
+        .count();
+    assert_eq!(chats, 2);
+
+    stub.script_chat(ChatScript::answer("It was the supplier.").broken_after(1));
+    stub.script_chat(ChatScript::answer("It was the supplier.").broken_after(1));
+    let err = c.chat_reply(&request()).await.unwrap_err();
+    assert_eq!(err.entry().problem, "egress/transfer");
+}
+
+#[tokio::test]
 async fn two_failed_answers_give_the_entrys_words() {
     let (stub, c) = setup().await;
     stub.script_chat(ChatScript::raw(&[XML_ERROR]));

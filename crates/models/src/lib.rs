@@ -718,8 +718,8 @@ struct Parse {
 }
 
 impl Parse {
-    /// A failed answer (an error inside the stream, or a stream that ends unfinished) is asked
-    /// again once; anything else, or a second failure, is the error. The retry is the same
+    /// A failed answer (an error inside the stream, a stream that ends unfinished, or a connection
+    /// that breaks part way) is asked again once; anything else, or a second failure, is the error. The retry is the same
     /// request with thinking off: measured on Ollama 0.34 with qwen3.8, a thinking model that ends
     /// its thinking by starting a native tool call breaks the host's tool-call parser mid-stream
     /// (about one planner call in five), and never did with thinking off. Frames from the failed
@@ -730,6 +730,7 @@ impl Parse {
             ModelsError::FailedMidAnswer { .. }
                 | ModelsError::StoppedMidStream { .. }
                 | ModelsError::ReplyCut { .. }
+                | ModelsError::Egress(EgressError::Transfer { .. })
         );
         if !failed || self.retried {
             return Err(e);
@@ -846,9 +847,11 @@ fn frames(
             match next {
                 Some(Ok(chunk)) => s.buf.extend_from_slice(&chunk),
                 Some(Err(e)) => {
-                    s.ended = true;
                     let err = s.client.egress(e);
-                    return Some((Err(err), s));
+                    if let Err(e) = s.retry_or(err).await {
+                        s.ended = true;
+                        return Some((Err(e), s));
+                    }
                 }
                 None => {
                     let rest = std::mem::take(&mut s.buf);

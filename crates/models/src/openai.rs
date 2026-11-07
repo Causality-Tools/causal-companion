@@ -401,6 +401,33 @@ struct Events {
 }
 
 impl Events {
+    /// Asks once more (S140), as Ollama's stream does: without thinking after a reply cut at its cap;
+    /// unchanged after a connection that broke or a stream that stopped part way. Frames from the failed
+    /// attempt may have been seen; `Done` carries the answer that finished, whole. Anything else, or a
+    /// second failure, is the call's failure.
+    async fn again(&mut self, e: ModelsError) -> Result<(), ModelsError> {
+        let cut = matches!(e, ModelsError::ReplyCut { .. });
+        let broke = matches!(
+            e,
+            ModelsError::StoppedMidStream { .. }
+                | ModelsError::Egress(EgressError::Transfer { .. })
+        );
+        if self.retried || !(cut || broke) {
+            return Err(e);
+        }
+        self.retried = true;
+        if cut {
+            self.request["chat_template_kwargs"] = json!({"enable_thinking": false});
+        }
+        self.body = self.client.open(&self.request, &self.model).await?;
+        self.buf.clear();
+        self.text.clear();
+        self.pending.clear();
+        self.usage = Usage::default();
+        self.done = false;
+        Ok(())
+    }
+
     fn take_line(&mut self, line: &[u8]) -> Result<(), ModelsError> {
         let line = String::from_utf8_lossy(line);
         let Some(data) = line.trim().strip_prefix("data:") else {
@@ -504,28 +531,9 @@ fn events(
             }
             if let Some(i) = s.buf.iter().position(|b| *b == b'\n') {
                 let line: Vec<u8> = s.buf.drain(..=i).collect();
-                if let Err(e) = s.take_line(&line) {
-                    // A reply cut at its cap is asked once more, without thinking, as Ollama's is.
-                    // Frames from the cut attempt may have been seen; `Done` carries the answer that
-                    // finished, whole.
-                    if matches!(e, ModelsError::ReplyCut { .. }) && !s.retried {
-                        s.retried = true;
-                        s.request["chat_template_kwargs"] = json!({"enable_thinking": false});
-                        match s.client.open(&s.request, &s.model).await {
-                            Ok(body) => {
-                                s.body = body;
-                                s.buf.clear();
-                                s.text.clear();
-                                s.pending.clear();
-                                s.usage = Usage::default();
-                                continue;
-                            }
-                            Err(again) => {
-                                s.ended = true;
-                                return Some((Err(again), s));
-                            }
-                        }
-                    }
+                if let Err(e) = s.take_line(&line)
+                    && let Err(e) = s.again(e).await
+                {
                     s.ended = true;
                     return Some((Err(e), s));
                 }
@@ -540,30 +548,36 @@ fn events(
             match next {
                 Some(Ok(chunk)) => s.buf.extend_from_slice(&chunk),
                 Some(Err(e)) => {
-                    s.ended = true;
                     let err = s.client.egress(e);
-                    return Some((Err(err), s));
+                    if let Err(e) = s.again(err).await {
+                        s.ended = true;
+                        return Some((Err(e), s));
+                    }
                 }
                 None => {
                     // A last line with no newline, then the end: an answer without [DONE] stopped.
-                    if !s.buf.is_empty() {
-                        let line = std::mem::take(&mut s.buf);
-                        if let Err(e) = s.take_line(&line) {
-                            s.ended = true;
-                            return Some((Err(e), s));
-                        }
-                        if s.done {
-                            continue;
-                        }
+                    let rest = std::mem::take(&mut s.buf);
+                    let finished = if rest.is_empty() {
+                        Ok(())
+                    } else {
+                        s.take_line(&rest)
                     }
-                    s.ended = true;
-                    return Some((
-                        Err(ModelsError::StoppedMidStream {
-                            host: s.client.host.id.clone(),
-                            model: s.model.clone(),
-                        }),
-                        s,
-                    ));
+                    .and_then(|()| {
+                        if s.done {
+                            Ok(())
+                        } else {
+                            Err(ModelsError::StoppedMidStream {
+                                host: s.client.host.id.clone(),
+                                model: s.model.clone(),
+                            })
+                        }
+                    });
+                    if let Err(e) = finished
+                        && let Err(e) = s.again(e).await
+                    {
+                        s.ended = true;
+                        return Some((Err(e), s));
+                    }
                 }
             }
         }

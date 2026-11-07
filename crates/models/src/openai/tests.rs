@@ -4,13 +4,18 @@
 use super::*;
 use crate::ChatMessage;
 use cc_catalogue::Catalogued;
-use cc_egress::testing::StubServer;
+use cc_egress::testing::{ChatScript, StubServer};
 use cc_egress::{EgressConfig, Mode, OutboundLog};
 
 const MODEL: &str = "Qwen/Qwen3.8-27B-FP8";
 
 async fn setup() -> (StubServer, OpenAiClient) {
     let stub = StubServer::start().await.expect("stub");
+    let c = client_for(&stub);
+    (stub, c)
+}
+
+fn client_for(stub: &StubServer) -> OpenAiClient {
     let (log, _) = OutboundLog::memory();
     let gw = Gateway::new(
         EgressConfig {
@@ -26,7 +31,7 @@ async fn setup() -> (StubServer, OpenAiClient) {
         trusted_for_private: true,
         api_key: None,
     };
-    (stub, OpenAiClient::new(gw, host))
+    OpenAiClient::new(gw, host)
 }
 
 fn request() -> ChatRequest {
@@ -178,7 +183,7 @@ async fn an_answer_that_breaks_its_schema_twice_fails_in_words() {
 }
 
 #[tokio::test]
-async fn a_stream_that_ends_without_done_has_stopped() {
+async fn a_stream_that_ends_without_done_is_asked_once_more_then_has_stopped() {
     let (stub, c) = setup().await;
     stub.respond(
         "/v1/chat/completions",
@@ -188,6 +193,41 @@ async fn a_stream_that_ends_without_done_has_stopped() {
     );
     let e = c.chat_reply(&request()).await.expect_err("stopped");
     assert!(matches!(e, ModelsError::StoppedMidStream { .. }), "{e:?}");
+    let asked = stub
+        .requests()
+        .iter()
+        .filter(|r| r.path == "/v1/chat/completions")
+        .count();
+    assert_eq!(asked, 2, "asked once more, then named");
+}
+
+#[tokio::test]
+async fn a_connection_that_breaks_part_way_is_asked_once_more_unchanged() {
+    let stub = StubServer::openai(MODEL).await.expect("stub");
+    let c = client_for(&stub);
+    stub.script_chat(ChatScript::answer("a whole answer").broken_after(1));
+    stub.script_chat(ChatScript::answer("a whole answer"));
+    let mut thinking = request();
+    thinking.think = true;
+    let out = c
+        .chat_reply(&thinking)
+        .await
+        .expect("answered the second time");
+    assert_eq!(out.text, "a whole answer");
+    let sent: Vec<Value> = stub
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/v1/chat/completions")
+        .map(|r| r.json())
+        .collect();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1], "the same request, thinking and all");
+
+    // Broken twice, the call fails, naming the broken connection.
+    stub.script_chat(ChatScript::answer("a whole answer").broken_after(1));
+    stub.script_chat(ChatScript::answer("a whole answer").broken_after(1));
+    let e = c.chat_reply(&request()).await.expect_err("broke twice");
+    assert_eq!(e.entry().problem, "egress/transfer", "{e:?}");
 }
 
 #[tokio::test]

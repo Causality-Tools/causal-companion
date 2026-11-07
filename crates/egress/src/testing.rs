@@ -42,6 +42,9 @@ pub struct ChatScript {
     pub raw_lines: Option<Vec<String>>,
     /// When set, the stream sends this many lines, then holds the connection open and silent.
     pub hang_after: Option<usize>,
+    /// When set, the stream sends this many lines, then closes the connection part way through the
+    /// body, as a network that drops does.
+    pub break_after: Option<usize>,
     /// When set, the answer waits this long before it starts, as a model takes time to answer.
     pub delay: Option<std::time::Duration>,
 }
@@ -100,6 +103,12 @@ impl ChatScript {
     /// The same answer, falling silent after `lines` lines.
     pub fn hanging_after(mut self, lines: usize) -> Self {
         self.hang_after = Some(lines);
+        self
+    }
+
+    /// The same answer, its connection breaking after `lines` lines.
+    pub fn broken_after(mut self, lines: usize) -> Self {
+        self.break_after = Some(lines);
         self
     }
 
@@ -438,8 +447,24 @@ async fn answer(
                 let body = json!({ "error": { "message": message } }).to_string();
                 write_whole(socket, *status, &json_type(), body.as_bytes()).await
             }
-            (None, false) => write_ndjson(socket, &script.lines(model), script.hang_after).await,
-            (None, true) => write_events(socket, &script.events(model), script.hang_after).await,
+            (None, false) => {
+                write_ndjson(
+                    socket,
+                    &script.lines(model),
+                    script.hang_after,
+                    script.break_after,
+                )
+                .await
+            }
+            (None, true) => {
+                write_events(
+                    socket,
+                    &script.events(model),
+                    script.hang_after,
+                    script.break_after,
+                )
+                .await
+            }
         },
         (None, Some(None)) => {
             let body = json!({"error": "the stub has no scripted answer left"}).to_string();
@@ -493,12 +518,17 @@ async fn write_events(
     socket: &mut TcpStream,
     events: &[String],
     hang_after: Option<usize>,
+    break_after: Option<usize>,
 ) -> std::io::Result<()> {
     let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n";
     socket.write_all(head.as_bytes()).await?;
     for (i, event) in events.iter().enumerate() {
         if hang_after == Some(i) {
             tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        }
+        if break_after == Some(i) {
+            // No closing chunk: the body ends part way, as a dropped connection's does.
+            return socket.shutdown().await;
         }
         let data = format!("data: {event}\n\n");
         socket
@@ -515,12 +545,17 @@ async fn write_ndjson(
     socket: &mut TcpStream,
     lines: &[String],
     hang_after: Option<usize>,
+    break_after: Option<usize>,
 ) -> std::io::Result<()> {
     let head = "HTTP/1.1 200 OK\r\ncontent-type: application/x-ndjson\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n";
     socket.write_all(head.as_bytes()).await?;
     for (i, line) in lines.iter().enumerate() {
         if hang_after == Some(i) {
             tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        }
+        if break_after == Some(i) {
+            // No closing chunk: the body ends part way, as a dropped connection's does.
+            return socket.shutdown().await;
         }
         let data = format!("{line}\n");
         socket
