@@ -2,7 +2,8 @@
 //! tables (with their FTS5 index) in a project's file.
 //!
 //! The parsers run in process under caps (file size, pages, characters, chunks, time): text and
-//! Markdown, Word (`.docx`), email (`.eml`), PDF and Excel (`.xlsx`), a span a page or a sheet. Any other
+//! Markdown, Word (`.docx`), email (`.eml`), PDF, Excel (`.xlsx`) and PowerPoint (`.pptx`), a span a page,
+//! a sheet or a slide. Any other
 //! format is listed as not
 //! read yet, never dropped quietly. The sandboxed parser worker is deferred.
 //!
@@ -384,27 +385,38 @@ pub struct Document {
     pub status: Option<String>,
 }
 
-/// One page's place in the parsed text, in characters. Text and Markdown are one page; a workbook's
-/// sheet is a page with its name.
+/// One page's place in the parsed text, in characters. Text and Markdown are one page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageSpan {
     pub number: u32,
     pub start: usize,
     pub end: usize,
-    /// A workbook sheet's name; none for a numbered page.
-    pub name: Option<String>,
+    pub kind: PageKind,
+}
+
+/// What a page is: a numbered page (a PDF's), a workbook's sheet by its name, or a deck's slide.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageKind {
+    Page,
+    Sheet(String),
+    Slide,
 }
 
 /// Where a span is, as a person cites it: a workbook's cell or cells (`Costs!C14`, `Costs!B3:C4`), else
-/// its sheet (`sheet Costs`), or a PDF's page (`page 3`). None in a document of one numbered page.
+/// its sheet (`sheet Costs`); a deck's slide (`slide 4`); a PDF's page (`page 3`). None in a document of
+/// one numbered page.
 pub fn place(parsed: &Parsed, start: usize, end: usize) -> Option<String> {
     let page = parsed
         .pages
         .iter()
         .find(|p| (p.start..p.end).contains(&start))
         .or_else(|| parsed.pages.iter().find(|p| p.end == start))?;
-    let Some(name) = &page.name else {
-        return (parsed.pages.len() > 1).then(|| format!("page {}", page.number));
+    let name = match &page.kind {
+        PageKind::Page => {
+            return (parsed.pages.len() > 1).then(|| format!("page {}", page.number));
+        }
+        PageKind::Slide => return Some(format!("slide {}", page.number)),
+        PageKind::Sheet(name) => name,
     };
     let text: String = parsed
         .text
@@ -817,8 +829,13 @@ fn write_doc(
                     .iter()
                     .map(|s| {
                         let mut page = serde_json::json!({ "number": s.number, "start": s.start, "end": s.end });
-                        if let Some(name) = &s.name {
-                            page["name"] = name.as_str().into();
+                        match &s.kind {
+                            PageKind::Page => {}
+                            PageKind::Sheet(name) => {
+                                page["kind"] = "sheet".into();
+                                page["name"] = name.as_str().into();
+                            }
+                            PageKind::Slide => page["kind"] = "slide".into(),
                         }
                         page
                     })
@@ -995,7 +1012,12 @@ pub fn parsed(store: &ProjectStore, doc_id: &str) -> Result<Option<Parsed>> {
                 .as_u64()
                 .and_then(|v| usize::try_from(v).ok())
                 .unwrap_or(n),
-            name: p["name"].as_str().map(str::to_string),
+            // A sheet stored before pages had kinds has its name alone.
+            kind: match (p["kind"].as_str(), p["name"].as_str()) {
+                (Some("slide"), _) => PageKind::Slide,
+                (Some("sheet") | None, Some(name)) => PageKind::Sheet(name.to_string()),
+                _ => PageKind::Page,
+            },
         })
         .collect();
     Ok(Some(Parsed {

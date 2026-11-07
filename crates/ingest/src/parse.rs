@@ -3,7 +3,7 @@
 //! (the `pdf` module), a span a page.
 //! Each returns the parsed text with its page spans, and the document's own date when it states one.
 
-use crate::{Caps, FileProblem, PageSpan};
+use crate::{Caps, FileProblem, PageKind, PageSpan};
 use cc_catalogue::Catalogued;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -24,7 +24,17 @@ pub(crate) struct ParseOut {
 pub(crate) fn reads(kind: &str) -> bool {
     matches!(
         kind,
-        "txt" | "text" | "md" | "markdown" | "log" | "docx" | "eml" | "pdf" | "xlsx" | "xlsm"
+        "txt"
+            | "text"
+            | "md"
+            | "markdown"
+            | "log"
+            | "docx"
+            | "eml"
+            | "pdf"
+            | "xlsx"
+            | "xlsm"
+            | "pptx"
     )
 }
 
@@ -66,8 +76,8 @@ pub(crate) fn parse_with_limit(
 fn parse(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, FileProblem> {
     // An email's header is its date; an Office file's or a PDF's properties are only when its text
     // states none. A PDF or a workbook reads only the pages under the cap, and counts them all; a
-    // workbook's pages are its sheets, by name.
-    let mut names: Vec<Option<String>> = Vec::new();
+    // workbook's pages are its sheets, by name, and a deck's its slides.
+    let mut kinds: Vec<PageKind> = Vec::new();
     let (pages, total_pages, date_hint, properties, mut in_part) = match kind {
         "docx" => (
             vec![docx(bytes)?],
@@ -88,10 +98,18 @@ fn parse(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, FileProblem>
         }
         "xlsx" | "xlsm" => {
             let (sheets, total) = crate::sheet::read(bytes, caps.max_pages)?;
-            let (sheet_names, texts): (Vec<_>, Vec<_>) =
-                sheets.into_iter().map(|s| (Some(s.name), s.text)).unzip();
-            names = sheet_names;
+            let (sheet_kinds, texts): (Vec<_>, Vec<_>) = sheets
+                .into_iter()
+                .map(|s| (PageKind::Sheet(s.name), s.text))
+                .unzip();
+            kinds = sheet_kinds;
             (texts, total, None, cc_office::office_date(bytes), None)
+        }
+        "pptx" => {
+            let slides = deck(bytes)?;
+            kinds = vec![PageKind::Slide; slides.len()];
+            let total = slides.len();
+            (slides, total, None, cc_office::office_date(bytes), None)
         }
         _ => {
             let text = std::str::from_utf8(bytes).map_err(|_| FileProblem::NotText)?;
@@ -128,7 +146,7 @@ fn parse(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, FileProblem>
             number: u32::try_from(i + 1).unwrap_or(u32::MAX),
             start: at,
             end: at + n,
-            name: names.get(i).cloned().flatten(),
+            kind: kinds.get(i).cloned().unwrap_or(PageKind::Page),
         });
         text.push_str(&page);
         at += n;
@@ -151,6 +169,33 @@ fn parse(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, FileProblem>
         date,
         in_part,
     })
+}
+
+/// A deck's slides as text, in its order, as cc-office reads them. An encrypted deck is an OLE file,
+/// not a zip, so it is named locked.
+fn deck(bytes: &[u8]) -> Result<Vec<String>, FileProblem> {
+    const OLE: [u8; 4] = [0xD0, 0xCF, 0x11, 0xE0];
+    if bytes.starts_with(&OLE) {
+        return Err(FileProblem::Locked {
+            kind: "pptx".into(),
+        });
+    }
+    let slides = cc_office::deck_text(bytes).map_err(|e| FileProblem::Damaged {
+        kind: "pptx".into(),
+        why: match e {
+            cc_office::OfficeError::NotAPowerPointFile => {
+                "it is not a deck the app can read".to_string()
+            }
+            other => other.entry().message.trim_end_matches('.').to_string(),
+        },
+    })?;
+    if slides.is_empty() {
+        return Err(FileProblem::Damaged {
+            kind: "pptx".into(),
+            why: "it has no slides".into(),
+        });
+    }
+    Ok(slides.into_iter().map(|s| s.text).collect())
 }
 
 /// A Word file's text, as cc-office reads it: the same text its tracked changes and comments are

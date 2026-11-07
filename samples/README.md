@@ -60,3 +60,15 @@ Regenerate it from this folder with:
 ```sh
 python3 xlsx.sources/make-workbooks.py
 ```
+
+## The deck reader's test file
+
+`pptx/deck.pptx` is written part by part from the PresentationML standard, with Python's standard library only.
+It holds the parts a reader needs and no master, layout or theme, so it is a test file, not one to open in
+PowerPoint. Its slide list puts `slide2.xml` first, so the deck's order is not the file names'; it holds a
+centred title, a group of text boxes, a slide number, speaker notes, a table with a merged cell and a `|`, and a
+hidden slide. Every word in it is invented. Regenerate it from this folder with:
+
+```sh
+python3 pptx.sources/make-decks.py
+```

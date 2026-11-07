@@ -27,7 +27,7 @@ pub use docx::{
     office_date, read_anchors, read_markup, replace_paragraph_tracked, write_docx,
     write_docx_reporting,
 };
-pub use pptx::{read_deck_anchors, write_pptx, write_pptx_reporting};
+pub use pptx::{SlideText, deck_text, read_deck_anchors, write_pptx, write_pptx_reporting};
 
 /// A document the agent writes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

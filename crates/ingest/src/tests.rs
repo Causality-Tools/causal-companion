@@ -79,7 +79,7 @@ fn a_folder_is_mapped_chunked_and_searchable() {
             number: 1,
             start: 0,
             end: text.text.chars().count(),
-            name: None,
+            kind: PageKind::Page,
         }]
     );
     // Every chunk is a verbatim slice of the parsed text at its offsets.
@@ -590,9 +590,12 @@ fn a_workbook_is_read_a_sheet_a_page_and_a_span_names_its_cell() {
     assert_eq!(
         book.pages
             .iter()
-            .map(|p| (p.number, p.name.as_deref()))
+            .map(|p| (p.number, p.kind.clone()))
             .collect::<Vec<_>>(),
-        [(1, Some("Cost model")), (2, Some("Rates"))]
+        [
+            (1, PageKind::Sheet("Cost model".into())),
+            (2, PageKind::Sheet("Rates".into()))
+        ]
     );
     let span = |p: &Parsed, quote: &str| {
         let b = p.text.find(quote).expect(quote);
@@ -644,4 +647,65 @@ fn a_workbook_is_read_a_sheet_a_page_and_a_span_names_its_cell() {
         None,
         "one page names no place"
     );
+}
+
+/// S145: a deck is read a slide a page, in the deck's order with its notes and hidden slides, and a span
+/// names its slide; a locked deck and a damaged one are named with why.
+#[test]
+fn a_deck_is_read_a_slide_a_page_and_a_span_names_its_slide() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+    let f = TempDir::new("pptx-folder").expect("temp");
+    std::fs::copy(samples.join("pptx/deck.pptx"), f.path().join("deck.pptx")).expect("copy");
+    let mut ole = vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+    ole.extend_from_slice(&[0; 504]);
+    write(f.path(), "locked.pptx", &ole);
+    write(f.path(), "broken.pptx", b"PK not a deck");
+    let (_t, store) = temp_project("pptx").expect("project");
+    let report = map_folder(f.path(), &store, |_| {}).expect("map");
+    assert_eq!(report.parsed, 1);
+    assert_eq!(
+        report
+            .unreadable
+            .iter()
+            .map(|n| (n.path.as_str(), n.why.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "broken.pptx",
+                "Couldn't open this .pptx file: it is not a deck the app can read."
+            ),
+            (
+                "locked.pptx",
+                "Couldn't open this .pptx file: it is locked with a password."
+            )
+        ]
+    );
+    let docs = documents(&store).expect("documents");
+    let deck = docs.iter().find(|d| d.path == "deck.pptx").expect("deck");
+    assert_eq!(
+        deck.date.as_deref(),
+        Some("2026-04-02"),
+        "its properties' date"
+    );
+    let parsed = parsed(&store, &deck.id).expect("parsed").expect("text");
+    assert_eq!(
+        parsed
+            .pages
+            .iter()
+            .map(|p| p.kind.clone())
+            .collect::<Vec<_>>(),
+        [PageKind::Slide, PageKind::Slide, PageKind::Slide]
+    );
+    let place_of = |quote: &str| {
+        let b = parsed.text.find(quote).expect(quote);
+        let start = parsed.text[..b].chars().count();
+        place(&parsed, start, start + quote.chars().count())
+    };
+    assert_eq!(
+        place_of("Ask who books the room.").as_deref(),
+        Some("slide 1"),
+        "notes are their slide's"
+    );
+    assert_eq!(place_of("960").as_deref(), Some("slide 2"));
+    assert_eq!(place_of("An idea set aside.").as_deref(), Some("slide 3"));
 }
