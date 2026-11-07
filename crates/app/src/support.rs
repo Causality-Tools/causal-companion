@@ -33,10 +33,16 @@ fact gives it. Say stated when the passages say what the fact says, in the same 
 word forms and paraphrase do not matter. Say not stated when the fact gets a figure, name, date or \
 relation wrong, or adds something the passages do not say. Plain British English.";
 
-const SPLIT_SYSTEM: &str = "You split claims into the facts they state. For each numbered claim, list \
-its separate facts: each a short sentence stating one thing (a figure, a name, a date, who did or said \
-what), in the claim's own words. Leave out advice and opinion that state no fact; a claim that states \
-none has an empty list. Add nothing.";
+/// The split's instructions. A strategy's lines advise: kept in a fact, the advice ("the wrong orange
+/// must be corrected") is never stated by a passage that states only the fault, so the facts under it
+/// are split out instead (the product owner's choice, 7 November 2026).
+pub(crate) const SPLIT_SYSTEM: &str = "You split claims into the facts they state. For each numbered claim, \
+list its separate facts: each a short sentence stating one thing (a figure, a name, a date, who did or \
+said what). A claim often advises: state the facts its advice rests on, never the advice. For 'Fix the \
+site's stock orange before any campaign' the fact is 'The site renders stock orange, not the brand \
+orange'; for 'Lead every offer with a free brief' it is 'Every offer starts with a free brief'. No fact \
+says should, must or needs to, or tells anyone to do something. Leave out advice and opinion that rest on \
+no fact; a claim that states none has an empty list. Add nothing the claim does not say.";
 
 const REPAIR_SYSTEM: &str = "You correct claims that say more than the passages they cite. For each \
 numbered claim you are given its passages and the facts in it that they do not state. Rewrite the claim \

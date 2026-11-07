@@ -2036,6 +2036,16 @@ async fn a_fact_stated_elsewhere_in_a_cited_document_is_cited_before_any_correct
     assert_eq!(chats, 0);
 }
 
+#[test]
+fn the_split_states_the_facts_under_a_claim_s_advice_never_the_advice() {
+    let s = crate::support::SPLIT_SYSTEM;
+    assert!(
+        s.contains("state the facts its advice rests on, never the advice"),
+        "{s}"
+    );
+    assert!(s.contains("No fact says should, must or needs to"), "{s}");
+}
+
 // ---- S139 modules: an organisation's own knowledge ----
 
 #[test]
