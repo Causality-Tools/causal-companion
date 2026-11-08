@@ -431,7 +431,10 @@ async fn an_extraction_stopped_after_one_document_makes_no_more_model_calls() {
     app.new_project("Demo", &demo_folder()).expect("made");
     let entry = app.projects().expect("list").remove(0);
     app.map(&entry, |_| {}).expect("mapped");
-    let routes = app.routes().await.expect("routes");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
     for _ in 0..DEMO_DOCS {
         stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
     }
@@ -502,7 +505,10 @@ async fn extract_with_slots(slots: u32) -> (usize, ExtractionRan) {
     app.new_project("Demo", &demo_folder()).expect("made");
     let entry = app.projects().expect("list").remove(0);
     app.map(&entry, |_| {}).expect("mapped");
-    let routes = app.routes().await.expect("routes");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
     for _ in 0..DEMO_DOCS {
         stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#).delayed(60));
     }
@@ -549,7 +555,10 @@ async fn two_hosts(t: &TempDir) -> (StubServer, StubServer, App, ProjectEntry, R
     app.new_project("Demo", &demo_folder()).expect("made");
     let entry = app.projects().expect("list").remove(0);
     app.map(&entry, |_| {}).expect("mapped");
-    let routes = app.routes().await.expect("routes");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
     (a, b, app, entry, routes)
 }
 
@@ -652,7 +661,10 @@ async fn a_host_that_stops_answering_stops_the_extraction_with_its_words_once() 
     app.new_project("Demo", &demo_folder()).expect("made");
     let entry = app.projects().expect("list").remove(0);
     app.map(&entry, |_| {}).expect("mapped");
-    let routes = app.routes().await.expect("routes");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
     drop(stub);
 
     let x = app
@@ -712,7 +724,11 @@ async fn system_one_is_pplx_decider_flash_by_name_and_never_another() {
             .await
             .expect("other host");
         assert!(
-            app.routes().await.expect("routes").system_one().is_none(),
+            app.routes(cc_models::Sensitivity::Private)
+                .await
+                .expect("routes")
+                .system_one()
+                .is_none(),
             "{other} is not used"
         );
     }
@@ -720,7 +736,10 @@ async fn system_one_is_pplx_decider_flash_by_name_and_never_another() {
     app.add_host(&pplx.url(), false, |_| {})
         .await
         .expect("pplx host");
-    let routes = app.routes().await.expect("routes");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
     assert_eq!(
         routes.system_one().map(|r| r.model.as_str()),
         Some("pplx-decider-flash:4b"),
@@ -820,7 +839,10 @@ async fn the_same_events_are_joined_by_system_one_first_and_said_in_words() {
         .expect("System One host");
     let p = app.person().create_project("Demo").expect("made");
     two_tellings(&app, &p.id);
-    let routes = app.routes().await.expect("routes");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
     let store = app.open_project(&p.id).expect("open");
     let joined = app
         .join_events(&store, &p.id, &routes)
@@ -952,6 +974,84 @@ async fn an_asking_tool_needs_a_valid_approval_and_runs_once_on_it() {
     assert_eq!(e, cc_approvals::ApprovalError::BadSignature);
 }
 
+// ---- Each project Shared or Private (S156) ----
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_shared_project_is_read_as_confidential_and_a_private_one_only_by_trusted_hosts() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let t = TempDir::new("app-sharing").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let host = app
+        .add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    let shared = app.new_project("Shared", &demo_folder()).expect("made");
+    assert_eq!(shared.sharing, crate::Sharing::Shared, "Shared by default");
+    let private = app
+        .new_project_as("Kept apart", &demo_folder(), crate::Sharing::Private)
+        .expect("made");
+    assert_eq!(private.sharing, crate::Sharing::Private);
+    let entries = app.projects().expect("list");
+    let entry = |id: &str| entries.iter().find(|p| p.id == id).expect("listed").clone();
+    let (shared, private) = (entry(&shared.id), entry(&private.id));
+    assert_eq!(app.level(&shared), cc_models::Sensitivity::Confidential);
+    assert_eq!(app.level(&private), cc_models::Sensitivity::Private);
+
+    // A host on this computer, not trusted with Private: a Shared project may use it, a Private one not.
+    app.set_host_trust(&host.id, false).expect("untrusted");
+    let for_shared = app.routes(app.level(&shared)).await.expect("routes");
+    assert_eq!(
+        for_shared.get(Role::Planner).map(|r| r.model.as_str()),
+        Some("qwen3.8:27b")
+    );
+    let for_private = app.routes(app.level(&private)).await.expect("routes");
+    assert!(for_private.get(Role::Planner).is_none());
+    assert_eq!(
+        for_private.missing(Role::Planner).entry().problem,
+        "models/no-trusted-host"
+    );
+
+    // Marking it Shared again says what changes first, then routes it as Confidential.
+    let words = crate::Sharing::Shared.change_words("Kept apart");
+    assert!(words.starts_with("Kept apart will be Shared: hosts on this computer, on your private network or behind HTTPS may read it"), "{words}");
+    assert!(words.contains("saved model replies will join those your other projects share"));
+    app.set_sharing(&private.id, crate::Sharing::Shared)
+        .expect("shared");
+    let again = app
+        .projects()
+        .expect("list")
+        .into_iter()
+        .find(|p| p.id == private.id)
+        .expect("listed");
+    assert_eq!(app.level(&again), cc_models::Sensitivity::Confidential);
+    let words = crate::Sharing::Private.change_words("Shared");
+    assert!(
+        words.contains("only this computer and the hosts you trust with Private will read it"),
+        "{words}"
+    );
+    assert!(words.contains("stay in its own file and go when it is deleted"));
+    assert!(words.ends_with("nothing it learns will leave it."));
+    assert_eq!(
+        app.set_sharing("no-such-project", crate::Sharing::Private)
+            .expect_err("no such project")
+            .entry()
+            .problem,
+        "store/no-such-project"
+    );
+    assert_eq!(
+        crate::Sharing::from_key(" Private "),
+        Some(crate::Sharing::Private)
+    );
+    assert_eq!(crate::Sharing::from_key("sealed"), None);
+}
+
 // ---- Private projects use only hosts trusted with them ----
 
 #[tokio::test(flavor = "current_thread")]
@@ -976,7 +1076,10 @@ async fn a_private_project_is_refused_an_untrusted_host_until_the_person_trusts_
 
     app.set_host_trust(&host.id, false).expect("untrusted");
     assert!(!app.list_hosts().await.expect("hosts")[0].trusted_for_private);
-    let routes = app.routes().await.expect("routes");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
     assert!(routes.get(Role::Planner).is_none());
     let e = app
         .ask(
@@ -1003,7 +1106,10 @@ async fn a_private_project_is_refused_an_untrusted_host_until_the_person_trusts_
     assert_eq!(x.entry().problem, "models/no-trusted-host");
 
     app.set_host_trust(&host.id, true).expect("trusted");
-    let routes = app.routes().await.expect("routes");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
     assert_eq!(
         routes.get(Role::Planner).map(|r| r.model.as_str()),
         Some("qwen3.8:27b")
@@ -1027,7 +1133,10 @@ async fn asking_a_project_with_nothing_mapped_is_refused_before_any_model_call()
     app.add_host(&stub.url(), true, |_| {}).await.expect("host");
     app.new_project("Demo", &demo_folder()).expect("made");
     let entry = app.projects().expect("list").remove(0);
-    let routes = app.routes().await.expect("routes");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
     let before = stub.requests().len();
 
     let e = app
@@ -1149,7 +1258,10 @@ async fn a_failed_measurement_is_kept_named_in_refusals_and_measured_again() {
     app.new_project("Demo", &demo_folder()).expect("made");
     let entry = app.projects().expect("list").remove(0);
     app.map(&entry, |_| {}).expect("mapped");
-    let routes = app.routes().await.expect("routes");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
     assert!(
         routes.get(Role::Planner).is_none(),
         "never routed unmeasured"
@@ -1190,7 +1302,10 @@ async fn a_failed_measurement_is_kept_named_in_refusals_and_measured_again() {
         app.list_hosts().await.expect("listed")[0].models[0].problem,
         None
     );
-    let routes = app.routes().await.expect("routes");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
     assert_eq!(
         routes.get(Role::Planner).map(|r| r.model.as_str()),
         Some("qwen3.8:27b")
@@ -1399,7 +1514,10 @@ async fn each_document_is_summarised_after_extraction_and_not_again_while_unchan
     app.new_project("Demo", &demo_folder()).expect("made");
     let entry = app.projects().expect("list").remove(0);
     app.map(&entry, |_| {}).expect("mapped");
-    let routes = app.routes().await.expect("routes");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
     for _ in 0..DEMO_DOCS {
         stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
     }
@@ -1512,7 +1630,10 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
         )
     );
 
-    let routes = app.routes().await.expect("routes");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
     for _ in 0..DEMO_DOCS {
         stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
     }
@@ -1598,7 +1719,10 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
     app.add_host(&d1.url(), false, |_| {})
         .await
         .expect("d1 host");
-    let routes = app.routes().await.expect("routes");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
     let whole = app
         .read_whole(&store, &entry.id, q, &routes, 1_000_000)
         .await
@@ -1810,7 +1934,10 @@ const STATED: &str = r#"{"stated":true,"why":"The passage says so."}"#;
 async fn a_claim_its_sources_do_not_state_is_corrected_once_and_checked_again() {
     let t = TempDir::new("app-support").expect("temp");
     let (app, stub) = checker_app(&t).await;
-    let routes = app.routes().await.expect("routes");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
     let text_of = |_: &str| Some("A is 15. B is 19.".chars().collect::<Vec<char>>());
     // The first fact goes to the checker; the second fails the figure check with no call.
     stub.script_chat(ChatScript::answer(SPLIT_BOTH));
@@ -1875,7 +2002,10 @@ async fn a_claim_its_sources_do_not_state_is_corrected_once_and_checked_again() 
 async fn a_claim_still_not_stated_is_marked_and_a_withdrawn_one_becomes_a_caveat() {
     let t = TempDir::new("app-support-mark").expect("temp");
     let (app, stub) = checker_app(&t).await;
-    let routes = app.routes().await.expect("routes");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
     let text_of = |_: &str| Some("A is 15. B is 19.".chars().collect::<Vec<char>>());
     stub.script_chat(ChatScript::answer(SPLIT_BOTH));
     stub.script_chat(ChatScript::answer(STATED));
@@ -1940,7 +2070,10 @@ async fn a_claim_still_not_stated_is_marked_and_a_withdrawn_one_becomes_a_caveat
 async fn after_a_correction_each_fact_is_checked_against_its_own_claim_s_passages() {
     let t = TempDir::new("app-support-gap").expect("temp");
     let (app, stub) = checker_app(&t).await;
-    let routes = app.routes().await.expect("routes");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
     let text_of = |_: &str| Some("A is 15. B is 19. C is 30.".chars().collect::<Vec<char>>());
     let mut report = two_claims();
     report.claims[0].text = "A is 14.".into();
@@ -1987,7 +2120,10 @@ async fn after_a_correction_each_fact_is_checked_against_its_own_claim_s_passage
 async fn a_fact_stated_elsewhere_in_a_cited_document_is_cited_before_any_correction() {
     let t = TempDir::new("app-support-recite").expect("temp");
     let (app, stub) = checker_app(&t).await;
-    let routes = app.routes().await.expect("routes");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
     let text = "A rose. A is 15.";
     let text_of = |_: &str| Some(text.chars().collect::<Vec<char>>());
     let chunk = |id: &str, start: usize, end: usize| cc_ingest::Chunk {

@@ -11,6 +11,7 @@ import { ProjectCodex } from "./views/ProjectCodex";
 import { ProjectDocument } from "./views/ProjectDocument";
 import { ProjectGraph } from "./views/ProjectGraph";
 import { ProjectModules } from "./views/ProjectModules";
+import { ProjectSettings } from "./views/ProjectSettings";
 import { SideTabs, type SideTab } from "./views/SideTabs";
 import { ProjectRail } from "./views/ProjectRail";
 import { Thread } from "./views/Thread";
@@ -163,7 +164,12 @@ export function App() {
           {tab === "graph" && current ? (
             <ProjectGraph key={`${current.id} ${maps}`} project={current.id} onOpenEvidence={setCited} />
           ) : null}
-          {(tab === "graph" || tab === "codex") && !current ? <p className="empty side-empty">Choose a project to see its graph and Codex.</p> : null}
+          {(tab === "graph" || tab === "codex" || tab === "project") && !current ? (
+            <p className="empty side-empty">Choose a project to see its graph, Codex and settings.</p>
+          ) : null}
+          {tab === "project" && current ? (
+            <ProjectSettings key={current.id} project={current} onSaved={(p) => setProjects((all) => all.map((x) => (x.id === p.id ? p : x)))} />
+          ) : null}
           {tab === "codex" && current ? <ProjectCodex key={`${current.id} ${maps}`} project={current.id} /> : null}
           {tab === "jobs" ? <CountJob /> : null}
           {tab === "hosts" ? <Hosts /> : null}

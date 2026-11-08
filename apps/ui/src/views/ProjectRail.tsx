@@ -21,7 +21,10 @@ export function ProjectRail({ projects, selectedId, onSelect }: ProjectRailProps
               aria-current={p.id === selectedId ? "true" : undefined}
               onClick={() => onSelect(p.id)}
             >
-              <span className="project-name">{p.name}</span>
+              <span className="project-name">
+                {p.name}
+                {p.private ? <span className="project-private"> · Private</span> : null}
+              </span>
               <span className="project-meta">
                 {p.unavailable
                   ? p.unavailable

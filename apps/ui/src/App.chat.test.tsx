@@ -39,7 +39,7 @@ import { App } from "./App";
 
 type Asked = { status: "ok"; data: AskResult_Serialize } | { status: "error"; error: Failure };
 
-const demo: ProjectSummary_Serialize = { id: "p1", name: "Demo", folder: "/Users/someone/demo-folder", documents: 13, mapped: true };
+const demo: ProjectSummary_Serialize = { id: "p1", name: "Demo", folder: "/Users/someone/demo-folder", documents: 13, mapped: true, private: false };
 const question = "What led to the delay, and who decided it?";
 const answer: AnswerView_Serialize = {
   claims: [
@@ -177,7 +177,7 @@ describe("asking in the window", () => {
     await settle({ status: "ok", data: { ending: "delivered", words: "Answered.", answer } });
     vi.mocked(commands.listProjects).mockResolvedValue({
       status: "ok",
-      data: [demo, { id: "p2", name: "Other", folder: null, documents: 0, mapped: false }],
+      data: [demo, { id: "p2", name: "Other", folder: null, documents: 0, mapped: false, private: false }],
     });
     vi.mocked(commands.lastAnswer).mockResolvedValue({ status: "ok", data: answer });
     vi.mocked(commands.mapProject).mockResolvedValue(3);

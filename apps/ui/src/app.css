@@ -221,3 +221,6 @@ button { font: inherit; color: inherit; }
 .turn-ending { margin: 0; color: var(--muted); }
 .turn-ending.failed, .turn-ending.overBudget, .turn-ending.needsApproval { color: var(--fail); }
 .host-measure { align-self: flex-start; margin-top: 4px; }
+.project-private { color: var(--muted); font-weight: normal; }
+.project-settings .sharing label { display: block; margin: 4px 0; }
+.sharing-change { margin-top: 8px; padding: 8px; border: 1px solid var(--line, #ccc); border-radius: 6px; }

@@ -598,7 +598,13 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
     );
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
     assert!(r.out.starts_with("Made the project Demo ("), "{}", r.out);
-    assert!(r.out.ends_with(&format!(") over {folder}.\n")), "{}", r.out);
+    assert!(
+        r.out.ends_with(&format!(
+            ") over {folder}, Shared; `harness project sharing \"Demo\" private` keeps it apart.\n"
+        )),
+        "{}",
+        r.out
+    );
 
     // Extraction: the first document gives two things and a decision; the other twelve give nothing.
     stub.script_chat(ChatScript::answer(EXTRACTED));
@@ -1185,8 +1191,9 @@ fn a_host_not_trusted_with_private_projects_is_refused_with_the_command_that_tru
     let r = harness(&["host", "add", &stub.url()], &kc, Some(&t));
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
     let folder = demo_folder();
+    // A Private project: only hosts trusted with Private may read it (a Shared one may use this host).
     let r = harness(
-        &["project", "new", "Demo", "--folder", &folder],
+        &["project", "new", "Demo", "--folder", &folder, "--private"],
         &kc,
         Some(&t),
     );
@@ -1435,4 +1442,73 @@ fn a_fill_is_dated_as_word_dates_its_changes() {
     assert_eq!(iso_seconds(0), "1970-01-01T00:00:00Z");
     assert_eq!(iso_seconds(1_794_139_200), "2026-11-08T12:00:00Z");
     assert_eq!(iso_seconds(951_782_400), "2000-02-29T00:00:00Z");
+}
+
+#[test]
+fn a_project_is_shared_unless_made_private_and_its_sharing_changes_saying_what_changes() {
+    let t = TempDir::new("sharing");
+    let kc = MockKeychain::new();
+    let r = harness(
+        &["project", "new", "Open", "--folder", &demo_folder()],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(
+        r.out
+            .contains(", Shared; `harness project sharing \"Open\" private` keeps it apart."),
+        "{}",
+        r.out
+    );
+    let r = harness(
+        &[
+            "--json",
+            "project",
+            "new",
+            "Apart",
+            "--folder",
+            &demo_folder(),
+            "--private",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(json_lines(&r.out)[0]["private"], true);
+
+    let r = harness(&["projects"], &kc, Some(&t));
+    let lines: Vec<&str> = r.out.lines().collect();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("Apart  (") && l.ends_with(")  Private")),
+        "{}",
+        r.out
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("Open  (") && l.ends_with(')')),
+        "{}",
+        r.out
+    );
+
+    let r = harness(&["project", "sharing", "Open", "private"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(r.out.starts_with("Open will be Private: only this computer and the hosts you trust with Private will read it"), "{}", r.out);
+    assert!(
+        r.out.ends_with("Saved: Open is Private now.\n"),
+        "{}",
+        r.out
+    );
+    let r = harness(&["project", "sharing", "Open", "private"], &kc, Some(&t));
+    assert_eq!(r.out, "Open is already Private; nothing changed.\n");
+    let r = harness(&["project", "sharing", "Open", "sealed"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_USAGE);
+    assert!(
+        r.err
+            .contains("a project is shared or private, not `sealed`"),
+        "{}",
+        r.err
+    );
 }

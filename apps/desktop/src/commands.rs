@@ -130,6 +130,7 @@ fn summary(
                 folder: None,
                 documents: 0,
                 mapped: false,
+                private: p.private,
                 unavailable: Some(why),
             });
         }
@@ -142,6 +143,7 @@ fn summary(
         folder: folder.map(|f| f.display().to_string()),
         documents: u32::try_from(documents).unwrap_or(u32::MAX),
         mapped: documents > 0,
+        private: p.private,
         unavailable: None,
     })
 }
@@ -158,21 +160,70 @@ pub async fn list_projects(core: &Core) -> Result<Vec<ProjectSummary>, Failure> 
     .await
 }
 
-/// Makes a project over a folder; refuses an empty or repeated name, or a folder that is not there.
+/// Makes a Shared project over a folder ([`new_project_as`]).
 pub async fn new_project(
     core: &Core,
     name: String,
     folder: String,
 ) -> Result<ProjectSummary, Failure> {
+    new_project_as(core, name, folder, false).await
+}
+
+/// What marking a project Private, or Shared again, changes, in the person's words, said before it
+/// is saved (S156).
+pub async fn sharing_words(core: &Core, project: String, private: bool) -> Result<String, Failure> {
+    core.read(move |reader| {
+        let entry = reader
+            .projects()?
+            .into_iter()
+            .find(|p| p.id == project)
+            .ok_or_else(|| fail(CommandError::NoSuchProject(project.clone())))?;
+        Ok(cc_app::Sharing::of(private).change_words(&entry.name))
+    })
+    .await
+}
+
+/// Marks a project Private, or Shared again, beside any long job; returns it as the rail lists it.
+/// A change that cannot be saved leaves the project as it was, and says why.
+pub async fn set_sharing(
+    core: &Core,
+    project: String,
+    private: bool,
+) -> Result<ProjectSummary, Failure> {
+    core.read(move |reader| {
+        let mut entry = reader
+            .projects()?
+            .into_iter()
+            .find(|p| p.id == project)
+            .ok_or_else(|| fail(CommandError::NoSuchProject(project.clone())))?;
+        reader
+            .person()
+            .set_private(&entry.id, private)
+            .map_err(fail)?;
+        entry.private = private;
+        summary(reader.open_project(&entry.id), entry)
+    })
+    .await
+}
+
+/// Makes a project over a folder, Private when `private`, else Shared; refuses an empty or repeated
+/// name, or a folder that is not there.
+pub async fn new_project_as(
+    core: &Core,
+    name: String,
+    folder: String,
+    private: bool,
+) -> Result<ProjectSummary, Failure> {
     core.call(move |app, _| {
         let made = app
-            .new_project(&name, &PathBuf::from(folder))
+            .new_project_as(&name, &PathBuf::from(folder), cc_app::Sharing::of(private))
             .map_err(fail)?;
         summary(
             app.person().open_project(&made.id, app.holder()),
             ProjectEntry {
                 id: made.id,
                 name: made.name,
+                private: made.sharing.is_private(),
             },
         )
     })
@@ -279,7 +330,7 @@ pub async fn map_project(
         };
         let mut docs_done = 0u32;
         let extracted = rt.block_on(async {
-            let routes = app.routes().await?;
+            let routes = app.routes(app.level(&entry)).await?;
             app.extract_until(&entry, &routes, |step| match step {
                 ExtractStep::Estimated { estimate, model, host } => {
                     window_here &= send(JobFrame::Started {

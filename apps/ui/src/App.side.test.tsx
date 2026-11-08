@@ -30,7 +30,7 @@ vi.mock("./bindings", () => ({
 import { commands } from "./bindings";
 import { App } from "./App";
 
-const demo: ProjectSummary_Serialize = { id: "p1", name: "Demo", folder: "/Users/someone/demo-folder", documents: 13, mapped: true };
+const demo: ProjectSummary_Serialize = { id: "p1", name: "Demo", folder: "/Users/someone/demo-folder", documents: 13, mapped: true, private: false };
 const snippet = "I have decided we will move the opening to June";
 const slice: GraphSlice_Serialize = {
   nodes: [
@@ -68,7 +68,7 @@ async function choose() {
 describe("the side panel over the core", () => {
   it("asks the project to be chosen first", async () => {
     render(<App />);
-    expect(await screen.findByText("Choose a project to see its graph and Codex.")).toBeTruthy();
+    expect(await screen.findByText("Choose a project to see its graph, Codex and settings.")).toBeTruthy();
   });
 
   it("loads the project's graph and opens a connection's evidence at its span", async () => {

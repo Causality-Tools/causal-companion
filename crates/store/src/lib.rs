@@ -200,6 +200,8 @@ fn open_encrypted(path: &Path, key: &FileKey) -> Result<Connection> {
 pub struct ProjectEntry {
     pub id: String,
     pub name: String,
+    /// The person marked it Private; every other project is Shared (S156, ADR 0083).
+    pub private: bool,
 }
 
 /// The person's file: settings, the project list and each project's salt.
@@ -254,30 +256,49 @@ impl PersonStore {
     pub fn projects(&self) -> Result<Vec<ProjectEntry>> {
         let mut s = self
             .conn
-            .prepare("SELECT id, name FROM project ORDER BY created_at, id")?;
+            .prepare("SELECT id, name, private FROM project ORDER BY created_at, id")?;
         let rows = s.query_map([], |r| {
             Ok(ProjectEntry {
                 id: r.get(0)?,
                 name: r.get(1)?,
+                private: r.get::<_, i64>(2)? == 1,
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    /// Creates a project: a fresh salt in this file, and the project's own encrypted file.
+    /// Creates a Shared project: a fresh salt in this file, and the project's own encrypted file.
     pub fn create_project(&self, name: &str) -> Result<ProjectEntry> {
+        self.create_project_as(name, false)
+    }
+
+    /// Creates a project, Private when `private`, else Shared.
+    pub fn create_project_as(&self, name: &str, private: bool) -> Result<ProjectEntry> {
         let id = keys::random_hex(8);
         let salt = keys::random_bytes::<32>();
         self.conn.execute(
-            "INSERT INTO project (id, name, salt, created_at) VALUES (?, ?, ?, datetime('now'))",
-            params![id, name, salt.as_slice()],
+            "INSERT INTO project (id, name, salt, created_at, private) VALUES (?, ?, ?, datetime('now'), ?)",
+            params![id, name, salt.as_slice(), i64::from(private)],
         )?;
         let project = ProjectStore::create(&self.dir, &id, &self.data_key, &salt)?;
         drop(project);
         Ok(ProjectEntry {
             id,
             name: name.to_string(),
+            private,
         })
+    }
+
+    /// Marks a project Private, or Shared again.
+    pub fn set_private(&self, id: &str, private: bool) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE project SET private = ? WHERE id = ?",
+            params![i64::from(private), id],
+        )?;
+        if n == 0 {
+            return Err(StoreError::NoSuchProject(id.to_string()));
+        }
+        Ok(())
     }
 
     /// Opens a project's file with the key its salt gives, holding its lock for `holder`.

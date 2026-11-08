@@ -71,8 +71,8 @@ impl Routed {
 pub struct Routes {
     roles: BTreeMap<Role, Routed>,
     system_one: Option<Routed>,
-    /// Roles a model fits, but only on hosts not trusted with Private projects.
-    untrusted: std::collections::BTreeSet<Role>,
+    /// Roles a model fits, but only on hosts the project's level does not allow, with what to say.
+    untrusted: BTreeMap<Role, ModelsError>,
     /// Models whose measurement failed, so they are never routed, those on trusted hosts first.
     unmeasured: Vec<ModelsError>,
     /// The other hosts the extractor's work spreads across, after its own route (ADR 0064).
@@ -97,8 +97,8 @@ impl Routes {
     /// an untrusted host), a model that might fit has not been measured because its measurement
     /// failed (named, with how to measure it again), or none fits at all.
     pub fn missing(&self, role: Role) -> ModelsError {
-        if self.untrusted.contains(&role) {
-            ModelsError::NoTrustedHost { role }
+        if let Some(e) = self.untrusted.get(&role) {
+            e.clone()
         } else if let Some(e) = self.unmeasured.first() {
             e.clone()
         } else {
@@ -374,21 +374,23 @@ fn failure(e: &impl Catalogued) -> Failure {
 }
 
 impl App {
-    /// Each role routed to a model from the saved hosts and their measurements. Asks each host what
-    /// it holds now, for the measurements of the models it still has.
-    pub async fn routes(&self) -> Result<Routes> {
+    /// Each role routed to a model for a project's material at `level` ([`App::level`]): only to
+    /// hosts the level allows, since the extractor, the answerer and System One read its documents.
+    /// Asks each host what it holds now, for the measurements of the models it still has.
+    pub async fn routes(&self, level: Sensitivity) -> Result<Routes> {
         let hosts = self.hosts()?;
         let pool = hosts.pool()?;
         let views = hosts.list().await?;
         let mut routes = BTreeMap::new();
-        let mut untrusted = std::collections::BTreeSet::new();
-        // Every project counts as Private until levels are set per project: the extractor, the
-        // answerer and System One read its documents, so only hosts trusted with Private are used.
+        let mut untrusted = BTreeMap::new();
         for role in Role::ALL {
-            let (config, model) = match pool.route_for(role, Sensitivity::Private) {
+            let (config, model) = match pool.route_for(role, level) {
                 Ok(found) => found,
-                Err(ModelsError::NoTrustedHost { .. }) => {
-                    untrusted.insert(role);
+                Err(
+                    e @ (ModelsError::NoTrustedHost { .. }
+                    | ModelsError::NoHostForConfidential { .. }),
+                ) => {
+                    untrusted.insert(role, e);
                     continue;
                 }
                 Err(_) => continue,
@@ -413,9 +415,15 @@ impl App {
             }
         }
         let mut system_one = None;
+        let allowed: Vec<String> = hosts
+            .configs()?
+            .into_iter()
+            .filter(|c| level.allows(c))
+            .map(|c| c.id)
+            .collect();
         let found = views
             .iter()
-            .filter(|v| v.trusted_for_private)
+            .filter(|v| allowed.contains(&v.id))
             .find_map(|v| {
                 v.models
                     .iter()
@@ -431,6 +439,7 @@ impl App {
                 abilities: None,
             });
         }
+        let allowed = &allowed;
         let mut unmeasured: Vec<(bool, ModelsError)> = views
             .iter()
             .flat_map(|v| {
@@ -440,7 +449,7 @@ impl App {
                     .filter_map(move |m| {
                         let why = m.problem.clone()?;
                         Some((
-                            !v.trusted_for_private,
+                            !allowed.contains(&v.id),
                             ModelsError::NotMeasured {
                                 model: m.name.clone(),
                                 address: address_of(&v.base_url),
@@ -452,13 +461,9 @@ impl App {
             })
             .collect();
         unmeasured.sort_by_key(|(untrusted, _)| *untrusted);
-        // The extractor's work spreads across every other trusted host whose model fits it.
+        // The extractor's work spreads across every other allowed host whose model fits it.
         let mut spread = Vec::new();
-        for (config, model) in pool
-            .spread_for(Role::Extractor, Sensitivity::Private)
-            .into_iter()
-            .skip(1)
-        {
+        for (config, model) in pool.spread_for(Role::Extractor, level).into_iter().skip(1) {
             let abilities = views
                 .iter()
                 .filter(|v| v.id == config.id)

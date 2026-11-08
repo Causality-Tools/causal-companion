@@ -82,7 +82,7 @@ describe("the window", () => {
     vi.mocked(commands.appInfo).mockResolvedValue({ name: "Causal Companion", version: "0.1.0" });
     vi.mocked(commands.listProjects).mockResolvedValue({
       status: "ok",
-      data: [{ id: "p1", name: "Demo", folder: "/samples/demo-folder", documents: 13, mapped: true }],
+      data: [{ id: "p1", name: "Demo", folder: "/samples/demo-folder", documents: 13, mapped: true, private: false }],
     });
     render(<App />);
     expect(await screen.findByText("Demo")).toBeTruthy();

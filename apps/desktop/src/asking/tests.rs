@@ -289,6 +289,10 @@ async fn an_untrusted_host_is_refused_for_a_private_project_in_words_that_say_wh
     let t = TempDir::new("ask-trust").expect("temp");
     let core = core(&t);
     let (project, _) = mapped_with_a_model(&core, &stub).await;
+    // A Private project: only hosts trusted with Private may read it (a Shared one may use this host).
+    crate::commands::set_sharing(&core, project.clone(), true)
+        .await
+        .expect("made Private");
     let host = crate::commands::list_hosts(&core)
         .await
         .expect("hosts")

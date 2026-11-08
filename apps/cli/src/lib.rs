@@ -7,7 +7,7 @@
 
 use cc_app::{
     AnswerReport, App, AppError, ExtractStep, Extraction, HostReport, HostStep, IfMissing,
-    ModelKind, Routes, Transport, pool_role,
+    ModelKind, Routes, Sharing, Transport, pool_role,
 };
 use cc_catalogue::{Catalogued, Entry};
 use cc_core::{Frame, Outcome};
@@ -278,13 +278,25 @@ enum ModelAction {
 
 #[derive(Debug, Subcommand)]
 enum ProjectAction {
-    /// Make a project over a folder.
+    /// Make a project over a folder: Shared, unless marked Private.
     New {
         /// The project's name.
         name: String,
         /// The folder it maps.
         #[arg(long, value_name = "PATH")]
         folder: PathBuf,
+        /// Make it Private: only this computer and the hosts you trust with Private read it, and
+        /// nothing it saves or learns leaves its own file.
+        #[arg(long)]
+        private: bool,
+    },
+    /// Mark a project Shared (the default) or Private, saying first what changes.
+    Sharing {
+        /// The project's name or id.
+        project: String,
+        /// shared or private.
+        #[arg(value_parser = parse_sharing)]
+        sharing: Sharing,
     },
     /// List the modules the app carries, and which are switched on for a project.
     Modules {
@@ -305,6 +317,10 @@ enum ProjectAction {
 }
 
 /// A role by its key, for `harness host pin` and `unpin`.
+fn parse_sharing(key: &str) -> Result<Sharing, String> {
+    Sharing::from_key(key).ok_or_else(|| format!("a project is shared or private, not `{key}`"))
+}
+
 fn parse_role(key: &str) -> Result<Role, String> {
     Role::from_key(key).ok_or_else(|| {
         let keys: Vec<&str> = Role::ALL.iter().map(|r| r.key()).collect();
@@ -485,8 +501,16 @@ enum Line {
     Project {
         id: String,
         name: String,
+        private: bool,
     },
     NoProjects,
+    /// A project marked Shared or Private (S156): what changed, then that it was saved.
+    SharingChanged {
+        name: String,
+        sharing: Sharing,
+        words: String,
+        changed: bool,
+    },
     Inspect {
         name: String,
         id: String,
@@ -564,6 +588,7 @@ enum Line {
         id: String,
         name: String,
         folder: String,
+        private: bool,
     },
     /// A host's state now (S141).
     HostState {
@@ -886,7 +911,25 @@ impl Line {
     fn plain(&self) -> String {
         match self {
             Line::Version { name, version } => format!("{name} {version}"),
-            Line::Project { id, name } => format!("{name}  ({id})"),
+            Line::Project { id, name, private } => {
+                if *private {
+                    format!("{name}  ({id})  Private")
+                } else {
+                    format!("{name}  ({id})")
+                }
+            }
+            Line::SharingChanged {
+                name,
+                sharing,
+                words,
+                changed,
+            } => {
+                if *changed {
+                    format!("{words}\nSaved: {name} is {} now.", sharing.words())
+                } else {
+                    format!("{name} is already {}; nothing changed.", sharing.words())
+                }
+            }
             Line::NoProjects => "No projects yet.".into(),
             Line::Inspect {
                 name,
@@ -1045,8 +1088,21 @@ impl Line {
             Line::NoHosts => {
                 "No model hosts yet. Add one with `harness host add <address>`.".into()
             }
-            Line::ProjectMade { id, name, folder } => {
-                format!("Made the project {name} ({id}) over {folder}.")
+            Line::ProjectMade {
+                id,
+                name,
+                folder,
+                private,
+            } => {
+                if *private {
+                    format!(
+                        "Made the Private project {name} ({id}) over {folder}: only this computer and the hosts you trust with Private will read it."
+                    )
+                } else {
+                    format!(
+                        "Made the project {name} ({id}) over {folder}, Shared; `harness project sharing \"{name}\" private` keeps it apart."
+                    )
+                }
             }
             Line::HostState { id, address, state } => {
                 let mut s = format!("{id}  {address}  {}", state.words());
@@ -1989,6 +2045,7 @@ fn perform(
                 say(Line::Project {
                     id: p.id,
                     name: p.name,
+                    private: p.private,
                 });
             }
         }
@@ -2188,13 +2245,34 @@ fn perform(
             }
         }
         Action::Project {
-            action: ProjectAction::New { name, folder },
+            action:
+                ProjectAction::New {
+                    name,
+                    folder,
+                    private,
+                },
         } => {
-            let p = app.new_project(name, folder)?;
+            let p = app.new_project_as(name, folder, Sharing::of(*private))?;
             say(Line::ProjectMade {
                 id: p.id,
                 name: p.name,
                 folder: p.folder.display().to_string(),
+                private: p.sharing.is_private(),
+            });
+        }
+        Action::Project {
+            action: ProjectAction::Sharing { project, sharing },
+        } => {
+            let p = find(&app, project)?;
+            let changed = Sharing::of(p.private) != *sharing;
+            if changed {
+                app.set_sharing(&p.id, *sharing)?;
+            }
+            say(Line::SharingChanged {
+                words: sharing.change_words(&p.name),
+                name: p.name,
+                sharing: *sharing,
+                changed,
             });
         }
         Action::Project {
@@ -2264,7 +2342,7 @@ fn perform(
                 }),
             }
             let extraction = block_on(async {
-                let routes = app.routes().await?;
+                let routes = app.routes(app.level(&p)).await?;
                 app.extract(&p, &routes, |step| match step {
                     ExtractStep::Estimated {
                         estimate,
@@ -2462,7 +2540,7 @@ fn ask(
         .enable_all()
         .build()
         .map_err(|e| HarnessError::Runtime(e.to_string()))?;
-    let routes: Routes = rt.block_on(app.routes())?;
+    let routes: Routes = rt.block_on(app.routes(app.level(p)))?;
     let model_of = |role: Option<cc_core::Role>| {
         role.and_then(|r| routes.get(pool_role(r)))
             .map(|r| r.model.clone())
@@ -2616,7 +2694,7 @@ fn run_eval(
         .enable_all()
         .build()
         .map_err(|e| HarnessError::Runtime(e.to_string()))?;
-    let routes: Routes = rt.block_on(app.routes())?;
+    let routes: Routes = rt.block_on(app.routes(app.level(p)))?;
     // The meaning check's decision model: the app's System One model (ADR 0069).
     let judge: Result<(cc_models::OllamaSystemOne, String), String> =
         if key.lines.is_empty() && key.requirements.is_empty() {
@@ -2963,7 +3041,7 @@ fn run_slots(
         .enable_all()
         .build()
         .map_err(|e| HarnessError::Runtime(e.to_string()))?;
-    let routes: Routes = rt.block_on(app.routes())?;
+    let routes: Routes = rt.block_on(app.routes(cc_models::Sensitivity::Private))?;
     let judge = system_one(&routes, None);
     // System One's call on each paragraph worth asking about, by its order in the file.
     let mut s1_calls: std::collections::BTreeMap<u32, bool> = Default::default();
@@ -3154,7 +3232,7 @@ fn run_fill(
         .enable_all()
         .build()
         .map_err(|e| HarnessError::Runtime(e.to_string()))?;
-    let routes: Routes = rt.block_on(app.routes())?;
+    let routes: Routes = rt.block_on(app.routes(app.level(p)))?;
     let judge = system_one(&routes, Some(p.id.clone()));
     let (found, decided_by) =
         slots_by_system_one(&rt, &judge, &bytes).map_err(|e| unread(e.to_string()))?;

@@ -28,6 +28,9 @@ pub(crate) const PERSON: Kind = Kind {
             );
             CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
         OWNER_TABLE,
+        // Every project is Shared unless the person marks it Private (S156, ADR 0083): projects made
+        // before this step are Shared.
+        "ALTER TABLE project ADD COLUMN private INTEGER NOT NULL DEFAULT 0 CHECK (private IN (0, 1));",
     ],
 };
 

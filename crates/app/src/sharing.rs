@@ -1,0 +1,77 @@
+//! Each project Shared or Private (S156, ADR 0083): every project is Shared unless the person marks it
+//! Private. A Shared project's material is read as Confidential, by hosts on this computer, on a private
+//! network or behind HTTPS; a Private project's only by this computer and the hosts trusted with Private.
+//!
+//! Specified on the Causal Companion wiki: Product/Knowledge/Drawing-on-Projects.md (Levels) and
+//! Product/Security/Sensitivity-and-Egress.md.
+
+use cc_models::Sensitivity;
+use serde::{Deserialize, Serialize};
+
+/// How far a project's material may travel.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Sharing {
+    /// The default: read as Confidential, its work shared with the person's other projects.
+    #[default]
+    Shared,
+    /// The exception: read only by trusted hosts, and nothing of it leaves its own file.
+    Private,
+}
+
+impl Sharing {
+    /// The sharing a project's Private mark gives.
+    pub fn of(private: bool) -> Self {
+        if private {
+            Sharing::Private
+        } else {
+            Sharing::Shared
+        }
+    }
+
+    pub fn is_private(self) -> bool {
+        self == Sharing::Private
+    }
+
+    /// The level its material is read at.
+    pub fn level(self) -> Sensitivity {
+        match self {
+            Sharing::Shared => Sensitivity::Confidential,
+            Sharing::Private => Sensitivity::Private,
+        }
+    }
+
+    /// As the person sees it.
+    pub fn words(self) -> &'static str {
+        match self {
+            Sharing::Shared => "Shared",
+            Sharing::Private => "Private",
+        }
+    }
+
+    /// The sharing with this key (`shared` or `private`), if there is one.
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "shared" => Some(Sharing::Shared),
+            "private" => Some(Sharing::Private),
+            _ => None,
+        }
+    }
+
+    /// What changes when `project` becomes this, said before it is saved: which hosts may read it,
+    /// where its saved model replies go, and whether what it learns may travel.
+    pub fn change_words(self, project: &str) -> String {
+        match self {
+            Sharing::Private => format!(
+                "{project} will be Private: only this computer and the hosts you trust with Private will read it, \
+                 its saved model replies will stay in its own file and go when it is deleted, and nothing it \
+                 learns will leave it."
+            ),
+            Sharing::Shared => format!(
+                "{project} will be Shared: hosts on this computer, on your private network or behind HTTPS may \
+                 read it, its saved model replies will join those your other projects share, so no call is made \
+                 twice, and lessons it learns may help your other projects, with no names in them."
+            ),
+        }
+    }
+}

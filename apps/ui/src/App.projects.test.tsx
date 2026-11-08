@@ -37,7 +37,7 @@ vi.mock("./bindings", () => ({
 import { commands } from "./bindings";
 import { App } from "./App";
 
-const demo: ProjectSummary_Serialize = { id: "p1", name: "Demo", folder: "/Users/someone/demo-folder", documents: 0, mapped: false };
+const demo: ProjectSummary_Serialize = { id: "p1", name: "Demo", folder: "/Users/someone/demo-folder", documents: 0, mapped: false, private: false };
 
 beforeEach(() => {
   vi.mocked(commands.appInfo).mockResolvedValue({ name: "Causal Companion", version: "0.1.0" });
@@ -77,7 +77,8 @@ describe("projects in the window", () => {
     fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Demo" } });
     fireEvent.change(within(form).getByLabelText("Folder"), { target: { value: "/Users/someone/demo-folder" } });
     fireEvent.submit(form);
-    expect(commands.newProject).toHaveBeenCalledWith("Demo", "/Users/someone/demo-folder");
+    expect(commands.newProject).toHaveBeenCalledWith("Demo", "/Users/someone/demo-folder", false);
+    expect(within(form).getByText(/^Shared, as every project is unless you make it Private/)).toBeTruthy();
     const head = await screen.findByRole("banner", { name: "Project" });
     expect(within(head).getByRole("heading", { name: "Demo" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Demo/ }).getAttribute("aria-current")).toBe("true");
@@ -88,6 +89,21 @@ describe("projects in the window", () => {
     const channel = channels[channels.length - 1];
     act(() => channel.onmessage({ kind: "started", job: 3, words: "mapping Demo", total: 13 }));
     expect(within(head).getByText("mapping Demo: 0 of 13")).toBeTruthy();
+  });
+
+  it("makes a Private project when the person ticks Private, saying what that means", async () => {
+    vi.mocked(commands.listProjects).mockResolvedValueOnce({ status: "ok", data: [] }).mockResolvedValue({ status: "ok", data: [{ ...demo, private: true }] });
+    vi.mocked(commands.newProject).mockResolvedValue({ status: "ok", data: { ...demo, private: true } });
+    vi.mocked(commands.mapProject).mockResolvedValue(3);
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "New project" }));
+    const form = screen.getByRole("form", { name: "New project" });
+    fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Demo" } });
+    fireEvent.change(within(form).getByLabelText("Folder"), { target: { value: "/Users/someone/demo-folder" } });
+    fireEvent.click(within(form).getByLabelText("Private"));
+    expect(within(form).getByText(/^Kept apart: only this computer and the hosts you trust with Private read it/)).toBeTruthy();
+    fireEvent.submit(form);
+    expect(commands.newProject).toHaveBeenCalledWith("Demo", "/Users/someone/demo-folder", true);
   });
 
   it("does not map a project that was only selected until asked to", async () => {

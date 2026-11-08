@@ -19,8 +19,12 @@ export const commands = {
 	cancelJob: (job: number) => __TAURI_INVOKE<boolean>("cancel_job", { job }),
 	/**  Every project, with its folder and how many documents it holds. */
 	listProjects: () => typedError<ProjectSummary_Serialize[], Failure>(__TAURI_INVOKE("list_projects")),
-	/**  Makes a project over a folder, given as a full path. */
-	newProject: (name: string, folder: string) => typedError<ProjectSummary_Serialize, Failure>(__TAURI_INVOKE("new_project", { name, folder })),
+	/**  Makes a project over a folder, given as a full path: Shared, unless `private`. */
+	newProject: (name: string, folder: string, isPrivate: boolean) => typedError<ProjectSummary_Serialize, Failure>(__TAURI_INVOKE("new_project", { name, folder, isPrivate })),
+	/**  What marking a project Private, or Shared again, changes, said before it is saved. */
+	sharingWords: (project: string, isPrivate: boolean) => typedError<string, Failure>(__TAURI_INVOKE("sharing_words", { project, isPrivate })),
+	/**  Marks a project Private, or Shared again; returns it as the rail lists it. */
+	setSharing: (project: string, isPrivate: boolean) => typedError<ProjectSummary_Serialize, Failure>(__TAURI_INVOKE("set_sharing", { project, isPrivate })),
 	/**
 	 *  Maps a project's folder, streaming a frame after each file over `on_frame`; returns the job's id at
 	 *  once. The last frame is `finished`, with a note for each file read in part or not read, or `failed`.
@@ -633,6 +637,8 @@ export type ProjectSummary_Deserialize = {
 	documents: number,
 	/**  Whether the folder has been mapped into the graph. */
 	mapped: boolean,
+	/**  The person marked it Private; every other project is Shared (S156). */
+	private: boolean,
 	/**
 	 *  Why the project can't be opened just now, in plain words (such as "Open in the harness command."),
 	 *  when it can't; its folder and counts are then unknown.
@@ -649,6 +655,8 @@ export type ProjectSummary_Serialize = {
 	documents: number,
 	/**  Whether the folder has been mapped into the graph. */
 	mapped: boolean,
+	/**  The person marked it Private; every other project is Shared (S156). */
+	private: boolean,
 	/**
 	 *  Why the project can't be opened just now, in plain words (such as "Open in the harness command."),
 	 *  when it can't; its folder and counts are then unknown.

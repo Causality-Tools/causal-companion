@@ -394,6 +394,7 @@ pub struct NewProject {
     pub id: String,
     pub name: String,
     pub folder: PathBuf,
+    pub sharing: Sharing,
 }
 
 /// What parsing and indexing a project's folder did. Extraction follows, with [`App::extract`].
@@ -731,9 +732,30 @@ impl App {
         Ok(self.person.projects()?)
     }
 
-    /// Makes a project over a folder. The folder must exist; its full path is kept in the project's
-    /// own file. A second project with the same name (ignoring case) is refused.
+    /// Makes a Shared project over a folder ([`App::new_project_as`]).
     pub fn new_project(&self, name: &str, folder: &Path) -> Result<NewProject> {
+        self.new_project_as(name, folder, Sharing::Shared)
+    }
+
+    /// The level a project's material is read at: Confidential for a Shared project, Private for a
+    /// Private one (S156).
+    pub fn level(&self, project: &ProjectEntry) -> cc_models::Sensitivity {
+        Sharing::of(project.private).level()
+    }
+
+    /// Marks a project Shared or Private. [`Sharing::change_words`] says what changes, before.
+    pub fn set_sharing(&self, id: &str, sharing: Sharing) -> Result<()> {
+        Ok(self.person.set_private(id, sharing.is_private())?)
+    }
+
+    /// Makes a project over a folder, Shared or Private. The folder must exist; its full path is kept
+    /// in the project's own file. A second project with the same name (ignoring case) is refused.
+    pub fn new_project_as(
+        &self,
+        name: &str,
+        folder: &Path,
+        sharing: Sharing,
+    ) -> Result<NewProject> {
         let name = name.trim();
         if name.is_empty() {
             return Err(AppError::EmptyName);
@@ -753,7 +775,7 @@ impl App {
         {
             return Err(AppError::ProjectExists(name.to_string()));
         }
-        let entry = self.person.create_project(name)?;
+        let entry = self.person.create_project_as(name, sharing.is_private())?;
         let store = self.open_project(&entry.id)?;
         store.migrate(MIGRATIONS)?;
         store.db().exec(
@@ -764,6 +786,7 @@ impl App {
             id: entry.id,
             name: entry.name,
             folder,
+            sharing,
         })
     }
 
@@ -911,6 +934,8 @@ pub use embedding::embedding_model;
 
 pub mod figures;
 pub mod modules;
+mod sharing;
+pub use sharing::Sharing;
 mod support;
 pub use support::{FACT_QUESTION, FOUND_BY_CHECK, NOT_STATED_BELOW, SupportReport};
 

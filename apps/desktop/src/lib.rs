@@ -86,15 +86,38 @@ async fn list_projects(core: tauri::State<'_, core::Core>) -> Result<Vec<Project
     commands::list_projects(&core).await
 }
 
-/// Makes a project over a folder, given as a full path.
+/// Makes a project over a folder, given as a full path: Shared, unless `private`.
 #[tauri::command]
 #[specta::specta]
 async fn new_project(
     name: String,
     folder: String,
+    is_private: bool,
     core: tauri::State<'_, core::Core>,
 ) -> Result<ProjectSummary, Failure> {
-    commands::new_project(&core, name, folder).await
+    commands::new_project_as(&core, name, folder, is_private).await
+}
+
+/// What marking a project Private, or Shared again, changes, said before it is saved.
+#[tauri::command]
+#[specta::specta]
+async fn sharing_words(
+    project: String,
+    is_private: bool,
+    core: tauri::State<'_, core::Core>,
+) -> Result<String, Failure> {
+    commands::sharing_words(&core, project, is_private).await
+}
+
+/// Marks a project Private, or Shared again; returns it as the rail lists it.
+#[tauri::command]
+#[specta::specta]
+async fn set_sharing(
+    project: String,
+    is_private: bool,
+    core: tauri::State<'_, core::Core>,
+) -> Result<ProjectSummary, Failure> {
+    commands::set_sharing(&core, project, is_private).await
 }
 
 /// Maps a project's folder, streaming a frame after each file over `on_frame`; returns the job's id at
@@ -465,6 +488,8 @@ pub fn ipc() -> Builder<tauri::Wry> {
             cancel_job,
             list_projects,
             new_project,
+            sharing_words,
+            set_sharing,
             map_project,
             project_modules,
             set_project_module,

@@ -52,6 +52,55 @@ async fn mapped(core: &Core) -> (ProjectSummary, Vec<JobFrame>) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_project_is_shared_unless_made_private_and_says_what_changes_before_it_changes() {
+    let (_t, core) = core("cmd-sharing");
+    let shared = new_project(&core, "Open".into(), demo_folder())
+        .await
+        .expect("made");
+    assert!(!shared.private, "Shared by default");
+    let private = new_project_as(&core, "Apart".into(), demo_folder(), true)
+        .await
+        .expect("made");
+    assert!(private.private);
+
+    let words = sharing_words(&core, shared.id.clone(), true)
+        .await
+        .expect("words");
+    assert!(
+        words.starts_with("Open will be Private: only this computer and the hosts you trust with Private will read it"),
+        "{words}"
+    );
+    // Asking what changes changes nothing.
+    assert!(
+        !list_projects(&core)
+            .await
+            .expect("list")
+            .iter()
+            .any(|p| p.id == shared.id && p.private)
+    );
+    let now = set_sharing(&core, shared.id.clone(), true)
+        .await
+        .expect("saved");
+    assert!(now.private && now.name == "Open");
+    let back = set_sharing(&core, private.id.clone(), false)
+        .await
+        .expect("saved");
+    assert!(!back.private);
+    let listed = list_projects(&core).await.expect("list");
+    assert_eq!(
+        listed
+            .iter()
+            .map(|p| (p.name.as_str(), p.private))
+            .collect::<std::collections::BTreeMap<_, _>>(),
+        std::collections::BTreeMap::from([("Apart", false), ("Open", true)])
+    );
+    let gone = set_sharing(&core, "no-such-project".into(), true)
+        .await
+        .unwrap_err();
+    assert_eq!(gone.problem, "desktop/no-such-project");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn projects_are_made_over_a_folder_and_listed_with_it() {
     let (_t, core) = core("cmd-projects");
     assert_eq!(list_projects(&core).await.expect("list"), vec![]);

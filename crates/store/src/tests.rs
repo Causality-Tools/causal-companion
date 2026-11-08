@@ -416,3 +416,57 @@ fn a_setting_is_kept_until_it_is_changed() {
         Some("on")
     );
 }
+
+#[test]
+fn a_project_is_shared_unless_marked_private_and_older_projects_become_shared() {
+    let (_t, dir, key, salt) = fixture("sharing");
+    // A person's file from before the step: the two steps before it, and a project made then.
+    std::fs::create_dir_all(dir.root()).expect("folder");
+    let raw = Connection::open(dir.person_db()).expect("raw");
+    raw.pragma_update(
+        None,
+        "key",
+        FileKey::derive(&key, "person", &salt).sqlcipher_pragma(),
+    )
+    .expect("key");
+    for step in &migrations::PERSON.steps[..2] {
+        raw.execute_batch(step).expect("old step");
+    }
+    raw.pragma_update(None, "user_version", 2).expect("version");
+    raw.execute(
+        "INSERT INTO project (id, name, salt, created_at) VALUES ('old', 'Made before', ?1, datetime('now'))",
+        [keys::random_bytes::<32>().as_slice()],
+    )
+    .expect("old project");
+    drop(raw);
+
+    let person = PersonStore::open(&dir, &key, &salt).expect("person");
+    let shared = person.create_project("Shared one").expect("shared");
+    let private = person
+        .create_project_as("Private one", true)
+        .expect("private");
+    assert!(!shared.private && private.private);
+    let marks = |person: &PersonStore| -> std::collections::BTreeMap<String, bool> {
+        person
+            .projects()
+            .expect("list")
+            .into_iter()
+            .map(|p| (p.name, p.private))
+            .collect()
+    };
+    let want = |a: bool, b: bool, c: bool| {
+        std::collections::BTreeMap::from([
+            ("Made before".to_string(), a),
+            ("Shared one".to_string(), b),
+            ("Private one".to_string(), c),
+        ])
+    };
+    assert_eq!(marks(&person), want(false, false, true));
+    person.set_private(&shared.id, true).expect("mark private");
+    person.set_private(&private.id, false).expect("mark shared");
+    assert_eq!(marks(&person), want(false, true, false));
+    assert!(matches!(
+        person.set_private("no-such", true),
+        Err(StoreError::NoSuchProject(_))
+    ));
+}

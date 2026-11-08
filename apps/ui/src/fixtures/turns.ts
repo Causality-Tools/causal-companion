@@ -2,8 +2,8 @@
 import type { AnswerView, MadeView, ProjectSummary, TurnFrame } from "../bindings";
 
 export const projects: ProjectSummary[] = [
-  { id: "p1", name: "Exhibition review", folder: "/Users/someone/Documents/exhibition", documents: 13, mapped: true },
-  { id: "p2", name: "Reading notes", folder: null, documents: 1, mapped: false },
+  { id: "p1", name: "Exhibition review", folder: "/Users/someone/Documents/exhibition", documents: 13, mapped: true, private: false },
+  { id: "p2", name: "Reading notes", folder: null, documents: 1, mapped: false, private: false },
 ];
 
 export const question = "What led to the delay, and who decided it?";
