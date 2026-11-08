@@ -225,3 +225,159 @@ fn a_file_gone_open_in_word_or_not_word_is_refused_and_a_backup_not_written_leav
     );
     assert_eq!(app.working_document(&id).expect("none"), None);
 }
+
+fn spike(name: &str) -> Vec<u8> {
+    std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../samples/docx/editor-spike")
+            .join(name),
+    )
+    .expect("fixture")
+}
+
+/// A project whose Working Document is the spike's marked file, chosen; its path and stamp.
+fn chosen(t: &TempDir) -> (App, String, PathBuf, String) {
+    let (app, id, dir) = project(t);
+    let path = dir.join("Marked.docx");
+    std::fs::write(&path, spike("structured-marked.docx")).expect("write");
+    app.choose_working_document(&id, &path, Backup::Have)
+        .expect("chosen");
+    let store = app.open_project(&id).expect("store");
+    let opened = open_in(&store).expect("opened");
+    assert_eq!(opened.bytes, spike("structured-marked.docx"));
+    (app, id, path, opened.stamp)
+}
+
+#[test]
+fn save_writes_into_the_working_document_itself_and_a_failed_write_leaves_it_byte_for_byte() {
+    let t = TempDir::new("working-save").expect("temp");
+    let (app, id, path, loaded) = chosen(&t);
+    let store = app.open_project(&id).expect("store");
+    let edited = spike("structured-marked.unedited.docx");
+    let saved = save_in(&store, &edited, &loaded, None).expect("saved");
+    assert_eq!(
+        std::fs::read(&path).expect("read"),
+        edited,
+        "saved into itself"
+    );
+    assert_eq!(saved.stamp, stamp_of(&edited));
+    assert_eq!(saved.kept, None);
+    let names: Vec<String> = std::fs::read_dir(path.parent().expect("dir"))
+        .expect("dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !names
+            .iter()
+            .any(|n| n.contains("edited") || n.ends_with(".saving")),
+        "no new version and no temporary file: {names:?}"
+    );
+
+    // A folder that can't be written: refused with why, the file as it was.
+    use std::os::unix::fs::PermissionsExt;
+    let dir = path.parent().expect("dir").to_path_buf();
+    let before = std::fs::read(&path).expect("read");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("lock");
+    let err =
+        save_in(&store, &spike("structured-marked.docx"), &saved.stamp, None).expect_err("refused");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("unlock");
+    assert_eq!(err.entry().problem, "app/not-saved");
+    assert!(
+        err.entry()
+            .message
+            .ends_with("your edits are still in the editor.")
+    );
+    assert_eq!(std::fs::read(&path).expect("read"), before, "byte for byte");
+}
+
+#[test]
+fn a_change_made_outside_is_noticed_and_the_person_keeps_theirs_or_the_files_the_other_as_a_copy() {
+    let t = TempDir::new("working-outside-change").expect("temp");
+    let (app, id, path, loaded) = chosen(&t);
+    let store = app.open_project(&id).expect("store");
+    // Word saves the file meanwhile.
+    let in_word = spike("structured-marked.unedited.docx");
+    std::fs::write(&path, &in_word).expect("word");
+    assert_eq!(stamp_in(&store).expect("stamp"), stamp_of(&in_word));
+    let mine = spike("structured-marked.docx");
+    let err = save_in(&store, &mine, &loaded, None).expect_err("refused");
+    assert_eq!(err.entry().problem, "app/changed-outside");
+    assert_eq!(
+        std::fs::read(&path).expect("read"),
+        in_word,
+        "not saved over"
+    );
+
+    let theirs = save_in(&store, &mine, &loaded, Some(Keep::Theirs)).expect("kept");
+    assert_eq!(
+        std::fs::read(&path).expect("read"),
+        in_word,
+        "the file stays"
+    );
+    let copy = theirs.kept.expect("a copy");
+    assert!(
+        copy.to_string_lossy().contains("Marked (your edits 20"),
+        "{}",
+        copy.display()
+    );
+    assert_eq!(
+        std::fs::read(&copy).expect("copy"),
+        mine,
+        "mine kept beside it"
+    );
+
+    let kept = save_in(&store, &mine, &loaded, Some(Keep::Mine)).expect("saved");
+    assert_eq!(std::fs::read(&path).expect("read"), mine);
+    let copy = kept.kept.expect("a copy");
+    assert!(
+        copy.to_string_lossy()
+            .contains("Marked (changed outside 20")
+    );
+    assert_eq!(
+        std::fs::read(&copy).expect("copy"),
+        in_word,
+        "theirs kept beside it"
+    );
+}
+
+#[test]
+fn a_save_editing_another_partys_change_or_a_file_locked_or_gone_is_refused() {
+    let t = TempDir::new("working-save-fail").expect("temp");
+    let (app, id, path, loaded) = chosen(&t);
+    let store = app.open_project(&id).expect("store");
+    let err = save_in(
+        &store,
+        &spike("structured-marked.edited.docx"),
+        &loaded,
+        None,
+    )
+    .expect_err("refused");
+    assert_eq!(err.entry().problem, "app/edit-in-their-change");
+    assert!(err.entry().message.contains("Other Side (invented)"));
+    assert!(err.entry().next_step.contains("Open in Word"));
+
+    let owner = path.with_file_name("~$rked.docx");
+    std::fs::write(&owner, "owner").expect("lock");
+    let err = save_in(
+        &store,
+        &spike("structured-marked.unedited.docx"),
+        &loaded,
+        None,
+    )
+    .expect_err("locked");
+    assert_eq!(err.entry().problem, "app/open-in-word");
+    std::fs::remove_file(&owner).expect("unlock");
+
+    let err = save_in(&store, b"not word", &loaded, None).expect_err("not word");
+    assert_eq!(err.entry().problem, "app/editor-save-not-word");
+
+    std::fs::remove_file(&path).expect("gone");
+    let err = save_in(
+        &store,
+        &spike("structured-marked.unedited.docx"),
+        &loaded,
+        None,
+    )
+    .expect_err("gone");
+    assert_eq!(err.entry().problem, "app/document-gone");
+}

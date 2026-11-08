@@ -181,6 +181,29 @@ impl pickers::Pickers for TauriPickers {
         }
     }
 
+    fn unsaved(&self, name: &str) -> cc_ipc::UnsavedAnswer {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
+        let [save, dont, cancel] = pickers::UNSAVED_BUTTONS;
+        let answer = self
+            .0
+            .dialog()
+            .message("Your edits are lost if you don't save them.")
+            .title(pickers::unsaved_title(name))
+            .buttons(MessageDialogButtons::YesNoCancelCustom(
+                save.into(),
+                dont.into(),
+                cancel.into(),
+            ))
+            .blocking_show_with_result();
+        match answer {
+            MessageDialogResult::Yes => cc_ipc::UnsavedAnswer::Save,
+            MessageDialogResult::No => cc_ipc::UnsavedAnswer::DontSave,
+            MessageDialogResult::Custom(l) if l == save => cc_ipc::UnsavedAnswer::Save,
+            MessageDialogResult::Custom(l) if l == dont => cc_ipc::UnsavedAnswer::DontSave,
+            _ => cc_ipc::UnsavedAnswer::Cancel,
+        }
+    }
+
     fn ask(&self, title: &str, words: &str, yes: &str) -> bool {
         use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
         let answer = self
@@ -269,6 +292,110 @@ async fn clear_working_document(
     core: tauri::State<'_, core::Core>,
 ) -> Result<(), Failure> {
     commands::clear_working_document(&core, project).await
+}
+
+/// The Working Document opened for the editor, with its stamp and claims.
+#[tauri::command]
+#[specta::specta]
+async fn open_working_document(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::OpenedDocumentView, Failure> {
+    commands::open_working_document(&core, project).await
+}
+
+/// The stamp of the Working Document on disk, to notice a change made outside the app.
+#[tauri::command]
+#[specta::specta]
+async fn working_document_stamp(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<String, Failure> {
+    commands::working_document_stamp(&core, project).await
+}
+
+/// Saves the editor's bytes into the Working Document itself.
+#[tauri::command]
+#[specta::specta]
+async fn save_working_document(
+    project: String,
+    bytes: Vec<u8>,
+    stamp: String,
+    keep: Option<cc_ipc::KeepView>,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::SavedDocumentView, Failure> {
+    commands::save_working_document(&core, project, bytes, stamp, keep).await
+}
+
+/// Opens the Working Document in Word.
+#[tauri::command]
+#[specta::specta]
+async fn open_working_in_word(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<(), Failure> {
+    let path = commands::working_document_file(&core, project).await?;
+    cc_sandbox::open_in_app(&path, "Microsoft Word")
+        .map_err(|_| commands::not_opened_in_word(&path))
+}
+
+/// The window says which document has unsaved edits, or none: asked about before it closes or the app
+/// quits.
+#[tauri::command]
+#[specta::specta]
+fn set_unsaved(name: Option<String>, unsaved: tauri::State<'_, Arc<pickers::Unsaved>>) {
+    unsaved.set(name);
+}
+
+/// "Save changes to <name>?" in the system's dialog: Save, Don't save or Cancel.
+#[tauri::command]
+#[specta::specta]
+async fn ask_unsaved(
+    name: String,
+    pickers: tauri::State<'_, SharedPickers>,
+) -> Result<cc_ipc::UnsavedAnswer, Failure> {
+    commands::ask_unsaved(pickers.inner().clone(), name).await
+}
+
+/// The window has saved, or the person chose Don't save: it closes, or with `quit` the app quits.
+#[tauri::command]
+#[specta::specta]
+fn close_after_save(
+    quit: bool,
+    app: tauri::AppHandle,
+    unsaved: tauri::State<'_, Arc<pickers::Unsaved>>,
+) {
+    unsaved.set(None);
+    if quit {
+        app.exit(0);
+    } else if let Some(w) = app.get_webview_window("main") {
+        let _ = w.destroy();
+    }
+}
+
+/// Asks "Save changes to <name>?" off the event loop when the window would close, or the app quit,
+/// with unsaved edits: Save asks the window to save and then close; Don't save closes; Cancel stays.
+fn ask_before_leaving(app: &tauri::AppHandle, name: String, quit: bool) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let answer = pickers::Pickers::unsaved(&TauriPickers(app.clone()), &name);
+        match answer {
+            cc_ipc::UnsavedAnswer::Save => {
+                let _ = SaveThenClose { quit }.emit(&app);
+            }
+            cc_ipc::UnsavedAnswer::DontSave => {
+                if let Some(u) = app.try_state::<Arc<pickers::Unsaved>>() {
+                    u.set(None);
+                }
+                if quit {
+                    app.exit(0);
+                } else if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.destroy();
+                }
+            }
+            cc_ipc::UnsavedAnswer::Cancel => {}
+        }
+    });
 }
 
 /// A folder chosen in the system's dialog for a project not made yet; none on Cancel.
@@ -725,6 +852,13 @@ pub struct FoldersDropped {
     pub names: Vec<String>,
 }
 
+/// The person chose Save when the window was closing or the app quitting with unsaved edits: the window
+/// saves, then calls `close_after_save` (S163).
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
+pub struct SaveThenClose {
+    pub quit: bool,
+}
+
 /// Sent once the app's window is ready.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
 pub struct Ready {
@@ -753,6 +887,13 @@ pub fn ipc() -> Builder<tauri::Wry> {
             choose_working_document,
             create_working_document,
             clear_working_document,
+            open_working_document,
+            working_document_stamp,
+            save_working_document,
+            open_working_in_word,
+            set_unsaved,
+            ask_unsaved,
+            close_after_save,
             draw_on_warning,
             draw_on,
             cache_settings,
@@ -786,7 +927,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             cancel_ask,
             last_answer
         ])
-        .events(collect_events![Ready, FoldersDropped])
+        .events(collect_events![Ready, FoldersDropped, SaveThenClose])
         // The views' types, exported ahead of the commands that will carry them (Phase 2), so the
         // window can be built against them now.
         .typ::<cc_ipc::ProjectSummary>()
@@ -887,10 +1028,13 @@ pub fn run() {
     let ipc = ipc();
     let editor = SharedEditorSettings::default();
     let drops = Arc::new(pickers::Drops::default());
+    let unsaved = Arc::new(pickers::Unsaved::default());
+    let leaving = unsaved.clone();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Arc::new(jobs::Jobs::default()))
         .manage(drops.clone())
+        .manage(unsaved.clone())
         .manage(Arc::new(asking::Asks::default()))
         .manage(editor.clone())
         .invoke_handler(ipc.invoke_handler())
@@ -933,22 +1077,38 @@ pub fn run() {
             // A drop from the Finder reaches the core through the shell's own event, with its paths (S161).
             let handle = app.handle().clone();
             if let Some(window) = app.get_webview_window("main") {
-                window.on_window_event(move |event| {
-                    if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
-                        paths, ..
-                    }) = event
-                        && !paths.is_empty()
+                window.on_window_event(move |event| match event {
+                    tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. })
+                        if !paths.is_empty() =>
                     {
                         let names = paths.iter().map(|p| pickers::name_of(p)).collect();
                         let id = drops.keep(paths.clone());
                         let _ = FoldersDropped { id, names }.emit(&handle);
                     }
+                    // Closing with unsaved edits asks first (S163).
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        if let Some(name) = unsaved.get() {
+                            api.prevent_close();
+                            ask_before_leaving(&handle, name, false);
+                        }
+                    }
+                    _ => {}
                 });
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .unwrap_or_else(|e| panic!("Causal Companion could not start: {e}"));
+        .build(tauri::generate_context!())
+        .unwrap_or_else(|e| panic!("Causal Companion could not start: {e}"))
+        .run(move |app, event| {
+            // Quitting with unsaved edits asks first (S163).
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event
+                && code.is_none()
+                && let Some(name) = leaving.get()
+            {
+                api.prevent_exit();
+                ask_before_leaving(app, name, true);
+            }
+        });
 }
 
 #[cfg(test)]

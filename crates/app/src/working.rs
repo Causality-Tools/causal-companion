@@ -301,6 +301,175 @@ pub fn clear_in(store: &ProjectStore) -> Result<()> {
     Ok(())
 }
 
+/// The Working Document as the editor opens it: its bytes, and a stamp of them, so a save notices a
+/// change made to the file outside the app since (S163).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opened {
+    pub document: WorkingDocument,
+    pub bytes: Vec<u8>,
+    pub stamp: String,
+}
+
+/// Whose edits to keep when the file changed outside the app while the person had unsaved edits; the
+/// other's are kept as a copy beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keep {
+    /// The person's edits are saved into the file; the file as it was changed is kept as a copy.
+    Mine,
+    /// The file as it was changed stays; the person's edits are kept as a copy.
+    Theirs,
+}
+
+/// What a save did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Saved {
+    /// The stamp of the file as it now is.
+    pub stamp: String,
+    /// The other side's copy, kept beside it, when a change outside was resolved.
+    pub kept: Option<PathBuf>,
+}
+
+/// A stamp of a file's bytes: its SHA-256.
+pub fn stamp_of(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(bytes))
+}
+
+fn the_document(store: &ProjectStore) -> Result<PathBuf> {
+    working_document(store)?
+        .map(|d| d.path)
+        .ok_or(AppError::NoWorkingDocument)
+}
+
+/// Opens the Working Document for the editor. Open in Word, it is still read; saving waits.
+pub fn open_in(store: &ProjectStore) -> Result<Opened> {
+    let path = the_document(store)?;
+    if let Some(e) = problem(&path).filter(|e| !matches!(e, AppError::OpenInWord(_))) {
+        return Err(e);
+    }
+    let bytes = std::fs::read(&path).map_err(|_| AppError::DocumentGone(path.clone()))?;
+    Ok(Opened {
+        stamp: stamp_of(&bytes),
+        document: WorkingDocument {
+            problem: problem(&path).map(|e| cc_catalogue::Catalogued::entry(&e).message),
+            path,
+        },
+        bytes,
+    })
+}
+
+/// The stamp of the Working Document as it is on disk now, to notice a change made outside the app.
+pub fn stamp_in(store: &ProjectStore) -> Result<String> {
+    let path = the_document(store)?;
+    let bytes = std::fs::read(&path).map_err(|_| AppError::DocumentGone(path))?;
+    Ok(stamp_of(&bytes))
+}
+
+/// The other parties' tracked changes, by author, that an edit made in the app changed: the editor
+/// writes such an edit into their change, under their name (S084). The first author, when one was.
+pub fn their_changes_edited(before: &[u8], after: &[u8]) -> Option<String> {
+    let changes = |b: &[u8]| -> Vec<(cc_office::MarkupKind, Option<String>, String)> {
+        cc_office::read_markup(b)
+            .map(|m| {
+                m.items
+                    .into_iter()
+                    .filter(|i| i.kind != cc_office::MarkupKind::Comment)
+                    .map(|i| (i.kind, i.author, i.text))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let (was, now) = (changes(before), changes(after));
+    was.iter()
+        .find(|c| !now.contains(c))
+        .map(|(_, author, _)| author.clone().unwrap_or_else(|| "another party".into()))
+}
+
+/// Writes `bytes` to `path` through a temporary file beside it, moved into place: a write that fails
+/// leaves the file as it was, byte for byte.
+fn write_in_place(path: &Path, bytes: &[u8]) -> Result<()> {
+    let name = file_name(path);
+    let tmp = path.with_file_name(format!(".{name}.saving"));
+    let failed = |e: std::io::Error| AppError::NotSaved {
+        file: path.to_path_buf(),
+        why: e.to_string(),
+    };
+    let written = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut f, bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(failed(e));
+    }
+    Ok(())
+}
+
+/// A copy beside `path`, named for why it was kept: `Response (changed outside 2026-11-08 21.40.12).docx`.
+fn keep_copy(store: &ProjectStore, path: &Path, why: &str, bytes: &[u8]) -> Result<PathBuf> {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let to = path.with_file_name(format!("{stem} ({why} {}).docx", stamp(store)?));
+    std::fs::write(&to, bytes).map_err(|e| AppError::NotSaved {
+        file: to.clone(),
+        why: e.to_string(),
+    })?;
+    Ok(to)
+}
+
+/// Saves the editor's bytes into the Working Document, like Word (S163). `loaded` is the stamp of the
+/// file the editor opened: when the file changed outside the app since, the save is refused until the
+/// person says whose edits to keep, the other's kept as a copy beside it. A save that edits another
+/// party's tracked change, a file gone or open in Word, and a write that fails are refused with why;
+/// the file is left as it was, and the edits stay in the editor.
+pub fn save_in(
+    store: &ProjectStore,
+    bytes: &[u8],
+    loaded: &str,
+    keep: Option<Keep>,
+) -> Result<Saved> {
+    let path = the_document(store)?;
+    if let Some(e) = problem(&path) {
+        return Err(match e {
+            AppError::OpenInWord(p) => AppError::OpenInWord(p),
+            AppError::NotAWordDocument(p) => AppError::NotAWordDocument(p),
+            _ => AppError::DocumentGone(path),
+        });
+    }
+    if cc_office::read_markup(bytes).is_err() {
+        return Err(AppError::EditorSaveNotWord);
+    }
+    let current = std::fs::read(&path).map_err(|_| AppError::DocumentGone(path.clone()))?;
+    let now = stamp_of(&current);
+    let mut kept = None;
+    if now != loaded {
+        match keep {
+            None => return Err(AppError::ChangedOutside(path)),
+            Some(Keep::Theirs) => {
+                return Ok(Saved {
+                    kept: Some(keep_copy(store, &path, "your edits", bytes)?),
+                    stamp: now,
+                });
+            }
+            Some(Keep::Mine) => {
+                kept = Some(keep_copy(store, &path, "changed outside", &current)?);
+            }
+        }
+    }
+    if let Some(author) = their_changes_edited(&current, bytes) {
+        return Err(AppError::EditInTheirChange(author));
+    }
+    write_in_place(&path, bytes)?;
+    Ok(Saved {
+        stamp: stamp_of(bytes),
+        kept,
+    })
+}
+
 impl App {
     /// A project's Working Document, if it has one.
     pub fn working_document(&self, project: &str) -> Result<Option<WorkingDocument>> {

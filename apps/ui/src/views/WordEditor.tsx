@@ -6,19 +6,9 @@ import "@docx-editor.dev/react/styles.css";
 import { commands, type ClaimStateView, type EditorSettingsView, type Failure } from "../bindings";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
+import { claimWords } from "./claimWords";
 
-/** What each anchored claim's state means to the person (S090). */
-export function claimWords(state: string): string {
-  switch (state) {
-    case "standing":
-      return "Stands on its sources";
-    case "edited":
-      return "Edited by you; check the source";
-    default:
-      return "No longer tracked";
-  }
-}
-
+export { claimWords } from "./claimWords";
 /**
  * The editor's fonts come from the app's own bundled files through the core; nothing is fetched (S084). The
  * editor asks by the font file's address; only its name is passed on.

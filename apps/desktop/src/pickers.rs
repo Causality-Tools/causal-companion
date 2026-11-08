@@ -16,6 +16,30 @@ pub trait Pickers: Send + Sync + 'static {
     fn backup_warning(&self, name: &str) -> BackupAnswer;
     /// A question with a yes and Cancel, the yes's words given; whether the person said yes.
     fn ask(&self, title: &str, words: &str, yes: &str) -> bool;
+    /// "Save changes to <name>?", with Save (the default), Don't save and Cancel (S163).
+    fn unsaved(&self, name: &str) -> cc_ipc::UnsavedAnswer;
+}
+
+/// The unsaved-changes question's buttons, in order: the first is the default.
+pub const UNSAVED_BUTTONS: [&str; 3] = ["Save", "Don't save", "Cancel"];
+
+/// The unsaved-changes question for a document.
+pub fn unsaved_title(name: &str) -> String {
+    format!("Save changes to {name}?")
+}
+
+/// The Working Document with unsaved edits in the window, by name, as the window last said: asked
+/// about before the window closes or the app quits.
+#[derive(Default)]
+pub struct Unsaved(Mutex<Option<String>>);
+
+impl Unsaved {
+    pub fn set(&self, name: Option<String>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = name;
+    }
+    pub fn get(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
 }
 
 /// What the person answered to the backup warning.
@@ -81,6 +105,7 @@ pub mod testing {
         pub folder: Option<PathBuf>,
         pub word_file: Option<PathBuf>,
         pub backup: BackupAnswer,
+        pub unsaved: cc_ipc::UnsavedAnswer,
         pub yes: bool,
         pub opened_at: Mutex<Vec<PathBuf>>,
         pub asked: Mutex<Vec<String>>,
@@ -92,6 +117,7 @@ pub mod testing {
                 folder: None,
                 word_file: None,
                 backup: BackupAnswer::Cancel,
+                unsaved: cc_ipc::UnsavedAnswer::Cancel,
                 yes: false,
                 opened_at: Mutex::default(),
                 asked: Mutex::default(),
@@ -123,6 +149,13 @@ pub mod testing {
                 .unwrap_or_else(|e| e.into_inner())
                 .push(format!("{title} | {words} | {yes}"));
             self.yes
+        }
+        fn unsaved(&self, name: &str) -> cc_ipc::UnsavedAnswer {
+            self.asked
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(unsaved_title(name));
+            self.unsaved
         }
     }
 }

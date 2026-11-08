@@ -92,6 +92,51 @@ pub struct WordDocumentView {
     pub claims: Vec<ClaimStateView>,
 }
 
+/// The Working Document opened in the editor (S163): its bytes, a stamp of them for noticing a change
+/// made outside the app, and the claims anchored in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenedDocumentView {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub stamp: String,
+    pub claims: Vec<ClaimStateView>,
+    /// Why it can't be saved just now (open in Word), when it can't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub problem: Option<String>,
+}
+
+/// What saving the Working Document did: the stamp of the file now, its claims read again, and the
+/// other side's copy kept beside it when a change made outside was resolved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedDocumentView {
+    pub stamp: String,
+    pub claims: Vec<ClaimStateView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub kept: Option<String>,
+}
+
+/// Whose edits to keep when the Working Document changed outside the app while the person's were
+/// unsaved; the other's are kept as a copy beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum KeepView {
+    Mine,
+    Theirs,
+}
+
+/// What the person answered to "Save changes to <name>?" (S163).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum UnsavedAnswer {
+    Save,
+    DontSave,
+    Cancel,
+}
+
 /// One claim anchored in a Word file: standing on its sources, edited, or gone, with its words.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

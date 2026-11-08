@@ -45,6 +45,23 @@ export const commands = {
 	createWorkingDocument: (project: string, name: string, copy: boolean) => typedError<WorkingDocumentView_Serialize | null, Failure>(__TAURI_INVOKE("create_working_document", { project, name, copy })),
 	/**  Clears the Working Document; the file stays. */
 	clearWorkingDocument: (project: string) => typedError<null, Failure>(__TAURI_INVOKE("clear_working_document", { project })),
+	/**  The Working Document opened for the editor, with its stamp and claims. */
+	openWorkingDocument: (project: string) => typedError<OpenedDocumentView_Serialize, Failure>(__TAURI_INVOKE("open_working_document", { project })),
+	/**  The stamp of the Working Document on disk, to notice a change made outside the app. */
+	workingDocumentStamp: (project: string) => typedError<string, Failure>(__TAURI_INVOKE("working_document_stamp", { project })),
+	/**  Saves the editor's bytes into the Working Document itself. */
+	saveWorkingDocument: (project: string, bytes: number[], stamp: string, keep: KeepView | null) => typedError<SavedDocumentView_Serialize, Failure>(__TAURI_INVOKE("save_working_document", { project, bytes, stamp, keep })),
+	/**  Opens the Working Document in Word. */
+	openWorkingInWord: (project: string) => typedError<null, Failure>(__TAURI_INVOKE("open_working_in_word", { project })),
+	/**
+	 *  The window says which document has unsaved edits, or none: asked about before it closes or the app
+	 *  quits.
+	 */
+	setUnsaved: (name: string | null) => __TAURI_INVOKE<void>("set_unsaved", { name }),
+	/**  "Save changes to <name>?" in the system's dialog: Save, Don't save or Cancel. */
+	askUnsaved: (name: string) => typedError<UnsavedAnswer, Failure>(__TAURI_INVOKE("ask_unsaved", { name })),
+	/**  The window has saved, or the person chose Don't save: it closes, or with `quit` the app quits. */
+	closeAfterSave: (quit: boolean) => __TAURI_INVOKE<void>("close_after_save", { quit }),
 	/**  What drawing on another project would change, said before it is added. */
 	drawOnWarning: (project: string, other: string) => typedError<string | null, Failure>(__TAURI_INVOKE("draw_on_warning", { project, other })),
 	/**  Makes a project draw on another, or stop; returns its sources. */
@@ -130,6 +147,7 @@ export const commands = {
 export const events = {
 	foldersDropped: makeEvent<FoldersDropped, FoldersDropped>("folders-dropped"),
 	ready: makeEvent<Ready, Ready>("ready"),
+	saveThenClose: makeEvent<SaveThenClose, SaveThenClose>("save-then-close"),
 };
 
 /* Types */
@@ -620,6 +638,12 @@ words?: string } |
 /**  The job failed; the window shows the catalogue entry in place of its progress. */
 { kind: "failed"; failure: Failure };
 
+/**
+ *  Whose edits to keep when the Working Document changed outside the app while the person's were
+ *  unsaved; the other's are kept as a copy beside it.
+ */
+export type KeepView = "mine" | "theirs";
+
 /**  What "How this answer was made" shows beyond the claims and the verdict. */
 export type MadeView = {
 	checks: CheckView[],
@@ -690,6 +714,38 @@ export type ModuleView = {
 	about: string,
 	kinds: string[],
 	on: boolean,
+};
+
+/**
+ *  The Working Document opened in the editor (S163): its bytes, a stamp of them for noticing a change
+ *  made outside the app, and the claims anchored in it.
+ */
+export type OpenedDocumentView = OpenedDocumentView_Serialize | OpenedDocumentView_Deserialize;
+
+/**
+ *  The Working Document opened in the editor (S163): its bytes, a stamp of them for noticing a change
+ *  made outside the app, and the claims anchored in it.
+ */
+export type OpenedDocumentView_Deserialize = {
+	name: string,
+	bytes: number[],
+	stamp: string,
+	claims: ClaimStateView_Deserialize[],
+	/**  Why it can't be saved just now (open in Word), when it can't. */
+	problem?: string | null,
+};
+
+/**
+ *  The Working Document opened in the editor (S163): its bytes, a stamp of them for noticing a change
+ *  made outside the app, and the claims anchored in it.
+ */
+export type OpenedDocumentView_Serialize = {
+	name: string,
+	bytes: number[],
+	stamp: string,
+	claims: ClaimStateView_Serialize[],
+	/**  Why it can't be saved just now (open in Word), when it can't. */
+	problem?: string,
 };
 
 /**  One page's place in a document's text, in characters (Unicode scalar values), end exclusive. */
@@ -781,6 +837,40 @@ export type Ready = {
 	version: string,
 };
 
+/**
+ *  The person chose Save when the window was closing or the app quitting with unsaved edits: the window
+ *  saves, then calls `close_after_save` (S163).
+ */
+export type SaveThenClose = {
+	quit: boolean,
+};
+
+/**
+ *  What saving the Working Document did: the stamp of the file now, its claims read again, and the
+ *  other side's copy kept beside it when a change made outside was resolved.
+ */
+export type SavedDocumentView = SavedDocumentView_Serialize | SavedDocumentView_Deserialize;
+
+/**
+ *  What saving the Working Document did: the stamp of the file now, its claims read again, and the
+ *  other side's copy kept beside it when a change made outside was resolved.
+ */
+export type SavedDocumentView_Deserialize = {
+	stamp: string,
+	claims: ClaimStateView_Deserialize[],
+	kept?: string | null,
+};
+
+/**
+ *  What saving the Working Document did: the stamp of the file now, its claims read again, and the
+ *  other side's copy kept beside it when a change made outside was resolved.
+ */
+export type SavedDocumentView_Serialize = {
+	stamp: string,
+	claims: ClaimStateView_Serialize[],
+	kept?: string,
+};
+
 /**  A new version the editor saved (S090): where it was written, and its claims read again. */
 export type SavedWordView = SavedWordView_Serialize | SavedWordView_Deserialize;
 
@@ -830,6 +920,9 @@ export type TurnFrame_Serialize = { kind: "stepStarted"; step: number; words: st
 model?: string; host?: string } | { kind: "token"; effect: number; text: string } | { kind: "toolCall"; effect: number; name: string; summary: string } | { kind: "approvalNeeded"; effect: number; tool: string; class: ApprovalClassView; words: string } | { kind: "verified"; verification: VerificationView } | 
 /**  The step's model call was answered from the response cache: no model ran (S153). */
 { kind: "fromCache"; effect: number } | { kind: "outcome"; ending: Ending; words: string };
+
+/**  What the person answered to "Save changes to <name>?" (S163). */
+export type UnsavedAnswer = "save" | "dontSave" | "cancel";
 
 /**  The verifier's verdict, counted. */
 export type VerificationView = {

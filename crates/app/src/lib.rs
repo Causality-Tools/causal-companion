@@ -131,6 +131,16 @@ pub enum AppError {
     NameTaken(PathBuf),
     #[error("{to} could not be written: {why}")]
     DocumentNotWritten { to: PathBuf, why: String },
+    #[error("the project has no Working Document")]
+    NoWorkingDocument,
+    #[error("{file} could not be saved: {why}")]
+    NotSaved { file: PathBuf, why: String },
+    #[error("{0} changed outside the app")]
+    ChangedOutside(PathBuf),
+    #[error("an edit fell inside {0}'s tracked change")]
+    EditInTheirChange(String),
+    #[error("the editor's save is not a Word document")]
+    EditorSaveNotWord,
     #[error("the project {0} has no answer to draft from yet")]
     NoLastAnswer(String),
     #[error("the project {0} has nothing mapped yet")]
@@ -324,6 +334,39 @@ impl Catalogued for AppError {
                     to.display()
                 ),
                 "Check the disk has space and the Working Folder can be written to, then try again.",
+            ),
+            AppError::NoWorkingDocument => Entry::new(
+                "app/no-working-document",
+                "The project has no Working Document.",
+                "Choose a Word file in the Working Folder, or create one.",
+            ),
+            AppError::NotSaved { file, why } => Entry::new(
+                "app/not-saved",
+                format!(
+                    "{} could not be saved ({why}); the file is as it was, and your edits are still in the editor.",
+                    file.display()
+                ),
+                "Check the disk has space and the folder can be written to, then save again.",
+            ),
+            AppError::ChangedOutside(p) => Entry::new(
+                "app/changed-outside",
+                format!(
+                    "{} was changed outside the app since you opened it, so it was not saved over.",
+                    p.display()
+                ),
+                "Choose whose edits to keep; the other's are kept as a copy beside it.",
+            ),
+            AppError::EditInTheirChange(author) => Entry::new(
+                "app/edit-in-their-change",
+                format!(
+                    "An edit falls inside {author}'s tracked change, which the editor would write as theirs, so it was not saved."
+                ),
+                "Make that edit in Word (Open in Word), where their change can be accepted or rejected first.",
+            ),
+            AppError::EditorSaveNotWord => Entry::new(
+                "app/editor-save-not-word",
+                "The editor handed back something that is not a Word document, so nothing was saved.",
+                "Save again; if it happens again, close the document and open it again.",
             ),
             AppError::NoLastAnswer(name) => Entry::new(
                 "app/no-last-answer",
@@ -1148,7 +1191,7 @@ pub mod folders;
 pub use folders::Folder;
 pub mod modules;
 pub mod working;
-pub use working::{Backup, WorkingDocument};
+pub use working::{Backup, Keep, WorkingDocument};
 mod sharing;
 pub use sharing::Sharing;
 mod sources;

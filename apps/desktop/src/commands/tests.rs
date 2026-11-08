@@ -1230,3 +1230,95 @@ async fn a_file_from_elsewhere_is_copied_in_only_on_a_yes_and_a_new_one_is_made_
         None
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_working_document_opens_with_its_stamp_saves_into_itself_and_a_change_outside_is_asked_about()
+ {
+    use crate::pickers::{BackupAnswer, testing::FakePickers};
+    let (t, core) = core("cmd-save");
+    let folder = demo_in(&t, "reply");
+    let p = new_project(&core, "Reply".into(), folder.clone())
+        .await
+        .expect("made");
+    let file = PathBuf::from(&folder)
+        .canonicalize()
+        .expect("absolute")
+        .join("05-fit-out-handover.docx");
+    choose_working_document(
+        &core,
+        Arc::new(FakePickers {
+            word_file: Some(file.clone()),
+            backup: BackupAnswer::Have,
+            ..FakePickers::default()
+        }),
+        p.id.clone(),
+    )
+    .await
+    .expect("chosen");
+    let opened = open_working_document(&core, p.id.clone())
+        .await
+        .expect("opened");
+    assert_eq!(opened.name, "05-fit-out-handover.docx");
+    assert_eq!(
+        working_document_stamp(&core, p.id.clone())
+            .await
+            .expect("stamp"),
+        opened.stamp
+    );
+
+    let edited = std::fs::read(Path::new(&demo_folder()).join("09-steering-group-minutes.docx"))
+        .expect("other");
+    let saved = save_working_document(
+        &core,
+        p.id.clone(),
+        edited.clone(),
+        opened.stamp.clone(),
+        None,
+    )
+    .await
+    .expect("saved");
+    assert_eq!(std::fs::read(&file).expect("read"), edited, "into itself");
+    assert_eq!(saved.kept, None);
+
+    // Saved again from the old stamp: the file changed since, so the person is asked.
+    let refused = save_working_document(
+        &core,
+        p.id.clone(),
+        opened.bytes.clone(),
+        opened.stamp.clone(),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.problem, "app/changed-outside");
+    let mine = save_working_document(
+        &core,
+        p.id.clone(),
+        opened.bytes.clone(),
+        opened.stamp,
+        Some(cc_ipc::KeepView::Mine),
+    )
+    .await
+    .expect("kept mine");
+    assert!(
+        mine.kept
+            .expect("a copy")
+            .starts_with("05-fit-out-handover (changed outside 20")
+    );
+    assert_eq!(std::fs::read(&file).expect("read"), opened.bytes);
+
+    let asked = Arc::new(FakePickers {
+        unsaved: cc_ipc::UnsavedAnswer::DontSave,
+        ..FakePickers::default()
+    });
+    assert_eq!(
+        ask_unsaved(asked.clone(), "Response.docx".into())
+            .await
+            .expect("asked"),
+        cc_ipc::UnsavedAnswer::DontSave
+    );
+    assert_eq!(
+        *asked.asked.lock().expect("lock"),
+        vec!["Save changes to Response.docx?".to_string()]
+    );
+}

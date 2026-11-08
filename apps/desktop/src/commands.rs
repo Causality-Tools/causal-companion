@@ -469,6 +469,87 @@ pub async fn create_working_document(
     .await
 }
 
+/// The Working Document opened for the editor: its bytes, their stamp and its claims (S163).
+pub async fn open_working_document(
+    core: &Core,
+    project: String,
+) -> Result<cc_ipc::OpenedDocumentView, Failure> {
+    core.read(move |reader| {
+        let store = reader.open_project(&project).map_err(fail)?;
+        let opened = cc_app::working::open_in(&store).map_err(fail)?;
+        Ok(cc_ipc::OpenedDocumentView {
+            name: opened.document.name(),
+            claims: word_claims(&opened.bytes),
+            problem: opened.document.problem,
+            bytes: opened.bytes,
+            stamp: opened.stamp,
+        })
+    })
+    .await
+}
+
+/// The stamp of the Working Document as it is on disk, to notice a change made outside the app.
+pub async fn working_document_stamp(core: &Core, project: String) -> Result<String, Failure> {
+    core.read(move |reader| {
+        let store = reader.open_project(&project).map_err(fail)?;
+        cc_app::working::stamp_in(&store).map_err(fail)
+    })
+    .await
+}
+
+/// Saves the editor's bytes into the Working Document itself (S163): through a temporary file moved
+/// into place, refused when the file changed outside since `stamp` until the person says whose edits to
+/// `keep`; its claims read again.
+pub async fn save_working_document(
+    core: &Core,
+    project: String,
+    bytes: Vec<u8>,
+    stamp: String,
+    keep: Option<cc_ipc::KeepView>,
+) -> Result<cc_ipc::SavedDocumentView, Failure> {
+    core.read(move |reader| {
+        let store = reader.open_project(&project).map_err(fail)?;
+        let keep = keep.map(|k| match k {
+            cc_ipc::KeepView::Mine => cc_app::Keep::Mine,
+            cc_ipc::KeepView::Theirs => cc_app::Keep::Theirs,
+        });
+        let saved = cc_app::working::save_in(&store, &bytes, &stamp, keep).map_err(fail)?;
+        let now = match keep {
+            Some(cc_app::Keep::Theirs) => cc_app::working::open_in(&store)
+                .map(|o| o.bytes)
+                .unwrap_or_default(),
+            _ => bytes,
+        };
+        Ok(cc_ipc::SavedDocumentView {
+            stamp: saved.stamp,
+            claims: word_claims(&now),
+            kept: saved.kept.map(|k| crate::pickers::name_of(&k)),
+        })
+    })
+    .await
+}
+
+/// Where the Working Document is, for opening it in Word.
+pub async fn working_document_file(core: &Core, project: String) -> Result<PathBuf, Failure> {
+    core.read(move |reader| {
+        let store = reader.open_project(&project).map_err(fail)?;
+        cc_app::working::working_document(&store)
+            .map_err(fail)?
+            .map(|d| d.path)
+            .ok_or_else(|| fail(AppError::NoWorkingDocument))
+    })
+    .await
+}
+
+/// "Save changes to <name>?", asked in the system's dialog before the window leaves a document with
+/// unsaved edits (S163).
+pub async fn ask_unsaved(
+    pickers: Arc<dyn crate::pickers::Pickers>,
+    name: String,
+) -> Result<cc_ipc::UnsavedAnswer, Failure> {
+    dialog(pickers, move |p| p.unsaved(&name)).await
+}
+
 /// Clears the Working Document; the file is left as it is.
 pub async fn clear_working_document(core: &Core, project: String) -> Result<(), Failure> {
     core.read(move |reader| {
@@ -1522,24 +1603,9 @@ fn word_claims(bytes: &[u8]) -> Vec<cc_ipc::ClaimStateView> {
         .unwrap_or_default()
 }
 
-/// The other parties' tracked changes, by kind, author and words, that an edit made in the app changed:
-/// the editor writes such an edit into their change, under their name (S084).
+/// The other parties' tracked changes an edit made in the app changed, by the first one's author (S084).
 pub fn their_changes_edited(before: &[u8], after: &[u8]) -> Option<String> {
-    let changes = |b: &[u8]| -> Vec<(cc_office::MarkupKind, Option<String>, String)> {
-        cc_office::read_markup(b)
-            .map(|m| {
-                m.items
-                    .into_iter()
-                    .filter(|i| i.kind != cc_office::MarkupKind::Comment)
-                    .map(|i| (i.kind, i.author, i.text))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let (was, now) = (changes(before), changes(after));
-    was.iter()
-        .find(|c| !now.contains(c))
-        .map(|(_, author, _)| author.clone().unwrap_or_else(|| "another party".into()))
+    cc_app::working::their_changes_edited(before, after)
 }
 
 /// Saves the editor's bytes as a new version beside the original (S090), refusing one whose edit falls
