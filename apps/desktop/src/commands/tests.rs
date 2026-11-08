@@ -9,7 +9,7 @@ use cc_egress::testing::{ChatScript, StubServer};
 use cc_graph::{NewEdge, NewEvidence, NewNode, Reason};
 use cc_keychain::MockKeychain;
 use cc_store::testing::TempDir;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 fn demo_folder() -> String {
@@ -1017,4 +1017,77 @@ async fn a_projects_folders_are_listed_with_the_working_folder_and_changed_from_
         .expect("removed");
     assert_eq!(now.len(), 1);
     assert_eq!(now[0].name, "company");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn add_a_folder_opens_the_dialog_from_the_core_and_cancel_changes_nothing() {
+    use crate::pickers::testing::FakePickers;
+    let (t, core) = core("cmd-pick");
+    let p = new_project(&core, "Reply".into(), demo_in(&t, "reply"))
+        .await
+        .expect("made");
+    let cancel = Arc::new(FakePickers::default());
+    let same = add_folder(&core, cancel, p.id.clone())
+        .await
+        .expect("cancel");
+    assert_eq!(same.len(), 1, "Cancel changes nothing");
+
+    let company = demo_in(&t, "company");
+    let chosen = Arc::new(FakePickers {
+        folder: Some(PathBuf::from(&company)),
+        ..FakePickers::default()
+    });
+    let now = add_folder(&core, chosen.clone(), p.id.clone())
+        .await
+        .expect("added");
+    assert_eq!(now[1].name, "company");
+    let again = add_folder(&core, chosen, p.id.clone()).await.unwrap_err();
+    assert!(
+        again.message.starts_with("The project already reads"),
+        "{}",
+        again.message
+    );
+
+    let picked = pick_folder(Arc::new(FakePickers {
+        folder: Some(PathBuf::from(&company)),
+        ..FakePickers::default()
+    }))
+    .await
+    .expect("picked")
+    .expect("a folder");
+    assert_eq!(
+        (picked.name.as_str(), picked.path.as_str()),
+        ("company", company.as_str())
+    );
+    assert_eq!(
+        pick_folder(Arc::new(FakePickers::default()))
+            .await
+            .expect("cancel"),
+        None
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn folders_dropped_in_are_added_and_a_file_dropped_is_refused_saying_so() {
+    let (t, core) = core("cmd-drop");
+    let p = new_project(&core, "Reply".into(), demo_in(&t, "reply"))
+        .await
+        .expect("made");
+    let company = PathBuf::from(demo_in(&t, "company"));
+    let file = company.join("01-exhibition-plan.md");
+    let drops = crate::pickers::Drops::default();
+    let id = drops.keep(vec![company.clone(), file.clone()]);
+    let added = add_dropped(&core, &drops, p.id.clone(), id)
+        .await
+        .expect("added");
+    assert_eq!(added.folders.len(), 2);
+    assert_eq!(added.refused.len(), 1);
+    assert_eq!(
+        added.refused[0].message,
+        format!("{} is a file, not a folder.", file.display())
+    );
+    let gone = add_dropped(&core, &drops, p.id.clone(), id)
+        .await
+        .unwrap_err();
+    assert_eq!(gone.problem, "desktop/drop-gone", "a drop is added once");
 }

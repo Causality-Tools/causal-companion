@@ -17,6 +17,7 @@ vi.mock("../bindings", () => ({
     drawOn: vi.fn(),
     drawOnWarning: vi.fn(),
   },
+  events: { foldersDropped: { listen: vi.fn(() => Promise.resolve(() => undefined)) } },
 }));
 
 const open: ProjectSummary = {

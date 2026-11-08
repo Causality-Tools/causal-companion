@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { commands, type Failure, type FolderView, type ProjectSummary, type SourceView } from "../bindings";
+import { commands, events, type Failure, type FolderView, type ProjectSummary, type SourceView } from "../bindings";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 
 /**
- * A project's sources (S157, S160): its folders, the Working Folder marked, each other one with Make it the
- * Working Folder and Remove; then the projects it draws on, each with Remove, and Add a project…. A Private
+ * A project's sources (S157, S160, S161): its folders, the Working Folder marked, each other one with Make it the
+ * Working Folder and Remove, and Add a folder…, which the core opens in the system's own dialog; folders dragged in
+ * from the Finder are added too. Then the projects it draws on, each with Remove, and Add a project…. A Private
  * project added to one that is not Private is added only after the core's words say what changes.
  */
 export function Sources({ project, projects }: { project: ProjectSummary; projects: ProjectSummary[] }) {
@@ -13,6 +14,7 @@ export function Sources({ project, projects }: { project: ProjectSummary; projec
   const [folders, setFolders] = useState<FolderView[] | null>(null);
   const [pending, setPending] = useState<{ other: string; words: string } | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
+  const [refused, setRefused] = useState<Failure[]>([]);
 
   useEffect(() => {
     commands
@@ -32,6 +34,36 @@ export function Sources({ project, projects }: { project: ProjectSummary; projec
       .drawOn(project.id, other, on)
       .then((r) => (r.status === "ok" ? setSources(r.data) : setFailure(r.error)))
       .catch((e: unknown) => setFailure(notAnswering("The change could not be saved; nothing changed", e)));
+  };
+
+  // Folders dragged in from the Finder: the core holds the drop and adds it here (S161).
+  useEffect(() => {
+    let gone = false;
+    const stop = events.foldersDropped.listen((e) => {
+      if (gone) return;
+      setFailure(null);
+      commands
+        .addDropped(project.id, e.payload.id)
+        .then((r) => {
+          if (r.status !== "ok") return setFailure(r.error);
+          setFolders(r.data.folders);
+          setRefused(r.data.refused);
+        })
+        .catch((err: unknown) => setFailure(notAnswering("The folders could not be added; nothing changed", err)));
+    });
+    return () => {
+      gone = true;
+      void stop.then((unlisten) => unlisten()).catch(() => undefined);
+    };
+  }, [project.id]);
+
+  const addFolder = () => {
+    setFailure(null);
+    setRefused([]);
+    commands
+      .addFolder(project.id)
+      .then((r) => (r.status === "ok" ? setFolders(r.data) : setFailure(r.error)))
+      .catch((e: unknown) => setFailure(notAnswering("The folder could not be added; nothing changed", e)));
   };
 
   const changeFolder = (path: string, working: boolean) => {
@@ -80,6 +112,15 @@ export function Sources({ project, projects }: { project: ProjectSummary; projec
           </li>
         ))}
       </ul>
+      <p>
+        <button type="button" onClick={addFolder}>
+          Add a folder…
+        </button>{" "}
+        <span className="muted">or drag folders in from the Finder</span>
+      </p>
+      {refused.map((r) => (
+        <FailureNotice key={r.message} failure={r} />
+      ))}
       <p className="muted">From other projects, read as they stand and never mapped again:</p>
       {sources && sources.length === 0 ? <p className="muted">None yet.</p> : null}
       <ul className="source-list">

@@ -6,6 +6,7 @@ pub mod checks;
 pub mod commands;
 pub mod core;
 pub mod jobs;
+pub mod pickers;
 #[cfg(test)]
 mod testing;
 
@@ -129,6 +130,68 @@ async fn change_folder(
     core: tauri::State<'_, core::Core>,
 ) -> Result<Vec<cc_ipc::FolderView>, Failure> {
     commands::change_folder(&core, project, path, working).await
+}
+
+/// The system's dialogs, through Tauri's official dialog plugin (S161).
+struct TauriPickers(tauri::AppHandle);
+
+impl pickers::Pickers for TauriPickers {
+    fn folder(&self, title: &str) -> Option<std::path::PathBuf> {
+        use tauri_plugin_dialog::DialogExt;
+        self.0
+            .dialog()
+            .file()
+            .set_title(title)
+            .blocking_pick_folder()
+            .and_then(|p| p.into_path().ok())
+    }
+
+    fn word_file(&self, title: &str, at: &std::path::Path) -> Option<std::path::PathBuf> {
+        use tauri_plugin_dialog::DialogExt;
+        self.0
+            .dialog()
+            .file()
+            .set_title(title)
+            .set_directory(at)
+            .add_filter("Word document", &["docx"])
+            .blocking_pick_file()
+            .and_then(|p| p.into_path().ok())
+    }
+}
+
+/// The dialogs the commands open, as the app holds them.
+type SharedPickers = Arc<dyn pickers::Pickers>;
+
+/// "Add a folder…": the system's folder dialog; the folder chosen is added. Cancel changes nothing.
+#[tauri::command]
+#[specta::specta]
+async fn add_folder(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+    pickers: tauri::State<'_, SharedPickers>,
+) -> Result<Vec<cc_ipc::FolderView>, Failure> {
+    commands::add_folder(&core, pickers.inner().clone(), project).await
+}
+
+/// The folders of drop `id`, dragged in from the Finder, added to the project.
+#[tauri::command]
+#[specta::specta]
+async fn add_dropped(
+    project: String,
+    id: u32,
+    core: tauri::State<'_, core::Core>,
+    drops: tauri::State<'_, Arc<pickers::Drops>>,
+) -> Result<cc_ipc::AddedFolders, Failure> {
+    commands::add_dropped(&core, &drops, project, id).await
+}
+
+/// A folder chosen in the system's dialog for a project not made yet; none on Cancel.
+#[tauri::command]
+#[specta::specta]
+async fn pick_folder(
+    pickers: tauri::State<'_, SharedPickers>,
+) -> Result<Option<cc_ipc::PickedFolder>, Failure> {
+    commands::pick_folder(pickers.inner().clone()).await
 }
 
 /// What drawing on another project would change, said before it is added.
@@ -567,6 +630,15 @@ fn open_data(app: &tauri::AppHandle) -> (core::Core, DataRoot) {
     (core, named)
 }
 
+/// Folders and files dropped from the Finder onto the window, held by the core as drop `id` (S161): the
+/// window says where they go with `add_dropped`, naming them only by their names.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct FoldersDropped {
+    pub id: u32,
+    pub names: Vec<String>,
+}
+
 /// Sent once the app's window is ready.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
 pub struct Ready {
@@ -588,6 +660,9 @@ pub fn ipc() -> Builder<tauri::Wry> {
             project_sources,
             project_folders,
             change_folder,
+            add_folder,
+            add_dropped,
+            pick_folder,
             draw_on_warning,
             draw_on,
             cache_settings,
@@ -621,7 +696,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             cancel_ask,
             last_answer
         ])
-        .events(collect_events![Ready])
+        .events(collect_events![Ready, FoldersDropped])
         // The views' types, exported ahead of the commands that will carry them (Phase 2), so the
         // window can be built against them now.
         .typ::<cc_ipc::ProjectSummary>()
@@ -635,6 +710,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
         .typ::<cc_ipc::EditorSettingsView>()
         .typ::<cc_ipc::CacheSettingsView>()
         .typ::<cc_ipc::SourceView>()
+        .typ::<cc_ipc::FolderView>()
         .typ::<cc_ipc::ProjectCacheView>()
 }
 
@@ -720,13 +796,17 @@ pub fn is_own_origin_in(url: &str, dev: bool) -> bool {
 pub fn run() {
     let ipc = ipc();
     let editor = SharedEditorSettings::default();
+    let drops = Arc::new(pickers::Drops::default());
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(Arc::new(jobs::Jobs::default()))
+        .manage(drops.clone())
         .manage(Arc::new(asking::Asks::default()))
         .manage(editor.clone())
         .invoke_handler(ipc.invoke_handler())
         .setup(move |app| {
             ipc.mount_events(app);
+            app.manage::<SharedPickers>(Arc::new(TauriPickers(app.handle().clone())));
             let (core, root) = open_data(app.handle());
             app.manage(core);
             app.manage(root);
@@ -760,6 +840,21 @@ pub fn run() {
                     }
                 })
                 .build()?;
+            // A drop from the Finder reaches the core through the shell's own event, with its paths (S161).
+            let handle = app.handle().clone();
+            if let Some(window) = app.get_webview_window("main") {
+                window.on_window_event(move |event| {
+                    if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
+                        paths, ..
+                    }) = event
+                        && !paths.is_empty()
+                    {
+                        let names = paths.iter().map(|p| pickers::name_of(p)).collect();
+                        let id = drops.keep(paths.clone());
+                        let _ = FoldersDropped { id, names }.emit(&handle);
+                    }
+                });
+            }
             Ok(())
         })
         .run(tauri::generate_context!())

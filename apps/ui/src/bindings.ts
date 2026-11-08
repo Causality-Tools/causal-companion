@@ -31,6 +31,12 @@ export const commands = {
 	projectFolders: (project: string) => typedError<FolderView[], Failure>(__TAURI_INVOKE("project_folders", { project })),
 	/**  Removes one of a project's folders, or with `working` makes it the Working Folder; returns them. */
 	changeFolder: (project: string, path: string, working: boolean) => typedError<FolderView[], Failure>(__TAURI_INVOKE("change_folder", { project, path, working })),
+	/**  "Add a folder…": the system's folder dialog; the folder chosen is added. Cancel changes nothing. */
+	addFolder: (project: string) => typedError<FolderView[], Failure>(__TAURI_INVOKE("add_folder", { project })),
+	/**  The folders of drop `id`, dragged in from the Finder, added to the project. */
+	addDropped: (project: string, id: number) => typedError<AddedFolders, Failure>(__TAURI_INVOKE("add_dropped", { project, id })),
+	/**  A folder chosen in the system's dialog for a project not made yet; none on Cancel. */
+	pickFolder: () => typedError<PickedFolder | null, Failure>(__TAURI_INVOKE("pick_folder")),
 	/**  What drawing on another project would change, said before it is added. */
 	drawOnWarning: (project: string, other: string) => typedError<string | null, Failure>(__TAURI_INVOKE("draw_on_warning", { project, other })),
 	/**  Makes a project draw on another, or stop; returns its sources. */
@@ -114,10 +120,20 @@ export const commands = {
 
 /** Events */
 export const events = {
+	foldersDropped: makeEvent<FoldersDropped, FoldersDropped>("folders-dropped"),
 	ready: makeEvent<Ready, Ready>("ready"),
 };
 
 /* Types */
+/**
+ *  Folders added from the Finder's drop (S161): the project's folders after, and each one refused, in
+ *  the core's words (a file where folders go, a folder already read).
+ */
+export type AddedFolders = {
+	folders: FolderView[],
+	refused: Failure[],
+};
+
 /**  An answer as the thread shows it. */
 export type AnswerView = AnswerView_Serialize | AnswerView_Deserialize;
 
@@ -425,6 +441,15 @@ export type FolderView = {
 	words: string,
 };
 
+/**
+ *  Folders and files dropped from the Finder onto the window, held by the core as drop `id` (S161): the
+ *  window says where they go with `add_dropped`, naming them only by their names.
+ */
+export type FoldersDropped = {
+	id: number,
+	names: string[],
+};
+
 /**  An edge in a slice of the graph. Every edge carries its reason. */
 export type GraphEdgeView = GraphEdgeView_Serialize | GraphEdgeView_Deserialize;
 
@@ -665,6 +690,13 @@ export type PageMark = {
 	number: number,
 	start: number,
 	end: number,
+};
+
+/**  A folder the person chose in the system's dialog, before the project it is for is made (S161). */
+export type PickedFolder = {
+	/**  Its full path, handed back to the core as it was given, never typed. */
+	path: string,
+	name: string,
 };
 
 /**  One role a model can be pinned to, in words, and whether it is pinned to it now. */

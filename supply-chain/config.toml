@@ -1155,6 +1155,14 @@ criteria = "safe-to-deploy"
 version = "0.13.5"
 criteria = "safe-to-deploy"
 
+[[exemptions.rfd]]
+version = "0.17.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.rfd]]
+version = "0.17.2"
+criteria = "safe-to-deploy"
+
 [[exemptions.ring]]
 version = "0.17.14"
 criteria = "safe-to-deploy"
@@ -1445,6 +1453,18 @@ criteria = "safe-to-deploy"
 
 [[exemptions.tauri-macros]]
 version = "2.7.4"
+criteria = "safe-to-deploy"
+
+[[exemptions.tauri-plugin]]
+version = "2.7.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.tauri-plugin-dialog]]
+version = "2.8.4"
+criteria = "safe-to-deploy"
+
+[[exemptions.tauri-plugin-fs]]
+version = "2.7.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.tauri-runtime]]

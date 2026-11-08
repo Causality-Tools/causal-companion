@@ -140,6 +140,24 @@ pub struct FolderView {
     pub words: String,
 }
 
+/// Folders added from the Finder's drop (S161): the project's folders after, and each one refused, in
+/// the core's words (a file where folders go, a folder already read).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AddedFolders {
+    pub folders: Vec<FolderView>,
+    pub refused: Vec<Failure>,
+}
+
+/// A folder the person chose in the system's dialog, before the project it is for is made (S161).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PickedFolder {
+    /// Its full path, handed back to the core as it was given, never typed.
+    pub path: String,
+    pub name: String,
+}
+
 /// The saved model replies, as Settings › Model hosts shows them (S153).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

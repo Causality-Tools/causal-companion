@@ -36,6 +36,9 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+# The system's own folder, file and message dialogs (S161, ADR 0084), used from the core only: the window
+# is granted none of its commands.
+tauri-plugin-dialog = "2.8"
 tauri-specta = { version = "=2.0.0-rc.26", features = ["derive", "typescript"] }
 specta-typescript = "0.0.13"
 specta.workspace = true

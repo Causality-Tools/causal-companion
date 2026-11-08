@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { commands, type FolderView, type ProjectSummary_Serialize as ProjectSummary, type SourceView } from "../bindings";
+import { commands, events, type FolderView, type ProjectSummary_Serialize as ProjectSummary, type SourceView } from "../bindings";
 import { NewProject } from "./NewProject";
 import { Sources } from "./Sources";
 
@@ -12,7 +12,11 @@ vi.mock("../bindings", () => ({
     drawOn: vi.fn(),
     drawOnWarning: vi.fn(),
     newProject: vi.fn(),
+    pickFolder: vi.fn(),
+    addFolder: vi.fn(),
+    addDropped: vi.fn(),
   },
+  events: { foldersDropped: { listen: vi.fn(() => Promise.resolve(() => undefined)) } },
 }));
 
 const reply: ProjectSummary = { id: "t", name: "Harbour reply", folder: "/replys/harbour", documents: 34, mapped: true, private: false };
@@ -84,7 +88,9 @@ describe("a new project drawing on others", () => {
     render(<NewProject projects={[company, other]} onCreated={onCreated} onCancel={vi.fn()} />);
     const form = screen.getByRole("form", { name: "New project" });
     fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Harbour reply" } });
-    fireEvent.change(within(form).getByLabelText("Folder"), { target: { value: "/replys/harbour" } });
+    vi.mocked(commands.pickFolder).mockResolvedValue({ status: "ok", data: { path: "/replys/harbour", name: "harbour" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Choose a folder…" }));
+    expect(await within(form).findByText("harbour")).toBeTruthy();
     expect(within(form).getByText("Private · 412 documents · mapped 3 Nov 2026")).toBeTruthy();
     fireEvent.click(within(form).getByLabelText(/^Company project/));
     expect(within(form).getByText(/^Company project is Private\. Answers in Harbour reply that use it become Private too/)).toBeTruthy();
@@ -115,5 +121,44 @@ describe("a new project drawing on others", () => {
     render(<Sources project={reply} projects={[reply, company, other]} />);
     fireEvent.click(await screen.findByRole("button", { name: "Remove company" }));
     expect(await screen.findByText("/company is not one of the project's folders.")).toBeTruthy();
+  });
+
+  it("adds a folder chosen in the system's dialog, and one dragged in, saying what was refused", async () => {
+    let drop: ((e: { payload: { id: number; names: string[] } }) => void) | null = null;
+    vi.mocked(events.foldersDropped.listen).mockImplementation((cb) => {
+      drop = cb as unknown as typeof drop;
+      return Promise.resolve(() => undefined);
+    });
+    vi.mocked(commands.addFolder).mockResolvedValue({ status: "ok", data: [replyFolder, companyFolder] });
+    render(<Sources project={reply} projects={[reply, company, other]} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add a folder…" }));
+    await waitFor(() => expect(commands.addFolder).toHaveBeenCalledWith("t"));
+    expect(await screen.findByText("company")).toBeTruthy();
+
+    vi.mocked(commands.addDropped).mockResolvedValue({
+      status: "ok",
+      data: {
+        folders: [replyFolder, companyFolder, { ...companyFolder, path: "/archive", name: "archive" }],
+        refused: [{ problem: "app/not-a-folder", message: "/notes.md is a file, not a folder.", nextStep: "Choose the folder that holds it instead." }],
+      },
+    });
+    await waitFor(() => expect(drop).not.toBeNull());
+    act(() => drop?.({ payload: { id: 4, names: ["archive", "notes.md"] } }));
+    await waitFor(() => expect(commands.addDropped).toHaveBeenCalledWith("t", 4));
+    expect(await screen.findByText("archive")).toBeTruthy();
+    expect(await screen.findByText("/notes.md is a file, not a folder.")).toBeTruthy();
+  });
+});
+
+describe("the new project form", () => {
+  it("takes no typed path: its folder is chosen in the system's dialog, and Cancel there changes nothing", async () => {
+    vi.mocked(commands.pickFolder).mockResolvedValue({ status: "ok", data: null });
+    render(<NewProject projects={[]} onCreated={vi.fn()} onCancel={vi.fn()} />);
+    const form = screen.getByRole("form", { name: "New project" });
+    expect(within(form).getAllByRole("textbox")).toHaveLength(1);
+    fireEvent.click(within(form).getByRole("button", { name: "Choose a folder…" }));
+    await waitFor(() => expect(commands.pickFolder).toHaveBeenCalled());
+    expect(within(form).getByText("none chosen yet")).toBeTruthy();
+    expect((within(form).getByRole("button", { name: "Make the project" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

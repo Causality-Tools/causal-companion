@@ -11,6 +11,9 @@ const FORBIDDEN = [
   [/\blocalStorage\b|\bsessionStorage\b|\bindexedDB\b|\bdocument\.cookie\b/, "stores data: only view state lives in the window"],
   [/\beval\s*\(|\bnew Function\b/, "evaluates code"],
   [/dangerouslySetInnerHTML|\.innerHTML\b|\.outerHTML\b/, "writes raw HTML"],
+  // Folders and files are chosen in the system's own dialog or dragged in, never typed (S161, ADR 0084).
+  [/placeholder=["'{`]+\s*(\/|~\/|[A-Za-z]:\\)/, "takes a typed path: folders and files are chosen in the system's dialog"],
+  [/<input[^>]*\b(name|id|aria-label|placeholder)=["'][^"']*\b(path|folder|file)\b/i, "takes a typed path: folders and files are chosen in the system's dialog"],
 ];
 const ALLOWED_IMPORTS = [/^\.\.?\//, /^react$/, /^react\/jsx-runtime$/, /^react-dom(\/client)?$/];
 // Named exceptions (ADR 0027), each vetted and named here one by one: packages that only compute what a view

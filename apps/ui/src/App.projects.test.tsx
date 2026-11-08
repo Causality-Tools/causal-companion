@@ -10,6 +10,7 @@ vi.mock("./bindings", () => ({
     checkDataFolder: vi.fn(),
     listProjects: vi.fn(),
     newProject: vi.fn(),
+    pickFolder: vi.fn(() => Promise.resolve({ status: "ok", data: { path: "/Users/someone/demo-folder", name: "demo-folder" } })),
     cacheSettings: vi.fn(() => Promise.resolve({ status: "ok", data: { lifeDays: 60, replies: 0, words: "0 replies · 0.0 MB" } })),
     projectCache: vi.fn(() => Promise.resolve({ status: "ok", data: { replies: 0, words: "0 replies · 0.0 MB" } })),
     clearCache: vi.fn(),
@@ -79,9 +80,11 @@ describe("projects in the window", () => {
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "New project" }));
     const form = screen.getByRole("form", { name: "New project" });
-    expect(within(form).getByText("Type the folder's full path. Choosing it in a dialog comes later.")).toBeTruthy();
+    expect(within(form).queryByRole("textbox", { name: /folder/i })).toBeNull();
+    expect((within(form).getByRole("button", { name: "Make the project" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Demo" } });
-    fireEvent.change(within(form).getByLabelText("Folder"), { target: { value: "/Users/someone/demo-folder" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Choose a folder…" }));
+    expect(await within(form).findByText("demo-folder")).toBeTruthy();
     fireEvent.submit(form);
     expect(commands.newProject).toHaveBeenCalledWith("Demo", "/Users/someone/demo-folder", false, []);
     expect(within(form).getByText(/^Shared, as every project is unless you make it Private/)).toBeTruthy();
@@ -105,7 +108,8 @@ describe("projects in the window", () => {
     fireEvent.click(await screen.findByRole("button", { name: "New project" }));
     const form = screen.getByRole("form", { name: "New project" });
     fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Demo" } });
-    fireEvent.change(within(form).getByLabelText("Folder"), { target: { value: "/Users/someone/demo-folder" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Choose a folder…" }));
+    expect(await within(form).findByText("demo-folder")).toBeTruthy();
     fireEvent.click(within(form).getByLabelText("Private"));
     expect(within(form).getByText(/^Kept apart: only this computer and the hosts you trust with Private read it/)).toBeTruthy();
     fireEvent.submit(form);
@@ -128,7 +132,8 @@ describe("projects in the window", () => {
     fireEvent.click(await screen.findByRole("button", { name: "New project" }));
     const form = screen.getByRole("form", { name: "New project" });
     fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Lost" } });
-    fireEvent.change(within(form).getByLabelText("Folder"), { target: { value: "/nowhere" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Choose a folder…" }));
+    await within(form).findByText("demo-folder");
     fireEvent.submit(form);
     expect((await within(form).findByRole("alert")).textContent).toContain("There is no folder at /nowhere.");
   });

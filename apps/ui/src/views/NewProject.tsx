@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { commands, type Failure, type ProjectSummary } from "../bindings";
+import { commands, type Failure, type PickedFolder, type ProjectSummary } from "../bindings";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 
@@ -12,9 +12,9 @@ function state(p: ProjectSummary): string {
 }
 
 /**
- * The new project form: a name and a folder's full path, whether it is Private, and the person's other projects it
- * may also draw on (S157). The core checks the name and folder and says what is wrong. Ticking a Private project
- * for a project that is not Private says first what that changes.
+ * The new project form: a name, its folder chosen in the system's own dialog (S161), whether it is Private, and the
+ * person's other projects it may also draw on (S157). The core checks the name and folder and says what is wrong.
+ * Ticking a Private project for a project that is not Private says first what that changes.
  */
 export function NewProject({
   projects = [],
@@ -26,7 +26,7 @@ export function NewProject({
   onCancel: () => void;
 }) {
   const [name, setName] = useState("");
-  const [folder, setFolder] = useState("");
+  const [folder, setFolder] = useState<PickedFolder | null>(null);
   const [isPrivate, setPrivate] = useState(false);
   const [drawOn, setDrawOn] = useState<string[]>([]);
   // A Private project ticked for a project that is not Private, waiting for the person's yes.
@@ -40,12 +40,21 @@ export function NewProject({
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
 
+  const choose = () => {
+    setFailure(null);
+    commands
+      .pickFolder()
+      .then((r) => (r.status !== "ok" ? setFailure(r.error) : r.data ? setFolder(r.data) : undefined))
+      .catch((err: unknown) => setFailure(notAnswering("The folder dialog could not be opened", err)));
+  };
+
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    if (!folder) return;
     setBusy(true);
     setFailure(null);
     commands
-      .newProject(name, folder, isPrivate, drawOn)
+      .newProject(name, folder.path, isPrivate, drawOn)
       .then((r) => (r.status === "ok" ? onCreated(r.data) : setFailure(r.error)))
       .catch((err: unknown) => setFailure(notAnswering("The project could not be made", err)))
       .finally(() => setBusy(false));
@@ -57,11 +66,12 @@ export function NewProject({
         Name
         <input value={name} onChange={(e) => setName(e.target.value)} required />
       </label>
-      <label>
-        Folder
-        <input value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="/Users/you/Documents/a-folder" required />
-      </label>
-      <p className="muted">Type the folder's full path. Choosing it in a dialog comes later.</p>
+      <p>
+        Folder: {folder ? <span title={folder.path}>{folder.name}</span> : <span className="muted">none chosen yet</span>}{" "}
+        <button type="button" onClick={choose}>
+          {folder ? "Choose another…" : "Choose a folder…"}
+        </button>
+      </p>
       <label className="check">
         <input type="checkbox" checked={isPrivate} onChange={(e) => setPrivate(e.target.checked)} />
         Private
@@ -107,7 +117,7 @@ export function NewProject({
       ) : null}
       {failure ? <FailureNotice failure={failure} /> : null}
       <div className="form-buttons">
-        <button type="submit" disabled={busy}>
+        <button type="submit" disabled={busy || !folder} title={folder ? undefined : "Choose its folder first"}>
           {busy ? "Making it…" : "Make the project"}
         </button>
         <button type="button" onClick={onCancel}>

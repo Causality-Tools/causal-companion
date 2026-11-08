@@ -38,6 +38,10 @@ pub enum CommandError {
     EditInTheirChange(String),
     /// Word did not open the file.
     NotOpenedInWord(String),
+    /// The system's dialog could not be shown.
+    DialogFailed,
+    /// A drop the window named was replaced by a later one, or already added.
+    DropGone,
 }
 
 impl Catalogued for CommandError {
@@ -47,6 +51,16 @@ impl Catalogued for CommandError {
                 "desktop/no-such-project",
                 "That project is not in your list any more.",
                 "Choose another project, or make a new one.",
+            ),
+            CommandError::DialogFailed => Entry::new(
+                "desktop/dialog-failed",
+                "The system's dialog could not be shown, so nothing was chosen.",
+                "Try again; if it happens again, restart the app.",
+            ),
+            CommandError::DropGone => Entry::new(
+                "desktop/drop-gone",
+                "Those folders were dropped before a later drop, so they were not added.",
+                "Drag them in again.",
             ),
             CommandError::NoSuchPage(path) => Entry::new(
                 "desktop/no-such-page",
@@ -265,6 +279,67 @@ pub async fn project_folders(
 ) -> Result<Vec<cc_ipc::FolderView>, Failure> {
     core.read(move |reader| folder_views(reader, &project))
         .await
+}
+
+/// Adds `path` to `project` on the reader, beside any long job.
+fn add_path(reader: &Reader, project: &str, path: &std::path::Path) -> Result<(), Failure> {
+    let store = reader.open_project(project).map_err(fail)?;
+    cc_app::folders::add_in(reader.person(), project, &store, path, false).map_err(fail)?;
+    Ok(())
+}
+
+/// "Add a folder…": the system's folder dialog, opened by the core; the folder chosen is added to the
+/// project (S161). Cancel changes nothing. Returns its folders.
+pub async fn add_folder(
+    core: &Core,
+    pickers: Arc<dyn crate::pickers::Pickers>,
+    project: String,
+) -> Result<Vec<cc_ipc::FolderView>, Failure> {
+    let chosen = tokio::task::spawn_blocking(move || pickers.folder("Add a folder"))
+        .await
+        .map_err(|_| fail(CommandError::DialogFailed))?;
+    core.read(move |reader| {
+        if let Some(path) = chosen {
+            add_path(reader, &project, &path)?;
+        }
+        folder_views(reader, &project)
+    })
+    .await
+}
+
+/// The folders dropped from the Finder as drop `id`, added to `project`; each one refused (a file, a
+/// folder already read) is said, and the rest are added (S161).
+pub async fn add_dropped(
+    core: &Core,
+    drops: &crate::pickers::Drops,
+    project: String,
+    id: u32,
+) -> Result<cc_ipc::AddedFolders, Failure> {
+    let paths = drops.take(id).ok_or_else(|| fail(CommandError::DropGone))?;
+    core.read(move |reader| {
+        let refused = paths
+            .iter()
+            .filter_map(|p| add_path(reader, &project, p).err())
+            .collect();
+        Ok(cc_ipc::AddedFolders {
+            folders: folder_views(reader, &project)?,
+            refused,
+        })
+    })
+    .await
+}
+
+/// A folder chosen in the system's dialog for a project not made yet; `None` on Cancel (S161).
+pub async fn pick_folder(
+    pickers: Arc<dyn crate::pickers::Pickers>,
+) -> Result<Option<cc_ipc::PickedFolder>, Failure> {
+    let chosen = tokio::task::spawn_blocking(move || pickers.folder("Choose the project's folder"))
+        .await
+        .map_err(|_| fail(CommandError::DialogFailed))?;
+    Ok(chosen.map(|p| cc_ipc::PickedFolder {
+        name: crate::pickers::name_of(&p),
+        path: p.display().to_string(),
+    }))
 }
 
 /// Removes one of a project's folders, named by the path the core gave the window, or makes it the
