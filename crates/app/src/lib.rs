@@ -415,6 +415,31 @@ pub struct App {
     approvals: std::sync::Arc<std::sync::Mutex<cc_approvals::Approvals>>,
     /// The in-app embedding model, loaded the first time meaning is needed (S044).
     embedder: Embedding,
+    /// Every model call's complete reply, kept so the same call is never made twice (S153).
+    cache: cc_models::ResponseCache,
+}
+
+/// Marks a project Shared or Private over `person`, and moves its saved replies with `cache`: into its
+/// own file when it becomes Private, back to the shared cache when it becomes Shared (ADR 0082). For a
+/// caller holding the person's file but not the app, such as the window's reader.
+pub fn apply_sharing(
+    person: &PersonStore,
+    cache: &cc_models::ResponseCache,
+    id: &str,
+    sharing: Sharing,
+) -> Result<cc_models::CacheMoved> {
+    let was = person
+        .projects()?
+        .into_iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| cc_store::StoreError::NoSuchProject(id.to_string()))?
+        .private;
+    person.set_private(id, sharing.is_private())?;
+    Ok(match (was, sharing.is_private()) {
+        (false, true) => cache.make_private(id)?,
+        (true, false) => cache.make_shared(id)?,
+        _ => cc_models::CacheMoved::default(),
+    })
 }
 
 /// The app's one embedding model, shared by mapping and every run's searches.
@@ -458,6 +483,7 @@ impl App {
         let log = OutboundLog::new(sink, log_key(keys.data_key.as_bytes()));
         let gateway = Gateway::new(EgressConfig::default(), log)?;
         let approval_key = cc_approvals::SigningKey::new(*Key::generate().as_bytes());
+        let cache = cc_models::ResponseCache::open(person.reopen()?, holder)?;
         Ok(Self {
             dir,
             person,
@@ -467,7 +493,13 @@ impl App {
                 approval_key,
             ))),
             embedder: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            cache,
         })
+    }
+
+    /// The response cache: every model call's complete reply, in the project's file or the person's.
+    pub fn cache(&self) -> &cc_models::ResponseCache {
+        &self.cache
     }
 
     /// The person's yes to one call in one run, signed for [`cc_approvals::LIFETIME_MILLIS`]: what an
@@ -504,7 +536,7 @@ impl App {
 
     /// The host registry, with every saved host allowed in the gateway.
     pub fn hosts(&self) -> Result<Hosts<'_>> {
-        Ok(Hosts::open(&self.person, self.gateway.clone())?)
+        Ok(Hosts::open(&self.person, self.gateway.clone())?.with_cache(self.cache.clone()))
     }
 
     /// Each saved host's state now (S141): its id, address and state, read side by side. A host not
@@ -743,9 +775,18 @@ impl App {
         Sharing::of(project.private).level()
     }
 
-    /// Marks a project Shared or Private. [`Sharing::change_words`] says what changes, before.
-    pub fn set_sharing(&self, id: &str, sharing: Sharing) -> Result<()> {
-        Ok(self.person.set_private(id, sharing.is_private())?)
+    /// Marks a project Shared or Private, moving its saved replies to where they now belong.
+    /// [`Sharing::change_words`] says what changes, before.
+    pub fn set_sharing(&self, id: &str, sharing: Sharing) -> Result<cc_models::CacheMoved> {
+        apply_sharing(&self.person, &self.cache, id, sharing)
+    }
+
+    /// Deletes a project: its file, scratch folder and key, and the shared cache's entries only it
+    /// used (ADR 0082).
+    pub fn delete_project(&self, id: &str) -> Result<()> {
+        self.person.delete_project(id)?;
+        self.cache.forget_project(id)?;
+        Ok(())
     }
 
     /// Makes a project over a folder, Shared or Private. The folder must exist; its full path is kept

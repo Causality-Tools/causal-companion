@@ -57,6 +57,22 @@ describe("the chat thread", () => {
     expect(screen.queryByText(/Done/)).toBeNull();
   });
 
+  it("says a step whose reply came from the cache was answered from it, with no tokens streamed", () => {
+    const frames: TurnFrame[] = [
+      { kind: "stepStarted", step: 1, words: "Planning", role: "planner", model: "qwen3.8:27b", host: "studio.local:11434" },
+      { kind: "token", effect: 1, text: "{\"plan\": []}" },
+      { kind: "fromCache", effect: 1 },
+      { kind: "stepStarted", step: 2, words: "Reading 4 documents in full", role: "part reader" },
+      { kind: "token", effect: 2, text: "a" },
+    ];
+    render(<StepList frames={frames} />);
+    const cached = screen.getByText("Planning").closest("li") as HTMLElement;
+    expect(within(cached).getByText("answered from the cache")).toBeTruthy();
+    expect(within(cached).getByText("By the planner · qwen3.8:27b on studio.local:11434")).toBeTruthy();
+    const asked = screen.getByText("Reading 4 documents in full").closest("li") as HTMLElement;
+    expect(within(asked).queryByText("answered from the cache")).toBeNull();
+  });
+
   it("keeps a step's words on their own, with its details behind a separate control", () => {
     const { container } = render(<StepList frames={midwayFrames} />);
     const words = [...container.querySelectorAll(".step-words")].map((w) => w.textContent);

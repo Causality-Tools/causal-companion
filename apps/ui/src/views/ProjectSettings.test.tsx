@@ -10,6 +10,8 @@ vi.mock("../bindings", () => ({
   commands: {
     sharingWords: vi.fn(),
     setSharing: vi.fn(),
+    projectCache: vi.fn(),
+    clearCache: vi.fn(),
   },
 }));
 
@@ -28,6 +30,10 @@ describe("a project's settings", () => {
   beforeEach(() => {
     vi.mocked(commands.sharingWords).mockReset();
     vi.mocked(commands.setSharing).mockReset();
+    vi.mocked(commands.projectCache).mockResolvedValue({
+      status: "ok",
+      data: { replies: 3, words: "3 replies · under 0.1 MB, in your shared saved replies: a call another project already made is never made again." },
+    });
   });
 
   it("says what making it Private changes before saving, and saves only on a yes", async () => {
@@ -95,5 +101,17 @@ describe("a project's settings", () => {
       ),
     ).toBeTruthy();
     expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it("shows the project's saved replies and clears them only on a yes", async () => {
+    vi.mocked(commands.clearCache).mockResolvedValue({ status: "ok", data: "Removed 3 saved replies: those in its own file and those only it used." });
+    render(<ProjectSettings project={open} onSaved={vi.fn()} />);
+    expect(await screen.findByText(/^3 replies · under 0\.1 MB, in your shared saved replies/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Clear…" }));
+    expect(screen.getByText("Clear the saved replies of Open? Its calls will be asked of their hosts again.")).toBeTruthy();
+    expect(commands.clearCache).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Clear them" }));
+    expect(await screen.findByText("Removed 3 saved replies: those in its own file and those only it used.")).toBeTruthy();
+    expect(commands.clearCache).toHaveBeenCalledWith("p1");
   });
 });

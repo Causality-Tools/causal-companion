@@ -110,6 +110,26 @@ pub struct SavedWordView {
     pub claims: Vec<ClaimStateView>,
 }
 
+/// The saved model replies, as Settings › Model hosts shows them (S153).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheSettingsView {
+    /// How long each saved reply is kept, in days.
+    pub life_days: u32,
+    pub replies: u32,
+    /// "4,812 replies · 38.4 MB".
+    pub words: String,
+}
+
+/// One project's saved replies, as its settings show them (S153).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectCacheView {
+    pub replies: u32,
+    /// How many, their size and where they are kept, in the person's words.
+    pub words: String,
+}
+
 /// The Word editor's two settings (ADR 0080): pictures in documents, on by default; HarfBuzz text
 /// shaping, off by default. A change applies when the window reloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -320,6 +340,9 @@ pub enum TurnFrame {
     },
     #[serde(rename_all = "camelCase")]
     Verified { verification: VerificationView },
+    /// The step's model call was answered from the response cache: no model ran (S153).
+    #[serde(rename_all = "camelCase")]
+    FromCache { effect: u32 },
     #[serde(rename_all = "camelCase")]
     Outcome { ending: Ending, words: String },
 }

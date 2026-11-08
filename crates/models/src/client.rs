@@ -3,12 +3,13 @@
 //! is Ollama's alone (pulls, System One's `/v1/systemone`, native tool calls) asks for the Ollama
 //! client by name.
 
+use crate::cache::{Caching, CallKey, ResponseCache};
 use crate::{
     ChatReply, ChatRequest, ChatStream, HostConfig, ModelDetails, ModelsError, OllamaClient,
     OpenAiClient, StructuredReply,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// What serves at a host's address.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,7 +93,115 @@ impl ModelClient {
         }
     }
 
+    /// The same client, its calls answered from `cache` where they can be (S153).
+    pub fn with_cache(mut self, cache: ResponseCache) -> Self {
+        self.caching_mut().cache = Some(cache);
+        self
+    }
+
+    /// The same client, its calls kept under `role` (a role's key, such as `planner`), so an
+    /// evaluation can ask that role again while the rest are answered from the cache.
+    pub fn for_role(mut self, role: impl Into<String>) -> Self {
+        self.caching_mut().role = role.into();
+        self
+    }
+
+    /// The same client, its calls keyed by the model's digest as its host gives it.
+    pub fn with_digest(mut self, digest: impl Into<String>) -> Self {
+        let digest = digest.into();
+        self.caching_mut().digest = (!digest.trim().is_empty()).then_some(digest);
+        self
+    }
+
+    /// The same client, its calls made for material at `level`: a Private call is kept in its
+    /// project's own file, any other in the shared cache (ADR 0082).
+    pub fn at_level(mut self, level: crate::Sensitivity) -> Self {
+        self.caching_mut().private = level == crate::Sensitivity::Private;
+        self
+    }
+
+    /// The same client, asking its host every time: for a call whose timing is what is measured.
+    pub fn uncached(mut self) -> Self {
+        self.caching_mut().cache = None;
+        self
+    }
+
+    fn caching(&self) -> &Caching {
+        match self {
+            ModelClient::Ollama(c) => c.caching(),
+            ModelClient::OpenAi(c) => c.caching(),
+        }
+    }
+
+    fn caching_mut(&mut self) -> &mut Caching {
+        match self {
+            ModelClient::Ollama(c) => c.caching_mut(),
+            ModelClient::OpenAi(c) => c.caching_mut(),
+        }
+    }
+
+    fn project(&self) -> Option<&str> {
+        match self {
+            ModelClient::Ollama(c) => c.project(),
+            ModelClient::OpenAi(c) => c.project(),
+        }
+    }
+
+    /// The body this client sends for `req`.
+    fn sent_body(&self, req: &ChatRequest) -> Value {
+        match self {
+            ModelClient::Ollama(_) => OllamaClient::sent_body(req),
+            ModelClient::OpenAi(c) => c.sent_body(req),
+        }
+    }
+
+    /// The cache and this call's key, when the client has a cache.
+    fn cached(
+        &self,
+        call: &'static str,
+        body: &Value,
+        model: &str,
+    ) -> Option<(ResponseCache, String)> {
+        let caching = self.caching();
+        let cache = caching.cache.clone()?;
+        let key = CallKey {
+            call,
+            host_kind: self.kind().key(),
+            address: &self.host().base_url,
+            model,
+            digest: caching.digest.as_deref(),
+            request: body,
+        }
+        .hash();
+        Some((cache, key))
+    }
+
+    /// A streamed chat. With a cache, a call made before is replayed from it, marked as answered from
+    /// the cache; a new call's reply is kept once it ends whole.
     pub async fn chat(&self, req: &ChatRequest) -> Result<ChatStream, ModelsError> {
+        let Some((cache, key)) = self.cached("chat", &self.sent_body(req), &req.model) else {
+            return self.chat_uncached(req).await;
+        };
+        let (project, role) = (
+            self.project().map(str::to_string),
+            self.caching().role.clone(),
+        );
+        let private = self.caching().private;
+        if let Some(v) = cache.get(project.as_deref(), private, &role, &key)
+            && let Ok(reply) = serde_json::from_value::<ChatReply>(v)
+        {
+            return Ok(ChatStream::replay(reply));
+        }
+        cache.asked();
+        let stream = self.chat_uncached(req).await?;
+        Ok(stream.keeping(move |reply| {
+            if let Ok(v) = serde_json::to_value(reply) {
+                cache.put(project.as_deref(), private, &role, &key, &v);
+            }
+        }))
+    }
+
+    async fn chat_uncached(&self, req: &ChatRequest) -> Result<ChatStream, ModelsError> {
         match self {
             ModelClient::Ollama(c) => c.chat(req).await,
             ModelClient::OpenAi(c) => c.chat(req).await,
@@ -103,7 +212,45 @@ impl ModelClient {
         self.chat(req).await?.reply().await
     }
 
+    /// A chat whose answer must fit `schema`. With a cache, it is kept whole once its answer fits:
+    /// an answer that never fits is not kept, so the call is asked again next time.
     pub async fn chat_json(
+        &self,
+        req: &ChatRequest,
+        schema: &Value,
+    ) -> Result<StructuredReply, ModelsError> {
+        let sent = ChatRequest {
+            format: Some(schema.clone()),
+            ..req.clone()
+        };
+        let Some((cache, key)) = self.cached("structured", &self.sent_body(&sent), &req.model)
+        else {
+            return self.chat_json_uncached(req, schema).await;
+        };
+        let (project, role) = (self.project(), self.caching().role.as_str());
+        let private = self.caching().private;
+        if let Some(v) = cache.get(project, private, role, &key)
+            && let Ok(mut reply) = serde_json::from_value::<ChatReply>(v["reply"].clone())
+        {
+            reply.usage.cached = true;
+            reply.usage.total_ms = 0;
+            reply.usage.load_ms = 0;
+            return Ok(StructuredReply {
+                value: v["value"].clone(),
+                reply,
+                retried: v["retried"] == true,
+            });
+        }
+        cache.asked();
+        let answer = self.chat_json_uncached(req, schema).await?;
+        if let Ok(reply) = serde_json::to_value(&answer.reply) {
+            let kept = json!({"value": answer.value, "reply": reply, "retried": answer.retried});
+            cache.put(project, private, role, &key, &kept);
+        }
+        Ok(answer)
+    }
+
+    async fn chat_json_uncached(
         &self,
         req: &ChatRequest,
         schema: &Value,

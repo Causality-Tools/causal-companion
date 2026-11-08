@@ -396,16 +396,22 @@ impl App {
                 Err(_) => continue,
             };
             {
-                let abilities = views
+                let view = views
                     .iter()
                     .filter(|v| v.id == config.id)
                     .flat_map(|v| v.models.iter())
-                    .find(|m| m.name == model)
-                    .and_then(|m| m.abilities.clone());
+                    .find(|m| m.name == model);
+                let abilities = view.and_then(|m| m.abilities.clone());
+                // Each role's calls are kept under its key and the model's digest (S153).
+                let digest = view.map(|m| m.digest.clone()).unwrap_or_default();
                 routes.insert(
                     role,
                     Routed {
-                        client: hosts.client_for(&config.id, &model)?,
+                        client: hosts
+                            .client_for(&config.id, &model)?
+                            .for_role(role.key())
+                            .with_digest(digest)
+                            .at_level(level),
                         host: config.id.clone(),
                         address: address_of(&config.base_url),
                         model,
@@ -428,11 +434,15 @@ impl App {
                 v.models
                     .iter()
                     .find(|m| is_system_one(&m.name))
-                    .map(|m| (v.id.clone(), m.name.clone()))
+                    .map(|m| (v.id.clone(), m.name.clone(), m.digest.clone()))
             });
-        if let Some((host, model)) = found {
+        if let Some((host, model, digest)) = found {
             system_one = Some(Routed {
-                client: hosts.client(&host)?,
+                client: hosts
+                    .client(&host)?
+                    .for_role(cc_models::SYSTEM_ONE_ROLE)
+                    .with_digest(digest)
+                    .at_level(level),
                 address: address_of(&hosts.config(&host)?.base_url),
                 host,
                 model,
@@ -464,14 +474,19 @@ impl App {
         // The extractor's work spreads across every other allowed host whose model fits it.
         let mut spread = Vec::new();
         for (config, model) in pool.spread_for(Role::Extractor, level).into_iter().skip(1) {
-            let abilities = views
+            let view = views
                 .iter()
                 .filter(|v| v.id == config.id)
                 .flat_map(|v| v.models.iter())
-                .find(|m| m.name == model)
-                .and_then(|m| m.abilities.clone());
+                .find(|m| m.name == model);
+            let abilities = view.and_then(|m| m.abilities.clone());
+            let digest = view.map(|m| m.digest.clone()).unwrap_or_default();
             spread.push(Routed {
-                client: hosts.client_for(&config.id, &model)?,
+                client: hosts
+                    .client_for(&config.id, &model)?
+                    .for_role(Role::Extractor.key())
+                    .with_digest(digest)
+                    .at_level(level),
                 host: config.id.clone(),
                 address: address_of(&config.base_url),
                 model,
@@ -2057,6 +2072,7 @@ impl Performer for AppPerformer {
                         calls: 1,
                         tokens: u64::from(usage.tokens_in) + u64::from(usage.tokens_out),
                         millis: usage.total_ms,
+                        cached: u32::from(usage.cached),
                     };
                 }
             }

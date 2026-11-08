@@ -45,6 +45,7 @@ fn reply(id: EffectId, text: &str) -> EffectResult {
                 calls: 1,
                 tokens: 500,
                 millis: 1200,
+                cached: 0,
             },
         },
     }

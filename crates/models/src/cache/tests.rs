@@ -1,0 +1,583 @@
+//! The response cache against the stub Ollama, over real encrypted files (S153).
+
+use super::*;
+use crate::{ChatFrame, ChatMessage, ChatRequest, HostConfig, ModelClient, OllamaClient};
+use crate::{DecisionModel, OllamaSystemOne, Question};
+use cc_catalogue::Catalogued;
+use cc_egress::testing::{ChatScript, StubServer};
+use cc_egress::{EgressConfig, Gateway, Mode, OutboundLog};
+use cc_store::testing::TempDir;
+use cc_store::{DataDir, Key};
+use futures_util::StreamExt;
+use std::collections::BTreeMap;
+
+struct Setup {
+    _dir: TempDir,
+    data: DataDir,
+    key: Key,
+    person: PersonStore,
+    stub: StubServer,
+    cache: ResponseCache,
+    client: ModelClient,
+}
+
+const SALT: [u8; 32] = [7; 32];
+
+async fn setup() -> Setup {
+    let dir = TempDir::new("response-cache").unwrap();
+    let data = DataDir::new(dir.path().join("data"));
+    let key = Key::generate();
+    let person = PersonStore::open(&data, &key, &SALT).unwrap();
+    let cache = ResponseCache::open(person.reopen().unwrap(), "a test").unwrap();
+    let stub = StubServer::ollama("stub:1b").await.unwrap();
+    let (log, _) = OutboundLog::memory();
+    let gw = Gateway::new(
+        EgressConfig {
+            mode: Mode::Standard,
+            model_hosts: vec![stub.host_port()],
+        },
+        log,
+    )
+    .unwrap();
+    let host = HostConfig {
+        id: "stub".into(),
+        base_url: stub.url(),
+        trusted_for_private: true,
+        api_key: None,
+    };
+    let client = ModelClient::Ollama(OllamaClient::new(gw, host))
+        .with_cache(cache.clone())
+        .for_role("planner")
+        .with_digest("sha256:0123456789abcdef");
+    Setup {
+        _dir: dir,
+        data,
+        key,
+        person,
+        stub,
+        cache,
+        client,
+    }
+}
+
+fn request(prompt: &str) -> ChatRequest {
+    ChatRequest {
+        model: "stub:1b".into(),
+        system: Some("Answer briefly.".into()),
+        messages: vec![ChatMessage::user(prompt)],
+        format: None,
+        think: true,
+        num_ctx: 8192,
+    }
+}
+
+fn chats(stub: &StubServer) -> usize {
+    stub.requests()
+        .iter()
+        .filter(|r| r.path == "/api/chat")
+        .count()
+}
+
+fn rows(db: cc_store::Db<'_>) -> i64 {
+    db.rows("SELECT count(*) FROM response_cache", &[]).unwrap()[0]
+        .int(0)
+        .unwrap()
+}
+
+/// The entries in the shared cache.
+fn shared(person: &PersonStore) -> i64 {
+    rows(person.open_shared(SHARED_FILE).unwrap().db())
+}
+
+#[tokio::test]
+async fn a_call_made_again_is_answered_from_the_cache_with_no_call_and_says_so() {
+    let s = setup().await;
+    s.stub
+        .script_chat(ChatScript::answer("It was the supplier.").with_thinking("Let me see."));
+    let first = s.client.chat_reply(&request("Who?")).await.unwrap();
+    assert!(!first.usage.cached);
+    assert_eq!(chats(&s.stub), 1);
+
+    let mut stream = s.client.chat(&request("Who?")).await.unwrap();
+    let mut frames = Vec::new();
+    while let Some(f) = stream.next().await {
+        frames.push(f.unwrap());
+    }
+    assert_eq!(chats(&s.stub), 1, "no second call");
+    assert_eq!(frames[0], ChatFrame::Thinking("Let me see.".into()));
+    assert_eq!(frames[1], ChatFrame::Token("It was the supplier.".into()));
+    let Some(ChatFrame::Done { text, usage }) = frames.last() else {
+        panic!("no Done frame: {frames:?}");
+    };
+    assert_eq!(text, "It was the supplier.");
+    assert!(usage.cached, "the reply says it came from the cache");
+    assert_eq!(usage.tokens_out, first.usage.tokens_out);
+    assert_eq!(
+        s.cache.counts(),
+        CacheCounts {
+            asked: 1,
+            answered: 1
+        }
+    );
+    assert_eq!(
+        s.cache.counts().words(),
+        "2 model calls: 1 asked of a host, 1 answered from the cache"
+    );
+}
+
+#[tokio::test]
+async fn the_key_is_the_whole_call_its_model_digest_and_host() {
+    let s = setup().await;
+    for _ in 0..5 {
+        s.stub.script_chat(ChatScript::answer("An answer."));
+    }
+    s.client.chat_reply(&request("Who?")).await.unwrap();
+    // Another prompt, thinking off, another context size, another digest: each is a new call.
+    s.client.chat_reply(&request("Why?")).await.unwrap();
+    let mut no_think = request("Who?");
+    no_think.think = false;
+    s.client.chat_reply(&no_think).await.unwrap();
+    let mut smaller = request("Who?");
+    smaller.num_ctx = 4096;
+    s.client.chat_reply(&smaller).await.unwrap();
+    let other_digest = s.client.clone().with_digest("sha256:fedcba");
+    other_digest.chat_reply(&request("Who?")).await.unwrap();
+    assert_eq!(chats(&s.stub), 5);
+    // The role it is kept under is not part of the key: the same call for another role is a hit.
+    s.client
+        .clone()
+        .for_role("checker")
+        .chat_reply(&request("Who?"))
+        .await
+        .unwrap();
+    assert_eq!(chats(&s.stub), 5);
+
+    let a = CallKey {
+        call: "chat",
+        host_kind: "ollama",
+        address: "http://localhost:11434",
+        model: "m",
+        digest: None,
+        request: &json!({"a": 1}),
+    };
+    let b = CallKey {
+        address: "http://10.0.0.2:11434",
+        ..a
+    };
+    let c = CallKey {
+        call: "decision",
+        ..a
+    };
+    let d = CallKey {
+        host_kind: "openai",
+        ..a
+    };
+    assert_eq!(a.hash().len(), 64);
+    assert_ne!(a.hash(), b.hash());
+    assert_ne!(a.hash(), c.hash());
+    assert_ne!(a.hash(), d.hash());
+}
+
+#[tokio::test]
+async fn only_a_complete_reply_is_kept() {
+    let s = setup().await;
+    // An error.
+    s.stub
+        .script_chat(ChatScript::error(500, "the model crashed"));
+    assert!(s.client.chat_reply(&request("Who?")).await.is_err());
+    // A reply cut at its cap, and cut again when asked once more.
+    let cut = r#"{"message":{"role":"assistant","content":"and so on"},"done":true,"done_reason":"length","eval_count":4096}"#;
+    s.stub.script_chat(ChatScript::raw(&[cut]));
+    s.stub.script_chat(ChatScript::raw(&[cut]));
+    let err = s.client.chat_reply(&request("Who?")).await.unwrap_err();
+    assert_eq!(err.entry().problem, "models/reply-cut");
+    // A call given up part way: its stream dropped after its first frame.
+    s.stub
+        .script_chat(ChatScript::answer("It was the supplier."));
+    let mut stream = s.client.chat(&request("Who?")).await.unwrap();
+    stream.next().await.unwrap().unwrap();
+    drop(stream);
+    assert_eq!(shared(&s.person), 0, "nothing kept");
+
+    // So the call is asked again, and kept once it ends whole.
+    s.stub
+        .script_chat(ChatScript::answer("It was the supplier."));
+    let before = chats(&s.stub);
+    s.client.chat_reply(&request("Who?")).await.unwrap();
+    assert_eq!(chats(&s.stub), before + 1);
+    assert_eq!(shared(&s.person), 1);
+}
+
+#[tokio::test]
+async fn a_structured_call_is_kept_once_its_answer_fits() {
+    let s = setup().await;
+    let schema = json!({"type": "object", "required": ["who"],
+        "properties": {"who": {"type": "string"}}});
+    // Two answers that do not fit: the call fails, and nothing is kept.
+    s.stub.script_chat(ChatScript::answer("not json"));
+    s.stub.script_chat(ChatScript::answer("still not json"));
+    assert!(s.client.chat_json(&request("Who?"), &schema).await.is_err());
+    assert_eq!(shared(&s.person), 0);
+
+    // One that fits after the retry is kept whole, retry and all.
+    s.stub.script_chat(ChatScript::answer("not json"));
+    s.stub
+        .script_chat(ChatScript::answer(r#"{"who": "the supplier"}"#));
+    let made = s.client.chat_json(&request("Who?"), &schema).await.unwrap();
+    assert!(made.retried);
+    let n = chats(&s.stub);
+    let again = s.client.chat_json(&request("Who?"), &schema).await.unwrap();
+    assert_eq!(chats(&s.stub), n, "no call");
+    assert_eq!(again.value, json!({"who": "the supplier"}));
+    assert!(again.retried);
+    assert!(again.reply.usage.cached);
+    assert_eq!(shared(&s.person), 1, "kept once, as the structured call");
+}
+
+#[tokio::test]
+async fn a_shared_project_s_calls_are_shared_and_a_private_one_s_kept_in_its_file() {
+    let s = setup().await;
+    let open = s.person.create_project("Open").unwrap();
+    let apart = s.person.create_project_as("Apart", true).unwrap();
+    let for_open = s.client.clone().for_project(Some(open.id.clone()));
+    let for_apart = s
+        .client
+        .clone()
+        .for_project(Some(apart.id.clone()))
+        .at_level(crate::Sensitivity::Private);
+    s.stub
+        .script_chat(ChatScript::answer("For the open project."));
+    s.stub
+        .script_chat(ChatScript::answer("For the private project."));
+    for_open.chat_reply(&request("Who?")).await.unwrap();
+    for_apart.chat_reply(&request("Where?")).await.unwrap();
+    assert_eq!(shared(&s.person), 1, "the Shared project's call, shared");
+    {
+        let store = s.person.open_project(&apart.id, "a test").unwrap();
+        assert_eq!(
+            rows(store.db()),
+            1,
+            "the Private project's call, in its file"
+        );
+        let open_store = s.person.open_project(&open.id, "a test").unwrap();
+        open_store.migrate(MIGRATIONS).unwrap();
+        assert_eq!(rows(open_store.db()), 0);
+    }
+    // Another Shared project, or a call for no project, is answered from the shared entry.
+    let other = s.person.create_project("Other").unwrap();
+    s.client
+        .clone()
+        .for_project(Some(other.id.clone()))
+        .chat_reply(&request("Who?"))
+        .await
+        .unwrap();
+    s.client.chat_reply(&request("Who?")).await.unwrap();
+    // A Private project reads the shared cache too, and never writes to it.
+    for_apart.chat_reply(&request("Who?")).await.unwrap();
+    assert_eq!(chats(&s.stub), 2, "made once, for every project");
+    assert_eq!(shared(&s.person), 1);
+    // The Private project's entry is never answered for a Shared one.
+    s.stub
+        .script_chat(ChatScript::answer("Asked for the open project."));
+    for_open.chat_reply(&request("Where?")).await.unwrap();
+    assert_eq!(chats(&s.stub), 3);
+
+    // Deleting the Private project takes its file; the shared entries it never made stay.
+    s.person.delete_project(&apart.id).unwrap();
+    assert!(
+        !s.data.project_db(&apart.id).exists(),
+        "its calls went with it"
+    );
+    assert_eq!(shared(&s.person), 2);
+}
+
+#[tokio::test]
+async fn deleting_a_project_removes_the_shared_entries_only_it_used() {
+    let s = setup().await;
+    let one = s.person.create_project("One").unwrap();
+    let two = s.person.create_project("Two").unwrap();
+    let for_one = s.client.clone().for_project(Some(one.id.clone()));
+    let for_two = s.client.clone().for_project(Some(two.id.clone()));
+    s.stub.script_chat(ChatScript::answer("Both."));
+    s.stub.script_chat(ChatScript::answer("One alone."));
+    for_one.chat_reply(&request("Both?")).await.unwrap();
+    for_two.chat_reply(&request("Both?")).await.unwrap();
+    for_one.chat_reply(&request("Alone?")).await.unwrap();
+    assert_eq!(shared(&s.person), 2);
+    assert_eq!(s.cache.project_size(&one.id).unwrap().replies, 2);
+    assert_eq!(s.cache.project_size(&two.id).unwrap().replies, 1);
+    assert_eq!(
+        s.cache.forget_project(&one.id).unwrap(),
+        1,
+        "only the one it alone used"
+    );
+    assert_eq!(shared(&s.person), 1);
+    assert_eq!(
+        s.cache.project_size(&two.id).unwrap().replies,
+        1,
+        "two's entry stays"
+    );
+    // Clearing a project's replies does the same.
+    assert_eq!(s.cache.clear(Some(&two.id)).unwrap(), 1);
+    assert_eq!(shared(&s.person), 0);
+}
+
+#[tokio::test]
+async fn marking_a_project_private_moves_its_entries_and_shared_again_moves_them_back() {
+    let s = setup().await;
+    let one = s.person.create_project("One").unwrap();
+    let two = s.person.create_project("Two").unwrap();
+    let for_one = s.client.clone().for_project(Some(one.id.clone()));
+    s.stub.script_chat(ChatScript::answer("Both."));
+    s.stub.script_chat(ChatScript::answer("One alone."));
+    for_one.chat_reply(&request("Both?")).await.unwrap();
+    s.client
+        .clone()
+        .for_project(Some(two.id.clone()))
+        .chat_reply(&request("Both?"))
+        .await
+        .unwrap();
+    for_one.chat_reply(&request("Alone?")).await.unwrap();
+
+    s.person.set_private(&one.id, true).unwrap();
+    let moved = s.cache.make_private(&one.id).unwrap();
+    assert_eq!(
+        moved,
+        CacheMoved {
+            moved: 1,
+            copied: 1
+        }
+    );
+    assert_eq!(shared(&s.person), 1, "the entry two also used stays shared");
+    {
+        let store = s.person.open_project(&one.id, "a test").unwrap();
+        assert_eq!(rows(store.db()), 2, "both in its own file now");
+    }
+    assert_eq!(s.cache.project_size(&one.id).unwrap().replies, 2);
+    // Answered from its own file, with no call.
+    let private_one = for_one.clone().at_level(crate::Sensitivity::Private);
+    private_one.chat_reply(&request("Alone?")).await.unwrap();
+    assert_eq!(chats(&s.stub), 2);
+
+    s.person.set_private(&one.id, false).unwrap();
+    assert_eq!(s.cache.make_shared(&one.id).unwrap().moved, 2);
+    assert_eq!(shared(&s.person), 2);
+    assert_eq!(s.cache.project_size(&one.id).unwrap().replies, 2);
+    let store = s.person.open_project(&one.id, "a test").unwrap();
+    assert_eq!(rows(store.db()), 0, "nothing left in its file");
+}
+
+#[tokio::test]
+async fn an_embedding_is_kept_once_for_every_shared_project() {
+    let s = setup().await;
+    let one = s.person.create_project("One").unwrap();
+    let apart = s.person.create_project_as("Apart", true).unwrap();
+    let v = vec![0.25_f32, -1.5, 3.0];
+    assert_eq!(
+        s.cache.embedding(Some(&one.id), false, "m", "a passage"),
+        None
+    );
+    s.cache
+        .keep_embedding(Some(&one.id), false, "m", "a passage", &v);
+    assert_eq!(
+        s.cache.embedding(None, false, "m", "a passage"),
+        Some(v.clone())
+    );
+    assert_eq!(
+        s.cache.embedding(Some(&apart.id), true, "m", "a passage"),
+        Some(v.clone())
+    );
+    assert_eq!(
+        s.cache.embedding(None, false, "another model", "a passage"),
+        None
+    );
+    // A Private project's embedding stays in its file.
+    s.cache
+        .keep_embedding(Some(&apart.id), true, "m", "private text", &v);
+    assert_eq!(
+        s.cache.embedding(Some(&one.id), false, "m", "private text"),
+        None
+    );
+    assert_eq!(
+        s.cache
+            .embedding(Some(&apart.id), true, "m", "private text"),
+        Some(v)
+    );
+    assert_eq!(shared(&s.person), 1);
+    // Every saved reply, a Private project's file included (once a deadlock: the person's file was
+    // still locked while each Private project's was opened).
+    assert_eq!(s.cache.size().unwrap().replies, 2);
+    assert_eq!(s.cache.project_size(&apart.id).unwrap().replies, 1);
+}
+
+#[test]
+fn sizes_are_said_in_plain_words() {
+    let size = |replies, bytes| CacheSize { replies, bytes };
+    assert_eq!(size(4812, 38_400_000).words(), "4,812 replies · 38.4 MB");
+    assert_eq!(size(1, 2_000).words(), "1 reply · under 0.1 MB");
+    assert_eq!(size(0, 0).words(), "0 replies · 0.0 MB");
+}
+
+#[tokio::test]
+async fn an_entry_lives_its_life_and_the_cache_clears() {
+    let s = setup().await;
+    assert_eq!(s.cache.life_days(), DEFAULT_LIFE_DAYS);
+    assert_eq!(
+        s.cache.set_life_days(0).unwrap_err().entry().message,
+        "Saved model replies cannot be kept for 0 days."
+    );
+    assert!(s.cache.set_life_days(MAX_LIFE_DAYS + 1).is_err());
+    s.cache.set_life_days(7).unwrap();
+    let reopened = ResponseCache::open(s.person.reopen().unwrap(), "a test").unwrap();
+    assert_eq!(reopened.life_days(), 7, "kept in the person's file");
+
+    s.stub.script_chat(ChatScript::answer("Old."));
+    s.stub.script_chat(ChatScript::answer("New."));
+    s.client.chat_reply(&request("Who?")).await.unwrap();
+    // Made eight days ago: past its life, so asked again.
+    s.person
+        .open_shared(SHARED_FILE)
+        .unwrap()
+        .db()
+        .exec(
+            "UPDATE response_cache SET made_at = made_at - ?1",
+            &[Val::Int(8 * DAY_MS)],
+        )
+        .unwrap();
+    let r = s.client.chat_reply(&request("Who?")).await.unwrap();
+    assert_eq!((r.text.as_str(), chats(&s.stub)), ("New.", 2));
+
+    // Clearing one project's leaves the rest; clearing all of it clears every file. A project's call
+    // the no-project call also made stays: it is not the project's alone.
+    let p = s.person.create_project("Cache test").unwrap();
+    let for_p = s.client.clone().for_project(Some(p.id.clone()));
+    for_p.chat_reply(&request("Who?")).await.unwrap();
+    assert_eq!(chats(&s.stub), 2, "answered from the shared entry");
+    s.stub.script_chat(ChatScript::answer("For the project."));
+    for_p.chat_reply(&request("For it?")).await.unwrap();
+    assert_eq!(s.cache.clear(Some(&p.id)).unwrap(), 1, "only its own");
+    assert_eq!(shared(&s.person), 1);
+    s.stub.script_chat(ChatScript::answer("For the project."));
+    for_p.chat_reply(&request("For it?")).await.unwrap();
+    assert_eq!(s.cache.clear(None).unwrap(), 2);
+    assert_eq!(shared(&s.person), 0);
+    let store = s.person.open_project(&p.id, "a test").unwrap();
+    store.migrate(MIGRATIONS).unwrap();
+    assert_eq!(rows(store.db()), 0);
+    let _ = (&s.data, &s.key);
+}
+
+#[tokio::test]
+async fn refreshed_roles_are_asked_again_and_the_rest_answered_from_the_cache() {
+    let s = setup().await;
+    let checker = s.client.clone().for_role("checker");
+    let s1 = s.client.clone().for_role(SYSTEM_ONE_ROLE);
+    s.stub.script_chat(ChatScript::answer("Plan one."));
+    s.stub.script_chat(ChatScript::answer("Checked."));
+    s.stub.script_chat(ChatScript::answer("Decided."));
+    s.client.chat_reply(&request("Plan?")).await.unwrap();
+    checker.chat_reply(&request("Check?")).await.unwrap();
+    s1.chat_reply(&request("Decide?")).await.unwrap();
+    assert_eq!(chats(&s.stub), 3);
+
+    s.cache.refresh(["planner", "checker"]);
+    s.stub.script_chat(ChatScript::answer("Plan two."));
+    s.stub.script_chat(ChatScript::answer("Checked again."));
+    let plan = s.client.chat_reply(&request("Plan?")).await.unwrap();
+    checker.chat_reply(&request("Check?")).await.unwrap();
+    s1.chat_reply(&request("Decide?")).await.unwrap();
+    assert_eq!(plan.text, "Plan two.");
+    assert_eq!(chats(&s.stub), 5, "only the roles under test were asked");
+    // Within the refresh, a reply made since it began is answered from the cache.
+    s.client.chat_reply(&request("Plan?")).await.unwrap();
+    assert_eq!(chats(&s.stub), 5);
+
+    s.cache.end_refresh();
+    let kept = s.client.chat_reply(&request("Plan?")).await.unwrap();
+    assert_eq!((kept.text.as_str(), chats(&s.stub)), ("Plan two.", 5));
+}
+
+#[tokio::test]
+async fn a_cache_that_cannot_be_read_is_passed_over_and_the_person_told_once() {
+    let s = setup().await;
+    // A Private call for a project the person's file does not list: its file cannot be opened.
+    let lost = s
+        .client
+        .clone()
+        .for_project(Some("no-such-project".into()))
+        .at_level(crate::Sensitivity::Private);
+    s.stub.script_chat(ChatScript::answer("Asked anyway."));
+    s.stub.script_chat(ChatScript::answer("Asked anyway."));
+    assert_eq!(
+        lost.chat_reply(&request("Who?")).await.unwrap().text,
+        "Asked anyway."
+    );
+    lost.chat_reply(&request("Who?")).await.unwrap();
+    assert_eq!(chats(&s.stub), 2, "each call went to its host");
+    let told = s.cache.take_problem().unwrap();
+    assert!(
+        told.starts_with("The saved model replies could not be read ("),
+        "{told}"
+    );
+    assert!(told.ends_with("so those calls were asked of their hosts again."));
+    assert_eq!(s.cache.take_problem(), None, "told once");
+}
+
+#[tokio::test]
+async fn a_client_without_its_cache_asks_every_time() {
+    let s = setup().await;
+    let timed = s.client.clone().uncached();
+    s.stub.script_chat(ChatScript::answer("One."));
+    s.stub.script_chat(ChatScript::answer("Two."));
+    timed.chat_reply(&request("Who?")).await.unwrap();
+    timed.chat_reply(&request("Who?")).await.unwrap();
+    assert_eq!(chats(&s.stub), 2);
+    assert_eq!(shared(&s.person), 0);
+}
+
+#[tokio::test]
+async fn a_system_one_decision_is_kept_once_every_question_is_answered() {
+    let s = setup().await;
+    let Some(ollama) = s.client.ollama() else {
+        panic!("an Ollama client");
+    };
+    let s1 = OllamaSystemOne::new(ollama.clone(), "pplx-decider-flash:4b");
+    let qs: BTreeMap<String, Question> = [(
+        "late".to_string(),
+        Question::Noul {
+            instructions: "Was something late?".into(),
+        },
+    )]
+    .into_iter()
+    .collect();
+    let decisions = |stub: &StubServer| {
+        stub.requests()
+            .iter()
+            .filter(|r| r.path == "/v1/systemone")
+            .count()
+    };
+    // An answer with no usable reply to the question is not kept.
+    s.stub
+        .respond_json("/v1/systemone", 200, &json!({"answers": {}}));
+    assert!(s1.decide("The parcel was late.", &qs).await.is_err());
+    s.stub.respond_json(
+        "/v1/systemone",
+        200,
+        &json!({"answers": {"late": {"type": "noul", "noul": 0.9}}}),
+    );
+    s1.decide("The parcel was late.", &qs).await.unwrap();
+    s1.decide("The parcel was late.", &qs).await.unwrap();
+    assert_eq!(
+        decisions(&s.stub),
+        2,
+        "the second decision came from the cache"
+    );
+    let role = s
+        .person
+        .open_shared(SHARED_FILE)
+        .unwrap()
+        .db()
+        .rows("SELECT role FROM response_cache", &[])
+        .unwrap();
+    assert_eq!(role[0].text(0).unwrap(), SYSTEM_ONE_ROLE);
+}

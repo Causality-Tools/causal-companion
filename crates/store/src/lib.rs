@@ -169,6 +169,10 @@ impl DataDir {
     pub fn scratch(&self, id: &str) -> PathBuf {
         self.project_dir(id).join("scratch")
     }
+    /// A file shared by every project, such as the shared cache (`cache.db`).
+    pub fn shared(&self, name: &str) -> PathBuf {
+        self.root.join(format!("{name}.db"))
+    }
     /// In-app model weights, each file named by its SHA-256, shared by every project.
     pub fn models(&self) -> PathBuf {
         self.root.join("models")
@@ -334,6 +338,34 @@ impl PersonStore {
         Db::new(&self.conn)
     }
 
+    /// Opens a file every project shares, such as the shared cache, creating it and its salt on first
+    /// use. It is encrypted under its own key and takes no lock: two processes may hold it at once.
+    pub fn open_shared(&self, name: &str) -> Result<SharedStore> {
+        let salt: Option<Vec<u8>> = self
+            .conn
+            .query_row("SELECT salt FROM shared_file WHERE name = ?", [name], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let salt: [u8; 32] = match salt {
+            Some(s) => s
+                .try_into()
+                .map_err(|_| StoreError::Database("a shared file's salt is damaged".into()))?,
+            None => {
+                let s = keys::random_bytes::<32>();
+                self.conn.execute(
+                    "INSERT INTO shared_file (name, salt) VALUES (?, ?)",
+                    params![name, s.as_slice()],
+                )?;
+                s
+            }
+        };
+        let key = FileKey::derive(&self.data_key, &format!("shared:{name}"), &salt);
+        let conn = open_encrypted(&self.dir.shared(name), &key)?;
+        migrations::run(&conn, &migrations::SHARED)?;
+        Ok(SharedStore { conn })
+    }
+
     /// Runs an owner crate's missing migrations on this file (see [`Migrations`]).
     pub fn migrate(&self, migrations: Migrations) -> Result<()> {
         migrations::run_owner(&self.conn, migrations)
@@ -344,6 +376,23 @@ impl PersonStore {
         Ok(self
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))?)
+    }
+}
+
+/// A file every project shares (the shared cache), open with no lock.
+pub struct SharedStore {
+    conn: Connection,
+}
+
+impl SharedStore {
+    /// The SQL surface over this file, for the crate that owns its tables.
+    pub fn db(&self) -> Db<'_> {
+        Db::new(&self.conn)
+    }
+
+    /// Runs an owner crate's missing migrations on this file.
+    pub fn migrate(&self, migrations: Migrations) -> Result<()> {
+        migrations::run_owner(&self.conn, migrations)
     }
 }
 

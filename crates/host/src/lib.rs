@@ -494,6 +494,11 @@ where
                 done(match performer.model(call, &mut sink).await {
                     Ok(mut reply) => {
                         reply.meter = metered(reply.meter, 1, t0);
+                        if reply.meter.cached > 0
+                            && let Ok(mut f) = frames.lock()
+                        {
+                            (*f)(Frame::FromCache { effect: id });
+                        }
                         EffectResult::Model { id, reply }
                     }
                     Err(failure) => EffectResult::Failed { id, failure },

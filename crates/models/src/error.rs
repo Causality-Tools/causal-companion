@@ -97,6 +97,8 @@ pub enum ModelsError {
     EffortNotTaken { host: String },
     /// An effort asked for by a key no level has.
     NoSuchEffort { key: String },
+    /// A life for the response cache outside 1 to 365 days (S153).
+    CacheLife { days: u32 },
 }
 
 impl From<cc_store::StoreError> for ModelsError {
@@ -284,6 +286,11 @@ impl Catalogued for ModelsError {
                 "models/no-such-effort",
                 format!("No thinking effort is called {key}."),
                 "Choose one of: low, medium, high, xhigh, model (the model's own).",
+            ),
+            Self::CacheLife { days } => Entry::new(
+                "models/cache-life",
+                format!("Saved model replies cannot be kept for {days} days."),
+                "Choose from 1 to 365 days.",
             ),
             Self::NoSuchRole { key } => Entry::new(
                 "models/no-such-role",

@@ -101,6 +101,52 @@ async fn a_project_is_shared_unless_made_private_and_says_what_changes_before_it
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_saved_model_replies_show_their_life_and_size_and_clear() {
+    let (_t, core) = core("cmd-cache");
+    let shared = new_project(&core, "Open".into(), demo_folder())
+        .await
+        .expect("made");
+    let private = new_project_as(&core, "Apart".into(), demo_folder(), true)
+        .await
+        .expect("made");
+    let view = cache_settings(&core).await.expect("settings");
+    assert_eq!((view.life_days, view.replies), (60, 0));
+    assert_eq!(view.words, "0 replies · 0.0 MB");
+    assert_eq!(set_cache_life(&core, 7).await.expect("set").life_days, 7);
+    assert_eq!(cache_settings(&core).await.expect("settings").life_days, 7);
+    assert_eq!(
+        set_cache_life(&core, 0).await.unwrap_err().message,
+        "Saved model replies cannot be kept for 0 days."
+    );
+    let open = project_cache(&core, shared.id.clone())
+        .await
+        .expect("project");
+    assert!(
+        open.words
+            .starts_with("0 replies · 0.0 MB, in your shared saved replies"),
+        "{}",
+        open.words
+    );
+    let apart = project_cache(&core, private.id.clone())
+        .await
+        .expect("project");
+    assert_eq!(
+        apart.words,
+        "0 replies · 0.0 MB, kept in this project's own file; deleted with it."
+    );
+    assert_eq!(
+        clear_cache(&core, None).await.expect("cleared"),
+        "Removed 0 saved replies; each call will be asked of its host again."
+    );
+    assert_eq!(
+        clear_cache(&core, Some(shared.id.clone()))
+            .await
+            .expect("cleared"),
+        "Removed 0 saved replies: those in its own file and those only it used."
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn projects_are_made_over_a_folder_and_listed_with_it() {
     let (_t, core) = core("cmd-projects");
     assert_eq!(list_projects(&core).await.expect("list"), vec![]);

@@ -223,6 +223,10 @@ pub struct Meter {
     pub calls: u32,
     pub tokens: u64,
     pub millis: u64,
+    /// Of `calls`, those answered from the response cache: no model ran, and `tokens` are what the
+    /// call spent when it was made (S153).
+    #[serde(default)]
+    pub cached: u32,
 }
 
 impl Meter {
@@ -230,6 +234,7 @@ impl Meter {
         self.calls = self.calls.saturating_add(other.calls);
         self.tokens = self.tokens.saturating_add(other.tokens);
         self.millis = self.millis.saturating_add(other.millis);
+        self.cached = self.cached.saturating_add(other.cached);
     }
 }
 
@@ -378,6 +383,8 @@ pub enum Frame {
         supported: u32,
         unsupported: u32,
     },
+    /// A model call's reply came from the response cache: no model ran (S153). Sent by the host.
+    FromCache { effect: EffectId },
     /// The run's last frame; sent by the host with the outcome.
     Ended { ending: Ending, words: String },
 }

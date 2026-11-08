@@ -73,6 +73,7 @@ impl Performer for Scripted {
                 calls: 1,
                 tokens: 300,
                 millis: 0,
+                cached: 0,
             },
         })
     }

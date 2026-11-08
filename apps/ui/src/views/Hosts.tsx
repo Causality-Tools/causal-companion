@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { commands, type Failure, type HostStateView, type HostView } from "../bindings";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
+import { SavedReplies } from "./SavedReplies";
 
 /** The catalogue's problem type for plain HTTP off a private network, which needs the person's yes. */
 const PLAIN_HTTP = "models/plain-http-risk";
@@ -291,6 +292,7 @@ export function Hosts() {
           {busy ? "Adding and measuring it…" : "Add host"}
         </button>
       </form>
+      <SavedReplies />
     </section>
   );
 }

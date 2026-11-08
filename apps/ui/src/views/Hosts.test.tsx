@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostView } from "../bindings";
 
-vi.mock("../bindings", () => ({ commands: { hostStates: vi.fn(), stopAllOnHost: vi.fn(), listHosts: vi.fn(), addHost: vi.fn(), setHostTrust: vi.fn(), remeasureHost: vi.fn(), setHostKey: vi.fn(), setRolePin: vi.fn(), clearRolePin: vi.fn(), setModelEffort: vi.fn() } }));
+vi.mock("../bindings", () => ({ commands: { hostStates: vi.fn(), stopAllOnHost: vi.fn(), listHosts: vi.fn(), addHost: vi.fn(), setHostTrust: vi.fn(), remeasureHost: vi.fn(), setHostKey: vi.fn(), setRolePin: vi.fn(), clearRolePin: vi.fn(), setModelEffort: vi.fn(), cacheSettings: vi.fn(), setCacheLife: vi.fn(), clearCache: vi.fn() } }));
 
 import { commands } from "../bindings";
 import { Hosts } from "./Hosts";
@@ -18,6 +18,7 @@ const remote: HostView = {
 };
 
 beforeEach(() => {
+  vi.mocked(commands.cacheSettings).mockResolvedValue({ status: "ok", data: { lifeDays: 60, replies: 0, words: "0 replies · 0.0 MB" } });
   vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [] });
   vi.mocked(commands.hostStates).mockResolvedValue({ status: "ok", data: [] });
 });

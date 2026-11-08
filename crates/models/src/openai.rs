@@ -37,6 +37,7 @@ pub struct OpenAiClient {
     idle: Duration,
     /// Sent as `chat_template_kwargs.reasoning_effort` on a thinking call, when set.
     effort: Option<&'static str>,
+    caching: crate::cache::Caching,
 }
 
 impl OpenAiClient {
@@ -49,7 +50,33 @@ impl OpenAiClient {
             project: None,
             idle: IDLE_TIMEOUT,
             effort: None,
+            caching: crate::cache::Caching::default(),
         }
+    }
+
+    /// How this client's calls are cached.
+    pub(crate) fn caching(&self) -> &crate::cache::Caching {
+        &self.caching
+    }
+
+    pub(crate) fn caching_mut(&mut self) -> &mut crate::cache::Caching {
+        &mut self.caching
+    }
+
+    /// The project its calls are made for, if any.
+    pub(crate) fn project(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
+
+    /// The body this client sends for `req`: [`OpenAiClient::body`] with its thinking effort.
+    pub(crate) fn sent_body(&self, req: &ChatRequest) -> Value {
+        let mut body = Self::body(req);
+        if req.think
+            && let Some(effort) = self.effort
+        {
+            body["chat_template_kwargs"]["reasoning_effort"] = json!(effort);
+        }
+        body
     }
 
     /// The same client, asking its model to think at `effort` on each thinking call.
@@ -197,12 +224,7 @@ impl OpenAiClient {
                 model: req.model.clone(),
             });
         }
-        let mut body = Self::body(req);
-        if req.think
-            && let Some(effort) = self.effort
-        {
-            body["chat_template_kwargs"]["reasoning_effort"] = json!(effort);
-        }
+        let body = self.sent_body(req);
         let started = Instant::now();
         let resp = self.open(&body, &req.model).await?;
         Ok(ChatStream {

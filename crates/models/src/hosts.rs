@@ -3,8 +3,9 @@
 //! gateway, by exact host and port; removing one never touches the models on it.
 
 use crate::{
-    Abilities, ApiKey, Effort, HostConfig, HostKind, ModelClient, ModelsError, OllamaClient,
-    OpenAiClient, Pool, Probe, Role, is_remote_model, normalise_base_url, probe,
+    Abilities, ApiKey, Effort, HostConfig, HostKind, MEASURE_ROLE, ModelClient, ModelsError,
+    OllamaClient, OpenAiClient, Pool, Probe, ResponseCache, Role, is_remote_model,
+    normalise_base_url, probe,
 };
 use cc_egress::{Gateway, HostPort};
 use cc_store::{Migrations, PersonStore, Val};
@@ -157,6 +158,7 @@ fn now_secs() -> i64 {
 pub struct Hosts<'s> {
     store: &'s PersonStore,
     gateway: Gateway,
+    cache: Option<ResponseCache>,
 }
 
 impl<'s> Hosts<'s> {
@@ -164,11 +166,21 @@ impl<'s> Hosts<'s> {
     /// gateway.
     pub fn open(store: &'s PersonStore, gateway: Gateway) -> Result<Self, ModelsError> {
         store.migrate(MIGRATIONS)?;
-        let hosts = Self { store, gateway };
+        let hosts = Self {
+            store,
+            gateway,
+            cache: None,
+        };
         for c in hosts.configs()? {
             hosts.gateway.allow_model_host(c.host_port()?);
         }
         Ok(hosts)
+    }
+
+    /// The same registry, its clients answered from `cache` where they can be (S153).
+    pub fn with_cache(mut self, cache: ResponseCache) -> Self {
+        self.cache = Some(cache);
+        self
     }
 
     /// Every saved host, in the order added.
@@ -358,13 +370,17 @@ impl<'s> Hosts<'s> {
     }
 
     fn client_of(&self, kind: HostKind, config: HostConfig) -> ModelClient {
-        match kind {
+        let client = match kind {
             HostKind::Ollama => {
                 ModelClient::Ollama(OllamaClient::new(self.gateway.clone(), config))
             }
             HostKind::OpenAi => {
                 ModelClient::OpenAi(OpenAiClient::new(self.gateway.clone(), config))
             }
+        };
+        match &self.cache {
+            Some(cache) => client.with_cache(cache.clone()),
+            None => client,
         }
     }
 
@@ -537,7 +553,8 @@ impl<'s> Hosts<'s> {
             model: model.to_string(),
             host: id.to_string(),
         })?;
-        let found = probe(&client, model).await?;
+        let measuring = client.for_role(MEASURE_ROLE).with_digest(digest.clone());
+        let found = probe(&measuring, model).await?;
         let abilities = serde_json::to_string(&found.abilities).unwrap_or_default();
         self.store.db().exec(
             "INSERT OR REPLACE INTO model_measure (host_id, model, digest, ollama_version, abilities, notes, measured_at)

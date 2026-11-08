@@ -196,12 +196,90 @@ pub async fn set_sharing(
             .into_iter()
             .find(|p| p.id == project)
             .ok_or_else(|| fail(CommandError::NoSuchProject(project.clone())))?;
-        reader
-            .person()
-            .set_private(&entry.id, private)
-            .map_err(fail)?;
+        // Its saved replies move with it: into its own file, or back to the shared cache (S153).
+        let cache = reader_cache(reader)?;
+        cc_app::apply_sharing(
+            reader.person(),
+            &cache,
+            &entry.id,
+            cc_app::Sharing::of(private),
+        )
+        .map_err(fail)?;
         entry.private = private;
         summary(reader.open_project(&entry.id), entry)
+    })
+    .await
+}
+
+/// The response cache over the reader's own connection, beside any long job (S153).
+fn reader_cache(reader: &Reader) -> Result<cc_models::ResponseCache, Failure> {
+    let person = reader.person().reopen().map_err(fail)?;
+    cc_models::ResponseCache::open(person, crate::core::HOLDER).map_err(fail)
+}
+
+fn cache_view(cache: &cc_models::ResponseCache) -> Result<cc_ipc::CacheSettingsView, Failure> {
+    let size = cache.size().map_err(fail)?;
+    Ok(cc_ipc::CacheSettingsView {
+        life_days: cache.life_days(),
+        replies: u32::try_from(size.replies).unwrap_or(u32::MAX),
+        words: size.words(),
+    })
+}
+
+/// The saved model replies: how long each is kept, how many and their size (S153).
+pub async fn cache_settings(core: &Core) -> Result<cc_ipc::CacheSettingsView, Failure> {
+    core.read(|reader| cache_view(&reader_cache(reader)?)).await
+}
+
+/// Keeps each saved reply `days` days, 1 to 365.
+pub async fn set_cache_life(core: &Core, days: u32) -> Result<cc_ipc::CacheSettingsView, Failure> {
+    core.read(move |reader| {
+        let cache = reader_cache(reader)?;
+        cache.set_life_days(days).map_err(fail)?;
+        cache_view(&cache)
+    })
+    .await
+}
+
+/// Removes every saved reply, or one project's; says how many went.
+pub async fn clear_cache(core: &Core, project: Option<String>) -> Result<String, Failure> {
+    core.read(move |reader| {
+        let cache = reader_cache(reader)?;
+        let n = cache.clear(project.as_deref()).map_err(fail)?;
+        let replies = if n == 1 {
+            "1 saved reply".to_string()
+        } else {
+            format!("{n} saved replies")
+        };
+        Ok(match project {
+            Some(_) => format!("Removed {replies}: those in its own file and those only it used."),
+            None => format!("Removed {replies}; each call will be asked of its host again."),
+        })
+    })
+    .await
+}
+
+/// One project's saved replies, and where they are kept.
+pub async fn project_cache(
+    core: &Core,
+    project: String,
+) -> Result<cc_ipc::ProjectCacheView, Failure> {
+    core.read(move |reader| {
+        let entry = reader
+            .projects()?
+            .into_iter()
+            .find(|p| p.id == project)
+            .ok_or_else(|| fail(CommandError::NoSuchProject(project.clone())))?;
+        let size = reader_cache(reader)?.project_size(&entry.id).map_err(fail)?;
+        let place = if entry.private {
+            "kept in this project's own file; deleted with it."
+        } else {
+            "in your shared saved replies: a call another project already made is never made again. Deleting this project removes those only it used."
+        };
+        Ok(cc_ipc::ProjectCacheView {
+            replies: u32::try_from(size.replies).unwrap_or(u32::MAX),
+            words: format!("{}, {place}", size.words()),
+        })
     })
     .await
 }

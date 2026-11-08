@@ -8,7 +8,7 @@ export type StepListProps = {
 };
 
 type Row =
-  | { kind: "step"; key: string; words: string; who: string; tokens: number }
+  | { kind: "step"; key: string; words: string; who: string; tokens: number; cached: boolean }
   | { kind: "tool"; key: string; name: string; summary: string }
   | { kind: "approval"; key: string; effect: number; words: string }
   | { kind: "verified"; key: string; verification: VerificationView }
@@ -37,9 +37,16 @@ function rows(frames: TurnFrame[]): Row[] {
   frames.forEach((f, i) => {
     const key = String(i);
     const last = out[out.length - 1];
-    if (f.kind === "stepStarted") out.push({ kind: "step", key, words: f.words, who: who(f.role, f.model, f.host), tokens: 0 });
+    if (f.kind === "stepStarted")
+      out.push({ kind: "step", key, words: f.words, who: who(f.role, f.model, f.host), tokens: 0, cached: false });
     else if (f.kind === "token" && last?.kind === "step") out[out.length - 1] = { ...last, tokens: last.tokens + 1 };
-    else if (f.kind === "token") out.push({ kind: "step", key, words: "Writing", who: "", tokens: 1 });
+    else if (f.kind === "token") out.push({ kind: "step", key, words: "Writing", who: "", tokens: 1, cached: false });
+    else if (f.kind === "fromCache") {
+      // The reply of the step that called the model came from the response cache: no model ran.
+      const at = out.map((r) => r.kind).lastIndexOf("step");
+      const step = out[at];
+      if (step?.kind === "step") out[at] = { ...step, cached: true };
+    }
     else if (f.kind === "toolCall") out.push({ kind: "tool", key, name: f.name, summary: f.summary });
     else if (f.kind === "approvalNeeded") out.push({ kind: "approval", key, effect: f.effect, words: f.words });
     else if (f.kind === "verified") out.push({ kind: "verified", key, verification: f.verification });
@@ -71,10 +78,11 @@ export function StepList({ frames, onApprove, onDeny }: StepListProps) {
           if (r.kind === "step") {
             const running = !outcome && r === current;
             const streamed = r.tokens === 1 ? "1 token streamed" : `${r.tokens} tokens streamed`;
-            const details = [r.who, r.tokens > 0 ? streamed : ""].filter((d) => d !== "");
+            const details = [r.who, r.cached ? "" : r.tokens > 0 ? streamed : ""].filter((d) => d !== "");
             return (
               <li key={r.key} className={running ? "step current" : "step"}>
                 <span className="step-words">{r.words}</span>
+                {r.cached ? <span className="step-cached">answered from the cache</span> : null}
                 {running ? <span className="step-working">working…</span> : null}
                 {details.length > 0 ? (
                   <details className="step-details">

@@ -31,7 +31,17 @@ pub(crate) const PERSON: Kind = Kind {
         // Every project is Shared unless the person marks it Private (S156, ADR 0083): projects made
         // before this step are Shared.
         "ALTER TABLE project ADD COLUMN private INTEGER NOT NULL DEFAULT 0 CHECK (private IN (0, 1));",
+        // A shared file's salt, such as the shared cache's (S153, ADR 0082).
+        "CREATE TABLE shared_file (
+                name TEXT PRIMARY KEY CHECK (length(trim(name)) > 0),
+                salt BLOB NOT NULL CHECK (length(salt) = 32)
+            );",
     ],
+};
+
+/// A shared file's own baseline holds only the owners' ledger, as a project file's does.
+pub(crate) const SHARED: Kind = Kind {
+    steps: &[OWNER_TABLE],
 };
 
 /// A project file's own baseline holds only the owners' ledger: every table in it belongs to an owner

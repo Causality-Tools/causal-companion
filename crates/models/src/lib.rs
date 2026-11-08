@@ -7,6 +7,7 @@
 //!
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Models/Model-Hosts.md.
 
+mod cache;
 mod client;
 mod error;
 mod hosts;
@@ -17,6 +18,11 @@ pub mod schema;
 mod state;
 mod systemone;
 
+pub use cache::{
+    CACHE_VERSION, CacheCounts, CacheMoved, CacheSize, DEFAULT_LIFE_DAYS, EMBEDDING_ROLE,
+    LIFE_SETTING, MAX_LIFE_DAYS, MEASURE_ROLE, MIGRATIONS as CACHE_MIGRATIONS, ResponseCache,
+    SHARED_FILE, SYSTEM_ONE_ROLE,
+};
 pub use client::{HostKind, ModelClient};
 pub use error::ModelsError;
 pub use hosts::{
@@ -257,6 +263,10 @@ pub struct Usage {
     pub tokens_out: u32,
     pub total_ms: u64,
     pub load_ms: u64,
+    /// The reply came from the response cache: no call was made, and the tokens are those the call
+    /// spent when it was made (S153).
+    #[serde(default)]
+    pub cached: bool,
 }
 
 /// One piece of a streamed chat answer.
@@ -272,7 +282,8 @@ pub enum ChatFrame {
 }
 
 /// A whole chat answer.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ChatReply {
     pub text: String,
     pub thinking: String,
@@ -285,6 +296,55 @@ pub struct ChatStream {
 }
 
 impl ChatStream {
+    /// A stream that replays a stored reply: its thinking, its text in one piece, then `Done` marked
+    /// as answered from the cache.
+    pub(crate) fn replay(reply: ChatReply) -> Self {
+        let mut frames = Vec::new();
+        if !reply.thinking.is_empty() {
+            frames.push(Ok(ChatFrame::Thinking(reply.thinking)));
+        }
+        if !reply.text.is_empty() {
+            frames.push(Ok(ChatFrame::Token(reply.text.clone())));
+        }
+        frames.push(Ok(ChatFrame::Done {
+            text: reply.text,
+            usage: Usage {
+                total_ms: 0,
+                load_ms: 0,
+                cached: true,
+                ..reply.usage
+            },
+        }));
+        Self {
+            inner: Box::pin(futures_util::stream::iter(frames)),
+        }
+    }
+
+    /// The same stream, handing its reply to `keep` when it reaches `Done`: a stream that fails, or
+    /// is dropped before its end, hands nothing.
+    pub(crate) fn keeping(self, keep: impl FnOnce(&ChatReply) + Send + 'static) -> Self {
+        let mut thinking = String::new();
+        let mut keep = Some(keep);
+        Self {
+            inner: Box::pin(self.inner.map(move |frame| {
+                match &frame {
+                    Ok(ChatFrame::Thinking(t)) => thinking.push_str(t),
+                    Ok(ChatFrame::Done { text, usage }) => {
+                        if let Some(keep) = keep.take() {
+                            keep(&ChatReply {
+                                text: text.clone(),
+                                thinking: std::mem::take(&mut thinking),
+                                usage: usage.clone(),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+                frame
+            })),
+        }
+    }
+
     /// Reads the stream to its end.
     pub async fn reply(mut self) -> Result<ChatReply, ModelsError> {
         let mut reply = ChatReply::default();
@@ -361,6 +421,7 @@ pub struct OllamaClient {
     project: Option<String>,
     keep_alive: String,
     idle: Duration,
+    caching: cache::Caching,
 }
 
 impl OllamaClient {
@@ -373,7 +434,27 @@ impl OllamaClient {
             project: None,
             keep_alive: DEFAULT_KEEP_ALIVE.to_string(),
             idle: IDLE_TIMEOUT,
+            caching: cache::Caching::default(),
         }
+    }
+
+    /// How this client's calls are cached.
+    pub(crate) fn caching(&self) -> &cache::Caching {
+        &self.caching
+    }
+
+    pub(crate) fn caching_mut(&mut self) -> &mut cache::Caching {
+        &mut self.caching
+    }
+
+    /// The project its calls are made for, if any.
+    pub(crate) fn project(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
+
+    /// The `/api/chat` body this client sends for `req`, less what does not change the reply.
+    pub(crate) fn sent_body(req: &ChatRequest) -> Value {
+        req.body()
     }
 
     /// How long the host keeps the model loaded after each chat (Ollama's `keep_alive`, such as
@@ -793,6 +874,7 @@ impl Parse {
                     tokens_out: f.eval_count,
                     total_ms: f.total_duration / 1_000_000,
                     load_ms: f.load_duration / 1_000_000,
+                    cached: false,
                 },
             });
         }

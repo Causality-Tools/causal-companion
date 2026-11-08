@@ -6,6 +6,7 @@
 //! over 2 to 10 levels. Each answer carries probabilities and a confidence of `1 - H(p) / ln N`,
 //! which says how peaked the answer is, not how often it is right.
 
+use crate::cache::{CallKey, SYSTEM_ONE_ROLE};
 use crate::{ModelsError, OllamaClient};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -176,15 +177,44 @@ impl DecisionModel for OllamaSystemOne {
                 questions.len()
             )));
         }
-        let v = self
-            .client
-            .post("/v1/systemone", self.body(state, questions))
-            .await?;
-        let mut out = Answers::new();
-        for name in questions.keys() {
-            let a = answer(&v["answers"][name])
-                .ok_or_else(|| bad(format!("no usable answer to `{name}`")))?;
-            out.insert(name.clone(), a);
+        let body = self.body(state, questions);
+        let read = |v: &Value| -> Result<Answers, ModelsError> {
+            let mut out = Answers::new();
+            for name in questions.keys() {
+                let a = answer(&v["answers"][name])
+                    .ok_or_else(|| bad(format!("no usable answer to `{name}`")))?;
+                out.insert(name.clone(), a);
+            }
+            Ok(out)
+        };
+        // A decision is kept once every question has a usable answer (S153).
+        let caching = self.client.caching();
+        let cached = caching.cache.clone().map(|cache| {
+            let key = CallKey {
+                call: "decision",
+                host_kind: crate::HostKind::Ollama.key(),
+                address: &self.client.host().base_url,
+                model: &self.model,
+                digest: caching.digest.as_deref(),
+                request: &body,
+            }
+            .hash();
+            (cache, key)
+        });
+        let project = self.client.project();
+        if let Some((cache, key)) = &cached
+            && let Some(v) = cache.get(project, caching.private, SYSTEM_ONE_ROLE, key)
+            && let Ok(out) = read(&v)
+        {
+            return Ok(out);
+        }
+        if let Some((cache, _)) = &cached {
+            cache.asked();
+        }
+        let v = self.client.post("/v1/systemone", body).await?;
+        let out = read(&v)?;
+        if let Some((cache, key)) = &cached {
+            cache.put(project, caching.private, SYSTEM_ONE_ROLE, key, &v);
         }
         Ok(out)
     }

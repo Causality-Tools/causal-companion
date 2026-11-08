@@ -44,19 +44,24 @@ fn request(model: &str, prompt: &str, think: bool) -> ChatRequest {
 
 /// Measures one model on the client's host. Takes a few calls; a model that cannot answer at all
 /// fails the probe with the call's own error.
+///
+/// The structured-output checks are answered from the response cache where the client has one; the
+/// timed calls (loading the model, speed and thinking, parallel slots) always go to the host, since a
+/// reply from the cache has no timing (S153).
 pub async fn probe(client: &ModelClient, model: &str) -> Result<Probe, ModelsError> {
     let mut notes = Vec::new();
     let details = client.show(model).await?;
     let declares = |c: &str| details.capabilities.iter().any(|x| x == c);
+    let timed = client.clone().uncached();
 
     // Load the model (untimed), then time a warm call.
-    client
+    timed
         .chat_reply(&request(model, "Reply with the single word: ready.", false))
         .await?;
     // An OpenAI-compatible server does not declare thinking; asking shows whether it parses it out.
     let think_asked = declares("thinking") || client.kind() == HostKind::OpenAi;
     let started = Instant::now();
-    let mut stream = client
+    let mut stream = timed
         .chat(&request(
             model,
             "In one short sentence: why is the sky blue?",
@@ -108,7 +113,7 @@ pub async fn probe(client: &ModelClient, model: &str) -> Result<Probe, ModelsErr
             false
         }
     };
-    let parallel_slots = parallel_slots(client, model, &mut notes).await;
+    let parallel_slots = parallel_slots(&timed, model, &mut notes).await;
     // Which thinking efforts the server takes, where it says (S134): a level it refuses would fail
     // every call that asks for it.
     let efforts = match client {

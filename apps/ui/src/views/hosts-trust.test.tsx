@@ -7,6 +7,7 @@ vi.mock("../bindings", () => ({
     addHost: vi.fn(),
     setHostTrust: vi.fn(),
     hostStates: vi.fn().mockResolvedValue({ status: "ok", data: [] }),
+    cacheSettings: vi.fn().mockResolvedValue({ status: "ok", data: { lifeDays: 60, replies: 0, words: "0 replies · 0.0 MB" } }),
   },
 }));
 

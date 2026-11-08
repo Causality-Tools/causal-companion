@@ -2,6 +2,7 @@ import { useState } from "react";
 import { commands, type Failure, type ProjectSummary } from "../bindings";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
+import { ProjectSavedReplies } from "./SavedReplies";
 
 /**
  * A project's settings: whether it is Shared (the default) or Private. Choosing the other says, in the core's
@@ -69,6 +70,7 @@ export function ProjectSettings({ project, onSaved }: { project: ProjectSummary;
         </div>
       ) : null}
       {failure ? <FailureNotice failure={failure} /> : null}
+      <ProjectSavedReplies key={String(project.private)} project={project.id} name={project.name} />
     </section>
   );
 }

@@ -1127,7 +1127,10 @@ fn eval_scores_each_run_against_the_key_and_gives_the_spread() {
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
     let lines = json_lines(&r.out);
     let kinds: Vec<&str> = lines.iter().filter_map(|l| l["kind"].as_str()).collect();
-    assert_eq!(kinds, ["eval_start", "eval_run", "eval_summary"]);
+    assert_eq!(
+        kinds,
+        ["eval_start", "eval_run", "eval_summary", "cache_calls"]
+    );
     assert_eq!(lines[1]["covered"], 2);
     assert_eq!(lines[1]["scoreable"], 3);
     assert_eq!(lines[1]["rows"][2]["state"], "not_covered");
@@ -1275,8 +1278,14 @@ fn with_a_system_one_host_map_says_how_many_same_events_were_joined() {
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
     let lines: Vec<&str> = r.out.lines().collect();
     let address = format!("127.0.0.1:{}", tev1.host_port().port);
+    // The last line says how many model calls were asked and answered from the cache (S153).
+    assert!(
+        lines[lines.len() - 1].ends_with(" answered from the cache."),
+        "{}",
+        r.out
+    );
     assert_eq!(
-        lines[lines.len() - 2],
+        lines[lines.len() - 3],
         format!(
             "Same events joined: 0 linked and 0 left for you to decide, of 0 pairs judged; 0 decided by System One (pplx-decider-flash:4b at {address}), 0 by the chat model."
         )
@@ -1284,9 +1293,9 @@ fn with_a_system_one_host_map_says_how_many_same_events_were_joined() {
     // The gate asked System One of every passage; this stub answers only joining's question, so each
     // answer failed and counted as yes.
     assert!(
-        lines[lines.len() - 1].starts_with("The System One gate, in shadow, read 16 passages: it would skip 0 (0%), but skips none until it is calibrated."),
+        lines[lines.len() - 2].starts_with("The System One gate, in shadow, read 16 passages: it would skip 0 (0%), but skips none until it is calibrated."),
         "{}",
-        lines[lines.len() - 1]
+        lines[lines.len() - 2]
     );
 }
 
@@ -1511,4 +1520,48 @@ fn a_project_is_shared_unless_made_private_and_its_sharing_changes_saying_what_c
         "{}",
         r.err
     );
+}
+
+#[test]
+fn the_saved_model_replies_are_shown_kept_for_a_set_life_and_cleared() {
+    let t = TempDir::new("cache");
+    let kc = MockKeychain::new();
+    let r = harness(
+        &["project", "new", "Demo", "--folder", &demo_folder()],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let r = harness(&["cache"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        "Saved model replies: 0 replies · 0.0 MB, each kept 60 days. `harness cache clear` removes them.\n"
+    );
+    let r = harness(&["cache", "life", "0"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.err
+            .contains("Saved model replies cannot be kept for 0 days."),
+        "{}",
+        r.err
+    );
+    let r = harness(&["cache", "life", "7"], &kc, Some(&t));
+    assert_eq!(r.out, "Each saved model reply is now kept 7 days.\n");
+    let r = harness(&["--json", "cache"], &kc, Some(&t));
+    assert_eq!(json_lines(&r.out)[0]["life_days"], 7);
+    let r = harness(&["cache", "clear", "--project", "Demo"], &kc, Some(&t));
+    assert_eq!(
+        r.out,
+        "Removed 0 saved replies of Demo: those in its own file and those only it used.\n"
+    );
+    let r = harness(&["cache", "clear"], &kc, Some(&t));
+    assert_eq!(r.out, "Removed every saved model reply: 0.\n");
+    let r = harness(
+        &["eval", "Demo", "--key", "k.md", "--fresh", "planner,nobody"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_USAGE);
+    assert!(r.err.contains("no role is called `nobody`"), "{}", r.err);
 }

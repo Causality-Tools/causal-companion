@@ -11,7 +11,14 @@ use std::path::Path;
 const EMBED_THREADS: usize = 4;
 
 /// The model behind ingest's [`cc_ingest::Embed`].
-struct Model<'a>(&'a mut Embedder);
+/// The embedder, its passages answered from the response cache where they can be (S153): a passage
+/// embedded for one Shared project is not embedded again for another.
+struct Model<'a> {
+    embedder: &'a mut Embedder,
+    cache: &'a cc_models::ResponseCache,
+    project: &'a str,
+    private: bool,
+}
 
 impl cc_ingest::Embed for Model<'_> {
     fn model(&self) -> &str {
@@ -19,7 +26,32 @@ impl cc_ingest::Embed for Model<'_> {
     }
 
     fn documents(&mut self, texts: &[String]) -> std::result::Result<Vec<Vec<f32>>, Entry> {
-        self.0.embed(texts, Kind::Document).map_err(|e| e.entry())
+        let (project, private) = (Some(self.project), self.private);
+        let mut out: Vec<Option<Vec<f32>>> = texts
+            .iter()
+            .map(|t| self.cache.embedding(project, private, MODEL.id, t))
+            .collect();
+        let missing: Vec<String> = texts
+            .iter()
+            .zip(&out)
+            .filter(|(_, v)| v.is_none())
+            .map(|(t, _)| t.clone())
+            .collect();
+        if !missing.is_empty() {
+            let made = self
+                .embedder
+                .embed(&missing, Kind::Document)
+                .map_err(|e| e.entry())?;
+            let mut made = missing.iter().zip(made);
+            for slot in out.iter_mut().filter(|v| v.is_none()) {
+                if let Some((text, v)) = made.next() {
+                    self.cache
+                        .keep_embedding(project, private, MODEL.id, text, &v);
+                    *slot = Some(v);
+                }
+            }
+        }
+        Ok(out.into_iter().flatten().collect())
     }
 }
 
@@ -100,7 +132,13 @@ impl App {
             return Ok(None);
         };
         let store = self.open_project(&project.id)?;
-        let report = cc_ingest::embed_chunks(&store, &mut Model(embedder), progress, stop)?;
+        let mut model = Model {
+            embedder,
+            cache: &self.cache,
+            project: &project.id,
+            private: project.private,
+        };
+        let report = cc_ingest::embed_chunks(&store, &mut model, progress, stop)?;
         Ok(Some(report))
     }
 }

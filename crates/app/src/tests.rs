@@ -974,6 +974,72 @@ async fn an_asking_tool_needs_a_valid_approval_and_runs_once_on_it() {
     assert_eq!(e, cc_approvals::ApprovalError::BadSignature);
 }
 
+// ---- Every model call answered once, shared across projects (S153) ----
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_folder_mapped_for_a_second_shared_project_makes_no_model_call() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let t = TempDir::new("app-shared-cache").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    let first = app.new_project("First", &demo_folder()).expect("made");
+    let second = app.new_project("Second", &demo_folder()).expect("made");
+    let entries = app.projects().expect("list");
+    let entry = |id: &str| entries.iter().find(|p| p.id == id).expect("listed").clone();
+    let (first, second) = (entry(&first.id), entry(&second.id));
+    for _ in 0..DEMO_DOCS {
+        stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
+    }
+    for _ in 0..DEMO_DOCS {
+        stub.script_chat(ChatScript::answer(
+            r#"{"sentences":[{"text":"It is part of the demo.","quote":"the"}]}"#,
+        ));
+    }
+    stub.script_chat(ChatScript::answer(
+        r#"{"sentences":[{"text":"The demo tells one story.","rests_on":["S1"]}]}"#,
+    ));
+    let chats = |stub: &StubServer| {
+        stub.requests()
+            .iter()
+            .filter(|r| r.path == "/api/chat")
+            .count()
+    };
+    app.map(&first, |_| {}).expect("mapped");
+    let routes = app.routes(app.level(&first)).await.expect("routes");
+    let Extraction::Ran(ran) = app.extract(&first, &routes, |_| {}).await.expect("ran") else {
+        panic!("ran");
+    };
+    assert_eq!(ran.report.parts_done, DEMO_DOCS);
+    let made = chats(&stub);
+    let asked = app.cache().counts().asked;
+
+    // The same folder, as a second Shared project: every call is answered from the shared cache.
+    app.map(&second, |_| {}).expect("mapped");
+    let routes = app.routes(app.level(&second)).await.expect("routes");
+    let Extraction::Ran(again) = app.extract(&second, &routes, |_| {}).await.expect("ran") else {
+        panic!("ran");
+    };
+    assert_eq!(again.report.parts_done, DEMO_DOCS);
+    assert_eq!(chats(&stub), made, "no model call for the second project");
+    assert_eq!(app.cache().counts().asked, asked);
+    assert_eq!(again.summaries.written, ran.summaries.written);
+
+    // Deleting the first leaves the second's replies, which it used too.
+    let before = app.cache().size().expect("size").replies;
+    app.delete_project(&first.id).expect("deleted");
+    assert_eq!(app.cache().size().expect("size").replies, before);
+    assert!(app.cache().project_size(&second.id).expect("size").replies > 0);
+}
+
 // ---- Each project Shared or Private (S156) ----
 
 #[tokio::test(flavor = "current_thread")]

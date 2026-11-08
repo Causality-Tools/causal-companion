@@ -158,7 +158,67 @@ enum Action {
         /// one that was sent (S095). Nothing is asked.
         #[arg(long, value_name = "FILE")]
         response: Option<PathBuf>,
+        /// The roles asked again from the second run on, their saved replies passed over (default:
+        /// planner,part-reader,checker); every other call is answered from the cache (S153).
+        #[arg(long, value_name = "ROLES", value_delimiter = ',', value_parser = parse_fresh_role)]
+        fresh: Vec<String>,
     },
+    /// Show the saved model replies: how long each is kept, how many there are and their size.
+    Cache {
+        #[command(subcommand)]
+        action: Option<CacheAction>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CacheAction {
+    /// Remove every saved model reply, or with --project one project's: those in its own file and those
+    /// in the shared cache only it used.
+    Clear {
+        /// The project's name or id.
+        #[arg(long, value_name = "PROJECT")]
+        project: Option<String>,
+    },
+    /// Keep each saved reply this many days, 1 to 365 (60 unless set).
+    Life { days: u32 },
+}
+
+/// The roles `harness eval` asks again by default: those it evaluates.
+const FRESH_ROLES: [&str; 3] = ["planner", "part-reader", "checker"];
+
+fn parse_fresh_role(key: &str) -> Result<String, String> {
+    let key = key.trim();
+    if key == cc_models::SYSTEM_ONE_ROLE || Role::from_key(key).is_some() {
+        Ok(key.to_string())
+    } else {
+        let keys: Vec<&str> = Role::ALL.iter().map(|r| r.key()).collect();
+        Err(format!(
+            "no role is called `{key}`; the roles are {}, and {}",
+            keys.join(", "),
+            cc_models::SYSTEM_ONE_ROLE
+        ))
+    }
+}
+
+/// A role key in the person's words.
+fn role_words(key: &str) -> String {
+    Role::from_key(key).map_or_else(|| "System One".to_string(), |r| r.words().to_string())
+}
+
+/// Says how many model calls the command asked of a host and answered from the cache, and, once, why
+/// the cache could not be read when it could not (S153).
+fn said_cache(app: &App, say: &mut dyn FnMut(Line)) {
+    let counts = app.cache().counts();
+    if counts.asked + counts.answered > 0 {
+        say(Line::CacheCalls {
+            asked: counts.asked,
+            answered: counts.answered,
+            words: counts.words(),
+        });
+    }
+    if let Some(words) = app.cache().take_problem() {
+        say(Line::CacheProblem { words });
+    }
 }
 
 const KEY_HELP: &str = "The answer key is Markdown, as samples/demo-folder.key.md is: a '## Question' section whose first \
@@ -504,12 +564,46 @@ enum Line {
         private: bool,
     },
     NoProjects,
-    /// A project marked Shared or Private (S156): what changed, then that it was saved.
+    /// A project marked Shared or Private (S156): what changed, then that it was saved, and how many
+    /// saved replies moved with it (S153).
     SharingChanged {
         name: String,
         sharing: Sharing,
         words: String,
         changed: bool,
+        moved: u64,
+        copied: u64,
+    },
+    /// How many model calls a command asked of a host and answered from the cache (S153).
+    CacheCalls {
+        asked: u64,
+        answered: u64,
+        words: String,
+    },
+    /// The cache could not be read, said once.
+    CacheProblem {
+        words: String,
+    },
+    /// The roles `harness eval` asks again from its second run.
+    EvalFresh {
+        roles: Vec<String>,
+        words: String,
+    },
+    /// The saved model replies: how long each is kept, how many there are and their size.
+    CacheStatus {
+        life_days: u32,
+        replies: u64,
+        bytes: u64,
+        words: String,
+    },
+    /// Saved replies removed: all of them, or one project's.
+    CacheCleared {
+        project: Option<String>,
+        removed: u64,
+    },
+    /// How long each saved reply is now kept.
+    CacheLifeSet {
+        days: u32,
     },
     Inspect {
         name: String,
@@ -899,6 +993,15 @@ fn server_words(version: &str) -> String {
     }
 }
 
+/// "a", "a and b", "a, b and c".
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
@@ -923,13 +1026,41 @@ impl Line {
                 sharing,
                 words,
                 changed,
+                moved,
+                copied,
             } => {
-                if *changed {
-                    format!("{words}\nSaved: {name} is {} now.", sharing.words())
-                } else {
-                    format!("{name} is already {}; nothing changed.", sharing.words())
+                if !*changed {
+                    return format!("{name} is already {}; nothing changed.", sharing.words());
                 }
+                let mut s = format!("{words}\nSaved: {name} is {} now.", sharing.words());
+                match (sharing, moved, copied) {
+                    (_, 0, 0) => {}
+                    (Sharing::Private, m, c) => s.push_str(&format!(
+                        " Its saved replies are in its own file: {} moved there, {} copied that other projects use too.",
+                        m, c
+                    )),
+                    (Sharing::Shared, m, _) => s.push_str(&format!(
+                        " {} of its saved replies moved to those your projects share.",
+                        m
+                    )),
+                }
+                s
             }
+            Line::CacheCalls { words, .. } => format!("{words}."),
+            Line::CacheProblem { words } => words.clone(),
+            Line::EvalFresh { words, .. } => words.clone(),
+            Line::CacheStatus {
+                life_days, words, ..
+            } => format!(
+                "Saved model replies: {words}, each kept {life_days} days. `harness cache clear` removes them."
+            ),
+            Line::CacheCleared { project, removed } => match project {
+                Some(name) => format!(
+                    "Removed {removed} saved replies of {name}: those in its own file and those only it used."
+                ),
+                None => format!("Removed every saved model reply: {removed}."),
+            },
+            Line::CacheLifeSet { days } => format!("Each saved model reply is now kept {days} days."),
             Line::NoProjects => "No projects yet.".into(),
             Line::Inspect {
                 name,
@@ -1817,6 +1948,7 @@ fn frame_words(frame: &Frame, model: Option<&str>) -> String {
             plural(usize::try_from(*supported).unwrap_or(0), "claim", "claims"),
             unsupported
         ),
+        Frame::FromCache { .. } => "  answered from the cache".into(),
         Frame::Ended { words, .. } => words.clone(),
     }
 }
@@ -2265,14 +2397,18 @@ fn perform(
         } => {
             let p = find(&app, project)?;
             let changed = Sharing::of(p.private) != *sharing;
-            if changed {
-                app.set_sharing(&p.id, *sharing)?;
-            }
+            let moved = if changed {
+                app.set_sharing(&p.id, *sharing)?
+            } else {
+                cc_models::CacheMoved::default()
+            };
             say(Line::SharingChanged {
                 words: sharing.change_words(&p.name),
                 name: p.name,
                 sharing: *sharing,
                 changed,
+                moved: moved.moved,
+                copied: moved.copied,
             });
         }
         Action::Project {
@@ -2456,14 +2592,46 @@ fn perform(
                     });
                 }
             }
+            said_cache(&app, say);
         }
+        Action::Cache { action } => match action {
+            None => {
+                let size = app.cache().size().map_err(AppError::from)?;
+                say(Line::CacheStatus {
+                    life_days: app.cache().life_days(),
+                    replies: size.replies,
+                    bytes: size.bytes,
+                    words: size.words(),
+                });
+            }
+            Some(CacheAction::Clear { project }) => {
+                let p = match project {
+                    Some(name) => Some(find(&app, name)?),
+                    None => None,
+                };
+                let removed = app
+                    .cache()
+                    .clear(p.as_ref().map(|p| p.id.as_str()))
+                    .map_err(AppError::from)?;
+                say(Line::CacheCleared {
+                    project: p.map(|p| p.name),
+                    removed,
+                });
+            }
+            Some(CacheAction::Life { days }) => {
+                app.cache().set_life_days(*days).map_err(AppError::from)?;
+                say(Line::CacheLifeSet { days: *days });
+            }
+        },
         Action::Ask { project, question } => {
             let p = find(&app, project)?;
             say(Line::Asking {
                 project: p.name.clone(),
                 question: question.clone(),
             });
-            return ask(&app, &p, question, args.json && args.tokens, say);
+            let code = ask(&app, &p, question, args.json && args.tokens, say)?;
+            said_cache(&app, say);
+            return Ok(code);
         }
         Action::Eval {
             project,
@@ -2471,14 +2639,18 @@ fn perform(
             runs,
             answers,
             response,
+            fresh,
         } => {
             let p = find(&app, project)?;
             let opts = EvalOpts {
                 runs: *runs,
                 answers: answers.as_deref(),
                 response: response.as_deref(),
+                fresh,
             };
-            return run_eval(&app, &p, key, opts, args.json, say);
+            let code = run_eval(&app, &p, key, opts, args.json, say)?;
+            said_cache(&app, say);
+            return Ok(code);
         }
         Action::Slots { file, key } => {
             return run_slots(&app, file, key.as_deref(), say);
@@ -2490,7 +2662,9 @@ fn perform(
             at_once,
         } => {
             let p = find(&app, project)?;
-            return run_fill(&app, &p, file, out.as_deref(), *at_once as usize, say);
+            let code = run_fill(&app, &p, file, out.as_deref(), *at_once as usize, say)?;
+            said_cache(&app, say);
+            return Ok(code);
         }
         Action::Draft {
             project,
@@ -2595,6 +2769,8 @@ struct EvalOpts<'a> {
     runs: u32,
     answers: Option<&'a std::path::Path>,
     response: Option<&'a std::path::Path>,
+    /// The roles asked again from the second run on; none for the default.
+    fresh: &'a [String],
 }
 
 fn run_eval(
@@ -2609,7 +2785,13 @@ fn run_eval(
         runs,
         answers,
         response,
+        fresh,
     } = opts;
+    let fresh: Vec<String> = if fresh.is_empty() {
+        FRESH_ROLES.iter().map(|r| r.to_string()).collect()
+    } else {
+        fresh.to_vec()
+    };
     let md = std::fs::read_to_string(key_path).map_err(|e| HarnessError::KeyUnread {
         path: key_path.to_path_buf(),
         why: e.to_string(),
@@ -2752,9 +2934,23 @@ fn run_eval(
         t.dedup();
         t.len()
     };
+    if runs > 1 && response.is_none() {
+        let named: Vec<String> = fresh.iter().map(|r| role_words(r)).collect();
+        say(Line::EvalFresh {
+            roles: fresh.clone(),
+            words: format!(
+                "From run 2, the {} are asked again; every other call is answered from the saved replies where it can be.",
+                and_list(&named)
+            ),
+        });
+    }
     for run in 1..=runs {
         if !json {
             say(Line::EvalAsking { run, of: runs });
+        }
+        // Each run after the first is a new sample of the roles under test (S153).
+        if run > 1 {
+            app.cache().refresh(fresh.iter().cloned());
         }
         let started = std::time::Instant::now();
         let asked = rt.block_on(app.ask(p, &key.question, &routes, |_| {}, &cancel))?;
@@ -2866,6 +3062,7 @@ fn run_eval(
             delivered,
         });
     }
+    app.cache().end_refresh();
     say(Line::EvalSummary {
         runs,
         scoreable,

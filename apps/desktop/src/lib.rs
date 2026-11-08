@@ -109,6 +109,45 @@ async fn sharing_words(
     commands::sharing_words(&core, project, is_private).await
 }
 
+/// The saved model replies: how long each is kept, how many and their size.
+#[tauri::command]
+#[specta::specta]
+async fn cache_settings(
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::CacheSettingsView, Failure> {
+    commands::cache_settings(&core).await
+}
+
+/// Keeps each saved model reply `days` days, 1 to 365.
+#[tauri::command]
+#[specta::specta]
+async fn set_cache_life(
+    days: u32,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::CacheSettingsView, Failure> {
+    commands::set_cache_life(&core, days).await
+}
+
+/// Removes every saved model reply, or one project's; says how many went.
+#[tauri::command]
+#[specta::specta]
+async fn clear_cache(
+    project: Option<String>,
+    core: tauri::State<'_, core::Core>,
+) -> Result<String, Failure> {
+    commands::clear_cache(&core, project).await
+}
+
+/// One project's saved model replies, and where they are kept.
+#[tauri::command]
+#[specta::specta]
+async fn project_cache(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::ProjectCacheView, Failure> {
+    commands::project_cache(&core, project).await
+}
+
 /// Marks a project Private, or Shared again; returns it as the rail lists it.
 #[tauri::command]
 #[specta::specta]
@@ -490,6 +529,10 @@ pub fn ipc() -> Builder<tauri::Wry> {
             new_project,
             sharing_words,
             set_sharing,
+            cache_settings,
+            set_cache_life,
+            clear_cache,
+            project_cache,
             map_project,
             project_modules,
             set_project_module,
@@ -529,6 +572,8 @@ pub fn ipc() -> Builder<tauri::Wry> {
         .typ::<cc_ipc::CodexPageView>()
         .typ::<cc_ipc::Failure>()
         .typ::<cc_ipc::EditorSettingsView>()
+        .typ::<cc_ipc::CacheSettingsView>()
+        .typ::<cc_ipc::ProjectCacheView>()
 }
 
 /// Writes the window's TypeScript, generated from the IPC surface, to `path`.

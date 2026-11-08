@@ -676,8 +676,10 @@ dependencies = [
  "cc-egress",
  "cc-store",
  "futures-util",
+ "hex",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
 ]
 

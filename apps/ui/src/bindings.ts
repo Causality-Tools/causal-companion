@@ -25,6 +25,14 @@ export const commands = {
 	sharingWords: (project: string, isPrivate: boolean) => typedError<string, Failure>(__TAURI_INVOKE("sharing_words", { project, isPrivate })),
 	/**  Marks a project Private, or Shared again; returns it as the rail lists it. */
 	setSharing: (project: string, isPrivate: boolean) => typedError<ProjectSummary_Serialize, Failure>(__TAURI_INVOKE("set_sharing", { project, isPrivate })),
+	/**  The saved model replies: how long each is kept, how many and their size. */
+	cacheSettings: () => typedError<CacheSettingsView, Failure>(__TAURI_INVOKE("cache_settings")),
+	/**  Keeps each saved model reply `days` days, 1 to 365. */
+	setCacheLife: (days: number) => typedError<CacheSettingsView, Failure>(__TAURI_INVOKE("set_cache_life", { days })),
+	/**  Removes every saved model reply, or one project's; says how many went. */
+	clearCache: (project: string | null) => typedError<string, Failure>(__TAURI_INVOKE("clear_cache", { project })),
+	/**  One project's saved model replies, and where they are kept. */
+	projectCache: (project: string) => typedError<ProjectCacheView, Failure>(__TAURI_INVOKE("project_cache", { project })),
 	/**
 	 *  Maps a project's folder, streaming a frame after each file over `on_frame`; returns the job's id at
 	 *  once. The last frame is `finished`, with a note for each file read in part or not read, or `failed`.
@@ -153,6 +161,15 @@ export type AskResult_Serialize = {
 	ending: Ending,
 	words: string,
 	answer: AnswerView_Serialize | null,
+};
+
+/**  The saved model replies, as Settings › Model hosts shows them (S153). */
+export type CacheSettingsView = {
+	/**  How long each saved reply is kept, in days. */
+	lifeDays: number,
+	replies: number,
+	/**  "4,812 replies · 38.4 MB". */
+	words: string,
 };
 
 /**  One check behind an answer (files opened, sensitivity, internet access, sources) and its result. */
@@ -625,6 +642,13 @@ export type PinChoice = {
 	pinned: boolean,
 };
 
+/**  One project's saved replies, as its settings show them (S153). */
+export type ProjectCacheView = {
+	replies: number,
+	/**  How many, their size and where they are kept, in the person's words. */
+	words: string,
+};
+
 /**  A project in the list. */
 export type ProjectSummary = ProjectSummary_Serialize | ProjectSummary_Deserialize;
 
@@ -703,7 +727,9 @@ export type TurnFrame_Deserialize = { kind: "stepStarted"; step: number; words: 
  *  The model that runs this step, and its host's address (`host:port`), when the step calls
  *  a model.
  */
-model?: string | null; host?: string | null } | { kind: "token"; effect: number; text: string } | { kind: "toolCall"; effect: number; name: string; summary: string } | { kind: "approvalNeeded"; effect: number; tool: string; class: ApprovalClassView; words: string } | { kind: "verified"; verification: VerificationView } | { kind: "outcome"; ending: Ending; words: string };
+model?: string | null; host?: string | null } | { kind: "token"; effect: number; text: string } | { kind: "toolCall"; effect: number; name: string; summary: string } | { kind: "approvalNeeded"; effect: number; tool: string; class: ApprovalClassView; words: string } | { kind: "verified"; verification: VerificationView } | 
+/**  The step's model call was answered from the response cache: no model ran (S153). */
+{ kind: "fromCache"; effect: number } | { kind: "outcome"; ending: Ending; words: string };
 
 /**  One frame of a turn, sent over the turn's channel as it happens. */
 export type TurnFrame_Serialize = { kind: "stepStarted"; step: number; words: string; role: string | null; 
@@ -711,7 +737,9 @@ export type TurnFrame_Serialize = { kind: "stepStarted"; step: number; words: st
  *  The model that runs this step, and its host's address (`host:port`), when the step calls
  *  a model.
  */
-model?: string; host?: string } | { kind: "token"; effect: number; text: string } | { kind: "toolCall"; effect: number; name: string; summary: string } | { kind: "approvalNeeded"; effect: number; tool: string; class: ApprovalClassView; words: string } | { kind: "verified"; verification: VerificationView } | { kind: "outcome"; ending: Ending; words: string };
+model?: string; host?: string } | { kind: "token"; effect: number; text: string } | { kind: "toolCall"; effect: number; name: string; summary: string } | { kind: "approvalNeeded"; effect: number; tool: string; class: ApprovalClassView; words: string } | { kind: "verified"; verification: VerificationView } | 
+/**  The step's model call was answered from the response cache: no model ran (S153). */
+{ kind: "fromCache"; effect: number } | { kind: "outcome"; ending: Ending; words: string };
 
 /**  The verifier's verdict, counted. */
 export type VerificationView = {
