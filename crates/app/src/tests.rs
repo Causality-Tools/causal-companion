@@ -340,7 +340,7 @@ fn a_span_a_tool_showed_resolves_to_its_document_text_with_one_number() {
         ],
         caveats: vec![],
     };
-    let cited = work::resolve(&store, &book, &delivery).expect("resolved");
+    let cited = work::resolve(&store, &[], &book, &delivery).expect("resolved");
     let c = &cited[0].citations;
     assert_eq!(c.len(), 1, "one span, listed once under its claim");
     assert_eq!(c[0].number, 1);
@@ -903,6 +903,7 @@ async fn an_asking_tool_needs_a_valid_approval_and_runs_once_on_it() {
     let p = app.person().create_project("Demo").expect("made");
     // `resolve` is a read tool; here it stands in for a tool whose class asks.
     let performer = crate::work::AppPerformer {
+        drawn: std::sync::Mutex::new(Vec::new()),
         store: std::sync::Mutex::new(app.open_project(&p.id).expect("open")),
         routes: Routes::default(),
         project: p.id.clone(),
@@ -1135,6 +1136,90 @@ fn a_project_draws_on_others_without_mapping_them_again() {
             .expect("removed")
     );
     assert_eq!(app.sources(&reply.id).expect("sources").len(), 1);
+}
+
+// ---- A question reads the projects drawn on, live (S158) ----
+
+#[test]
+fn a_question_reads_a_project_drawn_on_and_names_it_in_its_citations_and_level() {
+    let t = TempDir::new("app-drawn").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let reply = app
+        .new_project("Harbour reply", &demo_folder())
+        .expect("made");
+    let company = app
+        .new_project_as("Company project", &demo_folder(), crate::Sharing::Private)
+        .expect("made");
+    let entries = app.projects().expect("list");
+    let entry = |id: &str| entries.iter().find(|p| p.id == id).expect("listed").clone();
+    let (reply, company) = (entry(&reply.id), entry(&company.id));
+    app.map(&company, |_| {}).expect("mapped");
+    app.map(&reply, |_| {}).expect("mapped");
+
+    // A Shared project drawing on a Private one is asked at Private.
+    assert_eq!(app.ask_level(&reply), cc_models::Sensitivity::Confidential);
+    app.draw_on(&reply.id, &company.id).expect("added");
+    assert_eq!(app.ask_level(&reply), cc_models::Sensitivity::Private);
+
+    // Search reaches it, named, and a span from it resolves in its own file, under its name.
+    let (files, passed_over) = app.drawn_files(&reply.id).expect("opened");
+    assert!(passed_over.is_empty());
+    let drawn = crate::work::drawn_of(&files);
+    let store = app.open_project(&reply.id).expect("store");
+    let hits = app
+        .fused_passages(&store, &drawn, "Who decided to postpone the opening?", 10)
+        .expect("search");
+    let prefix = format!("{}/", company.id);
+    assert!(
+        hits.iter().any(|h| h.chunk.doc_id.starts_with(&prefix)),
+        "the drawn project searched"
+    );
+    assert!(
+        hits.iter().any(|h| !h.chunk.doc_id.contains('/')),
+        "and its own"
+    );
+    let doc = cc_ingest::qualify(&company.id, &cc_ingest::doc_id("01-exhibition-plan.md"));
+    let mut book = cc_core::HandleBook::new();
+    let span = book.mint(cc_core::HandleKind::Evidence, &format!("span:{doc}:2:39"));
+    let delivery = cc_core::Delivery::Answer {
+        claims: vec![cc_core::Claim {
+            text: "The plan names the exhibition.".into(),
+            cites: vec![span],
+        }],
+        caveats: vec![],
+    };
+    let cited = work::resolve(&store, &drawn, &book, &delivery).expect("resolved");
+    let c = &cited[0].citations[0];
+    assert_eq!(c.document, "Company project › 01-exhibition-plan.md");
+    assert_eq!(c.doc_id, doc);
+    assert!(!c.snippet.is_empty());
+    // Nothing is written into it: its file is opened query-only.
+    assert!(
+        files[0]
+            .store
+            .db()
+            .exec("CREATE TABLE written (x INTEGER)", &[])
+            .is_err()
+    );
+    drop((files, store));
+
+    // A project drawn on that is deleted is passed over, and the answer says so.
+    app.delete_project(&company.id).expect("deleted");
+    let (files, passed_over) = app.drawn_files(&reply.id).expect("opened");
+    assert!(files.is_empty());
+    assert_eq!(
+        passed_over,
+        vec![
+            "Company project, which this project drew on, was deleted, so it was not read."
+                .to_string()
+        ]
+    );
 }
 
 // ---- Each project Shared or Private (S156) ----
@@ -1773,8 +1858,9 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
     let (material, started) = app
         .ask_material(
             &store,
+            &[],
             &crate::work::ReadWhole::default(),
-            &app.fused_passages(&store, "Who decided to postpone the opening?", 5)
+            &app.fused_passages(&store, &[], "Who decided to postpone the opening?", 5)
                 .expect("search"),
         )
         .expect("material");
@@ -1811,8 +1897,9 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
     let (material, started) = app
         .ask_material(
             &store,
+            &[],
             &crate::work::ReadWhole::default(),
-            &app.fused_passages(&store, "Who decided to postpone the opening?", 5)
+            &app.fused_passages(&store, &[], "Who decided to postpone the opening?", 5)
                 .expect("search"),
         )
         .expect("material");
@@ -1891,9 +1978,9 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
         .await
         .expect("whole");
     assert_eq!(whole.docs.len(), crate::work::WHOLE_MAX);
-    let passages = app.fused_passages(&store, q, 5).expect("search");
+    let passages = app.fused_passages(&store, &[], q, 5).expect("search");
     let (material, started) = app
-        .ask_material(&store, &whole, &passages)
+        .ask_material(&store, &[], &whole, &passages)
         .expect("material");
     assert_eq!(started.whole.len(), crate::work::WHOLE_MAX);
     let first = &started.whole[0];
@@ -2458,7 +2545,7 @@ fn each_citation_names_its_cell_or_page() {
         citations: vec![cite("costs.xlsx", "1525.5"), cite("plan.md", "total cost")],
         support: None,
     }];
-    crate::work::place_citations(&store, &mut claims);
+    crate::work::place_citations(&store, &[], &mut claims);
     let places: Vec<Option<&str>> = claims[0]
         .citations
         .iter()

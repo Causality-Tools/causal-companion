@@ -778,3 +778,86 @@ fn the_same_sentence_has_the_same_key_through_either_tool() {
         fx.spans_slice_back(&found);
     }
 }
+
+#[test]
+fn search_and_reading_reach_the_projects_drawn_on_each_named() {
+    let (_a, own) = cc_store::testing::temp_project("tools-own").expect("own");
+    let (_b, theirs) = cc_store::testing::temp_project("tools-drawn").expect("drawn");
+    let mine = TempDir::new("tools-own-folder").expect("temp");
+    std::fs::write(
+        mine.path().join("brief.md"),
+        "# Brief\n\nThe harbour needs a crane.",
+    )
+    .expect("write");
+    let company = TempDir::new("tools-drawn-folder").expect("temp");
+    std::fs::write(
+        company.path().join("case-study.md"),
+        "# Case study\n\nWe installed a harbour crane for the port authority.",
+    )
+    .expect("write");
+    cc_ingest::map_folder(mine.path(), &own, |_| {}).expect("own mapped");
+    cc_ingest::map_folder(company.path(), &theirs, |_| {}).expect("drawn mapped");
+    let drawn = [cc_ingest::Drawn {
+        id: "p2",
+        name: "Company project",
+        store: &theirs,
+    }];
+    let book = HandleBook::new();
+    let call = |name: &str, args: Value| ToolCall {
+        id: EffectId(1),
+        name: name.into(),
+        args,
+    };
+    let out = crate::dispatch_across(
+        &own,
+        &drawn,
+        &book,
+        &call("search_project", json!({"query": "harbour crane"})),
+        None,
+        None,
+    )
+    .expect("search");
+    assert!(
+        out.text.contains("Company project › case-study.md"),
+        "{}",
+        out.text
+    );
+    assert!(out.text.contains("brief.md"), "{}", out.text);
+    assert!(
+        out.shown.iter().any(|s| s.key.starts_with("span:p2/doc_")),
+        "{:?}",
+        out.shown
+    );
+    let read = crate::dispatch_across(
+        &own,
+        &drawn,
+        &book,
+        &call(
+            "read_document",
+            json!({"path": "Company project › case-study.md"}),
+        ),
+        None,
+        None,
+    )
+    .expect("read");
+    assert!(read.text.contains("port authority"), "{}", read.text);
+    // By its path alone, when the asking project has no document there.
+    let read = crate::dispatch_across(
+        &own,
+        &drawn,
+        &book,
+        &call("read_document", json!({"path": "case-study.md"})),
+        None,
+        None,
+    )
+    .expect("read");
+    assert!(read.text.contains("port authority"), "{}", read.text);
+    // Without it drawn on, the asking project reads only its own.
+    let alone = crate::dispatch(
+        &own,
+        &book,
+        &call("search_project", json!({"query": "port authority"})),
+    )
+    .expect("search");
+    assert!(!alone.text.contains("Company project"), "{}", alone.text);
+}

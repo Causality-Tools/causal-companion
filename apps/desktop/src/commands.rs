@@ -1103,12 +1103,29 @@ pub async fn document_text(
     core.read(move |reader| {
         let store = open(reader, &project)?;
         let missing = || fail(CommandError::NoSuchDocument(doc.clone()));
-        let listed = cc_ingest::documents(&store)
+        // A citation from a project this one draws on names it in its id (S158): that project's file
+        // is opened to read only, and the document titled under its name.
+        let (store, doc_id, under) = match cc_ingest::unqualify(&doc) {
+            (Some(other), id) => {
+                let drawn = reader.person().sources(&project).map_err(fail)?;
+                let (_, name) = drawn
+                    .into_iter()
+                    .find(|(s, _)| s == other)
+                    .ok_or_else(missing)?;
+                let theirs = reader.person().open_project_to_read(other).map_err(fail)?;
+                (theirs, id.to_string(), Some(name))
+            }
+            (None, id) => (store, id.to_string(), None),
+        };
+        let mut listed = cc_ingest::documents(&store)
             .map_err(fail)?
             .into_iter()
-            .find(|d| d.id == doc)
+            .find(|d| d.id == doc_id)
             .ok_or_else(missing)?;
-        let parsed = cc_ingest::parsed(&store, &doc)
+        if let Some(name) = under {
+            listed.path = format!("{name} › {}", listed.path);
+        }
+        let parsed = cc_ingest::parsed(&store, &doc_id)
             .map_err(fail)?
             .ok_or_else(missing)?;
         let at = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);

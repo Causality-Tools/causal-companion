@@ -20,7 +20,10 @@ pub use parse::parse_date;
 mod meaning;
 use cc_catalogue::{Catalogued, Entry};
 use cc_store::{Migrations, ProjectStore, Row, StoreError, Val};
-pub use meaning::{Embed, EmbedReport, embed_chunks, search_by_meaning, search_hybrid};
+pub use meaning::{
+    Drawn, Embed, EmbedReport, chunks_across, documents_across, embed_chunks, file_of,
+    parsed_across, qualify, search_across, search_by_meaning, search_hybrid, unqualify,
+};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

@@ -249,7 +249,9 @@ pub async fn ask(
 ) -> Result<AskResult, Failure> {
     core.call(move |app, rt| {
         let entry = entry_of(app, &project)?;
-        let routes = rt.block_on(app.routes(app.level(&entry))).map_err(fail)?;
+        let routes = rt
+            .block_on(app.routes(app.ask_level(&entry)))
+            .map_err(fail)?;
         let used = Arc::new(Mutex::new(Vec::new()));
         let frames = {
             let (routes, used) = (routes.clone(), used.clone());

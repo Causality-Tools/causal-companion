@@ -232,9 +232,24 @@ pub fn dispatch_ordered(
     meaning: Option<Meaning<'_>>,
     order: Option<&[String]>,
 ) -> Result<ToolOutput, ToolError> {
+    dispatch_across(store, &[], book, call, meaning, order)
+}
+
+/// As [`dispatch_ordered`], also reading the projects the asking one draws on (S158): search and
+/// reading a document reach their files too, each read as it stands, and everything from one of them
+/// names it ("Company project › sales/case-studies.md").
+pub fn dispatch_across(
+    store: &ProjectStore,
+    drawn: &[cc_ingest::Drawn<'_>],
+    book: &HandleBook,
+    call: &ToolCall,
+    meaning: Option<Meaning<'_>>,
+    order: Option<&[String]>,
+) -> Result<ToolOutput, ToolError> {
     checked_set().check(call)?;
     let cx = Cx {
         store,
+        drawn,
         book,
         call,
         meaning,
@@ -428,27 +443,33 @@ struct Text {
 /// The project's documents by id, their text, and where a place in each opens.
 struct Docs<'a> {
     store: &'a ProjectStore,
+    drawn: &'a [cc_ingest::Drawn<'a>],
     by_id: HashMap<String, Document>,
     texts: HashMap<String, Option<Text>>,
 }
 
 impl<'a> Docs<'a> {
-    fn new(store: &'a ProjectStore) -> Result<Self, cc_ingest::IngestError> {
-        let by_id = cc_ingest::documents(store)?
+    /// The asking project's documents and those of each project it draws on, by id.
+    fn new(
+        store: &'a ProjectStore,
+        drawn: &'a [cc_ingest::Drawn<'a>],
+    ) -> Result<Self, cc_ingest::IngestError> {
+        let by_id = cc_ingest::documents_across(store, drawn)?
             .into_iter()
             .map(|d| (d.id.clone(), d))
             .collect();
         Ok(Docs {
             store,
+            drawn,
             by_id,
             texts: HashMap::new(),
         })
     }
 
-    /// A listed document's parsed text, read once.
+    /// A listed document's parsed text, read once, from whichever file it is in.
     fn text(&mut self, doc_id: &str) -> Option<&Text> {
         if !self.texts.contains_key(doc_id) {
-            let text = cc_ingest::parsed(self.store, doc_id)
+            let text = cc_ingest::parsed_across(self.store, self.drawn, doc_id)
                 .ok()
                 .flatten()
                 .filter(|_| self.by_id.contains_key(doc_id))
@@ -492,6 +513,8 @@ impl<'a> Docs<'a> {
 
 struct Cx<'a> {
     store: &'a ProjectStore,
+    /// The projects the asking one draws on, read only (S158).
+    drawn: &'a [cc_ingest::Drawn<'a>],
     book: &'a HandleBook,
     call: &'a ToolCall,
     meaning: Option<Meaning<'a>>,
@@ -857,7 +880,7 @@ impl<'a> Cx<'a> {
         if asked.is_empty() {
             return Err(self.bad("of is missing"));
         }
-        let mut docs = Docs::new(self.store).map_err(|e| self.fail(&e))?;
+        let mut docs = Docs::new(self.store, self.drawn).map_err(|e| self.fail(&e))?;
         let mut refs = Refs::default();
         let mut names: HashMap<NodeId, Node> = HashMap::new();
         let mut lines = Vec::new();
@@ -1067,7 +1090,7 @@ impl<'a> Cx<'a> {
 
     fn read_document(&self) -> Out {
         let asked = self.need_str("path")?;
-        let found = match cc_ingest::document_by_path(self.store, asked) {
+        let found = match self.document_at(asked) {
             Ok(found) => found,
             Err(cc_ingest::IngestError::AmbiguousPath { matches, .. }) => {
                 let paths: Vec<&str> = matches.iter().take(5).map(String::as_str).collect();
@@ -1087,7 +1110,8 @@ impl<'a> Cx<'a> {
             );
         };
         let doc = &doc;
-        let parsed = cc_ingest::parsed(self.store, &doc.id).map_err(|e| self.fail(&e))?;
+        let parsed =
+            cc_ingest::parsed_across(self.store, self.drawn, &doc.id).map_err(|e| self.fail(&e))?;
         let Some(parsed) = parsed else {
             let why = doc.problem.as_deref().unwrap_or("it has no text");
             return self.say(
@@ -1152,11 +1176,36 @@ impl<'a> Cx<'a> {
         self.paged(refs, Some(header), lines)
     }
 
+    /// The document at a path: in the asking project, or in a project it draws on, named as
+    /// "Company project › sales/case-studies.md" or by its path alone when no own document has it.
+    fn document_at(&self, asked: &str) -> Result<Option<Document>, cc_ingest::IngestError> {
+        let qualified = |d: &cc_ingest::Drawn<'_>, doc: Document| Document {
+            id: cc_ingest::qualify(d.id, &doc.id),
+            path: format!("{} › {}", d.name, doc.path),
+            ..doc
+        };
+        if let Some((name, path)) = asked.split_once(" › ")
+            && let Some(d) = self.drawn.iter().find(|d| d.name == name.trim())
+        {
+            return Ok(cc_ingest::document_by_path(d.store, path)?.map(|doc| qualified(d, doc)));
+        }
+        if let Some(doc) = cc_ingest::document_by_path(self.store, asked)? {
+            return Ok(Some(doc));
+        }
+        for d in self.drawn {
+            if let Ok(Some(doc)) = cc_ingest::document_by_path(d.store, asked) {
+                return Ok(Some(qualified(d, doc)));
+            }
+        }
+        Ok(None)
+    }
+
     fn search_project(&self) -> Out {
         let query = self.need_str("query")?;
         let vector = self.meaning.and_then(|embed| embed(query));
-        let hits = cc_ingest::search_hybrid(
+        let (hits, _passed_over) = cc_ingest::search_across(
             self.store,
+            self.drawn,
             query,
             GATHER,
             vector
@@ -1176,7 +1225,7 @@ impl<'a> Cx<'a> {
             Some(order) => ordered(hits, order),
             None => hits,
         };
-        let mut docs = Docs::new(self.store).map_err(|e| self.fail(&e))?;
+        let mut docs = Docs::new(self.store, self.drawn).map_err(|e| self.fail(&e))?;
         let lead = if hits.len() == GATHER {
             "At least "
         } else {

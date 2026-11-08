@@ -183,3 +183,124 @@ fn from_bytes(b: &[u8]) -> Vec<f32> {
 
 #[cfg(test)]
 mod tests;
+
+/// A project a question draws on, beside the asking project's own (S158, ADR 0083): its id, its name
+/// and its file, opened to read only.
+pub struct Drawn<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub store: &'a ProjectStore,
+}
+
+/// An id from a project drawn on, `{project}/{id}`, so it never meets the same id in another file:
+/// a document's id depends only on its path, so `README.md` has the same id in every project.
+pub fn qualify(project: &str, id: &str) -> String {
+    format!("{project}/{id}")
+}
+
+/// The project an id came from, when it came from one drawn on, and the id in its own file.
+pub fn unqualify(id: &str) -> (Option<&str>, &str) {
+    match id.split_once('/') {
+        Some((project, rest)) => (Some(project), rest),
+        None => (None, id),
+    }
+}
+
+/// [`search_hybrid`] over the asking project's file and each one it draws on: each searched in its
+/// own file, a drawn project's hits given qualified ids ([`qualify`]), and the lists fused by rank
+/// (each hit's 1 / (60 + its place in its own list)), the asking project's first on a tie. A project
+/// drawn on that cannot be searched is passed over and named in the second value.
+pub fn search_across(
+    own: &ProjectStore,
+    drawn: &[Drawn<'_>],
+    query: &str,
+    limit: usize,
+    meaning: Option<(&str, &[f32])>,
+) -> Result<(Vec<ChunkHit>, Vec<String>)> {
+    let mut lists = vec![search_hybrid(own, query, limit, meaning)?];
+    let mut passed_over = Vec::new();
+    for d in drawn {
+        match search_hybrid(d.store, query, limit, meaning) {
+            Ok(hits) => lists.push(
+                hits.into_iter()
+                    .map(|mut h| {
+                        h.chunk.id = qualify(d.id, &h.chunk.id);
+                        h.chunk.doc_id = qualify(d.id, &h.chunk.doc_id);
+                        h
+                    })
+                    .collect(),
+            ),
+            Err(_) => passed_over.push(d.name.to_string()),
+        }
+    }
+    if lists.len() == 1 {
+        return Ok((lists.remove(0), passed_over));
+    }
+    let mut fused: Vec<(f64, usize, ChunkHit)> = Vec::new();
+    for (list, hits) in lists.into_iter().enumerate() {
+        for (rank, hit) in hits.into_iter().enumerate() {
+            fused.push((1.0 / (RRF_K + rank as f64 + 1.0), list, hit));
+        }
+    }
+    fused.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    Ok((
+        fused.into_iter().take(limit).map(|(_, _, h)| h).collect(),
+        passed_over,
+    ))
+}
+
+/// The file a document id is read from: the asking project's for its own ids, the project drawn on
+/// for a qualified one, with the id in that file. None for a project not drawn on.
+pub fn file_of<'a>(
+    own: &'a ProjectStore,
+    drawn: &'a [Drawn<'a>],
+    doc: &'a str,
+) -> Option<(&'a ProjectStore, &'a str)> {
+    match unqualify(doc) {
+        (None, id) => Some((own, id)),
+        (Some(p), id) => drawn.iter().find(|d| d.id == p).map(|d| (d.store, id)),
+    }
+}
+
+/// A document's parsed text, from whichever file it is in ([`file_of`]).
+pub fn parsed_across(
+    own: &ProjectStore,
+    drawn: &[Drawn<'_>],
+    doc: &str,
+) -> Result<Option<crate::Parsed>> {
+    match file_of(own, drawn, doc) {
+        Some((store, id)) => crate::parsed(store, id),
+        None => Ok(None),
+    }
+}
+
+/// A document's chunks, from whichever file it is in, with ids as the question knows them.
+pub fn chunks_across(own: &ProjectStore, drawn: &[Drawn<'_>], doc: &str) -> Result<Vec<Chunk>> {
+    let Some((store, id)) = file_of(own, drawn, doc) else {
+        return Ok(Vec::new());
+    };
+    let mut chunks = crate::chunks(store, id)?;
+    if let (Some(p), _) = unqualify(doc) {
+        for c in &mut chunks {
+            c.id = qualify(p, &c.id);
+            c.doc_id = qualify(p, &c.doc_id);
+        }
+    }
+    Ok(chunks)
+}
+
+/// Every document a question can read: the asking project's, then each drawn project's with its id
+/// qualified and its path under the project's name ("Company project › sales/case-studies.md").
+pub fn documents_across(own: &ProjectStore, drawn: &[Drawn<'_>]) -> Result<Vec<crate::Document>> {
+    let mut docs = crate::documents(own)?;
+    for d in drawn {
+        if let Ok(theirs) = crate::documents(d.store) {
+            docs.extend(theirs.into_iter().map(|mut doc| {
+                doc.id = qualify(d.id, &doc.id);
+                doc.path = format!("{} › {}", d.name, doc.path);
+                doc
+            }));
+        }
+    }
+    Ok(docs)
+}

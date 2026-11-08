@@ -306,12 +306,18 @@ pub struct Citation {
 }
 
 /// Sets each citation's place from its document's pages, reading each document once.
-pub(crate) fn place_citations(store: &ProjectStore, claims: &mut [CitedClaim]) {
+pub(crate) fn place_citations(
+    store: &ProjectStore,
+    drawn: &[cc_ingest::Drawn<'_>],
+    claims: &mut [CitedClaim],
+) {
     let mut docs: BTreeMap<String, Option<cc_ingest::Parsed>> = BTreeMap::new();
     for c in claims.iter_mut().flat_map(|c| c.citations.iter_mut()) {
-        let parsed = docs
-            .entry(c.doc_id.clone())
-            .or_insert_with(|| cc_ingest::parsed(store, &c.doc_id).ok().flatten());
+        let parsed = docs.entry(c.doc_id.clone()).or_insert_with(|| {
+            cc_ingest::parsed_across(store, drawn, &c.doc_id)
+                .ok()
+                .flatten()
+        });
         c.place = parsed
             .as_ref()
             .and_then(|p| cc_ingest::place(p, c.start, c.end));
@@ -983,14 +989,38 @@ impl App {
         if !read_any {
             return Err(AppError::NotMapped(project.name.clone()));
         }
+        // The projects it draws on, each opened to read only, with no lock (S158); one that cannot be
+        // opened is passed over and named beside the answer.
+        let (drawn_files, passed_over) = self.drawn_files(&project.id)?;
+        let drawn = drawn_of(&drawn_files);
         let orientation = {
             let codex = Codex::new(&store).map_err(codex_error)?;
-            match codex.page(INDEX_PATH).map_err(codex_error)? {
+            let mut index = match codex.page(INDEX_PATH).map_err(codex_error)? {
                 Some(p) => p.body_md,
                 None => codex
                     .index(&cc_codex::gather_case_facts(&store).map_err(codex_error)?)
                     .map_err(codex_error)?,
+            };
+            // Each project drawn on, by its own case index, so the plan knows what it holds.
+            for d in &drawn {
+                let theirs = Codex::new(d.store)
+                    .and_then(|c| c.page(INDEX_PATH))
+                    .ok()
+                    .flatten()
+                    .map(|p| {
+                        p.body_md
+                            .chars()
+                            .take(DRAWN_INDEX_CHARS)
+                            .collect::<String>()
+                    });
+                index.push_str(&format!(
+                    "\n\n## Also read: the project {}\n\nsearch_project and read_document reach its documents, named \"{} › path\".\n\n{}",
+                    d.name,
+                    d.name,
+                    theirs.unwrap_or_default()
+                ));
             }
+            index
         };
         let mut input = RunInput::new(TaskKind::Answer, question);
         input.tools = cc_tools::offers(&cc_tools::read_tool_set());
@@ -1022,9 +1052,10 @@ impl App {
                 )
             })
         });
-        let found = self.fused_passages(&store, question, RERANK_DEPTH)?;
+        let found = self.fused_passages(&store, &drawn, question, RERANK_DEPTH)?;
         let (passages, rerank_note) = rerank(s1.as_ref(), question, found).await;
-        let (material, mut started) = self.ask_material(&store, &whole, &passages)?;
+        let (material, mut started) = self.ask_material(&store, &drawn, &whole, &passages)?;
+        drop(drawn);
         started.reranked = rerank_note.is_none();
         started.rerank_note = rerank_note;
         // What the map does not hold yet, said beside the answer (S046).
@@ -1039,6 +1070,7 @@ impl App {
         let run_id = format!("ask-{}", now_secs());
         let performer = AppPerformer {
             store: Mutex::new(store),
+            drawn: Mutex::new(drawn_files),
             routes: routes.clone(),
             project: project.id.clone(),
             run: run_id.clone(),
@@ -1072,6 +1104,11 @@ impl App {
             .store
             .into_inner()
             .unwrap_or_else(|p| p.into_inner());
+        let drawn_files = performer
+            .drawn
+            .into_inner()
+            .unwrap_or_else(|p| p.into_inner());
+        let drawn = drawn_of(&drawn_files);
         let answer = match &outcome {
             Outcome::Delivered {
                 delivery,
@@ -1083,13 +1120,14 @@ impl App {
                 let report = AnswerReport {
                     run: run_id.clone(),
                     question: question.to_string(),
-                    claims: resolve(&store, &book, delivery)?,
+                    claims: resolve(&store, &drawn, &book, delivery)?,
                     caveats: delivery
                         .caveats()
                         .iter()
                         .cloned()
                         .chain(unmapped.clone())
                         .chain(words_only.clone())
+                        .chain(passed_over.clone())
                         .collect(),
                     verified: verification.verified,
                     supported: verification.supported(),
@@ -1100,9 +1138,16 @@ impl App {
                         .iter()
                         .map(|w| w.words.clone())
                         .collect(),
-                    reading: match started.words() {
-                        Some(from) => format!("{from} {}", reading.words()),
-                        None => reading.words(),
+                    reading: {
+                        let read = match started.words() {
+                            Some(from) => format!("{from} {}", reading.words()),
+                            None => reading.words(),
+                        };
+                        // What was searched, when it draws on other projects (S158).
+                        match searched_words(&project.name, &drawn) {
+                            Some(searched) => format!("{searched} {read}"),
+                            None => read,
+                        }
                     },
                     routing: routing.as_ref().and_then(routing_words),
                     support: None,
@@ -1110,12 +1155,13 @@ impl App {
                 let mut report = report;
                 // Each claim checked fact by fact against its sources, repaired once, then marked (S038).
                 let text_of = |doc: &str| -> Option<Vec<char>> {
-                    cc_ingest::parsed(&store, doc)
+                    cc_ingest::parsed_across(&store, &drawn, doc)
                         .ok()
                         .flatten()
                         .map(|p| p.text.chars().collect())
                 };
-                let chunks_of = |doc: &str| cc_ingest::chunks(&store, doc).unwrap_or_default();
+                let chunks_of =
+                    |doc: &str| cc_ingest::chunks_across(&store, &drawn, doc).unwrap_or_default();
                 crate::support::check_answer(
                     &mut report,
                     crate::support::Checkers::from_routes(routes, &project.id),
@@ -1123,7 +1169,7 @@ impl App {
                     &chunks_of,
                 )
                 .await?;
-                place_citations(&store, &mut report.claims);
+                place_citations(&store, &drawn, &mut report.claims);
                 save_last_answer(&store, &report)?;
                 Some(report)
             }
@@ -1385,11 +1431,12 @@ fn span_key(key: &str) -> Option<(&str, usize, usize)> {
 /// A span of a document's parsed text as evidence, or none when the document or the span is gone.
 fn span_of(
     store: &ProjectStore,
+    drawn: &[cc_ingest::Drawn<'_>],
     doc_id: &str,
     start: usize,
     end: usize,
 ) -> Result<Option<cc_graph::Evidence>> {
-    let Some(parsed) = cc_ingest::parsed(store, doc_id)? else {
+    let Some(parsed) = cc_ingest::parsed_across(store, drawn, doc_id)? else {
         return Ok(None);
     };
     let snippet: String = parsed.text.chars().skip(start).take(end - start).collect();
@@ -1781,29 +1828,34 @@ impl App {
     pub(crate) fn fused_passages(
         &self,
         store: &ProjectStore,
+        drawn: &[cc_ingest::Drawn<'_>],
         question: &str,
         limit: usize,
     ) -> Result<Vec<cc_ingest::ChunkHit>> {
         let (embedding, models) = self.embedding();
         let vector = crate::embedding::query_vector(&embedding, &models, question);
-        Ok(cc_ingest::search_hybrid(
+        Ok(cc_ingest::search_across(
             store,
+            drawn,
             question,
             limit,
             vector.as_ref().map(|(m, v)| (m.as_str(), v.as_slice())),
-        )?)
+        )?
+        .0)
     }
 
     pub(crate) fn ask_material(
         &self,
         store: &ProjectStore,
+        drawn: &[cc_ingest::Drawn<'_>],
         whole: &ReadWhole,
         passages: &[cc_ingest::ChunkHit],
     ) -> Result<(Vec<cc_core::Material>, StartedFrom)> {
         let docs = cc_ingest::documents(store)?;
-        let paths: BTreeMap<String, String> = docs
-            .iter()
-            .map(|d| (d.id.clone(), d.path.clone()))
+        // A passage from a project drawn on is named under it (S158).
+        let paths: BTreeMap<String, String> = cc_ingest::documents_across(store, drawn)?
+            .into_iter()
+            .map(|d| (d.id, d.path))
             .collect();
         let labels: BTreeMap<String, String> =
             docs.iter().map(|d| (d.id.clone(), d.label())).collect();
@@ -1813,7 +1865,7 @@ impl App {
         let mut texts: BTreeMap<String, Vec<char>> = BTreeMap::new();
         let mut passage = |doc: &str, start: usize, end: usize| -> Result<String> {
             if !texts.contains_key(doc) {
-                let t = cc_ingest::parsed(store, doc)?
+                let t = cc_ingest::parsed_across(store, drawn, doc)?
                     .map(|p| p.text)
                     .unwrap_or_default();
                 texts.insert(doc.to_string(), t.chars().collect());
@@ -1915,11 +1967,13 @@ impl App {
 
 pub(crate) fn resolve(
     store: &ProjectStore,
+    drawn: &[cc_ingest::Drawn<'_>],
     book: &HandleBook,
     delivery: &Delivery,
 ) -> Result<Vec<CitedClaim>> {
     let graph = Graph::new(store).map_err(graph_error)?;
-    let paths: BTreeMap<String, String> = cc_ingest::documents(store)?
+    // A document from a project drawn on is named under it: "Company project › sales/case-studies.md".
+    let paths: BTreeMap<String, String> = cc_ingest::documents_across(store, drawn)?
         .into_iter()
         .map(|d| (d.id, d.path))
         .collect();
@@ -1933,9 +1987,9 @@ pub(crate) fn resolve(
             };
             let spans: Vec<cc_graph::Evidence> = match kind {
                 HandleKind::Evidence => match span_key(key) {
-                    Some((doc_id, start, end)) => {
-                        span_of(store, doc_id, start, end)?.into_iter().collect()
-                    }
+                    Some((doc_id, start, end)) => span_of(store, drawn, doc_id, start, end)?
+                        .into_iter()
+                        .collect(),
                     None => graph
                         .evidence(&EvidenceOf::Ids(vec![key.to_string()]))
                         .map_err(graph_error)?,
@@ -2015,6 +2069,8 @@ fn save_last_answer(store: &ProjectStore, report: &AnswerReport) -> Result<()> {
 /// an approval stops the run (the host's default `ask`).
 pub(crate) struct AppPerformer {
     pub(crate) store: Mutex<ProjectStore>,
+    /// The projects the asking one draws on, read only (S158).
+    pub(crate) drawn: Mutex<Vec<DrawnFile>>,
     pub(crate) routes: Routes,
     pub(crate) project: String,
     pub(crate) run: String,
@@ -2031,9 +2087,93 @@ pub(crate) struct AppPerformer {
 }
 
 impl AppPerformer {
-    fn with_store<T>(&self, f: impl FnOnce(&ProjectStore) -> T) -> T {
+    fn with_store<T>(&self, f: impl FnOnce(&ProjectStore, &[cc_ingest::Drawn<'_>]) -> T) -> T {
         let guard = self.store.lock().unwrap_or_else(|p| p.into_inner());
-        f(&guard)
+        let drawn = self.drawn.lock().unwrap_or_else(|p| p.into_inner());
+        f(&guard, &drawn_of(&drawn))
+    }
+}
+
+/// The most of a drawn project's case index shown in the asking project's orientation.
+const DRAWN_INDEX_CHARS: usize = 4_000;
+
+/// A project the asking one draws on, its file opened to read only (S158).
+pub(crate) struct DrawnFile {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) store: ProjectStore,
+}
+
+pub(crate) fn drawn_of(files: &[DrawnFile]) -> Vec<cc_ingest::Drawn<'_>> {
+    files
+        .iter()
+        .map(|f| cc_ingest::Drawn {
+            id: &f.id,
+            name: &f.name,
+            store: &f.store,
+        })
+        .collect()
+}
+
+/// "Searched Harbour reply and Company project.", when the question drew on other projects.
+fn searched_words(own: &str, drawn: &[cc_ingest::Drawn<'_>]) -> Option<String> {
+    if drawn.is_empty() {
+        return None;
+    }
+    let mut names: Vec<&str> = vec![own];
+    names.extend(drawn.iter().map(|d| d.name));
+    let list = match names.as_slice() {
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        [] => String::new(),
+    };
+    Some(format!("Searched {list}."))
+}
+
+impl App {
+    /// The projects `project` draws on, each opened to read only, and why any could not be.
+    pub(crate) fn drawn_files(&self, project: &str) -> Result<(Vec<DrawnFile>, Vec<String>)> {
+        let all = self.projects()?;
+        let (mut files, mut passed_over) = (Vec::new(), Vec::new());
+        for (id, name) in self.person().sources(project)? {
+            let Some(p) = all.iter().find(|p| p.id == id) else {
+                passed_over.push(format!(
+                    "{name}, which this project drew on, was deleted, so it was not read."
+                ));
+                continue;
+            };
+            match self.person().open_project_to_read(&id) {
+                Ok(store) => files.push(DrawnFile {
+                    id,
+                    name: p.name.clone(),
+                    store,
+                }),
+                Err(e) => passed_over.push(format!(
+                    "{} could not be read ({}), so it was passed over.",
+                    p.name,
+                    cc_catalogue::Catalogued::entry(&e)
+                        .message
+                        .trim_end_matches('.')
+                )),
+            }
+        }
+        Ok((files, passed_over))
+    }
+
+    /// The level a question in `project` is read at: Private when the project, or any project it
+    /// draws on, is Private (S158); otherwise the project's own.
+    pub fn ask_level(&self, project: &ProjectEntry) -> cc_models::Sensitivity {
+        let all = self.projects().unwrap_or_default();
+        let drawn_private = self
+            .person()
+            .sources(&project.id)
+            .unwrap_or_default()
+            .iter()
+            .any(|(id, _)| all.iter().any(|p| &p.id == id && p.private));
+        if project.private || drawn_private {
+            cc_models::Sensitivity::Private
+        } else {
+            self.level(project)
+        }
     }
 }
 
@@ -2105,13 +2245,15 @@ impl Performer for AppPerformer {
         let order = match (call.name.as_str(), call.args["query"].as_str()) {
             ("search_project", Some(q)) if !q.trim().is_empty() => {
                 let vector = meaning(q);
-                let found = self.with_store(|store| {
-                    cc_ingest::search_hybrid(
+                let found = self.with_store(|store, drawn| {
+                    cc_ingest::search_across(
                         store,
+                        drawn,
                         q,
                         RERANK_DEPTH,
                         vector.as_ref().map(|(m, v)| (m.as_str(), v.as_slice())),
                     )
+                    .map(|(hits, _)| hits)
                 });
                 match found {
                     Ok(hits) => match rerank(self.system_one.as_ref(), q, hits).await {
@@ -2125,8 +2267,8 @@ impl Performer for AppPerformer {
             }
             _ => None,
         };
-        self.with_store(|store| {
-            cc_tools::dispatch_ordered(store, book, &call, Some(&meaning), order.as_deref())
+        self.with_store(|store, drawn| {
+            cc_tools::dispatch_across(store, drawn, book, &call, Some(&meaning), order.as_deref())
         })
         .map_err(|e| {
             let entry = e.entry();
@@ -2189,7 +2331,7 @@ impl Performer for AppPerformer {
             .role
             .and_then(|r| serde_json::to_value(r).ok())
             .and_then(|v| v.as_str().map(str::to_string));
-        self.with_store(|store| {
+        self.with_store(|store, _| {
             store.db().exec(
                 "INSERT OR REPLACE INTO run_step (run, step, operation, role, after, reason, used)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",

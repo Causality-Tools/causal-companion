@@ -361,6 +361,28 @@ impl PersonStore {
         ProjectStore::open(&self.dir, id, &self.data_key, &salt, holder)
     }
 
+    /// Opens a project's file to read it from another project that draws on it (S158, ADR 0083): with
+    /// no lock, so it can be mapped or asked elsewhere at the same time, and query-only, so nothing is
+    /// ever written into it. SQLite's WAL mode gives each read a consistent view.
+    pub fn open_project_to_read(&self, id: &str) -> Result<ProjectStore> {
+        let salt: Option<Vec<u8>> = self
+            .conn
+            .query_row("SELECT salt FROM project WHERE id = ?", [id], |r| r.get(0))
+            .optional()?;
+        let salt = salt.ok_or_else(|| StoreError::NoSuchProject(id.to_string()))?;
+        let salt: [u8; 32] = salt
+            .try_into()
+            .map_err(|_| StoreError::Database("a project's salt is damaged".into()))?;
+        if !self.dir.project_db(id).exists() {
+            return Err(StoreError::NoSuchProject(id.to_string()));
+        }
+        let key = FileKey::derive(&self.data_key, id, &salt);
+        let conn = open_encrypted(&self.dir.project_db(id), &key)?;
+        migrations::run(&conn, &migrations::PROJECT)?;
+        conn.pragma_update(None, "query_only", "ON")?;
+        Ok(ProjectStore { conn, _lock: None })
+    }
+
     /// Deletes a project: its salt first, so its key can never be derived again, then its file and scratch.
     pub fn delete_project(&self, id: &str) -> Result<()> {
         let n = self

@@ -2840,7 +2840,7 @@ fn ask(
         .enable_all()
         .build()
         .map_err(|e| HarnessError::Runtime(e.to_string()))?;
-    let routes: Routes = rt.block_on(app.routes(app.level(p)))?;
+    let routes: Routes = rt.block_on(app.routes(app.ask_level(p)))?;
     let model_of = |role: Option<cc_core::Role>| {
         role.and_then(|r| routes.get(pool_role(r)))
             .map(|r| r.model.clone())
@@ -3002,7 +3002,7 @@ fn run_eval(
         .enable_all()
         .build()
         .map_err(|e| HarnessError::Runtime(e.to_string()))?;
-    let routes: Routes = rt.block_on(app.routes(app.level(p)))?;
+    let routes: Routes = rt.block_on(app.routes(app.ask_level(p)))?;
     // The meaning check's decision model: the app's System One model (ADR 0069).
     let judge: Result<(cc_models::OllamaSystemOne, String), String> =
         if key.lines.is_empty() && key.requirements.is_empty() {
@@ -3555,7 +3555,7 @@ fn run_fill(
         .enable_all()
         .build()
         .map_err(|e| HarnessError::Runtime(e.to_string()))?;
-    let routes: Routes = rt.block_on(app.routes(app.level(p)))?;
+    let routes: Routes = rt.block_on(app.routes(app.ask_level(p)))?;
     let judge = system_one(&routes, Some(p.id.clone()));
     let (found, decided_by) =
         slots_by_system_one(&rt, &judge, &bytes).map_err(|e| unread(e.to_string()))?;

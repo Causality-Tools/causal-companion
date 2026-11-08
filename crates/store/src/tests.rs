@@ -511,3 +511,35 @@ fn a_project_draws_on_others_and_a_deleted_source_stays_listed_by_name() {
     person.delete_project(&reply.id).expect("deleted");
     assert!(person.drawn_on_by(&other.id).expect("by").is_empty());
 }
+
+#[test]
+fn a_project_drawn_on_is_read_with_no_lock_and_never_written() {
+    let (_t, dir, key, salt) = fixture("read-only");
+    let person = PersonStore::open(&dir, &key, &salt).expect("person");
+    let p = person.create_project("Company").expect("made");
+    let held = person.open_project(&p.id, "the app").expect("held");
+    held.db()
+        .exec("CREATE TABLE note (text TEXT)", &[])
+        .expect("table");
+    held.db()
+        .exec("INSERT INTO note (text) VALUES ('kept')", &[])
+        .expect("row");
+    // Another holder is refused the lock, but may read it.
+    assert!(matches!(
+        person.open_project(&p.id, "the harness command"),
+        Err(StoreError::ProjectInUse { .. })
+    ));
+    let read = person.open_project_to_read(&p.id).expect("read");
+    let rows = read.db().rows("SELECT text FROM note", &[]).expect("rows");
+    assert_eq!(rows[0].text(0).expect("text"), "kept");
+    assert!(
+        read.db()
+            .exec("INSERT INTO note (text) VALUES ('x')", &[])
+            .is_err(),
+        "query-only"
+    );
+    assert!(matches!(
+        person.open_project_to_read("no-such"),
+        Err(StoreError::NoSuchProject(_))
+    ));
+}

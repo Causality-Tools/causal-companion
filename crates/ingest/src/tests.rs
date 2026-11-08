@@ -745,3 +745,74 @@ fn a_word_files_chunks_know_their_headings() {
         Some("2 Requirements > 2.1 Security > 2.1.1 Hosting")
     );
 }
+
+#[test]
+fn a_question_searches_and_reads_the_projects_it_draws_on_each_in_its_own_file() {
+    // Two projects with a file at the same path: its id is the same in both, so the drawn one's is
+    // qualified with its project and never meets the asking project's.
+    let (_a, own) = temp_project("asking").expect("asking");
+    let (_b, theirs) = temp_project("drawn").expect("drawn");
+    let mine = TempDir::new("ingest-own").expect("temp");
+    write(
+        mine.path(),
+        "notes.md",
+        b"# Notes\n\nThe harbour needs a new crane by spring.",
+    );
+    let company = TempDir::new("ingest-drawn").expect("temp");
+    write(
+        company.path(),
+        "notes.md",
+        b"# Case study\n\nWe installed a harbour crane for the port authority in 2024.",
+    );
+    map_folder(mine.path(), &own, |_| {}).expect("own mapped");
+    map_folder(company.path(), &theirs, |_| {}).expect("drawn mapped");
+    let drawn = [Drawn {
+        id: "p2",
+        name: "Company project",
+        store: &theirs,
+    }];
+    let (hits, passed_over) =
+        search_across(&own, &drawn, "harbour crane", 10, None).expect("search");
+    assert!(passed_over.is_empty());
+    assert_eq!(hits.len(), 2, "one passage from each project");
+    let ids: Vec<&str> = hits.iter().map(|h| h.chunk.doc_id.as_str()).collect();
+    let own_doc = documents(&own).expect("docs")[0].id.clone();
+    assert!(ids.contains(&own_doc.as_str()));
+    let theirs_doc = qualify("p2", &own_doc);
+    assert!(
+        ids.contains(&theirs_doc.as_str()),
+        "the same path, qualified: {ids:?}"
+    );
+    assert_eq!(unqualify(&theirs_doc), (Some("p2"), own_doc.as_str()));
+
+    // Its text, chunks and name are read from its own file.
+    let text = parsed_across(&own, &drawn, &theirs_doc)
+        .expect("read")
+        .expect("text")
+        .text;
+    assert!(text.contains("port authority"));
+    let own_text = parsed_across(&own, &drawn, &own_doc)
+        .expect("read")
+        .expect("text")
+        .text;
+    assert!(own_text.contains("new crane by spring"));
+    assert!(
+        chunks_across(&own, &drawn, &theirs_doc).expect("chunks")[0]
+            .id
+            .starts_with("p2/")
+    );
+    let docs = documents_across(&own, &drawn).expect("docs");
+    assert_eq!(
+        docs.iter().map(|d| d.path.as_str()).collect::<Vec<_>>(),
+        vec!["notes.md", "Company project › notes.md"]
+    );
+    // A project not drawn on is never read.
+    assert!(
+        parsed_across(&own, &drawn, &qualify("p9", &own_doc))
+            .expect("none")
+            .is_none()
+    );
+    // With nothing drawn on, it is the project's own search.
+    let (alone, _) = search_across(&own, &[], "harbour crane", 10, None).expect("search");
+    assert_eq!(alone.len(), 1);
+}
