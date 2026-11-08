@@ -211,6 +211,66 @@ pub async fn set_sharing(
     .await
 }
 
+fn source_views(reader: &Reader, project: &str) -> Result<Vec<cc_ipc::SourceView>, Failure> {
+    Ok(
+        cc_app::sources_of(reader.person(), crate::core::HOLDER, project)
+            .map_err(fail)?
+            .into_iter()
+            .map(|s| cc_ipc::SourceView {
+                words: s.words(),
+                id: s.id,
+                name: s.name,
+                private: s.private,
+                documents: u32::try_from(s.documents).unwrap_or(u32::MAX),
+                gone: s.gone,
+            })
+            .collect(),
+    )
+}
+
+/// The projects a project draws on, each with its level, documents and when it was mapped (S157).
+pub async fn project_sources(
+    core: &Core,
+    project: String,
+) -> Result<Vec<cc_ipc::SourceView>, Failure> {
+    core.read(move |reader| source_views(reader, &project))
+        .await
+}
+
+/// What drawing on `other` would change for `project`, said before it is added: only when `other` is
+/// Private and `project` is not.
+pub async fn draw_on_warning(
+    core: &Core,
+    project: String,
+    other: String,
+) -> Result<Option<String>, Failure> {
+    core.read(move |reader| {
+        cc_app::draw_on_warning_in(reader.person(), &project, &other).map_err(fail)
+    })
+    .await
+}
+
+/// Makes `project` draw on `other`, or with `on` false stop; returns its sources.
+pub async fn draw_on(
+    core: &Core,
+    project: String,
+    other: String,
+    on: bool,
+) -> Result<Vec<cc_ipc::SourceView>, Failure> {
+    core.read(move |reader| {
+        if on {
+            cc_app::draw_on_in(reader.person(), &project, &other).map_err(fail)?;
+        } else {
+            reader
+                .person()
+                .remove_source(&project, &other)
+                .map_err(fail)?;
+        }
+        source_views(reader, &project)
+    })
+    .await
+}
+
 /// The response cache over the reader's own connection, beside any long job (S153).
 fn reader_cache(reader: &Reader) -> Result<cc_models::ResponseCache, Failure> {
     let person = reader.person().reopen().map_err(fail)?;
@@ -292,10 +352,25 @@ pub async fn new_project_as(
     folder: String,
     private: bool,
 ) -> Result<ProjectSummary, Failure> {
+    new_project_drawing_on(core, name, folder, private, Vec::new()).await
+}
+
+/// Makes a project over a folder, drawing on `draw_on`, the person's other projects it reads beside
+/// its own folder (S157).
+pub async fn new_project_drawing_on(
+    core: &Core,
+    name: String,
+    folder: String,
+    private: bool,
+    draw_on: Vec<String>,
+) -> Result<ProjectSummary, Failure> {
     core.call(move |app, _| {
         let made = app
             .new_project_as(&name, &PathBuf::from(folder), cc_app::Sharing::of(private))
             .map_err(fail)?;
+        for other in &draw_on {
+            app.draw_on(&made.id, other).map_err(fail)?;
+        }
         summary(
             app.person().open_project(&made.id, app.holder()),
             ProjectEntry {

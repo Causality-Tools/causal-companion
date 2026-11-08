@@ -350,6 +350,29 @@ enum ProjectAction {
         #[arg(long)]
         private: bool,
     },
+    /// Draw on another of your projects: its documents read as they stand, never mapped again (or with
+    /// --off, stop). Drawing a Shared project on a Private one asks for --yes first.
+    DrawOn {
+        /// The project that draws on the other, by name or id.
+        project: String,
+        /// The project it draws on, by name or id.
+        other: String,
+        /// Stop drawing on it; past answers keep their citations.
+        #[arg(long)]
+        off: bool,
+        /// Yes: draw on a Private project although this one is not.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Delete a project: its file, key and the saved replies only it used, at once. Says first which
+    /// projects draw on it, and deletes only with --yes.
+    Delete {
+        /// The project's name or id.
+        project: String,
+        /// Yes, delete it.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Mark a project Shared (the default) or Private, saying first what changes.
     Sharing {
         /// The project's name or id.
@@ -564,6 +587,29 @@ enum Line {
         private: bool,
     },
     NoProjects,
+    /// A project another draws on (S157).
+    Source {
+        id: String,
+        name: String,
+        private: bool,
+        documents: usize,
+        gone: bool,
+        words: String,
+    },
+    /// A project now draws on another, or no longer does.
+    DrawingOn {
+        project: String,
+        other: String,
+        on: bool,
+    },
+    /// What must be confirmed first, with how to confirm it.
+    Confirm {
+        words: String,
+    },
+    /// A project deleted.
+    ProjectDeleted {
+        name: String,
+    },
     /// A project marked Shared or Private (S156): what changed, then that it was saved, and how many
     /// saved replies moved with it (S153).
     SharingChanged {
@@ -1046,6 +1092,16 @@ impl Line {
                 }
                 s
             }
+            Line::Source { name, words, .. } => format!("  Draws on {name}: {words}"),
+            Line::DrawingOn { project, other, on } => {
+                if *on {
+                    format!("{project} now draws on {other}: its documents are read as they stand, never mapped again.")
+                } else {
+                    format!("{project} no longer draws on {other}; past answers keep their citations.")
+                }
+            }
+            Line::Confirm { words } => words.clone(),
+            Line::ProjectDeleted { name } => format!("Deleted {name}."),
             Line::CacheCalls { words, .. } => format!("{words}."),
             Line::CacheProblem { words } => words.clone(),
             Line::EvalFresh { words, .. } => words.clone(),
@@ -2197,8 +2253,19 @@ fn perform(
                 edge_kinds: shape.edge_kinds,
                 node_kinds: shape.node_kinds,
                 name: p.name,
-                id: p.id,
+                id: p.id.clone(),
             });
+            drop(store);
+            for s in app.sources(&p.id)? {
+                say(Line::Source {
+                    words: s.words(),
+                    name: s.name,
+                    id: s.id,
+                    private: s.private,
+                    documents: s.documents,
+                    gone: s.gone,
+                });
+            }
         }
         Action::Host {
             action:
@@ -2391,6 +2458,65 @@ fn perform(
                 folder: p.folder.display().to_string(),
                 private: p.sharing.is_private(),
             });
+        }
+        Action::Project {
+            action:
+                ProjectAction::DrawOn {
+                    project,
+                    other,
+                    off,
+                    yes,
+                },
+        } => {
+            let p = find(&app, project)?;
+            let o = find(&app, other)?;
+            if *off {
+                app.stop_drawing_on(&p.id, &o.id)?;
+            } else {
+                if let Some(words) = cc_app::private_warning(&p, &o)
+                    && !*yes
+                {
+                    say(Line::Confirm {
+                        words: format!("{words} Add --yes to draw on it anyway."),
+                    });
+                    return Ok(EXIT_FAILED);
+                }
+                app.draw_on(&p.id, &o.id)?;
+            }
+            say(Line::DrawingOn {
+                project: p.name,
+                other: o.name,
+                on: !*off,
+            });
+        }
+        Action::Project {
+            action: ProjectAction::Delete { project, yes },
+        } => {
+            let p = find(&app, project)?;
+            if !*yes {
+                let by: Vec<String> = app
+                    .drawn_on_by(&p.id)?
+                    .into_iter()
+                    .map(|d| d.name)
+                    .collect();
+                let mut words = format!(
+                    "Delete {}? Its file and key go at once, with the saved replies only it used; this cannot be undone.",
+                    p.name
+                );
+                if !by.is_empty() {
+                    words.push_str(&format!(
+                        " {} {} on it: {} claims that cite it will show their source is gone.",
+                        and_list(&by),
+                        if by.len() == 1 { "draws" } else { "draw" },
+                        if by.len() == 1 { "its" } else { "their" }
+                    ));
+                }
+                words.push_str(" Add --yes to delete it.");
+                say(Line::Confirm { words });
+                return Ok(EXIT_FAILED);
+            }
+            app.delete_project(&p.id)?;
+            say(Line::ProjectDeleted { name: p.name });
         }
         Action::Project {
             action: ProjectAction::Sharing { project, sharing },

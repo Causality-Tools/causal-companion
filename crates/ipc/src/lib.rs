@@ -110,6 +110,20 @@ pub struct SavedWordView {
     pub claims: Vec<ClaimStateView>,
 }
 
+/// A project another draws on, as its Sources list shows it (S157).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceView {
+    pub id: String,
+    pub name: String,
+    pub private: bool,
+    pub documents: u32,
+    /// It was deleted after it was added.
+    pub gone: bool,
+    /// Its level, documents and when it was mapped, or why it cannot be read, in words.
+    pub words: String,
+}
+
 /// The saved model replies, as Settings › Model hosts shows them (S153).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

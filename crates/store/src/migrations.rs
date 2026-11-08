@@ -36,6 +36,16 @@ pub(crate) const PERSON: Kind = Kind {
                 name TEXT PRIMARY KEY CHECK (length(trim(name)) > 0),
                 salt BLOB NOT NULL CHECK (length(salt) = 32)
             );",
+        // The projects each project draws on (S157, ADR 0083). A source deleted later keeps its row and
+        // its name, so the project drawing on it shows it as gone.
+        "CREATE TABLE project_source (
+                project TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+                source TEXT NOT NULL,
+                source_name TEXT NOT NULL,
+                added_at TEXT NOT NULL,
+                PRIMARY KEY (project, source),
+                CHECK (project != source)
+            );",
     ],
 };
 

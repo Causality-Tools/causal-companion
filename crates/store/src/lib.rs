@@ -293,6 +293,49 @@ impl PersonStore {
         })
     }
 
+    /// Makes `project` draw on `source` (S157). Both must be listed; a project never draws on itself.
+    pub fn add_source(&self, project: &str, source: &str) -> Result<()> {
+        let name: Option<String> = self
+            .conn
+            .query_row("SELECT name FROM project WHERE id = ?", [source], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let name = name.ok_or_else(|| StoreError::NoSuchProject(source.to_string()))?;
+        self.conn.execute(
+            "INSERT INTO project_source (project, source, source_name, added_at) VALUES (?, ?, ?, datetime('now'))
+             ON CONFLICT (project, source) DO UPDATE SET source_name = excluded.source_name",
+            params![project, source, name],
+        )?;
+        Ok(())
+    }
+
+    /// Stops `project` drawing on `source`; whether it did.
+    pub fn remove_source(&self, project: &str, source: &str) -> Result<bool> {
+        Ok(self.conn.execute(
+            "DELETE FROM project_source WHERE project = ? AND source = ?",
+            params![project, source],
+        )? > 0)
+    }
+
+    /// The projects `project` draws on, in the order added: each one's id and its name when added.
+    pub fn sources(&self, project: &str) -> Result<Vec<(String, String)>> {
+        let mut s = self.conn.prepare(
+            "SELECT source, source_name FROM project_source WHERE project = ? ORDER BY rowid",
+        )?;
+        let rows = s.query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// The ids of the projects that draw on `source`.
+    pub fn drawn_on_by(&self, source: &str) -> Result<Vec<String>> {
+        let mut s = self
+            .conn
+            .prepare("SELECT project FROM project_source WHERE source = ? ORDER BY project")?;
+        let rows = s.query_map([source], |r| r.get(0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     /// Marks a project Private, or Shared again.
     pub fn set_private(&self, id: &str, private: bool) -> Result<()> {
         let n = self.conn.execute(

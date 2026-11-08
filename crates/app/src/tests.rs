@@ -1040,6 +1040,103 @@ async fn a_folder_mapped_for_a_second_shared_project_makes_no_model_call() {
     assert!(app.cache().project_size(&second.id).expect("size").replies > 0);
 }
 
+// ---- A project draws on other projects (S157) ----
+
+#[test]
+fn a_project_draws_on_others_without_mapping_them_again() {
+    let t = TempDir::new("app-sources").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let reply = app.new_project("Reply", &demo_folder()).expect("made");
+    let company = app
+        .new_project_as("Company", &demo_folder(), crate::Sharing::Private)
+        .expect("made");
+    let other = app.new_project("Other", &demo_folder()).expect("made");
+    let entries = app.projects().expect("list");
+    let company_entry = entries
+        .iter()
+        .find(|p| p.id == company.id)
+        .expect("listed")
+        .clone();
+    app.map(&company_entry, |_| {}).expect("mapped");
+
+    // A Private project added to a Shared one: what changes is said first.
+    assert_eq!(
+        app.draw_on_warning(&reply.id, &company.id)
+            .expect("warning")
+            .as_deref(),
+        Some(
+            "Company is Private. Answers in Reply that use it become Private too: only this computer and hosts you trust with Private will read them."
+        )
+    );
+    assert_eq!(
+        app.draw_on_warning(&reply.id, &other.id).expect("none"),
+        None
+    );
+    let before =
+        cc_ingest::documents(&app.open_project(&company.id).expect("store")).expect("docs");
+    app.draw_on(&reply.id, &company.id).expect("added");
+    app.draw_on(&reply.id, &other.id).expect("added");
+    let after = cc_ingest::documents(&app.open_project(&company.id).expect("store")).expect("docs");
+    assert_eq!(before, after, "nothing in it mapped again");
+    let sources = app.sources(&reply.id).expect("sources");
+    assert_eq!(
+        sources.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        vec!["Company", "Other"]
+    );
+    assert_eq!(
+        (sources[0].private, sources[0].documents),
+        (true, DEMO_DOCS)
+    );
+    assert!(
+        sources[0]
+            .words()
+            .starts_with("Private · 13 documents · mapped "),
+        "{}",
+        sources[0].words()
+    );
+    assert_eq!(
+        sources[1].words(),
+        "Shared · not mapped yet: map it in its own project"
+    );
+    assert_eq!(
+        app.draw_on(&reply.id, &reply.id)
+            .expect_err("itself")
+            .entry()
+            .message,
+        "Reply cannot draw on itself: its own folder is already its source."
+    );
+    // One level only: what Company draws on is never Reply's.
+    app.draw_on(&company.id, &other.id).expect("added");
+    assert_eq!(app.sources(&reply.id).expect("sources").len(), 2);
+
+    assert_eq!(
+        app.drawn_on_by(&company.id)
+            .expect("by")
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Reply"]
+    );
+    app.delete_project(&company.id).expect("deleted");
+    let sources = app.sources(&reply.id).expect("sources");
+    assert!(sources[0].gone);
+    assert_eq!(
+        sources[0].words(),
+        "deleted: its documents can no longer be read"
+    );
+    assert!(
+        app.stop_drawing_on(&reply.id, &company.id)
+            .expect("removed")
+    );
+    assert_eq!(app.sources(&reply.id).expect("sources").len(), 1);
+}
+
 // ---- Each project Shared or Private (S156) ----
 
 #[tokio::test(flavor = "current_thread")]

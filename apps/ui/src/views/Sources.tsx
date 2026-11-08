@@ -1,0 +1,93 @@
+import { useEffect, useState } from "react";
+import { commands, type Failure, type ProjectSummary, type SourceView } from "../bindings";
+import { FailureNotice } from "./FailureNotice";
+import { notAnswering } from "./failures";
+
+/**
+ * A project's sources, in its settings (S157): its own folder, then the projects it draws on, each with Remove,
+ * and Add a project…. A Private project added to one that is not Private is added only after the core's words
+ * say what changes.
+ */
+export function Sources({ project, projects }: { project: ProjectSummary; projects: ProjectSummary[] }) {
+  const [sources, setSources] = useState<SourceView[] | null>(null);
+  const [pending, setPending] = useState<{ other: string; words: string } | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
+
+  useEffect(() => {
+    commands
+      .projectSources(project.id)
+      .then((r) => (r.status === "ok" ? setSources(r.data) : setFailure(r.error)))
+      .catch((e: unknown) => setFailure(notAnswering("The project's sources could not be read", e)));
+  }, [project.id]);
+
+  const change = (other: string, on: boolean) => {
+    setPending(null);
+    setFailure(null);
+    commands
+      .drawOn(project.id, other, on)
+      .then((r) => (r.status === "ok" ? setSources(r.data) : setFailure(r.error)))
+      .catch((e: unknown) => setFailure(notAnswering("The change could not be saved; nothing changed", e)));
+  };
+
+  const add = (other: string) => {
+    if (!other) return;
+    commands
+      .drawOnWarning(project.id, other)
+      .then((r) => {
+        if (r.status !== "ok") return setFailure(r.error);
+        if (r.data) setPending({ other, words: r.data });
+        else change(other, true);
+      })
+      .catch((e: unknown) => setFailure(notAnswering("What would change could not be read", e)));
+  };
+
+  const drawn = new Set((sources ?? []).map((s) => s.id));
+  const addable = projects.filter((p) => p.id !== project.id && !drawn.has(p.id));
+  return (
+    <section className="sources" aria-label="Sources">
+      <h3>Sources</h3>
+      <p>
+        This project's folder: <span className="muted">{project.folder ?? "none"}</span>
+      </p>
+      <p className="muted">From other projects, read as they stand and never mapped again:</p>
+      {sources && sources.length === 0 ? <p className="muted">None yet.</p> : null}
+      <ul className="source-list">
+        {(sources ?? []).map((s) => (
+          <li key={s.id} className={s.gone ? "source gone" : "source"}>
+            <span className="source-name">{s.name}</span> <span className="muted">{s.words}</span>{" "}
+            <button type="button" onClick={() => change(s.id, false)} aria-label={`Remove ${s.name}`}>
+              Remove
+            </button>
+          </li>
+        ))}
+      </ul>
+      {pending ? (
+        <div className="sharing-change" role="alertdialog" aria-label="Drawing on a Private project">
+          <p>{pending.words}</p>
+          <div className="form-buttons">
+            <button type="button" onClick={() => change(pending.other, true)}>
+              Add it anyway
+            </button>
+            <button type="button" onClick={() => setPending(null)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : addable.length > 0 ? (
+        <label>
+          Add a project…
+          <select value="" onChange={(e) => add(e.target.value)}>
+            <option value="">Choose one</option>
+            {addable.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+                {p.private ? " (Private)" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
+      {failure ? <FailureNotice failure={failure} /> : null}
+    </section>
+  );
+}

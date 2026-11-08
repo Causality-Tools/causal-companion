@@ -470,3 +470,44 @@ fn a_project_is_shared_unless_marked_private_and_older_projects_become_shared() 
         Err(StoreError::NoSuchProject(_))
     ));
 }
+
+#[test]
+fn a_project_draws_on_others_and_a_deleted_source_stays_listed_by_name() {
+    let (_t, dir, key, salt) = fixture("sources");
+    let person = PersonStore::open(&dir, &key, &salt).expect("person");
+    let reply = person.create_project("Reply").expect("reply");
+    let company = person.create_project("Company").expect("company");
+    person.add_source(&reply.id, &company.id).expect("added");
+    person
+        .add_source(&reply.id, &company.id)
+        .expect("added again, once");
+    assert_eq!(
+        person.sources(&reply.id).expect("sources"),
+        vec![(company.id.clone(), "Company".to_string())]
+    );
+    assert_eq!(
+        person.drawn_on_by(&company.id).expect("by"),
+        vec![reply.id.clone()]
+    );
+    assert!(matches!(
+        person.add_source(&reply.id, &reply.id),
+        Err(StoreError::Refused(_))
+    ));
+    assert!(matches!(
+        person.add_source(&reply.id, "no-such"),
+        Err(StoreError::NoSuchProject(_))
+    ));
+    // Deleting the source keeps its row and name; deleting the project drawing on it removes its rows.
+    person.delete_project(&company.id).expect("deleted");
+    assert_eq!(person.sources(&reply.id).expect("sources").len(), 1);
+    assert!(
+        person
+            .remove_source(&reply.id, &company.id)
+            .expect("removed")
+    );
+    assert!(!person.remove_source(&reply.id, &company.id).expect("gone"));
+    let other = person.create_project("Other").expect("other");
+    person.add_source(&reply.id, &other.id).expect("added");
+    person.delete_project(&reply.id).expect("deleted");
+    assert!(person.drawn_on_by(&other.id).expect("by").is_empty());
+}

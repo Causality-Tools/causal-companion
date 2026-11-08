@@ -12,6 +12,9 @@ vi.mock("../bindings", () => ({
     setSharing: vi.fn(),
     projectCache: vi.fn(),
     clearCache: vi.fn(),
+    projectSources: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    drawOn: vi.fn(),
+    drawOnWarning: vi.fn(),
   },
 }));
 
@@ -46,7 +49,7 @@ describe("a project's settings", () => {
       data: { ...open, private: true },
     });
     const onSaved = vi.fn();
-    render(<ProjectSettings project={open} onSaved={onSaved} />);
+    render(<ProjectSettings project={open} projects={[open]} onSaved={onSaved} />);
     expect((screen.getByLabelText(/^Shared/) as HTMLInputElement).checked).toBe(
       true,
     );
@@ -66,7 +69,7 @@ describe("a project's settings", () => {
       status: "ok",
       data: words,
     });
-    render(<ProjectSettings project={open} onSaved={vi.fn()} />);
+    render(<ProjectSettings project={open} projects={[open]} onSaved={vi.fn()} />);
     fireEvent.click(screen.getByLabelText(/^Private/));
     fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
     expect(screen.queryByText(words)).toBeNull();
@@ -90,7 +93,7 @@ describe("a project's settings", () => {
       },
     });
     const onSaved = vi.fn();
-    render(<ProjectSettings project={open} onSaved={onSaved} />);
+    render(<ProjectSettings project={open} projects={[open]} onSaved={onSaved} />);
     fireEvent.click(screen.getByLabelText(/^Private/));
     fireEvent.click(
       await screen.findByRole("button", { name: "Make it Private" }),
@@ -105,7 +108,7 @@ describe("a project's settings", () => {
 
   it("shows the project's saved replies and clears them only on a yes", async () => {
     vi.mocked(commands.clearCache).mockResolvedValue({ status: "ok", data: "Removed 3 saved replies: those in its own file and those only it used." });
-    render(<ProjectSettings project={open} onSaved={vi.fn()} />);
+    render(<ProjectSettings project={open} projects={[open]} onSaved={vi.fn()} />);
     expect(await screen.findByText(/^3 replies · under 0\.1 MB, in your shared saved replies/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Clear…" }));
     expect(screen.getByText("Clear the saved replies of Open? Its calls will be asked of their hosts again.")).toBeTruthy();

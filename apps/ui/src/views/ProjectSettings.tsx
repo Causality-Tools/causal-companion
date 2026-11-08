@@ -3,12 +3,21 @@ import { commands, type Failure, type ProjectSummary } from "../bindings";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 import { ProjectSavedReplies } from "./SavedReplies";
+import { Sources } from "./Sources";
 
 /**
  * A project's settings: whether it is Shared (the default) or Private. Choosing the other says, in the core's
  * words, what changes, and saves only on the person's yes (S156).
  */
-export function ProjectSettings({ project, onSaved }: { project: ProjectSummary; onSaved: (p: ProjectSummary) => void }) {
+export function ProjectSettings({
+  project,
+  projects,
+  onSaved,
+}: {
+  project: ProjectSummary;
+  projects: ProjectSummary[];
+  onSaved: (p: ProjectSummary) => void;
+}) {
   // The choice waiting for a yes, with the core's words for what it changes.
   const [pending, setPending] = useState<{ private: boolean; words: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -70,6 +79,7 @@ export function ProjectSettings({ project, onSaved }: { project: ProjectSummary;
         </div>
       ) : null}
       {failure ? <FailureNotice failure={failure} /> : null}
+      <Sources project={project} projects={projects} />
       <ProjectSavedReplies key={String(project.private)} project={project.id} name={project.name} />
     </section>
   );

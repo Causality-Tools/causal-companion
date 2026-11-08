@@ -20,11 +20,17 @@ export const commands = {
 	/**  Every project, with its folder and how many documents it holds. */
 	listProjects: () => typedError<ProjectSummary_Serialize[], Failure>(__TAURI_INVOKE("list_projects")),
 	/**  Makes a project over a folder, given as a full path: Shared, unless `private`. */
-	newProject: (name: string, folder: string, isPrivate: boolean) => typedError<ProjectSummary_Serialize, Failure>(__TAURI_INVOKE("new_project", { name, folder, isPrivate })),
+	newProject: (name: string, folder: string, isPrivate: boolean, drawOn: string[]) => typedError<ProjectSummary_Serialize, Failure>(__TAURI_INVOKE("new_project", { name, folder, isPrivate, drawOn })),
 	/**  What marking a project Private, or Shared again, changes, said before it is saved. */
 	sharingWords: (project: string, isPrivate: boolean) => typedError<string, Failure>(__TAURI_INVOKE("sharing_words", { project, isPrivate })),
 	/**  Marks a project Private, or Shared again; returns it as the rail lists it. */
 	setSharing: (project: string, isPrivate: boolean) => typedError<ProjectSummary_Serialize, Failure>(__TAURI_INVOKE("set_sharing", { project, isPrivate })),
+	/**  The projects a project draws on. */
+	projectSources: (project: string) => typedError<SourceView[], Failure>(__TAURI_INVOKE("project_sources", { project })),
+	/**  What drawing on another project would change, said before it is added. */
+	drawOnWarning: (project: string, other: string) => typedError<string | null, Failure>(__TAURI_INVOKE("draw_on_warning", { project, other })),
+	/**  Makes a project draw on another, or stop; returns its sources. */
+	drawOn: (project: string, other: string, on: boolean) => typedError<SourceView[], Failure>(__TAURI_INVOKE("draw_on", { project, other, on })),
 	/**  The saved model replies: how long each is kept, how many and their size. */
 	cacheSettings: () => typedError<CacheSettingsView, Failure>(__TAURI_INVOKE("cache_settings")),
 	/**  Keeps each saved model reply `days` days, 1 to 365. */
@@ -716,6 +722,18 @@ export type SavedWordView_Deserialize = {
 export type SavedWordView_Serialize = {
 	file: string,
 	claims: ClaimStateView_Serialize[],
+};
+
+/**  A project another draws on, as its Sources list shows it (S157). */
+export type SourceView = {
+	id: string,
+	name: string,
+	private: boolean,
+	documents: number,
+	/**  It was deleted after it was added. */
+	gone: boolean,
+	/**  Its level, documents and when it was mapped, or why it cannot be read, in words. */
+	words: string,
 };
 
 /**  One frame of a turn, sent over the turn's channel as it happens. */

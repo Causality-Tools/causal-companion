@@ -80,6 +80,8 @@ pub enum AppError {
     EmptyName,
     #[error("a project called {0} already exists")]
     ProjectExists(String),
+    #[error("a project cannot draw on itself")]
+    DrawsOnItself(String),
     #[error("the folder {0} does not exist")]
     NoSuchFolder(PathBuf),
     #[error("{0} is not a folder")]
@@ -136,6 +138,11 @@ impl Catalogued for AppError {
                 "app/empty-name",
                 "A project needs a name.",
                 "Give it a name, then try again.",
+            ),
+            AppError::DrawsOnItself(name) => Entry::new(
+                "app/draws-on-itself",
+                format!("{name} cannot draw on itself: its own folder is already its source."),
+                "Choose another of your projects to draw on.",
             ),
             AppError::ProjectExists(name) => Entry::new(
                 "app/project-exists",
@@ -784,6 +791,7 @@ impl App {
     /// Deletes a project: its file, scratch folder and key, and the shared cache's entries only it
     /// used (ADR 0082).
     pub fn delete_project(&self, id: &str) -> Result<()> {
+        // A project another draws on keeps its row there, by name, so it shows as gone (S157).
         self.person.delete_project(id)?;
         self.cache.forget_project(id)?;
         Ok(())
@@ -977,6 +985,8 @@ pub mod figures;
 pub mod modules;
 mod sharing;
 pub use sharing::Sharing;
+mod sources;
+pub use sources::{Source, draw_on_in, draw_on_warning_in, private_warning, sources_of};
 mod support;
 pub use support::{FACT_QUESTION, FOUND_BY_CHECK, NOT_STATED_BELOW, SupportReport};
 

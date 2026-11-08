@@ -93,9 +93,43 @@ async fn new_project(
     name: String,
     folder: String,
     is_private: bool,
+    draw_on: Vec<String>,
     core: tauri::State<'_, core::Core>,
 ) -> Result<ProjectSummary, Failure> {
-    commands::new_project_as(&core, name, folder, is_private).await
+    commands::new_project_drawing_on(&core, name, folder, is_private, draw_on).await
+}
+
+/// The projects a project draws on.
+#[tauri::command]
+#[specta::specta]
+async fn project_sources(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::SourceView>, Failure> {
+    commands::project_sources(&core, project).await
+}
+
+/// What drawing on another project would change, said before it is added.
+#[tauri::command]
+#[specta::specta]
+async fn draw_on_warning(
+    project: String,
+    other: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Option<String>, Failure> {
+    commands::draw_on_warning(&core, project, other).await
+}
+
+/// Makes a project draw on another, or stop; returns its sources.
+#[tauri::command]
+#[specta::specta]
+async fn draw_on(
+    project: String,
+    other: String,
+    on: bool,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::SourceView>, Failure> {
+    commands::draw_on(&core, project, other, on).await
 }
 
 /// What marking a project Private, or Shared again, changes, said before it is saved.
@@ -529,6 +563,9 @@ pub fn ipc() -> Builder<tauri::Wry> {
             new_project,
             sharing_words,
             set_sharing,
+            project_sources,
+            draw_on_warning,
+            draw_on,
             cache_settings,
             set_cache_life,
             clear_cache,
@@ -573,6 +610,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
         .typ::<cc_ipc::Failure>()
         .typ::<cc_ipc::EditorSettingsView>()
         .typ::<cc_ipc::CacheSettingsView>()
+        .typ::<cc_ipc::SourceView>()
         .typ::<cc_ipc::ProjectCacheView>()
 }
 

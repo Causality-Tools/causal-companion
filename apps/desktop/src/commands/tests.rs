@@ -101,6 +101,65 @@ async fn a_project_is_shared_unless_made_private_and_says_what_changes_before_it
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_new_project_draws_on_others_and_its_sources_change_asking_first_for_a_private_one() {
+    let (_t, core) = core("cmd-sources");
+    let company = new_project_as(&core, "Company".into(), demo_folder(), true)
+        .await
+        .expect("made");
+    let other = new_project(&core, "Other".into(), demo_folder())
+        .await
+        .expect("made");
+    let reply = new_project_drawing_on(
+        &core,
+        "Reply".into(),
+        demo_folder(),
+        false,
+        vec![other.id.clone()],
+    )
+    .await
+    .expect("made");
+    let sources = project_sources(&core, reply.id.clone())
+        .await
+        .expect("sources");
+    assert_eq!(
+        sources.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        vec!["Other"]
+    );
+    assert_eq!(
+        sources[0].words,
+        "Shared · not mapped yet: map it in its own project"
+    );
+    let warned = draw_on_warning(&core, reply.id.clone(), company.id.clone())
+        .await
+        .expect("warning");
+    assert!(warned.is_some_and(|w| {
+        w.starts_with("Company is Private. Answers in Reply that use it become Private too")
+    }));
+    assert_eq!(
+        draw_on_warning(&core, reply.id.clone(), other.id.clone())
+            .await
+            .expect("none"),
+        None
+    );
+    let sources = draw_on(&core, reply.id.clone(), company.id.clone(), true)
+        .await
+        .expect("added");
+    assert_eq!(sources.len(), 2);
+    assert!(sources[1].private);
+    let sources = draw_on(&core, reply.id.clone(), other.id.clone(), false)
+        .await
+        .expect("removed");
+    assert_eq!(
+        sources.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        vec!["Company"]
+    );
+    let itself = draw_on(&core, reply.id.clone(), reply.id.clone(), true)
+        .await
+        .unwrap_err();
+    assert_eq!(itself.problem, "app/draws-on-itself");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_saved_model_replies_show_their_life_and_size_and_clear() {
     let (_t, core) = core("cmd-cache");
     let shared = new_project(&core, "Open".into(), demo_folder())

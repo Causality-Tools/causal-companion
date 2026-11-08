@@ -225,3 +225,7 @@ button { font: inherit; color: inherit; }
 .project-private { color: var(--muted); font-weight: normal; }
 .project-settings .sharing label { display: block; margin: 4px 0; }
 .sharing-change { margin-top: 8px; padding: 8px; border: 1px solid var(--line, #ccc); border-radius: 6px; }
+.source-list { list-style: none; padding: 0; margin: 4px 0; }
+.source-list .source { margin: 4px 0; }
+.source.gone .source-name { text-decoration: line-through; color: var(--muted); }
+.new-project .draw-on label.check { display: block; margin: 2px 0; }

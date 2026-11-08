@@ -83,7 +83,7 @@ describe("projects in the window", () => {
     fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Demo" } });
     fireEvent.change(within(form).getByLabelText("Folder"), { target: { value: "/Users/someone/demo-folder" } });
     fireEvent.submit(form);
-    expect(commands.newProject).toHaveBeenCalledWith("Demo", "/Users/someone/demo-folder", false);
+    expect(commands.newProject).toHaveBeenCalledWith("Demo", "/Users/someone/demo-folder", false, []);
     expect(within(form).getByText(/^Shared, as every project is unless you make it Private/)).toBeTruthy();
     const head = await screen.findByRole("banner", { name: "Project" });
     expect(within(head).getByRole("heading", { name: "Demo" })).toBeTruthy();
@@ -109,7 +109,7 @@ describe("projects in the window", () => {
     fireEvent.click(within(form).getByLabelText("Private"));
     expect(within(form).getByText(/^Kept apart: only this computer and the hosts you trust with Private read it/)).toBeTruthy();
     fireEvent.submit(form);
-    expect(commands.newProject).toHaveBeenCalledWith("Demo", "/Users/someone/demo-folder", true);
+    expect(commands.newProject).toHaveBeenCalledWith("Demo", "/Users/someone/demo-folder", true, []);
   });
 
   it("does not map a project that was only selected until asked to", async () => {

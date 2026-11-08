@@ -93,6 +93,7 @@ export function App() {
         />
         {making ? (
           <NewProject
+            projects={projects}
             onCreated={(p) => {
               setMaking(false);
               setFresh(p.id);
@@ -168,7 +169,12 @@ export function App() {
             <p className="empty side-empty">Choose a project to see its graph, Codex and settings.</p>
           ) : null}
           {tab === "project" && current ? (
-            <ProjectSettings key={current.id} project={current} onSaved={(p) => setProjects((all) => all.map((x) => (x.id === p.id ? p : x)))} />
+            <ProjectSettings
+              key={current.id}
+              project={current}
+              projects={projects}
+              onSaved={(p) => setProjects((all) => all.map((x) => (x.id === p.id ? p : x)))}
+            />
           ) : null}
           {tab === "codex" && current ? <ProjectCodex key={`${current.id} ${maps}`} project={current.id} /> : null}
           {tab === "jobs" ? <CountJob /> : null}

@@ -1565,3 +1565,72 @@ fn the_saved_model_replies_are_shown_kept_for_a_set_life_and_cleared() {
     assert_eq!(r.code, EXIT_USAGE);
     assert!(r.err.contains("no role is called `nobody`"), "{}", r.err);
 }
+
+#[test]
+fn a_project_draws_on_another_asking_first_when_it_is_private_and_deleting_names_who_draws_on_it() {
+    let t = TempDir::new("draw-on");
+    let kc = MockKeychain::new();
+    for (name, private) in [("Reply", false), ("Company", true)] {
+        let mut args = vec!["project", "new", name, "--folder"];
+        let folder = demo_folder();
+        args.push(&folder);
+        if private {
+            args.push("--private");
+        }
+        let r = harness(&args, &kc, Some(&t));
+        assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    }
+    let r = harness(&["project", "draw-on", "Reply", "Company"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_FAILED);
+    assert_eq!(
+        r.out,
+        "Company is Private. Answers in Reply that use it become Private too: only this computer and hosts you trust with Private will read them. Add --yes to draw on it anyway.\n"
+    );
+    let r = harness(
+        &["project", "draw-on", "Reply", "Company", "--yes"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        "Reply now draws on Company: its documents are read as they stand, never mapped again.\n"
+    );
+    let r = harness(&["inspect", "Reply"], &kc, Some(&t));
+    assert!(
+        r.out.contains(
+            "\n  Draws on Company: Private · not mapped yet: map it in its own project\n"
+        ),
+        "{}",
+        r.out
+    );
+    let r = harness(&["project", "draw-on", "Reply", "Reply"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(r.err.contains("Reply cannot draw on itself"), "{}", r.err);
+
+    let r = harness(&["project", "delete", "Company"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.out.contains("Reply draws on it: its claims that cite it will show their source is gone. Add --yes to delete it."),
+        "{}",
+        r.out
+    );
+    let r = harness(&["project", "delete", "Company", "--yes"], &kc, Some(&t));
+    assert_eq!((r.code, r.out.as_str()), (EXIT_OK, "Deleted Company.\n"));
+    let r = harness(&["inspect", "Reply"], &kc, Some(&t));
+    assert!(
+        r.out
+            .contains("\n  Draws on Company: deleted: its documents can no longer be read\n"),
+        "{}",
+        r.out
+    );
+    let r = harness(
+        &["project", "draw-on", "Reply", "Company", "--off"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(
+        r.code, EXIT_FAILED,
+        "a deleted project is no longer found by name"
+    );
+}
