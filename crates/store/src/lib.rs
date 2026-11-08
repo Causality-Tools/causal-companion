@@ -230,6 +230,27 @@ impl PersonStore {
         Self::open(&self.dir, &self.data_key, &self.person_salt)
     }
 
+    /// A setting the person chose, by its key, or nothing when they have not chosen.
+    pub fn setting(&self, key: &str) -> Result<Option<String>> {
+        let mut s = self
+            .conn
+            .prepare("SELECT value FROM setting WHERE key = ?")?;
+        let mut rows = s.query(params![key])?;
+        Ok(match rows.next()? {
+            Some(r) => Some(r.get(0)?),
+            None => None,
+        })
+    }
+
+    /// Records a setting the person chose.
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO setting (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
     pub fn projects(&self) -> Result<Vec<ProjectEntry>> {
         let mut s = self
             .conn

@@ -28,6 +28,16 @@ pub enum CommandError {
     NoSuchProject(String),
     NoSuchPage(String),
     NoSuchDocument(String),
+    /// The editor opens Word files only.
+    NotAWordFile(String),
+    /// The file could not be read or written.
+    FileUnreadable(String),
+    FileUnwritten(String),
+    /// A save whose edit falls inside another party's tracked change, which the editor would write as
+    /// theirs (S084's finding).
+    EditInTheirChange(String),
+    /// Word did not open the file.
+    NotOpenedInWord(String),
 }
 
 impl Catalogued for CommandError {
@@ -47,6 +57,33 @@ impl Catalogued for CommandError {
                 "desktop/no-such-document",
                 "That document is not in this project any more.",
                 "Map the project's folder again, then open it from a new citation.",
+            ),
+            CommandError::NotAWordFile(name) => Entry::new(
+                "desktop/not-a-word-file",
+                format!("{name} is not a Word file, so the editor cannot open it."),
+                "Open it from its citation to read it, or open it in its own app.",
+            ),
+            CommandError::FileUnreadable(why) => Entry::new(
+                "desktop/file-unreadable",
+                format!("The file could not be read ({why})."),
+                "Check it is still in the project's folder, then try again.",
+            ),
+            CommandError::FileUnwritten(why) => Entry::new(
+                "desktop/file-unwritten",
+                format!("The new version could not be written ({why}); nothing was saved."),
+                "Check the project's folder can be written to, then save again.",
+            ),
+            CommandError::NotOpenedInWord(file) => Entry::new(
+                "desktop/not-opened-in-word",
+                format!("{file} could not be opened in Word."),
+                "Check Word is installed, or open the file from its folder.",
+            ),
+            CommandError::EditInTheirChange(author) => Entry::new(
+                "desktop/edit-in-their-change",
+                format!(
+                    "Not saved: an edit falls inside {author}'s tracked change, and the editor would write it as theirs."
+                ),
+                "Undo that edit here and make it in Word, which tracks it under your name.",
             ),
         }
     }
@@ -884,6 +921,209 @@ pub async fn document_text(
                 })
                 .collect(),
         })
+    })
+    .await
+}
+
+/// A project's Word document for the editor (S090): its name and its bytes.
+pub async fn word_document(
+    core: &Core,
+    project: String,
+    doc: String,
+) -> Result<cc_ipc::WordDocumentView, Failure> {
+    core.read(move |reader| {
+        let store = open(reader, &project)?;
+        let path = word_path(&store, &doc)?;
+        let bytes =
+            std::fs::read(&path).map_err(|e| fail(CommandError::FileUnreadable(e.to_string())))?;
+        let anchors = word_claims(&bytes);
+        Ok(cc_ipc::WordDocumentView {
+            name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            bytes,
+            claims: anchors,
+        })
+    })
+    .await
+}
+
+/// Where a project's Word document is on disk, for opening it in Word (S090).
+pub async fn word_file(core: &Core, project: String, doc: String) -> Result<PathBuf, Failure> {
+    core.read(move |reader| {
+        let store = open(reader, &project)?;
+        word_path(&store, &doc)
+    })
+    .await
+}
+
+/// A font file's name as the editor asks for one: letters, digits, `-`, `_` and `.`, ending `.ttf` or
+/// `.otf`, so it can name nothing but a bundled font.
+pub fn is_font_name(file: &str) -> bool {
+    !file.is_empty()
+        && file
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && !file.contains("..")
+        && (file.ends_with(".ttf") || file.ends_with(".otf"))
+}
+
+/// Word did not open a file.
+pub fn not_opened_in_word(path: &std::path::Path) -> Failure {
+    fail(CommandError::NotOpenedInWord(path.display().to_string()))
+}
+
+/// A font the window asked for that the app does not bundle.
+pub fn no_such_font(file: &str) -> Failure {
+    fail(CommandError::FileUnreadable(format!(
+        "the app bundles no font {file}"
+    )))
+}
+
+/// The file behind a project's Word document, refusing any other kind.
+fn word_path(store: &ProjectStore, doc: &str) -> Result<PathBuf, Failure> {
+    let listed = cc_ingest::documents(store)
+        .map_err(fail)?
+        .into_iter()
+        .find(|d| d.id == doc)
+        .ok_or_else(|| fail(CommandError::NoSuchDocument(doc.to_string())))?;
+    if !listed.path.to_lowercase().ends_with(".docx") {
+        return Err(fail(CommandError::NotAWordFile(listed.path)));
+    }
+    let folder = cc_app::folder(store)
+        .map_err(fail)?
+        .ok_or_else(|| fail(CommandError::NoSuchDocument(doc.to_string())))?;
+    Ok(folder.join(&listed.path))
+}
+
+/// The claims the app anchored in a Word file, each standing, edited or gone, with its words.
+fn word_claims(bytes: &[u8]) -> Vec<cc_ipc::ClaimStateView> {
+    cc_office::read_anchored_claims(bytes)
+        .map(|claims| {
+            claims
+                .into_iter()
+                .map(|c| {
+                    let (id, state) = match c.state {
+                        cc_office::AnchorState::Standing { id } => (id, "standing"),
+                        cc_office::AnchorState::Edited { id } => (id, "edited"),
+                        cc_office::AnchorState::Gone { id } => (id, "gone"),
+                    };
+                    cc_ipc::ClaimStateView {
+                        id,
+                        state: state.into(),
+                        text: c.text,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The other parties' tracked changes, by kind, author and words, that an edit made in the app changed:
+/// the editor writes such an edit into their change, under their name (S084).
+pub fn their_changes_edited(before: &[u8], after: &[u8]) -> Option<String> {
+    let changes = |b: &[u8]| -> Vec<(cc_office::MarkupKind, Option<String>, String)> {
+        cc_office::read_markup(b)
+            .map(|m| {
+                m.items
+                    .into_iter()
+                    .filter(|i| i.kind != cc_office::MarkupKind::Comment)
+                    .map(|i| (i.kind, i.author, i.text))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let (was, now) = (changes(before), changes(after));
+    was.iter()
+        .find(|c| !now.contains(c))
+        .map(|(_, author, _)| author.clone().unwrap_or_else(|| "another party".into()))
+}
+
+/// Saves the editor's bytes as a new version beside the original (S090), refusing one whose edit falls
+/// inside another party's tracked change; returns where it went and its claims read again.
+pub async fn save_word_version(
+    core: &Core,
+    project: String,
+    doc: String,
+    bytes: Vec<u8>,
+) -> Result<cc_ipc::SavedWordView, Failure> {
+    core.read(move |reader| {
+        let store = open(reader, &project)?;
+        let path = word_path(&store, &doc)?;
+        let original =
+            std::fs::read(&path).map_err(|e| fail(CommandError::FileUnreadable(e.to_string())))?;
+        if cc_office::read_markup(&bytes).is_err() {
+            return Err(fail(CommandError::NotAWordFile("The editor's save".into())));
+        }
+        if let Some(author) = their_changes_edited(&original, &bytes) {
+            return Err(fail(CommandError::EditInTheirChange(author)));
+        }
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "document".into());
+        let out = (1..)
+            .map(|n| {
+                path.with_file_name(if n == 1 {
+                    format!("{stem} (edited).docx")
+                } else {
+                    format!("{stem} (edited {n}).docx")
+                })
+            })
+            .find(|p| !p.exists())
+            .unwrap_or_else(|| path.with_file_name(format!("{stem} (edited).docx")));
+        std::fs::write(&out, &bytes)
+            .map_err(|e| fail(CommandError::FileUnwritten(e.to_string())))?;
+        Ok(cc_ipc::SavedWordView {
+            file: out.display().to_string(),
+            claims: word_claims(&bytes),
+        })
+    })
+    .await
+}
+
+/// The Word editor's settings as the person chose them, each at its default until chosen (ADR 0080).
+pub async fn editor_settings(core: &Core) -> Result<cc_ipc::EditorSettingsView, Failure> {
+    core.read(|reader| read_editor_settings(reader.person()))
+        .await
+}
+
+fn read_editor_settings(
+    person: &cc_store::PersonStore,
+) -> Result<cc_ipc::EditorSettingsView, Failure> {
+    let on = |key: &str, default: bool| -> Result<bool, Failure> {
+        Ok(match person.setting(key).map_err(fail)?.as_deref() {
+            Some("on") => true,
+            Some("off") => false,
+            _ => default,
+        })
+    };
+    let d = crate::EditorSettings::default();
+    Ok(cc_ipc::EditorSettingsView {
+        pictures: on(EDITOR_PICTURES, d.pictures)?,
+        harfbuzz: on(EDITOR_HARFBUZZ, d.harfbuzz)?,
+    })
+}
+
+const EDITOR_PICTURES: &str = "editor.pictures";
+const EDITOR_HARFBUZZ: &str = "editor.harfbuzz";
+
+/// Records the Word editor's settings; the window takes them when it next loads.
+pub async fn set_editor_settings(
+    core: &Core,
+    settings: cc_ipc::EditorSettingsView,
+) -> Result<cc_ipc::EditorSettingsView, Failure> {
+    core.read(move |reader| {
+        let word = |b: bool| if b { "on" } else { "off" };
+        let person = reader.person();
+        person
+            .set_setting(EDITOR_PICTURES, word(settings.pictures))
+            .map_err(fail)?;
+        person
+            .set_setting(EDITOR_HARFBUZZ, word(settings.harfbuzz))
+            .map_err(fail)?;
+        read_editor_settings(person)
     })
     .await
 }

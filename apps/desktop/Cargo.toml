@@ -29,7 +29,7 @@ workspace = true
 dev-keychain = ["cc-keychain/dev-keychain"]
 # Spike S4 (S084): the `editor_spike` example, eigenpal's open core in a window like the app's, served from
 # its own built assets. Off by default, so neither the app nor the gate builds it.
-editor-spike = ["tauri/custom-protocol", "dep:cc-office", "dep:zip", "dep:quick-xml"]
+editor-spike = ["tauri/custom-protocol", "dep:zip", "dep:quick-xml"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -52,7 +52,8 @@ cc-ingest = { path = "../../crates/ingest" }
 cc-keychain = { path = "../../crates/keychain" }
 cc-models = { path = "../../crates/models" }
 cc-store = { path = "../../crates/store" }
-cc-office = { path = "../../crates/office", optional = true }
+cc-office = { path = "../../crates/office" }
+cc-sandbox = { path = "../../crates/sandbox" }
 zip = { workspace = true, optional = true }
 quick-xml = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt", "net", "time", "sync"] }

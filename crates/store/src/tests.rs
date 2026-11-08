@@ -398,3 +398,21 @@ fn a_relative_data_folder_is_held_as_an_absolute_one() {
     assert!(dir.root().ends_with(".dev-data"));
     assert_eq!(dir.root().parent(), std::env::current_dir().ok().as_deref());
 }
+
+/// S090: a setting the person chose is kept in their file, and is nothing until chosen.
+#[test]
+fn a_setting_is_kept_until_it_is_changed() {
+    let (_t, dir, key, salt) = fixture("setting");
+    let person = PersonStore::open(&dir, &key, &salt).expect("person");
+    assert_eq!(person.setting("editor.pictures").expect("read"), None);
+    person.set_setting("editor.pictures", "off").expect("write");
+    person
+        .set_setting("editor.pictures", "on")
+        .expect("write again");
+    drop(person);
+    let again = PersonStore::open(&dir, &key, &salt).expect("reopen");
+    assert_eq!(
+        again.setting("editor.pictures").expect("read").as_deref(),
+        Some("on")
+    );
+}

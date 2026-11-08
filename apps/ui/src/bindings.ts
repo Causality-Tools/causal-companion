@@ -67,6 +67,18 @@ export const commands = {
 	codexPage: (project: string, path: string) => typedError<CodexPageView_Serialize, Failure>(__TAURI_INVOKE("codex_page", { project, path })),
 	/**  A document's parsed text, for the document view. */
 	documentText: (project: string, doc: string) => typedError<DocumentText, Failure>(__TAURI_INVOKE("document_text", { project, doc })),
+	/**  A project's Word document for the editor, with the claims the app anchored in it (S090). */
+	wordDocument: (project: string, doc: string) => typedError<WordDocumentView_Serialize, Failure>(__TAURI_INVOKE("word_document", { project, doc })),
+	/**  Saves the editor's bytes as a new version beside the original, its claims read again (S090). */
+	saveWordVersion: (project: string, doc: string, bytes: number[]) => typedError<SavedWordView_Serialize, Failure>(__TAURI_INVOKE("save_word_version", { project, doc, bytes })),
+	/**  A font the editor uses, from the app's own bundled files: nothing is fetched (S084, S090). */
+	editorFont: (file: string) => typedError<number[], Failure>(__TAURI_INVOKE("editor_font", { file })),
+	/**  Opens a project's Word document in Word, one click from the editor (S090). */
+	openInWord: (project: string, doc: string) => typedError<null, Failure>(__TAURI_INVOKE("open_in_word", { project, doc })),
+	/**  The Word editor's settings (ADR 0080). */
+	editorSettings: () => typedError<EditorSettingsView, Failure>(__TAURI_INVOKE("editor_settings")),
+	/**  Records the Word editor's settings, and reloads the window so its content security policy takes them. */
+	setEditorSettings: (settings: EditorSettingsView) => typedError<EditorSettingsView, Failure>(__TAURI_INVOKE("set_editor_settings", { settings })),
 	/**
 	 *  Asks a question of a project, streaming each step over `on_frame` as it happens; returns how it
 	 *  ended and, when delivered, the answer with numbered sources and how it was made.
@@ -200,6 +212,25 @@ export type CitationView_Serialize = {
 	place?: string,
 };
 
+/**  One claim anchored in a Word file: standing on its sources, edited, or gone, with its words. */
+export type ClaimStateView = ClaimStateView_Serialize | ClaimStateView_Deserialize;
+
+/**  One claim anchored in a Word file: standing on its sources, edited, or gone, with its words. */
+export type ClaimStateView_Deserialize = {
+	id: string,
+	/**  `standing`, `edited` or `gone`. */
+	state: string,
+	text?: string | null,
+};
+
+/**  One claim anchored in a Word file: standing on its sources, edited, or gone, with its words. */
+export type ClaimStateView_Serialize = {
+	id: string,
+	/**  `standing`, `edited` or `gone`. */
+	state: string,
+	text: string | null,
+};
+
 /**  One claim of an answer, its sources, and whether the verifier backed it. */
 export type ClaimView = ClaimView_Serialize | ClaimView_Deserialize;
 
@@ -317,6 +348,15 @@ export type DocumentText = {
 	text: string,
 	/**  Each page's place in `text`, in order: a PDF's pages; one page for a file without pages. */
 	pages: PageMark[],
+};
+
+/**
+ *  The Word editor's two settings (ADR 0080): pictures in documents, on by default; HarfBuzz text
+ *  shaping, off by default. A change applies when the window reloads.
+ */
+export type EditorSettingsView = {
+	pictures: boolean,
+	harfbuzz: boolean,
 };
 
 /**  One thinking effort a model can be asked for, in words, and whether it is the one it is asked for. */
@@ -631,6 +671,21 @@ export type Ready = {
 	version: string,
 };
 
+/**  A new version the editor saved (S090): where it was written, and its claims read again. */
+export type SavedWordView = SavedWordView_Serialize | SavedWordView_Deserialize;
+
+/**  A new version the editor saved (S090): where it was written, and its claims read again. */
+export type SavedWordView_Deserialize = {
+	file: string,
+	claims: ClaimStateView_Deserialize[],
+};
+
+/**  A new version the editor saved (S090): where it was written, and its claims read again. */
+export type SavedWordView_Serialize = {
+	file: string,
+	claims: ClaimStateView_Serialize[],
+};
+
 /**  One frame of a turn, sent over the turn's channel as it happens. */
 export type TurnFrame = TurnFrame_Serialize | TurnFrame_Deserialize;
 
@@ -656,6 +711,32 @@ export type VerificationView = {
 	verified: boolean,
 	supported: number,
 	unsupported: number,
+};
+
+/**
+ *  A Word document for the editor (S090): its file's name, its bytes, and the claims the app anchored in
+ *  it.
+ */
+export type WordDocumentView = WordDocumentView_Serialize | WordDocumentView_Deserialize;
+
+/**
+ *  A Word document for the editor (S090): its file's name, its bytes, and the claims the app anchored in
+ *  it.
+ */
+export type WordDocumentView_Deserialize = {
+	name: string,
+	bytes: number[],
+	claims: ClaimStateView_Deserialize[],
+};
+
+/**
+ *  A Word document for the editor (S090): its file's name, its bytes, and the claims the app anchored in
+ *  it.
+ */
+export type WordDocumentView_Serialize = {
+	name: string,
+	bytes: number[],
+	claims: ClaimStateView_Serialize[],
 };
 
 /* Tauri Specta runtime */

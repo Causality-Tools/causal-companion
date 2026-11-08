@@ -10,10 +10,12 @@ export type DocumentViewProps = {
   /** Where the span is, as the core names it (`page 3`, `Costs!C14`); absent in a document of one page. */
   place?: string;
   onClose: () => void;
+  /** Opens the document in the app's Word editor (S090), when it is a Word file. */
+  onEdit?: () => void;
 };
 
 /** A document's text with the cited span marked and scrolled into view. */
-export function DocumentView({ title, text, start, end, place, onClose }: DocumentViewProps) {
+export function DocumentView({ title, text, start, end, place, onClose, onEdit }: DocumentViewProps) {
   const mark = useRef<HTMLElement>(null);
   // Offsets count Unicode scalar values, as the core's parser does; a JavaScript string counts UTF-16 units.
   const chars = text === null ? [] : Array.from(text);
@@ -30,9 +32,16 @@ export function DocumentView({ title, text, start, end, place, onClose }: Docume
           <h2 className="document-title">{title}</h2>
           <p className="document-span">{place ? `${place} · characters ${start}–${end}` : `Characters ${start}–${end}`}</p>
         </div>
-        <button type="button" onClick={onClose}>
-          Close
-        </button>
+        <div className="document-actions">
+          {onEdit ? (
+            <button type="button" onClick={onEdit}>
+              Edit in the app
+            </button>
+          ) : null}
+          <button type="button" onClick={onClose}>
+            Close
+          </button>
+        </div>
       </header>
       {text === null ? (
         <p className="empty">Opening the document…</p>

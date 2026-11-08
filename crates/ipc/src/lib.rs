@@ -82,6 +82,43 @@ pub enum JobFrame {
     Failed { failure: Failure },
 }
 
+/// A Word document for the editor (S090): its file's name, its bytes, and the claims the app anchored in
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WordDocumentView {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub claims: Vec<ClaimStateView>,
+}
+
+/// One claim anchored in a Word file: standing on its sources, edited, or gone, with its words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaimStateView {
+    pub id: String,
+    /// `standing`, `edited` or `gone`.
+    pub state: String,
+    pub text: Option<String>,
+}
+
+/// A new version the editor saved (S090): where it was written, and its claims read again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedWordView {
+    pub file: String,
+    pub claims: Vec<ClaimStateView>,
+}
+
+/// The Word editor's two settings (ADR 0080): pictures in documents, on by default; HarfBuzz text
+/// shaping, off by default. A change applies when the window reloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorSettingsView {
+    pub pictures: bool,
+    pub harfbuzz: bool,
+}
+
 /// A document's parsed text, for the document view: every citation's span counts characters in it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

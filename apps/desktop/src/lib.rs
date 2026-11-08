@@ -296,6 +296,88 @@ async fn document_text(
     commands::document_text(&core, project, doc).await
 }
 
+/// A project's Word document for the editor, with the claims the app anchored in it (S090).
+#[tauri::command]
+#[specta::specta]
+async fn word_document(
+    project: String,
+    doc: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::WordDocumentView, Failure> {
+    commands::word_document(&core, project, doc).await
+}
+
+/// Saves the editor's bytes as a new version beside the original, its claims read again (S090).
+#[tauri::command]
+#[specta::specta]
+async fn save_word_version(
+    project: String,
+    doc: String,
+    bytes: Vec<u8>,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::SavedWordView, Failure> {
+    commands::save_word_version(&core, project, doc, bytes).await
+}
+
+/// A font the editor uses, from the app's own bundled files: nothing is fetched (S084, S090).
+#[tauri::command]
+#[specta::specta]
+async fn editor_font(file: String, app: tauri::AppHandle) -> Result<Vec<u8>, Failure> {
+    if !commands::is_font_name(&file) {
+        return Err(commands::no_such_font(&file));
+    }
+    app.asset_resolver()
+        .get(format!("/assets/{file}"))
+        .map(|a| a.bytes)
+        .ok_or_else(|| commands::no_such_font(&file))
+}
+
+/// Opens a project's Word document in Word, one click from the editor (S090).
+#[tauri::command]
+#[specta::specta]
+async fn open_in_word(
+    project: String,
+    doc: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<(), Failure> {
+    let path = commands::word_file(&core, project, doc).await?;
+    cc_sandbox::open_in_app(&path, "Microsoft Word")
+        .map_err(|_| commands::not_opened_in_word(&path))
+}
+
+/// The Word editor's settings (ADR 0080).
+#[tauri::command]
+#[specta::specta]
+async fn editor_settings(
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::EditorSettingsView, Failure> {
+    commands::editor_settings(&core).await
+}
+
+/// Records the Word editor's settings, and reloads the window so its content security policy takes them.
+#[tauri::command]
+#[specta::specta]
+async fn set_editor_settings(
+    settings: cc_ipc::EditorSettingsView,
+    core: tauri::State<'_, core::Core>,
+    shared: tauri::State<'_, SharedEditorSettings>,
+    window: tauri::WebviewWindow,
+) -> Result<cc_ipc::EditorSettingsView, Failure> {
+    let saved = commands::set_editor_settings(&core, settings).await?;
+    if let Ok(mut s) = shared.0.write() {
+        *s = EditorSettings {
+            pictures: saved.pictures,
+            harfbuzz: saved.harfbuzz,
+        };
+    }
+    let _ = window.eval("location.reload()");
+    Ok(saved)
+}
+
+/// The editor's settings as the window's pages load with them.
+#[derive(Default, Clone)]
+struct SharedEditorSettings(Arc<std::sync::RwLock<EditorSettings>>);
+
 /// Asks a question of a project, streaming each step over `on_frame` as it happens; returns how it
 /// ended and, when delivered, the answer with numbered sources and how it was made.
 #[tauri::command]
@@ -400,6 +482,12 @@ pub fn ipc() -> Builder<tauri::Wry> {
             codex_tree,
             codex_page,
             document_text,
+            word_document,
+            save_word_version,
+            editor_font,
+            open_in_word,
+            editor_settings,
+            set_editor_settings,
             ask,
             cancel_ask,
             last_answer
@@ -415,6 +503,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
         .typ::<cc_ipc::CodexTree>()
         .typ::<cc_ipc::CodexPageView>()
         .typ::<cc_ipc::Failure>()
+        .typ::<cc_ipc::EditorSettingsView>()
 }
 
 /// Writes the window's TypeScript, generated from the IPC surface, to `path`.
@@ -425,6 +514,53 @@ pub fn write_bindings(path: &std::path::Path) -> Result<(), String> {
     ipc()
         .export(ts, path)
         .map_err(|e| format!("could not generate the bindings: {e}"))
+}
+
+/// The Word editor's two settings (ADR 0080): pictures in documents, on by default, and HarfBuzz text
+/// shaping, off by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditorSettings {
+    pub pictures: bool,
+    pub harfbuzz: bool,
+}
+
+impl Default for EditorSettings {
+    fn default() -> Self {
+        Self {
+            pictures: true,
+            harfbuzz: false,
+        }
+    }
+}
+
+/// The window's content security policy with the editor's settings applied (ADR 0080): pictures add
+/// `blob:` to `img-src`; HarfBuzz adds `'wasm-unsafe-eval'` to `script-src` and `'self'` to
+/// `connect-src`. Nothing else changes, and a setting turned off adds nothing.
+pub fn editor_csp(csp: &str, settings: EditorSettings) -> String {
+    let mut directives: Vec<String> = csp
+        .split(';')
+        .map(|d| d.trim().to_string())
+        .filter(|d| !d.is_empty())
+        .collect();
+    let mut add = |name: &str, source: &str| match directives
+        .iter_mut()
+        .find(|d| d.split_whitespace().next() == Some(name))
+    {
+        Some(d) if !d.split_whitespace().any(|s| s == source) => {
+            d.push(' ');
+            d.push_str(source);
+        }
+        Some(_) => {}
+        None => directives.push(format!("{name} {source}")),
+    };
+    if settings.pictures {
+        add("img-src", "blob:");
+    }
+    if settings.harfbuzz {
+        add("script-src", "'wasm-unsafe-eval'");
+        add("connect-src", "'self'");
+    }
+    directives.join("; ")
 }
 
 /// Whether the window may navigate to `url`: only its own origin, never an outside page (ADR 0044). The
@@ -451,20 +587,46 @@ pub fn is_own_origin_in(url: &str, dev: bool) -> bool {
 /// Starts the app.
 pub fn run() {
     let ipc = ipc();
+    let editor = SharedEditorSettings::default();
     tauri::Builder::default()
         .manage(Arc::new(jobs::Jobs::default()))
         .manage(Arc::new(asking::Asks::default()))
+        .manage(editor.clone())
         .invoke_handler(ipc.invoke_handler())
         .setup(move |app| {
             ipc.mount_events(app);
             let (core, root) = open_data(app.handle());
             app.manage(core);
             app.manage(root);
+            // The person's editor settings, read before the window's first page loads.
+            if let Some(core) = app.try_state::<core::Core>()
+                && let Ok(s) = tauri::async_runtime::block_on(commands::editor_settings(&core))
+                && let Ok(mut shared) = editor.0.write()
+            {
+                *shared = EditorSettings {
+                    pictures: s.pictures,
+                    harfbuzz: s.harfbuzz,
+                };
+            }
+            let settings = editor.clone();
             tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
                 .title("Causal Companion")
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(900.0, 600.0)
                 .on_navigation(|url| is_own_origin(url.as_str()))
+                // Each page loads under the app's CSP with the editor's settings applied (ADR 0080).
+                .on_web_resource_request(move |_request, response| {
+                    let s = settings.0.read().map(|s| *s).unwrap_or_default();
+                    let header = tauri::http::header::CONTENT_SECURITY_POLICY;
+                    if let Some(csp) = response
+                        .headers()
+                        .get(&header)
+                        .and_then(|v| v.to_str().ok())
+                        && let Ok(v) = tauri::http::HeaderValue::from_str(&editor_csp(csp, s))
+                    {
+                        response.headers_mut().insert(header, v);
+                    }
+                })
                 .build()?;
             Ok(())
         })
@@ -518,6 +680,72 @@ mod tests {
         assert_eq!(csp["connect-src"], "ipc: http://ipc.localhost");
         assert_eq!(csp["require-trusted-types-for"], "'script'");
         assert_eq!(conf["app"]["withGlobalTauri"], false);
+    }
+
+    /// S090: a save whose edit falls inside another party's tracked change is refused, since the editor
+    /// writes it as theirs (S084's finding); an unedited save, and an edit elsewhere, pass.
+    #[test]
+    fn an_edit_inside_another_partys_change_is_refused() {
+        let read = |name: &str| {
+            std::fs::read(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../samples/docx/editor-spike")
+                    .join(name),
+            )
+            .expect("fixture")
+        };
+        let original = read("structured-marked.docx");
+        assert_eq!(
+            commands::their_changes_edited(&original, &read("structured-marked.edited.docx"))
+                .as_deref(),
+            Some("Other Side (invented)")
+        );
+        assert_eq!(
+            commands::their_changes_edited(&original, &read("structured-marked.unedited.docx")),
+            None
+        );
+        let answer = read("drafted-answer.docx");
+        assert_eq!(
+            commands::their_changes_edited(&answer, &read("drafted-answer.edited.docx")),
+            None,
+            "a file with no one's tracked changes"
+        );
+    }
+
+    /// ADR 0080: by default the editor's pictures widen `img-src` by `blob:` alone; HarfBuzz, when turned
+    /// on, adds WebAssembly and the app's own files, and nothing reaches outside.
+    #[test]
+    fn the_editors_settings_widen_the_csp_by_their_own_sources_only() {
+        let csp = "default-src 'self'; script-src 'self' 'sha256-abc'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'";
+        let pictures = editor_csp(csp, EditorSettings::default());
+        assert_eq!(
+            pictures,
+            "default-src 'self'; script-src 'self' 'sha256-abc'; img-src 'self' data: blob:; connect-src ipc: http://ipc.localhost; object-src 'none'"
+        );
+        let both = editor_csp(
+            csp,
+            EditorSettings {
+                pictures: true,
+                harfbuzz: true,
+            },
+        );
+        assert!(both.contains("script-src 'self' 'sha256-abc' 'wasm-unsafe-eval'"));
+        assert!(both.contains("connect-src ipc: http://ipc.localhost 'self'"));
+        let none = editor_csp(
+            csp,
+            EditorSettings {
+                pictures: false,
+                harfbuzz: false,
+            },
+        );
+        assert_eq!(none, csp);
+        assert!(!both.contains("unsafe-eval'") || both.contains("'wasm-unsafe-eval'"));
+        assert!(!both.contains("https:") && !both.contains('*'));
+        assert_eq!(
+            editor_csp(&pictures, EditorSettings::default()),
+            pictures,
+            "applied once"
+        );
     }
 
     /// Spike S4's window (the `editor_spike` example) runs under the app's own security settings, so
