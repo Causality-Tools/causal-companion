@@ -414,7 +414,9 @@ dependencies = [
  "cc-ipc",
  "cc-keychain",
  "cc-models",
+ "cc-office",
  "cc-store",
+ "quick-xml 0.42.0",
  "serde",
  "serde_json",
  "specta",
@@ -423,6 +425,7 @@ dependencies = [
  "tauri-build",
  "tauri-specta",
  "tokio",
+ "zip",
 ]
 
 [[package]]

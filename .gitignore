@@ -5,3 +5,4 @@ node_modules/
 *.drawio.dtmp
 /.spike/
 /.dev-data/
+/apps/ui/dist-spike/

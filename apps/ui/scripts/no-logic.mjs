@@ -4,6 +4,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
 const SRC = new URL("../src", import.meta.url).pathname;
+const ROOT = new URL("..", import.meta.url).pathname;
 const FORBIDDEN = [
   [/\bfetch\s*\(/, "calls fetch: only the core reaches the network"],
   [/\bXMLHttpRequest\b|\bWebSocket\b|\bEventSource\b/, "opens a connection: only the core reaches the network"],
@@ -17,7 +18,18 @@ const ALLOWED_IMPORTS = [/^\.\.?\//, /^react$/, /^react\/jsx-runtime$/, /^react-
 const VETTED_IMPORTS = [
   /^d3-force$/, // the 2D graph's layout (ADR 0051, Graph Bloom); ISC, with d3-dispatch, d3-quadtree, d3-timer
   /^react-force-graph-3d$/, // the 3D toggle (ADR 0051 names it); MIT, bringing three.js; its HTML tooltips stay off
+  // The Word editor (ADR 0079, spike S4): eigenpal's open core, Apache-2.0, pinned, with ProseMirror and HarfBuzz;
+  // its fonts are handed over by the core, never fetched. Its Pro packages are refused below.
+  /^@docx-editor\.dev\/(core|react|fonts)(\/(styles\/editor\.css|styles\.css|layout|editor))?$/,
 ];
+// Never in the window, wherever it is imported (the spike's page included): eigenpal's Pro packages, under an
+// evaluation-only licence (ADR 0079), and the font loader that reaches Google.
+const REFUSED_PACKAGES = [
+  [/^@docx-editor\.dev\/(pro|editor-api|docx-to-pdf|telemetry)(\/|$)/, "is eigenpal's Pro package, never used (ADR 0079)"],
+  [/^@docx-editor\.dev\/fonts\/google$/, "fetches fonts from Google: the window's fonts are bundled"],
+];
+// eigenpal's open core is pinned to an exact version, upgraded only after a check (Supply chain).
+const PINNED = /^@docx-editor\.dev\//;
 
 function files(dir) {
   return readdirSync(dir).flatMap((n) => {
@@ -26,7 +38,32 @@ function files(dir) {
   });
 }
 
+const importOf = (line) =>
+  line.match(/^\s*import\s.*?from\s+["']([^"']+)["']/) ?? line.match(/^\s*import\s+["']([^"']+)["']/);
+
 const problems = [];
+for (const dir of ["src", "spike"]) {
+  const base = join(ROOT, dir);
+  for (const f of statSync(base, { throwIfNoEntry: false }) ? files(base) : []) {
+    readFileSync(f, "utf8").split("\n").forEach((line, i) => {
+      const m = importOf(line);
+      for (const [re, why] of REFUSED_PACKAGES)
+        if (m && re.test(m[1])) problems.push(`${relative(ROOT, f)}:${i + 1}: ${m[1]} ${why}`);
+    });
+  }
+}
+const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
+for (const [name, version] of Object.entries({ ...pkg.dependencies, ...pkg.devDependencies })) {
+  if (REFUSED_PACKAGES.some(([re]) => re.test(name))) problems.push(`package.json: ${name} is refused`);
+  if (PINNED.test(name) && !/^\d+\.\d+\.\d+$/.test(version))
+    problems.push(`package.json: ${name} is "${version}"; it is pinned to an exact version`);
+}
+const lock = JSON.parse(readFileSync(join(ROOT, "package-lock.json"), "utf8"));
+for (const path of Object.keys(lock.packages ?? {})) {
+  const name = path.replace(/^.*node_modules\//, "");
+  if (REFUSED_PACKAGES.some(([re]) => re.test(name))) problems.push(`package-lock.json: ${name} is refused`);
+}
+
 for (const f of files(SRC)) {
   const rel = relative(SRC, f);
   const isBindings = rel === "bindings.ts";
@@ -35,7 +72,7 @@ for (const f of files(SRC)) {
     if (!isBindings) {
       for (const [re, why] of FORBIDDEN) if (re.test(line)) problems.push(`${rel}:${i + 1}: ${why}`);
     }
-    const m = line.match(/^\s*import\s.*?from\s+["']([^"']+)["']/) ?? line.match(/^\s*import\s+["']([^"']+)["']/);
+    const m = importOf(line);
     if (m && !isBindings && !isTest && ![...ALLOWED_IMPORTS, ...VETTED_IMPORTS].some((re) => re.test(m[1]))) {
       problems.push(`${rel}:${i + 1}: imports ${m[1]}; the window imports only React and its own files, and reaches the core only through ./bindings`);
     }

@@ -15,6 +15,10 @@ crate-type = ["lib", "staticlib"]
 name = "causal-companion"
 path = "src/main.rs"
 
+[[example]]
+name = "editor_spike"
+required-features = ["editor-spike"]
+
 [lints]
 workspace = true
 
@@ -23,6 +27,9 @@ workspace = true
 # unattended runs where a keychain prompt would block. Off by default, so a release build cannot have it;
 # every run with it says so, and without CC_DATA_DIR it refuses.
 dev-keychain = ["cc-keychain/dev-keychain"]
+# Spike S4 (S084): the `editor_spike` example, eigenpal's open core in a window like the app's, served from
+# its own built assets. Off by default, so neither the app nor the gate builds it.
+editor-spike = ["tauri/custom-protocol", "dep:cc-office", "dep:zip", "dep:quick-xml"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -45,6 +52,9 @@ cc-ingest = { path = "../../crates/ingest" }
 cc-keychain = { path = "../../crates/keychain" }
 cc-models = { path = "../../crates/models" }
 cc-store = { path = "../../crates/store" }
+cc-office = { path = "../../crates/office", optional = true }
+zip = { workspace = true, optional = true }
+quick-xml = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt", "net", "time", "sync"] }
 
 [dev-dependencies]

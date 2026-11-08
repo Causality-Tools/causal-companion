@@ -83,3 +83,19 @@ header, and the same footer on two sections. Every word in it is invented. Regen
 ```sh
 python3 docx.sources/make-structured.py
 ```
+
+## The Word editor's round-trip files
+
+`docx/editor-spike/` holds spike S4's files (S084): three invented Word files and, beside each, the saves
+eigenpal's open core (`@docx-editor.dev/core` 2.35.0) made of it in the `editor_spike` window, under the app's
+own content security policy: `.unedited.docx`, opened and saved, and `.edited.docx`, after one word was changed
+through the editor. `drafted-answer.docx` is `harness draft` on the demo project, with seven citation anchors;
+`structured.docx` is the file above; `structured-marked.docx` is that file with an invented other side's tracked
+replacement and comment, written by the office crate. Word opens all nine with no repair prompt.
+`crates/office/tests/editor_round_trip.rs` reads them. Make the saves again, from the repository's root, with:
+
+```sh
+F=samples/docx/editor-spike
+CC_SPIKE_REPORT=/tmp/editor-spike-report.json CC_SPIKE_MARKUP_FROM=$PWD/$F/structured.docx \
+  node scripts/editor-spike.mjs $F $F/structured.docx $F/drafted-answer.docx
+```

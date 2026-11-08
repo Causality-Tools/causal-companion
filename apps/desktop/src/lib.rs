@@ -520,6 +520,20 @@ mod tests {
         assert_eq!(conf["app"]["withGlobalTauri"], false);
     }
 
+    /// Spike S4's window (the `editor_spike` example) runs under the app's own security settings, so
+    /// what it reports the CSP refusing is what the app would refuse.
+    #[test]
+    fn the_editor_spike_has_the_apps_csp() {
+        let read = |s: &str| serde_json::from_str::<serde_json::Value>(s).expect("config");
+        let app = read(include_str!("../tauri.conf.json"));
+        let spike = read(include_str!("../editor-spike/tauri.conf.json"));
+        assert_eq!(app["app"]["security"], spike["app"]["security"]);
+        assert_eq!(
+            app["app"]["withGlobalTauri"],
+            spike["app"]["withGlobalTauri"]
+        );
+    }
+
     /// The window's capability grants core defaults only: no file system, shell or HTTP plugin.
     #[test]
     fn the_capability_grants_no_plugins() {

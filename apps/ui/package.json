@@ -10,6 +10,9 @@
     "check": "tsc --noEmit && node scripts/no-logic.mjs && vitest run"
   },
   "dependencies": {
+    "@docx-editor.dev/core": "2.35.0",
+    "@docx-editor.dev/fonts": "2.35.0",
+    "@docx-editor.dev/react": "2.35.0",
     "@tauri-apps/api": "^2.12.4",
     "d3-force": "^3.0.1",
     "react": "^19.3.1",
