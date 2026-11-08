@@ -364,6 +364,16 @@ enum ProjectAction {
         /// documents are then mapped in both.
         #[arg(long)]
         keep: bool,
+        /// With working: yes, the Working Document outside the new Working Folder stops being it.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Rename a project; a name another project has is refused.
+    Rename {
+        /// The project's name or id.
+        project: String,
+        /// Its new name.
+        name: String,
     },
     /// Show or set a project's Working Document, the Word file in its Working Folder that the person
     /// writes: choose an existing one (with --backup or --no-backup, after the warning), copy one in
@@ -670,6 +680,11 @@ enum Line {
         file: Option<String>,
         backup: Option<String>,
         problem: Option<String>,
+    },
+    /// A project renamed.
+    Renamed {
+        from: String,
+        to: String,
     },
     /// A project's folders changed.
     FolderChanged {
@@ -1181,6 +1196,7 @@ impl Line {
             }
             Line::Source { name, words, .. } => format!("  Draws on {name}: {words}"),
             Line::Folder { path, words, .. } => format!("  Folder {path}: {words}"),
+            Line::Renamed { from, to } => format!("{from} is now called {to}."),
             Line::WorkingDocument {
                 project,
                 file,
@@ -2632,6 +2648,7 @@ fn perform(
                     change,
                     path,
                     keep,
+                    yes,
                 },
         } => {
             let p = find(&app, project)?;
@@ -2639,6 +2656,9 @@ fn perform(
                 FolderChange::Add if *keep => (app.keep_folder(&p.id, path)?, "added"),
                 FolderChange::Add => (app.add_folder(&p.id, path)?, "added"),
                 FolderChange::Remove => (app.remove_folder(&p.id, path)?, "removed"),
+                FolderChange::Working if *yes => {
+                    (app.set_working_folder_confirmed(&p.id, path)?, "working")
+                }
                 FolderChange::Working => (app.set_working_folder(&p.id, path)?, "working"),
             };
             say(Line::FolderChanged {
@@ -2708,6 +2728,16 @@ fn perform(
                     .and_then(|c| c.backup.as_ref())
                     .map(|b| b.display().to_string()),
                 problem: None,
+            });
+        }
+        Action::Project {
+            action: ProjectAction::Rename { project, name },
+        } => {
+            let p = find(&app, project)?;
+            app.rename_project(&p.id, name)?;
+            say(Line::Renamed {
+                from: p.name,
+                to: name.trim().to_string(),
             });
         }
         Action::Project {

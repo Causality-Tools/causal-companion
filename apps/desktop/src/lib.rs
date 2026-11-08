@@ -127,9 +127,75 @@ async fn change_folder(
     project: String,
     path: String,
     working: bool,
+    confirmed: bool,
     core: tauri::State<'_, core::Core>,
 ) -> Result<Vec<cc_ipc::FolderView>, Failure> {
-    commands::change_folder(&core, project, path, working).await
+    commands::change_folder(&core, project, path, working, confirmed).await
+}
+
+/// Whether the person chose the dark theme.
+#[tauri::command]
+#[specta::specta]
+async fn theme(core: tauri::State<'_, core::Core>) -> Result<bool, Failure> {
+    commands::theme(&core).await
+}
+
+/// Keeps the theme the person chose and tells every window.
+#[tauri::command]
+#[specta::specta]
+async fn set_theme(
+    dark: bool,
+    app: tauri::AppHandle,
+    core: tauri::State<'_, core::Core>,
+) -> Result<bool, Failure> {
+    let dark = commands::set_theme(&core, dark).await?;
+    let _ = ThemeChanged { dark }.emit(&app);
+    Ok(dark)
+}
+
+/// Settings (⌘,), in a window of its own (S167): opened, or brought to the front.
+#[tauri::command]
+#[specta::specta]
+fn open_settings(app: tauri::AppHandle) -> Result<(), Failure> {
+    if let Some(w) = app.get_webview_window("settings") {
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    tauri::WebviewWindowBuilder::new(
+        &app,
+        "settings",
+        tauri::WebviewUrl::App("index.html#settings".into()),
+    )
+    .title("Settings")
+    .inner_size(760.0, 680.0)
+    .min_inner_size(560.0, 420.0)
+    .on_navigation(|url| is_own_origin(url.as_str()))
+    .build()
+    .map(|_| ())
+    .map_err(|e| commands::not_opened(std::path::Path::new(&format!("Settings ({e})"))))
+}
+
+/// Renames a project.
+#[tauri::command]
+#[specta::specta]
+async fn rename_project(
+    project: String,
+    name: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<ProjectSummary, Failure> {
+    commands::rename_project(&core, project, name).await
+}
+
+/// "Delete project…": the native dialog naming the project and those that draw on it, Cancel the
+/// default; whether it was deleted.
+#[tauri::command]
+#[specta::specta]
+async fn delete_project(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+    pickers: tauri::State<'_, SharedPickers>,
+) -> Result<bool, Failure> {
+    commands::delete_project(&core, pickers.inner().clone(), project).await
 }
 
 /// The system's dialogs, through Tauri's official dialog plugin (S161).
@@ -202,6 +268,25 @@ impl pickers::Pickers for TauriPickers {
             MessageDialogResult::Custom(l) if l == dont => cc_ipc::UnsavedAnswer::DontSave,
             _ => cc_ipc::UnsavedAnswer::Cancel,
         }
+    }
+
+    fn confirm_delete(&self, title: &str, words: &str) -> bool {
+        use tauri_plugin_dialog::{
+            DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+        };
+        // Cancel first, so it is the default and Escape's; only the Delete button deletes.
+        let answer = self
+            .0
+            .dialog()
+            .message(words)
+            .title(title)
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Cancel".into(),
+                "Delete".into(),
+            ))
+            .blocking_show_with_result();
+        matches!(answer, MessageDialogResult::Custom(ref l) if l == "Delete")
     }
 
     fn ask(&self, title: &str, words: &str, yes: &str) -> bool {
@@ -949,6 +1034,12 @@ pub struct SaveThenClose {
     pub quit: bool,
 }
 
+/// The person chose the light or the dark theme, in Settings: every window follows (S167).
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
+pub struct ThemeChanged {
+    pub dark: bool,
+}
+
 /// Sent once the app's window is ready.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
 pub struct Ready {
@@ -985,6 +1076,11 @@ pub fn ipc() -> Builder<tauri::Wry> {
             ask_unsaved,
             close_after_save,
             open_document_file,
+            rename_project,
+            delete_project,
+            theme,
+            set_theme,
+            open_settings,
             working_files,
             window_layout,
             set_window_layout,
@@ -1026,7 +1122,12 @@ pub fn ipc() -> Builder<tauri::Wry> {
             cancel_ask,
             last_answer
         ])
-        .events(collect_events![Ready, FoldersDropped, SaveThenClose])
+        .events(collect_events![
+            Ready,
+            FoldersDropped,
+            SaveThenClose,
+            ThemeChanged
+        ])
         // The views' types, exported ahead of the commands that will carry them (Phase 2), so the
         // window can be built against them now.
         .typ::<cc_ipc::ProjectSummary>()

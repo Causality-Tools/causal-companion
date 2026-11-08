@@ -76,11 +76,18 @@ export function Sources({
       .catch((e: unknown) => setFailure(notAnswering("The folder could not be added; nothing changed", e)));
   };
 
-  const changeFolder = (path: string, working: boolean) => {
+  // A Working Folder that would leave the Working Document behind, waiting for the person's yes (S167).
+  const [leaving, setLeaving] = useState<{ path: string; words: string } | null>(null);
+  const changeFolder = (path: string, working: boolean, confirmed = false) => {
     setFailure(null);
+    setLeaving(null);
     commands
-      .changeFolder(project.id, path, working)
-      .then((r) => (r.status === "ok" ? setFolders(r.data) : setFailure(r.error)))
+      .changeFolder(project.id, path, working, confirmed)
+      .then((r) => {
+        if (r.status === "ok") return setFolders(r.data);
+        if (r.error.problem === "app/working-document-left") return setLeaving({ path, words: r.error.message });
+        setFailure(r.error);
+      })
       .catch((e: unknown) => setFailure(notAnswering("The change could not be saved; nothing changed", e)));
   };
 
@@ -122,6 +129,19 @@ export function Sources({
           </li>
         ))}
       </ul>
+      {leaving ? (
+        <div className="sharing-change" role="alertdialog" aria-label="The Working Document would be left">
+          <p>{leaving.words}</p>
+          <div className="form-buttons">
+            <button type="button" onClick={() => changeFolder(leaving.path, true, true)}>
+              Change it anyway
+            </button>
+            <button type="button" onClick={() => setLeaving(null)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : null}
       <p>
         <button type="button" onClick={addFolder}>
           Add a folder…

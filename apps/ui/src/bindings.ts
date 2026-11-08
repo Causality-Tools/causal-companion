@@ -30,7 +30,7 @@ export const commands = {
 	/**  A project's folders, the Working Folder marked. */
 	projectFolders: (project: string) => typedError<FolderView[], Failure>(__TAURI_INVOKE("project_folders", { project })),
 	/**  Removes one of a project's folders, or with `working` makes it the Working Folder; returns them. */
-	changeFolder: (project: string, path: string, working: boolean) => typedError<FolderView[], Failure>(__TAURI_INVOKE("change_folder", { project, path, working })),
+	changeFolder: (project: string, path: string, working: boolean, confirmed: boolean) => typedError<FolderView[], Failure>(__TAURI_INVOKE("change_folder", { project, path, working, confirmed })),
 	/**  "Add a folder…": the system's folder dialog; the folder chosen is added. Cancel changes nothing. */
 	addFolder: (project: string) => typedError<FolderView[], Failure>(__TAURI_INVOKE("add_folder", { project })),
 	/**  The folders of drop `id`, dragged in from the Finder, added to the project. */
@@ -64,6 +64,19 @@ export const commands = {
 	closeAfterSave: (quit: boolean) => __TAURI_INVOKE<void>("close_after_save", { quit }),
 	/**  Opens a cited document's file in the app the system gives its kind (S166). */
 	openDocumentFile: (project: string, doc: string) => typedError<null, Failure>(__TAURI_INVOKE("open_document_file", { project, doc })),
+	/**  Renames a project. */
+	renameProject: (project: string, name: string) => typedError<ProjectSummary_Serialize, Failure>(__TAURI_INVOKE("rename_project", { project, name })),
+	/**
+	 *  "Delete project…": the native dialog naming the project and those that draw on it, Cancel the
+	 *  default; whether it was deleted.
+	 */
+	deleteProject: (project: string) => typedError<boolean, Failure>(__TAURI_INVOKE("delete_project", { project })),
+	/**  Whether the person chose the dark theme. */
+	theme: () => typedError<boolean, Failure>(__TAURI_INVOKE("theme")),
+	/**  Keeps the theme the person chose and tells every window. */
+	setTheme: (dark: boolean) => typedError<boolean, Failure>(__TAURI_INVOKE("set_theme", { dark })),
+	/**  Settings (⌘,), in a window of its own (S167): opened, or brought to the front. */
+	openSettings: () => typedError<null, Failure>(__TAURI_INVOKE("open_settings")),
 	/**  The Working Folder's files, for the project pane. */
 	workingFiles: (project: string) => typedError<WorkingFilesView_Serialize, Failure>(__TAURI_INVOKE("working_files", { project })),
 	/**  The panes as the person last left them. */
@@ -166,6 +179,7 @@ export const events = {
 	foldersDropped: makeEvent<FoldersDropped, FoldersDropped>("folders-dropped"),
 	ready: makeEvent<Ready, Ready>("ready"),
 	saveThenClose: makeEvent<SaveThenClose, SaveThenClose>("save-then-close"),
+	themeChanged: makeEvent<ThemeChanged, ThemeChanged>("theme-changed"),
 };
 
 /* Types */
@@ -1118,6 +1132,11 @@ export type StepView_Deserialize = {
 export type StepView_Serialize = {
 	complete: boolean,
 	missing?: string,
+};
+
+/**  The person chose the light or the dark theme, in Settings: every window follows (S167). */
+export type ThemeChanged = {
+	dark: boolean,
 };
 
 /**  One frame of a turn, sent over the turn's channel as it happens. */

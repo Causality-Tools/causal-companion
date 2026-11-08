@@ -8,7 +8,9 @@ export function StartScreen({
   onOpen,
   onNew,
   onSettings,
+  version,
 }: {
+  version?: string;
   projects: ProjectSummary[];
   failure: Failure | null;
   onOpen: (id: string) => void;
@@ -25,6 +27,7 @@ export function StartScreen({
         <button type="button" className="quiet" onClick={onSettings}>
           Settings
         </button>
+        <span className="muted small start-version">{version ? `Version ${version}` : null}</span>
       </nav>
       <main className="start-main" aria-label="Recent projects">
         <h2>Recent projects</h2>

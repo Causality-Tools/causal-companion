@@ -268,3 +268,46 @@ fn folder_failures_are_said_and_a_folder_gone_is_passed_over() {
     assert!(m.report.missing.is_empty(), "its documents are kept");
     assert_eq!(paths(&app, &p.id).len(), 3);
 }
+
+#[test]
+fn a_rename_to_a_taken_name_is_refused_and_moving_the_working_folder_from_the_document_asks_first()
+{
+    let t = TempDir::new("folders-s167").expect("temp");
+    let app = app(&t);
+    let reply = folder(&t, "Reply", &[("q.md", "Q.")]);
+    let company = folder(&t, "Company", &[("about.md", "About us.")]);
+    let other = folder(&t, "Other", &[("o.md", "O.")]);
+    let p = app.new_project("Reply", &reply).expect("made");
+    let o = app.new_project("Other", &other).expect("made");
+    app.draw_on(&p.id, &o.id).expect("drawn");
+    let err = app.rename_project(&p.id, " other ").expect_err("taken");
+    assert_eq!(err.entry().problem, "app/project-exists");
+    app.rename_project(&o.id, "Company knowledge")
+        .expect("renamed");
+    assert_eq!(
+        app.sources(&p.id).expect("sources")[0].name,
+        "Company knowledge"
+    );
+
+    app.create_working_document(&p.id, "Response", None)
+        .expect("made");
+    app.add_folder(&p.id, &company).expect("added");
+    let err = app.set_working_folder(&p.id, &company).expect_err("asks");
+    assert_eq!(err.entry().problem, "app/working-document-left");
+    assert!(
+        err.entry()
+            .message
+            .contains("would stay where it is and stop being the Working Document")
+    );
+    assert!(
+        app.working_document(&p.id).expect("doc").is_some(),
+        "nothing changed"
+    );
+    app.set_working_folder_confirmed(&p.id, &company)
+        .expect("yes");
+    assert_eq!(app.working_document(&p.id).expect("doc"), None);
+    assert!(
+        reply.join("Response.docx").exists(),
+        "the document stays where it is"
+    );
+}

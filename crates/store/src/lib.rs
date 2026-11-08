@@ -310,6 +310,24 @@ impl PersonStore {
         Ok(())
     }
 
+    /// Renames a project, and the name the projects drawing on it keep for it (S167).
+    pub fn rename_project(&self, id: &str, name: &str) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let n = tx.execute(
+            "UPDATE project SET name = ? WHERE id = ?",
+            params![name, id],
+        )?;
+        if n == 0 {
+            return Err(StoreError::NoSuchProject(id.to_string()));
+        }
+        tx.execute(
+            "UPDATE project_source SET source_name = ? WHERE source = ?",
+            params![name, id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Stops `project` drawing on `source`; whether it did.
     pub fn remove_source(&self, project: &str, source: &str) -> Result<bool> {
         Ok(self.conn.execute(

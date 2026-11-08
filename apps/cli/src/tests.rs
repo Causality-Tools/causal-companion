@@ -1851,3 +1851,59 @@ fn a_working_document_is_set_only_after_the_commands_backup_warning_and_created_
     let r = harness(&["project", "document", "Reply", "--none"], &kc, Some(&t));
     assert_eq!(r.out, "  Reply has no Working Document.\n");
 }
+
+#[test]
+fn a_project_is_renamed_and_the_working_folder_moves_from_the_document_only_with_yes() {
+    let t = TempDir::new("rename");
+    let kc = MockKeychain::new();
+    let reply = demo_in(&t, "reply");
+    let company = demo_in(&t, "company");
+    harness(
+        &["project", "new", "Reply", "--folder", &reply],
+        &kc,
+        Some(&t),
+    );
+    let r = harness(
+        &["project", "rename", "Reply", "Harbour reply"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(
+        (r.code, r.out.as_str()),
+        (EXIT_OK, "Reply is now called Harbour reply.\n")
+    );
+    harness(
+        &["project", "document", "Harbour reply", "--new", "Response"],
+        &kc,
+        Some(&t),
+    );
+    harness(
+        &["project", "folder", "Harbour reply", "add", &company],
+        &kc,
+        Some(&t),
+    );
+    let r = harness(
+        &["project", "folder", "Harbour reply", "working", &company],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.err.contains("stop being the Working Document"),
+        "{}",
+        r.err
+    );
+    let r = harness(
+        &[
+            "project",
+            "folder",
+            "Harbour reply",
+            "working",
+            &company,
+            "--yes",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+}

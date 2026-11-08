@@ -998,7 +998,7 @@ async fn a_projects_folders_are_listed_with_the_working_folder_and_changed_from_
         vec![("reply", "Working Folder"), ("company", "read")]
     );
 
-    let refused = change_folder(&core, p.id.clone(), listed[0].path.clone(), false)
+    let refused = change_folder(&core, p.id.clone(), listed[0].path.clone(), false, false)
         .await
         .unwrap_err();
     assert!(
@@ -1008,11 +1008,11 @@ async fn a_projects_folders_are_listed_with_the_working_folder_and_changed_from_
         "{}",
         refused.message
     );
-    let now = change_folder(&core, p.id.clone(), company.clone(), true)
+    let now = change_folder(&core, p.id.clone(), company.clone(), true, false)
         .await
         .expect("working");
     assert!(now[1].working && !now[0].working);
-    let now = change_folder(&core, p.id.clone(), listed[0].path.clone(), false)
+    let now = change_folder(&core, p.id.clone(), listed[0].path.clone(), false, false)
         .await
         .expect("removed");
     assert_eq!(now.len(), 1);
@@ -1479,4 +1479,61 @@ async fn a_cited_documents_file_is_found_in_whichever_folder_holds_it() {
     .await
     .unwrap_err();
     assert_eq!(gone.problem, "app/document-gone");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_is_renamed_and_deleted_only_after_the_native_dialog_naming_who_draws_on_it() {
+    use crate::pickers::testing::FakePickers;
+    let (t, core) = core("cmd-delete");
+    let company = new_project(&core, "Company".into(), demo_in(&t, "company"))
+        .await
+        .expect("made");
+    let reply = new_project_drawing_on(
+        &core,
+        "Reply".into(),
+        demo_in(&t, "reply"),
+        false,
+        vec![company.id.clone()],
+    )
+    .await
+    .expect("made");
+    let taken = rename_project(&core, reply.id.clone(), "company".into())
+        .await
+        .unwrap_err();
+    assert_eq!(taken.message, "There is already a project called company.");
+    let renamed = rename_project(&core, reply.id.clone(), "Harbour reply".into())
+        .await
+        .expect("renamed");
+    assert_eq!(renamed.name, "Harbour reply");
+
+    let no = Arc::new(FakePickers::default());
+    assert!(
+        !delete_project(&core, no.clone(), company.id.clone())
+            .await
+            .expect("asked")
+    );
+    assert_eq!(
+        no.asked.lock().expect("lock")[0],
+        "Delete Company? | Its folders and files are not touched: what goes is its map, its Codex, its chats and the saved model replies only it used. This cannot be undone. Harbour reply draws on it: its claims that cite it will show their source is gone."
+    );
+    assert_eq!(
+        list_projects(&core).await.expect("list").len(),
+        2,
+        "Cancel deletes nothing"
+    );
+    let yes = Arc::new(FakePickers {
+        yes: true,
+        ..FakePickers::default()
+    });
+    assert!(
+        delete_project(&core, yes, company.id.clone())
+            .await
+            .expect("deleted")
+    );
+    assert_eq!(list_projects(&core).await.expect("list").len(), 1);
+    let sources = project_sources(&core, reply.id.clone())
+        .await
+        .expect("sources");
+    assert!(sources[0].gone, "shown as gone where it was drawn on");
+    assert!(Path::new(&demo_in(&t, "check")).exists());
 }

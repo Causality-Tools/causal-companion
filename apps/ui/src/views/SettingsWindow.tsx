@@ -1,0 +1,48 @@
+import { useEffect, useState } from "react";
+import { commands, events } from "../bindings";
+import { EditorSettings } from "./EditorSettings";
+import { Hosts } from "./Hosts";
+
+/**
+ * Settings, in a window of its own (⌘,, S167, ADR 0084): the theme, the editor's settings, and the model hosts
+ * with the saved model replies. The theme is kept by the core, and every window follows it.
+ */
+export function SettingsWindow() {
+  const [dark, setDark] = useState(false);
+  useEffect(() => {
+    commands
+      .theme()
+      .then((r) => r.status === "ok" && setDark(r.data))
+      .catch(() => undefined);
+    let gone = false;
+    const stop = events.themeChanged.listen((e) => !gone && setDark(e.payload.dark));
+    return () => {
+      gone = true;
+      void stop.then((unlisten) => unlisten()).catch(() => undefined);
+    };
+  }, []);
+  const choose = (next: boolean) => {
+    setDark(next);
+    void commands.setTheme(next).catch(() => undefined);
+  };
+  return (
+    <div className="window settings-window" data-theme={dark ? "dark" : "light"}>
+      <main className="settings-main" aria-label="Settings">
+        <h1>Settings</h1>
+        <section className="settings-section" aria-label="Appearance">
+          <h3>Appearance</h3>
+          <div className="form-buttons">
+            <button type="button" className="toggle" aria-pressed={!dark} onClick={() => choose(false)}>
+              Light
+            </button>
+            <button type="button" className="toggle" aria-pressed={dark} onClick={() => choose(true)}>
+              Dark
+            </button>
+          </div>
+        </section>
+        <EditorSettings />
+        <Hosts seen />
+      </main>
+    </div>
+  );
+}

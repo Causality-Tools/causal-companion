@@ -18,6 +18,8 @@ pub trait Pickers: Send + Sync + 'static {
     fn ask(&self, title: &str, words: &str, yes: &str) -> bool;
     /// "Save changes to <name>?", with Save (the default), Don't save and Cancel (S163).
     fn unsaved(&self, name: &str) -> cc_ipc::UnsavedAnswer;
+    /// A deletion asked about, Cancel the default; whether the person chose Delete (S167).
+    fn confirm_delete(&self, title: &str, words: &str) -> bool;
 }
 
 /// The unsaved-changes question's buttons, in order: the first is the default.
@@ -148,6 +150,13 @@ pub mod testing {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push(format!("{title} | {words} | {yes}"));
+            self.yes
+        }
+        fn confirm_delete(&self, title: &str, words: &str) -> bool {
+            self.asked
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(format!("{title} | {words}"));
             self.yes
         }
         fn unsaved(&self, name: &str) -> cc_ipc::UnsavedAnswer {

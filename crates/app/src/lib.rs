@@ -143,6 +143,8 @@ pub enum AppError {
     EditorSaveNotWord,
     #[error("{0}")]
     DraftIncomplete(String),
+    #[error("{document} is outside {folder}")]
+    WorkingDocumentLeft { document: PathBuf, folder: PathBuf },
     #[error("the project {0} has no answer to draft from yet")]
     NoLastAnswer(String),
     #[error("the project {0} has nothing mapped yet")]
@@ -369,6 +371,15 @@ impl Catalogued for AppError {
                 "app/editor-save-not-word",
                 "The editor handed back something that is not a Word document, so nothing was saved.",
                 "Save again; if it happens again, close the document and open it again.",
+            ),
+            AppError::WorkingDocumentLeft { document, folder } => Entry::new(
+                "app/working-document-left",
+                format!(
+                    "The Working Document, {}, is not in {}: it would stay where it is and stop being the Working Document.",
+                    document.display(),
+                    folder.display()
+                ),
+                "Say yes to change the Working Folder anyway, then choose or create a Working Document there.",
             ),
             AppError::DraftIncomplete(missing) => Entry::new(
                 "app/draft-incomplete",

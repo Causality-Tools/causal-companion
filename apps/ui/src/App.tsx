@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   commands,
+  events,
   type AppInfo,
   type Checked,
   type CitationView,
@@ -10,9 +11,7 @@ import {
   type ProjectSummary,
   type WorkingDocumentView,
 } from "./bindings";
-import { EditorSettings } from "./views/EditorSettings";
 import { FailureNotice } from "./views/FailureNotice";
-import { Hosts } from "./views/Hosts";
 import { MapJob } from "./views/MapJob";
 import { NewProjectSheet } from "./views/NewProjectSheet";
 import { NoDocument } from "./views/NoDocument";
@@ -22,8 +21,7 @@ import { ProjectChat } from "./views/ProjectChat";
 import { ProjectCodex } from "./views/ProjectCodex";
 import { ProjectDocument } from "./views/ProjectDocument";
 import { ProjectGraph } from "./views/ProjectGraph";
-import { ProjectModules } from "./views/ProjectModules";
-import { ProjectSettings } from "./views/ProjectSettings";
+import { ProjectSettingsSheet } from "./views/ProjectSettingsSheet";
 import { Resizer } from "./views/Resizer";
 import { Sheet } from "./views/Sheet";
 import { Sources } from "./views/Sources";
@@ -63,7 +61,6 @@ export function App() {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [projectsFailure, setProjectsFailure] = useState<Failure | null>(null);
   const [making, setMaking] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
   // The project just made, whose folders start mapping at once.
   const [fresh, setFresh] = useState<string | null>(null);
@@ -120,6 +117,17 @@ export function App() {
       .windowLayout()
       .then((r) => r.status === "ok" && setLayout(r.data))
       .catch(() => undefined);
+    // The theme is kept by the core and chosen in Settings, which is a window of its own (S167).
+    commands
+      .theme()
+      .then((r) => r.status === "ok" && setDark(r.data))
+      .catch(() => undefined);
+    let gone = false;
+    const stop = events.themeChanged.listen((e) => !gone && setDark(e.payload.dark));
+    return () => {
+      gone = true;
+      void stop.then((unlisten) => unlisten()).catch(() => undefined);
+    };
   }, [loadProjects]);
 
   // Settings opens on ⌘, as in every Mac app.
@@ -127,7 +135,7 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey && e.key === ",") {
         e.preventDefault();
-        setSettingsOpen(true);
+        void commands.openSettings().catch(() => undefined);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -176,20 +184,6 @@ export function App() {
   const onEditorState = useCallback((s: WorkingEditorState) => setDoc(s), []);
   const onCannotOpen = useCallback((f: Failure) => setCannotOpen(f), []);
 
-  const settings = settingsOpen ? (
-    <Sheet title="Settings" onClose={() => setSettingsOpen(false)}>
-      <section className="settings-section" aria-label="Appearance">
-        <h3>Appearance</h3>
-        <button type="button" className="toggle" aria-pressed={dark} onClick={() => setDark(!dark)}>
-          Dark theme
-        </button>
-      </section>
-      <EditorSettings />
-      <Hosts seen />
-      <p className="muted small">{info ? `Version ${info.version}` : null}</p>
-    </Sheet>
-  ) : null;
-
   const newProject = making ? (
     <Sheet title="New project" onClose={() => setMaking(false)}>
       <NewProjectSheet
@@ -221,14 +215,14 @@ export function App() {
         {checkFailed}
         {described}
         <StartScreen
+          version={info?.version}
           projects={projects}
           failure={projectsFailure}
           onOpen={(id) => void leaveTo(id)}
           onNew={() => setMaking(true)}
-          onSettings={() => setSettingsOpen(true)}
+          onSettings={() => void commands.openSettings().catch(() => undefined)}
         />
         {newProject}
-        {settings}
       </div>
     );
   }
@@ -250,7 +244,7 @@ export function App() {
         onToggleProject={() => keep({ ...layout, projectOpen: !layout.projectOpen })}
         onToggleCompanion={() => keep({ ...layout, companionOpen: !layout.companionOpen })}
         onOpenInWord={() => void commands.openWorkingInWord(current.id)}
-        onSettings={() => setSettingsOpen(true)}
+        onSettings={() => void commands.openSettings().catch(() => undefined)}
       />
       {checkFailed}
       {described}
@@ -405,16 +399,25 @@ export function App() {
         }
       />
       {newProject}
-      {settings}
       {projectSettingsOpen ? (
         <Sheet title={`${current.name}: settings`} onClose={() => setProjectSettingsOpen(false)}>
-          <ProjectSettings
+          <ProjectSettingsSheet
             key={current.id}
             project={current}
             projects={projects}
+            mapping={mapping !== null}
             onSaved={(p) => setProjects((all) => all.map((x) => (x.id === p.id ? p : x)))}
+            onDocument={(d) => {
+              setWorking(d);
+              setCannotOpen(null);
+              loadProjects();
+            }}
+            onDeleted={() => {
+              setProjectSettingsOpen(false);
+              setSelected(null);
+              loadProjects();
+            }}
           />
-          <ProjectModules key={`m ${current.id}`} project={current.id} mapping={mapping !== null} />
         </Sheet>
       ) : null}
     </div>

@@ -591,6 +591,26 @@ pub async fn working_files(
     .await
 }
 
+const THEME: &str = "window.theme";
+
+/// Whether the person chose the dark theme (ADR 0020); light until chosen.
+pub async fn theme(core: &Core) -> Result<bool, Failure> {
+    core.read(|reader| Ok(reader.person().setting(THEME).map_err(fail)?.as_deref() == Some("dark")))
+        .await
+}
+
+/// Keeps the theme the person chose, for every window.
+pub async fn set_theme(core: &Core, dark: bool) -> Result<bool, Failure> {
+    core.read(move |reader| {
+        reader
+            .person()
+            .set_setting(THEME, if dark { "dark" } else { "light" })
+            .map_err(fail)?;
+        Ok(dark)
+    })
+    .await
+}
+
 const LAYOUT: &str = "window.layout";
 
 /// The panes as the person last left them; both open, at their usual widths, until changed (S164).
@@ -626,6 +646,66 @@ pub async fn set_window_layout(
         Ok(held)
     })
     .await
+}
+
+/// Renames a project; returns it as the window lists it (S167).
+pub async fn rename_project(
+    core: &Core,
+    project: String,
+    name: String,
+) -> Result<ProjectSummary, Failure> {
+    core.read(move |reader| {
+        cc_app::folders::rename_in(reader.person(), &project, &name).map_err(fail)?;
+        let entry = reader
+            .projects()?
+            .into_iter()
+            .find(|p| p.id == project)
+            .ok_or_else(|| fail(CommandError::NoSuchProject(project.clone())))?;
+        summary(reader.open_project(&entry.id), entry)
+    })
+    .await
+}
+
+/// What deleting a project means, said in the native dialog before it is deleted: its folders and
+/// files are not touched, and the projects drawing on it are named.
+pub async fn delete_words(core: &Core, project: String) -> Result<(String, String), Failure> {
+    core.read(move |reader| {
+        let all = reader.projects()?;
+        let p = all
+            .iter()
+            .find(|p| p.id == project)
+            .ok_or_else(|| fail(CommandError::NoSuchProject(project.clone())))?;
+        let by: Vec<String> = reader
+            .person()
+            .drawn_on_by(&project)
+            .map_err(fail)?
+            .into_iter()
+            .filter_map(|id| all.iter().find(|q| q.id == id).map(|q| q.name.clone()))
+            .collect();
+        let mut words = "Its folders and files are not touched: what goes is its map, its Codex, its chats and the saved model replies only it used. This cannot be undone.".to_string();
+        match by.as_slice() {
+            [] => {}
+            [one] => words.push_str(&format!(" {one} draws on it: its claims that cite it will show their source is gone.")),
+            many => words.push_str(&format!(" {} draw on it: their claims that cite it will show their source is gone.", many.join(", "))),
+        }
+        Ok((format!("Delete {}?", p.name), words))
+    })
+    .await
+}
+
+/// Deletes a project after the native dialog, Cancel its default; whether it was deleted (S167).
+pub async fn delete_project(
+    core: &Core,
+    pickers: Arc<dyn crate::pickers::Pickers>,
+    project: String,
+) -> Result<bool, Failure> {
+    let (title, words) = delete_words(core, project.clone()).await?;
+    if !dialog(pickers, move |p| p.confirm_delete(&title, &words)).await? {
+        return Ok(false);
+    }
+    core.call(move |app, _| app.delete_project(&project).map_err(fail))
+        .await?;
+    Ok(true)
 }
 
 /// Clears the Working Document; the file is left as it is.
@@ -816,12 +896,13 @@ pub async fn change_folder(
     project: String,
     path: String,
     working: bool,
+    confirmed: bool,
 ) -> Result<Vec<cc_ipc::FolderView>, Failure> {
     core.read(move |reader| {
         let store = reader.open_project(&project).map_err(fail)?;
         let path = PathBuf::from(path);
         if working {
-            cc_app::folders::set_working_in(&store, &path).map_err(fail)?;
+            cc_app::folders::set_working_in(&store, &path, confirmed).map_err(fail)?;
         } else {
             cc_app::folders::remove_in(&store, &path).map_err(fail)?;
         }

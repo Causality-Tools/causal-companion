@@ -6,6 +6,12 @@ const channels: { onmessage: (f: TurnFrame & JobFrame) => void }[] = [];
 
 vi.mock("./bindings", () => ({
   commands: {
+    theme: vi.fn(() => Promise.resolve({ status: "ok", data: false })),
+    openSettings: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
+    renameProject: vi.fn(),
+    deleteProject: vi.fn(),
+    clearWorkingDocument: vi.fn(),
+    openDocumentFile: vi.fn(),
     // The document-first window's commands (S160 to S164).
     workingDocument: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     workingFiles: vi.fn(() => Promise.resolve({ status: "ok", data: { folder: "demo-folder", files: [], backups: 0 } })),
@@ -56,6 +62,7 @@ vi.mock("./bindings", () => ({
   },  events: {
     foldersDropped: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
     saveThenClose: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
+    themeChanged: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
   },
 
   Channel: class {

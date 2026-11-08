@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The app's own window: the app's commands, events and channels, and nothing else. No file system, shell or HTTP plugin is granted.",
-  "windows": ["main"],
+  "description": "The app's own windows, the main window and Settings: the app's commands, events and channels, and nothing else. No file system, shell, HTTP or dialog plugin is granted.",
+  "windows": ["main", "settings"],
   "permissions": ["core:default"]
 }

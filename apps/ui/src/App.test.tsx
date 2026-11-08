@@ -5,6 +5,11 @@ import type { ProjectSummary_Serialize } from "./bindings";
 
 vi.mock("./bindings", () => ({
   commands: {
+    theme: vi.fn(() => Promise.resolve({ status: "ok", data: false })),
+    openSettings: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
+    renameProject: vi.fn(),
+    deleteProject: vi.fn(),
+    clearWorkingDocument: vi.fn(),
     appInfo: vi.fn(),
     checkDataFolder: vi.fn(),
     listProjects: vi.fn(),
@@ -36,6 +41,7 @@ vi.mock("./bindings", () => ({
   events: {
     foldersDropped: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
     saveThenClose: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
+    themeChanged: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
   },
   Channel: class {},
 }));
@@ -62,7 +68,7 @@ vi.mock("./views/WorkingEditor", () => ({
   }),
 }));
 
-import { commands } from "./bindings";
+import { commands, events } from "./bindings";
 import { App } from "./App";
 
 const demo: ProjectSummary_Serialize = {
@@ -251,19 +257,25 @@ describe("the document-first window (S164)", () => {
     expect(saves).toHaveBeenCalled();
   });
 
-  it("closes the project back to the start screen, and opens Settings with the theme", async () => {
+  it("opens Settings in its own window, follows the theme chosen there, and closes the project to the start screen", async () => {
+    let themed: ((e: { payload: { dark: boolean } }) => void) | null = null;
+    vi.mocked(events.themeChanged.listen).mockImplementation((cb) => {
+      themed = cb as unknown as typeof themed;
+      return Promise.resolve(() => undefined);
+    });
     const toolbar = await openDemo();
     fireEvent.click(within(toolbar).getByRole("button", { name: "Settings" }));
-    const sheet = screen.getByRole("dialog", { name: "Settings" });
-    const window = document.querySelector(".window");
-    expect(window?.getAttribute("data-theme")).toBe("light");
-    fireEvent.click(within(sheet).getByRole("button", { name: "Dark theme" }));
+    expect(commands.openSettings).toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: ",", metaKey: true });
+    expect(commands.openSettings).toHaveBeenCalledTimes(2);
+    expect(document.querySelector(".window")?.getAttribute("data-theme")).toBe("light");
+    await waitFor(() => expect(themed).not.toBeNull());
+    act(() => themed?.({ payload: { dark: true } }));
     expect(document.querySelector(".window")?.getAttribute("data-theme")).toBe("dark");
-    expect(await within(sheet).findByText("Version 0.1.0")).toBeTruthy();
-    fireEvent.click(within(sheet).getByRole("button", { name: "Close Settings" }));
     fireEvent.click(within(toolbar).getByRole("button", { name: "Demo ▾" }));
     fireEvent.click(within(toolbar).getByRole("menuitem", { name: "Close project" }));
     expect(await screen.findByRole("main", { name: "Recent projects" })).toBeTruthy();
+    expect(screen.getByText("Version 0.1.0")).toBeTruthy();
   });
 
   it("keeps the rest of the window working when a pane's content fails", async () => {

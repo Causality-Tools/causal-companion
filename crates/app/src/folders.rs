@@ -301,14 +301,43 @@ pub fn remove_in(store: &ProjectStore, path: &Path) -> Result<Folder> {
     Ok(f)
 }
 
-/// Makes one of the folders in a project's store its Working Folder.
-pub fn set_working_in(store: &ProjectStore, path: &Path) -> Result<Folder> {
+/// Makes one of the folders in a project's store its Working Folder. A Working Document outside the
+/// new Working Folder is refused until `confirmed`: the document then stays where it is and stops being
+/// the Working Document (S167).
+pub fn set_working_in(store: &ProjectStore, path: &Path, confirmed: bool) -> Result<Folder> {
     let f = find(store, path)?;
+    if let Some(doc) = crate::working::working_document(store)?
+        && !doc.path.starts_with(&f.path)
+    {
+        if !confirmed {
+            return Err(AppError::WorkingDocumentLeft {
+                document: doc.path,
+                folder: f.path,
+            });
+        }
+        crate::working::clear_in(store)?;
+    }
     store.db().exec(
         "UPDATE project_folder SET working = (path = ?1)",
         &[Val::from(f.path.to_string_lossy().into_owned())],
     )?;
     Ok(Folder { working: true, ..f })
+}
+
+/// Renames `project` over `person`: for a caller holding the person's file but not the app.
+pub fn rename_in(person: &PersonStore, project: &str, name: &str) -> Result<()> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(AppError::EmptyName);
+    }
+    if person
+        .projects()?
+        .iter()
+        .any(|p| p.id != project && p.name.to_lowercase() == name.to_lowercase())
+    {
+        return Err(AppError::ProjectExists(name.to_string()));
+    }
+    Ok(person.rename_project(project, name)?)
 }
 
 /// Adds a folder to `project`, over `person` and the project's open store: for a caller holding the
@@ -358,9 +387,20 @@ impl App {
         remove_in(&self.open_project(project)?, path)
     }
 
-    /// Makes one of the project's folders its Working Folder.
+    /// Makes one of the project's folders its Working Folder; one away from the Working Document is
+    /// refused until `confirmed` ([`set_working_in`]).
     pub fn set_working_folder(&self, project: &str, path: &Path) -> Result<Folder> {
-        set_working_in(&self.open_project(project)?, path)
+        set_working_in(&self.open_project(project)?, path, false)
+    }
+
+    /// [`App::set_working_folder`], the person having said yes to the Working Document being left.
+    pub fn set_working_folder_confirmed(&self, project: &str, path: &Path) -> Result<Folder> {
+        set_working_in(&self.open_project(project)?, path, true)
+    }
+
+    /// Renames a project; a name another project has (ignoring case) is refused.
+    pub fn rename_project(&self, project: &str, name: &str) -> Result<()> {
+        rename_in(&self.person, project, name)
     }
 }
 

@@ -86,7 +86,7 @@ describe("a project's sources", () => {
     expect(await screen.findByText("can't be read: The folder /usb/archive could not be found.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Remove harbour" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Make company the Working Folder" }));
-    await waitFor(() => expect(commands.changeFolder).toHaveBeenCalledWith("t", "/company", true));
+    await waitFor(() => expect(commands.changeFolder).toHaveBeenCalledWith("t", "/company", true, false));
     expect(await screen.findByRole("button", { name: "Remove harbour" })).toBeTruthy();
   });
 
@@ -125,5 +125,24 @@ describe("a project's sources", () => {
     await waitFor(() => expect(commands.addDropped).toHaveBeenCalledWith("t", 4));
     expect(await screen.findByText("archive")).toBeTruthy();
     expect(await screen.findByText("/notes.md is a file, not a folder.")).toBeTruthy();
+  });
+
+  it("asks before making a folder the Working Folder when the Working Document would be left behind", async () => {
+    vi.mocked(commands.projectFolders).mockResolvedValue({ status: "ok", data: [replyFolder, companyFolder] });
+    vi.mocked(commands.changeFolder)
+      .mockResolvedValueOnce({
+        status: "error",
+        error: {
+          problem: "app/working-document-left",
+          message: "The Working Document, /replys/harbour/Response.docx, is not in /company: it would stay where it is and stop being the Working Document.",
+          nextStep: "Say yes to change the Working Folder anyway, then choose or create a Working Document there.",
+        },
+      })
+      .mockResolvedValueOnce({ status: "ok", data: [{ ...replyFolder, working: false, words: "read" }, { ...companyFolder, working: true, words: "Working Folder" }] });
+    render(<Sources project={reply} projects={[reply, company, other]} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Make company the Working Folder" }));
+    expect(await screen.findByText(/it would stay where it is and stop being the Working Document/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Change it anyway" }));
+    await waitFor(() => expect(commands.changeFolder).toHaveBeenLastCalledWith("t", "/company", true, true));
   });
 });
