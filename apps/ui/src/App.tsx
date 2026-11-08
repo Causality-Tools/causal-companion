@@ -78,6 +78,7 @@ export function App() {
   const [working, setWorking] = useState<WorkingDocumentView | null | undefined>(undefined);
   const [cannotOpen, setCannotOpen] = useState<Failure | null>(null);
   const [doc, setDoc] = useState<WorkingEditorState | null>(null);
+  const [openFailure, setOpenFailure] = useState<Failure | null>(null);
   const editor = useRef<WorkingEditorHandle>(null);
 
   const loadProjects = useCallback(() => {
@@ -171,6 +172,7 @@ export function App() {
   };
 
   const current = projects.find((p) => p.id === selected) ?? null;
+  useEffect(() => setOpenFailure(null), [over]);
   const onEditorState = useCallback((s: WorkingEditorState) => setDoc(s), []);
   const onCannotOpen = useCallback((f: Failure) => setCannotOpen(f), []);
 
@@ -349,9 +351,23 @@ export function App() {
             <PaneBoundary name="Companion pane">
               {over ? (
                 <div className="over">
-                  <button type="button" className="back" onClick={() => setOver(null)}>
-                    ← Back to the chat
-                  </button>
+                  <div className="over-actions">
+                    <button type="button" className="back" onClick={() => setOver(null)}>
+                      ← Back to the chat
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void commands
+                          .openDocumentFile(current.id, over.citation.doc)
+                          .then((r) => setOpenFailure(r.status === "ok" ? null : r.error))
+                          .catch(() => undefined)
+                      }
+                    >
+                      Open the file
+                    </button>
+                  </div>
+                  {openFailure ? <FailureNotice failure={openFailure} /> : null}
                   <ProjectDocument project={current.id} citation={over.citation} onClose={() => setOver(null)} />
                 </div>
               ) : null}

@@ -40,6 +40,8 @@ pub enum CommandError {
     NotOpenedInWord(String),
     /// The system's dialog could not be shown.
     DialogFailed,
+    /// No app opened the file.
+    NotOpened(String),
     /// A drop the window named was replaced by a later one, or already added.
     DropGone,
 }
@@ -51,6 +53,11 @@ impl Catalogued for CommandError {
                 "desktop/no-such-project",
                 "That project is not in your list any more.",
                 "Choose another project, or make a new one.",
+            ),
+            CommandError::NotOpened(path) => Entry::new(
+                "desktop/not-opened",
+                format!("No app on this computer opened {path}."),
+                "Open it from the Finder, or install an app that reads that kind of file.",
             ),
             CommandError::DialogFailed => Entry::new(
                 "desktop/dialog-failed",
@@ -1782,6 +1789,11 @@ pub fn is_font_name(file: &str) -> bool {
         && (file.ends_with(".ttf") || file.ends_with(".otf"))
 }
 
+/// No app opened a file.
+pub fn not_opened(path: &std::path::Path) -> Failure {
+    fail(CommandError::NotOpened(path.display().to_string()))
+}
+
 /// Word did not open a file.
 pub fn not_opened_in_word(path: &std::path::Path) -> Failure {
     fail(CommandError::NotOpenedInWord(path.display().to_string()))
@@ -1804,10 +1816,33 @@ fn word_path(store: &ProjectStore, doc: &str) -> Result<PathBuf, Failure> {
     if !listed.path.to_lowercase().ends_with(".docx") {
         return Err(fail(CommandError::NotAWordFile(listed.path)));
     }
-    let folder = cc_app::folder(store)
+    cc_app::folders::file_for(store, &listed.path)
         .map_err(fail)?
-        .ok_or_else(|| fail(CommandError::NoSuchDocument(doc.to_string())))?;
-    Ok(folder.join(&listed.path))
+        .ok_or_else(|| fail(CommandError::NoSuchDocument(doc.to_string())))
+}
+
+/// Where a cited document's file is, in this project or a project it draws on, for Open the file.
+pub async fn document_file(core: &Core, project: String, doc: String) -> Result<PathBuf, Failure> {
+    core.read(move |reader| {
+        let (store, id) = match cc_ingest::unqualify(&doc) {
+            (None, id) => (open(reader, &project)?, id.to_string()),
+            (Some(other), id) => (
+                reader.person().open_project_to_read(other).map_err(fail)?,
+                id.to_string(),
+            ),
+        };
+        let listed = cc_ingest::documents(&store)
+            .map_err(fail)?
+            .into_iter()
+            .find(|d| d.id == id)
+            .ok_or_else(|| fail(CommandError::NoSuchDocument(doc.clone())))?;
+        let file = cc_app::folders::file_in(&store, &listed.path)
+            .map_err(fail)?
+            .filter(|f| f.is_file())
+            .ok_or_else(|| fail(AppError::DocumentGone(PathBuf::from(&listed.path))))?;
+        Ok(file)
+    })
+    .await
 }
 
 /// The claims the app anchored in a Word file, each standing, edited or gone, with its words.

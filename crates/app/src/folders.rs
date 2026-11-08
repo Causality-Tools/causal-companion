@@ -132,7 +132,13 @@ pub fn working_folder(store: &ProjectStore) -> Result<Option<PathBuf>> {
 /// The file behind one of the project's own documents, by its path in the project: under the folder
 /// whose name it begins with, or under the first folder.
 pub fn file_for(store: &ProjectStore, doc_path: &str) -> Result<Option<PathBuf>> {
-    let all = folders(store)?;
+    store.migrate(crate::MIGRATIONS)?;
+    file_in(store, doc_path)
+}
+
+/// [`file_for`] in a project opened only to read, such as one drawn on.
+pub fn file_in(store: &ProjectStore, doc_path: &str) -> Result<Option<PathBuf>> {
+    let all = read_folders(store)?;
     let roots: Vec<Root> = all.iter().map(Folder::root).collect();
     Ok(all
         .iter()

@@ -62,6 +62,8 @@ export const commands = {
 	askUnsaved: (name: string) => typedError<UnsavedAnswer, Failure>(__TAURI_INVOKE("ask_unsaved", { name })),
 	/**  The window has saved, or the person chose Don't save: it closes, or with `quit` the app quits. */
 	closeAfterSave: (quit: boolean) => __TAURI_INVOKE<void>("close_after_save", { quit }),
+	/**  Opens a cited document's file in the app the system gives its kind (S166). */
+	openDocumentFile: (project: string, doc: string) => typedError<null, Failure>(__TAURI_INVOKE("open_document_file", { project, doc })),
 	/**  The Working Folder's files, for the project pane. */
 	workingFiles: (project: string) => typedError<WorkingFilesView_Serialize, Failure>(__TAURI_INVOKE("working_files", { project })),
 	/**  The panes as the person last left them. */

@@ -341,3 +341,4 @@ button { font: inherit; color: inherit; }
 .sharing-choice { border: 0; padding: 0; margin: 0; display: flex; gap: 18px; }
 .form-buttons { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 button:disabled { opacity: 0.5; cursor: default; }
+.over-actions { display: flex; gap: 8px; }

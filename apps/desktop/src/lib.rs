@@ -817,6 +817,18 @@ async fn open_in_word(
         .map_err(|_| commands::not_opened_in_word(&path))
 }
 
+/// Opens a cited document's file in the app the system gives its kind (S166).
+#[tauri::command]
+#[specta::specta]
+async fn open_document_file(
+    project: String,
+    doc: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<(), Failure> {
+    let path = commands::document_file(&core, project, doc).await?;
+    cc_sandbox::open_file(&path).map_err(|_| commands::not_opened(&path))
+}
+
 /// The Word editor's settings (ADR 0080).
 #[tauri::command]
 #[specta::specta]
@@ -972,6 +984,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             set_unsaved,
             ask_unsaved,
             close_after_save,
+            open_document_file,
             working_files,
             window_layout,
             set_window_layout,

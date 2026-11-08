@@ -30,6 +30,7 @@ vi.mock("./bindings", () => ({
     createWorkingDocument: vi.fn(),
     openWorkingInWord: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     askUnsaved: vi.fn(),
+    openDocumentFile: vi.fn(),
     setUnsaved: vi.fn(() => Promise.resolve(null)),
   },
   events: {
@@ -211,6 +212,13 @@ describe("the document-first window (S164)", () => {
     expect(await within(companion).findByText("Read only")).toBeTruthy();
     expect(within(companion).getByText("Lanterns of the Estuary.")).toBeTruthy();
     expect(screen.getByRole("region", { name: "Working Document: Harbour response.docx" })).toBeTruthy();
+    vi.mocked(commands.openDocumentFile).mockResolvedValue({
+      status: "error",
+      error: { problem: "app/document-gone", message: "01-exhibition-plan.md could not be found.", nextStep: "Check it has not been moved or renamed, then choose it again." },
+    });
+    fireEvent.click(within(companion).getByRole("button", { name: "Open the file" }));
+    await waitFor(() => expect(commands.openDocumentFile).toHaveBeenCalledWith("p1", "d1"));
+    expect(await within(companion).findByText("01-exhibition-plan.md could not be found.")).toBeTruthy();
     fireEvent.click(within(companion).getByRole("button", { name: "← Back to the chat" }));
     expect(within(companion).queryByText("Read only")).toBeNull();
   });

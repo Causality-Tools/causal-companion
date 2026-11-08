@@ -1439,3 +1439,44 @@ async fn the_new_project_sheet_is_checked_step_by_step_and_made_in_one_go() {
             .ends_with("is a file, not a folder.")
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cited_documents_file_is_found_in_whichever_folder_holds_it() {
+    let (t, core) = core("cmd-open-file");
+    let reply = demo_in(&t, "reply");
+    let p = new_project(&core, "Reply".into(), reply.clone())
+        .await
+        .expect("made");
+    let company = demo_in(&t, "company");
+    core.call({
+        let (id, company) = (p.id.clone(), company.clone());
+        move |app, _| {
+            app.add_folder(&id, Path::new(&company)).map_err(fail)?;
+            let entry = app.projects().map_err(fail)?.remove(0);
+            app.map(&entry, |_| {}).map_err(fail)?;
+            Ok(())
+        }
+    })
+    .await
+    .expect("mapped");
+    let second = cc_ingest::doc_id("company › 01-exhibition-plan.md");
+    let file = document_file(&core, p.id.clone(), second)
+        .await
+        .expect("found");
+    assert_eq!(
+        file,
+        PathBuf::from(&company)
+            .canonicalize()
+            .expect("absolute")
+            .join("01-exhibition-plan.md")
+    );
+    std::fs::remove_file(&file).expect("gone");
+    let gone = document_file(
+        &core,
+        p.id.clone(),
+        cc_ingest::doc_id("company › 01-exhibition-plan.md"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(gone.problem, "app/document-gone");
+}

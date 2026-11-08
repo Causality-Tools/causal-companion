@@ -26,6 +26,25 @@ pub fn open_in_app(path: &Path, app: &str) -> Result<(), String> {
     Err("opening a file in another app comes with Linux and Windows (E18)".into())
 }
 
+/// Opens a file in the app the system gives its kind, as a double-click in the Finder does (S166).
+pub fn open_file(path: &Path) -> Result<(), String> {
+    if !path.is_file() {
+        return Err(format!("{} is not a file", path.display()));
+    }
+    if cfg!(target_os = "macos") {
+        let opened = std::process::Command::new("/usr/bin/open")
+            .arg(path)
+            .status()
+            .is_ok_and(|s| s.success());
+        return if opened {
+            Ok(())
+        } else {
+            Err(format!("no app opened {}", path.display()))
+        };
+    }
+    Err("opening a file in another app comes with Linux and Windows (E18)".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
