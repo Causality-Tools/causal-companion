@@ -1041,6 +1041,12 @@ impl App {
                     theirs.unwrap_or_default()
                 ));
             }
+            // The person's draft, read as theirs and never a source (S168).
+            if let Some((draft, note)) = crate::working::draft_context(&store)? {
+                index.push_str("\n\n");
+                index.push_str(&draft);
+                passed_over.extend(note);
+            }
             index
         };
         let mut input = RunInput::new(TaskKind::Answer, question);
@@ -1996,6 +2002,8 @@ pub(crate) fn resolve(
     // A document from a project drawn on is named under it: "Company project › sales/case-studies.md";
     // one of the project's own is named under its folder when the project has more than one (S160).
     let own = crate::folders::folders(store)?;
+    // The person's draft is never a source: a span of it is no citation (S168).
+    let left_out = cc_ingest::left_out(store)?;
     let paths: BTreeMap<String, String> = cc_ingest::documents_across(store, drawn)?
         .into_iter()
         .map(|d| {
@@ -2064,7 +2072,11 @@ pub(crate) fn resolve(
                     ev.doc_id = cc_ingest::qualify(p, &ev.doc_id);
                 }
             }
-            for ev in spans.into_iter().take(SPANS_PER_CITE) {
+            for ev in spans
+                .into_iter()
+                .filter(|ev| !left_out.contains(&ev.doc_id))
+                .take(SPANS_PER_CITE)
+            {
                 let next = numbers.len() + 1;
                 let number = *numbers
                     .entry((ev.doc_id.clone(), ev.start, ev.end))

@@ -532,6 +532,8 @@ pub struct MapReport {
     pub stopped: bool,
     /// Folders passed over because they are gone or cannot be read; their documents are kept.
     pub folders_unread: Vec<FolderNote>,
+    /// Files left out of the evidence: the Working Document, read as the person's draft (S168).
+    pub left_out: Vec<String>,
 }
 
 /// Where mapping is, after each file.
@@ -732,6 +734,62 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(PathBuf, String)>)
     Ok(())
 }
 
+fn is_left_out(store: &ProjectStore, id: &str) -> Result<bool> {
+    Ok(!store
+        .db()
+        .rows(
+            "SELECT 1 FROM document WHERE id = ? AND excluded_at IS NOT NULL",
+            &[id.into()],
+        )?
+        .is_empty())
+}
+
+/// Leaves a document out of the evidence (S168): the person's Working Document is read as their draft,
+/// never searched, read as a source or cited. Its passages go from the index, it leaves the project's
+/// list of documents, and mapping passes over it, even before it was ever mapped.
+pub fn leave_out(store: &ProjectStore, path: &str) -> Result<()> {
+    store.migrate(MIGRATIONS)?;
+    let id = doc_id(path);
+    let kind = Path::new(path)
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let db = store.db();
+    db.exec(
+        "INSERT INTO document (id, path, kind, sha256, bytes, state, excluded_at)
+         VALUES (?1, ?2, ?3, '', 0, 'unreadable', datetime('now'))
+         ON CONFLICT (id) DO UPDATE SET excluded_at = datetime('now')",
+        &[id.as_str().into(), path.into(), kind.as_str().into()],
+    )?;
+    db.exec("DELETE FROM chunk WHERE doc_id = ?", &[id.as_str().into()])?;
+    db.exec(
+        "DELETE FROM parsed_document WHERE doc_id = ?",
+        &[id.as_str().into()],
+    )?;
+    Ok(())
+}
+
+/// Brings a document left out back into the evidence: the next mapping reads it again.
+pub fn bring_back(store: &ProjectStore, path: &str) -> Result<()> {
+    store.migrate(MIGRATIONS)?;
+    store.db().exec(
+        "UPDATE document SET excluded_at = NULL, sha256 = '' WHERE id = ?",
+        &[doc_id(path).as_str().into()],
+    )?;
+    Ok(())
+}
+
+/// The ids of the documents left out of the evidence.
+pub fn left_out(store: &ProjectStore) -> Result<BTreeSet<String>> {
+    store.migrate(MIGRATIONS)?;
+    store
+        .db()
+        .rows("SELECT id FROM document WHERE excluded_at IS NOT NULL", &[])?
+        .iter()
+        .map(|r| Ok(r.text(0)?.to_string()))
+        .collect()
+}
+
 /// A document's id: stable for its path in the project, so a changed file keeps its id.
 pub fn doc_id(rel_path: &str) -> String {
     format!(
@@ -754,6 +812,11 @@ fn map_file(
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let id = doc_id(rel);
     let db = store.db();
+    if is_left_out(store, &id)? {
+        // The person's Working Document: read as their draft, never mapped as a source (S168).
+        report.left_out.push(rel.to_string());
+        return Ok(());
+    }
     // Over the size cap: listed, never read into memory.
     if size > caps.max_file_bytes {
         let problem = FileProblem::TooLarge {
@@ -1018,7 +1081,8 @@ pub fn documents(store: &ProjectStore) -> Result<Vec<Document>> {
     store
         .db()
         .rows(
-            "SELECT id, path, kind, sha256, state, problem, doc_date, doc_status FROM document ORDER BY path",
+            "SELECT id, path, kind, sha256, state, problem, doc_date, doc_status FROM document
+             WHERE excluded_at IS NULL ORDER BY path",
             &[],
         )?
         .iter()

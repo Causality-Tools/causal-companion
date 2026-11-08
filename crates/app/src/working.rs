@@ -131,7 +131,43 @@ fn working_folder(store: &ProjectStore) -> Result<Folder> {
         .ok_or(AppError::NoWorkingFolder)
 }
 
+/// A file's path as the project names its document: under the folder that holds it.
+fn doc_path_of(store: &ProjectStore, file: &Path) -> Result<Option<String>> {
+    Ok(folders(store)?
+        .into_iter()
+        .filter(|f| file.starts_with(&f.path))
+        .max_by_key(|f| f.path.components().count())
+        .and_then(|f| {
+            file.strip_prefix(&f.path).ok().map(|rel| {
+                let rel = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                format!("{}{rel}", f.prefix)
+            })
+        }))
+}
+
+/// The Working Document leaves the evidence; the one it replaces comes back into it (S168).
+fn swap_left_out(store: &ProjectStore, old: Option<&Path>, new: Option<&Path>) -> Result<()> {
+    if let Some(old) = old
+        && Some(old) != new
+        && let Some(p) = doc_path_of(store, old)?
+    {
+        cc_ingest::bring_back(store, &p)?;
+    }
+    if let Some(new) = new
+        && let Some(p) = doc_path_of(store, new)?
+    {
+        cc_ingest::leave_out(store, &p)?;
+    }
+    Ok(())
+}
+
 fn record(store: &ProjectStore, path: &Path) -> Result<()> {
+    let before = working_document(store)?.map(|d| d.path);
+    swap_left_out(store, before.as_deref(), Some(path))?;
     store.db().exec(
         "INSERT INTO working_document (id, path) VALUES (1, ?1)
          ON CONFLICT (id) DO UPDATE SET path = excluded.path, chosen_at = datetime('now')",
@@ -305,6 +341,8 @@ pub fn create_in(store: &ProjectStore, name: &str, from: Option<&Path>) -> Resul
 /// Clears the Working Document; the file is not touched.
 pub fn clear_in(store: &ProjectStore) -> Result<()> {
     store.migrate(crate::MIGRATIONS)?;
+    let before = working_document(store)?.map(|d| d.path);
+    swap_left_out(store, before.as_deref(), None)?;
     store
         .db()
         .exec("DELETE FROM working_document WHERE id = 1", &[])?;
@@ -588,6 +626,51 @@ pub fn files_in(store: &ProjectStore) -> Result<(PathBuf, Vec<File>, usize)> {
     out.append(&mut ctx.0);
     backups += ctx.1;
     Ok((working.path, out, backups))
+}
+
+/// How much of the draft a turn reads whole; a longer one is read as its outline.
+pub const DRAFT_CHARS: usize = 8_000;
+
+/// The person's draft as a turn reads it (S168): marked as theirs and never a source; whole when it is
+/// short, else its outline, with a note saying so for "How this answer was made".
+pub fn draft_context(store: &ProjectStore) -> Result<Option<(String, Option<String>)>> {
+    let Some(doc) = working_document(store)? else {
+        return Ok(None);
+    };
+    let Ok(bytes) = std::fs::read(&doc.path) else {
+        return Ok(None);
+    };
+    let name = doc.name();
+    let head = format!(
+        "## The person's draft: {name}\n\nThis is the document the person is writing, their own draft. Read it to know where they are and what is already written. It is never a source: no claim may rest on it, and it cannot be cited."
+    );
+    let text = cc_office::docx_text(&bytes).unwrap_or_default();
+    if text.chars().count() <= DRAFT_CHARS {
+        if text.trim().is_empty() {
+            return Ok(Some((format!("{head}\n\nIt is empty so far."), None)));
+        }
+        return Ok(Some((format!("{head}\n\n{text}"), None)));
+    }
+    let outline: Vec<String> = cc_office::read_blocks_of(&bytes)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|b| {
+            b.heading.map(|level| {
+                let indent = "  ".repeat(usize::from(level.saturating_sub(1)));
+                let number = b.number.map(|n| format!("{n} ")).unwrap_or_default();
+                format!("{indent}- {number}{}", b.text.trim())
+            })
+        })
+        .collect();
+    Ok(Some((
+        format!(
+            "{head}\n\nIt is too long to read whole here; its outline:\n\n{}",
+            outline.join("\n")
+        ),
+        Some(format!(
+            "Your draft, {name}, was read as its outline only: it is too long to read whole. It is never cited."
+        )),
+    )))
 }
 
 impl App {

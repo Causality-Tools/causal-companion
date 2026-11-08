@@ -104,8 +104,8 @@ fn an_existing_file_is_chosen_after_a_backup_is_made_and_checked() {
         .collect();
     assert_eq!(
         paths,
-        vec!["Cover letter.docx", "Response.docx", "notes.md"],
-        "{:?}",
+        vec!["Response.docx", "notes.md"],
+        "the backups are never mapped, and the Working Document is read as the draft (S168): {:?}",
         m.report
     );
 
@@ -380,4 +380,139 @@ fn a_save_editing_another_partys_change_or_a_file_locked_or_gone_is_refused() {
     )
     .expect_err("gone");
     assert_eq!(err.entry().problem, "app/document-gone");
+}
+
+#[test]
+fn the_working_document_is_left_out_of_the_evidence_and_comes_back_when_cleared() {
+    let t = TempDir::new("working-left-out").expect("temp");
+    let (app, id, dir) = project(&t);
+    std::fs::write(
+        dir.join("Draft.docx"),
+        cc_office::write_docx(
+            &cc_office::DocumentDraft {
+                title: "Lanterns along the estuary".into(),
+                sections: Vec::new(),
+                run: None,
+                harness: None,
+            },
+            None,
+        )
+        .expect("docx"),
+    )
+    .expect("write");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let store = app.open_project(&id).expect("store");
+    assert_eq!(
+        cc_ingest::search(&store, "estuary", 5)
+            .expect("search")
+            .len(),
+        1
+    );
+    drop(store);
+
+    app.choose_working_document(&id, &dir.join("Draft.docx"), Backup::Have)
+        .expect("chosen");
+    let store = app.open_project(&id).expect("store");
+    assert!(
+        cc_ingest::search(&store, "estuary", 5)
+            .expect("search")
+            .is_empty(),
+        "never searched"
+    );
+    assert!(
+        !cc_ingest::documents(&store)
+            .expect("documents")
+            .iter()
+            .any(|d| d.path == "Draft.docx"),
+        "never listed, so never read as a source"
+    );
+    drop(store);
+    let m = app.map(&entry, |_| {}).expect("mapped");
+    assert_eq!(
+        m.report.left_out,
+        vec!["Draft.docx".to_string()],
+        "passed over, said"
+    );
+
+    // A span of it is no citation.
+    let store = app.open_project(&id).expect("store");
+    let draft = cc_ingest::doc_id("Draft.docx");
+    let mut book = cc_core::HandleBook::new();
+    let span = book.mint(cc_core::HandleKind::Evidence, &format!("span:{draft}:0:5"));
+    let delivery = cc_core::Delivery::Answer {
+        claims: vec![cc_core::Claim {
+            text: "The draft says so.".into(),
+            cites: vec![span],
+        }],
+        caveats: vec![],
+    };
+    let cited = crate::work::resolve(&store, &[], &book, &delivery).expect("resolved");
+    assert!(cited[0].citations.is_empty(), "the draft is never a source");
+    drop(store);
+
+    app.clear_working_document(&id).expect("cleared");
+    app.map(&entry, |_| {}).expect("mapped");
+    let store = app.open_project(&id).expect("store");
+    assert_eq!(
+        cc_ingest::search(&store, "estuary", 5)
+            .expect("search")
+            .len(),
+        1,
+        "back in the evidence"
+    );
+}
+
+#[test]
+fn a_turn_reads_the_draft_marked_as_the_persons_whole_or_as_its_outline_when_long() {
+    let t = TempDir::new("working-draft").expect("temp");
+    let (app, id, _dir) = project(&t);
+    let store = app.open_project(&id).expect("store");
+    assert_eq!(draft_context(&store).expect("none"), None);
+    drop(store);
+    app.create_working_document(&id, "Short", None)
+        .expect("made");
+    let store = app.open_project(&id).expect("store");
+    let (short, note) = draft_context(&store).expect("read").expect("a draft");
+    assert!(short.starts_with("## The person's draft: Short.docx\n\nThis is the document the person is writing, their own draft."));
+    assert!(
+        short.contains("It is never a source: no claim may rest on it, and it cannot be cited.")
+    );
+    assert_eq!(note, None);
+    drop(store);
+
+    let long = cc_office::DocumentDraft {
+        title: String::new(),
+        sections: (1..=40)
+            .map(|i| cc_office::Section {
+                heading: format!("Part {i}"),
+                paragraphs: vec![cc_office::Paragraph::plain(
+                    "Words, words and more words. ".repeat(12),
+                )],
+            })
+            .collect(),
+        run: None,
+        harness: None,
+    };
+    let dir = app.folders(&id).expect("folders")[0].path.clone();
+    std::fs::write(
+        dir.join("Long.docx"),
+        cc_office::write_docx(&long, None).expect("docx"),
+    )
+    .expect("write");
+    app.choose_working_document(&id, &dir.join("Long.docx"), Backup::Have)
+        .expect("chosen");
+    let store = app.open_project(&id).expect("store");
+    let (outline, note) = draft_context(&store).expect("read").expect("a draft");
+    assert!(
+        outline.contains("its outline:\n\n- Part 1\n- Part 2\n"),
+        "{outline}"
+    );
+    assert!(!outline.contains("Words, words"));
+    assert_eq!(
+        note.as_deref(),
+        Some(
+            "Your draft, Long.docx, was read as its outline only: it is too long to read whole. It is never cited."
+        )
+    );
 }
