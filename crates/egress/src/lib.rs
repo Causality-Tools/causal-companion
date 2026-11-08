@@ -43,6 +43,10 @@ pub const MAX_REDIRECTS: usize = 5;
 pub const DEFAULT_BODY_LIMIT: u64 = 64 * 1024 * 1024;
 /// The longest any one read may wait, for every call: a backstop under the per-purpose limits.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long a connection may wait in the pool for its next call. Under the 5 s after which
+/// SGLang's and vLLM's server (uvicorn) closes one, so no call goes out on a connection the host
+/// is closing just then (S172).
+pub const POOL_IDLE: Duration = Duration::from_secs(3);
 
 /// What may leave this computer. Ordered from narrowest to widest, so the narrower of two
 /// settings (app, project, chat, task) is the smaller: `a.min(b)`.
@@ -373,6 +377,7 @@ impl Gateway {
             .dns_resolver(Arc::new(guard::GuardedResolver { cfg: cfg.clone() }))
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(READ_TIMEOUT)
+            .pool_idle_timeout(POOL_IDLE)
             .user_agent(concat!("causal-companion/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| EgressError::Setup {

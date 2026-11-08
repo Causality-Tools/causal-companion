@@ -232,6 +232,9 @@ pub struct ModuleView {
 pub struct HostStateView {
     pub id: String,
     pub answering: bool,
+    /// What it runs could not be read just now, in a way that may well pass: the tab keeps the
+    /// last state it read (S172).
+    pub unread: bool,
     /// "answering; 2 running, 1 waiting", "answering; holds qwen3.8:27b", "not answering (…)".
     pub words: String,
     /// Requests running now, where the server says.

@@ -738,7 +738,8 @@ enum Line {
     },
     StoppedAll {
         host: String,
-        running: u32,
+        /// Running just before, where that was read (S172).
+        running: Option<u32>,
     },
     /// A module the app carries, and whether a project has it on (S139).
     ModuleListed {
@@ -1300,10 +1301,13 @@ impl Line {
                 }
                 s
             }
-            Line::StoppedAll { host, running } => format!(
-                "Asked {host} to stop everything it runs: {} running just before.",
-                plural(*running as usize, "request was", "requests were")
-            ),
+            Line::StoppedAll { host, running } => match running {
+                Some(n) => format!(
+                    "Asked {host} to stop everything it runs: {} running just before.",
+                    plural(*n as usize, "request was", "requests were")
+                ),
+                None => format!("Asked {host} to stop everything it runs."),
+            },
             Line::ModuleListed {
                 name,
                 title,

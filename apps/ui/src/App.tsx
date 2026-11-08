@@ -178,7 +178,7 @@ export function App() {
           ) : null}
           {tab === "codex" && current ? <ProjectCodex key={`${current.id} ${maps}`} project={current.id} /> : null}
           {tab === "jobs" ? <CountJob /> : null}
-          {tab === "hosts" ? <Hosts /> : null}
+          {tab === "hosts" ? <Hosts seen={cited === null || current === null} /> : null}
         </div>
       </aside>
     </div>

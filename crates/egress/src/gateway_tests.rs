@@ -269,3 +269,61 @@ fn a_requests_debug_print_hides_its_authorization_header() {
     assert!(shown.contains("(hidden)"), "{shown}");
     assert!(shown.contains("application/json"), "{shown}");
 }
+
+/// A keep-alive server that closes a connection left idle for 5 s, as SGLang's and vLLM's uvicorn
+/// does. A request sent on such a connection just as it closes is lost: this one refuses any request
+/// that arrives on a connection idle for 4.8 s or more, which is that race made certain (S172).
+async fn closes_idle_connections() -> (HostPort, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counted = connections.clone();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            counted.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut last = std::time::Instant::now();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let mut head = Vec::new();
+                    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match socket.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => head.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    if last.elapsed() >= std::time::Duration::from_millis(4800) {
+                        return; // closed as the request arrived: no reply
+                    }
+                    let reply = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok";
+                    if socket.write_all(reply).await.is_err() {
+                        return;
+                    }
+                    last = std::time::Instant::now();
+                }
+            });
+        }
+    });
+    (HostPort::new("127.0.0.1", port), connections)
+}
+
+#[tokio::test]
+async fn a_call_after_a_pause_never_goes_out_on_a_connection_the_host_is_closing() {
+    let (hp, connections) = closes_idle_connections().await;
+    let (gw, _) = gateway(Mode::Standard, vec![hp.clone()]);
+    let get = || OutboundRequest::get(format!("http://{hp}/metrics"), Purpose::ModelCall);
+    assert_eq!(gw.send(get()).await.expect("first call").text(), "ok");
+    // Reused at once: one connection.
+    assert_eq!(gw.send(get()).await.expect("second call").text(), "ok");
+    assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 1);
+    tokio::time::sleep(std::time::Duration::from_millis(4900)).await;
+    let after = gw
+        .send(get())
+        .await
+        .expect("a call 4.9 s later goes on a fresh connection");
+    assert_eq!(after.text(), "ok");
+    assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 2);
+}

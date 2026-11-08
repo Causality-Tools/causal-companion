@@ -1,6 +1,8 @@
 //! What a host is doing now (S141): answering or not, its requests running and waiting where the server
 //! says (SGLang's and vLLM's `/metrics`), the models it holds in memory where it says (Ollama's
 //! `/api/ps`), and whether everything it runs can be stopped from the app (SGLang's `/abort_request`).
+//! A read that failed in passing says so (`unread`), for the caller to keep the last state it read
+//! (S172); it never turns an SGLang host into one with no call to stop it all.
 
 use crate::{ModelClient, ModelsError};
 use serde::{Deserialize, Serialize};
@@ -9,8 +11,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostState {
     pub answering: bool,
-    /// Why it is not answering, in plain words.
+    /// Why it is not answering, or why it could not be read just now, in plain words.
     pub problem: Option<String>,
+    /// What it runs could not be read just now, in a way that may well pass: the connection dropped,
+    /// the host was slow or failed inside. A caller showing the last state it read keeps it (S172).
+    #[serde(default)]
+    pub unread: bool,
     /// Requests running and waiting, where the server says.
     pub running: Option<u32>,
     pub waiting: Option<u32>,
@@ -24,6 +30,12 @@ pub struct HostState {
 impl HostState {
     /// Busy or idle in a few words: "2 running, 1 waiting", "idle", "holds qwen3.8:27b".
     pub fn words(&self) -> String {
+        if self.unread {
+            return format!(
+                "not read just now ({})",
+                self.problem.as_deref().unwrap_or("no reply")
+            );
+        }
         if !self.answering {
             return format!(
                 "not answering ({})",
@@ -75,6 +87,18 @@ const NO_STOP_OLLAMA: &str =
     "Ollama stops a request when the app stops waiting for it, and has no call to stop them all";
 const NO_STOP_VLLM: &str = "this server has no call to stop every request it runs";
 
+/// A failed read that may well pass by the next one: the connection dropped, the host was slow, or it
+/// failed inside. A host not reached, a key refused or a call the app's mode does not allow is not.
+fn passing(e: &ModelsError) -> bool {
+    use cc_egress::EgressError;
+    match e {
+        ModelsError::TimedOut { .. } | ModelsError::BadAnswer { .. } => true,
+        ModelsError::HostRefused { status, .. } => *status >= 500,
+        ModelsError::Egress(EgressError::Transfer { .. } | EgressError::TimedOut { .. }) => true,
+        _ => false,
+    }
+}
+
 impl ModelClient {
     /// What the host is doing now. Never fails: a host not answering says why in its state.
     pub async fn state(&self) -> HostState {
@@ -115,36 +139,55 @@ impl ModelClient {
                         ..HostState::default()
                     }
                 }
-                Err(_) => match c.health().await {
+                // No `/metrics`: whether it answers is read from `/health` (which SGLang answers by
+                // running a request, so only here), and Stop all is offered for the server to refuse
+                // in its own words if it has no such call.
+                Err(ModelsError::HostRefused { status: 404, .. }) => match c.health().await {
                     Ok(()) => HostState {
                         answering: true,
-                        stop_all_why_not: Some(NO_STOP_VLLM.into()),
+                        can_stop_all: true,
                         ..HostState::default()
                     },
                     Err(e) => not(e),
                 },
+                Err(e) if passing(&e) => HostState {
+                    unread: true,
+                    problem: Some(cc_catalogue::Catalogued::entry(&e).message),
+                    ..HostState::default()
+                },
+                Err(e) => not(e),
             },
         }
     }
 
     /// Stops every request the host runs, where its server has a call for it (SGLang). Returns how
-    /// many were running just before. Refused, in words, where it has none.
-    pub async fn stop_all(&self) -> Result<u32, ModelsError> {
+    /// many were running just before, where that was read. Refused, in words, where it has none.
+    pub async fn stop_all(&self) -> Result<Option<u32>, ModelsError> {
+        let refuse = |why: String| ModelsError::CannotStopAll {
+            host: self.host().id.clone(),
+            why,
+        };
+        let ModelClient::OpenAi(c) = self else {
+            return Err(refuse(NO_STOP_OLLAMA.into()));
+        };
         let state = self.state().await;
-        if !state.can_stop_all {
-            return Err(ModelsError::CannotStopAll {
-                host: self.host().id.clone(),
-                why: state
+        // A host read as having no such call, or not reached, is refused in words. One whose read
+        // failed just now is asked all the same: Stop all never waits on a fresh read (S172).
+        if !state.can_stop_all && !state.unread {
+            return Err(refuse(
+                state
                     .stop_all_why_not
                     .or(state.problem)
                     .unwrap_or_else(|| NO_STOP_VLLM.into()),
-            });
+            ));
         }
-        match self {
-            ModelClient::OpenAi(c) => c.abort_all().await?,
-            ModelClient::Ollama(_) => unreachable!("Ollama cannot stop all"),
+        match c.abort_all().await {
+            Ok(()) => Ok(state.running),
+            Err(ModelsError::HostRefused {
+                status: 404 | 405, ..
+            }) => Err(refuse(NO_STOP_VLLM.into())),
+            Err(e) => Err(e),
         }
-        Ok(state.running.unwrap_or(0))
     }
 }
 

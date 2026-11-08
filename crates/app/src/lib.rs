@@ -561,8 +561,9 @@ impl App {
         Ok(futures_util::future::join_all(asks).await)
     }
 
-    /// Stops everything a host runs, where its server can (S141); how many requests were running.
-    pub async fn stop_all(&self, host: &str) -> Result<u32> {
+    /// Stops everything a host runs, where its server can (S141); how many requests were running,
+    /// where that was read (S172).
+    pub async fn stop_all(&self, host: &str) -> Result<Option<u32>> {
         let client = self.hosts()?.client(host)?;
         Ok(client.stop_all().await?)
     }

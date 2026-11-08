@@ -731,6 +731,7 @@ pub async fn host_states(core: &Core) -> Result<Vec<cc_ipc::HostStateView>, Fail
             .map(|(id, _, s)| cc_ipc::HostStateView {
                 id,
                 answering: s.answering,
+                unread: s.unread,
                 words: s.words(),
                 running: s.running,
                 can_stop_all: s.can_stop_all,
@@ -744,15 +745,17 @@ pub async fn host_states(core: &Core) -> Result<Vec<cc_ipc::HostStateView>, Fail
 /// Stops everything a host runs, where its server can (S141), and says how many were running.
 pub async fn stop_all_on_host(core: &Core, id: String) -> Result<String, Failure> {
     core.call(move |app, rt| {
-        let n = rt.block_on(app.stop_all(&id)).map_err(fail)?;
-        Ok(format!(
-            "Asked the host to stop everything it runs: {n} {} running just before.",
-            if n == 1 {
-                "request was"
-            } else {
-                "requests were"
-            }
-        ))
+        Ok(match rt.block_on(app.stop_all(&id)).map_err(fail)? {
+            Some(n) => format!(
+                "Asked the host to stop everything it runs: {n} {} running just before.",
+                if n == 1 {
+                    "request was"
+                } else {
+                    "requests were"
+                }
+            ),
+            None => "Asked the host to stop everything it runs.".to_string(),
+        })
     })
     .await
 }

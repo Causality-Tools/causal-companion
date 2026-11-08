@@ -62,8 +62,48 @@ function HostKey({ host, onHosts }: { host: HostView; onHosts: (hosts: HostView[
   );
 }
 
-/** How often the tab reads what each host is doing, while it is open. */
-const STATE_EVERY_MS = 5000;
+/** How often the tab reads what each host is doing, while it is seen: gently, as a host may be shared (S172). */
+const STATE_EVERY_MS = 10_000;
+
+/** Failed reads in a row that a host's last state is kept through; the next one says what is wrong. */
+const HELD_THROUGH_MISSES = 2;
+
+/** The last state read of each host and its failed reads since, kept while the tab is closed so that
+ * reopening it shows them until the first check answers (S172). */
+let lastRead: HostStateView[] = [];
+let misses: Record<string, number> = {};
+
+/** Forgets the last states read, for tests. */
+export function forgetLastRead() {
+  lastRead = [];
+  misses = {};
+}
+
+/** A check's answer over the last states read: a read that failed in passing keeps a host's last
+ * state, through HELD_THROUGH_MISSES of them in a row, so one dropped connection never hides Stop all. */
+function merged(previous: HostStateView[], next: HostStateView[]): HostStateView[] {
+  return next.map((s) => {
+    if (!s.unread) {
+      delete misses[s.id];
+      return s;
+    }
+    const missed = (misses[s.id] ?? 0) + 1;
+    misses[s.id] = missed;
+    const before = previous.find((p) => p.id === s.id);
+    return before && !before.unread && missed <= HELD_THROUGH_MISSES ? before : s;
+  });
+}
+
+/** Whether the window is on screen: not while it is minimised or hidden. */
+function usePageShown(): boolean {
+  const [shown, setShown] = useState(() => document.visibilityState !== "hidden");
+  useEffect(() => {
+    const changed = () => setShown(document.visibilityState !== "hidden");
+    document.addEventListener("visibilitychange", changed);
+    return () => document.removeEventListener("visibilitychange", changed);
+  }, []);
+  return shown;
+}
 
 /** What a host is doing now, in the core's words, and a stop-all that asks first where the host can stop. */
 function HostNow({ state, onStopped }: { state: HostStateView | undefined; onStopped: () => void }) {
@@ -109,8 +149,9 @@ function HostNow({ state, onStopped }: { state: HostStateView | undefined; onSto
   );
 }
 
-/** The saved model hosts with what each was measured to do, and a form to add one. */
-export function Hosts() {
+/** The saved model hosts with what each was measured to do, and a form to add one. `seen` is false
+ * while something covers the tab, such as a document open in the side panel. */
+export function Hosts({ seen = true }: { seen?: boolean }) {
   const [hosts, setHosts] = useState<HostView[] | null>(null);
   const [listFailure, setListFailure] = useState<Failure | null>(null);
   const [url, setUrl] = useState("");
@@ -132,19 +173,35 @@ export function Hosts() {
   };
   useEffect(load, []);
 
-  // What each host is doing, read now and every few seconds while the tab is open (S141).
-  const [states, setStates] = useState<HostStateView[]>([]);
-  const readStates = () => {
+  // What each host is doing (S141), read when the tab is seen and every 10 s while it stays seen, each
+  // check after the last one answers; nothing is read while it is covered or the window hidden (S172).
+  const [states, setStates] = useState<HostStateView[]>(lastRead);
+  const readStates = () =>
     commands
       .hostStates()
-      .then((r) => (r.status === "ok" ? setStates(r.data) : undefined))
+      .then((r) => {
+        if (r.status !== "ok") return;
+        lastRead = merged(lastRead, r.data);
+        setStates(lastRead);
+      })
       .catch(() => undefined);
-  };
+  const shown = usePageShown();
+  const looking = seen && shown;
   useEffect(() => {
-    readStates();
-    const every = setInterval(readStates, STATE_EVERY_MS);
-    return () => clearInterval(every);
-  }, []);
+    if (!looking) return;
+    let stopped = false;
+    let next: ReturnType<typeof setTimeout> | undefined;
+    const check = () => {
+      void readStates().then(() => {
+        if (!stopped) next = setTimeout(check, STATE_EVERY_MS);
+      });
+    };
+    check();
+    return () => {
+      stopped = true;
+      clearTimeout(next);
+    };
+  }, [looking]);
 
   // Only a host the person trusts reads Private projects; the core keeps the choice with the host.
   const trust = (id: string, on: boolean) => {
@@ -216,7 +273,7 @@ export function Hosts() {
               <input type="checkbox" checked={h.trustedForPrivate} onChange={(e) => trust(h.id, e.target.checked)} />
               Trust with Private projects
             </label>
-            <HostNow state={states.find((s) => s.id === h.id)} onStopped={readStates} />
+            <HostNow state={states.find((s) => s.id === h.id)} onStopped={() => void readStates()} />
             <HostKey host={h} onHosts={setHosts} />
             {h.models.length === 0 ? <span className="muted">No models found</span> : null}
             <ul className="host-models">

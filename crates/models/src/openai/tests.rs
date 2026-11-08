@@ -364,7 +364,7 @@ async fn an_sglang_host_says_what_it_runs_and_can_stop_it_all() {
         (s.answering, s.running, s.waiting, s.can_stop_all),
         (true, Some(2), Some(0), true)
     );
-    assert_eq!(client.stop_all().await.expect("stopped"), 2);
+    assert_eq!(client.stop_all().await.expect("stopped"), Some(2));
     let sent = stub
         .requests()
         .into_iter()
@@ -397,6 +397,93 @@ async fn a_server_with_no_call_to_stop_all_is_refused_in_words() {
         "{err}"
     );
     assert!(stub.requests().iter().all(|r| r.path != "/abort_request"));
+}
+
+// ---- S172 a failed read never hides Stop all ----
+
+#[tokio::test]
+async fn an_sglang_host_whose_metrics_read_fails_is_unread_and_can_still_be_stopped() {
+    let (stub, c) = setup().await;
+    stub.hang_up("/metrics");
+    stub.respond("/health", 200, "text/plain", "");
+    stub.respond_json("/abort_request", 200, &json!({}));
+    let client = crate::ModelClient::OpenAi(c);
+    let s = client.state().await;
+    assert_eq!(
+        (
+            s.unread,
+            s.answering,
+            s.can_stop_all,
+            s.stop_all_why_not.clone()
+        ),
+        (true, false, false, None),
+        "a failed read is said as one, never as a server with no call to stop it all"
+    );
+    assert!(
+        s.words().starts_with("not read just now ("),
+        "{}",
+        s.words()
+    );
+    // /health runs a request on SGLang: a failed /metrics read does not fall back to it.
+    assert!(stub.requests().iter().all(|r| r.path != "/health"));
+    // Stop all does not wait on a fresh read: it asks, and the count is not known.
+    assert_eq!(client.stop_all().await.expect("stopped"), None);
+    assert!(stub.requests().iter().any(|r| r.path == "/abort_request"));
+}
+
+#[tokio::test]
+async fn a_server_that_refuses_the_stop_call_is_refused_in_words_after_a_failed_read() {
+    let (stub, c) = setup().await;
+    stub.hang_up("/metrics");
+    let client = crate::ModelClient::OpenAi(c);
+    let err = client.stop_all().await.unwrap_err();
+    assert_eq!(err.entry().problem, "models/cannot-stop-all");
+    assert!(err.to_string().contains("this server has no call"), "{err}");
+}
+
+#[tokio::test]
+async fn a_host_without_metrics_is_read_from_health_and_offers_stop_all() {
+    let (stub, c) = setup().await;
+    stub.respond("/health", 200, "text/plain", "");
+    let client = crate::ModelClient::OpenAi(c);
+    let s = client.state().await;
+    assert_eq!(
+        (
+            s.answering,
+            s.unread,
+            s.can_stop_all,
+            s.stop_all_why_not.clone()
+        ),
+        (true, false, true, None)
+    );
+    // Its server has no /abort_request: refused in its own words.
+    let err = client.stop_all().await.unwrap_err();
+    assert!(err.to_string().contains("this server has no call"), "{err}");
+}
+
+#[tokio::test]
+async fn a_host_that_cannot_be_reached_says_so_at_once() {
+    let (log, _) = OutboundLog::memory();
+    let base = cc_egress::testing::unused_local_url().unwrap();
+    let gw = Gateway::new(
+        EgressConfig {
+            mode: Mode::Standard,
+            model_hosts: vec![cc_egress::HostPort::from_url(&base).unwrap()],
+        },
+        log,
+    )
+    .expect("gateway");
+    let host = HostConfig {
+        id: "spark-1".into(),
+        base_url: base,
+        trusted_for_private: true,
+        api_key: None,
+    };
+    let s = crate::ModelClient::OpenAi(OpenAiClient::new(gw, host))
+        .state()
+        .await;
+    assert_eq!((s.answering, s.unread), (false, false));
+    assert!(s.words().starts_with("not answering ("), "{}", s.words());
 }
 
 // ---- S134 the thinking efforts a server takes ----

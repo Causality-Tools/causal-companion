@@ -202,6 +202,8 @@ struct State {
     chats: VecDeque<ChatScript>,
     chat_model: String,
     requests: Vec<Recorded>,
+    /// Paths answered by closing the connection without a reply.
+    hang_ups: std::collections::HashSet<String>,
     /// Chat answers being sent now, and the most there have been at once.
     in_flight: usize,
     max_in_flight: usize,
@@ -303,7 +305,16 @@ impl StubServer {
             headers: vec![("content-type".into(), content_type.into())],
             body: body.into(),
         };
-        self.with_state(|s| s.canned.insert(path.to_string(), canned));
+        self.with_state(|s| {
+            s.hang_ups.remove(path);
+            s.canned.insert(path.to_string(), canned)
+        });
+    }
+
+    /// Answers `path` by closing the connection without a reply, as a server does that closes an
+    /// idle connection just as a request arrives on it; [`Self::respond`] answers it again.
+    pub fn hang_up(&self, path: &str) {
+        self.with_state(|s| s.hang_ups.insert(path.to_string()));
     }
 
     pub fn respond_json(&self, path: &str, status: u16, body: &Value) {
@@ -401,6 +412,9 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
             headers,
             body,
         });
+        if st.hang_ups.contains(&path) {
+            return Ok(());
+        }
         let canned = st.canned.get(&path).cloned();
         let chat = if canned.is_none() && (path == "/api/chat" || path == OPENAI_CHAT) {
             Some(st.chats.pop_front())

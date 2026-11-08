@@ -1,11 +1,11 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { HostView } from "../bindings";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HostStateView_Serialize, HostView } from "../bindings";
 
 vi.mock("../bindings", () => ({ commands: { hostStates: vi.fn(), stopAllOnHost: vi.fn(), listHosts: vi.fn(), addHost: vi.fn(), setHostTrust: vi.fn(), remeasureHost: vi.fn(), setHostKey: vi.fn(), setRolePin: vi.fn(), clearRolePin: vi.fn(), setModelEffort: vi.fn(), cacheSettings: vi.fn(), setCacheLife: vi.fn(), clearCache: vi.fn() } }));
 
 import { commands } from "../bindings";
-import { Hosts } from "./Hosts";
+import { forgetLastRead, Hosts } from "./Hosts";
 
 const remote: HostView = {
   id: "h1",
@@ -18,6 +18,7 @@ const remote: HostView = {
 };
 
 beforeEach(() => {
+  forgetLastRead();
   vi.mocked(commands.cacheSettings).mockResolvedValue({ status: "ok", data: { lifeDays: 60, replies: 0, words: "0 replies · 0.0 MB" } });
   vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [] });
   vi.mocked(commands.hostStates).mockResolvedValue({ status: "ok", data: [] });
@@ -266,8 +267,8 @@ describe("the model hosts", () => {
     vi.mocked(commands.hostStates).mockResolvedValue({
       status: "ok",
       data: [
-        { id: "h1", answering: true, words: "answering; holds qwen3.8:27b", canStopAll: false, stopAllWhyNot: "Ollama stops a request when the app stops waiting for it" },
-        { id: "h2", answering: true, words: "answering; 2 running", running: 2, canStopAll: true },
+        { id: "h1", answering: true, unread: false, words: "answering; holds qwen3.8:27b", canStopAll: false, stopAllWhyNot: "Ollama stops a request when the app stops waiting for it" },
+        { id: "h2", answering: true, unread: false, words: "answering; 2 running", running: 2, canStopAll: true },
       ],
     });
     vi.mocked(commands.stopAllOnHost).mockResolvedValue({ status: "ok", data: "Asked the host to stop everything it runs: 2 requests were running just before." });
@@ -283,5 +284,91 @@ describe("the model hosts", () => {
     });
     expect(vi.mocked(commands.stopAllOnHost)).toHaveBeenCalledWith("h2");
     expect(second.textContent).toContain("2 requests were running just before");
+  });
+});
+
+describe("each host's state, read gently (S172)", () => {
+  const spark = { ...remote, id: "h2", baseUrl: "http://spark-1:8888", server: "SGLang 0.5.23", models: [] };
+  const busy: HostStateView_Serialize = { id: "h2", answering: true, unread: false, words: "answering; 2 running", running: 2, canStopAll: true };
+  const unread: HostStateView_Serialize = { id: "h2", answering: false, unread: true, words: "not read just now (the connection dropped)", canStopAll: false };
+  const ok = (s: HostStateView_Serialize) => ({ status: "ok" as const, data: [s] });
+  const hide = (hidden: boolean) => {
+    Object.defineProperty(document, "visibilityState", { value: hidden ? "hidden" : "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+  const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [spark] });
+    vi.mocked(commands.hostStates).mockReset().mockResolvedValue(ok(busy));
+  });
+  afterEach(() => {
+    hide(false);
+    vi.useRealTimers();
+  });
+
+  it("reads when seen and every 10 s, and nothing while covered or the window is hidden", async () => {
+    const { rerender } = render(<Hosts seen />);
+    await wait(0);
+    expect(commands.hostStates).toHaveBeenCalledTimes(1);
+    await wait(9_000);
+    expect(commands.hostStates).toHaveBeenCalledTimes(1);
+    await wait(1_000);
+    expect(commands.hostStates).toHaveBeenCalledTimes(2);
+
+    rerender(<Hosts seen={false} />);
+    await wait(60_000);
+    expect(commands.hostStates).toHaveBeenCalledTimes(2);
+    rerender(<Hosts seen />);
+    await wait(0);
+    expect(commands.hostStates).toHaveBeenCalledTimes(3);
+
+    await act(async () => hide(true));
+    await wait(60_000);
+    expect(commands.hostStates).toHaveBeenCalledTimes(3);
+    await act(async () => hide(false));
+    await wait(0);
+    expect(commands.hostStates).toHaveBeenCalledTimes(4);
+  });
+
+  it("checks again only after the last check answers", async () => {
+    vi.mocked(commands.hostStates).mockReturnValue(new Promise(() => undefined));
+    render(<Hosts />);
+    await wait(60_000);
+    expect(commands.hostStates).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a host's last state through two failed reads, so Stop all stays, and says what is wrong at the third", async () => {
+    vi.mocked(commands.hostStates)
+      .mockResolvedValueOnce(ok(busy))
+      .mockResolvedValueOnce(ok(unread))
+      .mockResolvedValueOnce(ok(unread))
+      .mockResolvedValueOnce(ok(unread))
+      .mockResolvedValue(ok(busy));
+    render(<Hosts />);
+    await wait(0);
+    expect(screen.getByText("answering; 2 running")).toBeTruthy();
+    for (const _ of [1, 2]) {
+      await wait(10_000);
+      expect(screen.getByText("answering; 2 running")).toBeTruthy();
+      expect(screen.getByText("Stop all")).toBeTruthy();
+    }
+    await wait(10_000);
+    expect(screen.getByText("not read just now (the connection dropped)")).toBeTruthy();
+    expect(screen.queryByText(/cannot stop all/)).toBeNull();
+    await wait(10_000);
+    expect(screen.getByText("answering; 2 running")).toBeTruthy();
+  });
+
+  it("shows the last state read on reopening, until the first check answers", async () => {
+    const first = render(<Hosts />);
+    await wait(0);
+    first.unmount();
+    vi.mocked(commands.hostStates).mockReturnValue(new Promise(() => undefined));
+    render(<Hosts />);
+    await wait(0);
+    expect(screen.getByText("answering; 2 running")).toBeTruthy();
+    expect(screen.getByText("Stop all")).toBeTruthy();
   });
 });

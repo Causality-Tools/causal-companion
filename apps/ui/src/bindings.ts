@@ -467,6 +467,11 @@ export type HostStateView = HostStateView_Serialize | HostStateView_Deserialize;
 export type HostStateView_Deserialize = {
 	id: string,
 	answering: boolean,
+	/**
+	 *  What it runs could not be read just now, in a way that may well pass: the tab keeps the
+	 *  last state it read (S172).
+	 */
+	unread: boolean,
 	/**  "answering; 2 running, 1 waiting", "answering; holds qwen3.8:27b", "not answering (…)". */
 	words: string,
 	/**  Requests running now, where the server says. */
@@ -483,6 +488,11 @@ export type HostStateView_Deserialize = {
 export type HostStateView_Serialize = {
 	id: string,
 	answering: boolean,
+	/**
+	 *  What it runs could not be read just now, in a way that may well pass: the tab keeps the
+	 *  last state it read (S172).
+	 */
+	unread: boolean,
 	/**  "answering; 2 running, 1 waiting", "answering; holds qwen3.8:27b", "not answering (…)". */
 	words: string,
 	/**  Requests running now, where the server says. */
