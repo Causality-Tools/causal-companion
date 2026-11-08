@@ -528,6 +528,8 @@ pub struct MapReport {
     /// Stopped before every file was mapped: what was mapped is kept, nothing was marked missing, and
     /// the next mapping picks up (unchanged files are skipped).
     pub stopped: bool,
+    /// Folders passed over because they are gone or cannot be read; their documents are kept.
+    pub folders_unread: Vec<FolderNote>,
 }
 
 /// Where mapping is, after each file.
@@ -564,7 +566,7 @@ pub fn map_folder_until(
     folder: &Path,
     store: &ProjectStore,
     caps: &Caps,
-    mut progress: impl FnMut(&Progress<'_>),
+    progress: impl FnMut(&Progress<'_>),
     stop: &dyn Fn() -> bool,
 ) -> Result<MapReport> {
     if !folder.exists() {
@@ -573,12 +575,89 @@ pub fn map_folder_until(
     if !folder.is_dir() {
         return Err(IngestError::NotAFolder(folder.to_path_buf()));
     }
+    let root = Root {
+        path: folder.to_path_buf(),
+        prefix: String::new(),
+    };
+    map_roots_until(std::slice::from_ref(&root), store, caps, progress, stop)
+}
+
+/// One folder a project maps, and what its documents' paths begin with: nothing for the project's
+/// first folder, its name and " › " for each added after (S160), so two folders' files never share a
+/// path and a document names its folder ("Company › policies/leave.md").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Root {
+    pub path: PathBuf,
+    pub prefix: String,
+}
+
+impl Root {
+    /// Whether a document's path is this folder's, given every folder's prefixes: a prefixed folder's
+    /// paths start with its prefix; the unprefixed folder holds every path no other prefix claims.
+    pub fn holds(&self, path: &str, roots: &[Root]) -> bool {
+        if self.prefix.is_empty() {
+            !roots
+                .iter()
+                .any(|r| !r.prefix.is_empty() && path.starts_with(&r.prefix))
+        } else {
+            path.starts_with(&self.prefix)
+        }
+    }
+}
+
+/// A folder mapping passed over, and why, in plain words. Its documents are kept as they were.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderNote {
+    pub folder: PathBuf,
+    pub why: String,
+}
+
+/// Maps several folders into a project, in order, as [`map_folder_until`] maps one. A folder gone or
+/// unreadable is passed over and named in the report's `folders_unread`; its documents are kept as
+/// they were, never marked missing. A document whose folder was removed from the project is marked
+/// missing, its text kept.
+pub fn map_roots_until(
+    roots: &[Root],
+    store: &ProjectStore,
+    caps: &Caps,
+    mut progress: impl FnMut(&Progress<'_>),
+    stop: &dyn Fn() -> bool,
+) -> Result<MapReport> {
     store.migrate(MIGRATIONS)?;
     let mut files = Vec::new();
-    walk(folder, folder, 0, &mut files)?;
+    let mut unread: Vec<&Root> = Vec::new();
+    let mut folders_unread = Vec::new();
+    for root in roots {
+        let why = if !root.path.exists() {
+            Some(IngestError::NoSuchFolder(root.path.clone()))
+        } else if !root.path.is_dir() {
+            Some(IngestError::NotAFolder(root.path.clone()))
+        } else {
+            let mut found = Vec::new();
+            match walk(&root.path, &root.path, 0, &mut found) {
+                Ok(()) => {
+                    files.extend(
+                        found
+                            .into_iter()
+                            .map(|(path, rel)| (path, format!("{}{rel}", root.prefix))),
+                    );
+                    None
+                }
+                Err(e) => Some(e),
+            }
+        };
+        if let Some(e) = why {
+            folders_unread.push(FolderNote {
+                folder: root.path.clone(),
+                why: e.entry().message,
+            });
+            unread.push(root);
+        }
+    }
     let mut report = MapReport {
         files_seen: files.len(),
         caps: caps.clone(),
+        folders_unread,
         ..MapReport::default()
     };
     let db = store.db();
@@ -601,13 +680,14 @@ pub fn map_folder_until(
         &[],
     )? {
         let path = r.text(0)?;
-        if !seen.contains(path) {
-            db.exec(
-                "UPDATE document SET state = 'missing' WHERE path = ?",
-                &[path.into()],
-            )?;
-            report.missing.push(path.to_string());
+        if seen.contains(path) || unread.iter().any(|root| root.holds(path, roots)) {
+            continue;
         }
+        db.exec(
+            "UPDATE document SET state = 'missing' WHERE path = ?",
+            &[path.into()],
+        )?;
+        report.missing.push(path.to_string());
     }
     Ok(report)
 }

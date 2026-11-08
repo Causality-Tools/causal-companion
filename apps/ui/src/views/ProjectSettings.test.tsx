@@ -13,6 +13,7 @@ vi.mock("../bindings", () => ({
     projectCache: vi.fn(),
     clearCache: vi.fn(),
     projectSources: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    projectFolders: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     drawOn: vi.fn(),
     drawOnWarning: vi.fn(),
   },

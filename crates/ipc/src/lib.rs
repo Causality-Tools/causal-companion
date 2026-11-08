@@ -124,6 +124,22 @@ pub struct SourceView {
     pub words: String,
 }
 
+/// One of a project's folders, as Sources shows it (S160).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderView {
+    /// Its full path: how the window names it back to the core, never typed.
+    pub path: String,
+    /// Its name, the last part of its path.
+    pub name: String,
+    /// The Working Folder, where the Working Document lives.
+    pub working: bool,
+    /// It can't be read just now.
+    pub unreadable: bool,
+    /// "Working Folder", "read", or "can't be read: …".
+    pub words: String,
+}
+
 /// The saved model replies, as Settings › Model hosts shows them (S153).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

@@ -1987,10 +1987,18 @@ pub(crate) fn resolve(
     delivery: &Delivery,
 ) -> Result<Vec<CitedClaim>> {
     let graph = Graph::new(store).map_err(graph_error)?;
-    // A document from a project drawn on is named under it: "Company project › sales/case-studies.md".
+    // A document from a project drawn on is named under it: "Company project › sales/case-studies.md";
+    // one of the project's own is named under its folder when the project has more than one (S160).
+    let own = crate::folders::folders(store)?;
     let paths: BTreeMap<String, String> = cc_ingest::documents_across(store, drawn)?
         .into_iter()
-        .map(|d| (d.id, d.path))
+        .map(|d| {
+            let path = match cc_ingest::unqualify(&d.id).0 {
+                None => crate::folders::shown_path(&own, &d.path),
+                Some(_) => d.path,
+            };
+            (d.id, path)
+        })
         .collect();
     let mut numbers: BTreeMap<(String, usize, usize), usize> = BTreeMap::new();
     let mut out = Vec::new();

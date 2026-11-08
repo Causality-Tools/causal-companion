@@ -1,19 +1,24 @@
 import { useEffect, useState } from "react";
-import { commands, type Failure, type ProjectSummary, type SourceView } from "../bindings";
+import { commands, type Failure, type FolderView, type ProjectSummary, type SourceView } from "../bindings";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 
 /**
- * A project's sources, in its settings (S157): its own folder, then the projects it draws on, each with Remove,
- * and Add a project…. A Private project added to one that is not Private is added only after the core's words
- * say what changes.
+ * A project's sources (S157, S160): its folders, the Working Folder marked, each other one with Make it the
+ * Working Folder and Remove; then the projects it draws on, each with Remove, and Add a project…. A Private
+ * project added to one that is not Private is added only after the core's words say what changes.
  */
 export function Sources({ project, projects }: { project: ProjectSummary; projects: ProjectSummary[] }) {
   const [sources, setSources] = useState<SourceView[] | null>(null);
+  const [folders, setFolders] = useState<FolderView[] | null>(null);
   const [pending, setPending] = useState<{ other: string; words: string } | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
 
   useEffect(() => {
+    commands
+      .projectFolders(project.id)
+      .then((r) => (r.status === "ok" ? setFolders(r.data) : setFailure(r.error)))
+      .catch((e: unknown) => setFailure(notAnswering("The project's folders could not be read", e)));
     commands
       .projectSources(project.id)
       .then((r) => (r.status === "ok" ? setSources(r.data) : setFailure(r.error)))
@@ -26,6 +31,14 @@ export function Sources({ project, projects }: { project: ProjectSummary; projec
     commands
       .drawOn(project.id, other, on)
       .then((r) => (r.status === "ok" ? setSources(r.data) : setFailure(r.error)))
+      .catch((e: unknown) => setFailure(notAnswering("The change could not be saved; nothing changed", e)));
+  };
+
+  const changeFolder = (path: string, working: boolean) => {
+    setFailure(null);
+    commands
+      .changeFolder(project.id, path, working)
+      .then((r) => (r.status === "ok" ? setFolders(r.data) : setFailure(r.error)))
       .catch((e: unknown) => setFailure(notAnswering("The change could not be saved; nothing changed", e)));
   };
 
@@ -46,9 +59,27 @@ export function Sources({ project, projects }: { project: ProjectSummary; projec
   return (
     <section className="sources" aria-label="Sources">
       <h3>Sources</h3>
-      <p>
-        This project's folder: <span className="muted">{project.folder ?? "none"}</span>
-      </p>
+      <p className="muted">Folders:</p>
+      <ul className="source-list">
+        {(folders ?? []).map((f) => (
+          <li key={f.path} className={f.unreadable ? "source gone" : f.working ? "source working" : "source"}>
+            <span className="source-name" title={f.path}>
+              {f.name}
+            </span>{" "}
+            <span className="muted">{f.words}</span>{" "}
+            {f.working ? null : (
+              <>
+                <button type="button" onClick={() => changeFolder(f.path, true)} aria-label={`Make ${f.name} the Working Folder`}>
+                  Make it the Working Folder
+                </button>{" "}
+                <button type="button" onClick={() => changeFolder(f.path, false)} aria-label={`Remove ${f.name}`}>
+                  Remove
+                </button>
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
       <p className="muted">From other projects, read as they stand and never mapped again:</p>
       {sources && sources.length === 0 ? <p className="muted">None yet.</p> : null}
       <ul className="source-list">

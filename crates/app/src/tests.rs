@@ -5,12 +5,24 @@ use super::*;
 use cc_egress::testing::{ChatScript, StubServer};
 use cc_graph::{Graph, NewEvidence, NewNode};
 use cc_keychain::MockKeychain;
+use cc_store::Val;
 use cc_store::testing::TempDir;
 
 const HOLDER: &str = "the test";
 
 fn demo_folder() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/demo-folder")
+}
+
+/// A copy of the demo folder in `t`, for a second project: a folder is read by one project (S160).
+fn demo_in(t: &TempDir, name: &str) -> PathBuf {
+    let to = t.path().join(name);
+    std::fs::create_dir_all(&to).expect("dir");
+    for e in std::fs::read_dir(demo_folder()).expect("demo") {
+        let e = e.expect("entry");
+        std::fs::copy(e.path(), to.join(e.file_name())).expect("copy");
+    }
+    to
 }
 
 /// The demo folder's documents, every one read (its two PDFs since S143), each one part to extract.
@@ -109,7 +121,7 @@ fn a_project_keeps_its_folder_and_maps_it() {
     let m = app
         .map(&entry, |pr| seen.push((pr.done, pr.total)))
         .expect("mapped");
-    assert_eq!(m.folder, p.folder);
+    assert_eq!(m.folders, vec![p.folder.clone()]);
     assert_eq!(m.report.files_seen, 13);
     assert_eq!(seen.last(), Some(&(13, 13)));
     assert_eq!(m.report.parsed, DEMO_DOCS);
@@ -993,7 +1005,9 @@ async fn a_folder_mapped_for_a_second_shared_project_makes_no_model_call() {
         .await
         .expect("host");
     let first = app.new_project("First", &demo_folder()).expect("made");
-    let second = app.new_project("Second", &demo_folder()).expect("made");
+    let second = app
+        .new_project("Second", &demo_in(&t, "second"))
+        .expect("made");
     let entries = app.projects().expect("list");
     let entry = |id: &str| entries.iter().find(|p| p.id == id).expect("listed").clone();
     let (first, second) = (entry(&first.id), entry(&second.id));
@@ -1055,9 +1069,11 @@ fn a_project_draws_on_others_without_mapping_them_again() {
     .expect("open");
     let reply = app.new_project("Reply", &demo_folder()).expect("made");
     let company = app
-        .new_project_as("Company", &demo_folder(), crate::Sharing::Private)
+        .new_project_as("Company", &demo_in(&t, "company"), crate::Sharing::Private)
         .expect("made");
-    let other = app.new_project("Other", &demo_folder()).expect("made");
+    let other = app
+        .new_project("Other", &demo_in(&t, "other"))
+        .expect("made");
     let entries = app.projects().expect("list");
     let company_entry = entries
         .iter()
@@ -1154,7 +1170,11 @@ fn a_question_reads_a_project_drawn_on_and_names_it_in_its_citations_and_level()
         .new_project("Harbour reply", &demo_folder())
         .expect("made");
     let company = app
-        .new_project_as("Company project", &demo_folder(), crate::Sharing::Private)
+        .new_project_as(
+            "Company project",
+            &demo_in(&t, "company"),
+            crate::Sharing::Private,
+        )
         .expect("made");
     let entries = app.projects().expect("list");
     let entry = |id: &str| entries.iter().find(|p| p.id == id).expect("listed").clone();
@@ -1243,7 +1263,7 @@ async fn a_shared_project_is_read_as_confidential_and_a_private_one_only_by_trus
     let shared = app.new_project("Shared", &demo_folder()).expect("made");
     assert_eq!(shared.sharing, crate::Sharing::Shared, "Shared by default");
     let private = app
-        .new_project_as("Kept apart", &demo_folder(), crate::Sharing::Private)
+        .new_project_as("Kept apart", &demo_in(&t, "apart"), crate::Sharing::Private)
         .expect("made");
     assert_eq!(private.sharing, crate::Sharing::Private);
     let entries = app.projects().expect("list");

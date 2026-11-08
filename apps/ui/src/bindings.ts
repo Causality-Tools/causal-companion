@@ -27,6 +27,10 @@ export const commands = {
 	setSharing: (project: string, isPrivate: boolean) => typedError<ProjectSummary_Serialize, Failure>(__TAURI_INVOKE("set_sharing", { project, isPrivate })),
 	/**  The projects a project draws on. */
 	projectSources: (project: string) => typedError<SourceView[], Failure>(__TAURI_INVOKE("project_sources", { project })),
+	/**  A project's folders, the Working Folder marked. */
+	projectFolders: (project: string) => typedError<FolderView[], Failure>(__TAURI_INVOKE("project_folders", { project })),
+	/**  Removes one of a project's folders, or with `working` makes it the Working Folder; returns them. */
+	changeFolder: (project: string, path: string, working: boolean) => typedError<FolderView[], Failure>(__TAURI_INVOKE("change_folder", { project, path, working })),
 	/**  What drawing on another project would change, said before it is added. */
 	drawOnWarning: (project: string, other: string) => typedError<string | null, Failure>(__TAURI_INVOKE("draw_on_warning", { project, other })),
 	/**  Makes a project draw on another, or stop; returns its sources. */
@@ -405,6 +409,20 @@ export type Failure = {
 	problem: string,
 	message: string,
 	nextStep: string,
+};
+
+/**  One of a project's folders, as Sources shows it (S160). */
+export type FolderView = {
+	/**  Its full path: how the window names it back to the core, never typed. */
+	path: string,
+	/**  Its name, the last part of its path. */
+	name: string,
+	/**  The Working Folder, where the Working Document lives. */
+	working: boolean,
+	/**  It can't be read just now. */
+	unreadable: boolean,
+	/**  "Working Folder", "read", or "can't be read: …". */
+	words: string,
 };
 
 /**  An edge in a slice of the graph. Every edge carries its reason. */

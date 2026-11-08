@@ -243,6 +243,52 @@ pub async fn project_sources(
         .await
 }
 
+fn folder_views(reader: &Reader, project: &str) -> Result<Vec<cc_ipc::FolderView>, Failure> {
+    let store = reader.open_project(project).map_err(fail)?;
+    Ok(cc_app::folders::folders(&store)
+        .map_err(fail)?
+        .into_iter()
+        .map(|f| cc_ipc::FolderView {
+            words: f.words(),
+            name: f.name(),
+            path: f.path.display().to_string(),
+            working: f.working,
+            unreadable: f.problem.is_some(),
+        })
+        .collect())
+}
+
+/// A project's folders, in the order added, the Working Folder marked (S160).
+pub async fn project_folders(
+    core: &Core,
+    project: String,
+) -> Result<Vec<cc_ipc::FolderView>, Failure> {
+    core.read(move |reader| folder_views(reader, &project))
+        .await
+}
+
+/// Removes one of a project's folders, named by the path the core gave the window, or makes it the
+/// Working Folder; returns its folders. The Working Folder is refused until another is named.
+pub async fn change_folder(
+    core: &Core,
+    project: String,
+    path: String,
+    working: bool,
+) -> Result<Vec<cc_ipc::FolderView>, Failure> {
+    core.read(move |reader| {
+        let store = reader.open_project(&project).map_err(fail)?;
+        let path = PathBuf::from(path);
+        if working {
+            cc_app::folders::set_working_in(&store, &path).map_err(fail)?;
+        } else {
+            cc_app::folders::remove_in(&store, &path).map_err(fail)?;
+        }
+        drop(store);
+        folder_views(reader, &project)
+    })
+    .await
+}
+
 /// What drawing on `other` would change for `project`, said before it is added: only when `other` is
 /// Private and `project` is not.
 pub async fn draw_on_warning(

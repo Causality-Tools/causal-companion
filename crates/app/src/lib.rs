@@ -15,9 +15,7 @@ use cc_egress::{EgressConfig, EgressError, Gateway, HostPort, JsonlFileSink, Out
 use cc_ingest::{Caps, IngestError, MapReport, Progress};
 use cc_keychain::{DataDirState, Keychain, KeychainError};
 use cc_models::{Abilities, HostView, Hosts, ModelsError, Role};
-use cc_store::{
-    DataDir, Key, Migrations, PersonStore, ProjectEntry, ProjectStore, StoreError, Val,
-};
+use cc_store::{DataDir, Key, Migrations, PersonStore, ProjectEntry, ProjectStore, StoreError};
 use hkdf::Hkdf;
 use serde::Serialize;
 use sha2::Sha256;
@@ -57,6 +55,17 @@ pub const MIGRATIONS: Migrations = (
         );",
         // The modules a project has switched on, by name (S139).
         "CREATE TABLE project_module (name TEXT PRIMARY KEY CHECK (length(trim(name)) > 0));",
+        // A project reads several folders, one the Working Folder (S160, ADR 0085). The folder it had
+        // becomes its Working Folder and keeps its documents' paths, so nothing is mapped again.
+        "CREATE TABLE project_folder (
+            id INTEGER PRIMARY KEY,
+            path TEXT NOT NULL UNIQUE CHECK (length(trim(path)) > 0),
+            prefix TEXT NOT NULL UNIQUE,
+            working INTEGER NOT NULL DEFAULT 0 CHECK (working IN (0, 1)),
+            added_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO project_folder (path, prefix, working) SELECT path, '', 1 FROM source_folder;
+        DROP TABLE source_folder;",
     ],
 );
 
@@ -88,6 +97,20 @@ pub enum AppError {
     NotAFolder(PathBuf),
     #[error("the project {0} has no folder to map")]
     NoFolder(String),
+    #[error("the project already reads {0}")]
+    FolderTwice(PathBuf),
+    #[error("{folder} overlaps the project's folder {other}")]
+    FolderOverlaps { folder: PathBuf, other: PathBuf },
+    #[error("{folder} is already read by the project {project}")]
+    FolderIsProject {
+        folder: PathBuf,
+        project: String,
+        its: PathBuf,
+    },
+    #[error("{0} is not one of the project's folders")]
+    NotTheProjectsFolder(PathBuf),
+    #[error("{0} is the Working Folder")]
+    RemovingWorkingFolder(PathBuf),
     #[error("the project {0} has no answer to draft from yet")]
     NoLastAnswer(String),
     #[error("the project {0} has nothing mapped yet")]
@@ -163,6 +186,63 @@ impl Catalogued for AppError {
                 "app/no-folder",
                 format!("The project {name} has no folder to map."),
                 "Make a new project with its folder.",
+            ),
+            AppError::FolderTwice(p) => Entry::new(
+                "app/folder-twice",
+                format!("The project already reads {}.", p.display()),
+                "Nothing changed; choose another folder.",
+            ),
+            AppError::FolderOverlaps { folder, other } => Entry::new(
+                "app/folder-overlaps",
+                if folder.starts_with(other) {
+                    format!(
+                        "{} is inside {}, which the project already reads.",
+                        folder.display(),
+                        other.display()
+                    )
+                } else {
+                    format!(
+                        "{} holds {}, which the project already reads.",
+                        folder.display(),
+                        other.display()
+                    )
+                },
+                "Nothing changed: a folder is read once. Remove the other first to read this one instead.",
+            ),
+            AppError::FolderIsProject {
+                folder,
+                project,
+                its,
+            } => Entry::new(
+                "app/folder-is-project",
+                if folder == its {
+                    format!(
+                        "{} is already the project {project}'s folder.",
+                        folder.display()
+                    )
+                } else {
+                    format!(
+                        "{} overlaps {}, the project {project}'s folder.",
+                        folder.display(),
+                        its.display()
+                    )
+                },
+                format!(
+                    "Draw on {project} instead (Add a project…, or harness project draw-on), so nothing is mapped twice; or keep it as a folder too (harness project folder … add --keep)."
+                ),
+            ),
+            AppError::NotTheProjectsFolder(p) => Entry::new(
+                "app/not-the-projects-folder",
+                format!("{} is not one of the project's folders.", p.display()),
+                "List them with harness inspect, or in Sources.",
+            ),
+            AppError::RemovingWorkingFolder(p) => Entry::new(
+                "app/removing-working-folder",
+                format!(
+                    "{} is the Working Folder, so it can't be removed.",
+                    p.display()
+                ),
+                "Make another folder the Working Folder first, then remove this one.",
             ),
             AppError::NoLastAnswer(name) => Entry::new(
                 "app/no-last-answer",
@@ -407,7 +487,8 @@ pub struct NewProject {
 /// What parsing and indexing a project's folder did. Extraction follows, with [`App::extract`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mapped {
-    pub folder: PathBuf,
+    /// The folders mapped, in the order added.
+    pub folders: Vec<PathBuf>,
     pub report: MapReport,
 }
 
@@ -798,8 +879,9 @@ impl App {
         Ok(())
     }
 
-    /// Makes a project over a folder, Shared or Private. The folder must exist; its full path is kept
-    /// in the project's own file. A second project with the same name (ignoring case) is refused.
+    /// Makes a project over a folder, Shared or Private, the folder its Working Folder. The folder must
+    /// exist and be no other project's; its full path is kept in the project's own file. A second
+    /// project with the same name (ignoring case) is refused.
     pub fn new_project_as(
         &self,
         name: &str,
@@ -810,13 +892,6 @@ impl App {
         if name.is_empty() {
             return Err(AppError::EmptyName);
         }
-        if !folder.exists() {
-            return Err(AppError::NoSuchFolder(folder.to_path_buf()));
-        }
-        if !folder.is_dir() {
-            return Err(AppError::NotAFolder(folder.to_path_buf()));
-        }
-        let folder = folder.canonicalize().map_err(IngestError::Io)?;
         let lower = name.to_lowercase();
         if self
             .projects()?
@@ -825,13 +900,19 @@ impl App {
         {
             return Err(AppError::ProjectExists(name.to_string()));
         }
+        folders::precheck(&self.person, folder)?;
         let entry = self.person.create_project_as(name, sharing.is_private())?;
         let store = self.open_project(&entry.id)?;
-        store.migrate(MIGRATIONS)?;
-        store.db().exec(
-            "INSERT INTO source_folder (id, path) VALUES (1, ?1)",
-            &[Val::from(folder.to_string_lossy().into_owned())],
-        )?;
+        let added = folders::add_to(&self.person, &entry.id, &store, folder, false);
+        let folder = match added {
+            Ok(f) => f.path,
+            Err(e) => {
+                // Nothing is made unless every check passes.
+                drop(store);
+                self.person.delete_project(&entry.id)?;
+                return Err(e);
+            }
+        };
         Ok(NewProject {
             id: entry.id,
             name: entry.name,
@@ -864,14 +945,19 @@ impl App {
         stop: &dyn Fn() -> bool,
     ) -> Result<Mapped> {
         let store = self.open_project(&project.id)?;
-        let folder = folder(&store)?.ok_or_else(|| AppError::NoFolder(project.name.clone()))?;
-        let report =
-            cc_ingest::map_folder_until(&folder, &store, &Caps::default(), progress, stop)?;
-        Ok(Mapped { folder, report })
+        let all = folders::folders(&store)?;
+        if all.is_empty() {
+            return Err(AppError::NoFolder(project.name.clone()));
+        }
+        let roots: Vec<cc_ingest::Root> = all.iter().map(folders::Folder::root).collect();
+        let report = cc_ingest::map_roots_until(&roots, &store, &Caps::default(), progress, stop)?;
+        Ok(Mapped {
+            folders: all.into_iter().map(|f| f.path).collect(),
+            report,
+        })
     }
 }
 
-/// The folder a project maps, if one was chosen.
 /// An in-app model on offer, as the person sees it before it downloads (S018).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ModelOffer {
@@ -959,15 +1045,9 @@ impl App {
     }
 }
 
+/// The project's Working Folder, if it has a folder.
 pub fn folder(store: &ProjectStore) -> Result<Option<PathBuf>> {
-    store.migrate(MIGRATIONS)?;
-    let rows = store
-        .db()
-        .rows("SELECT path FROM source_folder WHERE id = 1", &[])?;
-    match rows.first() {
-        Some(r) => Ok(Some(PathBuf::from(r.text(0)?))),
-        None => Ok(None),
-    }
+    folders::working_folder(store)
 }
 
 pub(crate) mod work;
@@ -983,6 +1063,8 @@ mod embedding;
 pub use embedding::embedding_model;
 
 pub mod figures;
+pub mod folders;
+pub use folders::Folder;
 pub mod modules;
 mod sharing;
 pub use sharing::Sharing;

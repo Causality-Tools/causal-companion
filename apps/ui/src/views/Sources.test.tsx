@@ -1,23 +1,41 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { commands, type ProjectSummary_Serialize as ProjectSummary, type SourceView } from "../bindings";
+import { commands, type FolderView, type ProjectSummary_Serialize as ProjectSummary, type SourceView } from "../bindings";
 import { NewProject } from "./NewProject";
 import { Sources } from "./Sources";
 
 vi.mock("../bindings", () => ({
-  commands: { projectSources: vi.fn(), drawOn: vi.fn(), drawOnWarning: vi.fn(), newProject: vi.fn() },
+  commands: {
+    projectSources: vi.fn(),
+    projectFolders: vi.fn(),
+    changeFolder: vi.fn(),
+    drawOn: vi.fn(),
+    drawOnWarning: vi.fn(),
+    newProject: vi.fn(),
+  },
 }));
 
 const reply: ProjectSummary = { id: "t", name: "Harbour reply", folder: "/replys/harbour", documents: 34, mapped: true, private: false };
 const company: ProjectSummary = { id: "c", name: "Company project", folder: "/company", documents: 412, mapped: true, private: true, mappedOn: "3 Nov 2026" };
 const other: ProjectSummary = { id: "o", name: "Exhibition review", folder: "/exhibition", documents: 13, mapped: true, private: false };
 const companySource: SourceView = { id: "c", name: "Company project", private: true, documents: 412, gone: false, words: "Private · 412 documents · mapped 3 Nov 2026" };
+const replyFolder: FolderView = { path: "/replys/harbour", name: "harbour", working: true, unreadable: false, words: "Working Folder" };
+const companyFolder: FolderView = { path: "/company", name: "company", working: false, unreadable: false, words: "read" };
+const goneFolder: FolderView = {
+  path: "/usb/archive",
+  name: "archive",
+  working: false,
+  unreadable: true,
+  words: "can't be read: The folder /usb/archive could not be found.",
+};
 const warning =
   "Company project is Private. Answers in Harbour reply that use it become Private too: only this computer and hosts you trust with Private will read them.";
 
 describe("a project's sources", () => {
   beforeEach(() => {
     vi.mocked(commands.projectSources).mockResolvedValue({ status: "ok", data: [] });
+    vi.mocked(commands.projectFolders).mockResolvedValue({ status: "ok", data: [replyFolder] });
+    vi.mocked(commands.changeFolder).mockReset();
     vi.mocked(commands.drawOn).mockReset();
     vi.mocked(commands.drawOnWarning).mockReset();
   });
@@ -26,7 +44,7 @@ describe("a project's sources", () => {
     vi.mocked(commands.projectSources).mockResolvedValue({ status: "ok", data: [companySource] });
     vi.mocked(commands.drawOn).mockResolvedValue({ status: "ok", data: [] });
     render(<Sources project={reply} projects={[reply, company, other]} />);
-    expect(screen.getByText("/replys/harbour")).toBeTruthy();
+    expect(await screen.findByText("Working Folder")).toBeTruthy();
     expect(await screen.findByText("Private · 412 documents · mapped 3 Nov 2026")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Remove Company project" }));
     await waitFor(() => expect(commands.drawOn).toHaveBeenCalledWith("t", "c", false));
@@ -75,5 +93,27 @@ describe("a new project drawing on others", () => {
     fireEvent.submit(form);
     expect(commands.newProject).toHaveBeenCalledWith("Harbour reply", "/replys/harbour", false, ["c", "o"]);
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith(reply));
+  });
+
+  it("lists its folders, the Working Folder marked and a folder gone said, and changes them through the core", async () => {
+    vi.mocked(commands.projectFolders).mockResolvedValue({ status: "ok", data: [replyFolder, companyFolder, goneFolder] });
+    vi.mocked(commands.changeFolder).mockResolvedValue({ status: "ok", data: [{ ...replyFolder, working: false, words: "read" }, { ...companyFolder, working: true, words: "Working Folder" }] });
+    render(<Sources project={reply} projects={[reply, company, other]} />);
+    expect(await screen.findByText("can't be read: The folder /usb/archive could not be found.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Remove harbour" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Make company the Working Folder" }));
+    await waitFor(() => expect(commands.changeFolder).toHaveBeenCalledWith("t", "/company", true));
+    expect(await screen.findByRole("button", { name: "Remove harbour" })).toBeTruthy();
+  });
+
+  it("says a refused change in the core's words", async () => {
+    vi.mocked(commands.projectFolders).mockResolvedValue({ status: "ok", data: [replyFolder, companyFolder] });
+    vi.mocked(commands.changeFolder).mockResolvedValue({
+      status: "error",
+      error: { problem: "app/not-the-projects-folder", message: "/company is not one of the project's folders.", nextStep: "List them with harness inspect, or in Sources." },
+    });
+    render(<Sources project={reply} projects={[reply, company, other]} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove company" }));
+    expect(await screen.findByText("/company is not one of the project's folders.")).toBeTruthy();
   });
 });

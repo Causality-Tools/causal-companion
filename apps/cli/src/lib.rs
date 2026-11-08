@@ -350,6 +350,21 @@ enum ProjectAction {
         #[arg(long)]
         private: bool,
     },
+    /// Change a project's folders: add one, remove one, or make one its Working Folder, where its
+    /// Working Document lives. The first folder added is the Working Folder.
+    Folder {
+        /// The project's name or id.
+        project: String,
+        /// add, remove or working.
+        #[arg(value_parser = parse_folder_change)]
+        change: FolderChange,
+        /// The folder.
+        path: PathBuf,
+        /// Add it although another project reads it, rather than drawing on that project: its
+        /// documents are then mapped in both.
+        #[arg(long)]
+        keep: bool,
+    },
     /// Draw on another of your projects: its documents read as they stand, never mapped again (or with
     /// --off, stop). Drawing a Shared project on a Private one asks for --yes first.
     DrawOn {
@@ -397,6 +412,25 @@ enum ProjectAction {
         #[arg(long)]
         off: bool,
     },
+}
+
+/// What `harness project folder` does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FolderChange {
+    Add,
+    Remove,
+    Working,
+}
+
+fn parse_folder_change(key: &str) -> Result<FolderChange, String> {
+    match key {
+        "add" => Ok(FolderChange::Add),
+        "remove" => Ok(FolderChange::Remove),
+        "working" => Ok(FolderChange::Working),
+        _ => Err(format!(
+            "a folder change is add, remove or working, not `{key}`"
+        )),
+    }
 }
 
 /// A role by its key, for `harness host pin` and `unpin`.
@@ -595,6 +629,24 @@ enum Line {
         documents: usize,
         gone: bool,
         words: String,
+    },
+    /// One of a project's folders (S160).
+    Folder {
+        path: String,
+        working: bool,
+        problem: Option<String>,
+        words: String,
+    },
+    /// A project's folders changed.
+    FolderChanged {
+        project: String,
+        path: String,
+        change: &'static str,
+    },
+    /// A folder mapping passed over, its documents kept.
+    FolderUnread {
+        folder: String,
+        why: String,
     },
     /// A project now draws on another, or no longer does.
     DrawingOn {
@@ -1094,6 +1146,23 @@ impl Line {
                 s
             }
             Line::Source { name, words, .. } => format!("  Draws on {name}: {words}"),
+            Line::Folder { path, words, .. } => format!("  Folder {path}: {words}"),
+            Line::FolderChanged {
+                project,
+                path,
+                change,
+            } => match *change {
+                "added" => format!(
+                    "{project} now reads {path}; map it to read what is new (harness map \"{project}\")."
+                ),
+                "removed" => format!(
+                    "{project} no longer reads {path}; the next map marks its documents gone, their text kept."
+                ),
+                _ => format!("{path} is now {project}'s Working Folder."),
+            },
+            Line::FolderUnread { folder, why } => {
+                format!("  {folder}: passed over, its documents kept. {why}")
+            }
             Line::DrawingOn { project, other, on } => {
                 if *on {
                     format!("{project} now draws on {other}: its documents are read as they stand, never mapped again.")
@@ -2260,6 +2329,14 @@ fn perform(
                 id: p.id.clone(),
             });
             drop(store);
+            for f in app.folders(&p.id)? {
+                say(Line::Folder {
+                    words: f.words(),
+                    path: f.path.display().to_string(),
+                    working: f.working,
+                    problem: f.problem,
+                });
+            }
             for s in app.sources(&p.id)? {
                 say(Line::Source {
                     words: s.words(),
@@ -2494,6 +2571,28 @@ fn perform(
             });
         }
         Action::Project {
+            action:
+                ProjectAction::Folder {
+                    project,
+                    change,
+                    path,
+                    keep,
+                },
+        } => {
+            let p = find(&app, project)?;
+            let (f, change) = match change {
+                FolderChange::Add if *keep => (app.keep_folder(&p.id, path)?, "added"),
+                FolderChange::Add => (app.add_folder(&p.id, path)?, "added"),
+                FolderChange::Remove => (app.remove_folder(&p.id, path)?, "removed"),
+                FolderChange::Working => (app.set_working_folder(&p.id, path)?, "working"),
+            };
+            say(Line::FolderChanged {
+                project: p.name,
+                path: f.path.display().to_string(),
+                change,
+            });
+        }
+        Action::Project {
             action: ProjectAction::Delete { project, yes },
         } => {
             let p = find(&app, project)?;
@@ -2572,12 +2671,18 @@ fn perform(
         Action::Map { project } => {
             let p = find(&app, project)?;
             let store = app.open_project(&p.id)?;
-            let folder =
-                cc_app::folder(&store)?.ok_or_else(|| AppError::NoFolder(p.name.clone()))?;
+            let folders = cc_app::folders::folders(&store)?;
+            if folders.is_empty() {
+                return Err(AppError::NoFolder(p.name.clone()).into());
+            }
             drop(store);
             say(Line::Mapping {
                 project: p.name.clone(),
-                folder: folder.display().to_string(),
+                folder: folders
+                    .iter()
+                    .map(|f| f.path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", "),
             });
             let mapped = app.map(&p, |pr| {
                 say(Line::MapProgress {
@@ -3796,6 +3901,12 @@ fn say_report(r: &MapReport, say: &mut dyn FnMut(Line)) {
     }
     for m in &r.missing {
         say(Line::MissingFile { path: m.clone() });
+    }
+    for f in &r.folders_unread {
+        say(Line::FolderUnread {
+            folder: f.folder.display().to_string(),
+            why: f.why.clone(),
+        });
     }
     say(Line::Mapped {
         files_seen: r.files_seen,

@@ -19,6 +19,17 @@ fn demo_folder() -> String {
         .to_string()
 }
 
+/// A copy of the demo folder in `t`, for a second project: a folder is read by one project (S160).
+fn demo_in(t: &TempDir, name: &str) -> String {
+    let to = t.path().join(name);
+    std::fs::create_dir_all(&to).expect("dir");
+    for e in std::fs::read_dir(demo_folder()).expect("demo") {
+        let e = e.expect("entry");
+        std::fs::copy(e.path(), to.join(e.file_name())).expect("copy");
+    }
+    to.display().to_string()
+}
+
 fn core(name: &str) -> (TempDir, Core) {
     let t = TempDir::new(name).expect("temp");
     let root = t.path().join("data");
@@ -53,12 +64,12 @@ async fn mapped(core: &Core) -> (ProjectSummary, Vec<JobFrame>) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_project_is_shared_unless_made_private_and_says_what_changes_before_it_changes() {
-    let (_t, core) = core("cmd-sharing");
+    let (t, core) = core("cmd-sharing");
     let shared = new_project(&core, "Open".into(), demo_folder())
         .await
         .expect("made");
     assert!(!shared.private, "Shared by default");
-    let private = new_project_as(&core, "Apart".into(), demo_folder(), true)
+    let private = new_project_as(&core, "Apart".into(), demo_in(&t, "apart"), true)
         .await
         .expect("made");
     assert!(private.private);
@@ -102,17 +113,17 @@ async fn a_project_is_shared_unless_made_private_and_says_what_changes_before_it
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_project_draws_on_others_and_its_sources_change_asking_first_for_a_private_one() {
-    let (_t, core) = core("cmd-sources");
+    let (t, core) = core("cmd-sources");
     let company = new_project_as(&core, "Company".into(), demo_folder(), true)
         .await
         .expect("made");
-    let other = new_project(&core, "Other".into(), demo_folder())
+    let other = new_project(&core, "Other".into(), demo_in(&t, "other"))
         .await
         .expect("made");
     let reply = new_project_drawing_on(
         &core,
         "Reply".into(),
-        demo_folder(),
+        demo_in(&t, "reply"),
         false,
         vec![other.id.clone()],
     )
@@ -185,11 +196,11 @@ async fn a_new_project_draws_on_others_and_its_sources_change_asking_first_for_a
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_saved_model_replies_show_their_life_and_size_and_clear() {
-    let (_t, core) = core("cmd-cache");
+    let (t, core) = core("cmd-cache");
     let shared = new_project(&core, "Open".into(), demo_folder())
         .await
         .expect("made");
-    let private = new_project_as(&core, "Apart".into(), demo_folder(), true)
+    let private = new_project_as(&core, "Apart".into(), demo_in(&t, "apart"), true)
         .await
         .expect("made");
     let view = cache_settings(&core).await.expect("settings");
@@ -959,4 +970,51 @@ async fn a_project_s_modules_are_listed_and_one_is_switched_on_and_off() {
         nowhere.message,
         "That project is not in your list any more."
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_projects_folders_are_listed_with_the_working_folder_and_changed_from_sources() {
+    let (t, core) = core("cmd-folders");
+    let p = new_project(&core, "Reply".into(), demo_in(&t, "reply"))
+        .await
+        .expect("made");
+    let company = demo_in(&t, "company");
+    core.call({
+        let (id, company) = (p.id.clone(), company.clone());
+        move |app, _| {
+            app.add_folder(&id, Path::new(&company)).map_err(fail)?;
+            Ok(())
+        }
+    })
+    .await
+    .expect("added");
+    let listed = project_folders(&core, p.id.clone()).await.expect("folders");
+    let words: Vec<(&str, &str)> = listed
+        .iter()
+        .map(|f| (f.name.as_str(), f.words.as_str()))
+        .collect();
+    assert_eq!(
+        words,
+        vec![("reply", "Working Folder"), ("company", "read")]
+    );
+
+    let refused = change_folder(&core, p.id.clone(), listed[0].path.clone(), false)
+        .await
+        .unwrap_err();
+    assert!(
+        refused
+            .message
+            .ends_with("is the Working Folder, so it can't be removed."),
+        "{}",
+        refused.message
+    );
+    let now = change_folder(&core, p.id.clone(), company.clone(), true)
+        .await
+        .expect("working");
+    assert!(now[1].working && !now[0].working);
+    let now = change_folder(&core, p.id.clone(), listed[0].path.clone(), false)
+        .await
+        .expect("removed");
+    assert_eq!(now.len(), 1);
+    assert_eq!(now[0].name, "company");
 }

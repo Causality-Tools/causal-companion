@@ -109,6 +109,28 @@ async fn project_sources(
     commands::project_sources(&core, project).await
 }
 
+/// A project's folders, the Working Folder marked.
+#[tauri::command]
+#[specta::specta]
+async fn project_folders(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::FolderView>, Failure> {
+    commands::project_folders(&core, project).await
+}
+
+/// Removes one of a project's folders, or with `working` makes it the Working Folder; returns them.
+#[tauri::command]
+#[specta::specta]
+async fn change_folder(
+    project: String,
+    path: String,
+    working: bool,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::FolderView>, Failure> {
+    commands::change_folder(&core, project, path, working).await
+}
+
 /// What drawing on another project would change, said before it is added.
 #[tauri::command]
 #[specta::specta]
@@ -564,6 +586,8 @@ pub fn ipc() -> Builder<tauri::Wry> {
             sharing_words,
             set_sharing,
             project_sources,
+            project_folders,
+            change_folder,
             draw_on_warning,
             draw_on,
             cache_settings,

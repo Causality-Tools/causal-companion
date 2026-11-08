@@ -282,6 +282,18 @@ fn demo_folder() -> String {
         .to_string()
 }
 
+/// A copy of the demo folder beside `t`'s data, for a second project: a folder is read by one project
+/// (S160).
+fn demo_in(t: &TempDir, name: &str) -> String {
+    let to = t.0.join("folders").join(name);
+    std::fs::create_dir_all(&to).expect("dir");
+    for e in std::fs::read_dir(demo_folder()).expect("demo") {
+        let e = e.expect("entry");
+        std::fs::copy(e.path(), to.join(e.file_name())).expect("copy");
+    }
+    to.canonicalize().expect("absolute").display().to_string()
+}
+
 /// A stub Ollama on its own runtime's threads, so `run` can make its own runtime on this one.
 fn stub_host(model: &str) -> (tokio::runtime::Runtime, StubServer) {
     let rt = tokio::runtime::Runtime::new().expect("runtime");
@@ -1476,7 +1488,7 @@ fn a_project_is_shared_unless_made_private_and_its_sharing_changes_saying_what_c
             "new",
             "Apart",
             "--folder",
-            &demo_folder(),
+            &demo_in(&t, "apart"),
             "--private",
         ],
         &kc,
@@ -1572,7 +1584,7 @@ fn a_project_draws_on_another_asking_first_when_it_is_private_and_deleting_names
     let kc = MockKeychain::new();
     for (name, private) in [("Reply", false), ("Company", true)] {
         let mut args = vec!["project", "new", name, "--folder"];
-        let folder = demo_folder();
+        let folder = demo_in(&t, name);
         args.push(&folder);
         if private {
             args.push("--private");
@@ -1632,5 +1644,138 @@ fn a_project_draws_on_another_asking_first_when_it_is_private_and_deleting_names
     assert_eq!(
         r.code, EXIT_FAILED,
         "a deleted project is no longer found by name"
+    );
+}
+
+#[test]
+fn a_projects_folders_are_added_removed_and_one_made_working_and_inspect_lists_them() {
+    let t = TempDir::new("folders");
+    let kc = MockKeychain::new();
+    let reply = demo_in(&t, "Harbour reply");
+    let company = demo_in(&t, "Company");
+    let r = harness(
+        &["project", "new", "Reply", "--folder", &reply],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let r = harness(
+        &["project", "folder", "Reply", "add", &company],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        format!("Reply now reads {company}; map it to read what is new (harness map \"Reply\").\n")
+    );
+    let r = harness(&["inspect", "Reply"], &kc, Some(&t));
+    assert!(
+        r.out.contains(&format!(
+            "\n  Folder {reply}: Working Folder\n  Folder {company}: read\n"
+        )),
+        "{}",
+        r.out
+    );
+
+    // The Working Folder can't be removed until another is named.
+    let r = harness(
+        &["project", "folder", "Reply", "remove", &reply],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.err.contains("is the Working Folder, so it can't be removed.\nMake another folder the Working Folder first"),
+        "{}",
+        r.err
+    );
+    let r = harness(
+        &["project", "folder", "Reply", "working", &company],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(
+        (r.code, r.out.clone()),
+        (
+            EXIT_OK,
+            format!("{company} is now Reply's Working Folder.\n")
+        )
+    );
+    let r = harness(
+        &["project", "folder", "Reply", "remove", &reply],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let r = harness(
+        &["project", "folder", "Reply", "add", &company],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(r.err.contains("The project already reads"), "{}", r.err);
+
+    // Another project's folder is offered as drawing on that project.
+    let r = harness(
+        &["project", "new", "Other", "--folder", &reply],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let r = harness(
+        &["project", "folder", "Reply", "add", &reply],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.err
+            .contains("is already the project Other's folder.\nDraw on Other instead"),
+        "{}",
+        r.err
+    );
+
+    // A folder gone is said by inspect and passed over by map.
+    std::fs::rename(&company, t.0.join("moved")).expect("moved");
+    let r = harness(&["inspect", "Reply"], &kc, Some(&t));
+    assert!(
+        r.out.contains(&format!(
+            "  Folder {company}: can't be read: The folder {company} could not be found.\n"
+        )),
+        "{}",
+        r.out
+    );
+    let r = harness(&["map", "Reply"], &kc, Some(&t));
+    assert!(
+        r.out
+            .contains(&format!("  {company}: passed over, its documents kept.")),
+        "{}{}",
+        r.out,
+        r.err
+    );
+}
+
+#[test]
+fn another_projects_folder_is_kept_as_a_folder_with_keep() {
+    let t = TempDir::new("folders-keep");
+    let kc = MockKeychain::new();
+    let a = demo_in(&t, "a");
+    let b = demo_in(&t, "b");
+    for (name, folder) in [("A", &a), ("B", &b)] {
+        let r = harness(&["project", "new", name, "--folder", folder], &kc, Some(&t));
+        assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    }
+    let r = harness(
+        &["project", "folder", "B", "add", &a, "--keep"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let r = harness(&["inspect", "B"], &kc, Some(&t));
+    assert!(
+        r.out.contains(&format!("  Folder {a}: read\n")),
+        "{}",
+        r.out
     );
 }
