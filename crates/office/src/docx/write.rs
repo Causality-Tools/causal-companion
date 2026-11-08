@@ -145,6 +145,15 @@ pub(crate) fn body_and_map(draft: &DocumentDraft, styles: &StyleIds) -> (String,
             claim_paragraph(&mut body, &mut map, &mut n, p);
         }
     }
+    (body, citations_part(&map, &draft.run, &draft.harness))
+}
+
+/// The citation map's part around its anchors, with the run and the harness that wrote them.
+pub(crate) fn citations_part(
+    anchors: &str,
+    run: &Option<String>,
+    harness: &Option<String>,
+) -> String {
     let provenance = |name: &str, value: &Option<String>| match value {
         Some(v) => {
             let v: String = v
@@ -155,12 +164,11 @@ pub(crate) fn body_and_map(draft: &DocumentDraft, styles: &StyleIds) -> (String,
         }
         None => String::new(),
     };
-    let map = format!(
-        r#"{XML_DECL}<citations xmlns="{CITATIONS_NS}" version="1"{}{}>{map}</citations>"#,
-        provenance("run", &draft.run),
-        provenance("harness", &draft.harness),
-    );
-    (body, map)
+    format!(
+        r#"{XML_DECL}<citations xmlns="{CITATIONS_NS}" version="1"{}{}>{anchors}</citations>"#,
+        provenance("run", run),
+        provenance("harness", harness),
+    )
 }
 
 fn styled_paragraph(out: &mut String, style: &str, text: &str) {
@@ -209,7 +217,7 @@ fn claim_paragraph(body: &mut String, map: &mut String, n: &mut usize, p: &Parag
 }
 
 /// One run: text in `w:t`, a tab as `w:tab`, a line break as `w:br`.
-fn run(out: &mut String, text: &str) {
+pub(crate) fn run(out: &mut String, text: &str) {
     if text.is_empty() {
         return;
     }

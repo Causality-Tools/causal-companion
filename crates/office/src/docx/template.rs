@@ -30,7 +30,8 @@ const MAIN_DOCUMENT: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
 const MAIN_TEMPLATE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml";
-const PROPS_TYPE: &str = "application/vnd.openxmlformats-officedocument.customXmlProperties+xml";
+pub(crate) const PROPS_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.customXmlProperties+xml";
 const STYLES_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml";
 

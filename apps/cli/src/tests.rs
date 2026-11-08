@@ -1379,3 +1379,60 @@ fn a_failed_measurement_is_listed_named_in_a_refusal_and_measured_again() {
         r.err
     );
 }
+
+/// S148: a slot's answer is kept within the limit its label states, claim by claim, and what is left out
+/// is said.
+#[test]
+fn a_slots_answer_keeps_to_its_word_limit_and_says_what_it_left_out() {
+    let claim = |t: &str| cc_office::ClaimInput {
+        text: t.into(),
+        evidence: vec![],
+    };
+    let claims = vec![
+        claim("Four gardeners staff the contract."),
+        claim("A supervisor visits weekly."),
+        claim("Cover comes from the second depot."),
+    ];
+    let mut left_out = Vec::new();
+    let kept = within_limit(claims.clone(), Some("maximum 10 words"), &mut left_out);
+    assert_eq!(kept.len(), 2, "5 + 4 words fit; the third would pass 10");
+    assert_eq!(left_out.len(), 1);
+    assert!(left_out[0].starts_with("past the limit of 10 words"));
+    let mut none = Vec::new();
+    assert_eq!(
+        within_limit(claims.clone(), Some("one page"), &mut none).len(),
+        3
+    );
+    assert_eq!(within_limit(claims, None, &mut none).len(), 3);
+    assert!(none.is_empty());
+}
+
+/// S148: each slot is asked as a question of its own, a form's in its words with its limit, a template's
+/// section by its heading.
+#[test]
+fn a_slot_is_asked_in_its_own_words() {
+    let slot = |kind, label: &str, limit: Option<&str>| cc_office::Slot {
+        kind,
+        label: label.into(),
+        label_paragraph: Some(3),
+        answer_paragraphs: vec![4],
+        existing: String::new(),
+        limit: limit.map(str::to_string),
+    };
+    let q = slot_question(&slot(
+        cc_office::SlotKind::SpaceAfterQuestion,
+        "Q1. Describe how you will staff the contract.",
+        Some("maximum 500 words"),
+    ));
+    assert!(q.contains("\"Q1. Describe how you will staff the contract.\""));
+    assert!(q.ends_with("Keep the answer within maximum 500 words."));
+    let q = slot_question(&slot(cc_office::SlotKind::Section, "2 Approach", None));
+    assert!(q.contains("write the section \"2 Approach\""));
+}
+
+#[test]
+fn a_fill_is_dated_as_word_dates_its_changes() {
+    assert_eq!(iso_seconds(0), "1970-01-01T00:00:00Z");
+    assert_eq!(iso_seconds(1_794_139_200), "2026-11-08T12:00:00Z");
+    assert_eq!(iso_seconds(951_782_400), "2000-02-29T00:00:00Z");
+}

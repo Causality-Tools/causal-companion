@@ -903,7 +903,7 @@ pub use cc_extract::drop_words;
 pub use work::{
     AnswerReport, Asked, Citation, CitedClaim, Drafted, EXTRACT_CTX, ExtractStep, Extraction,
     ExtractionRan, Gate, JoinedEvents, Joining, Routed, Routes, SYSTEM_ONE_MODEL, SummaryReport,
-    answer_draft, book_of, decision_words, is_system_one, pool_role,
+    answer_draft, book_of, decision_words, is_system_one, pool_role, supported_claims,
 };
 
 mod embedding;

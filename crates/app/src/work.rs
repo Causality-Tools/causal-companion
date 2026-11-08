@@ -1145,25 +1145,11 @@ pub struct Drafted {
 /// A claim whose sources could not be found is not anchored: it is moved to the caveats, saying so.
 /// Returns the draft and how many claims were moved.
 pub fn answer_draft(answer: &AnswerReport, harness: &str) -> (cc_office::DocumentDraft, usize) {
-    use sha2::{Digest, Sha256};
     let mut claims = Vec::new();
     let mut caveats = answer.caveats.clone();
     let mut unanchored = 0;
     for c in &answer.claims {
-        let evidence: Vec<cc_office::EvidenceRef> = c
-            .citations
-            .iter()
-            .map(|x| cc_office::EvidenceRef {
-                doc: if x.document.is_empty() {
-                    x.doc_id.clone()
-                } else {
-                    x.document.clone()
-                },
-                start: x.start as u64,
-                end: x.end as u64,
-                snippet_hash: hex::encode(Sha256::digest(x.snippet.trim().as_bytes())),
-            })
-            .collect();
+        let evidence = evidence_refs(c);
         if evidence.is_empty() {
             unanchored += 1;
             caveats.push(format!(
@@ -1185,6 +1171,46 @@ pub fn answer_draft(answer: &AnswerReport, harness: &str) -> (cc_office::Documen
         Some(harness.to_string()),
     );
     (draft, unanchored)
+}
+
+/// A claim's citations as the evidence its anchor maps to: the document, the span and the snippet's hash.
+fn evidence_refs(c: &CitedClaim) -> Vec<cc_office::EvidenceRef> {
+    use sha2::{Digest, Sha256};
+    c.citations
+        .iter()
+        .map(|x| cc_office::EvidenceRef {
+            doc: if x.document.is_empty() {
+                x.doc_id.clone()
+            } else {
+                x.document.clone()
+            },
+            start: x.start as u64,
+            end: x.end as u64,
+            snippet_hash: hex::encode(Sha256::digest(x.snippet.trim().as_bytes())),
+        })
+        .collect()
+}
+
+/// An answer's claims fit to write into a document (S148): each that cites a source and was not marked
+/// by the support check as not stated by its sources, with its evidence; and the others, each said with
+/// why it is left out.
+pub fn supported_claims(answer: &AnswerReport) -> (Vec<cc_office::ClaimInput>, Vec<String>) {
+    let mut kept = Vec::new();
+    let mut left_out = Vec::new();
+    for c in &answer.claims {
+        let evidence = evidence_refs(c);
+        if evidence.is_empty() {
+            left_out.push(format!("no source to anchor it to: {}", c.text));
+        } else if let Some(why) = &c.support {
+            left_out.push(format!("not stated by its sources ({why}): {}", c.text));
+        } else {
+            kept.push(cc_office::ClaimInput {
+                text: c.text.clone(),
+                evidence,
+            });
+        }
+    }
+    (kept, left_out)
 }
 
 impl App {

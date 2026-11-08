@@ -112,6 +112,20 @@ enum Action {
         #[arg(long, value_name = "FILE")]
         key: Option<PathBuf>,
     },
+    /// Fill a response document's slots from a project: each slot asked as a question of its own, each
+    /// answer written into its slot with its claims anchored, as a new version beside the original (S148).
+    Fill {
+        /// The project's name or id, already mapped.
+        project: String,
+        /// The response document, a .docx file.
+        file: PathBuf,
+        /// Where to write the filled version (default: beside the original, named so).
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+        /// How many slots to ask at once.
+        #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..=8))]
+        at_once: u32,
+    },
     /// Draft a Word document: each claim anchored to its sources, then the caveats and sources.
     Draft {
         /// The project's name or id.
@@ -783,6 +797,35 @@ enum Line {
         questions: Result<slots::QuestionCheck, String>,
         /// A template's sections matched to a key's requirements, and those no section answers.
         matched: Option<Result<slots::Matched, String>>,
+    },
+    /// A response document about to be filled (S148): its slots, and how many will be asked.
+    FillStart {
+        file: String,
+        reading: cc_office::Reading,
+        slots: usize,
+        to_ask: usize,
+        decided_by: String,
+    },
+    /// One slot asked and answered, or not (S148).
+    FillSlot {
+        n: usize,
+        of: usize,
+        label: String,
+        /// The claims to be written, and those left out with why.
+        claims: usize,
+        words: usize,
+        left_out: Vec<String>,
+        /// Why it is left empty, when it is.
+        empty: Option<String>,
+        seconds: u64,
+    },
+    /// The filled version written (S148).
+    Filled {
+        file: String,
+        answered: usize,
+        anchors: usize,
+        left_empty: usize,
+        kept: usize,
     },
     /// A Word response scored against the key, with nothing asked (S095).
     EvalResponse {
@@ -1489,6 +1532,77 @@ impl Line {
                         }
                     }
                     Err(why) => s.push_str(&format!("\nSystem One was not asked: {why}.")),
+                }
+                s
+            }
+            Line::FillStart {
+                file,
+                reading,
+                slots,
+                to_ask,
+                decided_by,
+            } => format!(
+                "Filling {file}: read as {}, {}, its questions called by {decided_by}; {to_ask} to ask.",
+                match reading {
+                    cc_office::Reading::Form => "a form",
+                    cc_office::Reading::Template => "a template",
+                },
+                plural(*slots, "slot", "slots")
+            ),
+            Line::FillSlot {
+                n,
+                of,
+                label,
+                claims,
+                words,
+                left_out,
+                empty,
+                seconds,
+            } => {
+                let label: String = label.chars().take(90).collect();
+                let mut s = match empty {
+                    Some(why) => format!("Slot {n} of {of}, {label}: left empty, {why} ({seconds} s)."),
+                    None => format!(
+                        "Slot {n} of {of}, {label}: {}, {}, {seconds} s.",
+                        plural(*claims, "claim", "claims"),
+                        plural(*words, "word", "words")
+                    ),
+                };
+                if !left_out.is_empty() {
+                    s.push_str(&format!(
+                        "\n  Left out: {}",
+                        left_out
+                            .iter()
+                            .map(|x| x.chars().take(140).collect::<String>())
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    ));
+                }
+                s
+            }
+            Line::Filled {
+                file,
+                answered,
+                anchors,
+                left_empty,
+                kept,
+            } => {
+                let mut s = format!(
+                    "Filled {} with {} anchored to their sources; written to {file}",
+                    plural(*answered, "slot", "slots"),
+                    plural(*anchors, "claim", "claims")
+                );
+                if *left_empty > 0 {
+                    s.push_str(&format!(
+                        "\n{} left empty, each with a comment saying what is missing.",
+                        plural(*left_empty, "slot", "slots")
+                    ));
+                }
+                if *kept > 0 {
+                    s.push_str(&format!(
+                        "\n{} held an answer already and were kept as they were.",
+                        plural(*kept, "slot", "slots")
+                    ));
                 }
                 s
             }
@@ -2291,6 +2405,15 @@ fn perform(
         Action::Slots { file, key } => {
             return run_slots(&app, file, key.as_deref(), say);
         }
+        Action::Fill {
+            project,
+            file,
+            out,
+            at_once,
+        } => {
+            let p = find(&app, project)?;
+            return run_fill(&app, &p, file, out.as_deref(), *at_once as usize, say);
+        }
         Action::Draft {
             project,
             last_answer,
@@ -2938,6 +3061,237 @@ fn run_slots(
         matched,
     });
     Ok(EXIT_OK)
+}
+
+/// A response document's slots, System One's calls beside the rules' when it can be asked (S147).
+fn slots_by_system_one(
+    rt: &tokio::runtime::Runtime,
+    judge: &Result<(cc_models::OllamaSystemOne, String), String>,
+    bytes: &[u8],
+) -> Result<(cc_office::Slots, String), cc_office::OfficeError> {
+    if let Ok((s1, model)) = judge {
+        let blocks = cc_office::read_blocks_of(bytes)?;
+        let mut calls = std::collections::BTreeMap::new();
+        let mut asked_all = true;
+        for b in blocks.iter().filter(|b| slots::askable(&b.label())) {
+            match rt.block_on(yes_to(s1, slots::SLOT_QUESTION, &b.label())) {
+                Ok(p) => {
+                    calls.insert(b.index, p >= slots::SLOT_YES);
+                }
+                Err(_) => {
+                    asked_all = false;
+                    break;
+                }
+            }
+        }
+        if asked_all {
+            return Ok((cc_office::find_slots_with(bytes, &calls)?, model.clone()));
+        }
+    }
+    Ok((cc_office::find_slots(bytes)?, "the rules".to_string()))
+}
+
+/// The question a slot is asked as (S148): a form's question in its own words, with its limit; a
+/// template's section by its heading.
+fn slot_question(slot: &cc_office::Slot) -> String {
+    let limit = slot
+        .limit
+        .as_ref()
+        .map(|l| format!(" Keep the answer within {l}."))
+        .unwrap_or_default();
+    match slot.kind {
+        cc_office::SlotKind::Section => format!(
+            "For our response to the request in this project's documents, write the section \"{}\": what it should say, from the project's documents.{limit}",
+            slot.label
+        ),
+        _ => format!(
+            "For our response to the request in this project's documents, answer this question on the response form: \"{}\".{limit}",
+            slot.label
+        ),
+    }
+}
+
+/// Claims kept to a word limit, in order: a claim that would pass it is left out, and said.
+fn within_limit(
+    claims: Vec<cc_office::ClaimInput>,
+    limit: Option<&str>,
+    left_out: &mut Vec<String>,
+) -> Vec<cc_office::ClaimInput> {
+    let Some(eval::Limit::Words(max)) = limit.and_then(eval::parse_limit) else {
+        return claims;
+    };
+    let mut words = 0;
+    let mut kept = Vec::new();
+    for c in claims {
+        let n = c.text.split_whitespace().count();
+        if words + n <= max {
+            words += n;
+            kept.push(c);
+        } else {
+            left_out.push(format!("past the limit of {max} words: {}", c.text));
+        }
+    }
+    kept
+}
+
+/// `harness fill` (S148): each empty slot asked as a question of its own, a few at once, and the answers
+/// written into a new version of the file.
+fn run_fill(
+    app: &App,
+    p: &ProjectEntry,
+    file: &std::path::Path,
+    out: Option<&std::path::Path>,
+    at_once: usize,
+    say: &mut dyn FnMut(Line),
+) -> Result<u8, HarnessError> {
+    use futures_util::StreamExt;
+    let unread = |why: String| HarnessError::ResponseUnread {
+        path: file.to_path_buf(),
+        why,
+    };
+    let bytes = std::fs::read(file).map_err(|e| unread(e.to_string()))?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| HarnessError::Runtime(e.to_string()))?;
+    let routes: Routes = rt.block_on(app.routes())?;
+    let judge = system_one(&routes, Some(p.id.clone()));
+    let (found, decided_by) =
+        slots_by_system_one(&rt, &judge, &bytes).map_err(|e| unread(e.to_string()))?;
+    let to_ask: Vec<usize> = found
+        .slots
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.existing.trim().is_empty())
+        .map(|(i, _)| i)
+        .collect();
+    say(Line::FillStart {
+        file: file.display().to_string(),
+        reading: found.reading,
+        slots: found.slots.len(),
+        to_ask: to_ask.len(),
+        decided_by,
+    });
+    let cancel = cc_host::Cancel::new();
+    let of = to_ask.len();
+    let mut answers: Vec<Option<cc_office::SlotAnswer>> = vec![None; found.slots.len()];
+    let mut run_id = None;
+    rt.block_on(async {
+        let mut asking = futures_util::stream::iter(to_ask.iter().copied().map(|i| {
+            let slot = &found.slots[i];
+            let question = slot_question(slot);
+            let routes = &routes;
+            let cancel = &cancel;
+            async move {
+                let started = std::time::Instant::now();
+                let asked = app.ask(p, &question, routes, |_| {}, cancel).await;
+                (i, asked, started.elapsed().as_secs())
+            }
+        }))
+        .buffer_unordered(at_once.max(1));
+        let mut n = 0;
+        while let Some((i, asked, seconds)) = asking.next().await {
+            n += 1;
+            let slot = found.slots[i].clone();
+            let mut left_out = Vec::new();
+            let (claims, empty) = match asked {
+                Ok(cc_app::Asked {
+                    answer: Some(answer),
+                    ..
+                }) => {
+                    run_id.get_or_insert_with(|| answer.run.clone());
+                    let (claims, mut out) = cc_app::supported_claims(&answer);
+                    left_out.append(&mut out);
+                    let claims = within_limit(claims, slot.limit.as_deref(), &mut left_out);
+                    let empty = claims.is_empty().then(|| {
+                        format!(
+                            "no claim the project's sources state answers it ({})",
+                            answer.verdict
+                        )
+                    });
+                    (claims, empty)
+                }
+                Ok(cc_app::Asked { outcome, .. }) => (Vec::new(), Some(outcome.words())),
+                Err(e) => (Vec::new(), Some(e.to_string())),
+            };
+            say(Line::FillSlot {
+                n,
+                of,
+                label: slot.label.clone(),
+                claims: claims.len(),
+                words: claims
+                    .iter()
+                    .map(|c| c.text.split_whitespace().count())
+                    .sum(),
+                left_out,
+                empty: empty.clone(),
+                seconds,
+            });
+            answers[i] = Some(cc_office::SlotAnswer {
+                missing: empty.map(|why| format!("Not answered by Causal Companion: {why}.")),
+                slot,
+                claims,
+            });
+        }
+    });
+    let answers: Vec<cc_office::SlotAnswer> = answers.into_iter().flatten().collect();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default();
+    let filled = cc_office::fill_slots(
+        &bytes,
+        &answers,
+        &cc_office::Revision::agent(iso_seconds(now)),
+        run_id,
+        Some(format!("harness {}", env!("CARGO_PKG_VERSION"))),
+    )
+    .map_err(|e| unread(e.to_string()))?;
+    let out = match out {
+        Some(o) => o.to_path_buf(),
+        None => {
+            let stem = file
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "response".into());
+            file.with_file_name(format!("{stem} - filled by Causal Companion.docx"))
+        }
+    };
+    std::fs::write(&out, &filled.bytes).map_err(|e| HarnessError::NotWritten {
+        path: out.clone(),
+        why: e.to_string(),
+    })?;
+    say(Line::Filled {
+        file: out.display().to_string(),
+        answered: filled.answered,
+        anchors: filled.anchors,
+        left_empty: filled.left_empty,
+        kept: filled.kept + (found.slots.len() - to_ask.len()),
+    });
+    Ok(EXIT_OK)
+}
+
+/// Seconds since 1970 as an ISO 8601 time in UTC, as Word dates its changes.
+fn iso_seconds(secs: u64) -> String {
+    let days = secs / 86_400;
+    let rem = secs % 86_400;
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 /// The meaning check over some claims' texts, or why it could not run (S135).

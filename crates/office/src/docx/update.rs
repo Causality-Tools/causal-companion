@@ -25,7 +25,7 @@ use super::write::OFFICE_REL;
 use super::xml::{W_NS, esc, writable};
 use crate::{EvidenceRef, OfficeError};
 
-const COMMENTS_TYPE: &str =
+pub(crate) const COMMENTS_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml";
 
 /// Why a change was made, and the evidence it stands on: written as a Word comment on the change.
@@ -181,7 +181,7 @@ fn add_comment(
 }
 
 /// The largest comment id, where the root's end tag starts, and the root's prefix.
-fn comments_layout(xml: &str) -> Result<(u64, usize, String), ()> {
+pub(crate) fn comments_layout(xml: &str) -> Result<(u64, usize, String), ()> {
     let mut reader = NsReader::from_str(xml);
     let (mut max, mut depth, mut end, mut prefix) = (0u64, 0usize, None, None);
     loop {
@@ -222,7 +222,7 @@ fn comments_layout(xml: &str) -> Result<(u64, usize, String), ()> {
 }
 
 /// The agent's comment: why, then its sources, under its name and the time.
-fn comment_xml(prefix: &str, id: u64, e: &Explanation, revision: &Revision) -> String {
+pub(crate) fn comment_xml(prefix: &str, id: u64, e: &Explanation, revision: &Revision) -> String {
     let p = prefix;
     let para = |text: &str, mark: bool| {
         let mark = if mark {
