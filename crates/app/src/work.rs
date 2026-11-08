@@ -991,8 +991,23 @@ impl App {
         }
         // The projects it draws on, each opened to read only, with no lock (S158); one that cannot be
         // opened is passed over and named beside the answer.
-        let (drawn_files, passed_over) = self.drawn_files(&project.id)?;
+        let (drawn_files, mut passed_over) = self.drawn_files(&project.id)?;
         let drawn = drawn_of(&drawn_files);
+        // A project drawn on that the meaning model has not embedded is searched by its words alone,
+        // and the answer says so once.
+        if crate::embedding::query_vector(&self.embedding().0, &self.embedding().1, question)
+            .is_some()
+        {
+            let (model, _) = crate::embedding::embedding_model();
+            for d in &drawn {
+                if !cc_ingest::searchable_by_meaning(d.store, model).unwrap_or(true) {
+                    passed_over.push(format!(
+                        "{} was searched by its words alone: its passages are not embedded by this app's meaning model; map it again in its own project to search it by meaning too.",
+                        d.name
+                    ));
+                }
+            }
+        }
         let orientation = {
             let codex = Codex::new(&store).map_err(codex_error)?;
             let mut index = match codex.page(INDEX_PATH).map_err(codex_error)? {
@@ -1985,16 +2000,31 @@ pub(crate) fn resolve(
             let Some((kind, key)) = book.resolve(cite) else {
                 continue;
             };
-            let spans: Vec<cc_graph::Evidence> = match kind {
+            // A node, link or quote from a project drawn on is read in its graph, and its evidence's
+            // documents qualified with it (S158); a span reads from whichever file holds it.
+            let (from, key) = match kind {
+                HandleKind::Evidence if key.starts_with("span:") => (None, key.to_string()),
+                _ => cc_ingest::unqualify_key(key),
+            };
+            let key = key.as_str();
+            let theirs = match from {
+                Some(p) => match drawn.iter().find(|d| d.id == p) {
+                    Some(d) => Some((p, Graph::new(d.store).map_err(graph_error)?)),
+                    None => continue,
+                },
+                None => None,
+            };
+            let g = theirs.as_ref().map_or(&graph, |(_, g)| g);
+            let mut spans: Vec<cc_graph::Evidence> = match kind {
                 HandleKind::Evidence => match span_key(key) {
                     Some((doc_id, start, end)) => span_of(store, drawn, doc_id, start, end)?
                         .into_iter()
                         .collect(),
-                    None => graph
+                    None => g
                         .evidence(&EvidenceOf::Ids(vec![key.to_string()]))
                         .map_err(graph_error)?,
                 },
-                HandleKind::Node => graph
+                HandleKind::Node => g
                     .evidence(&EvidenceOf::Node(NodeId::from_stored(key)))
                     .map_err(graph_error)?
                     .into_iter()
@@ -2003,7 +2033,7 @@ pub(crate) fn resolve(
                 HandleKind::Edge => {
                     let mut parts = key.splitn(3, '|');
                     match (parts.next(), parts.next(), parts.next()) {
-                        (Some(f), Some(k), Some(t)) => graph
+                        (Some(f), Some(k), Some(t)) => g
                             .evidence(&EvidenceOf::Edge {
                                 from: NodeId::from_stored(f),
                                 kind: k.to_string(),
@@ -2015,6 +2045,11 @@ pub(crate) fn resolve(
                 }
                 HandleKind::Page => continue,
             };
+            if let Some((p, _)) = &theirs {
+                for ev in &mut spans {
+                    ev.doc_id = cc_ingest::qualify(p, &ev.doc_id);
+                }
+            }
             for ev in spans.into_iter().take(SPANS_PER_CITE) {
                 let next = numbers.len() + 1;
                 let number = *numbers

@@ -22,7 +22,8 @@ use cc_catalogue::{Catalogued, Entry};
 use cc_store::{Migrations, ProjectStore, Row, StoreError, Val};
 pub use meaning::{
     Drawn, Embed, EmbedReport, chunks_across, documents_across, embed_chunks, file_of,
-    parsed_across, qualify, search_across, search_by_meaning, search_hybrid, unqualify,
+    parsed_across, qualify, qualify_key, search_across, search_by_meaning, search_hybrid,
+    searchable_by_meaning, unqualify, unqualify_key,
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;

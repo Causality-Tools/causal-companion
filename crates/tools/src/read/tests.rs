@@ -861,3 +861,63 @@ fn search_and_reading_reach_the_projects_drawn_on_each_named() {
     .expect("search");
     assert!(!alone.text.contains("Company project"), "{}", alone.text);
 }
+
+#[test]
+fn a_walk_from_a_project_drawn_on_runs_in_its_graph_and_names_it() {
+    let company = fixture("tools-walk-drawn");
+    let (_a, own) = temp_project("tools-walk-own").expect("own");
+    let drawn = [cc_ingest::Drawn {
+        id: "p2",
+        name: "Company project",
+        store: &company.store,
+    }];
+    let mut book = HandleBook::new();
+    let mut ledger = Ledger::new();
+    let mut run = |book: &mut HandleBook,
+                   name: &str,
+                   args: Value|
+     -> Result<(ToolOutput, String), ToolError> {
+        let call = ToolCall {
+            id: EffectId(1),
+            name: name.into(),
+            args,
+        };
+        let out = crate::dispatch_across(&own, &drawn, book, &call, None, None)?;
+        let rendered = render_output(book, &mut ledger, &out);
+        Ok((out, rendered))
+    };
+    // Resolving a name asks every project's graph; a thing from one drawn on is named with it.
+    let (out, text) = run(&mut book, "resolve", json!({"name": "Ada Byron"})).expect("resolve");
+    assert!(text.contains(" in Company project"), "{text}");
+    let node = out
+        .shown
+        .iter()
+        .find(|s| s.kind == HandleKind::Node)
+        .expect("a node")
+        .key
+        .clone();
+    assert!(node.starts_with("@p2/"), "{node}");
+    let handle = book
+        .handle_for(HandleKind::Node, &node)
+        .expect("minted")
+        .to_string();
+    // Its neighbourhood and its quotes are walked in its graph, and come back qualified.
+    let (out, text) = run(&mut book, "neighbourhood", json!({"node": handle})).expect("walk");
+    assert!(!out.shown.is_empty(), "{text}");
+    assert!(
+        out.shown
+            .iter()
+            .all(|s| s.key.starts_with("@p2/") || s.key.starts_with("span:p2/")),
+        "{:?}",
+        out.shown
+    );
+    let (out, text) = run(&mut book, "evidence", json!({"of": [handle]})).expect("quotes");
+    assert!(text.contains("Company project › "), "{text}");
+    assert!(
+        out.shown
+            .iter()
+            .any(|s| s.key.starts_with("span:p2/") || s.key.starts_with("@p2/ev_")),
+        "{:?}",
+        out.shown
+    );
+}

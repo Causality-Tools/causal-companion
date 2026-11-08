@@ -304,3 +304,41 @@ pub fn documents_across(own: &ProjectStore, drawn: &[Drawn<'_>]) -> Result<Vec<c
     }
     Ok(docs)
 }
+
+/// A handle's key from a project drawn on (S158): a span's document qualified (`span:{project}/doc_…`),
+/// so it reads from that project's file like any of its documents; any other key (a node, a link, the
+/// graph's evidence) under `@{project}/`, so a walk from it runs in that project's graph.
+pub fn qualify_key(project: &str, key: &str) -> String {
+    match key.strip_prefix("span:") {
+        Some(rest) => format!("span:{}", qualify(project, rest)),
+        None => format!("@{project}/{key}"),
+    }
+}
+
+/// The project a handle's key came from, when one drawn on, and the key in its own file.
+pub fn unqualify_key(key: &str) -> (Option<&str>, String) {
+    if let Some(rest) = key.strip_prefix("span:") {
+        return match unqualify(rest) {
+            (Some(p), r) => (Some(p), format!("span:{r}")),
+            (None, _) => (None, key.to_string()),
+        };
+    }
+    match key.strip_prefix('@').and_then(|r| r.split_once('/')) {
+        Some((p, r)) => (Some(p), r.to_string()),
+        None => (None, key.to_string()),
+    }
+}
+
+/// Whether a project's file can be searched by meaning with `model`: it holds chunks, and every chunk
+/// has a vector by that model. A project drawn on whose passages another model embedded, or none yet,
+/// is searched by its words alone (S158).
+pub fn searchable_by_meaning(store: &ProjectStore, model: &str) -> Result<bool> {
+    store.migrate(MIGRATIONS)?;
+    let rows = store.db().rows(
+        "SELECT (SELECT count(*) FROM chunk),
+                (SELECT count(*) FROM chunk_vector WHERE model = ?1)",
+        &[cc_store::Val::from(model)],
+    )?;
+    let n = |i: usize| rows.first().and_then(|r| r.int(i).ok()).unwrap_or(0);
+    Ok(n(0) > 0 && n(1) >= n(0))
+}

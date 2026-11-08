@@ -250,11 +250,36 @@ pub fn dispatch_across(
     let cx = Cx {
         store,
         drawn,
+        scope: None,
         book,
         call,
         meaning,
         order,
     };
+    // A walk from a project drawn on runs in that project's graph, as if it were the asking one; what it
+    // shows comes back qualified with the project (S158).
+    if matches!(
+        call.name.as_str(),
+        "neighbourhood" | "causal_paths" | "timeline" | "evidence"
+    ) && let Some(d) = cx.scope_of_args()?
+    {
+        let inner = Cx {
+            store: d.store,
+            drawn: &[],
+            scope: Some(d),
+            ..cx
+        };
+        let mut out = match call.name.as_str() {
+            "neighbourhood" => inner.neighbourhood(),
+            "causal_paths" => inner.causal_paths(),
+            "timeline" => inner.timeline(),
+            _ => inner.evidence(),
+        }?;
+        for shown in &mut out.shown {
+            shown.key = cc_ingest::qualify_key(d.id, &shown.key);
+        }
+        return Ok(out);
+    }
     match call.name.as_str() {
         "resolve" => cx.resolve(),
         "neighbourhood" => cx.neighbourhood(),
@@ -511,10 +536,14 @@ impl<'a> Docs<'a> {
 
 // ---- The calls ----
 
+#[derive(Clone, Copy)]
 struct Cx<'a> {
     store: &'a ProjectStore,
     /// The projects the asking one draws on, read only (S158).
     drawn: &'a [cc_ingest::Drawn<'a>],
+    /// The project drawn on this call walks in, when its handles came from one: `store` is then its
+    /// file, and the keys it is given are unqualified.
+    scope: Option<&'a cc_ingest::Drawn<'a>>,
     book: &'a HandleBook,
     call: &'a ToolCall,
     meaning: Option<Meaning<'a>>,
@@ -594,6 +623,51 @@ impl<'a> Cx<'a> {
         Graph::new(self.store).map_err(|e| self.fail(&e))
     }
 
+    /// The documents this call reads, named under its project when it walks in one drawn on.
+    fn docs(&self) -> Result<Docs<'a>, ToolError> {
+        let mut docs = Docs::new(self.store, self.drawn).map_err(|e| self.fail(&e))?;
+        if let Some(s) = self.scope {
+            for d in docs.by_id.values_mut() {
+                d.path = format!("{} › {}", s.name, d.path);
+            }
+        }
+        Ok(docs)
+    }
+
+    /// The project drawn on that a walk's handles came from, if any: every node, link and quote it
+    /// names must come from one project.
+    fn scope_of_args(&self) -> Result<Option<&'a cc_ingest::Drawn<'a>>, ToolError> {
+        let mut texts: Vec<&str> = ["node", "from", "to", "around"]
+            .iter()
+            .filter_map(|a| self.str_arg(a))
+            .collect();
+        texts.extend(self.str_list("of"));
+        let mut found: Option<Option<&str>> = None;
+        for text in texts {
+            let Some((_, key)) = self.book.resolve(&Handle::parse(text)) else {
+                continue;
+            };
+            let (project, _) = cc_ingest::unqualify_key(key);
+            match found {
+                None => found = Some(project),
+                Some(p) if p == project => {}
+                Some(_) => {
+                    return Err(self
+                        .bad("these come from different projects; walk one project's at a time"));
+                }
+            }
+        }
+        Ok(match found.flatten() {
+            Some(p) => Some(
+                self.drawn
+                    .iter()
+                    .find(|d| d.id == p)
+                    .ok_or(ToolError::NotInProject)?,
+            ),
+            None => None,
+        })
+    }
+
     /// The key behind a handle the run was shown, of the kind wanted.
     fn key_of(&self, arg: &str, text: &str, want: HandleKind) -> Result<String, ToolError> {
         let handle = Handle::parse(text);
@@ -607,7 +681,12 @@ impl<'a> Cx<'a> {
                 kind_words(kind).0
             ))),
             Some(_) => match self.book.resolve(&handle) {
-                Some((_, key)) => Ok(key.to_string()),
+                // Walking in a project drawn on, its keys are read in its own file.
+                Some((_, key)) => match (self.scope, cc_ingest::unqualify_key(key)) {
+                    (None, _) => Ok(key.to_string()),
+                    (Some(d), (Some(p), raw)) if p == d.id => Ok(raw),
+                    (Some(_), _) => Err(ToolError::NotInProject),
+                },
                 None => Err(self.bad(format!("{text} is not {a} you have been shown; {how}"))),
             },
         }
@@ -670,7 +749,17 @@ impl<'a> Cx<'a> {
         let g = self.graph()?;
         let found = g.resolve(name, GATHER).map_err(|e| self.graph_fail(e))?;
         let mut refs = Refs::default();
-        if found.items.is_empty() {
+        // Each project drawn on is asked too; a thing from one is named with its project (S158).
+        let mut items: Vec<(Option<&cc_ingest::Drawn<'_>>, Node)> =
+            found.items.into_iter().map(|n| (None, n)).collect();
+        let mut stopped_at_budget = found.stopped_at_budget;
+        for d in self.drawn {
+            if let Ok(theirs) = Graph::new(d.store).and_then(|g| g.resolve(name, GATHER)) {
+                stopped_at_budget |= theirs.stopped_at_budget;
+                items.extend(theirs.items.into_iter().map(|n| (Some(d), n)));
+            }
+        }
+        if items.is_empty() {
             return self.say(
                 refs,
                 Line::text(format!(
@@ -680,14 +769,20 @@ impl<'a> Cx<'a> {
         }
         let header = Line::text(format!(
             "{name:?} may mean {}:",
-            count(found.items.len(), "node", "nodes")
+            count(items.len(), "node", "nodes")
         ));
-        let mut lines: Vec<Line> = found
-            .items
+        let mut lines: Vec<Line> = items
             .iter()
-            .map(|n| node_line(&mut refs, n))
+            .map(|(d, n)| match d {
+                None => node_line(&mut refs, n),
+                Some(d) => {
+                    let mut theirs = n.clone();
+                    theirs.id = NodeId::from_stored(cc_ingest::qualify_key(d.id, n.id.as_str()));
+                    node_line(&mut refs, &theirs).t(format!(" in {}", d.name))
+                }
+            })
             .collect();
-        if found.stopped_at_budget {
+        if stopped_at_budget {
             lines.push(stopped());
         }
         self.paged(refs, Some(header), lines)
@@ -880,7 +975,7 @@ impl<'a> Cx<'a> {
         if asked.is_empty() {
             return Err(self.bad("of is missing"));
         }
-        let mut docs = Docs::new(self.store, self.drawn).map_err(|e| self.fail(&e))?;
+        let mut docs = self.docs()?;
         let mut refs = Refs::default();
         let mut names: HashMap<NodeId, Node> = HashMap::new();
         let mut lines = Vec::new();
@@ -1225,7 +1320,7 @@ impl<'a> Cx<'a> {
             Some(order) => ordered(hits, order),
             None => hits,
         };
-        let mut docs = Docs::new(self.store, self.drawn).map_err(|e| self.fail(&e))?;
+        let mut docs = self.docs()?;
         let lead = if hits.len() == GATHER {
             "At least "
         } else {
