@@ -28,7 +28,7 @@
 }
 html, body, #root { height: 100%; margin: 0; }
 button { font: inherit; color: inherit; }
-.window { display: grid; grid-template-columns: 260px 1fr 380px; height: 100%; background: var(--bg); color: var(--text); }
+.window { display: flex; flex-direction: column; height: 100%; background: var(--bg); color: var(--text); }
 .rail { display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--panel); padding: 16px; }
 .brand { font-size: 15px; font-weight: 600; margin: 0 0 24px; color: var(--accent); }
 .rail-heading { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin: 0 0 8px; }
@@ -229,3 +229,93 @@ button { font: inherit; color: inherit; }
 .source-list .source { margin: 4px 0; }
 .source.gone .source-name { text-decoration: line-through; color: var(--muted); }
 .new-project .draw-on label.check { display: block; margin: 2px 0; }
+
+/* The document-first window (S164, ADR 0084): toolbar, the project pane, the centre, the Companion pane, the status bar. */
+.toolbar { display: flex; align-items: center; gap: 16px; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--panel); min-height: 44px; box-sizing: border-box; }
+.toolbar button, .form-buttons button, .sheet button, .start button, .pane-section button, .editor-strip button, .back, .centre-close { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+.toolbar .toggle[aria-pressed="true"], .pane-section button[aria-pressed="true"], .settings-section .toggle[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+.switcher { position: relative; }
+.switcher-button { font-weight: 600; border: 0 !important; }
+.switcher-menu { position: absolute; top: 100%; left: 0; z-index: 200; min-width: 240px; display: flex; flex-direction: column; padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12); }
+.switcher-menu hr { border: 0; border-top: 1px solid var(--line); margin: 6px 0; width: 100%; }
+.menu-item { text-align: left; border: 0 !important; border-radius: 6px; padding: 6px 10px !important; }
+.menu-item:hover, .menu-item.current { background: var(--bg) !important; }
+.menu-item.current { color: var(--accent); font-weight: 600; }
+.toolbar-doc { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.toolbar-actions { display: flex; gap: 8px; }
+.save-badge { font-size: 12px; color: var(--accent); border: 1px solid var(--accent); border-radius: 4px; padding: 1px 6px; }
+.save-badge.unsaved { color: var(--muted); border-color: var(--line); }
+.panes { flex: 1; display: flex; min-height: 0; position: relative; }
+.project-pane, .companion-pane { position: relative; flex: none; display: flex; flex-direction: column; background: var(--panel); overflow-y: auto; min-width: 200px; max-width: 640px; box-sizing: border-box; }
+.project-pane { border-right: 1px solid var(--line); padding: 12px 14px 12px 14px; gap: 18px; }
+.companion-pane { border-left: 1px solid var(--line); }
+.companion-chat { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 12px 16px; overflow-y: auto; }
+.companion-chat[hidden] { display: none; }
+.over { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; flex: 1; min-height: 0; overflow-y: auto; }
+.back { align-self: flex-start; }
+.centre { flex: 1; min-width: 0; overflow: auto; display: flex; flex-direction: column; }
+.centre-view { display: flex; flex-direction: column; gap: 16px; padding: 24px; }
+.centre-close { align-self: flex-end; }
+.centre-empty { margin: auto; }
+.resizer { position: absolute; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 5; }
+.resizer-left { right: -3px; }
+.resizer-right { left: -3px; }
+.resizer:hover, .resizer:focus-visible { background: var(--accent); opacity: 0.4; }
+.pane-section { display: flex; flex-direction: column; gap: 6px; }
+.pane-heading { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin: 0; }
+.file-list, .outline { list-style: none; margin: 0; padding: 0; font-size: 14px; }
+.file, .outline-item { background: none !important; border: 0 !important; padding: 2px 0 !important; text-align: left; cursor: pointer; }
+.file.working { color: var(--accent); font-weight: 600; }
+.file.folder { color: var(--muted); }
+.small { font-size: 12px; }
+.muted { color: var(--muted); }
+.status-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 4px 16px; border-top: 1px solid var(--line); background: var(--panel); font-size: 12px; min-height: 28px; }
+.status-jobs { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.status-level { color: var(--muted); }
+.editor-strip { display: flex; justify-content: flex-end; align-items: center; gap: 12px; padding: 6px 16px; font-size: 13px; }
+.save-state { color: var(--muted); }
+.working-editor { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.working-editor .word-body { flex: 1; min-height: 0; }
+.no-document { display: flex; flex-direction: column; gap: 12px; max-width: 640px; }
+.create-document label { display: flex; flex-direction: column; gap: 6px; }
+.primary { background: var(--accent) !important; color: #fff !important; border-color: var(--accent) !important; font-weight: 600; }
+.quiet { border: 0 !important; background: none !important; text-align: left; color: var(--muted); }
+.pane-failed { display: flex; flex-direction: column; gap: 8px; padding: 12px; }
+.changed-outside { margin: 8px 16px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 6px; padding: 8px 12px; background: var(--panel); }
+
+/* The start screen */
+.start { flex: 1; display: flex; min-height: 0; }
+.start-side { width: 240px; display: flex; flex-direction: column; gap: 10px; padding: 24px 16px; border-right: 1px solid var(--line); background: var(--panel); }
+.start-main { flex: 1; padding: 32px 44px; overflow-y: auto; }
+.project-cards { list-style: none; margin: 16px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+.project-card { width: 100%; height: 100%; display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 14px 16px !important; border-radius: 8px !important; }
+.project-card.new { align-items: center; justify-content: center; border-style: dashed !important; color: var(--accent); font-weight: 600; min-height: 84px; }
+.card-name { font-weight: 600; }
+.card-line { font-size: 13px; }
+.badge-private { margin-left: 8px; font-size: 11px; color: #b54708; }
+
+/* Sheets */
+.sheet-backdrop { position: fixed; inset: 0; z-index: 300; display: flex; justify-content: center; align-items: flex-start; padding-top: 48px; background: rgba(15, 20, 25, 0.28); }
+.sheet { width: min(720px, calc(100% - 32px)); max-height: calc(100% - 96px); display: flex; flex-direction: column; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 16px 48px rgba(0, 0, 0, 0.2); }
+.sheet-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 18px; border-bottom: 1px solid var(--line); }
+.sheet-head h2 { margin: 0; font-size: 16px; }
+.sheet-body { padding: 16px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
+
+/* At 1100 px and narrower an opened pane lies over the document rather than narrowing it (S164). */
+@media (max-width: 1100px) {
+  .project-pane, .companion-pane { position: absolute; top: 0; bottom: 0; z-index: 100; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18); }
+  .project-pane { left: 0; }
+  .companion-pane { right: 0; }
+}
+
+/* Sources in the project pane: compact, as the rest of the pane. */
+.project-pane .sources { display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+.project-pane .sources h3 { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin: 0; }
+.project-pane .sources p { margin: 0; }
+.project-pane .source-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.project-pane .source { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; }
+.project-pane .source.working .source-name { font-weight: 600; }
+.project-pane .source .muted { font-size: 12px; }
+.project-pane .sources button { font-size: 12px; padding: 1px 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; cursor: pointer; }
+.project-pane .sources select { font: inherit; font-size: 13px; }
+.project-pane .sources label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }

@@ -1,9 +1,31 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GraphSlice_Serialize, ProjectSummary_Serialize } from "./bindings";
 
 vi.mock("./bindings", () => ({
   commands: {
+    // The document-first window's commands (S160 to S164).
+    workingDocument: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
+    workingFiles: vi.fn(() => Promise.resolve({ status: "ok", data: { folder: "demo-folder", files: [], backups: 0 } })),
+    windowLayout: vi.fn(() => Promise.resolve({ status: "ok", data: { projectOpen: true, companionOpen: true, projectWidth: 268, companionWidth: 372 } })),
+    setWindowLayout: vi.fn((l: unknown) => Promise.resolve({ status: "ok", data: l })),
+    projectFolders: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    projectSources: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    changeFolder: vi.fn(),
+    addFolder: vi.fn(),
+    addDropped: vi.fn(),
+    pickFolder: vi.fn(() => Promise.resolve({ status: "ok", data: { path: "/Users/someone/demo-folder", name: "demo-folder" } })),
+    drawOn: vi.fn(),
+    drawOnWarning: vi.fn(),
+    chooseWorkingDocument: vi.fn(),
+    createWorkingDocument: vi.fn(),
+    openWorkingDocument: vi.fn(),
+    workingDocumentStamp: vi.fn(),
+    saveWorkingDocument: vi.fn(),
+    openWorkingInWord: vi.fn(),
+    setUnsaved: vi.fn(() => Promise.resolve(null)),
+    askUnsaved: vi.fn(),
+    closeAfterSave: vi.fn(),
     appInfo: vi.fn(),
     checkDataFolder: vi.fn(),
     listProjects: vi.fn(),
@@ -29,7 +51,11 @@ vi.mock("./bindings", () => ({
     ask: vi.fn(),
     cancelAsk: vi.fn(),
     lastAnswer: vi.fn(),
+  },  events: {
+    foldersDropped: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
+    saveThenClose: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
   },
+
   Channel: class {},
 }));
 
@@ -65,16 +91,19 @@ beforeEach(() => {
   vi.mocked(commands.lastAnswer).mockResolvedValue({ status: "ok", data: null });
 });
 
+/** Opens Demo, which has no Working Document, so its graph shows in the centre; what opens from it opens over
+ * the Companion pane. Both are searched as one. */
 async function choose() {
-  render(<App />);
+  const { container } = render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
-  return screen.getByRole("complementary", { name: "Side panel" });
+  await screen.findByRole("main", { name: "Document" });
+  return container.querySelector(".panes") as HTMLElement;
 }
 
 describe("the side panel over the core", () => {
-  it("asks the project to be chosen first", async () => {
+  it("opens on the start screen until a project is chosen", async () => {
     render(<App />);
-    expect(await screen.findByText("Choose a project to see its graph, Codex and settings.")).toBeTruthy();
+    expect(await screen.findByRole("main", { name: "Recent projects" })).toBeTruthy();
   });
 
   it("loads the project's graph and opens a connection's evidence at its span", async () => {
@@ -83,14 +112,14 @@ describe("the side panel over the core", () => {
       data: { title: "mail/director-14-march.eml", text: `From the Director. ${snippet}. Regards.`, pages: [] },
     });
     const side = await choose();
-    expect(commands.graphSlice).toHaveBeenCalledWith("p1", null, 200);
+    await waitFor(() => expect(commands.graphSlice).toHaveBeenCalledWith("p1", null, 200));
     fireEvent.click(await within(side).findByRole("button", { name: "The Director decided Opening postponed" }));
-    fireEvent.click(within(side).getByRole("button", { name: "doc-7, characters 19 to 66" }));
+    fireEvent.click(within(side).getByRole("button", { name: "doc-7, the cited passage" }));
     expect(commands.documentText).toHaveBeenCalledWith("p1", "doc-7");
     expect(await within(side).findByText("mail/director-14-march.eml")).toBeTruthy();
-    expect(within(side).getByText("Characters 19–66")).toBeTruthy();
+    expect(within(side).getByText("The cited passage, highlighted")).toBeTruthy();
     expect(side.querySelector("mark")?.textContent).toBe(snippet);
-    fireEvent.click(within(side).getByRole("button", { name: "Close" }));
+    fireEvent.click(within(side).getByRole("button", { name: "← Back to the chat" }));
     expect(within(side).getByRole("button", { name: "The Director decided Opening postponed" })).toBeTruthy();
   });
 
@@ -110,9 +139,9 @@ describe("the side panel over the core", () => {
     });
     const side = await choose();
     fireEvent.click(await within(side).findByRole("button", { name: "The Director decided Opening postponed" }));
-    fireEvent.click(within(side).getByRole("button", { name: "doc-7, characters 19 to 66" }));
+    fireEvent.click(within(side).getByRole("button", { name: "doc-7, the cited passage" }));
     expect((await within(side).findByRole("alert")).textContent).toContain("That document is no longer in the project.");
-    fireEvent.click(within(side).getByRole("button", { name: "Close" }));
+    fireEvent.click(within(side).getByRole("button", { name: "← Back to the chat" }));
     expect(within(side).queryByRole("alert")).toBeNull();
   });
 });
@@ -126,7 +155,7 @@ describe("a document opening", () => {
     vi.mocked(commands.documentText).mockReturnValue(new Promise(() => undefined));
     const side = await choose();
     fireEvent.click(await within(side).findByRole("button", { name: "The Director decided Opening postponed" }));
-    fireEvent.click(within(side).getByRole("button", { name: "mail/director-14-march.eml, characters 19 to 66" }));
+    fireEvent.click(within(side).getByRole("button", { name: "mail/director-14-march.eml, the cited passage" }));
     expect(within(side).getByRole("heading", { name: "mail/director-14-march.eml" })).toBeTruthy();
     expect(within(side).getByText("Opening the document…")).toBeTruthy();
   });
@@ -154,7 +183,7 @@ describe("the Codex over the core", () => {
       },
     });
     const side = await choose();
-    fireEvent.click(within(side).getByRole("tab", { name: "Codex" }));
+    fireEvent.click(within(side).getByRole("button", { name: "Codex" }));
     const entry = await within(side).findByRole("button", { name: "The Director" });
     expect(entry.closest("li")?.textContent).toContain("out of date");
     fireEvent.click(entry);
@@ -176,7 +205,7 @@ describe("the Codex over the core", () => {
       error: { problem: "codex/no-page", message: "There is no page at reference/gone.", nextStep: "Map the folder again." },
     });
     const side = await choose();
-    fireEvent.click(within(side).getByRole("tab", { name: "Codex" }));
+    fireEvent.click(within(side).getByRole("button", { name: "Codex" }));
     fireEvent.click(await within(side).findByRole("button", { name: "Gone" }));
     expect((await within(side).findByRole("alert")).textContent).toContain("There is no page at reference/gone.");
     expect(within(side).getByRole("button", { name: "Gone" })).toBeTruthy();

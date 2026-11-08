@@ -1,45 +1,86 @@
-import { useEffect, useState } from "react";
-import { commands, type AppInfo, type Checked, type CitationView, type Failure, type ProjectSummary } from "./bindings";
-import { CheckNotice } from "./views/CheckNotice";
-import { CountJob } from "./views/CountJob";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import {
+  commands,
+  type AppInfo,
+  type Checked,
+  type CitationView,
+  type Failure,
+  type FileView,
+  type LayoutView,
+  type ProjectSummary,
+  type WorkingDocumentView,
+} from "./bindings";
+import { EditorSettings } from "./views/EditorSettings";
 import { FailureNotice } from "./views/FailureNotice";
 import { Hosts } from "./views/Hosts";
 import { MapJob } from "./views/MapJob";
 import { NewProject } from "./views/NewProject";
+import { NoDocument } from "./views/NoDocument";
+import { Outline } from "./views/Outline";
+import { PaneBoundary } from "./views/PaneBoundary";
 import { ProjectChat } from "./views/ProjectChat";
 import { ProjectCodex } from "./views/ProjectCodex";
 import { ProjectDocument } from "./views/ProjectDocument";
 import { ProjectGraph } from "./views/ProjectGraph";
 import { ProjectModules } from "./views/ProjectModules";
 import { ProjectSettings } from "./views/ProjectSettings";
-import { SideTabs, type SideTab } from "./views/SideTabs";
-import { ProjectRail } from "./views/ProjectRail";
-import { Thread } from "./views/Thread";
+import { Resizer } from "./views/Resizer";
+import { Sheet } from "./views/Sheet";
+import { Sources } from "./views/Sources";
+import { StartScreen } from "./views/StartScreen";
+import { StatusBar } from "./views/StatusBar";
+import { Toolbar, type DocState } from "./views/Toolbar";
+import { WorkingFiles } from "./views/WorkingFiles";
+import type { WorkingEditorHandle, WorkingEditorState } from "./views/WorkingEditor";
 
 // The window draws what the core hands it and holds view state only (ADR 0044).
 
-// Projects and turns arrive with the Phase 2 commands; until then the rail and the thread are empty.
+// The Word editor and its 5 MB of script load only when a project with a Working Document opens.
+const WorkingEditor = lazy(() => import("./views/WorkingEditor"));
+
+/** The panes as they open the first time, before the core has said how the person left them. */
+const FIRST_LAYOUT: LayoutView = { projectOpen: true, companionOpen: true, projectWidth: 268, companionWidth: 372 };
+
+/** What the centre shows besides the Working Document: the map's graph or Codex, until closed. */
+type CentreView = "document" | "graph" | "codex";
+
+/** What is open over the Companion pane: a citation's passage, or a file chosen in the project pane, read only. */
+type Over = { citation: CitationView; file: boolean } | null;
+
+/**
+ * The document-first window (S164, ADR 0084): the Working Document in the centre, the project pane on the left,
+ * the Companion pane on the right, a toolbar above and a status bar below; with no project open, the start
+ * screen. Settings and a project's settings open in sheets.
+ */
 export function App() {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [dark, setDark] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
-  const [cited, setCited] = useState<CitationView | null>(null);
-  const [tab, setTab] = useState<SideTab>("graph");
+  const [over, setOver] = useState<Over>(null);
+  const [centre, setCentre] = useState<CentreView>("document");
   const [check, setCheck] = useState<{ status: "ok"; data: Checked } | { status: "error"; error: Failure } | null>(null);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [projectsFailure, setProjectsFailure] = useState<Failure | null>(null);
   const [making, setMaking] = useState(false);
-  // The project just made, whose folder starts mapping at once.
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
+  // The project just made, whose folders start mapping at once.
   const [fresh, setFresh] = useState<string | null>(null);
-  // Counts finished maps, so the project's graph and Codex load afresh after each.
+  // Counts finished maps, so the project's graph, Codex and files load afresh after each.
   const [maps, setMaps] = useState(0);
   // The project whose map is running, if any: the core does one thing at a time, so a module switch waits.
   const [mapping, setMapping] = useState<string | null>(null);
   // The question last asked in each project this session, since a reopened answer does not carry it.
   const [questions, setQuestions] = useState<Record<string, string>>({});
+  const [layout, setLayout] = useState<LayoutView>(FIRST_LAYOUT);
+  // The project's Working Document as the core names it; undefined while it is being read.
+  const [working, setWorking] = useState<WorkingDocumentView | null | undefined>(undefined);
+  const [cannotOpen, setCannotOpen] = useState<Failure | null>(null);
+  const [doc, setDoc] = useState<WorkingEditorState | null>(null);
+  const editor = useRef<WorkingEditorHandle>(null);
 
-  const loadProjects = () => {
+  const loadProjects = useCallback(() => {
     commands
       .listProjects()
       .then((r) => {
@@ -53,7 +94,7 @@ export function App() {
           nextStep: "Restart the app; if it keeps happening, report it.",
         }),
       );
-  };
+  }, []);
 
   useEffect(() => {
     loadProjects();
@@ -74,113 +115,292 @@ export function App() {
           },
         }),
       );
+    commands
+      .windowLayout()
+      .then((r) => r.status === "ok" && setLayout(r.data))
+      .catch(() => undefined);
+  }, [loadProjects]);
+
+  // Settings opens on ⌘, as in every Mac app.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey && e.key === ",") {
+        e.preventDefault();
+        setSettingsOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const ignore = () => undefined;
+  // The selected project's Working Document, read again whenever the project changes.
+  useEffect(() => {
+    setWorking(undefined);
+    setCannotOpen(null);
+    setDoc(null);
+    if (selected === null) return;
+    let live = true;
+    commands
+      .workingDocument(selected)
+      .then((r) => live && setWorking(r.status === "ok" ? r.data : null))
+      .catch(() => live && setWorking(null));
+    return () => {
+      live = false;
+    };
+  }, [selected]);
+
+  const keep = (next: LayoutView) => {
+    setLayout(next);
+    void commands
+      .setWindowLayout(next)
+      .then((r) => r.status === "ok" && setLayout(r.data))
+      .catch(() => undefined);
+  };
+
+  /** Leaves the open project, asking first about unsaved edits: Save, Don't save or Cancel (S163). */
+  const leaveTo = async (next: string | null) => {
+    if (doc?.unsaved) {
+      const r = await commands.askUnsaved(doc.name);
+      const answer = r.status === "ok" ? r.data : "cancel";
+      if (answer === "cancel") return;
+      if (answer === "save" && !(await editor.current?.save())) return;
+    }
+    setSelected(next);
+    setOver(null);
+    setCentre("document");
+  };
+
   const current = projects.find((p) => p.id === selected) ?? null;
+  const onEditorState = useCallback((s: WorkingEditorState) => setDoc(s), []);
+  const onCannotOpen = useCallback((f: Failure) => setCannotOpen(f), []);
+
+  const settings = settingsOpen ? (
+    <Sheet title="Settings" onClose={() => setSettingsOpen(false)}>
+      <section className="settings-section" aria-label="Appearance">
+        <h3>Appearance</h3>
+        <button type="button" className="toggle" aria-pressed={dark} onClick={() => setDark(!dark)}>
+          Dark theme
+        </button>
+      </section>
+      <EditorSettings />
+      <Hosts seen />
+      <p className="muted small">{info ? `Version ${info.version}` : null}</p>
+    </Sheet>
+  ) : null;
+
+  const newProject = making ? (
+    <Sheet title="New project" onClose={() => setMaking(false)}>
+      <NewProject
+        projects={projects}
+        onCreated={(p) => {
+          setMaking(false);
+          setFresh(p.id);
+          setSelected(p.id);
+          setOver(null);
+          setCentre("document");
+          loadProjects();
+        }}
+        onCancel={() => setMaking(false)}
+      />
+    </Sheet>
+  ) : null;
+
+  // The data folder's check shows only when it fails (S164).
+  const checkFailed = check?.status === "error" ? <FailureNotice failure={check.error} /> : null;
+  const described = failure ? (
+    <p role="alert" className="failure">
+      The app could not describe itself: {failure}
+    </p>
+  ) : null;
+
+  if (!current) {
+    return (
+      <div className="window" data-theme={dark ? "dark" : "light"}>
+        {checkFailed}
+        {described}
+        <StartScreen
+          projects={projects}
+          failure={projectsFailure}
+          onOpen={(id) => void leaveTo(id)}
+          onNew={() => setMaking(true)}
+          onSettings={() => setSettingsOpen(true)}
+        />
+        {newProject}
+        {settings}
+      </div>
+    );
+  }
+
+  const docState: DocState = working ? { name: doc?.name ?? working.name, unsaved: doc?.unsaved ?? false } : null;
+  const showEditor = working && centre === "document" && !cannotOpen;
   return (
     <div className="window" data-theme={dark ? "dark" : "light"}>
-      <nav className="rail" aria-label="Projects and chats">
-        <h1 className="brand">Causal Companion</h1>
-        {projectsFailure ? <FailureNotice failure={projectsFailure} /> : null}
-        <ProjectRail
-          projects={projects}
-          selectedId={selected}
-          onSelect={(id) => {
-            setSelected(id);
-            setCited(null);
-          }}
-        />
-        {making ? (
-          <NewProject
-            projects={projects}
-            onCreated={(p) => {
-              setMaking(false);
-              setFresh(p.id);
-              setSelected(p.id);
-              setCited(null);
-              loadProjects();
-            }}
-            onCancel={() => setMaking(false)}
-          />
-        ) : (
-          <button type="button" className="new-project-open" onClick={() => setMaking(true)}>
-            New project
-          </button>
-        )}
-        <footer className="rail-foot">
-          <button type="button" className="theme-toggle" aria-pressed={dark} onClick={() => setDark(!dark)}>
-            Dark theme
-          </button>
-          <span>{info ? `Version ${info.version}` : null}</span>
-        </footer>
-      </nav>
-      <main className="thread" aria-label="Chat">
-        {check?.status === "ok" ? <CheckNotice checked={check.data} /> : null}
-        {check?.status === "error" ? <FailureNotice failure={check.error} /> : null}
-        {current ? (
-          <header className="project-head" aria-label="Project">
-            <h2>{current.name}</h2>
-            {current.folder ? <p className="muted">{current.folder}</p> : null}
-            <MapJob
-              key={current.id}
-              project={current.id}
-              startNow={current.id === fresh}
-              onRunning={(running) => {
-                const id = current.id;
-                setMapping((m) => (running ? id : m === id ? null : m));
-              }}
-              onFinished={() => {
-                setFresh(null);
-                setMaps((n) => n + 1);
-                loadProjects();
-              }}
+      <Toolbar
+        project={current}
+        projects={projects}
+        doc={docState}
+        projectOpen={layout.projectOpen}
+        companionOpen={layout.companionOpen}
+        onSwitch={(id) => void leaveTo(id)}
+        onNew={() => setMaking(true)}
+        onProjectSettings={() => setProjectSettingsOpen(true)}
+        onCloseProject={() => void leaveTo(null)}
+        onToggleProject={() => keep({ ...layout, projectOpen: !layout.projectOpen })}
+        onToggleCompanion={() => keep({ ...layout, companionOpen: !layout.companionOpen })}
+        onOpenInWord={() => void commands.openWorkingInWord(current.id)}
+        onSettings={() => setSettingsOpen(true)}
+      />
+      {checkFailed}
+      {described}
+      <div className="panes">
+        {layout.projectOpen ? (
+          <aside className="project-pane" aria-label="Project" style={{ width: layout.projectWidth }}>
+            <PaneBoundary name="project pane">
+              <Sources key={current.id} project={current} projects={projects} />
+              {working !== undefined ? (
+                <WorkingFiles
+                  project={current.id}
+                  refresh={maps}
+                  onOpen={(f: FileView) =>
+                    f.doc
+                      ? setOver({ citation: { doc: f.doc, start: 0, end: 0, snippet: "", title: f.name }, file: true })
+                      : setOver(null)
+                  }
+                />
+              ) : null}
+              {showEditor ? <Outline items={doc?.outline ?? []} onChoose={(id) => editor.current?.scrollTo(id)} /> : null}
+              <section className="pane-section" aria-label="Map">
+                <h3 className="pane-heading">Map</h3>
+                <div className="form-buttons">
+                  <button type="button" aria-pressed={centre === "graph"} onClick={() => setCentre(centre === "graph" ? "document" : "graph")}>
+                    Graph
+                  </button>
+                  <button type="button" aria-pressed={centre === "codex"} onClick={() => setCentre(centre === "codex" ? "document" : "codex")}>
+                    Codex
+                  </button>
+                </div>
+              </section>
+            </PaneBoundary>
+            <Resizer
+              label="Resize the project pane"
+              width={layout.projectWidth}
+              side="left"
+              onResize={(w) => setLayout((l) => ({ ...l, projectWidth: w }))}
+              onDone={(w) => keep({ ...layout, projectWidth: w })}
             />
-            <ProjectModules key={current.id} project={current.id} mapping={mapping !== null} />
-          </header>
+          </aside>
         ) : null}
-        {current ? (
-          <ProjectChat
+        <main className="centre" aria-label="Document">
+          <PaneBoundary name="document">
+            {centre === "graph" ? (
+              <div className="centre-view">
+                <button type="button" className="centre-close" onClick={() => setCentre("document")}>
+                  Close the graph
+                </button>
+                <ProjectGraph key={`${current.id} ${maps}`} project={current.id} onOpenEvidence={(c) => setOver({ citation: c, file: false })} />
+              </div>
+            ) : centre === "codex" ? (
+              <div className="centre-view">
+                <button type="button" className="centre-close" onClick={() => setCentre("document")}>
+                  Close the Codex
+                </button>
+                <ProjectCodex key={`${current.id} ${maps}`} project={current.id} />
+              </div>
+            ) : working === undefined ? (
+              <p className="empty centre-empty">Opening the project…</p>
+            ) : showEditor ? (
+              <Suspense fallback={<p className="empty centre-empty">Opening the editor…</p>}>
+                <WorkingEditor
+                  key={current.id}
+                  ref={editor}
+                  project={current.id}
+                  dark={dark}
+                  onState={onEditorState}
+                  onCannotOpen={onCannotOpen}
+                />
+              </Suspense>
+            ) : (
+              <div className="centre-view">
+                <NoDocument
+                  project={current.id}
+                  problem={cannotOpen}
+                  onChosen={(d) => {
+                    if (d) {
+                      setWorking(d);
+                      setCannotOpen(null);
+                      loadProjects();
+                    }
+                  }}
+                />
+                {cannotOpen ? null : <ProjectGraph key={`${current.id} ${maps}`} project={current.id} onOpenEvidence={(c) => setOver({ citation: c, file: false })} />}
+              </div>
+            )}
+          </PaneBoundary>
+        </main>
+        {layout.companionOpen ? (
+          <aside className="companion-pane" aria-label="Companion" style={{ width: layout.companionWidth }}>
+            <Resizer
+              label="Resize the Companion pane"
+              width={layout.companionWidth}
+              side="right"
+              onResize={(w) => setLayout((l) => ({ ...l, companionWidth: w }))}
+              onDone={(w) => keep({ ...layout, companionWidth: w })}
+            />
+            <PaneBoundary name="Companion pane">
+              {over ? (
+                <div className="over">
+                  <button type="button" className="back" onClick={() => setOver(null)}>
+                    ← Back to the chat
+                  </button>
+                  <ProjectDocument project={current.id} citation={over.citation} onClose={() => setOver(null)} />
+                </div>
+              ) : null}
+              <div className="companion-chat" hidden={over !== null}>
+                <ProjectChat
+                  key={current.id}
+                  project={current.id}
+                  name={current.name}
+                  lastQuestion={questions[current.id] ?? null}
+                  onAsked={(q) => setQuestions((qs) => ({ ...qs, [current.id]: q }))}
+                  onOpenCitation={(c) => setOver({ citation: c, file: false })}
+                />
+              </div>
+            </PaneBoundary>
+          </aside>
+        ) : null}
+      </div>
+      <StatusBar
+        level={current.private ? "Private" : "Shared"}
+        jobs={
+          <MapJob
             key={current.id}
             project={current.id}
-            name={current.name}
-            lastQuestion={questions[current.id] ?? null}
-            onAsked={(q) => setQuestions((qs) => ({ ...qs, [current.id]: q }))}
-            onOpenCitation={setCited}
+            startNow={current.id === fresh}
+            onRunning={(running) => {
+              const id = current.id;
+              setMapping((m) => (running ? id : m === id ? null : m));
+            }}
+            onFinished={() => {
+              setFresh(null);
+              setMaps((n) => n + 1);
+              loadProjects();
+            }}
           />
-        ) : (
-          <Thread turns={[]} onOpenCitation={ignore} onAskAgainInFull={ignore} onApprove={ignore} onDeny={ignore} />
-        )}
-        {failure ? (
-          <p role="alert" className="failure">
-            The app could not describe itself: {failure}
-          </p>
-        ) : null}
-      </main>
-      <aside className="side" aria-label="Side panel">
-        {cited && current ? <ProjectDocument project={current.id} citation={cited} onClose={() => setCited(null)} /> : null}
-        {/* Kept while a document is open, so closing it comes back to the same view and selection. */}
-        <div className="side-views" hidden={cited !== null && current !== null}>
-          <SideTabs tab={tab} onTab={setTab} />
-          {tab === "graph" && current ? (
-            <ProjectGraph key={`${current.id} ${maps}`} project={current.id} onOpenEvidence={setCited} />
-          ) : null}
-          {(tab === "graph" || tab === "codex" || tab === "project") && !current ? (
-            <p className="empty side-empty">Choose a project to see its graph, Codex and settings.</p>
-          ) : null}
-          {tab === "project" && current ? (
-            <ProjectSettings
-              key={current.id}
-              project={current}
-              projects={projects}
-              onSaved={(p) => setProjects((all) => all.map((x) => (x.id === p.id ? p : x)))}
-            />
-          ) : null}
-          {tab === "codex" && current ? <ProjectCodex key={`${current.id} ${maps}`} project={current.id} /> : null}
-          {tab === "jobs" ? <CountJob /> : null}
-          {tab === "hosts" ? <Hosts seen={cited === null || current === null} /> : null}
-        </div>
-      </aside>
+        }
+      />
+      {newProject}
+      {settings}
+      {projectSettingsOpen ? (
+        <Sheet title={`${current.name}: settings`} onClose={() => setProjectSettingsOpen(false)}>
+          <ProjectSettings
+            key={current.id}
+            project={current}
+            projects={projects}
+            onSaved={(p) => setProjects((all) => all.map((x) => (x.id === p.id ? p : x)))}
+          />
+          <ProjectModules key={`m ${current.id}`} project={current.id} mapping={mapping !== null} />
+        </Sheet>
+      ) : null}
     </div>
   );
 }

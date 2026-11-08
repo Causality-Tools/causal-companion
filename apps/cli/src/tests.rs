@@ -728,7 +728,7 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
         "  resolve {\"name\":\"Helen Okafor\"}\n",
         "  neighbourhood {\"node\":\"N1\"}\n",
         "\nAnswer\n1. Helen Okafor decided the opening date. [1]\n2. The opening date was hers to set. [1]\n",
-        "\nSources\n[1] 01-exhibition-plan.md, characters ",
+        "\nSources\n[1] 01-exhibition-plan.md, under Who does what",
         ": \"holds delegated authority to set and change the opening date\"\n",
         "\nCaveats\n- Left out because nothing read backs it (it cited a source the run was never shown): The lens was damaged.\n",
         "\nVerified: each of the 2 claims cites a source the run was shown.\nWarnings\n- Claim 1 names Helen Okafor, but none of the sources it cites mentions that name.\n",

@@ -30,7 +30,7 @@ export function DocumentView({ title, text, start, end, place, onClose, onEdit }
       <header className="document-head">
         <div>
           <h2 className="document-title">{title}</h2>
-          <p className="document-span">{place ? `${place} · characters ${start}–${end}` : `Characters ${start}–${end}`}</p>
+          <p className="document-span">{start === end ? "Read only" : (place ?? "The cited passage, highlighted")}</p>
         </div>
         <div className="document-actions">
           {onEdit ? (
@@ -47,7 +47,7 @@ export function DocumentView({ title, text, start, end, place, onClose, onEdit }
         <p className="empty">Opening the document…</p>
       ) : !fits ? (
         <p role="alert" className="failure">
-          {`This span is not inside the document's text (${chars.length} characters). The document may have changed since it was cited.`}
+          {"The cited passage is no longer in the document as it was read. The document may have changed since it was cited."}
         </p>
       ) : (
         <p className="document-text">

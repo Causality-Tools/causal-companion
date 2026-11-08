@@ -339,6 +339,33 @@ async fn open_working_in_word(
         .map_err(|_| commands::not_opened_in_word(&path))
 }
 
+/// The Working Folder's files, for the project pane.
+#[tauri::command]
+#[specta::specta]
+async fn working_files(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::WorkingFilesView, Failure> {
+    commands::working_files(&core, project).await
+}
+
+/// The panes as the person last left them.
+#[tauri::command]
+#[specta::specta]
+async fn window_layout(core: tauri::State<'_, core::Core>) -> Result<cc_ipc::LayoutView, Failure> {
+    commands::window_layout(&core).await
+}
+
+/// Keeps the panes' state.
+#[tauri::command]
+#[specta::specta]
+async fn set_window_layout(
+    layout: cc_ipc::LayoutView,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::LayoutView, Failure> {
+    commands::set_window_layout(&core, layout).await
+}
+
 /// The window says which document has unsaved edits, or none: asked about before it closes or the app
 /// quits.
 #[tauri::command]
@@ -894,6 +921,9 @@ pub fn ipc() -> Builder<tauri::Wry> {
             set_unsaved,
             ask_unsaved,
             close_after_save,
+            working_files,
+            window_layout,
+            set_window_layout,
             draw_on_warning,
             draw_on,
             cache_settings,

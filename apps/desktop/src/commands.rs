@@ -147,12 +147,19 @@ fn summary(
                 private: p.private,
                 mapped_on: None,
                 unavailable: Some(why),
+                working_document: None,
+                edited: None,
             });
         }
     };
     let folder = cc_app::folder(&store).map_err(fail)?;
     let documents = cc_ingest::documents(&store).map_err(fail)?.len();
+    let working = cc_app::working::working_document(&store).map_err(fail)?;
     Ok(ProjectSummary {
+        edited: working
+            .as_ref()
+            .and_then(|d| cc_app::working::edited_words(&store, &d.path)),
+        working_document: working.map(|d| d.name()),
         id: p.id,
         name: p.name,
         folder: folder.map(|f| f.display().to_string()),
@@ -548,6 +555,70 @@ pub async fn ask_unsaved(
     name: String,
 ) -> Result<cc_ipc::UnsavedAnswer, Failure> {
     dialog(pickers, move |p| p.unsaved(&name)).await
+}
+
+/// The Working Folder's files for the project pane, and how many backups it holds (S164).
+pub async fn working_files(
+    core: &Core,
+    project: String,
+) -> Result<cc_ipc::WorkingFilesView, Failure> {
+    core.read(move |reader| {
+        let store = reader.open_project(&project).map_err(fail)?;
+        let (folder, files, backups) = cc_app::working::files_in(&store).map_err(fail)?;
+        Ok(cc_ipc::WorkingFilesView {
+            folder: crate::pickers::name_of(&folder),
+            files: files
+                .into_iter()
+                .map(|f| cc_ipc::FileView {
+                    name: f.path.rsplit('/').next().unwrap_or(&f.path).to_string(),
+                    depth: u32::try_from(f.depth).unwrap_or(0),
+                    folder: f.folder,
+                    doc: f.doc,
+                    working: f.working,
+                    path: f.path,
+                })
+                .collect(),
+            backups: u32::try_from(backups).unwrap_or(u32::MAX),
+        })
+    })
+    .await
+}
+
+const LAYOUT: &str = "window.layout";
+
+/// The panes as the person last left them; both open, at their usual widths, until changed (S164).
+pub async fn window_layout(core: &Core) -> Result<cc_ipc::LayoutView, Failure> {
+    core.read(|reader| {
+        let kept = reader.person().setting(LAYOUT).map_err(fail)?;
+        Ok(kept
+            .and_then(|k| serde_json::from_str(&k).ok())
+            .unwrap_or(cc_ipc::LayoutView {
+                project_open: true,
+                companion_open: true,
+                project_width: 268,
+                companion_width: 372,
+            }))
+    })
+    .await
+}
+
+/// Keeps the panes' state, each width held between 200 and 640 pixels.
+pub async fn set_window_layout(
+    core: &Core,
+    layout: cc_ipc::LayoutView,
+) -> Result<cc_ipc::LayoutView, Failure> {
+    core.read(move |reader| {
+        let held = cc_ipc::LayoutView {
+            project_width: layout.project_width.clamp(200, 640),
+            companion_width: layout.companion_width.clamp(200, 640),
+            ..layout
+        };
+        let words = serde_json::to_string(&held)
+            .map_err(|e| fail(CommandError::FileUnwritten(e.to_string())))?;
+        reader.person().set_setting(LAYOUT, &words).map_err(fail)?;
+        Ok(held)
+    })
+    .await
 }
 
 /// Clears the Working Document; the file is left as it is.

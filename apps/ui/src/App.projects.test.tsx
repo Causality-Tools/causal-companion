@@ -6,6 +6,27 @@ const channels: { onmessage: (f: JobFrame) => void }[] = [];
 
 vi.mock("./bindings", () => ({
   commands: {
+    // The document-first window's commands (S160 to S164).
+    workingDocument: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
+    workingFiles: vi.fn(() => Promise.resolve({ status: "ok", data: { folder: "demo-folder", files: [], backups: 0 } })),
+    windowLayout: vi.fn(() => Promise.resolve({ status: "ok", data: { projectOpen: true, companionOpen: true, projectWidth: 268, companionWidth: 372 } })),
+    setWindowLayout: vi.fn((l: unknown) => Promise.resolve({ status: "ok", data: l })),
+    projectFolders: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    projectSources: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    changeFolder: vi.fn(),
+    addFolder: vi.fn(),
+    addDropped: vi.fn(),
+    drawOn: vi.fn(),
+    drawOnWarning: vi.fn(),
+    chooseWorkingDocument: vi.fn(),
+    createWorkingDocument: vi.fn(),
+    openWorkingDocument: vi.fn(),
+    workingDocumentStamp: vi.fn(),
+    saveWorkingDocument: vi.fn(),
+    openWorkingInWord: vi.fn(),
+    setUnsaved: vi.fn(() => Promise.resolve(null)),
+    askUnsaved: vi.fn(),
+    closeAfterSave: vi.fn(),
     appInfo: vi.fn(),
     checkDataFolder: vi.fn(),
     listProjects: vi.fn(),
@@ -32,7 +53,11 @@ vi.mock("./bindings", () => ({
     ask: vi.fn(),
     cancelAsk: vi.fn(),
     lastAnswer: vi.fn(),
+  },  events: {
+    foldersDropped: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
+    saveThenClose: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
   },
+
   Channel: class {
     onmessage: (f: JobFrame) => void = () => {};
     constructor() {
@@ -69,7 +94,7 @@ describe("projects in the window", () => {
       error: { problem: "store/locked", message: "Another app holds this project.", nextStep: "Close it and try again." },
     });
     render(<App />);
-    const rail = screen.getByRole("navigation", { name: "Projects and chats" });
+    const rail = screen.getByRole("main", { name: "Recent projects" });
     expect((await within(rail).findByRole("alert")).textContent).toBe("Another app holds this project.Close it and try again.");
   });
 
@@ -78,7 +103,7 @@ describe("projects in the window", () => {
     vi.mocked(commands.newProject).mockResolvedValue({ status: "ok", data: demo });
     vi.mocked(commands.mapProject).mockResolvedValue(3);
     render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: "New project" }));
+    fireEvent.click(await screen.findByRole("button", { name: "New project…" }));
     const form = screen.getByRole("form", { name: "New project" });
     expect(within(form).queryByRole("textbox", { name: /folder/i })).toBeNull();
     expect((within(form).getByRole("button", { name: "Make the project" }) as HTMLButtonElement).disabled).toBe(true);
@@ -88,9 +113,9 @@ describe("projects in the window", () => {
     fireEvent.submit(form);
     expect(commands.newProject).toHaveBeenCalledWith("Demo", "/Users/someone/demo-folder", false, []);
     expect(within(form).getByText(/^Shared, as every project is unless you make it Private/)).toBeTruthy();
-    const head = await screen.findByRole("banner", { name: "Project" });
-    expect(within(head).getByRole("heading", { name: "Demo" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Demo/ }).getAttribute("aria-current")).toBe("true");
+    const toolbar = await screen.findByRole("banner", { name: "Toolbar" });
+    expect(within(toolbar).getByRole("button", { name: "Demo ▾" })).toBeTruthy();
+    const head = screen.getByRole("contentinfo", { name: "Status" });
     expect(screen.queryByRole("form", { name: "New project" })).toBeNull();
     // The map starts in an effect once the project's view is drawn: wait for it, never assume it ran.
     await waitFor(() => expect(commands.mapProject).toHaveBeenCalledTimes(1));
@@ -105,7 +130,7 @@ describe("projects in the window", () => {
     vi.mocked(commands.newProject).mockResolvedValue({ status: "ok", data: { ...demo, private: true } });
     vi.mocked(commands.mapProject).mockResolvedValue(3);
     render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: "New project" }));
+    fireEvent.click(await screen.findByRole("button", { name: "New project…" }));
     const form = screen.getByRole("form", { name: "New project" });
     fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Demo" } });
     fireEvent.click(within(form).getByRole("button", { name: "Choose a folder…" }));
@@ -129,7 +154,7 @@ describe("projects in the window", () => {
       error: { problem: "app/no-folder", message: "There is no folder at /nowhere.", nextStep: "Check the path and try again." },
     });
     render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: "New project" }));
+    fireEvent.click(await screen.findByRole("button", { name: "New project…" }));
     const form = screen.getByRole("form", { name: "New project" });
     fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Lost" } });
     fireEvent.click(within(form).getByRole("button", { name: "Choose a folder…" }));
@@ -158,7 +183,7 @@ describe("projects in the window", () => {
         notes: ["scan.pdf: no text could be read; it may be a scan."],
       }),
     );
-    const head = screen.getByRole("banner", { name: "Project" });
+    const head = screen.getByRole("contentinfo", { name: "Status" });
     expect(within(head).getByRole("status").textContent).toBe("Mapped Demo: 13 files seen, 12 read. It finished before it could be stopped.");
     expect(within(screen.getByRole("list", { name: "Notes" })).getByText("scan.pdf: no text could be read; it may be a scan.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Map it again" })).toBeTruthy();
@@ -177,7 +202,10 @@ describe("projects in the window", () => {
     vi.mocked(commands.mapProject).mockResolvedValue(5);
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
-    const head = screen.getByRole("banner", { name: "Project" });
+    fireEvent.click(await screen.findByRole("button", { name: "Demo ▾" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Project settings…" }));
+    const head = screen.getByRole("dialog", { name: "Demo: settings" });
+    const status = screen.getByRole("contentinfo", { name: "Status" });
     expect(await within(head).findByText("Modules: none on")).toBeTruthy();
     expect(commands.projectModules).toHaveBeenCalledWith("p1");
     const box = within(head).getByRole("checkbox", { name: "An organisation's own knowledge" });
@@ -188,7 +216,7 @@ describe("projects in the window", () => {
     );
     expect(within(head).getByText("Modules: 1 on")).toBeTruthy();
 
-    fireEvent.click(within(head).getByRole("button", { name: "Map this folder" }));
+    fireEvent.click(within(status).getByRole("button", { name: "Map this folder" }));
     const channel = channels[channels.length - 1];
     act(() => channel.onmessage({ kind: "started", job: 5, words: "mapping Demo", total: 13 }));
     expect((within(head).getByRole("checkbox", { name: "An organisation's own knowledge" }) as HTMLInputElement).disabled).toBe(true);

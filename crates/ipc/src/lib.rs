@@ -293,6 +293,51 @@ pub struct ProjectSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub unavailable: Option<String>,
+    /// Its Working Document's file name, when it has one (S164).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub working_document: Option<String>,
+    /// When its Working Document was last edited, as "today" or "3 Nov 2026".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub edited: Option<String>,
+}
+
+/// One file in the Working Folder, as the project pane lists it (S164).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FileView {
+    pub name: String,
+    /// Its path in the Working Folder, folders joined by `/`.
+    pub path: String,
+    /// How deep it sits: 0 at the top of the Working Folder.
+    pub depth: u32,
+    pub folder: bool,
+    /// The project's id for it once it is mapped, to open it read only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub doc: Option<String>,
+    /// It is the Working Document.
+    pub working: bool,
+}
+
+/// The Working Folder's files, and how many backups sit in its Backups folders.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkingFilesView {
+    pub folder: String,
+    pub files: Vec<FileView>,
+    pub backups: u32,
+}
+
+/// The window's panes as the person left them: each open or not, and its width in pixels (S164).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LayoutView {
+    pub project_open: bool,
+    pub companion_open: bool,
+    pub project_width: u32,
+    pub companion_width: u32,
 }
 
 /// A model host and what it was measured to hold.

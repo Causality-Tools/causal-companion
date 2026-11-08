@@ -1322,3 +1322,67 @@ async fn the_working_document_opens_with_its_stamp_saves_into_itself_and_a_chang
         vec!["Save changes to Response.docx?".to_string()]
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_project_pane_lists_the_working_folders_files_and_the_layout_is_kept() {
+    use crate::pickers::testing::FakePickers;
+    let (t, core) = core("cmd-files");
+    let folder = demo_in(&t, "reply");
+    std::fs::create_dir_all(Path::new(&folder).join("drafts")).expect("dir");
+    std::fs::write(Path::new(&folder).join("drafts/notes.md"), "Notes.").expect("write");
+    std::fs::write(Path::new(&folder).join("~$t-out-handover.docx"), "owner").expect("write");
+    let p = new_project(&core, "Reply".into(), folder.clone())
+        .await
+        .expect("made");
+    create_working_document(
+        &core,
+        Arc::new(FakePickers::default()),
+        p.id.clone(),
+        "Harbour response".into(),
+        false,
+    )
+    .await
+    .expect("made");
+    let files = working_files(&core, p.id.clone()).await.expect("files");
+    assert_eq!(files.folder, "reply");
+    assert_eq!(files.files[0].name, "drafts", "folders first");
+    assert!(files.files[0].folder);
+    assert_eq!(
+        (files.files[1].path.as_str(), files.files[1].depth),
+        ("drafts/notes.md", 1)
+    );
+    assert!(
+        !files.files.iter().any(|f| f.name.starts_with("~$")),
+        "Word's owner files left out"
+    );
+    let doc = files
+        .files
+        .iter()
+        .find(|f| f.name == "Harbour response.docx")
+        .expect("listed");
+    assert!(doc.working);
+    assert_eq!(doc.doc, None, "not mapped yet");
+
+    let listed = list_projects(&core).await.expect("list");
+    assert_eq!(
+        listed[0].working_document.as_deref(),
+        Some("Harbour response.docx")
+    );
+    assert_eq!(listed[0].edited.as_deref(), Some("today"));
+
+    let first = window_layout(&core).await.expect("layout");
+    assert!(first.project_open && first.companion_open);
+    let kept = set_window_layout(
+        &core,
+        cc_ipc::LayoutView {
+            project_open: false,
+            companion_open: true,
+            project_width: 90,
+            companion_width: 420,
+        },
+    )
+    .await
+    .expect("kept");
+    assert_eq!(kept.project_width, 200, "held to its least");
+    assert_eq!(window_layout(&core).await.expect("layout"), kept);
+}

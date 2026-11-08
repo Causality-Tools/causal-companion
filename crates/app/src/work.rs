@@ -318,9 +318,15 @@ pub(crate) fn place_citations(
                 .ok()
                 .flatten()
         });
-        c.place = parsed
-            .as_ref()
-            .and_then(|p| cc_ingest::place(p, c.start, c.end));
+        // A page or a cell where the document has them, else the section the passage sits under, so a
+        // place is never named by characters (S164).
+        c.place = parsed.as_ref().and_then(|p| {
+            cc_ingest::place(p, c.start, c.end).or_else(|| {
+                cc_ingest::Headings::of(&p.text)
+                    .path_at(c.start)
+                    .and_then(|path| path.rsplit(" > ").next().map(|h| format!("under {h}")))
+            })
+        });
     }
 }
 

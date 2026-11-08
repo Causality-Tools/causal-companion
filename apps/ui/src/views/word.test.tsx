@@ -26,6 +26,7 @@ vi.mock("../bindings", () => ({
 import { commands } from "../bindings";
 import WordEditor, { claimWords } from "./WordEditor";
 import { ProjectDocument } from "./ProjectDocument";
+import { EditorSettings } from "./EditorSettings";
 
 const c = commands as unknown as Record<string, ReturnType<typeof vi.fn>>;
 
@@ -86,9 +87,9 @@ describe("the Word editor in the side panel (S090)", () => {
     await waitFor(() => expect(c.openInWord).toHaveBeenCalledWith("p1", "d1"));
   });
 
-  it("changes a setting through the core, which reloads the window", async () => {
+  it("changes a setting through the core, in Settings, which reloads the window", async () => {
     c.setEditorSettings.mockResolvedValue({ status: "ok", data: { pictures: true, harfbuzz: true } });
-    render(<WordEditor project="p1" doc="d1" title="answer.docx" onClose={() => {}} />);
+    render(<EditorSettings />);
     const shaping = await screen.findByLabelText(/Shape text with HarfBuzz/);
     expect((screen.getByLabelText(/Show pictures/) as HTMLInputElement).checked).toBe(true);
     expect((shaping as HTMLInputElement).checked).toBe(false);

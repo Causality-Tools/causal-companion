@@ -11,7 +11,7 @@ describe("a cited document", () => {
   it("shows its text with the span marked, counting characters as the core does", () => {
     render(<DocumentView title="Note, May.txt" text={text} start={17} end={48} onClose={vi.fn()} />);
     expect(screen.getByText("Note, May.txt")).toBeTruthy();
-    expect(screen.getByText("Characters 17–48")).toBeTruthy();
+    expect(screen.getByText("The cited passage, highlighted")).toBeTruthy();
     const mark = document.querySelector("mark");
     expect(mark?.textContent).toBe("Then the opening moved to June.");
     expect(screen.getByRole("region", { name: "Document: Note, May.txt" }).textContent).toContain("Le café 𝄞 ferma. ");
@@ -19,9 +19,9 @@ describe("a cited document", () => {
 
   it("names where the cited span is, as the core names it: a page or a cell", () => {
     render(<DocumentView title="Terms.pdf" text={text} start={26} end={48} place="page 2" onClose={vi.fn()} />);
-    expect(screen.getByText("page 2 · characters 26–48")).toBeTruthy();
+    expect(screen.getByText("page 2")).toBeTruthy();
     render(<DocumentView title="Costs.xlsx" text={text} start={26} end={48} place="'Cost model'!C5" onClose={vi.fn()} />);
-    expect(screen.getByText("'Cost model'!C5 · characters 26–48")).toBeTruthy();
+    expect(screen.getByText("'Cost model'!C5")).toBeTruthy();
   });
 
   it("closes on the person's word", () => {
@@ -39,7 +39,7 @@ describe("a cited document", () => {
   it("says so when the span is not inside the text, never marking the wrong words", () => {
     render(<DocumentView title="Note, May.txt" text="café" start={2} end={9} onClose={vi.fn()} />);
     expect(screen.getByRole("alert").textContent).toBe(
-      "This span is not inside the document's text (4 characters). The document may have changed since it was cited.",
+      "The cited passage is no longer in the document as it was read. The document may have changed since it was cited.",
     );
     expect(document.querySelector("mark")).toBeNull();
   });
@@ -47,7 +47,7 @@ describe("a cited document", () => {
   it("opens from a source in How this answer was made", () => {
     const onOpen = vi.fn();
     render(<HowMade answer={verifiedAnswer} frames={[]} onOpenCitation={onOpen} onAskAgainInFull={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "[2] Email from the Director, 14 March.eml, characters 88 to 141" }));
+    fireEvent.click(screen.getByRole("button", { name: "[2] Email from the Director, 14 March.eml, the cited passage" }));
     expect(onOpen).toHaveBeenCalledWith(verifiedAnswer.claims[1].citations[0]);
   });
 });

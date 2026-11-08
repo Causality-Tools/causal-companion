@@ -1,60 +1,142 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { forwardRef, useEffect, useImperativeHandle } from "react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ProjectSummary_Serialize } from "./bindings";
 
 vi.mock("./bindings", () => ({
-  commands: { appInfo: vi.fn(), checkDataFolder: vi.fn(), listProjects: vi.fn(), startCount: vi.fn(), cancelJob: vi.fn() },
+  commands: {
+    appInfo: vi.fn(),
+    checkDataFolder: vi.fn(),
+    listProjects: vi.fn(),
+    startCount: vi.fn(),
+    cancelJob: vi.fn(),
+    mapProject: vi.fn(),
+    workingDocument: vi.fn(),
+    workingFiles: vi.fn(),
+    windowLayout: vi.fn(),
+    setWindowLayout: vi.fn((l: unknown) => Promise.resolve({ status: "ok", data: l })),
+    projectFolders: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    projectSources: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    graphSlice: vi.fn(() => Promise.resolve({ status: "ok", data: { nodes: [], edges: [] } })),
+    codexTree: vi.fn(() => Promise.resolve({ status: "ok", data: { folders: [] } })),
+    lastAnswer: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
+    documentText: vi.fn(),
+    listHosts: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    hostStates: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    cacheSettings: vi.fn(() => Promise.resolve({ status: "ok", data: { lifeDays: 60, replies: 0, words: "0 replies · 0.0 MB" } })),
+    editorSettings: vi.fn(() => Promise.resolve({ status: "ok", data: { pictures: true, harfbuzz: false } })),
+    setEditorSettings: vi.fn(),
+    chooseWorkingDocument: vi.fn(),
+    createWorkingDocument: vi.fn(),
+    openWorkingInWord: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
+    askUnsaved: vi.fn(),
+    setUnsaved: vi.fn(() => Promise.resolve(null)),
+  },
+  events: {
+    foldersDropped: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
+    saveThenClose: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
+  },
   Channel: class {},
+}));
+
+// eigenpal's editor cannot run in jsdom: a stand-in Working Document with an outline, unsaved on demand.
+const scrolled: string[] = [];
+let dirty: (() => void) | null = null;
+const saves = vi.fn(() => Promise.resolve(true));
+vi.mock("./views/WorkingEditor", () => ({
+  default: forwardRef(function Stub(
+    props: { onState?: (s: unknown) => void },
+    ref: React.Ref<{ save: () => Promise<boolean>; scrollTo: (id: string) => void }>,
+  ) {
+    useImperativeHandle(ref, () => ({ save: saves, scrollTo: (id: string) => void scrolled.push(id) }));
+    const outline = [
+      { text: "2 Requirements", level: 1, blockId: "b2" },
+      { text: "2.1 Security", level: 2, blockId: "b21" },
+    ];
+    useEffect(() => {
+      props.onState?.({ name: "Harbour response.docx", unsaved: false, outline });
+      dirty = () => props.onState?.({ name: "Harbour response.docx", unsaved: true, outline });
+    }, []);
+    return <section aria-label="Working Document: Harbour response.docx">the document</section>;
+  }),
 }));
 
 import { commands } from "./bindings";
 import { App } from "./App";
 
-describe("the window", () => {
-  beforeEach(() => {
-    vi.mocked(commands.listProjects).mockResolvedValue({ status: "ok", data: [] });
-    vi.mocked(commands.checkDataFolder).mockResolvedValue({ status: "ok", data: { what: "The data folder can be written to: /data" } });
-  });
+const demo: ProjectSummary_Serialize = {
+  id: "p1",
+  name: "Demo",
+  folder: "/samples/demo-folder",
+  documents: 13,
+  mapped: true,
+  private: false,
+  workingDocument: "Harbour response.docx",
+  edited: "today",
+};
+const other: ProjectSummary_Serialize = { id: "p2", name: "Company", folder: "/company", documents: 412, mapped: true, private: true, mappedOn: "2 Nov 2026" };
 
-  it("opens on its three regions with no projects yet", async () => {
-    vi.mocked(commands.appInfo).mockResolvedValue({ name: "Causal Companion", version: "0.1.0" });
-    vi.mocked(commands.checkDataFolder).mockResolvedValue({ status: "ok", data: { what: "The data folder can be written to: /data" } });
+beforeEach(() => {
+  vi.clearAllMocks();
+  scrolled.length = 0;
+  dirty = null;
+  vi.mocked(commands.appInfo).mockResolvedValue({ name: "Causal Companion", version: "0.1.0" });
+  vi.mocked(commands.listProjects).mockResolvedValue({ status: "ok", data: [demo, other] });
+  vi.mocked(commands.checkDataFolder).mockResolvedValue({ status: "ok", data: { what: "The data folder can be written to: /data" } });
+  vi.mocked(commands.windowLayout).mockResolvedValue({
+    status: "ok",
+    data: { projectOpen: true, companionOpen: true, projectWidth: 300, companionWidth: 360 },
+  });
+  vi.mocked(commands.workingDocument).mockImplementation((p: string) =>
+    Promise.resolve({ status: "ok", data: p === "p1" ? { path: "/samples/demo-folder/Harbour response.docx", name: "Harbour response.docx" } : null }),
+  );
+  vi.mocked(commands.workingFiles).mockResolvedValue({
+    status: "ok",
+    data: {
+      folder: "demo-folder",
+      files: [
+        { name: "01-exhibition-plan.md", path: "01-exhibition-plan.md", depth: 0, folder: false, doc: "d1", working: false },
+        { name: "Harbour response.docx", path: "Harbour response.docx", depth: 0, folder: false, working: true },
+      ],
+      backups: 1,
+    },
+  });
+});
+
+async function openDemo() {
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /^Demo/ }));
+  return await screen.findByRole("banner", { name: "Toolbar" });
+}
+
+describe("the start screen (S164)", () => {
+  it("shows the recent projects, each with its Working Document and when it was edited, and New project", async () => {
     render(<App />);
-    expect(screen.getByText("No projects yet")).toBeTruthy();
-    expect(screen.getByRole("navigation", { name: "Projects and chats" })).toBeTruthy();
-    expect(screen.getByRole("main", { name: "Chat" })).toBeTruthy();
-    expect(screen.getByRole("complementary", { name: "Side panel" })).toBeTruthy();
-    expect(await screen.findByText("Version 0.1.0")).toBeTruthy();
+    const recent = await screen.findByRole("main", { name: "Recent projects" });
+    const card = await within(recent).findByRole("button", { name: /^Demo/ });
+    expect(card.textContent).toContain("Working Document: Harbour response.docx");
+    expect(card.textContent).toContain("edited today");
+    expect(within(recent).getByRole("button", { name: /^Company/ }).textContent).toContain("No Working Document");
+    expect(within(recent).getByRole("button", { name: "+ New project…" })).toBeTruthy();
+    expect(screen.queryByRole("banner", { name: "Toolbar" })).toBeNull();
   });
 
-  it("opens light and turns dark on the person's toggle", async () => {
-    vi.mocked(commands.appInfo).mockResolvedValue({ name: "Causal Companion", version: "0.1.0" });
-    const { container } = render(<App />);
-    const window = container.querySelector(".window");
-    expect(window?.getAttribute("data-theme")).toBe("light");
-    fireEvent.click(screen.getByRole("button", { name: "Dark theme" }));
-    expect(window?.getAttribute("data-theme")).toBe("dark");
-    expect(await screen.findByText("Version 0.1.0")).toBeTruthy();
-  });
-
-  it("says so when the core cannot describe the app", async () => {
-    vi.mocked(commands.appInfo).mockRejectedValue("the core is not answering");
-    vi.mocked(commands.checkDataFolder).mockResolvedValue({ status: "ok", data: { what: "The data folder can be written to: /data" } });
+  it("says there are none yet, and why the projects could not be listed", async () => {
+    vi.mocked(commands.listProjects).mockResolvedValue({
+      status: "error",
+      error: { problem: "keychain/missing", message: "This computer can't unlock your data: its key is missing from the keychain.", nextStep: "Use your recovery code." },
+    });
     render(<App />);
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("The app could not describe itself: the core is not answering");
+    expect(alert.textContent).toContain("This computer can't unlock your data");
+    expect(alert.textContent).toContain("Use your recovery code.");
   });
 
-  it("shows calmly that the data folder was checked", async () => {
-    vi.mocked(commands.appInfo).mockResolvedValue({ name: "Causal Companion", version: "0.1.0" });
-    vi.mocked(commands.checkDataFolder).mockResolvedValue({ status: "ok", data: { what: "The data folder can be written to: /data" } });
-    render(<App />);
-    const status = await screen.findByRole("status");
-    expect(status.textContent).toBe("Checked. The data folder can be written to: /data");
-    expect(screen.queryByRole("alert")).toBeNull();
-  });
-
-  it("shows the data folder's failure where it happened, with what to do", async () => {
-    vi.mocked(commands.appInfo).mockResolvedValue({ name: "Causal Companion", version: "0.1.0" });
+  it("shows the data folder's check only when it fails", async () => {
+    const { unmount } = render(<App />);
+    await screen.findByRole("button", { name: /^Demo/ });
+    expect(screen.queryByText(/The data folder can be written to/)).toBeNull();
+    unmount();
     vi.mocked(commands.checkDataFolder).mockResolvedValue({
       status: "error",
       error: {
@@ -66,38 +148,124 @@ describe("the window", () => {
     render(<App />);
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("The app can't write to its data folder, /data (permission denied).");
-    expect(alert.textContent).toContain("Check the disk has space and that you can write to that folder, then restart the app.");
     expect(alert.textContent).not.toContain("desktop/data-folder-not-writable");
   });
 
-  it("runs the test job from the side panel's Jobs tab", async () => {
-    vi.mocked(commands.appInfo).mockResolvedValue({ name: "Causal Companion", version: "0.1.0" });
+  it("says so when the core cannot describe the app", async () => {
+    vi.mocked(commands.appInfo).mockRejectedValue("the core is not answering");
     render(<App />);
-    fireEvent.click(screen.getByRole("tab", { name: "Jobs" }));
-    expect(screen.getByRole("button", { name: "Run a test job" })).toBeTruthy();
-    expect(await screen.findByText("Version 0.1.0")).toBeTruthy();
+    expect((await screen.findByRole("alert")).textContent).toContain("The app could not describe itself: the core is not answering");
+  });
+});
+
+describe("the document-first window (S164)", () => {
+  it("puts the Working Document in the centre, the project pane on the left and the Companion pane on the right", async () => {
+    const toolbar = await openDemo();
+    expect(within(toolbar).getByRole("button", { name: "Demo ▾" })).toBeTruthy();
+    expect(await within(toolbar).findByText("Harbour response.docx")).toBeTruthy();
+    expect(within(toolbar).getByText("Saved")).toBeTruthy();
+    expect(within(toolbar).getByRole("button", { name: "Open in Word" })).toBeTruthy();
+    const centre = screen.getByRole("main", { name: "Document" });
+    expect(await within(centre).findByRole("region", { name: "Working Document: Harbour response.docx" })).toBeTruthy();
+    const project = screen.getByRole("complementary", { name: "Project" });
+    expect(within(project).getByRole("region", { name: "Sources" })).toBeTruthy();
+    expect(await within(project).findByText("01-exhibition-plan.md")).toBeTruthy();
+    expect(within(project).getByText("Backups (1)")).toBeTruthy();
+    expect(within(project).getByRole("button", { name: "Graph" })).toBeTruthy();
+    expect(screen.getByRole("complementary", { name: "Companion" })).toBeTruthy();
+    const status = screen.getByRole("contentinfo", { name: "Status" });
+    expect(within(status).getByText("Shared")).toBeTruthy();
+    expect(within(status).getByRole("button", { name: "Map this folder" })).toBeTruthy();
+    expect(screen.queryByRole("tab")).toBeNull();
   });
 
-  it("lists the core's projects in the rail", async () => {
-    vi.mocked(commands.appInfo).mockResolvedValue({ name: "Causal Companion", version: "0.1.0" });
-    vi.mocked(commands.listProjects).mockResolvedValue({
-      status: "ok",
-      data: [{ id: "p1", name: "Demo", folder: "/samples/demo-folder", documents: 13, mapped: true, private: false }],
-    });
-    render(<App />);
-    expect(await screen.findByText("Demo")).toBeTruthy();
-    expect(screen.queryByText("No projects yet")).toBeNull();
+  it("says Unsaved changes in the toolbar, and choosing a heading in the outline scrolls the editor to it", async () => {
+    const toolbar = await openDemo();
+    await screen.findByRole("region", { name: "Working Document: Harbour response.docx" });
+    act(() => dirty?.());
+    expect(within(toolbar).getByText("Unsaved changes")).toBeTruthy();
+    const outline = screen.getByRole("region", { name: "Outline" });
+    fireEvent.click(within(outline).getByRole("button", { name: "2.1 Security" }));
+    expect(scrolled).toEqual(["b21"]);
   });
 
-  it("says why the projects could not be listed, in the rail", async () => {
-    vi.mocked(commands.appInfo).mockResolvedValue({ name: "Causal Companion", version: "0.1.0" });
-    vi.mocked(commands.listProjects).mockResolvedValue({
-      status: "error",
-      error: { problem: "keychain/missing", message: "This computer can't unlock your data: its key is missing from the keychain.", nextStep: "Use your recovery code." },
-    });
+  it("collapses each pane from the toolbar and keeps the layout through the core", async () => {
+    const toolbar = await openDemo();
+    await waitFor(() => expect((screen.getByRole("complementary", { name: "Project" }) as HTMLElement).style.width).toBe("300px"));
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Project" }));
+    expect(screen.queryByRole("complementary", { name: "Project" })).toBeNull();
+    expect(commands.setWindowLayout).toHaveBeenLastCalledWith({ projectOpen: false, companionOpen: true, projectWidth: 300, companionWidth: 360 });
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Companion" }));
+    expect(screen.queryByRole("complementary", { name: "Companion" })).toBeNull();
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Project" }));
+    const pane = await screen.findByRole("complementary", { name: "Project" });
+    fireEvent.keyDown(within(pane).getByRole("separator", { name: "Resize the project pane" }), { key: "ArrowRight" });
+    await waitFor(() => expect(commands.setWindowLayout).toHaveBeenLastCalledWith(expect.objectContaining({ projectWidth: 316 })));
+  });
+
+  it("opens a file chosen in the project pane read only over the Companion pane, and comes back to the chat", async () => {
+    vi.mocked(commands.documentText).mockResolvedValue({ status: "ok", data: { title: "01-exhibition-plan.md", text: "Lanterns of the Estuary.", pages: [] } });
+    await openDemo();
+    fireEvent.click(await screen.findByRole("button", { name: "01-exhibition-plan.md" }));
+    const companion = screen.getByRole("complementary", { name: "Companion" });
+    expect(await within(companion).findByText("Read only")).toBeTruthy();
+    expect(within(companion).getByText("Lanterns of the Estuary.")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Working Document: Harbour response.docx" })).toBeTruthy();
+    fireEvent.click(within(companion).getByRole("button", { name: "← Back to the chat" }));
+    expect(within(companion).queryByText("Read only")).toBeNull();
+  });
+
+  it("shows the map with Choose or create a Working Document when the project has none", async () => {
     render(<App />);
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("This computer can't unlock your data");
-    expect(alert.textContent).toContain("Use your recovery code.");
+    fireEvent.click(await screen.findByRole("button", { name: /^Company/ }));
+    const centre = await screen.findByRole("main", { name: "Document" });
+    expect(await within(centre).findByRole("heading", { name: "Choose or create a Working Document" })).toBeTruthy();
+    expect(within(centre).getByRole("button", { name: "Choose a Word file…" })).toBeTruthy();
+    expect(within(screen.getByRole("contentinfo", { name: "Status" })).getByText("Private")).toBeTruthy();
+    vi.mocked(commands.chooseWorkingDocument).mockResolvedValue({ status: "ok", data: { path: "/company/Pack.docx", name: "Pack.docx" } });
+    fireEvent.click(within(centre).getByRole("button", { name: "Choose a Word file…" }));
+    expect(await within(centre).findByRole("region", { name: "Working Document: Harbour response.docx" })).toBeTruthy();
+  });
+
+  it("asks Save, Don't save or Cancel before switching project with unsaved changes", async () => {
+    const toolbar = await openDemo();
+    await screen.findByRole("region", { name: "Working Document: Harbour response.docx" });
+    act(() => dirty?.());
+    vi.mocked(commands.askUnsaved).mockResolvedValue({ status: "ok", data: "cancel" });
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Demo ▾" }));
+    fireEvent.click(within(toolbar).getByRole("menuitemradio", { name: /^Company/ }));
+    await waitFor(() => expect(commands.askUnsaved).toHaveBeenCalledWith("Harbour response.docx"));
+    expect(within(toolbar).getByRole("button", { name: "Demo ▾" })).toBeTruthy();
+    vi.mocked(commands.askUnsaved).mockResolvedValue({ status: "ok", data: "save" });
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Demo ▾" }));
+    fireEvent.click(within(toolbar).getByRole("menuitemradio", { name: /^Company/ }));
+    expect(await screen.findByRole("button", { name: "Company ▾" })).toBeTruthy();
+    expect(saves).toHaveBeenCalled();
+  });
+
+  it("closes the project back to the start screen, and opens Settings with the theme", async () => {
+    const toolbar = await openDemo();
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Settings" }));
+    const sheet = screen.getByRole("dialog", { name: "Settings" });
+    const window = document.querySelector(".window");
+    expect(window?.getAttribute("data-theme")).toBe("light");
+    fireEvent.click(within(sheet).getByRole("button", { name: "Dark theme" }));
+    expect(document.querySelector(".window")?.getAttribute("data-theme")).toBe("dark");
+    expect(await within(sheet).findByText("Version 0.1.0")).toBeTruthy();
+    fireEvent.click(within(sheet).getByRole("button", { name: "Close Settings" }));
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Demo ▾" }));
+    fireEvent.click(within(toolbar).getByRole("menuitem", { name: "Close project" }));
+    expect(await screen.findByRole("main", { name: "Recent projects" })).toBeTruthy();
+  });
+
+  it("keeps the rest of the window working when a pane's content fails", async () => {
+    vi.mocked(commands.workingFiles).mockResolvedValue({ status: "ok", data: { folder: "x", files: 5, backups: 0 } as never });
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await openDemo();
+    const project = screen.getByRole("complementary", { name: "Project" });
+    expect(await within(project).findByText(/^The project pane could not be shown/)).toBeTruthy();
+    expect(within(project).getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(screen.getByRole("complementary", { name: "Companion" })).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "Working Document: Harbour response.docx" })).toBeTruthy();
   });
 });

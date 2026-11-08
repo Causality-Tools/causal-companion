@@ -470,6 +470,116 @@ pub fn save_in(
     })
 }
 
+/// When a file was last changed, as the start screen says it: "today", or "3 Nov 2026".
+pub fn edited_words(store: &ProjectStore, path: &Path) -> Option<String> {
+    let secs = std::fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    let rows = store
+        .db()
+        .rows(
+            "SELECT date(?1, 'unixepoch', 'localtime'), date('now', 'localtime')",
+            &[Val::from(i64::try_from(secs).ok()?)],
+        )
+        .ok()?;
+    let row = rows.first()?;
+    let (on, today) = (row.text(0).ok()?, row.text(1).ok()?);
+    Some(if on == today {
+        "today".to_string()
+    } else {
+        crate::sources::day(on)
+    })
+}
+
+/// One file in the Working Folder, as the project pane lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct File {
+    /// Its path in the Working Folder, folders joined by `/`.
+    pub path: String,
+    pub depth: usize,
+    pub folder: bool,
+    /// The project's id for it once it is mapped.
+    pub doc: Option<String>,
+    pub working: bool,
+}
+
+/// How deep the project pane lists the Working Folder.
+const FILES_DEPTH: usize = 3;
+
+/// The Working Folder's files, folders first at each level, with how many backups its `Backups`
+/// folders hold. Hidden files and Word's owner files are left out.
+pub fn files_in(store: &ProjectStore) -> Result<(PathBuf, Vec<File>, usize)> {
+    let working = working_folder(store)?;
+    let doc = working_document(store)?.map(|d| d.path);
+    let mapped: std::collections::BTreeSet<String> = cc_ingest::documents(store)?
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    let mut out = Vec::new();
+    let mut backups = 0;
+    fn walk(
+        dir: &Path,
+        rel: &str,
+        depth: usize,
+        ctx: &mut (Vec<File>, usize),
+        prefix: &str,
+        mapped: &std::collections::BTreeSet<String>,
+        doc: Option<&Path>,
+    ) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut entries: Vec<_> = entries.filter_map(|e| e.ok()).collect();
+        entries.sort_by_key(|e| (!e.path().is_dir(), e.file_name().to_ascii_lowercase()));
+        for e in entries {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || name.starts_with("~$") {
+                continue;
+            }
+            let path = if rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel}/{name}")
+            };
+            let is_dir = e.path().is_dir();
+            if is_dir && name == BACKUPS {
+                ctx.1 += std::fs::read_dir(e.path())
+                    .map(|d| d.filter_map(|x| x.ok()).count())
+                    .unwrap_or(0);
+                continue;
+            }
+            let id = cc_ingest::doc_id(&format!("{prefix}{path}"));
+            ctx.0.push(File {
+                doc: (!is_dir && mapped.contains(&id)).then_some(id),
+                working: doc.is_some_and(|d| d == e.path()),
+                path: path.clone(),
+                depth,
+                folder: is_dir,
+            });
+            if is_dir && depth + 1 < FILES_DEPTH {
+                walk(&e.path(), &path, depth + 1, ctx, prefix, mapped, doc);
+            }
+        }
+    }
+    let mut ctx = (Vec::new(), 0);
+    walk(
+        &working.path,
+        "",
+        0,
+        &mut ctx,
+        &working.prefix,
+        &mapped,
+        doc.as_deref(),
+    );
+    out.append(&mut ctx.0);
+    backups += ctx.1;
+    Ok((working.path, out, backups))
+}
+
 impl App {
     /// A project's Working Document, if it has one.
     pub fn working_document(&self, project: &str) -> Result<Option<WorkingDocument>> {

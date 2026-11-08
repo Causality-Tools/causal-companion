@@ -6,6 +6,28 @@ const channels: { onmessage: (f: TurnFrame & JobFrame) => void }[] = [];
 
 vi.mock("./bindings", () => ({
   commands: {
+    // The document-first window's commands (S160 to S164).
+    workingDocument: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
+    workingFiles: vi.fn(() => Promise.resolve({ status: "ok", data: { folder: "demo-folder", files: [], backups: 0 } })),
+    windowLayout: vi.fn(() => Promise.resolve({ status: "ok", data: { projectOpen: true, companionOpen: true, projectWidth: 268, companionWidth: 372 } })),
+    setWindowLayout: vi.fn((l: unknown) => Promise.resolve({ status: "ok", data: l })),
+    projectFolders: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    projectSources: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    changeFolder: vi.fn(),
+    addFolder: vi.fn(),
+    addDropped: vi.fn(),
+    pickFolder: vi.fn(() => Promise.resolve({ status: "ok", data: { path: "/Users/someone/demo-folder", name: "demo-folder" } })),
+    drawOn: vi.fn(),
+    drawOnWarning: vi.fn(),
+    chooseWorkingDocument: vi.fn(),
+    createWorkingDocument: vi.fn(),
+    openWorkingDocument: vi.fn(),
+    workingDocumentStamp: vi.fn(),
+    saveWorkingDocument: vi.fn(),
+    openWorkingInWord: vi.fn(),
+    setUnsaved: vi.fn(() => Promise.resolve(null)),
+    askUnsaved: vi.fn(),
+    closeAfterSave: vi.fn(),
     appInfo: vi.fn(),
     checkDataFolder: vi.fn(),
     listProjects: vi.fn(),
@@ -31,7 +53,11 @@ vi.mock("./bindings", () => ({
     ask: vi.fn(),
     cancelAsk: vi.fn(),
     lastAnswer: vi.fn(),
+  },  events: {
+    foldersDropped: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
+    saveThenClose: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
   },
+
   Channel: class {
     onmessage: (f: unknown) => void = () => {};
     constructor() {
@@ -97,7 +123,7 @@ beforeEach(() => {
 async function chooseAndAsk() {
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
-  const chat = screen.getByRole("main", { name: "Chat" });
+  const chat = screen.getByRole("complementary", { name: "Companion" });
   expect(await within(chat).findByText("Ask a question about Demo.")).toBeTruthy();
   const form = within(chat).getByRole("form", { name: "Ask" });
   fireEvent.change(within(form).getByLabelText("Your question"), { target: { value: question } });
@@ -171,7 +197,7 @@ describe("asking in the window", () => {
     vi.mocked(commands.lastAnswer).mockResolvedValue({ status: "ok", data: answer });
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
-    const chat = screen.getByRole("main", { name: "Chat" });
+    const chat = screen.getByRole("complementary", { name: "Companion" });
     expect(commands.lastAnswer).toHaveBeenCalledWith("p1");
     expect(await within(chat).findByText("Your last question")).toBeTruthy();
     expect(within(chat).getByRole("region", { name: "Answer" }).textContent).toContain("Cover for the loaned works was not confirmed in time.");
@@ -189,8 +215,11 @@ describe("asking in the window", () => {
     vi.mocked(commands.mapProject).mockResolvedValue(3);
     fireEvent.click(screen.getByRole("button", { name: "Map this folder" }));
     send({ kind: "finished", words: "Mapped Demo.", notes: [] });
-    fireEvent.click(await screen.findByRole("button", { name: /Other/ }));
-    fireEvent.click(screen.getByRole("button", { name: /Demo/ }));
+    // Switch to the other project through the switcher, then back.
+    fireEvent.click(screen.getByRole("button", { name: "Demo ▾" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Other/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Other ▾" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /Demo/ }));
     expect(await screen.findByText(question)).toBeTruthy();
     expect(screen.queryByText("Your last question")).toBeNull();
   });
@@ -202,7 +231,7 @@ describe("mapping in two stages", () => {
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
     fireEvent.click(screen.getByRole("button", { name: "Map this folder" }));
-    const head = screen.getByRole("banner", { name: "Project" });
+    const head = screen.getByRole("contentinfo", { name: "Status" });
     send({ kind: "started", job: 5, words: "mapping Demo", total: 13 });
     send({ kind: "progress", done: 13, total: 13 });
     expect(within(head).getByText("mapping Demo: 13 of 13")).toBeTruthy();

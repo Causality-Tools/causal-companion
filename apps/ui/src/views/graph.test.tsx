@@ -2,7 +2,6 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { slice } from "../fixtures/graph";
 import { GraphView } from "./GraphView";
-import { SideTabs } from "./SideTabs";
 
 function motion(reduce: boolean) {
   vi.stubGlobal("matchMedia", (q: string) => ({ matches: reduce && q.includes("reduce"), media: q }));
@@ -83,7 +82,7 @@ describe("a connection's evidence", () => {
     render(<GraphView slice={slice} onSelectNode={vi.fn()} onSelectEdge={vi.fn()} onOpenEvidence={onOpenEvidence} />);
     fireEvent.click(screen.getByRole("button", { name: "The Director decided Opening postponed" }));
     expect(screen.getByText("I have decided we will move the opening to June")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Email from the Director, 14 March.eml, characters 88 to 141" }));
+    fireEvent.click(screen.getByRole("button", { name: "Email from the Director, 14 March.eml, the cited passage" }));
     expect(onOpenEvidence).toHaveBeenCalledWith(slice.edges[0].evidence?.[0]);
   });
 
@@ -98,16 +97,6 @@ describe("a connection's evidence", () => {
     motion(true);
     render(<GraphView slice={slice} onSelectNode={vi.fn()} onSelectEdge={vi.fn()} onOpenEvidence={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "The Director, person" }));
-    expect(screen.getByRole("button", { name: "Email from the Director, 14 March.eml, characters 88 to 141" })).toBeTruthy();
-  });
-});
-
-describe("the side panel's tabs", () => {
-  it("offers the graph and the Codex, marking the open one", () => {
-    const onTab = vi.fn();
-    render(<SideTabs tab="graph" onTab={onTab} />);
-    expect(screen.getByRole("tab", { name: "Graph" }).getAttribute("aria-selected")).toBe("true");
-    fireEvent.click(screen.getByRole("tab", { name: "Codex" }));
-    expect(onTab).toHaveBeenCalledWith("codex");
+    expect(screen.getByRole("button", { name: "Email from the Director, 14 March.eml, the cited passage" })).toBeTruthy();
   });
 });

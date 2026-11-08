@@ -57,7 +57,7 @@ pub fn mapped_on(store: &cc_store::ProjectStore) -> Option<String> {
 }
 
 /// `2026-11-03 10:15:00` as `3 Nov 2026`.
-fn day(at: &str) -> String {
+pub(crate) fn day(at: &str) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];

@@ -4,12 +4,10 @@ import {
   caveatAnswer,
   doneFrames,
   midwayFrames,
-  projects,
   question,
   verifiedAnswer,
 } from "../fixtures/turns";
 import { HowMade } from "./HowMade";
-import { ProjectRail } from "./ProjectRail";
 import { StepList } from "./StepList";
 import { Thread, Turn, type TurnEvents } from "./Thread";
 import type { TurnFrame } from "../bindings";
@@ -17,24 +15,6 @@ import type { TurnFrame } from "../bindings";
 function events(): TurnEvents {
   return { onOpenCitation: vi.fn(), onAskAgainInFull: vi.fn(), onApprove: vi.fn(), onDeny: vi.fn() };
 }
-
-describe("the project rail", () => {
-  it("says there are no projects yet when it is empty", () => {
-    render(<ProjectRail projects={[]} selectedId={null} onSelect={vi.fn()} />);
-    expect(screen.getByText("No projects yet")).toBeTruthy();
-  });
-
-  it("lists the projects, marks the selected one and sends the choice back", () => {
-    const onSelect = vi.fn();
-    render(<ProjectRail projects={projects} selectedId="p1" onSelect={onSelect} />);
-    const chosen = screen.getByRole("button", { name: /Exhibition review/ });
-    expect(chosen.getAttribute("aria-current")).toBe("true");
-    expect(screen.getByText("13 documents")).toBeTruthy();
-    expect(screen.getByText("1 document · not mapped yet")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /Reading notes/ }));
-    expect(onSelect).toHaveBeenCalledWith("p2");
-  });
-});
 
 describe("the chat thread", () => {
   it("opens empty until a project has a turn", () => {
@@ -166,7 +146,7 @@ describe("how this answer was made", () => {
     expect(screen.getByText("All 2 statements are backed by what it read.")).toBeTruthy();
     expect(screen.getByText("Files it opened")).toBeTruthy();
     expect(screen.getByText("Nothing Private left this computer.")).toBeTruthy();
-    expect(screen.getByText("[1] Board minutes, 14 March.md, characters 412 to 530")).toBeTruthy();
+    expect(screen.getByText("[1] Board minutes, 14 March.md, the cited passage")).toBeTruthy();
     expect(screen.getByText("the insurer could not confirm cover for the loaned works before the opening")).toBeTruthy();
     expect(screen.getAllByText("Checked")).toHaveLength(2);
     expect(screen.getByText("Read in full")).toBeTruthy();

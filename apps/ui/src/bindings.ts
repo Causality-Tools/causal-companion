@@ -62,6 +62,12 @@ export const commands = {
 	askUnsaved: (name: string) => typedError<UnsavedAnswer, Failure>(__TAURI_INVOKE("ask_unsaved", { name })),
 	/**  The window has saved, or the person chose Don't save: it closes, or with `quit` the app quits. */
 	closeAfterSave: (quit: boolean) => __TAURI_INVOKE<void>("close_after_save", { quit }),
+	/**  The Working Folder's files, for the project pane. */
+	workingFiles: (project: string) => typedError<WorkingFilesView_Serialize, Failure>(__TAURI_INVOKE("working_files", { project })),
+	/**  The panes as the person last left them. */
+	windowLayout: () => typedError<LayoutView, Failure>(__TAURI_INVOKE("window_layout")),
+	/**  Keeps the panes' state. */
+	setWindowLayout: (layout: LayoutView) => typedError<LayoutView, Failure>(__TAURI_INVOKE("set_window_layout", { layout })),
 	/**  What drawing on another project would change, said before it is added. */
 	drawOnWarning: (project: string, other: string) => typedError<string | null, Failure>(__TAURI_INVOKE("draw_on_warning", { project, other })),
 	/**  Makes a project draw on another, or stop; returns its sources. */
@@ -453,6 +459,37 @@ export type Failure = {
 	nextStep: string,
 };
 
+/**  One file in the Working Folder, as the project pane lists it (S164). */
+export type FileView = FileView_Serialize | FileView_Deserialize;
+
+/**  One file in the Working Folder, as the project pane lists it (S164). */
+export type FileView_Deserialize = {
+	name: string,
+	/**  Its path in the Working Folder, folders joined by `/`. */
+	path: string,
+	/**  How deep it sits: 0 at the top of the Working Folder. */
+	depth: number,
+	folder: boolean,
+	/**  The project's id for it once it is mapped, to open it read only. */
+	doc?: string | null,
+	/**  It is the Working Document. */
+	working: boolean,
+};
+
+/**  One file in the Working Folder, as the project pane lists it (S164). */
+export type FileView_Serialize = {
+	name: string,
+	/**  Its path in the Working Folder, folders joined by `/`. */
+	path: string,
+	/**  How deep it sits: 0 at the top of the Working Folder. */
+	depth: number,
+	folder: boolean,
+	/**  The project's id for it once it is mapped, to open it read only. */
+	doc?: string,
+	/**  It is the Working Document. */
+	working: boolean,
+};
+
 /**  One of a project's folders, as Sources shows it (S160). */
 export type FolderView = {
 	/**  Its full path: how the window names it back to the core, never typed. */
@@ -644,6 +681,14 @@ words?: string } |
  */
 export type KeepView = "mine" | "theirs";
 
+/**  The window's panes as the person left them: each open or not, and its width in pixels (S164). */
+export type LayoutView = {
+	projectOpen: boolean,
+	companionOpen: boolean,
+	projectWidth: number,
+	companionWidth: number,
+};
+
 /**  What "How this answer was made" shows beyond the claims and the verdict. */
 export type MadeView = {
 	checks: CheckView[],
@@ -800,6 +845,10 @@ export type ProjectSummary_Deserialize = {
 	 *  when it can't; its folder and counts are then unknown.
 	 */
 	unavailable?: string | null,
+	/**  Its Working Document's file name, when it has one (S164). */
+	workingDocument?: string | null,
+	/**  When its Working Document was last edited, as "today" or "3 Nov 2026". */
+	edited?: string | null,
 };
 
 /**  A project in the list. */
@@ -820,6 +869,10 @@ export type ProjectSummary_Serialize = {
 	 *  when it can't; its folder and counts are then unknown.
 	 */
 	unavailable?: string,
+	/**  Its Working Document's file name, when it has one (S164). */
+	workingDocument?: string,
+	/**  When its Working Document was last edited, as "today" or "3 Nov 2026". */
+	edited?: string,
 };
 
 /**  What the run read for an answer. Targeted reading names every part it skipped. */
@@ -983,6 +1036,23 @@ export type WorkingDocumentView_Serialize = {
 	problem?: string,
 	/**  The backup just made of it, by its name in Backups, when one was. */
 	backup?: string,
+};
+
+/**  The Working Folder's files, and how many backups sit in its Backups folders. */
+export type WorkingFilesView = WorkingFilesView_Serialize | WorkingFilesView_Deserialize;
+
+/**  The Working Folder's files, and how many backups sit in its Backups folders. */
+export type WorkingFilesView_Deserialize = {
+	folder: string,
+	files: FileView_Deserialize[],
+	backups: number,
+};
+
+/**  The Working Folder's files, and how many backups sit in its Backups folders. */
+export type WorkingFilesView_Serialize = {
+	folder: string,
+	files: FileView_Serialize[],
+	backups: number,
 };
 
 /* Tauri Specta runtime */

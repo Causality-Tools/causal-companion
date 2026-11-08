@@ -44,8 +44,8 @@ describe("citations as the core numbers and names them", () => {
 
   it("titles the sources in How this answer was made", () => {
     render(<HowMade answer={answer} frames={[]} onOpenCitation={vi.fn()} onAskAgainInFull={vi.fn()} />);
-    expect(screen.getAllByText("[1] board/minutes-14-march.md, characters 412 to 530")).toHaveLength(2);
-    expect(screen.getByText("[2] mail/director.eml, characters 88 to 135")).toBeTruthy();
+    expect(screen.getAllByText("[1] board/minutes-14-march.md, the cited passage")).toHaveLength(2);
+    expect(screen.getByText("[2] mail/director.eml, the cited passage")).toBeTruthy();
   });
 
   it("says which source the support check found, in the answer and in How this answer was made", () => {
@@ -55,7 +55,7 @@ describe("citations as the core numbers and names them", () => {
     expect(screen.getByRole("button", { name: "Source 3: mail/director.eml, found by the support check" }).textContent).toBe("[3]");
     expect(screen.getByRole("button", { name: "Source 2: mail/director.eml" })).toBeTruthy();
     render(<HowMade answer={checked} frames={[]} onOpenCitation={vi.fn()} onAskAgainInFull={vi.fn()} />);
-    expect(screen.getByText("[3] mail/director.eml, characters 88 to 135, found by the support check")).toBeTruthy();
+    expect(screen.getByText("[3] mail/director.eml, the cited passage, found by the support check")).toBeTruthy();
   });
 
   it("falls back to its own numbering and the document id when the core sends neither", () => {
@@ -76,7 +76,7 @@ describe("citations as the core numbers and names them", () => {
     render(<GraphView slice={slice} onSelectNode={vi.fn()} onSelectEdge={vi.fn()} onOpenEvidence={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "The Director decided Opening postponed" }));
     const detail = screen.getByRole("list", { name: "Evidence" });
-    expect(within(detail).getByRole("button", { name: "mail/director.eml, characters 88 to 135" })).toBeTruthy();
+    expect(within(detail).getByRole("button", { name: "mail/director.eml, the cited passage" })).toBeTruthy();
     vi.unstubAllGlobals();
   });
 });

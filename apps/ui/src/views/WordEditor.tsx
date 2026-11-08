@@ -3,7 +3,7 @@ import { DocxEditor, useFonts, type DocxEditorRef } from "@docx-editor.dev/react
 import { packagedFonts } from "@docx-editor.dev/fonts";
 import "@docx-editor.dev/core/styles/editor.css";
 import "@docx-editor.dev/react/styles.css";
-import { commands, type ClaimStateView, type EditorSettingsView, type Failure } from "../bindings";
+import { commands, type ClaimStateView, type Failure } from "../bindings";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 import { claimWords } from "./claimWords";
@@ -34,7 +34,6 @@ export default function WordEditor({ project, doc, title, onClose }: WordEditorP
   const [claims, setClaims] = useState<ClaimStateView[]>([]);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
-  const [settings, setSettings] = useState<EditorSettingsView | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -48,10 +47,6 @@ export default function WordEditor({ project, doc, title, onClose }: WordEditorP
         } else setFailure(r.error);
       })
       .catch((e: unknown) => live && setFailure(notAnswering("The document could not be opened", e)));
-    commands
-      .editorSettings()
-      .then((r) => live && r.status === "ok" && setSettings(r.data))
-      .catch(() => {});
     return () => {
       live = false;
     };
@@ -74,12 +69,6 @@ export default function WordEditor({ project, doc, title, onClose }: WordEditorP
     if (r.status === "error") setFailure(r.error);
   }
 
-  async function change(next: EditorSettingsView) {
-    // The core records them and reloads the window, whose CSP then takes them (ADR 0080).
-    const r = await commands.setEditorSettings(next);
-    if (r.status === "ok") setSettings(r.data);
-    else setFailure(r.error);
-  }
 
   return (
     <section className="word-editor" aria-label={`Editing: ${title}`}>
@@ -97,19 +86,6 @@ export default function WordEditor({ project, doc, title, onClose }: WordEditorP
           </button>
         </div>
       </header>
-      {settings ? (
-        <fieldset className="word-settings">
-          <legend>Editor settings (the window reloads)</legend>
-          <label>
-            <input type="checkbox" checked={settings.pictures} onChange={(e) => void change({ ...settings, pictures: e.target.checked })} />
-            Show pictures in documents
-          </label>
-          <label>
-            <input type="checkbox" checked={settings.harfbuzz} onChange={(e) => void change({ ...settings, harfbuzz: e.target.checked })} />
-            Shape text with HarfBuzz (lets the window run WebAssembly)
-          </label>
-        </fieldset>
-      ) : null}
       {failure ? <FailureNotice failure={failure} /> : null}
       {saved ? <p className="saved">{`Saved as ${saved}`}</p> : null}
       <div className="word-body">
