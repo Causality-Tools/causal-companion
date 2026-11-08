@@ -149,6 +149,24 @@ pub struct AddedFolders {
     pub refused: Vec<Failure>,
 }
 
+/// A project's Working Document (S162), as the toolbar names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkingDocumentView {
+    /// Its full path, as the core gave it.
+    pub path: String,
+    /// Its file name.
+    pub name: String,
+    /// Why it can't be opened just now (gone, not Word, open in Word), when it can't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub problem: Option<String>,
+    /// The backup just made of it, by its name in Backups, when one was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub backup: Option<String>,
+}
+
 /// A folder the person chose in the system's dialog, before the project it is for is made (S161).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

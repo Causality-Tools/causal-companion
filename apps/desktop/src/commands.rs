@@ -329,6 +329,155 @@ pub async fn add_dropped(
     .await
 }
 
+fn document_view(
+    d: cc_app::WorkingDocument,
+    backup: Option<PathBuf>,
+) -> cc_ipc::WorkingDocumentView {
+    cc_ipc::WorkingDocumentView {
+        name: d.name(),
+        path: d.path.display().to_string(),
+        problem: d.problem,
+        backup: backup.map(|b| crate::pickers::name_of(&b)),
+    }
+}
+
+fn current_document(
+    reader: &Reader,
+    project: &str,
+) -> Result<Option<cc_ipc::WorkingDocumentView>, Failure> {
+    let store = reader.open_project(project).map_err(fail)?;
+    Ok(cc_app::working::working_document(&store)
+        .map_err(fail)?
+        .map(|d| document_view(d, None)))
+}
+
+/// A project's Working Document, if it has one (S162).
+pub async fn working_document(
+    core: &Core,
+    project: String,
+) -> Result<Option<cc_ipc::WorkingDocumentView>, Failure> {
+    core.read(move |reader| current_document(reader, &project))
+        .await
+}
+
+/// The Working Folder, for a dialog to open at.
+async fn working_folder_of(core: &Core, project: String) -> Result<PathBuf, Failure> {
+    core.read(move |reader| {
+        let store = reader.open_project(&project).map_err(fail)?;
+        cc_app::folder(&store)
+            .map_err(fail)?
+            .ok_or_else(|| fail(AppError::NoWorkingFolder))
+    })
+    .await
+}
+
+/// Runs a dialog off the async runtime's threads.
+async fn dialog<T: Send + 'static>(
+    pickers: Arc<dyn crate::pickers::Pickers>,
+    f: impl FnOnce(&dyn crate::pickers::Pickers) -> T + Send + 'static,
+) -> Result<T, Failure> {
+    tokio::task::spawn_blocking(move || f(pickers.as_ref()))
+        .await
+        .map_err(|_| fail(CommandError::DialogFailed))
+}
+
+/// "Choose a Word file…": the system's file dialog at the Working Folder, Word files only. A file there
+/// is made the Working Document after the backup warning, every time; one from elsewhere is offered as
+/// a copy into the Working Folder, the original left as it is. Cancel anywhere changes nothing. Returns
+/// the Working Document after (S162).
+pub async fn choose_working_document(
+    core: &Core,
+    pickers: Arc<dyn crate::pickers::Pickers>,
+    project: String,
+) -> Result<Option<cc_ipc::WorkingDocumentView>, Failure> {
+    use crate::pickers::BackupAnswer;
+    let folder = working_folder_of(core, project.clone()).await?;
+    let at = folder.clone();
+    let Some(file) = dialog(pickers.clone(), move |p| {
+        p.word_file("Choose the Word file you are writing", &at)
+    })
+    .await?
+    else {
+        return working_document(core, project).await;
+    };
+    let name = crate::pickers::name_of(&file);
+    let inside = file
+        .canonicalize()
+        .map(|f| f.starts_with(&folder))
+        .unwrap_or(false);
+    if !inside {
+        let words = format!(
+            "{name} is outside the Working Folder, {}. Copy it in to write it there? The original is left as it is.",
+            folder.display()
+        );
+        if !dialog(pickers, move |p| {
+            p.ask("Copy it into the Working Folder?", &words, "Copy it in")
+        })
+        .await?
+        {
+            return working_document(core, project).await;
+        }
+        return core
+            .read(move |reader| {
+                let store = reader.open_project(&project).map_err(fail)?;
+                let chosen = cc_app::working::copy_in(&store, &file).map_err(fail)?;
+                Ok(Some(document_view(chosen.document, None)))
+            })
+            .await;
+    }
+    let warned = name.clone();
+    let backup = match dialog(pickers, move |p| p.backup_warning(&warned)).await? {
+        BackupAnswer::Make => cc_app::Backup::Make,
+        BackupAnswer::Have => cc_app::Backup::Have,
+        BackupAnswer::Cancel => return working_document(core, project).await,
+    };
+    core.read(move |reader| {
+        let store = reader.open_project(&project).map_err(fail)?;
+        let chosen = cc_app::working::choose_in(&store, &file, backup).map_err(fail)?;
+        Ok(Some(document_view(chosen.document, chosen.backup)))
+    })
+    .await
+}
+
+/// "Create a new one": a blank Word document under `name` in the Working Folder, or with `copy` a copy
+/// of a Word file chosen in the system's dialog; Cancel there changes nothing (S162).
+pub async fn create_working_document(
+    core: &Core,
+    pickers: Arc<dyn crate::pickers::Pickers>,
+    project: String,
+    name: String,
+    copy: bool,
+) -> Result<Option<cc_ipc::WorkingDocumentView>, Failure> {
+    let from = if copy {
+        let at = working_folder_of(core, project.clone()).await?;
+        match dialog(pickers, move |p| {
+            p.word_file("Choose the Word file to copy", &at)
+        })
+        .await?
+        {
+            Some(f) => Some(f),
+            None => return working_document(core, project).await,
+        }
+    } else {
+        None
+    };
+    core.read(move |reader| {
+        let store = reader.open_project(&project).map_err(fail)?;
+        let made = cc_app::working::create_in(&store, &name, from.as_deref()).map_err(fail)?;
+        Ok(Some(document_view(made.document, None)))
+    })
+    .await
+}
+
+/// Clears the Working Document; the file is left as it is.
+pub async fn clear_working_document(core: &Core, project: String) -> Result<(), Failure> {
+    core.read(move |reader| {
+        let store = reader.open_project(&project).map_err(fail)?;
+        cc_app::working::clear_in(&store).map_err(fail)
+    })
+    .await
+}
+
 /// A folder chosen in the system's dialog for a project not made yet; `None` on Cancel (S161).
 pub async fn pick_folder(
     pickers: Arc<dyn crate::pickers::Pickers>,

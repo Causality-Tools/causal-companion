@@ -365,6 +365,33 @@ enum ProjectAction {
         #[arg(long)]
         keep: bool,
     },
+    /// Show or set a project's Working Document, the Word file in its Working Folder that the person
+    /// writes: choose an existing one (with --backup or --no-backup, after the warning), copy one in
+    /// from elsewhere (--copy), create one (--new, blank or --from a Word file), or clear it (--none).
+    Document {
+        /// The project's name or id.
+        project: String,
+        /// An existing Word file to make the Working Document.
+        file: Option<PathBuf>,
+        /// Make a backup copy in Backups beside it first, checked byte for byte.
+        #[arg(long, conflicts_with = "no_backup")]
+        backup: bool,
+        /// Go on without a backup: you have one.
+        #[arg(long)]
+        no_backup: bool,
+        /// Copy a file from outside the Working Folder into it, and make the copy the Working Document.
+        #[arg(long, requires = "file")]
+        copy: bool,
+        /// Create a new Working Document in the Working Folder, under this name.
+        #[arg(long, value_name = "NAME", conflicts_with = "file")]
+        new: Option<String>,
+        /// With --new: a copy of this Word file, rather than a blank document.
+        #[arg(long, value_name = "FILE", requires = "new")]
+        from: Option<PathBuf>,
+        /// Clear the Working Document; the file is left as it is.
+        #[arg(long, conflicts_with_all = ["file", "new"])]
+        none: bool,
+    },
     /// Draw on another of your projects: its documents read as they stand, never mapped again (or with
     /// --off, stop). Drawing a Shared project on a Private one asks for --yes first.
     DrawOn {
@@ -636,6 +663,13 @@ enum Line {
         working: bool,
         problem: Option<String>,
         words: String,
+    },
+    /// A project's Working Document (S162), or none; and the backup made, when one was.
+    WorkingDocument {
+        project: String,
+        file: Option<String>,
+        backup: Option<String>,
+        problem: Option<String>,
     },
     /// A project's folders changed.
     FolderChanged {
@@ -1147,6 +1181,19 @@ impl Line {
             }
             Line::Source { name, words, .. } => format!("  Draws on {name}: {words}"),
             Line::Folder { path, words, .. } => format!("  Folder {path}: {words}"),
+            Line::WorkingDocument {
+                project,
+                file,
+                backup,
+                problem,
+            } => match (file, backup, problem) {
+                (None, ..) => format!("  {project} has no Working Document."),
+                (Some(f), _, Some(why)) => format!("  Working Document {f}: can't be opened: {why}"),
+                (Some(f), Some(b), None) => {
+                    format!("  Working Document {f}; its backup is {b}")
+                }
+                (Some(f), None, None) => format!("  Working Document {f}"),
+            },
             Line::FolderChanged {
                 project,
                 path,
@@ -2325,7 +2372,7 @@ fn perform(
                 largest_group: shape.largest_group,
                 edge_kinds: shape.edge_kinds,
                 node_kinds: shape.node_kinds,
-                name: p.name,
+                name: p.name.clone(),
                 id: p.id.clone(),
             });
             drop(store);
@@ -2335,6 +2382,14 @@ fn perform(
                     path: f.path.display().to_string(),
                     working: f.working,
                     problem: f.problem,
+                });
+            }
+            if let Some(doc) = app.working_document(&p.id)? {
+                say(Line::WorkingDocument {
+                    project: p.name.clone(),
+                    file: Some(doc.path.display().to_string()),
+                    backup: None,
+                    problem: doc.problem,
                 });
             }
             for s in app.sources(&p.id)? {
@@ -2590,6 +2645,69 @@ fn perform(
                 project: p.name,
                 path: f.path.display().to_string(),
                 change,
+            });
+        }
+        Action::Project {
+            action:
+                ProjectAction::Document {
+                    project,
+                    file,
+                    backup,
+                    no_backup,
+                    copy,
+                    new,
+                    from,
+                    none,
+                },
+        } => {
+            let p = find(&app, project)?;
+            let chosen = if *none {
+                app.clear_working_document(&p.id)?;
+                None
+            } else if let Some(name) = new {
+                Some(app.create_working_document(&p.id, name, from.as_deref())?)
+            } else if let Some(file) = file {
+                if *copy {
+                    Some(app.copy_in_working_document(&p.id, file)?)
+                } else if *backup || *no_backup {
+                    let b = if *backup {
+                        cc_app::Backup::Make
+                    } else {
+                        cc_app::Backup::Have
+                    };
+                    Some(app.choose_working_document(&p.id, file, b)?)
+                } else {
+                    let name = file
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    say(Line::Confirm {
+                        words: format!(
+                            "Make a backup of {name} first: the app saves into it. Add --backup to have a copy made in Backups beside it, or --no-backup if you have one."
+                        ),
+                    });
+                    return Ok(EXIT_FAILED);
+                }
+            } else {
+                let doc = app.working_document(&p.id)?;
+                say(Line::WorkingDocument {
+                    project: p.name.clone(),
+                    file: doc.as_ref().map(|d| d.path.display().to_string()),
+                    backup: None,
+                    problem: doc.and_then(|d| d.problem),
+                });
+                return Ok(EXIT_OK);
+            };
+            say(Line::WorkingDocument {
+                project: p.name.clone(),
+                file: chosen
+                    .as_ref()
+                    .map(|c| c.document.path.display().to_string()),
+                backup: chosen
+                    .as_ref()
+                    .and_then(|c| c.backup.as_ref())
+                    .map(|b| b.display().to_string()),
+                problem: None,
             });
         }
         Action::Project {

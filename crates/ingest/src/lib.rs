@@ -279,8 +279,10 @@ impl Catalogued for FileProblem {
     }
 }
 
-/// Folders a walk never enters: dependencies and build output.
+/// Folders a walk never enters: dependencies and build output, and the backups made of a Working
+/// Document beside it (S162), which are never read.
 const SKIPPED_FOLDERS: &[&str] = &[
+    "Backups",
     "node_modules",
     "target",
     "vendor",

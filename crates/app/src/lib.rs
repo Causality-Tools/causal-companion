@@ -66,6 +66,8 @@ pub const MIGRATIONS: Migrations = (
         );
         INSERT INTO project_folder (path, prefix, working) SELECT path, '', 1 FROM source_folder;
         DROP TABLE source_folder;",
+        // The Working Document (S162, ADR 0085).
+        working::STEP,
     ],
 );
 
@@ -111,6 +113,24 @@ pub enum AppError {
     NotTheProjectsFolder(PathBuf),
     #[error("{0} is the Working Folder")]
     RemovingWorkingFolder(PathBuf),
+    #[error("the project has no Working Folder")]
+    NoWorkingFolder,
+    #[error("{0} could not be found")]
+    DocumentGone(PathBuf),
+    #[error("{0} is not a Word document")]
+    NotAWordDocument(PathBuf),
+    #[error("{0} is open in Word")]
+    OpenInWord(PathBuf),
+    #[error("{file} is outside the Working Folder {folder}")]
+    OutsideWorkingFolder { file: PathBuf, folder: PathBuf },
+    #[error("the backup {to} could not be written: {why}")]
+    BackupNotWritten { to: PathBuf, why: String },
+    #[error("{0:?} can't be a document's name")]
+    BadDocumentName(String),
+    #[error("{0} already exists")]
+    NameTaken(PathBuf),
+    #[error("{to} could not be written: {why}")]
+    DocumentNotWritten { to: PathBuf, why: String },
     #[error("the project {0} has no answer to draft from yet")]
     NoLastAnswer(String),
     #[error("the project {0} has nothing mapped yet")]
@@ -243,6 +263,67 @@ impl Catalogued for AppError {
                     p.display()
                 ),
                 "Make another folder the Working Folder first, then remove this one.",
+            ),
+            AppError::NoWorkingFolder => Entry::new(
+                "app/no-working-folder",
+                "The project has no Working Folder for its document.",
+                "Add a folder to the project first; the first is its Working Folder.",
+            ),
+            AppError::DocumentGone(p) => Entry::new(
+                "app/document-gone",
+                format!("{} could not be found.", p.display()),
+                "Check it has not been moved or renamed, then choose it again.",
+            ),
+            AppError::NotAWordDocument(p) => Entry::new(
+                "app/not-a-word-document",
+                format!(
+                    "{} is not a Word document, so it can't be the Working Document.",
+                    p.display()
+                ),
+                "Choose a Word file (.docx), or create a new one.",
+            ),
+            AppError::OpenInWord(p) => Entry::new(
+                "app/open-in-word",
+                format!(
+                    "{} is open in Word, so the app can't safely edit it.",
+                    p.display()
+                ),
+                "Close it in Word, then choose it again.",
+            ),
+            AppError::OutsideWorkingFolder { file, folder } => Entry::new(
+                "app/outside-working-folder",
+                format!(
+                    "{} is outside the Working Folder, {}.",
+                    file.display(),
+                    folder.display()
+                ),
+                "Copy it into the Working Folder (the original is left as it is), or choose a file there.",
+            ),
+            AppError::BackupNotWritten { to, why } => Entry::new(
+                "app/backup-not-written",
+                format!(
+                    "The backup {} could not be written ({why}), so the file was not made the Working Document.",
+                    to.display()
+                ),
+                "Check the disk has space and the folder can be written to, or make a backup yourself and choose I have a backup.",
+            ),
+            AppError::BadDocumentName(name) => Entry::new(
+                "app/bad-document-name",
+                format!("“{name}” can't be a document's name."),
+                "Give it a name without / or :, not starting with a dot.",
+            ),
+            AppError::NameTaken(p) => Entry::new(
+                "app/name-taken",
+                format!("{} already exists, so nothing was made.", p.display()),
+                "Give the new document another name, or choose that file instead.",
+            ),
+            AppError::DocumentNotWritten { to, why } => Entry::new(
+                "app/document-not-written",
+                format!(
+                    "{} could not be written ({why}), so nothing was made.",
+                    to.display()
+                ),
+                "Check the disk has space and the Working Folder can be written to, then try again.",
             ),
             AppError::NoLastAnswer(name) => Entry::new(
                 "app/no-last-answer",
@@ -1066,6 +1147,8 @@ pub mod figures;
 pub mod folders;
 pub use folders::Folder;
 pub mod modules;
+pub mod working;
+pub use working::{Backup, WorkingDocument};
 mod sharing;
 pub use sharing::Sharing;
 mod sources;

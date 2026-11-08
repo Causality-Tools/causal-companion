@@ -1091,3 +1091,142 @@ async fn folders_dropped_in_are_added_and_a_file_dropped_is_refused_saying_so() 
         .unwrap_err();
     assert_eq!(gone.problem, "desktop/drop-gone", "a drop is added once");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_word_file_is_chosen_at_the_working_folder_after_the_backup_warning_every_time() {
+    use crate::pickers::{BackupAnswer, testing::FakePickers};
+    let (t, core) = core("cmd-document");
+    let folder = demo_in(&t, "reply");
+    let p = new_project(&core, "Reply".into(), folder.clone())
+        .await
+        .expect("made");
+    let folder = PathBuf::from(folder).canonicalize().expect("absolute");
+    let file = folder.join("05-fit-out-handover.docx");
+    let answering = |backup: BackupAnswer| {
+        Arc::new(FakePickers {
+            word_file: Some(file.clone()),
+            backup,
+            ..FakePickers::default()
+        })
+    };
+
+    // Cancel at the warning changes nothing; the picker opened at the Working Folder.
+    let cancel = answering(BackupAnswer::Cancel);
+    let none = choose_working_document(&core, cancel.clone(), p.id.clone())
+        .await
+        .expect("cancel");
+    assert_eq!(none, None);
+    assert_eq!(
+        *cancel.opened_at.lock().expect("lock"),
+        vec![folder.clone()]
+    );
+    assert_eq!(
+        *cancel.asked.lock().expect("lock"),
+        vec!["Make a backup of 05-fit-out-handover.docx first".to_string()]
+    );
+
+    let made = choose_working_document(&core, answering(BackupAnswer::Make), p.id.clone())
+        .await
+        .expect("chosen")
+        .expect("a document");
+    assert_eq!(made.name, "05-fit-out-handover.docx");
+    let backup = made.backup.expect("a backup");
+    assert!(
+        backup.starts_with("05-fit-out-handover (backup "),
+        "{backup}"
+    );
+    assert!(folder.join("Backups").join(&backup).exists());
+
+    // Chosen again, it warns again; "I have a backup" makes none.
+    let have = answering(BackupAnswer::Have);
+    let again = choose_working_document(&core, have.clone(), p.id.clone())
+        .await
+        .expect("chosen")
+        .expect("a document");
+    assert_eq!(again.backup, None);
+    assert_eq!(
+        have.asked.lock().expect("lock").len(),
+        1,
+        "warned every time"
+    );
+    assert_eq!(
+        working_document(&core, p.id.clone()).await.expect("read"),
+        Some(cc_ipc::WorkingDocumentView {
+            backup: None,
+            ..again
+        })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_from_elsewhere_is_copied_in_only_on_a_yes_and_a_new_one_is_made_blank() {
+    use crate::pickers::testing::FakePickers;
+    let (t, core) = core("cmd-document-copy");
+    let folder = demo_in(&t, "reply");
+    let p = new_project(&core, "Reply".into(), folder.clone())
+        .await
+        .expect("made");
+    let elsewhere = PathBuf::from(demo_in(&t, "downloads")).join("Response form.docx");
+    std::fs::rename(
+        elsewhere.with_file_name("09-steering-group-minutes.docx"),
+        &elsewhere,
+    )
+    .expect("renamed");
+    let no = Arc::new(FakePickers {
+        word_file: Some(elsewhere.clone()),
+        ..FakePickers::default()
+    });
+    assert_eq!(
+        choose_working_document(&core, no.clone(), p.id.clone())
+            .await
+            .expect("cancel"),
+        None
+    );
+    assert!(no.asked.lock().expect("lock")[0].starts_with(
+        "Copy it into the Working Folder? | Response form.docx is outside the Working Folder"
+    ));
+    let yes = Arc::new(FakePickers {
+        word_file: Some(elsewhere.clone()),
+        yes: true,
+        ..FakePickers::default()
+    });
+    let copied = choose_working_document(&core, yes, p.id.clone())
+        .await
+        .expect("copied")
+        .expect("a document");
+    assert!(
+        copied.path.starts_with(&folder) || copied.path.contains("/reply/"),
+        "{}",
+        copied.path
+    );
+    assert_eq!(copied.backup, None, "a fresh copy needs no backup");
+
+    let blank = create_working_document(
+        &core,
+        Arc::new(FakePickers::default()),
+        p.id.clone(),
+        "Harbour response".into(),
+        false,
+    )
+    .await
+    .expect("made")
+    .expect("a document");
+    assert_eq!(blank.name, "Harbour response.docx");
+    let taken = create_working_document(
+        &core,
+        Arc::new(FakePickers::default()),
+        p.id.clone(),
+        "Harbour response".into(),
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(taken.problem, "app/name-taken");
+    clear_working_document(&core, p.id.clone())
+        .await
+        .expect("cleared");
+    assert_eq!(
+        working_document(&core, p.id.clone()).await.expect("read"),
+        None
+    );
+}

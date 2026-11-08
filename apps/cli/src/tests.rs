@@ -1779,3 +1779,75 @@ fn another_projects_folder_is_kept_as_a_folder_with_keep() {
         r.out
     );
 }
+
+#[test]
+fn a_working_document_is_set_only_after_the_commands_backup_warning_and_created_or_cleared() {
+    let t = TempDir::new("document");
+    let kc = MockKeychain::new();
+    let reply = demo_in(&t, "reply");
+    let r = harness(
+        &["project", "new", "Reply", "--folder", &reply],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let file = format!("{reply}/05-fit-out-handover.docx");
+    let r = harness(&["project", "document", "Reply", &file], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_FAILED);
+    assert_eq!(
+        r.out,
+        "Make a backup of 05-fit-out-handover.docx first: the app saves into it. Add --backup to have a copy made in Backups beside it, or --no-backup if you have one.\n"
+    );
+    let r = harness(&["project", "document", "Reply"], &kc, Some(&t));
+    assert_eq!(
+        r.out, "  Reply has no Working Document.\n",
+        "nothing changed"
+    );
+
+    let r = harness(
+        &["project", "document", "Reply", &file, "--backup"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(
+        r.out.starts_with(&format!(
+            "  Working Document {file}; its backup is {reply}/Backups/05-fit-out-handover (backup 20"
+        )),
+        "{}",
+        r.out
+    );
+    let r = harness(&["inspect", "Reply"], &kc, Some(&t));
+    assert!(
+        r.out.contains(&format!("\n  Working Document {file}\n")),
+        "{}",
+        r.out
+    );
+
+    let r = harness(
+        &["project", "document", "Reply", "--new", "Harbour response"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(
+        (r.code, r.out.as_str()),
+        (
+            EXIT_OK,
+            format!("  Working Document {reply}/Harbour response.docx\n").as_str()
+        )
+    );
+    let r = harness(
+        &["project", "document", "Reply", "--new", "Harbour response"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.err.contains("already exists, so nothing was made."),
+        "{}",
+        r.err
+    );
+
+    let r = harness(&["project", "document", "Reply", "--none"], &kc, Some(&t));
+    assert_eq!(r.out, "  Reply has no Working Document.\n");
+}

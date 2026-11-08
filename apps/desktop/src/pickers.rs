@@ -12,7 +12,36 @@ pub trait Pickers: Send + Sync + 'static {
     fn folder(&self, title: &str) -> Option<PathBuf>;
     /// The file dialog at `at`, Word files only.
     fn word_file(&self, title: &str, at: &Path) -> Option<PathBuf>;
+    /// The backup warning, every time an existing file is chosen as the Working Document (S162).
+    fn backup_warning(&self, name: &str) -> BackupAnswer;
+    /// A question with a yes and Cancel, the yes's words given; whether the person said yes.
+    fn ask(&self, title: &str, words: &str, yes: &str) -> bool;
 }
+
+/// What the person answered to the backup warning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupAnswer {
+    /// "Make a backup copy and continue", the default.
+    Make,
+    /// "I have a backup".
+    Have,
+    Cancel,
+}
+
+/// The backup warning's words and buttons, in order: the first is the default.
+pub const BACKUP_BUTTONS: [&str; 3] = [
+    "Make a backup copy and continue",
+    "I have a backup",
+    "Cancel",
+];
+
+/// The backup warning's title for a file.
+pub fn backup_title(name: &str) -> String {
+    format!("Make a backup of {name} first")
+}
+
+/// What the backup warning says under its title.
+pub const BACKUP_WORDS: &str = "The app saves your edits into this file, as Word does. A backup copy keeps the original as it is now.";
 
 /// The folders and files last dropped from the Finder, held by the core under a number, so the window
 /// says only where they go and never handles a path.
@@ -46,12 +75,28 @@ pub fn name_of(path: &Path) -> String {
 pub mod testing {
     use super::*;
 
-    /// Dialogs that answer as told: a folder, a Word file, or Cancel. Each records where it opened.
-    #[derive(Default)]
+    /// Dialogs that answer as told: a folder, a Word file, or Cancel; the backup warning's answer; yes
+    /// or no to a question. Each records where it opened or what it asked.
     pub struct FakePickers {
         pub folder: Option<PathBuf>,
         pub word_file: Option<PathBuf>,
+        pub backup: BackupAnswer,
+        pub yes: bool,
         pub opened_at: Mutex<Vec<PathBuf>>,
+        pub asked: Mutex<Vec<String>>,
+    }
+
+    impl Default for FakePickers {
+        fn default() -> Self {
+            Self {
+                folder: None,
+                word_file: None,
+                backup: BackupAnswer::Cancel,
+                yes: false,
+                opened_at: Mutex::default(),
+                asked: Mutex::default(),
+            }
+        }
     }
 
     impl Pickers for FakePickers {
@@ -64,6 +109,20 @@ pub mod testing {
                 .unwrap_or_else(|e| e.into_inner())
                 .push(at.to_path_buf());
             self.word_file.clone()
+        }
+        fn backup_warning(&self, name: &str) -> BackupAnswer {
+            self.asked
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(backup_title(name));
+            self.backup
+        }
+        fn ask(&self, title: &str, words: &str, yes: &str) -> bool {
+            self.asked
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(format!("{title} | {words} | {yes}"));
+            self.yes
         }
     }
 }

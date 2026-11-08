@@ -157,6 +157,48 @@ impl pickers::Pickers for TauriPickers {
             .blocking_pick_file()
             .and_then(|p| p.into_path().ok())
     }
+
+    fn backup_warning(&self, name: &str) -> pickers::BackupAnswer {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
+        let [make, have, cancel] = pickers::BACKUP_BUTTONS;
+        let answer = self
+            .0
+            .dialog()
+            .message(pickers::BACKUP_WORDS)
+            .title(pickers::backup_title(name))
+            .buttons(MessageDialogButtons::YesNoCancelCustom(
+                make.into(),
+                have.into(),
+                cancel.into(),
+            ))
+            .blocking_show_with_result();
+        match answer {
+            MessageDialogResult::Yes => pickers::BackupAnswer::Make,
+            MessageDialogResult::No => pickers::BackupAnswer::Have,
+            MessageDialogResult::Custom(l) if l == make => pickers::BackupAnswer::Make,
+            MessageDialogResult::Custom(l) if l == have => pickers::BackupAnswer::Have,
+            _ => pickers::BackupAnswer::Cancel,
+        }
+    }
+
+    fn ask(&self, title: &str, words: &str, yes: &str) -> bool {
+        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
+        let answer = self
+            .0
+            .dialog()
+            .message(words)
+            .title(title)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                yes.into(),
+                "Cancel".into(),
+            ))
+            .blocking_show_with_result();
+        match answer {
+            MessageDialogResult::Ok | MessageDialogResult::Yes => true,
+            MessageDialogResult::Custom(l) => l == yes,
+            _ => false,
+        }
+    }
 }
 
 /// The dialogs the commands open, as the app holds them.
@@ -183,6 +225,50 @@ async fn add_dropped(
     drops: tauri::State<'_, Arc<pickers::Drops>>,
 ) -> Result<cc_ipc::AddedFolders, Failure> {
     commands::add_dropped(&core, &drops, project, id).await
+}
+
+/// A project's Working Document, if it has one.
+#[tauri::command]
+#[specta::specta]
+async fn working_document(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Option<cc_ipc::WorkingDocumentView>, Failure> {
+    commands::working_document(&core, project).await
+}
+
+/// "Choose a Word file…": the file dialog at the Working Folder, then the backup warning.
+#[tauri::command]
+#[specta::specta]
+async fn choose_working_document(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+    pickers: tauri::State<'_, SharedPickers>,
+) -> Result<Option<cc_ipc::WorkingDocumentView>, Failure> {
+    commands::choose_working_document(&core, pickers.inner().clone(), project).await
+}
+
+/// "Create a new one", blank or with `copy` a copy of a Word file chosen in the dialog.
+#[tauri::command]
+#[specta::specta]
+async fn create_working_document(
+    project: String,
+    name: String,
+    copy: bool,
+    core: tauri::State<'_, core::Core>,
+    pickers: tauri::State<'_, SharedPickers>,
+) -> Result<Option<cc_ipc::WorkingDocumentView>, Failure> {
+    commands::create_working_document(&core, pickers.inner().clone(), project, name, copy).await
+}
+
+/// Clears the Working Document; the file stays.
+#[tauri::command]
+#[specta::specta]
+async fn clear_working_document(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<(), Failure> {
+    commands::clear_working_document(&core, project).await
 }
 
 /// A folder chosen in the system's dialog for a project not made yet; none on Cancel.
@@ -663,6 +749,10 @@ pub fn ipc() -> Builder<tauri::Wry> {
             add_folder,
             add_dropped,
             pick_folder,
+            working_document,
+            choose_working_document,
+            create_working_document,
+            clear_working_document,
             draw_on_warning,
             draw_on,
             cache_settings,

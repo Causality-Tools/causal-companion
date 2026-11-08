@@ -37,6 +37,14 @@ export const commands = {
 	addDropped: (project: string, id: number) => typedError<AddedFolders, Failure>(__TAURI_INVOKE("add_dropped", { project, id })),
 	/**  A folder chosen in the system's dialog for a project not made yet; none on Cancel. */
 	pickFolder: () => typedError<PickedFolder | null, Failure>(__TAURI_INVOKE("pick_folder")),
+	/**  A project's Working Document, if it has one. */
+	workingDocument: (project: string) => typedError<WorkingDocumentView_Serialize | null, Failure>(__TAURI_INVOKE("working_document", { project })),
+	/**  "Choose a Word file…": the file dialog at the Working Folder, then the backup warning. */
+	chooseWorkingDocument: (project: string) => typedError<WorkingDocumentView_Serialize | null, Failure>(__TAURI_INVOKE("choose_working_document", { project })),
+	/**  "Create a new one", blank or with `copy` a copy of a Word file chosen in the dialog. */
+	createWorkingDocument: (project: string, name: string, copy: boolean) => typedError<WorkingDocumentView_Serialize | null, Failure>(__TAURI_INVOKE("create_working_document", { project, name, copy })),
+	/**  Clears the Working Document; the file stays. */
+	clearWorkingDocument: (project: string) => typedError<null, Failure>(__TAURI_INVOKE("clear_working_document", { project })),
 	/**  What drawing on another project would change, said before it is added. */
 	drawOnWarning: (project: string, other: string) => typedError<string | null, Failure>(__TAURI_INVOKE("draw_on_warning", { project, other })),
 	/**  Makes a project draw on another, or stop; returns its sources. */
@@ -855,6 +863,33 @@ export type WordDocumentView_Serialize = {
 	name: string,
 	bytes: number[],
 	claims: ClaimStateView_Serialize[],
+};
+
+/**  A project's Working Document (S162), as the toolbar names it. */
+export type WorkingDocumentView = WorkingDocumentView_Serialize | WorkingDocumentView_Deserialize;
+
+/**  A project's Working Document (S162), as the toolbar names it. */
+export type WorkingDocumentView_Deserialize = {
+	/**  Its full path, as the core gave it. */
+	path: string,
+	/**  Its file name. */
+	name: string,
+	/**  Why it can't be opened just now (gone, not Word, open in Word), when it can't. */
+	problem?: string | null,
+	/**  The backup just made of it, by its name in Backups, when one was. */
+	backup?: string | null,
+};
+
+/**  A project's Working Document (S162), as the toolbar names it. */
+export type WorkingDocumentView_Serialize = {
+	/**  Its full path, as the core gave it. */
+	path: string,
+	/**  Its file name. */
+	name: string,
+	/**  Why it can't be opened just now (gone, not Word, open in Word), when it can't. */
+	problem?: string,
+	/**  The backup just made of it, by its name in Backups, when one was. */
+	backup?: string,
 };
 
 /* Tauri Specta runtime */
