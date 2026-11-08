@@ -281,6 +281,8 @@ pub fn fill_slots(
     changed.insert(doc_rels_name, rels_xml(&doc_rels).into_bytes());
     changed.insert("[Content_Types].xml".into(), types.xml().into_bytes());
     let bytes = rebuild(&mut zip, &changed, &removed)?;
+    // The file is read back before it is handed over: one that would not read is never written.
+    super::markup::read_markup(&bytes)?;
     Ok(Filled {
         bytes,
         answered,

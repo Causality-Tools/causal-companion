@@ -95,7 +95,13 @@ pub(crate) fn part(
     if bytes.len() as u64 > PART_LIMIT {
         return Err(damaged());
     }
-    String::from_utf8(bytes).map(Some).map_err(|_| damaged())
+    // A byte-order mark is legal before a part's XML, but the reader counts its places after it, and every
+    // edit made by place would land that much early: it is left out, and a part written again goes without.
+    let text = String::from_utf8(bytes).map_err(|_| damaged())?;
+    Ok(Some(match text.strip_prefix('\u{feff}') {
+        Some(rest) => rest.to_string(),
+        None => text,
+    }))
 }
 
 /// The main document part, from the package relationships; refuses a package that is not Word's.

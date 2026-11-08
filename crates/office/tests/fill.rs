@@ -68,6 +68,11 @@ fn fill() -> (Vec<u8>, cc_office::Filled) {
         Some("harness test".into()),
     )
     .expect("filled");
+    // Left in the temporary folder, to be opened in Word by hand or by script.
+    let _ = std::fs::write(
+        std::env::temp_dir().join("cc-office-filled-form.docx"),
+        &filled.bytes,
+    );
     (bytes, filled)
 }
 
@@ -176,4 +181,56 @@ fn a_slot_that_holds_text_already_is_kept() {
     // cells still are, and hold their answers, so they are kept.
     assert_eq!(again.kept, 2);
     assert_eq!(again.answered, 0, "nothing is written over");
+}
+
+/// A main part that opens with a byte-order mark (legal, and written by some tools though not by Word) is
+/// filled where its slots are: the reader counts its places after the mark.
+#[test]
+fn a_part_with_a_byte_order_mark_is_filled_where_its_slots_are() {
+    use std::io::{Read, Write};
+    let plain = sample("form.docx");
+    let mut zin = zip::ZipArchive::new(std::io::Cursor::new(&plain)).unwrap();
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..zin.len() {
+        let mut f = zin.by_index(i).unwrap();
+        let name = f.name().unwrap().to_string();
+        let mut bytes = Vec::new();
+        f.read_to_end(&mut bytes).unwrap();
+        if name == "word/document.xml" {
+            bytes.splice(0..0, [0xEF, 0xBB, 0xBF]);
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(&bytes).unwrap();
+    }
+    let marked = out.finish().unwrap().into_inner();
+    let filled = fill_slots(
+        &marked,
+        &answers(&marked),
+        &Revision::agent("2026-11-08T12:00:00Z"),
+        None,
+        None,
+    )
+    .expect("filled");
+    assert_eq!(filled.answered, 7);
+    assert!(
+        read_markup(&filled.bytes).is_ok(),
+        "the filled file reads as Word"
+    );
+    let anchored = read_anchored_claims(&filled.bytes).expect("anchors");
+    assert!(
+        anchored
+            .iter()
+            .all(|a| matches!(a.state, AnchorState::Standing { .. }))
+    );
+    // The tracked-change writer counts places the same way.
+    let tracked = cc_office::replace_paragraph_tracked(
+        &marked,
+        &cc_office::ParagraphTarget::Index(2),
+        "Answer in English.",
+        &Revision::agent("2026-11-08T12:00:00Z"),
+        None,
+    )
+    .expect("tracked");
+    assert!(read_markup(&tracked).is_ok());
 }
