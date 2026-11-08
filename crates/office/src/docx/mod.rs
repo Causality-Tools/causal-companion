@@ -13,6 +13,6 @@ pub(crate) mod xml;
 pub use markup::{
     Markup, MarkupItem, MarkupKind, ParagraphSpan, docx_text, office_date, read_markup,
 };
-pub use read::read_anchors;
+pub use read::{AnchoredClaim, read_anchored_claims, read_anchors};
 pub use update::{Explanation, ParagraphTarget, Revision, replace_paragraph_tracked};
 pub use write::{Written, write_docx, write_docx_reporting};

@@ -38,9 +38,10 @@ serde_json.workspace = true
 thiserror.workspace = true
 futures-util.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "time", "sync"] }
+# A Word response scored against a document key (S095).
+cc-office = { path = "../../crates/office" }
 
 [dev-dependencies]
-cc-office = { path = "../../crates/office" }
 cc-egress = { path = "../../crates/egress", features = ["test-support"] }
 cc-keychain = { path = "../../crates/keychain", features = ["mock"] }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "time"] }

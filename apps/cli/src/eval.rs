@@ -21,6 +21,13 @@
 //! - **figures in a cited passage:** each figure a claim states, found by value in its citations;
 //! - **figures in the folder:** found anywhere, so one found nowhere was invented or computed;
 //! - **traps hit:** a key's optional `## Trap phrases` table, `| trap | phrase |` or `| trap | phrase | page |`.
+//!
+//! **A document key** (S095) adds a `## Requirements` table, `| n | requirement | file | quote | limit |`: each
+//! requirement in the buyer's documents, in their words, with the quote that places it and any limit the
+//! buyer set ("300 words"). Each is scored on being answered (System One finds a claim that answers it, as
+//! the meaning check finds a line), cited (a claim that answers it cites a source), supported (such a claim
+//! passed the support check) and within its limit (the words of the claims that answer it). A key may have
+//! requirements, supporting quotes or both.
 
 use cc_app::AnswerReport;
 use cc_app::figures::{Figure, claim_figures, figures, holds};
@@ -46,6 +53,91 @@ pub struct Key {
     pub lines: Vec<(String, String)>,
     /// The trap phrases: a trap is hit when a claim says one of its phrases, case ignored (S135).
     pub traps: Vec<TrapPhrase>,
+    /// A document key's requirements, in the buyer's words (S095).
+    pub requirements: Vec<Requirement>,
+}
+
+/// One requirement of a document key (S095): the buyer's words, the quote that places them in the
+/// buyer's file, and the limit the buyer set, if any.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Requirement {
+    pub n: String,
+    pub text: String,
+    pub file: String,
+    pub quote: String,
+    pub limit: Option<Limit>,
+}
+
+/// A limit on an answer, as the buyer set it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Limit {
+    /// At most this many words.
+    Words(usize),
+    /// A limit the eval cannot measure yet (pages, characters), kept in the buyer's words.
+    Unmeasured(String),
+}
+
+/// Reads a limit cell: "300 words", "max. 300 words", "up to 300 words" and "300-word" are words; anything
+/// else is kept as said and not measured.
+pub fn parse_limit(cell: &str) -> Option<Limit> {
+    let cell = cell.trim();
+    if cell.is_empty() || cell == "-" {
+        return None;
+    }
+    let lower = cell.to_lowercase();
+    if lower.contains("word") {
+        let n: String = lower
+            .chars()
+            .skip_while(|c| !c.is_ascii_digit())
+            .take_while(|c| c.is_ascii_digit() || *c == ',')
+            .filter(|c| *c != ',')
+            .collect();
+        if let Ok(n) = n.parse() {
+            return Some(Limit::Words(n));
+        }
+    }
+    Some(Limit::Unmeasured(cell.to_string()))
+}
+
+/// A Markdown table's body rows, each as its trimmed cells, the header (whose first cell is `header`)
+/// and the rule left out.
+fn table_rows(section: &str, header: &str) -> Vec<Vec<String>> {
+    section
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim();
+            let cells: Vec<String> = l
+                .strip_prefix('|')?
+                .strip_suffix('|')?
+                .split('|')
+                .map(|c| c.trim().to_string())
+                .collect();
+            let first = cells.first()?;
+            let rule = cells
+                .iter()
+                .all(|c| c.chars().all(|ch| ch == '-' || ch == ':' || ch == ' '));
+            (!rule && !first.eq_ignore_ascii_case(header)).then_some(cells)
+        })
+        .collect()
+}
+
+fn requirements(section: &str) -> Vec<Requirement> {
+    let bare = |c: &str| c.trim().trim_matches('`').trim().to_string();
+    table_rows(section, "n")
+        .into_iter()
+        .filter(|cells| cells.len() >= 4)
+        .map(|cells| Requirement {
+            n: bare(&cells[0]),
+            text: cells[1].clone(),
+            file: bare(&cells[2]),
+            quote: cells[3].clone(),
+            limit: cells.get(4).and_then(|c| parse_limit(c)),
+        })
+        .filter(|r| {
+            !r.n.is_empty() && !r.text.is_empty() && !r.file.is_empty() && !r.quote.is_empty()
+        })
+        .collect()
 }
 
 /// One phrase of a trap the answer must avoid.
@@ -116,7 +208,8 @@ pub fn parse_key(md: &str) -> Result<Key, KeyProblem> {
             })
         })
         .collect();
-    if rows.is_empty() {
+    let requirements = requirements(section(md, "Requirements").unwrap_or(""));
+    if rows.is_empty() && requirements.is_empty() {
         return Err(KeyProblem::NoRows);
     }
     let expected = section(md, "Expected answer").unwrap_or("");
@@ -127,6 +220,7 @@ pub fn parse_key(md: &str) -> Result<Key, KeyProblem> {
         names,
         lines: numbered_lines(expected),
         traps: trap_phrases(section(md, "Trap phrases").unwrap_or("")),
+        requirements,
     })
 }
 
@@ -349,13 +443,37 @@ pub enum Placed {
 
 /// Places each row's quote in the project's parsed text.
 pub fn place_rows(store: &ProjectStore, key: &Key) -> Result<Vec<Placed>, cc_app::AppError> {
+    place_quotes(
+        store,
+        key.rows.iter().map(|r| (r.file.as_str(), r.quote.as_str())),
+    )
+}
+
+/// Places each requirement's quote in the buyer's file, as rows are placed (S095).
+pub fn place_requirements(
+    store: &ProjectStore,
+    key: &Key,
+) -> Result<Vec<Placed>, cc_app::AppError> {
+    place_quotes(
+        store,
+        key.requirements
+            .iter()
+            .map(|r| (r.file.as_str(), r.quote.as_str())),
+    )
+}
+
+/// Places each quote in its file's parsed text, by the file's path in the project.
+pub fn place_quotes<'a>(
+    store: &ProjectStore,
+    quotes: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Result<Vec<Placed>, cc_app::AppError> {
     let docs: BTreeMap<String, String> = cc_ingest::documents(store)?
         .into_iter()
         .map(|d| (d.path, d.id))
         .collect();
     let mut out = Vec::new();
-    for row in &key.rows {
-        let Some(id) = docs.get(&row.file) else {
+    for (file, quote) in quotes {
+        let Some(id) = docs.get(file) else {
             out.push(Placed::FileNotRead);
             continue;
         };
@@ -363,7 +481,7 @@ pub fn place_rows(store: &ProjectStore, key: &Key) -> Result<Vec<Placed>, cc_app
             out.push(Placed::FileNotRead);
             continue;
         };
-        out.push(match cc_extract::find_quote(&parsed.text, &row.quote) {
+        out.push(match cc_extract::find_quote(&parsed.text, quote) {
             Some((start, end, _)) => Placed::At {
                 doc_id: id.clone(),
                 start,
@@ -463,6 +581,165 @@ pub fn spread(values: &[f64]) -> Spread {
         min: values.iter().copied().fold(f64::INFINITY, f64::min),
         max: values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
         sd: var.sqrt(),
+    }
+}
+
+/// One passage a response offers the requirement check (S095): an answer's claim, or a Word file's
+/// anchored claim or paragraph.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Candidate {
+    pub text: String,
+    /// It cites a source: a claim with citations, or a Word file's anchored claim.
+    pub cited: bool,
+    /// It passed the support check (a Word file's anchor still standing), or `None` when no check ran.
+    pub supported: Option<bool>,
+}
+
+/// An answer's claims as candidates: a claim is supported when it cites, the support check ran, and the
+/// check did not mark it as not stated by its sources.
+pub fn candidates_of(answer: &AnswerReport) -> Vec<Candidate> {
+    let checked = answer.support.is_some();
+    answer
+        .claims
+        .iter()
+        .map(|c| {
+            let cited = !c.citations.is_empty();
+            Candidate {
+                text: c.text.clone(),
+                cited,
+                supported: checked.then(|| cited && c.support.is_none()),
+            }
+        })
+        .collect()
+}
+
+/// A Word file's passages as candidates (S095): each claim the app anchored, cited and supported while
+/// its anchor stands; then each paragraph of three words or more, cited by nothing. A file the app did not
+/// write has paragraphs only.
+pub fn candidates_of_docx(docx: &[u8]) -> Result<Vec<Candidate>, cc_office::OfficeError> {
+    let mut out: Vec<Candidate> = match cc_office::read_anchored_claims(docx) {
+        Ok(claims) => claims
+            .into_iter()
+            .filter_map(|c| {
+                let text = c.text?;
+                Some(Candidate {
+                    text,
+                    cited: true,
+                    supported: Some(matches!(c.state, cc_office::AnchorState::Standing { .. })),
+                })
+            })
+            .collect(),
+        Err(cc_office::OfficeError::NoAnchorMap) => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    for line in cc_office::docx_text(docx)?.lines() {
+        let line = line.trim().trim_start_matches('#').trim();
+        if line.split_whitespace().count() >= 3 {
+            out.push(Candidate {
+                text: line.to_string(),
+                cited: false,
+                supported: Some(false),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// One requirement's score in one response.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RequirementScore {
+    pub n: String,
+    /// The best probability over the candidates that one answers it.
+    pub best: f64,
+    /// Answered in part or whole, at [`MEANING_LINE`]; fully, at [`MEANING_STATED`].
+    pub answered: bool,
+    pub fully: bool,
+    /// Some candidate that answers it cites a source.
+    pub cited: bool,
+    /// Some candidate that answers it passed the support check; `None` when no check ran.
+    pub supported: Option<bool>,
+    /// The words of the candidates that answer it.
+    pub words: usize,
+    /// Within the buyer's word limit; `None` when there is none, or it cannot be measured.
+    pub within: Option<bool>,
+}
+
+/// The requirement check over one response (S095).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Requirements {
+    /// The decision model, and its host's address.
+    pub model: String,
+    pub total: usize,
+    pub answered: usize,
+    pub fully: usize,
+    pub cited: usize,
+    /// Requirements a supported candidate answers; `None` when no check ran on any candidate.
+    pub supported: Option<usize>,
+    /// Requirements with a word limit, and those within it.
+    pub limited: usize,
+    pub within: usize,
+    pub not_answered: Vec<String>,
+    pub rows: Vec<RequirementScore>,
+}
+
+/// Scores each requirement from `yes[r][c]`, System One's probability that candidate `c` answers
+/// requirement `r`.
+pub fn score_requirements(
+    model: String,
+    requirements: &[Requirement],
+    candidates: &[Candidate],
+    yes: &[Vec<f64>],
+) -> Requirements {
+    let rows: Vec<RequirementScore> = requirements
+        .iter()
+        .zip(yes)
+        .map(|(r, ps)| {
+            let answering: Vec<&Candidate> = candidates
+                .iter()
+                .zip(ps)
+                .filter(|(_, p)| **p >= MEANING_LINE)
+                .map(|(c, _)| c)
+                .collect();
+            let best = ps.iter().copied().fold(0.0, f64::max);
+            let words: usize = answering
+                .iter()
+                .map(|c| c.text.split_whitespace().count())
+                .sum();
+            let checked = answering.iter().any(|c| c.supported.is_some());
+            RequirementScore {
+                n: r.n.clone(),
+                best,
+                answered: best >= MEANING_LINE,
+                fully: best >= MEANING_STATED,
+                cited: answering.iter().any(|c| c.cited),
+                supported: checked.then(|| answering.iter().any(|c| c.supported == Some(true))),
+                words,
+                within: match &r.limit {
+                    Some(Limit::Words(n)) if best >= MEANING_LINE => Some(words <= *n),
+                    _ => None,
+                },
+            }
+        })
+        .collect();
+    let any_checked = candidates.iter().any(|c| c.supported.is_some());
+    Requirements {
+        model,
+        total: rows.len(),
+        answered: rows.iter().filter(|r| r.answered).count(),
+        fully: rows.iter().filter(|r| r.fully).count(),
+        cited: rows.iter().filter(|r| r.cited).count(),
+        supported: any_checked.then(|| rows.iter().filter(|r| r.supported == Some(true)).count()),
+        limited: requirements
+            .iter()
+            .filter(|r| matches!(r.limit, Some(Limit::Words(_))))
+            .count(),
+        within: rows.iter().filter(|r| r.within == Some(true)).count(),
+        not_answered: rows
+            .iter()
+            .filter(|r| !r.answered)
+            .map(|r| r.n.clone())
+            .collect(),
+        rows,
     }
 }
 
@@ -750,5 +1027,148 @@ mod tests {
         let s = spread(&[6.0, 8.0, 10.0]);
         assert_eq!((s.mean, s.min, s.max), (8.0, 6.0, 10.0));
         assert!((s.sd - 1.633).abs() < 0.001);
+    }
+
+    const DOC_KEY: &str = "## Question\n\nAnswer the invitation's requirements.\n\n## Requirements\n\n\
+| n | requirement | file | quote | limit |\n|---|---|---|---|---|\n\
+| 1 | Describe how the service is hosted | `itt.pdf` | describe how the service is hosted | 300 words |\n\
+| 2 | Name the team | `itt.pdf` | name the team | 2 pages |\n\
+| 3 | Say when work starts | itt.pdf | say when work starts | |\n";
+
+    #[test]
+    fn a_document_key_reads_as_its_requirements_with_their_limits() {
+        let key = parse_key(DOC_KEY).expect("a key with requirements and no supporting quotes");
+        assert!(key.rows.is_empty());
+        assert_eq!(key.requirements.len(), 3);
+        assert_eq!(
+            key.requirements[0],
+            Requirement {
+                n: "1".into(),
+                text: "Describe how the service is hosted".into(),
+                file: "itt.pdf".into(),
+                quote: "describe how the service is hosted".into(),
+                limit: Some(Limit::Words(300)),
+            }
+        );
+        assert_eq!(
+            key.requirements[1].limit,
+            Some(Limit::Unmeasured("2 pages".into()))
+        );
+        assert_eq!(key.requirements[2].limit, None);
+        assert_eq!(key.requirements[2].file, "itt.pdf");
+    }
+
+    #[test]
+    fn a_limit_is_read_in_words_or_kept_as_said() {
+        assert_eq!(parse_limit("max. 1,500 words"), Some(Limit::Words(1500)));
+        assert_eq!(parse_limit("up to 250 words"), Some(Limit::Words(250)));
+        assert_eq!(parse_limit("500-word"), Some(Limit::Words(500)));
+        assert_eq!(
+            parse_limit("one A4 side"),
+            Some(Limit::Unmeasured("one A4 side".into()))
+        );
+        assert_eq!(parse_limit("  "), None);
+        assert_eq!(parse_limit("-"), None);
+    }
+
+    fn cand(text: &str, cited: bool, supported: Option<bool>) -> Candidate {
+        Candidate {
+            text: text.into(),
+            cited,
+            supported,
+        }
+    }
+
+    #[test]
+    fn each_requirement_is_scored_answered_cited_supported_and_within_its_limit() {
+        let key = parse_key(DOC_KEY).unwrap();
+        let candidates = [
+            cand(
+                "The service is hosted in two UK data centres we run.",
+                true,
+                Some(true),
+            ),
+            cand(
+                "Hosting is on our own servers, with a standby site.",
+                false,
+                Some(false),
+            ),
+            cand("Work starts on 4 May.", true, Some(false)),
+        ];
+        // yes[requirement][candidate]
+        let yes = vec![
+            vec![0.9, 0.5, 0.0],
+            vec![0.1, 0.0, 0.2],
+            vec![0.0, 0.0, 0.4],
+        ];
+        let r = score_requirements("a model".into(), &key.requirements, &candidates, &yes);
+        assert_eq!((r.total, r.answered, r.fully, r.cited), (3, 2, 1, 2));
+        assert_eq!(
+            r.supported,
+            Some(1),
+            "the start date's claim cites but failed the check"
+        );
+        assert_eq!(r.not_answered, ["2"]);
+        let hosted = &r.rows[0];
+        assert_eq!(
+            (hosted.answered, hosted.fully, hosted.cited),
+            (true, true, true)
+        );
+        assert_eq!(hosted.supported, Some(true));
+        assert_eq!(
+            hosted.words, 21,
+            "both passages that answer it count against its limit"
+        );
+        assert_eq!(hosted.within, Some(true));
+        assert_eq!((r.limited, r.within), (1, 1));
+        assert_eq!(
+            r.rows[1].within, None,
+            "pages are not measured, and it is not answered"
+        );
+        assert_eq!(r.rows[2].supported, Some(false));
+    }
+
+    #[test]
+    fn a_requirement_answered_only_by_text_that_cites_nothing_is_not_cited() {
+        let key = parse_key(DOC_KEY).unwrap();
+        let candidates = [cand("We host it ourselves.", false, None)];
+        let yes = vec![vec![0.8], vec![0.0], vec![0.0]];
+        let r = score_requirements("m".into(), &key.requirements, &candidates, &yes);
+        assert_eq!((r.answered, r.cited), (1, 0));
+        assert_eq!(r.supported, None, "no support check ran");
+    }
+
+    fn fixture(name: &str) -> Vec<u8> {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../samples/docx/editor-spike")
+                .join(name),
+        )
+        .expect("the fixture")
+    }
+
+    #[test]
+    fn a_word_response_offers_its_anchored_claims_cited_and_its_paragraphs_uncited() {
+        let c = candidates_of_docx(&fixture("drafted-answer.docx")).expect("candidates");
+        let anchored: Vec<&Candidate> = c.iter().filter(|c| c.cited).collect();
+        assert_eq!(anchored.len(), 7);
+        assert!(anchored.iter().all(|c| c.supported == Some(true)));
+        assert!(c.iter().any(|c| !c.cited), "its paragraphs too");
+        assert!(c.iter().all(|c| c.text.split_whitespace().count() >= 3));
+        // Saved by the editor with the title changed, the claims still stand.
+        let edited =
+            candidates_of_docx(&fixture("drafted-answer.edited.docx")).expect("candidates");
+        assert_eq!(
+            edited.iter().filter(|c| c.supported == Some(true)).count(),
+            7
+        );
+    }
+
+    #[test]
+    fn a_word_file_the_app_did_not_write_offers_paragraphs_only() {
+        let c = candidates_of_docx(&fixture("structured.docx")).expect("candidates");
+        assert!(!c.is_empty());
+        assert!(c.iter().all(|c| !c.cited && c.supported == Some(false)));
+        assert!(candidates_of_docx(b"not a zip").is_err());
     }
 }

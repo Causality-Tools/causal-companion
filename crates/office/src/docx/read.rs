@@ -34,6 +34,22 @@ pub(crate) struct Mapped {
 /// (bookmark present, text unchanged), edited (present, text changed) or gone (bookmark missing), in
 /// the order the map lists them.
 pub fn read_anchors(docx: &[u8]) -> Result<Vec<AnchorState>, OfficeError> {
+    Ok(read_anchored_claims(docx)?
+        .into_iter()
+        .map(|c| c.state)
+        .collect())
+}
+
+/// One claim anchored in a `.docx` the app wrote, as the file reads now: its anchor's state, and the text
+/// between its bookmark's start and end when both are there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnchoredClaim {
+    pub state: AnchorState,
+    pub text: Option<String>,
+}
+
+/// [`read_anchors`], with each claim's text as the file now has it (S095 scores a response by it).
+pub fn read_anchored_claims(docx: &[u8]) -> Result<Vec<AnchoredClaim>, OfficeError> {
     let mut zip = ZipArchive::new(Cursor::new(docx)).map_err(|_| OfficeError::NotAWordFile)?;
     let main = main_document_part(&mut zip)?;
     let mapped = citation_map(&mut zip)?;
@@ -42,13 +58,18 @@ pub fn read_anchors(docx: &[u8]) -> Result<Vec<AnchorState>, OfficeError> {
         bookmarked_text(&document, &mapped).map_err(|_| OfficeError::Damaged { part: main })?;
     Ok(mapped
         .into_iter()
-        .map(|m| match found.get(&m.place) {
-            None => AnchorState::Gone { id: m.id },
-            Some(Some(text)) if text_hash(text) == m.text_hash => {
-                AnchorState::Standing { id: m.id }
-            }
-            // A changed text, or a bookmark whose end is missing: either way the claim is not vouched for.
-            Some(_) => AnchorState::Edited { id: m.id },
+        .map(|m| {
+            let text = found.get(&m.place).cloned().flatten();
+            let state = match found.get(&m.place) {
+                None => AnchorState::Gone { id: m.id },
+                Some(Some(text)) if text_hash(text) == m.text_hash => {
+                    AnchorState::Standing { id: m.id }
+                }
+                // A changed text, or a bookmark whose end is missing: either way the claim is not
+                // vouched for.
+                Some(_) => AnchorState::Edited { id: m.id },
+            };
+            AnchoredClaim { state, text }
         })
         .collect())
 }

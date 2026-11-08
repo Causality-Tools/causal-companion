@@ -130,6 +130,10 @@ enum Action {
         /// A folder to write each run's answer to, as `harness ask` prints it (run-1.txt and so on).
         #[arg(long, value_name = "FOLDER")]
         answers: Option<PathBuf>,
+        /// Score this Word file against the key instead of asking: a response written elsewhere, or the
+        /// one that was sent (S095). Nothing is asked.
+        #[arg(long, value_name = "FILE")]
+        response: Option<PathBuf>,
     },
 }
 
@@ -145,7 +149,14 @@ lines whether some claim makes it, in substance if not in the same words; a line
 (it needs the app's System One model, pplx-decider-flash). Figures: each figure a claim states is looked for in the \
 passages it cites, then anywhere in the folder; one found nowhere was invented or computed. Traps: an optional \
 '## Trap phrases' table of rows '| trap | phrase |' or '| trap | phrase | page |'; a trap is hit when a claim says \
-one of its phrases, case ignored, and, when the row names a page, cites that page.";
+one of its phrases, case ignored, and, when the row names a page, cites that page.\n\n\
+A document key adds a '## Requirements' table of rows '| n | requirement | file | quote | limit |': each \
+requirement in the buyer's documents, in their words, the quote that places it in the buyer's file, and any limit \
+the buyer set ('300 words'). A key may have requirements instead of supporting quotes. Each requirement is scored \
+answered (System One finds a claim that answers it, at 0.3; fully at 0.7), cited (a claim that answers it cites a \
+source), supported (such a claim passed the support check) and within its word limit. With --response <file.docx>, \
+nothing is asked: that Word file is scored, its anchored claims cited and supported while their anchors stand, its \
+other paragraphs cited by nothing.";
 
 #[derive(Debug, Subcommand)]
 enum HostAction {
@@ -327,6 +338,8 @@ pub enum HarnessError {
     KeyFormat { path: PathBuf, what: &'static str },
     #[error("the template {path} could not be read: {why}")]
     TemplateUnread { path: PathBuf, why: String },
+    #[error("the response {path} could not be read as a Word file: {why}")]
+    ResponseUnread { path: PathBuf, why: String },
     #[error("{path} could not be written: {why}")]
     NotWritten { path: PathBuf, why: String },
     #[error(transparent)]
@@ -387,6 +400,14 @@ impl Catalogued for HarnessError {
                 "harness/template-unread",
                 format!("The template {} could not be read ({why}).", path.display()),
                 "Check the path, or leave --template out to use the plain style.",
+            ),
+            HarnessError::ResponseUnread { path, why } => Entry::new(
+                "harness/response-unread",
+                format!(
+                    "The response {} could not be read as a Word file ({why}).",
+                    path.display()
+                ),
+                "Check the path names a .docx file, saved by Word or by the app.",
             ),
             HarnessError::NotWritten { path, why } => Entry::new(
                 "harness/not-written",
@@ -679,6 +700,9 @@ enum Line {
         rows: usize,
         scoreable: usize,
         not_scoreable: Vec<String>,
+        /// A document key's requirements, and those whose quote is not where the key says (S095).
+        requirements: usize,
+        requirements_unplaced: Vec<String>,
     },
     EvalAsking {
         run: u32,
@@ -689,6 +713,8 @@ enum Line {
         of: u32,
         /// The meaning check (S135), or why it did not run.
         meaning: Result<eval::Meaning, String>,
+        /// The requirement check (S095), or why it did not run; none for a key without requirements.
+        requirements: Option<Result<eval::Requirements, String>>,
         figures: eval::FigureCheck,
         /// The support check fact by fact, when it ran (S038).
         support: Option<cc_app::SupportReport>,
@@ -726,6 +752,22 @@ enum Line {
         figures_folder: Option<eval::Spread>,
         traps_hit: eval::Spread,
         traps: usize,
+        /// Requirements answered, fully, cited and supported, when the check ran on every run (S095).
+        requirements: usize,
+        answered: Option<eval::Spread>,
+        fully: Option<eval::Spread>,
+        requirements_cited: Option<eval::Spread>,
+        requirements_supported: Option<eval::Spread>,
+    },
+    /// A Word response scored against the key, with nothing asked (S095).
+    EvalResponse {
+        file: String,
+        /// The passages scored: claims the app anchored, then paragraphs.
+        passages: usize,
+        anchored: usize,
+        meaning: Result<eval::Meaning, String>,
+        requirements: Option<Result<eval::Requirements, String>>,
+        seconds: u64,
     },
     Drafted {
         file: String,
@@ -1145,13 +1187,31 @@ impl Line {
                 rows,
                 scoreable,
                 not_scoreable,
+                requirements,
+                requirements_unplaced,
             } => {
-                let mut s = format!(
-                    "Evaluating {project} against {key}: {question}\nThe key has {}; {scoreable} can be scored.",
-                    plural(*rows, "row", "rows")
-                );
+                let mut s = format!("Evaluating {project} against {key}: {question}");
+                if *rows > 0 || *requirements == 0 {
+                    s.push_str(&format!(
+                        "\nThe key has {}; {scoreable} can be scored.",
+                        plural(*rows, "row", "rows")
+                    ));
+                }
                 if !not_scoreable.is_empty() {
                     s.push_str(&format!(" Not scored: {}.", not_scoreable.join("; ")));
+                }
+                if *requirements > 0 {
+                    s.push_str(&format!(
+                        "\nThe key has {}, {} placed in the buyer's documents.",
+                        plural(*requirements, "requirement", "requirements"),
+                        requirements - requirements_unplaced.len()
+                    ));
+                    if !requirements_unplaced.is_empty() {
+                        s.push_str(&format!(
+                            " Not placed, though still scored: {}.",
+                            requirements_unplaced.join("; ")
+                        ));
+                    }
                 }
                 s
             }
@@ -1160,6 +1220,7 @@ impl Line {
                 run,
                 of,
                 meaning,
+                requirements,
                 figures,
                 support,
                 traps_hit,
@@ -1208,6 +1269,7 @@ impl Line {
                     s.push_str(&format!("; missing: {}", names_missing.join(", ")));
                 }
                 s.push_str(&eval_measures_words(meaning, figures, traps_hit, *traps));
+                s.push_str(&requirements_words(requirements));
                 if let Some(sup) = support {
                     s.push_str(&format!("\n  Support: {}", sup.words()));
                 }
@@ -1228,6 +1290,11 @@ impl Line {
                 figures_folder,
                 traps_hit,
                 traps,
+                requirements,
+                answered,
+                fully,
+                requirements_cited,
+                requirements_supported,
             } => {
                 let mut s = format!(
                 "Across {}: sentences covered {:.1} of {sentences} on average (least {}, most {}, deviation {:.1}); rows {:.1} of {scoreable} (least {}, most {}, deviation {:.1}); claims {:.1} ({} to {}); {:.0} s a run ({} to {} s).",
@@ -1270,6 +1337,43 @@ impl Line {
                         traps_hit.mean, traps_hit.min, traps_hit.max
                     ));
                 }
+                if let (Some(a), Some(f), Some(c)) = (answered, fully, requirements_cited) {
+                    let sp = |x: &eval::Spread| {
+                        format!("{:.1} (least {}, most {}, deviation {:.1})", x.mean, x.min, x.max, x.sd)
+                    };
+                    s.push_str(&format!(
+                        "\nRequirements answered {} of {requirements} on average; fully {}; cited {}",
+                        sp(a),
+                        sp(f),
+                        sp(c)
+                    ));
+                    if let Some(su) = requirements_supported {
+                        s.push_str(&format!("; supported {}", sp(su)));
+                    }
+                    s.push('.');
+                }
+                s
+            }
+            Line::EvalResponse {
+                file,
+                passages,
+                anchored,
+                meaning,
+                requirements,
+                seconds,
+            } => {
+                let mut s = format!(
+                    "Scored {file}: {}, {} of them claims the app anchored, {seconds} s.",
+                    plural(*passages, "passage", "passages"),
+                    anchored
+                );
+                if let Ok(m) = meaning {
+                    s.push_str(&format!(
+                        "\n  By meaning: {} of {} key lines made, {} stated.",
+                        m.made, m.lines, m.stated
+                    ));
+                }
+                s.push_str(&requirements_words(requirements));
                 s
             }
             Line::Drafted {
@@ -1297,6 +1401,34 @@ impl Line {
             Line::Error {
                 message, next_step, ..
             } => format!("{message}\n{next_step}"),
+        }
+    }
+}
+
+/// The requirement check of one response, in words (S095).
+fn requirements_words(r: &Option<Result<eval::Requirements, String>>) -> String {
+    match r {
+        None => String::new(),
+        Some(Err(why)) => format!("\n  Requirements: not checked ({why})"),
+        Some(Ok(r)) => {
+            let mut s = format!(
+                "\n  Requirements: answered {} of {} ({} fully), cited {}",
+                r.answered, r.total, r.fully, r.cited
+            );
+            match r.supported {
+                Some(n) => s.push_str(&format!(", supported {n}")),
+                None => s.push_str(", supported not checked"),
+            }
+            if r.limited > 0 {
+                s.push_str(&format!(
+                    ", within the buyer's limit {} of {}",
+                    r.within, r.limited
+                ));
+            }
+            if !r.not_answered.is_empty() {
+                s.push_str(&format!("; not answered: {}", r.not_answered.join(", ")));
+            }
+            s
         }
     }
 }
@@ -2008,9 +2140,15 @@ fn perform(
             key,
             runs,
             answers,
+            response,
         } => {
             let p = find(&app, project)?;
-            return run_eval(&app, &p, key, *runs, answers.as_deref(), args.json, say);
+            let opts = EvalOpts {
+                runs: *runs,
+                answers: answers.as_deref(),
+                response: response.as_deref(),
+            };
+            return run_eval(&app, &p, key, opts, args.json, say);
         }
         Action::Draft {
             project,
@@ -2110,15 +2248,26 @@ fn ask(
 }
 
 /// Asks the key's question `runs` times over the project as mapped, and scores each answer.
+/// How `harness eval` runs: asked several times, or scoring one Word file (S095).
+struct EvalOpts<'a> {
+    runs: u32,
+    answers: Option<&'a std::path::Path>,
+    response: Option<&'a std::path::Path>,
+}
+
 fn run_eval(
     app: &App,
     p: &ProjectEntry,
     key_path: &std::path::Path,
-    runs: u32,
-    answers: Option<&std::path::Path>,
+    opts: EvalOpts<'_>,
     json: bool,
     say: &mut dyn FnMut(Line),
 ) -> Result<u8, HarnessError> {
+    let EvalOpts {
+        runs,
+        answers,
+        response,
+    } = opts;
     let md = std::fs::read_to_string(key_path).map_err(|e| HarnessError::KeyUnread {
         path: key_path.to_path_buf(),
         why: e.to_string(),
@@ -2127,11 +2276,13 @@ fn run_eval(
         path: key_path.to_path_buf(),
         what: match e {
             eval::KeyProblem::NoQuestion => "'## Question' section with a question",
-            eval::KeyProblem::NoRows => "rows in its '## Supporting quotes' table",
+            eval::KeyProblem::NoRows => {
+                "rows in its '## Supporting quotes' table or its '## Requirements' table"
+            }
         },
     })?;
     // Every document's parsed text by id, for the figure check (S135).
-    let (placed, texts) = {
+    let (placed, texts, req_placed) = {
         let store = app.open_project(&p.id)?;
         let mut texts = std::collections::BTreeMap::new();
         for d in cc_ingest::documents(&store).map_err(AppError::from)? {
@@ -2139,8 +2290,27 @@ fn run_eval(
                 texts.insert(d.id, parsed.text);
             }
         }
-        (eval::place_rows(&store, &key)?, texts)
+        (
+            eval::place_rows(&store, &key)?,
+            texts,
+            eval::place_requirements(&store, &key)?,
+        )
     };
+    let requirements_unplaced: Vec<String> = key
+        .requirements
+        .iter()
+        .zip(&req_placed)
+        .filter_map(|(r, x)| match x {
+            eval::Placed::At { .. } => None,
+            eval::Placed::FileNotRead => {
+                Some(format!("{} ({}: the project did not read it)", r.n, r.file))
+            }
+            eval::Placed::QuoteNotFound => Some(format!(
+                "{} ({}: its text does not hold the quote)",
+                r.n, r.file
+            )),
+        })
+        .collect();
     if let Some(dir) = answers {
         std::fs::create_dir_all(dir).map_err(|e| HarnessError::NotWritten {
             path: dir.to_path_buf(),
@@ -2175,6 +2345,8 @@ fn run_eval(
         rows: key.rows.len(),
         scoreable,
         not_scoreable,
+        requirements: key.requirements.len(),
+        requirements_unplaced,
     });
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -2182,26 +2354,48 @@ fn run_eval(
         .map_err(|e| HarnessError::Runtime(e.to_string()))?;
     let routes: Routes = rt.block_on(app.routes())?;
     // The meaning check's decision model: the app's System One model (ADR 0069).
-    let judge: Result<(cc_models::OllamaSystemOne, String), String> = if key.lines.is_empty() {
-        Err("the key's expected answer has no numbered lines".into())
-    } else {
-        match routes.system_one() {
-            Some(r) => match r.client.ollama() {
-                Some(c) => Ok((
-                    cc_models::OllamaSystemOne::new(
-                        c.clone().for_project(Some(p.id.clone())),
-                        r.model.clone(),
-                    ),
-                    format!("System One {} at {}", r.model, r.address),
+    let judge: Result<(cc_models::OllamaSystemOne, String), String> =
+        if key.lines.is_empty() && key.requirements.is_empty() {
+            Err("the key's expected answer has no numbered lines".into())
+        } else {
+            match routes.system_one() {
+                Some(r) => match r.client.ollama() {
+                    Some(c) => Ok((
+                        cc_models::OllamaSystemOne::new(
+                            c.clone().for_project(Some(p.id.clone())),
+                            r.model.clone(),
+                        ),
+                        format!("System One {} at {}", r.model, r.address),
+                    )),
+                    None => Err(format!("{} is not on an Ollama host", r.model)),
+                },
+                None => Err(format!(
+                    "no host trusted with Private projects serves {}, the app's System One model",
+                    cc_app::SYSTEM_ONE_MODEL
                 )),
-                None => Err(format!("{} is not on an Ollama host", r.model)),
-            },
-            None => Err(format!(
-                "no host trusted with Private projects serves {}, the app's System One model",
-                cc_app::SYSTEM_ONE_MODEL
-            )),
-        }
-    };
+            }
+        };
+    if let Some(path) = response {
+        let started = std::time::Instant::now();
+        let unread = |why: String| HarnessError::ResponseUnread {
+            path: path.to_path_buf(),
+            why,
+        };
+        let bytes = std::fs::read(path).map_err(|e| unread(e.to_string()))?;
+        let candidates = eval::candidates_of_docx(&bytes).map_err(|e| unread(e.to_string()))?;
+        let texts: Vec<String> = candidates.iter().map(|c| c.text.clone()).collect();
+        let meaning = lines_by_meaning(&rt, &judge, &key, &texts);
+        let requirements = check_requirements(&rt, &judge, &key, &candidates);
+        say(Line::EvalResponse {
+            file: path.display().to_string(),
+            passages: candidates.len(),
+            anchored: candidates.iter().filter(|c| c.cited).count(),
+            meaning,
+            requirements,
+            seconds: started.elapsed().as_secs(),
+        });
+        return Ok(EXIT_OK);
+    }
     let cancel = cc_host::Cancel::new();
     let (mut covered_n, mut claims_n, mut secs_n) = (Vec::new(), Vec::new(), Vec::new());
     let mut sentences_n = Vec::new();
@@ -2209,6 +2403,8 @@ fn run_eval(
     let (mut made_n, mut stated_n, mut traps_n) = (Vec::new(), Vec::new(), Vec::new());
     let (mut cited_n, mut folder_n) = (Vec::new(), Vec::new());
     let mut meaning_every_run = true;
+    let (mut answered_n, mut fully_n) = (Vec::new(), Vec::new());
+    let (mut req_cited_n, mut req_supported_n) = (Vec::new(), Vec::new());
     let traps_total = {
         let mut t: Vec<&str> = key.traps.iter().map(|t| t.trap.as_str()).collect();
         t.dedup();
@@ -2266,12 +2462,17 @@ fn run_eval(
         covered_n.push(covered as f64);
         claims_n.push(answer.claims.len() as f64);
         secs_n.push(seconds as f64);
-        let meaning = match &judge {
-            Ok((s1, model)) => rt
-                .block_on(meaning_check(s1, &key.lines, &answer))
-                .map(|best| eval::Meaning::from_best(model.clone(), best)),
-            Err(why) => Err(why.clone()),
-        };
+        let claim_texts: Vec<String> = answer.claims.iter().map(|c| c.text.clone()).collect();
+        let meaning = lines_by_meaning(&rt, &judge, &key, &claim_texts);
+        let requirements = check_requirements(&rt, &judge, &key, &eval::candidates_of(&answer));
+        if let Some(Ok(r)) = &requirements {
+            answered_n.push(r.answered as f64);
+            fully_n.push(r.fully as f64);
+            req_cited_n.push(r.cited as f64);
+            if let Some(n) = r.supported {
+                req_supported_n.push(n as f64);
+            }
+        }
         match &meaning {
             Ok(m) => {
                 made_n.push(m.made as f64);
@@ -2297,6 +2498,7 @@ fn run_eval(
             run,
             of: runs,
             meaning,
+            requirements,
             figures,
             support: answer.support.clone(),
             traps: traps_total,
@@ -2337,6 +2539,16 @@ fn run_eval(
         figures_folder: (!folder_n.is_empty()).then(|| eval::spread(&folder_n)),
         traps_hit: eval::spread(&traps_n),
         traps: traps_total,
+        requirements: key.requirements.len(),
+        answered: (!key.requirements.is_empty() && answered_n.len() == runs as usize)
+            .then(|| eval::spread(&answered_n)),
+        fully: (!key.requirements.is_empty() && fully_n.len() == runs as usize)
+            .then(|| eval::spread(&fully_n)),
+        requirements_cited: (!key.requirements.is_empty() && req_cited_n.len() == runs as usize)
+            .then(|| eval::spread(&req_cited_n)),
+        requirements_supported: (!key.requirements.is_empty()
+            && req_supported_n.len() == runs as usize)
+            .then(|| eval::spread(&req_supported_n)),
     });
     Ok(EXIT_OK)
 }
@@ -2347,7 +2559,7 @@ fn run_eval(
 async fn meaning_check(
     s1: &cc_models::OllamaSystemOne,
     lines: &[(String, String)],
-    answer: &AnswerReport,
+    claims: &[String],
 ) -> Result<Vec<(String, f64)>, String> {
     use cc_models::DecisionModel;
     let qs: std::collections::BTreeMap<String, cc_models::Question> = [(
@@ -2361,9 +2573,9 @@ async fn meaning_check(
     let mut out = Vec::new();
     for (n, line) in lines {
         let mut best: f64 = 0.0;
-        for c in &answer.claims {
+        for c in claims {
             let a = s1
-                .decide(&eval::meaning_state(line, &c.text), &qs)
+                .decide(&eval::meaning_state(line, c), &qs)
                 .await
                 .map_err(|e| format!("System One failed: {e}"))?;
             if let Some(cc_models::Answer::Noul { yes, .. }) = a.get("makes") {
@@ -2373,6 +2585,80 @@ async fn meaning_check(
         out.push((n.clone(), best));
     }
     Ok(out)
+}
+
+/// The requirement check's probabilities (S095): for each requirement and each candidate, System One's
+/// probability that the candidate answers it, asked as the meaning check asks of a key line, the
+/// requirement in the buyer's words as the key point.
+async fn requirement_check(
+    s1: &cc_models::OllamaSystemOne,
+    requirements: &[eval::Requirement],
+    candidates: &[eval::Candidate],
+) -> Result<Vec<Vec<f64>>, String> {
+    use cc_models::DecisionModel;
+    let qs: std::collections::BTreeMap<String, cc_models::Question> = [(
+        "makes".to_string(),
+        cc_models::Question::Noul {
+            instructions: eval::MEANING_QUESTION.to_string(),
+        },
+    )]
+    .into_iter()
+    .collect();
+    let mut out = Vec::new();
+    for r in requirements {
+        let mut ps = Vec::with_capacity(candidates.len());
+        for c in candidates {
+            let a = s1
+                .decide(&eval::meaning_state(&r.text, &c.text), &qs)
+                .await
+                .map_err(|e| format!("System One failed: {e}"))?;
+            ps.push(match a.get("makes") {
+                Some(cc_models::Answer::Noul { yes, .. }) => *yes,
+                _ => 0.0,
+            });
+        }
+        out.push(ps);
+    }
+    Ok(out)
+}
+
+/// The meaning check over some claims' texts, or why it could not run (S135).
+fn lines_by_meaning(
+    rt: &tokio::runtime::Runtime,
+    judge: &Result<(cc_models::OllamaSystemOne, String), String>,
+    key: &eval::Key,
+    claims: &[String],
+) -> Result<eval::Meaning, String> {
+    if key.lines.is_empty() {
+        return Err("the key's expected answer has no numbered lines".into());
+    }
+    match judge {
+        Ok((s1, model)) => rt
+            .block_on(meaning_check(s1, &key.lines, claims))
+            .map(|best| eval::Meaning::from_best(model.clone(), best)),
+        Err(why) => Err(why.clone()),
+    }
+}
+
+/// The requirement check over some candidates, or why it could not run; `None` for a key without
+/// requirements.
+fn check_requirements(
+    rt: &tokio::runtime::Runtime,
+    judge: &Result<(cc_models::OllamaSystemOne, String), String>,
+    key: &eval::Key,
+    candidates: &[eval::Candidate],
+) -> Option<Result<eval::Requirements, String>> {
+    if key.requirements.is_empty() {
+        return None;
+    }
+    Some(match judge {
+        Ok((s1, model)) => rt
+            .block_on(requirement_check(s1, &key.requirements, candidates))
+            .map(|yes| {
+                eval::score_requirements(model.clone(), &key.requirements, candidates, &yes)
+            }),
+        Err(why) => Err(why.clone()),
+    })
 }
 
 fn doc_paths(
