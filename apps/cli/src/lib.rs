@@ -24,6 +24,7 @@ use std::path::PathBuf;
 #[cfg(feature = "dev-keychain")]
 pub mod dev_keychain;
 pub mod eval;
+pub mod slots;
 
 /// The name this command writes into a project's lock, so whoever is refused can be told who holds it.
 pub const HOLDER: &str = "the harness command";
@@ -101,6 +102,15 @@ enum Action {
         project: String,
         /// The question.
         question: String,
+    },
+    /// List a response document's slots: where a buyer's form or your own template wants an answer,
+    /// before anything is written (S147).
+    Slots {
+        /// The response document, a .docx file.
+        file: PathBuf,
+        /// A document key whose requirements a template's sections are matched to.
+        #[arg(long, value_name = "FILE")]
+        key: Option<PathBuf>,
     },
     /// Draft a Word document: each claim anchored to its sources, then the caveats and sources.
     Draft {
@@ -759,6 +769,21 @@ enum Line {
         requirements_cited: Option<eval::Spread>,
         requirements_supported: Option<eval::Spread>,
     },
+    /// A response document's slots (S147).
+    Slots {
+        file: String,
+        reading: cc_office::Reading,
+        slots: Vec<cc_office::Slot>,
+        /// Who called each paragraph a question or not: System One, or the rules when it was not asked.
+        decided_by: String,
+        /// The slots found only by System One's calls, and only by the rules', by their labels.
+        system_one_only_slots: Vec<String>,
+        rules_only_slots: Vec<String>,
+        /// System One's calls beside the rules', or why it was not asked.
+        questions: Result<slots::QuestionCheck, String>,
+        /// A template's sections matched to a key's requirements, and those no section answers.
+        matched: Option<Result<slots::Matched, String>>,
+    },
     /// A Word response scored against the key, with nothing asked (S095).
     EvalResponse {
         file: String,
@@ -1351,6 +1376,119 @@ impl Line {
                         s.push_str(&format!("; supported {}", sp(su)));
                     }
                     s.push('.');
+                }
+                s
+            }
+            Line::Slots {
+                file,
+                reading,
+                slots,
+                decided_by,
+                system_one_only_slots,
+                rules_only_slots,
+                questions,
+                matched,
+            } => {
+                let mut s = format!(
+                    "{file}: read as {}, {}, its questions called by {decided_by}{}",
+                    match reading {
+                        cc_office::Reading::Form => "a form",
+                        cc_office::Reading::Template => "a template, by its sections",
+                    },
+                    plural(slots.len(), "slot", "slots"),
+                    if slots.is_empty() { "." } else { ":" }
+                );
+                let found: std::collections::BTreeMap<String, Vec<(String, f64)>> = match matched {
+                    Some(Ok((m, _))) => m
+                        .iter()
+                        .map(|x| (x.section.clone(), x.requirements.clone()))
+                        .collect(),
+                    _ => Default::default(),
+                };
+                for (i, slot) in slots.iter().enumerate() {
+                    let kind = match slot.kind {
+                        cc_office::SlotKind::ContentControl => "content control",
+                        cc_office::SlotKind::Placeholder => "placeholder",
+                        cc_office::SlotKind::EmptyCell => "empty cell",
+                        cc_office::SlotKind::CellAfterQuestion => "question in a cell",
+                        cc_office::SlotKind::SpaceAfterQuestion => "question, then space",
+                        cc_office::SlotKind::Section => "section",
+                    };
+                    let words = slot.existing.split_whitespace().count();
+                    let label: String = slot.label.chars().take(140).collect();
+                    s.push_str(&format!(
+                        "\n  {}. [{kind}] {label}{}",
+                        i + 1,
+                        if slot.label.chars().count() > 140 { "..." } else { "" }
+                    ));
+                    if let Some(l) = &slot.limit {
+                        s.push_str(&format!(" (limit: {l})"));
+                    }
+                    s.push_str(&if words == 0 {
+                        "; empty".to_string()
+                    } else {
+                        format!("; holds {}", plural(words, "word", "words"))
+                    });
+                    if let Some(rs) = found.get(&slot.label) {
+                        let rs: Vec<String> =
+                            rs.iter().map(|(n, p)| format!("{n} ({p:.2})")).collect();
+                        s.push_str(&if rs.is_empty() {
+                            "; answers no requirement".to_string()
+                        } else {
+                            format!("; answers requirements {}", rs.join(", "))
+                        });
+                    }
+                }
+                let cut = |v: &[String]| {
+                    v.iter()
+                        .map(|x| format!("\"{}\"", x.chars().take(90).collect::<String>()))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                };
+                if !system_one_only_slots.is_empty() {
+                    s.push_str(&format!(
+                        "\nSlots the rules alone would not find: {}",
+                        cut(system_one_only_slots)
+                    ));
+                }
+                if !rules_only_slots.is_empty() {
+                    s.push_str(&format!(
+                        "\nSlots only the rules find: {}",
+                        cut(rules_only_slots)
+                    ));
+                }
+                if let Some(Ok((_, missing))) = matched
+                    && !missing.is_empty()
+                {
+                    s.push_str(&format!(
+                        "\nRequirements no section answers: {}.",
+                        missing.join(", ")
+                    ));
+                }
+                if let Some(Err(why)) = matched {
+                    s.push_str(&format!("\nSections not matched to requirements: {why}."));
+                }
+                match questions {
+                    Ok(q) => {
+                        s.push_str(&format!(
+                            "\nIs it a question to answer? {} and the rules agree on {} of {} paragraphs ({} questions, {} not).",
+                            q.model,
+                            q.both + q.neither,
+                            q.paragraphs,
+                            q.both,
+                            q.neither
+                        ));
+                        if !q.system_one_only.is_empty() {
+                            s.push_str(&format!(
+                                "\n  Only System One: {}",
+                                cut(&q.system_one_only)
+                            ));
+                        }
+                        if !q.rules_only.is_empty() {
+                            s.push_str(&format!("\n  Only the rules: {}", cut(&q.rules_only)));
+                        }
+                    }
+                    Err(why) => s.push_str(&format!("\nSystem One was not asked: {why}.")),
                 }
                 s
             }
@@ -2150,6 +2288,9 @@ fn perform(
             };
             return run_eval(&app, &p, key, opts, args.json, say);
         }
+        Action::Slots { file, key } => {
+            return run_slots(&app, file, key.as_deref(), say);
+        }
         Action::Draft {
             project,
             last_answer,
@@ -2620,6 +2761,183 @@ async fn requirement_check(
         out.push(ps);
     }
     Ok(out)
+}
+
+/// The app's System One model, on the host that serves it, for a project's response cache or none.
+fn system_one(
+    routes: &Routes,
+    project: Option<String>,
+) -> Result<(cc_models::OllamaSystemOne, String), String> {
+    match routes.system_one() {
+        Some(r) => match r.client.ollama() {
+            Some(c) => Ok((
+                cc_models::OllamaSystemOne::new(c.clone().for_project(project), r.model.clone()),
+                format!("System One {} at {}", r.model, r.address),
+            )),
+            None => Err(format!("{} is not on an Ollama host", r.model)),
+        },
+        None => Err(format!(
+            "no host trusted with Private projects serves {}, the app's System One model",
+            cc_app::SYSTEM_ONE_MODEL
+        )),
+    }
+}
+
+/// System One's yes, from 0 to 1, to one question about one state; 0 when it gives no answer.
+async fn yes_to(
+    s1: &cc_models::OllamaSystemOne,
+    instructions: &str,
+    state: &str,
+) -> Result<f64, String> {
+    use cc_models::DecisionModel;
+    let qs: std::collections::BTreeMap<String, cc_models::Question> = [(
+        "yes".to_string(),
+        cc_models::Question::Noul {
+            instructions: instructions.to_string(),
+        },
+    )]
+    .into_iter()
+    .collect();
+    let a = s1
+        .decide(state, &qs)
+        .await
+        .map_err(|e| format!("System One failed: {e}"))?;
+    Ok(match a.get("yes") {
+        Some(cc_models::Answer::Noul { yes, .. }) => *yes,
+        _ => 0.0,
+    })
+}
+
+/// `harness slots` (S147): the slots by rules, System One's question calls beside them, and with a key
+/// a template's sections matched to its requirements.
+fn run_slots(
+    app: &App,
+    file: &std::path::Path,
+    key: Option<&std::path::Path>,
+    say: &mut dyn FnMut(Line),
+) -> Result<u8, HarnessError> {
+    let unread = |why: String| HarnessError::ResponseUnread {
+        path: file.to_path_buf(),
+        why,
+    };
+    let bytes = std::fs::read(file).map_err(|e| unread(e.to_string()))?;
+    let by_rules = cc_office::find_slots(&bytes).map_err(|e| unread(e.to_string()))?;
+    let blocks = cc_office::read_blocks_of(&bytes).map_err(|e| unread(e.to_string()))?;
+    let key = match key {
+        Some(path) => {
+            let md = std::fs::read_to_string(path).map_err(|e| HarnessError::KeyUnread {
+                path: path.to_path_buf(),
+                why: e.to_string(),
+            })?;
+            Some(eval::parse_key(&md).map_err(|_| HarnessError::KeyFormat {
+                path: path.to_path_buf(),
+                what: "'## Question' section, and a '## Requirements' table",
+            })?)
+        }
+        None => None,
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| HarnessError::Runtime(e.to_string()))?;
+    let routes: Routes = rt.block_on(app.routes())?;
+    let judge = system_one(&routes, None);
+    // System One's call on each paragraph worth asking about, by its order in the file.
+    let mut s1_calls: std::collections::BTreeMap<u32, bool> = Default::default();
+    let questions = match &judge {
+        Ok((s1, model)) => {
+            let mut calls = Vec::new();
+            let mut failed = None;
+            for b in blocks.iter().filter(|b| slots::askable(&b.label())) {
+                match rt.block_on(yes_to(s1, slots::SLOT_QUESTION, &b.label())) {
+                    Ok(p) => {
+                        s1_calls.insert(b.index, p >= slots::SLOT_YES);
+                        calls.push((b.label(), cc_office::asks_by_rules(&b.label()), p));
+                    }
+                    Err(e) => {
+                        failed = Some(e);
+                        break;
+                    }
+                }
+            }
+            match failed {
+                Some(e) => Err(e),
+                None => Ok(slots::compare(model.clone(), &calls)),
+            }
+        }
+        Err(why) => Err(why.clone()),
+    };
+    // System One decides when it was asked of every paragraph; the rules otherwise.
+    let (found, decided_by) = match &questions {
+        Ok(q) => (
+            cc_office::find_slots_with(&bytes, &s1_calls).map_err(|e| unread(e.to_string()))?,
+            q.model.clone(),
+        ),
+        Err(_) => (by_rules.clone(), "the rules".to_string()),
+    };
+    let labels =
+        |x: &cc_office::Slots| -> Vec<String> { x.slots.iter().map(|s| s.label.clone()).collect() };
+    let (mine, theirs) = (labels(&found), labels(&by_rules));
+    let system_one_only_slots: Vec<String> = mine
+        .iter()
+        .filter(|l| questions.is_ok() && !theirs.contains(l))
+        .cloned()
+        .collect();
+    let rules_only_slots: Vec<String> = theirs
+        .iter()
+        .filter(|l| questions.is_ok() && !mine.contains(l))
+        .cloned()
+        .collect();
+    let matched = match (&key, found.reading) {
+        (Some(k), cc_office::Reading::Template) if !k.requirements.is_empty() => {
+            Some(match &judge {
+                Ok((s1, _)) => {
+                    let sections: Vec<String> =
+                        found.slots.iter().map(|s| s.label.clone()).collect();
+                    let mut yes = Vec::new();
+                    let mut failed = None;
+                    'sections: for slot in &found.slots {
+                        let text = slots::section_text(slot);
+                        let mut ps = Vec::new();
+                        for r in &k.requirements {
+                            match rt.block_on(yes_to(
+                                s1,
+                                eval::MEANING_QUESTION,
+                                &eval::meaning_state(&r.text, &text),
+                            )) {
+                                Ok(p) => ps.push(p),
+                                Err(e) => {
+                                    failed = Some(e);
+                                    break 'sections;
+                                }
+                            }
+                        }
+                        yes.push(ps);
+                    }
+                    match failed {
+                        Some(e) => Err(e),
+                        None => Ok(slots::matches(&sections, &k.requirements, &yes)),
+                    }
+                }
+                Err(why) => Err(why.clone()),
+            })
+        }
+        (Some(_), cc_office::Reading::Form) => Some(Err(
+            "it reads as a form, whose slots are its own questions".into(),
+        )),
+        _ => None,
+    };
+    say(Line::Slots {
+        file: file.display().to_string(),
+        reading: found.reading,
+        slots: found.slots,
+        decided_by,
+        system_one_only_slots,
+        rules_only_slots,
+        questions,
+        matched,
+    });
+    Ok(EXIT_OK)
 }
 
 /// The meaning check over some claims' texts, or why it could not run (S135).

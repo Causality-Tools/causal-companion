@@ -152,7 +152,7 @@ pub fn read_markup(docx: &[u8]) -> Result<Markup, OfficeError> {
 
 /// The parts the main document relates to, as (kind, part name): `styles`, `numbering`, `footnotes`,
 /// `endnotes`, `header`, `footer`, in the order the relationships list them.
-fn related(
+pub(crate) fn related(
     zip: &mut ZipArchive<Cursor<&[u8]>>,
     main: &str,
 ) -> Result<Vec<(String, String)>, OfficeError> {
@@ -333,7 +333,7 @@ fn parse_comments(xml: &str) -> Result<Comments, ()> {
     Ok(out)
 }
 
-fn resolve_ref(r: &quick_xml::events::BytesRef<'_>) -> Result<String, ()> {
+pub(crate) fn resolve_ref(r: &quick_xml::events::BytesRef<'_>) -> Result<String, ()> {
     match r.resolve_char_ref().map_err(|_| ())? {
         Some(c) => Ok(c.to_string()),
         None => quick_xml::escape::resolve_predefined_entity(r)

@@ -23,9 +23,11 @@ mod pptx;
 pub use answer::{ClaimInput, SectionInput};
 pub use deck::{DeckDraft, SlideDraft};
 pub use docx::{
-    AnchoredClaim, Explanation, Markup, MarkupItem, MarkupKind, ParagraphSpan, ParagraphTarget,
-    Revision, Written, docx_text, office_date, read_anchored_claims, read_anchors, read_markup,
-    replace_paragraph_tracked, write_docx, write_docx_reporting,
+    AnchoredClaim, Block, Explanation, Markup, MarkupItem, MarkupKind, ParagraphSpan,
+    ParagraphTarget, Reading, Revision, Slot, SlotKind, Slots, Written, asks_by_rules, docx_text,
+    find_slots, find_slots_with, is_placeholder, office_date, read_anchored_claims, read_anchors,
+    read_blocks_of, read_markup, replace_paragraph_tracked, stated_limit, write_docx,
+    write_docx_reporting,
 };
 pub use pptx::{SlideText, deck_text, read_deck_anchors, write_pptx, write_pptx_reporting};
 

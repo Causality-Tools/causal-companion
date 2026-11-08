@@ -84,6 +84,19 @@ header, and the same footer on two sections. Every word in it is invented. Regen
 python3 docx.sources/make-structured.py
 ```
 
+## The slot finder's test files
+
+`docx/form.docx` is a buyer's response form with one slot of each kind the slot finder knows (S147): a numbered
+question with empty paragraphs and a word limit, a placeholder, a content control showing its placeholder, a label
+cell beside an empty cell, a question alone in a one-column table, a short label heading one, and empty cells under
+their column headings; a guidance line, a filled sentence and a contents entry, none of them slots.
+`docx/template.docx` is a template of three numbered sections under a title and a contents entry. Every word in them
+is invented. Regenerate them from this folder with:
+
+```sh
+python3 docx.sources/make-forms.py
+```
+
 ## The Word editor's round-trip files
 
 `docx/editor-spike/` holds spike S4's files (S084): three invented Word files and, beside each, the saves
