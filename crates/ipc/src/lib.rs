@@ -187,6 +187,10 @@ pub struct ProjectSummary {
     pub mapped: bool,
     /// The person marked it Private; every other project is Shared (S156).
     pub private: bool,
+    /// When its folder was last mapped, as "3 Nov 2026", once it has been.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub mapped_on: Option<String>,
     /// Why the project can't be opened just now, in plain words (such as "Open in the harness command."),
     /// when it can't; its folder and counts are then unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]

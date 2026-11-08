@@ -157,6 +157,30 @@ async fn a_new_project_draws_on_others_and_its_sources_change_asking_first_for_a
         .await
         .unwrap_err();
     assert_eq!(itself.problem, "app/draws-on-itself");
+    // A citation from a project it drew on stays readable after it is removed, titled under its name.
+    let doc = cc_ingest::qualify(&other.id, &cc_ingest::doc_id("01-exhibition-plan.md"));
+    let other_entry = core
+        .call(move |app, _| app.projects().map_err(fail))
+        .await
+        .expect("projects")
+        .into_iter()
+        .find(|p| p.name == "Other")
+        .expect("listed");
+    core.call(move |app, _| app.map(&other_entry, |_| {}).map(|_| ()).map_err(fail))
+        .await
+        .expect("mapped");
+    let text = document_text(&core, reply.id.clone(), doc)
+        .await
+        .expect("readable");
+    assert_eq!(text.title, "Other › 01-exhibition-plan.md");
+    let gone = document_text(
+        &core,
+        reply.id.clone(),
+        cc_ingest::qualify("no-such-project", "doc_x"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(gone.problem, "desktop/no-such-document");
 }
 
 #[tokio::test(flavor = "multi_thread")]

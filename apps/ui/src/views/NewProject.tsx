@@ -7,7 +7,8 @@ import { notAnswering } from "./failures";
 function state(p: ProjectSummary): string {
   const level = p.private ? "Private" : "Shared";
   if (!p.mapped) return `${level} · not mapped yet`;
-  return `${level} · ${p.documents === 1 ? "1 document" : `${p.documents} documents`}`;
+  const docs = p.documents === 1 ? "1 document" : `${p.documents} documents`;
+  return p.mappedOn ? `${level} · ${docs} · mapped ${p.mappedOn}` : `${level} · ${docs}`;
 }
 
 /**

@@ -669,6 +669,8 @@ export type ProjectSummary_Deserialize = {
 	mapped: boolean,
 	/**  The person marked it Private; every other project is Shared (S156). */
 	private: boolean,
+	/**  When its folder was last mapped, as "3 Nov 2026", once it has been. */
+	mappedOn?: string | null,
 	/**
 	 *  Why the project can't be opened just now, in plain words (such as "Open in the harness command."),
 	 *  when it can't; its folder and counts are then unknown.
@@ -687,6 +689,8 @@ export type ProjectSummary_Serialize = {
 	mapped: boolean,
 	/**  The person marked it Private; every other project is Shared (S156). */
 	private: boolean,
+	/**  When its folder was last mapped, as "3 Nov 2026", once it has been. */
+	mappedOn?: string,
 	/**
 	 *  Why the project can't be opened just now, in plain words (such as "Open in the harness command."),
 	 *  when it can't; its folder and counts are then unknown.

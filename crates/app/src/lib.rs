@@ -986,7 +986,7 @@ pub mod modules;
 mod sharing;
 pub use sharing::Sharing;
 mod sources;
-pub use sources::{Source, draw_on_in, draw_on_warning_in, private_warning, sources_of};
+pub use sources::{Source, draw_on_in, draw_on_warning_in, mapped_on, private_warning, sources_of};
 mod support;
 pub use support::{FACT_QUESTION, FOUND_BY_CHECK, NOT_STATED_BELOW, SupportReport};
 

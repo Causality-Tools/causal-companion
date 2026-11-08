@@ -9,7 +9,7 @@ vi.mock("../bindings", () => ({
 }));
 
 const reply: ProjectSummary = { id: "t", name: "Harbour reply", folder: "/replys/harbour", documents: 34, mapped: true, private: false };
-const company: ProjectSummary = { id: "c", name: "Company project", folder: "/company", documents: 412, mapped: true, private: true };
+const company: ProjectSummary = { id: "c", name: "Company project", folder: "/company", documents: 412, mapped: true, private: true, mappedOn: "3 Nov 2026" };
 const other: ProjectSummary = { id: "o", name: "Exhibition review", folder: "/exhibition", documents: 13, mapped: true, private: false };
 const companySource: SourceView = { id: "c", name: "Company project", private: true, documents: 412, gone: false, words: "Private · 412 documents · mapped 3 Nov 2026" };
 const warning =
@@ -67,7 +67,7 @@ describe("a new project drawing on others", () => {
     const form = screen.getByRole("form", { name: "New project" });
     fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Harbour reply" } });
     fireEvent.change(within(form).getByLabelText("Folder"), { target: { value: "/replys/harbour" } });
-    expect(within(form).getByText("Private · 412 documents")).toBeTruthy();
+    expect(within(form).getByText("Private · 412 documents · mapped 3 Nov 2026")).toBeTruthy();
     fireEvent.click(within(form).getByLabelText(/^Company project/));
     expect(within(form).getByText(/^Company project is Private\. Answers in Harbour reply that use it become Private too/)).toBeTruthy();
     fireEvent.click(within(form).getByRole("button", { name: "Add it anyway" }));

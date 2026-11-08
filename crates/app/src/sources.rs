@@ -43,6 +43,19 @@ impl Source {
     }
 }
 
+/// When a project's folder was last mapped, as "3 Nov 2026": its newest document's, if it has any.
+pub fn mapped_on(store: &cc_store::ProjectStore) -> Option<String> {
+    store
+        .db()
+        .rows("SELECT max(mapped_at) FROM document", &[])
+        .ok()?
+        .first()?
+        .opt_text(0)
+        .ok()
+        .flatten()
+        .map(day)
+}
+
 /// `2026-11-03 10:15:00` as `3 Nov 2026`.
 fn day(at: &str) -> String {
     const MONTHS: [&str; 12] = [

@@ -131,6 +131,7 @@ fn summary(
                 documents: 0,
                 mapped: false,
                 private: p.private,
+                mapped_on: None,
                 unavailable: Some(why),
             });
         }
@@ -144,6 +145,11 @@ fn summary(
         documents: u32::try_from(documents).unwrap_or(u32::MAX),
         mapped: documents > 0,
         private: p.private,
+        mapped_on: if documents > 0 {
+            cc_app::mapped_on(&store)
+        } else {
+            None
+        },
         unavailable: None,
     })
 }
@@ -1104,13 +1110,15 @@ pub async fn document_text(
         let store = open(reader, &project)?;
         let missing = || fail(CommandError::NoSuchDocument(doc.clone()));
         // A citation from a project this one draws on names it in its id (S158): that project's file
-        // is opened to read only, and the document titled under its name.
+        // is opened to read only, and the document titled under its name. It stays readable after the
+        // project is removed from the sources (S157), while the project exists.
         let (store, doc_id, under) = match cc_ingest::unqualify(&doc) {
             (Some(other), id) => {
-                let drawn = reader.person().sources(&project).map_err(fail)?;
-                let (_, name) = drawn
+                let name = reader
+                    .projects()?
                     .into_iter()
-                    .find(|(s, _)| s == other)
+                    .find(|p| p.id == other)
+                    .map(|p| p.name)
                     .ok_or_else(missing)?;
                 let theirs = reader.person().open_project_to_read(other).map_err(fail)?;
                 (theirs, id.to_string(), Some(name))
