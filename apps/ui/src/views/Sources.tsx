@@ -9,7 +9,16 @@ import { notAnswering } from "./failures";
  * from the Finder are added too. Then the projects it draws on, each with Remove, and Add a project…. A Private
  * project added to one that is not Private is added only after the core's words say what changes.
  */
-export function Sources({ project, projects }: { project: ProjectSummary; projects: ProjectSummary[] }) {
+export function Sources({
+  project,
+  projects,
+  acceptDrops = true,
+}: {
+  project: ProjectSummary;
+  projects: ProjectSummary[];
+  /** Whether a drop from the Finder comes here; not while a sheet that takes drops is open. */
+  acceptDrops?: boolean;
+}) {
   const [sources, setSources] = useState<SourceView[] | null>(null);
   const [folders, setFolders] = useState<FolderView[] | null>(null);
   const [pending, setPending] = useState<{ other: string; words: string } | null>(null);
@@ -38,6 +47,7 @@ export function Sources({ project, projects }: { project: ProjectSummary; projec
 
   // Folders dragged in from the Finder: the core holds the drop and adds it here (S161).
   useEffect(() => {
+    if (!acceptDrops) return;
     let gone = false;
     const stop = events.foldersDropped.listen((e) => {
       if (gone) return;
@@ -55,7 +65,7 @@ export function Sources({ project, projects }: { project: ProjectSummary; projec
       gone = true;
       void stop.then((unlisten) => unlisten()).catch(() => undefined);
     };
-  }, [project.id]);
+  }, [project.id, acceptDrops]);
 
   const addFolder = () => {
     setFailure(null);

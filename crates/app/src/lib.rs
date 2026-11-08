@@ -141,6 +141,8 @@ pub enum AppError {
     EditInTheirChange(String),
     #[error("the editor's save is not a Word document")]
     EditorSaveNotWord,
+    #[error("{0}")]
+    DraftIncomplete(String),
     #[error("the project {0} has no answer to draft from yet")]
     NoLastAnswer(String),
     #[error("the project {0} has nothing mapped yet")]
@@ -367,6 +369,11 @@ impl Catalogued for AppError {
                 "app/editor-save-not-word",
                 "The editor handed back something that is not a Word document, so nothing was saved.",
                 "Save again; if it happens again, close the document and open it again.",
+            ),
+            AppError::DraftIncomplete(missing) => Entry::new(
+                "app/draft-incomplete",
+                missing.clone(),
+                "Finish that step, then make the project; nothing has been made.",
             ),
             AppError::NoLastAnswer(name) => Entry::new(
                 "app/no-last-answer",
@@ -1189,6 +1196,7 @@ pub use embedding::embedding_model;
 pub mod figures;
 pub mod folders;
 pub use folders::Folder;
+pub mod draft;
 pub mod modules;
 pub mod working;
 pub use working::{Backup, Keep, WorkingDocument};

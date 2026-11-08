@@ -1386,3 +1386,56 @@ async fn the_project_pane_lists_the_working_folders_files_and_the_layout_is_kept
     assert_eq!(kept.project_width, 200, "held to its least");
     assert_eq!(window_layout(&core).await.expect("layout"), kept);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_new_project_sheet_is_checked_step_by_step_and_made_in_one_go() {
+    let (t, core) = core("cmd-draft");
+    let reply = demo_in(&t, "reply");
+    let draft = |name: &str, kind: &str| cc_ipc::NewProjectDraft {
+        name: name.into(),
+        folders: vec![cc_ipc::DraftFolderView {
+            path: reply.clone(),
+            keep: false,
+        }],
+        working: 0,
+        draw_on: vec![],
+        document: cc_ipc::DraftDocumentView {
+            kind: kind.into(),
+            path: None,
+            backup: None,
+            name: Some("Harbour response".into()),
+            from: None,
+        },
+        private: false,
+    };
+    let c = check_new_project(&core, draft("", "undecided"))
+        .await
+        .expect("check");
+    assert_eq!(
+        c.steps[0].missing.as_deref(),
+        Some("Give the project a name.")
+    );
+    assert!(!c.steps[1].complete);
+    let made = make_new_project(&core, draft("", "undecided"))
+        .await
+        .expect("made");
+    assert_eq!((made.project, made.step), (None, Some(0)), "nothing made");
+    assert!(list_projects(&core).await.expect("list").is_empty());
+
+    let made = make_new_project(&core, draft("Reply", "create"))
+        .await
+        .expect("made");
+    let p = made.project.expect("a project");
+    assert_eq!(p.working_document.as_deref(), Some("Harbour response.docx"));
+
+    let drops = crate::pickers::Drops::default();
+    let file = PathBuf::from(&reply).join("01-exhibition-plan.md");
+    let id = drops.keep(vec![PathBuf::from(&reply), file]);
+    let dropped = dropped_folders(&drops, id).expect("dropped");
+    assert_eq!(dropped.folders.len(), 1);
+    assert!(
+        dropped.refused[0]
+            .message
+            .ends_with("is a file, not a folder.")
+    );
+}

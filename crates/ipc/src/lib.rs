@@ -212,6 +212,120 @@ pub struct WorkingDocumentView {
     pub backup: Option<String>,
 }
 
+/// A new project as the three-step sheet holds it (S165). Paths are those the core handed the window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NewProjectDraft {
+    pub name: String,
+    pub folders: Vec<DraftFolderView>,
+    /// Which folder is the Working Folder, by its place in `folders`.
+    pub working: u32,
+    pub draw_on: Vec<String>,
+    pub document: DraftDocumentView,
+    pub private: bool,
+}
+
+/// A folder in the draft; `keep` keeps one another project reads, rather than drawing on that project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftFolderView {
+    pub path: String,
+    pub keep: bool,
+}
+
+/// The draft's Working Document: `undecided`, `choose` (an existing file, with `backup` true to make
+/// one), `create` (a new one named `name`, a copy of `from` when given) or `skip`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftDocumentView {
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub backup: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub from: Option<String>,
+}
+
+/// One step of the sheet: whether Next is offered, and if not, what is missing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StepView {
+    pub complete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub missing: Option<String>,
+}
+
+/// What the core found of one folder in the draft.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftFolderCheck {
+    pub path: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub problem: Option<String>,
+    /// The project that already reads it, by id, offered as "Use the project".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub project_name: Option<String>,
+}
+
+/// What the core found of the draft, step by step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftCheckView {
+    pub steps: Vec<StepView>,
+    pub folders: Vec<DraftFolderCheck>,
+    /// Projects to draw on that cannot be (deleted since), by id.
+    pub gone: Vec<String>,
+    pub sharing_words: String,
+    pub private_warnings: Vec<String>,
+}
+
+/// The project made from the draft, or the step a failure belongs to and the failure; nothing is made
+/// then.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NewProjectMade {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub project: Option<ProjectSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub step: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub failure: Option<Failure>,
+}
+
+/// What the person answered to the backup warning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum BackupAnswerView {
+    Make,
+    Have,
+    Cancel,
+}
+
+/// Folders dropped onto the new-project sheet: those that are folders, and each refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DroppedView {
+    pub folders: Vec<PickedFolder>,
+    pub refused: Vec<Failure>,
+}
+
 /// A folder the person chose in the system's dialog, before the project it is for is made (S161).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

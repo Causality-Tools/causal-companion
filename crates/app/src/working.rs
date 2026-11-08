@@ -87,6 +87,16 @@ fn problem(path: &Path) -> Option<AppError> {
     None
 }
 
+/// Why a Word file can't be the Working Document just now, in the core's words, when it can't.
+pub(crate) fn problem_words(path: &Path) -> Option<String> {
+    problem(path).map(|e| cc_catalogue::Catalogued::entry(&e).message)
+}
+
+/// The file name a new Working Document called `name` is saved under.
+pub(crate) fn docx_file_name(name: &str) -> String {
+    docx_name(name).unwrap_or_else(|_| name.to_string())
+}
+
 /// A `.docx` that opens as a zip package, as every Word document does.
 fn is_word(path: &Path) -> bool {
     let docx = path

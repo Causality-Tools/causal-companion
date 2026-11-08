@@ -68,6 +68,16 @@ export const commands = {
 	windowLayout: () => typedError<LayoutView, Failure>(__TAURI_INVOKE("window_layout")),
 	/**  Keeps the panes' state. */
 	setWindowLayout: (layout: LayoutView) => typedError<LayoutView, Failure>(__TAURI_INVOKE("set_window_layout", { layout })),
+	/**  Checks the new-project sheet's draft, step by step. */
+	checkNewProject: (draft: NewProjectDraft_Deserialize) => typedError<DraftCheckView_Serialize, Failure>(__TAURI_INVOKE("check_new_project", { draft })),
+	/**  Makes the sheet's project in one go, or nothing, saying the step that failed. */
+	makeNewProject: (draft: NewProjectDraft_Deserialize) => typedError<NewProjectMade_Serialize, Failure>(__TAURI_INVOKE("make_new_project", { draft })),
+	/**  A Word file chosen in the system's dialog at a folder the core named; none on Cancel. */
+	pickWordFile: (at: string, title: string) => typedError<PickedFolder | null, Failure>(__TAURI_INVOKE("pick_word_file", { at, title })),
+	/**  The backup warning, in the system's dialog. */
+	askBackup: (name: string) => typedError<BackupAnswerView, Failure>(__TAURI_INVOKE("ask_backup", { name })),
+	/**  The folders of a drop, for the new-project sheet. */
+	droppedFolders: (id: number) => typedError<DroppedView, Failure>(__TAURI_INVOKE("dropped_folders", { id })),
 	/**  What drawing on another project would change, said before it is added. */
 	drawOnWarning: (project: string, other: string) => typedError<string | null, Failure>(__TAURI_INVOKE("draw_on_warning", { project, other })),
 	/**  Makes a project draw on another, or stop; returns its sources. */
@@ -220,6 +230,9 @@ export type AskResult_Serialize = {
 	words: string,
 	answer: AnswerView_Serialize | null,
 };
+
+/**  What the person answered to the backup warning. */
+export type BackupAnswerView = "make" | "have" | "cancel";
 
 /**  The saved model replies, as Settings › Model hosts shows them (S153). */
 export type CacheSettingsView = {
@@ -427,6 +440,94 @@ export type DocumentText = {
 	text: string,
 	/**  Each page's place in `text`, in order: a PDF's pages; one page for a file without pages. */
 	pages: PageMark[],
+};
+
+/**  What the core found of the draft, step by step. */
+export type DraftCheckView = DraftCheckView_Serialize | DraftCheckView_Deserialize;
+
+/**  What the core found of the draft, step by step. */
+export type DraftCheckView_Deserialize = {
+	steps: StepView_Deserialize[],
+	folders: DraftFolderCheck_Deserialize[],
+	/**  Projects to draw on that cannot be (deleted since), by id. */
+	gone: string[],
+	sharingWords: string,
+	privateWarnings: string[],
+};
+
+/**  What the core found of the draft, step by step. */
+export type DraftCheckView_Serialize = {
+	steps: StepView_Serialize[],
+	folders: DraftFolderCheck_Serialize[],
+	/**  Projects to draw on that cannot be (deleted since), by id. */
+	gone: string[],
+	sharingWords: string,
+	privateWarnings: string[],
+};
+
+/**
+ *  The draft's Working Document: `undecided`, `choose` (an existing file, with `backup` true to make
+ *  one), `create` (a new one named `name`, a copy of `from` when given) or `skip`.
+ */
+export type DraftDocumentView = DraftDocumentView_Serialize | DraftDocumentView_Deserialize;
+
+/**
+ *  The draft's Working Document: `undecided`, `choose` (an existing file, with `backup` true to make
+ *  one), `create` (a new one named `name`, a copy of `from` when given) or `skip`.
+ */
+export type DraftDocumentView_Deserialize = {
+	kind: string,
+	path?: string | null,
+	backup?: boolean | null,
+	name?: string | null,
+	from?: string | null,
+};
+
+/**
+ *  The draft's Working Document: `undecided`, `choose` (an existing file, with `backup` true to make
+ *  one), `create` (a new one named `name`, a copy of `from` when given) or `skip`.
+ */
+export type DraftDocumentView_Serialize = {
+	kind: string,
+	path?: string,
+	backup?: boolean,
+	name?: string,
+	from?: string,
+};
+
+/**  What the core found of one folder in the draft. */
+export type DraftFolderCheck = DraftFolderCheck_Serialize | DraftFolderCheck_Deserialize;
+
+/**  What the core found of one folder in the draft. */
+export type DraftFolderCheck_Deserialize = {
+	path: string,
+	name: string,
+	problem?: string | null,
+	/**  The project that already reads it, by id, offered as "Use the project". */
+	project?: string | null,
+	projectName?: string | null,
+};
+
+/**  What the core found of one folder in the draft. */
+export type DraftFolderCheck_Serialize = {
+	path: string,
+	name: string,
+	problem?: string,
+	/**  The project that already reads it, by id, offered as "Use the project". */
+	project?: string,
+	projectName?: string,
+};
+
+/**  A folder in the draft; `keep` keeps one another project reads, rather than drawing on that project. */
+export type DraftFolderView = {
+	path: string,
+	keep: boolean,
+};
+
+/**  Folders dropped onto the new-project sheet: those that are folders, and each refused. */
+export type DroppedView = {
+	folders: PickedFolder[],
+	refused: Failure[],
 };
 
 /**
@@ -761,6 +862,57 @@ export type ModuleView = {
 	on: boolean,
 };
 
+/**  A new project as the three-step sheet holds it (S165). Paths are those the core handed the window. */
+export type NewProjectDraft = NewProjectDraft_Serialize | NewProjectDraft_Deserialize;
+
+/**  A new project as the three-step sheet holds it (S165). Paths are those the core handed the window. */
+export type NewProjectDraft_Deserialize = {
+	name: string,
+	folders: DraftFolderView[],
+	/**  Which folder is the Working Folder, by its place in `folders`. */
+	working: number,
+	drawOn: string[],
+	document: DraftDocumentView_Deserialize,
+	private: boolean,
+};
+
+/**  A new project as the three-step sheet holds it (S165). Paths are those the core handed the window. */
+export type NewProjectDraft_Serialize = {
+	name: string,
+	folders: DraftFolderView[],
+	/**  Which folder is the Working Folder, by its place in `folders`. */
+	working: number,
+	drawOn: string[],
+	document: DraftDocumentView_Serialize,
+	private: boolean,
+};
+
+/**
+ *  The project made from the draft, or the step a failure belongs to and the failure; nothing is made
+ *  then.
+ */
+export type NewProjectMade = NewProjectMade_Serialize | NewProjectMade_Deserialize;
+
+/**
+ *  The project made from the draft, or the step a failure belongs to and the failure; nothing is made
+ *  then.
+ */
+export type NewProjectMade_Deserialize = {
+	project?: ProjectSummary_Deserialize | null,
+	step?: number | null,
+	failure?: Failure | null,
+};
+
+/**
+ *  The project made from the draft, or the step a failure belongs to and the failure; nothing is made
+ *  then.
+ */
+export type NewProjectMade_Serialize = {
+	project?: ProjectSummary_Serialize,
+	step?: number,
+	failure?: Failure,
+};
+
 /**
  *  The Working Document opened in the editor (S163): its bytes, a stamp of them for noticing a change
  *  made outside the app, and the claims anchored in it.
@@ -949,6 +1101,21 @@ export type SourceView = {
 	gone: boolean,
 	/**  Its level, documents and when it was mapped, or why it cannot be read, in words. */
 	words: string,
+};
+
+/**  One step of the sheet: whether Next is offered, and if not, what is missing. */
+export type StepView = StepView_Serialize | StepView_Deserialize;
+
+/**  One step of the sheet: whether Next is offered, and if not, what is missing. */
+export type StepView_Deserialize = {
+	complete: boolean,
+	missing?: string | null,
+};
+
+/**  One step of the sheet: whether Next is offered, and if not, what is missing. */
+export type StepView_Serialize = {
+	complete: boolean,
+	missing?: string,
 };
 
 /**  One frame of a turn, sent over the turn's channel as it happens. */

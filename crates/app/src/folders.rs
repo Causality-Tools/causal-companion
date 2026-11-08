@@ -53,7 +53,7 @@ impl Folder {
 /// project drawn on is named before its documents.
 pub const SEP: &str = " › ";
 
-fn folder_name(path: &Path) -> String {
+pub(crate) fn folder_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())

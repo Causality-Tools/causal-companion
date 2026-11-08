@@ -425,6 +425,57 @@ fn ask_before_leaving(app: &tauri::AppHandle, name: String, quit: bool) {
     });
 }
 
+/// Checks the new-project sheet's draft, step by step.
+#[tauri::command]
+#[specta::specta]
+async fn check_new_project(
+    draft: cc_ipc::NewProjectDraft,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::DraftCheckView, Failure> {
+    commands::check_new_project(&core, draft).await
+}
+
+/// Makes the sheet's project in one go, or nothing, saying the step that failed.
+#[tauri::command]
+#[specta::specta]
+async fn make_new_project(
+    draft: cc_ipc::NewProjectDraft,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::NewProjectMade, Failure> {
+    commands::make_new_project(&core, draft).await
+}
+
+/// A Word file chosen in the system's dialog at a folder the core named; none on Cancel.
+#[tauri::command]
+#[specta::specta]
+async fn pick_word_file(
+    at: String,
+    title: String,
+    pickers: tauri::State<'_, SharedPickers>,
+) -> Result<Option<cc_ipc::PickedFolder>, Failure> {
+    commands::pick_word_file(pickers.inner().clone(), at, title).await
+}
+
+/// The backup warning, in the system's dialog.
+#[tauri::command]
+#[specta::specta]
+async fn ask_backup(
+    name: String,
+    pickers: tauri::State<'_, SharedPickers>,
+) -> Result<cc_ipc::BackupAnswerView, Failure> {
+    commands::ask_backup(pickers.inner().clone(), name).await
+}
+
+/// The folders of a drop, for the new-project sheet.
+#[tauri::command]
+#[specta::specta]
+fn dropped_folders(
+    id: u32,
+    drops: tauri::State<'_, Arc<pickers::Drops>>,
+) -> Result<cc_ipc::DroppedView, Failure> {
+    commands::dropped_folders(&drops, id)
+}
+
 /// A folder chosen in the system's dialog for a project not made yet; none on Cancel.
 #[tauri::command]
 #[specta::specta]
@@ -924,6 +975,11 @@ pub fn ipc() -> Builder<tauri::Wry> {
             working_files,
             window_layout,
             set_window_layout,
+            check_new_project,
+            make_new_project,
+            pick_word_file,
+            ask_backup,
+            dropped_folders,
             draw_on_warning,
             draw_on,
             cache_settings,

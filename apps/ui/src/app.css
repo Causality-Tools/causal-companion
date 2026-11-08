@@ -319,3 +319,25 @@ button { font: inherit; color: inherit; }
 .project-pane .sources button { font-size: 12px; padding: 1px 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; cursor: pointer; }
 .project-pane .sources select { font: inherit; font-size: 13px; }
 .project-pane .sources label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+
+/* The new-project sheet (S165) */
+.new-project-sheet { display: flex; flex-direction: column; gap: 14px; }
+.steps-bar { list-style: none; margin: 0; padding: 0; display: flex; gap: 18px; font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+.steps-bar .current { color: var(--accent); font-weight: 600; }
+.steps-bar .done { color: var(--text); }
+.sheet-step { display: flex; flex-direction: column; gap: 10px; }
+.sheet-step label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
+.sheet-step label.inline, .sheet-step label.check { flex-direction: row; align-items: center; gap: 8px; }
+.sheet-step input:not([type]), .sheet-step input[type="text"] { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); }
+.sheet-step .source-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.sheet-step .source { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.sheet-step .source button, .sheet-step .offer button { font-size: 12px; padding: 1px 8px; }
+.badge-working { font-size: 11px; color: var(--accent); border: 1px solid var(--accent); border-radius: 4px; padding: 0 5px; }
+.offer { flex-basis: 100%; border-left: 3px solid var(--accent); padding-left: 10px; }
+.offer p { margin: 0 0 4px; }
+.missing { margin: 0; color: var(--muted); font-size: 13px; }
+.chosen { margin: 0; font-weight: 600; }
+.sheet-foot { justify-content: flex-end; border-top: 1px solid var(--line); padding-top: 12px; }
+.sharing-choice { border: 0; padding: 0; margin: 0; display: flex; gap: 18px; }
+.form-buttons { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+button:disabled { opacity: 0.5; cursor: default; }

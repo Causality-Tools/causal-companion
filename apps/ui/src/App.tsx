@@ -14,7 +14,7 @@ import { EditorSettings } from "./views/EditorSettings";
 import { FailureNotice } from "./views/FailureNotice";
 import { Hosts } from "./views/Hosts";
 import { MapJob } from "./views/MapJob";
-import { NewProject } from "./views/NewProject";
+import { NewProjectSheet } from "./views/NewProjectSheet";
 import { NoDocument } from "./views/NoDocument";
 import { Outline } from "./views/Outline";
 import { PaneBoundary } from "./views/PaneBoundary";
@@ -190,7 +190,7 @@ export function App() {
 
   const newProject = making ? (
     <Sheet title="New project" onClose={() => setMaking(false)}>
-      <NewProject
+      <NewProjectSheet
         projects={projects}
         onCreated={(p) => {
           setMaking(false);
@@ -256,7 +256,7 @@ export function App() {
         {layout.projectOpen ? (
           <aside className="project-pane" aria-label="Project" style={{ width: layout.projectWidth }}>
             <PaneBoundary name="project pane">
-              <Sources key={current.id} project={current} projects={projects} />
+              <Sources key={current.id} project={current} projects={projects} acceptDrops={!making && !projectSettingsOpen} />
               {working !== undefined ? (
                 <WorkingFiles
                   project={current.id}

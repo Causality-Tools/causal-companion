@@ -27,6 +27,11 @@ vi.mock("./bindings", () => ({
     setUnsaved: vi.fn(() => Promise.resolve(null)),
     askUnsaved: vi.fn(),
     closeAfterSave: vi.fn(),
+    checkNewProject: vi.fn(),
+    makeNewProject: vi.fn(),
+    pickWordFile: vi.fn(),
+    askBackup: vi.fn(),
+    droppedFolders: vi.fn(),
     appInfo: vi.fn(),
     checkDataFolder: vi.fn(),
     listProjects: vi.fn(),
@@ -98,25 +103,27 @@ describe("projects in the window", () => {
     expect((await within(rail).findByRole("alert")).textContent).toBe("Another app holds this project.Close it and try again.");
   });
 
-  it("makes a new project from a name and a folder, selects it and starts mapping it at once", async () => {
+  it("makes a new project in the sheet, opens it with its Working Document and starts mapping it at once", async () => {
     vi.mocked(commands.listProjects).mockResolvedValueOnce({ status: "ok", data: [] }).mockResolvedValue({ status: "ok", data: [demo] });
-    vi.mocked(commands.newProject).mockResolvedValue({ status: "ok", data: demo });
+    vi.mocked(commands.checkNewProject).mockResolvedValue({
+      status: "ok",
+      data: { steps: [{ complete: true }, { complete: true }, { complete: true }], folders: [], gone: [], sharingWords: "Demo will be Shared.", privateWarnings: [] },
+    });
+    vi.mocked(commands.makeNewProject).mockResolvedValue({ status: "ok", data: { project: demo } });
+    vi.mocked(commands.workingDocument).mockResolvedValue({ status: "ok", data: null });
     vi.mocked(commands.mapProject).mockResolvedValue(3);
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "New project…" }));
-    const form = screen.getByRole("form", { name: "New project" });
-    expect(within(form).queryByRole("textbox", { name: /folder/i })).toBeNull();
-    expect((within(form).getByRole("button", { name: "Make the project" }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Demo" } });
-    fireEvent.click(within(form).getByRole("button", { name: "Choose a folder…" }));
-    expect(await within(form).findByText("demo-folder")).toBeTruthy();
-    fireEvent.submit(form);
-    expect(commands.newProject).toHaveBeenCalledWith("Demo", "/Users/someone/demo-folder", false, []);
-    expect(within(form).getByText(/^Shared, as every project is unless you make it Private/)).toBeTruthy();
+    const sheet = screen.getByRole("dialog", { name: "New project" });
+    expect(within(sheet).queryByRole("textbox", { name: /folder/i })).toBeNull();
+    fireEvent.change(within(sheet).getByLabelText("Name"), { target: { value: "Demo" } });
+    fireEvent.click(await within(sheet).findByRole("button", { name: "Next" }));
+    fireEvent.click(within(sheet).getByRole("button", { name: "Next" }));
+    fireEvent.click(within(sheet).getByRole("button", { name: "Make the project" }));
     const toolbar = await screen.findByRole("banner", { name: "Toolbar" });
     expect(within(toolbar).getByRole("button", { name: "Demo ▾" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "New project" })).toBeNull();
     const head = screen.getByRole("contentinfo", { name: "Status" });
-    expect(screen.queryByRole("form", { name: "New project" })).toBeNull();
     // The map starts in an effect once the project's view is drawn: wait for it, never assume it ran.
     await waitFor(() => expect(commands.mapProject).toHaveBeenCalledTimes(1));
     expect(commands.mapProject).toHaveBeenCalledWith("p1", expect.anything());
@@ -125,20 +132,18 @@ describe("projects in the window", () => {
     expect(within(head).getByText("mapping Demo: 0 of 13")).toBeTruthy();
   });
 
-  it("makes a Private project when the person ticks Private, saying what that means", async () => {
-    vi.mocked(commands.listProjects).mockResolvedValueOnce({ status: "ok", data: [] }).mockResolvedValue({ status: "ok", data: [{ ...demo, private: true }] });
-    vi.mocked(commands.newProject).mockResolvedValue({ status: "ok", data: { ...demo, private: true } });
-    vi.mocked(commands.mapProject).mockResolvedValue(3);
+  it("makes nothing when the sheet is cancelled", async () => {
+    vi.mocked(commands.checkNewProject).mockResolvedValue({
+      status: "ok",
+      data: { steps: [{ complete: false, missing: "Give the project a name." }, { complete: false }, { complete: true }], folders: [], gone: [], sharingWords: "", privateWarnings: [] },
+    });
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "New project…" }));
-    const form = screen.getByRole("form", { name: "New project" });
-    fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Demo" } });
-    fireEvent.click(within(form).getByRole("button", { name: "Choose a folder…" }));
-    expect(await within(form).findByText("demo-folder")).toBeTruthy();
-    fireEvent.click(within(form).getByLabelText("Private"));
-    expect(within(form).getByText(/^Kept apart: only this computer and the hosts you trust with Private read it/)).toBeTruthy();
-    fireEvent.submit(form);
-    expect(commands.newProject).toHaveBeenCalledWith("Demo", "/Users/someone/demo-folder", true, []);
+    const sheet = screen.getByRole("dialog", { name: "New project" });
+    expect(await within(sheet).findByText("Give the project a name.")).toBeTruthy();
+    fireEvent.click(within(sheet).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", { name: "New project" })).toBeNull();
+    expect(commands.makeNewProject).not.toHaveBeenCalled();
   });
 
   it("does not map a project that was only selected until asked to", async () => {
@@ -146,21 +151,6 @@ describe("projects in the window", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
     expect(screen.getByRole("button", { name: "Map this folder" })).toBeTruthy();
     expect(commands.mapProject).not.toHaveBeenCalled();
-  });
-
-  it("says in place why a project could not be made", async () => {
-    vi.mocked(commands.newProject).mockResolvedValue({
-      status: "error",
-      error: { problem: "app/no-folder", message: "There is no folder at /nowhere.", nextStep: "Check the path and try again." },
-    });
-    render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: "New project…" }));
-    const form = screen.getByRole("form", { name: "New project" });
-    fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Lost" } });
-    fireEvent.click(within(form).getByRole("button", { name: "Choose a folder…" }));
-    await within(form).findByText("demo-folder");
-    fireEvent.submit(form);
-    expect((await within(form).findByRole("alert")).textContent).toContain("There is no folder at /nowhere.");
   });
 
   it("maps the selected project's folder: progress, then what it did and a note per file", async () => {

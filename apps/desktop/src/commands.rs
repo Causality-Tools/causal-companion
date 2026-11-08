@@ -630,6 +630,165 @@ pub async fn clear_working_document(core: &Core, project: String) -> Result<(), 
     .await
 }
 
+fn draft_of(d: cc_ipc::NewProjectDraft) -> cc_app::draft::Draft {
+    use cc_app::draft::{DraftDocument, DraftFolder};
+    let doc = d.document;
+    cc_app::draft::Draft {
+        name: d.name,
+        folders: d
+            .folders
+            .into_iter()
+            .map(|f| DraftFolder {
+                path: PathBuf::from(f.path),
+                keep: f.keep,
+            })
+            .collect(),
+        working: d.working as usize,
+        draw_on: d.draw_on,
+        document: match doc.kind.as_str() {
+            "choose" => match doc.path {
+                Some(p) => DraftDocument::Choose {
+                    path: PathBuf::from(p),
+                    backup: if doc.backup.unwrap_or(true) {
+                        cc_app::Backup::Make
+                    } else {
+                        cc_app::Backup::Have
+                    },
+                },
+                None => DraftDocument::Undecided,
+            },
+            "create" => DraftDocument::Create {
+                name: doc.name.unwrap_or_default(),
+                from: doc.from.map(PathBuf::from),
+            },
+            "skip" => DraftDocument::Skip,
+            _ => DraftDocument::Undecided,
+        },
+        private: d.private,
+    }
+}
+
+/// Checks the new-project sheet's draft, step by step; nothing is made (S165).
+pub async fn check_new_project(
+    core: &Core,
+    draft: cc_ipc::NewProjectDraft,
+) -> Result<cc_ipc::DraftCheckView, Failure> {
+    core.call(move |app, _| {
+        let c = app.check_draft(&draft_of(draft)).map_err(fail)?;
+        Ok(cc_ipc::DraftCheckView {
+            steps: c
+                .steps
+                .into_iter()
+                .map(|s| cc_ipc::StepView {
+                    complete: s.complete,
+                    missing: s.missing,
+                })
+                .collect(),
+            folders: c
+                .folders
+                .into_iter()
+                .map(|f| {
+                    let (project, project_name) = f.project.unzip();
+                    cc_ipc::DraftFolderCheck {
+                        path: f.path.display().to_string(),
+                        name: f.name,
+                        problem: f.problem,
+                        project,
+                        project_name,
+                    }
+                })
+                .collect(),
+            gone: c.draw_on_problems.into_iter().map(|(id, _)| id).collect(),
+            sharing_words: c.sharing_words,
+            private_warnings: c.private_warnings,
+        })
+    })
+    .await
+}
+
+/// Makes the sheet's project in one go, only once every step passes; a part that fails undoes it, and
+/// the failure comes back with its step (S165).
+pub async fn make_new_project(
+    core: &Core,
+    draft: cc_ipc::NewProjectDraft,
+) -> Result<cc_ipc::NewProjectMade, Failure> {
+    core.call(
+        move |app, _| match app.make_draft(&draft_of(draft)).map_err(fail)? {
+            Ok(made) => Ok(cc_ipc::NewProjectMade {
+                project: Some(summary(
+                    app.person().open_project(&made.id, app.holder()),
+                    ProjectEntry {
+                        id: made.id,
+                        name: made.name,
+                        private: made.sharing.is_private(),
+                    },
+                )?),
+                step: None,
+                failure: None,
+            }),
+            Err((step, e)) => Ok(cc_ipc::NewProjectMade {
+                project: None,
+                step: Some(u32::try_from(step).unwrap_or(0)),
+                failure: Some(fail(e)),
+            }),
+        },
+    )
+    .await
+}
+
+/// A Word file chosen in the system's dialog at `at`, for a project not made yet; `None` on Cancel.
+pub async fn pick_word_file(
+    pickers: Arc<dyn crate::pickers::Pickers>,
+    at: String,
+    title: String,
+) -> Result<Option<cc_ipc::PickedFolder>, Failure> {
+    let chosen = dialog(pickers, move |p| {
+        p.word_file(&title, std::path::Path::new(&at))
+    })
+    .await?;
+    Ok(chosen.map(|p| cc_ipc::PickedFolder {
+        name: crate::pickers::name_of(&p),
+        path: p.display().to_string(),
+    }))
+}
+
+/// The backup warning, shown every time an existing file is chosen (S162).
+pub async fn ask_backup(
+    pickers: Arc<dyn crate::pickers::Pickers>,
+    name: String,
+) -> Result<cc_ipc::BackupAnswerView, Failure> {
+    use crate::pickers::BackupAnswer;
+    Ok(
+        match dialog(pickers, move |p| p.backup_warning(&name)).await? {
+            BackupAnswer::Make => cc_ipc::BackupAnswerView::Make,
+            BackupAnswer::Have => cc_ipc::BackupAnswerView::Have,
+            BackupAnswer::Cancel => cc_ipc::BackupAnswerView::Cancel,
+        },
+    )
+}
+
+/// The folders of drop `id`, for the new-project sheet: each a folder, a file refused saying so.
+pub fn dropped_folders(
+    drops: &crate::pickers::Drops,
+    id: u32,
+) -> Result<cc_ipc::DroppedView, Failure> {
+    let paths = drops.take(id).ok_or_else(|| fail(CommandError::DropGone))?;
+    let (folders, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.is_dir());
+    Ok(cc_ipc::DroppedView {
+        folders: folders
+            .into_iter()
+            .map(|p| cc_ipc::PickedFolder {
+                name: crate::pickers::name_of(&p),
+                path: p.display().to_string(),
+            })
+            .collect(),
+        refused: files
+            .into_iter()
+            .map(|p| fail(AppError::NotAFolder(p)))
+            .collect(),
+    })
+}
+
 /// A folder chosen in the system's dialog for a project not made yet; `None` on Cancel (S161).
 pub async fn pick_folder(
     pickers: Arc<dyn crate::pickers::Pickers>,
