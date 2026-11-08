@@ -4,6 +4,9 @@ import type { ProjectSummary_Serialize as ProjectSummary } from "../bindings";
 
 vi.mock("../bindings", () => ({
   commands: {
+    webPages: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    addWebAddress: vi.fn(),
+    removeWebPage: vi.fn(),
     workingDocument: vi.fn(),
     renameProject: vi.fn(),
     clearWorkingDocument: vi.fn(),

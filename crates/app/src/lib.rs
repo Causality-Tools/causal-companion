@@ -68,6 +68,8 @@ pub const MIGRATIONS: Migrations = (
         DROP TABLE source_folder;",
         // The Working Document (S162, ADR 0085).
         working::STEP,
+        // The web pages saved into the Working Folder (S169).
+        web::STEP,
     ],
 );
 
@@ -145,6 +147,22 @@ pub enum AppError {
     DraftIncomplete(String),
     #[error("{document} is outside {folder}")]
     WorkingDocumentLeft { document: PathBuf, folder: PathBuf },
+    #[error("{0} is not a web address")]
+    NotAWebAddress(String),
+    #[error("{0} was not fetched: Internet access is Offline")]
+    WebOffline(String),
+    #[error("{url} answered {status}")]
+    WebRefused {
+        url: String,
+        status: u16,
+        said: String,
+    },
+    #[error("{0} is over 200 MB")]
+    WebTooLarge(String),
+    #[error("{url} is a {kind} the app can't read")]
+    WebTypeUnread { url: String, kind: String },
+    #[error("{0} is already saved")]
+    WebSavedBefore(String),
     #[error("the project {0} has no answer to draft from yet")]
     NoLastAnswer(String),
     #[error("the project {0} has nothing mapped yet")]
@@ -380,6 +398,42 @@ impl Catalogued for AppError {
                     folder.display()
                 ),
                 "Say yes to change the Working Folder anyway, then choose or create a Working Document there.",
+            ),
+            AppError::NotAWebAddress(url) => Entry::new(
+                "app/not-a-web-address",
+                format!("“{url}” is not a web address the app can fetch."),
+                "Give an address starting http:// or https://.",
+            ),
+            AppError::WebOffline(url) => Entry::new(
+                "app/web-offline",
+                format!(
+                    "{url} was not fetched: Internet access is set to Offline, so nothing leaves this computer."
+                ),
+                "Change it in Settings › Internet access, then add the address again.",
+            ),
+            AppError::WebRefused { url, status, said } => Entry::new(
+                "app/web-refused",
+                if said.is_empty() {
+                    format!("{url} answered {status}, so nothing was saved.")
+                } else {
+                    format!("{url} answered {status} (“{said}”), so nothing was saved.")
+                },
+                "Check the address in a browser, then add it again.",
+            ),
+            AppError::WebTooLarge(url) => Entry::new(
+                "app/web-too-large",
+                format!("{url} is over 200 MB, so nothing was saved."),
+                "Download it yourself and add the folder it is in.",
+            ),
+            AppError::WebTypeUnread { url, kind } => Entry::new(
+                "app/web-type-unread",
+                format!("{url} is a {kind}, which the app can't read, so nothing was saved."),
+                "Add a page or a document the app reads: a web page, PDF, Word, Excel, PowerPoint or text.",
+            ),
+            AppError::WebSavedBefore(url) => Entry::new(
+                "app/web-saved-before",
+                format!("{url} is already saved in the Working Folder."),
+                "Use Fetch again to replace it with the page as it is now.",
             ),
             AppError::DraftIncomplete(missing) => Entry::new(
                 "app/draft-incomplete",
@@ -1209,6 +1263,7 @@ pub mod folders;
 pub use folders::Folder;
 pub mod draft;
 pub mod modules;
+pub mod web;
 pub mod working;
 pub use working::{Backup, Keep, WorkingDocument};
 mod sharing;

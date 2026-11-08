@@ -368,6 +368,17 @@ enum ProjectAction {
         #[arg(long)]
         yes: bool,
     },
+    /// Save a web address into a project's Working Folder: fetched once, as an agreed download, and
+    /// then mapped and cited like any file (or with --again, fetched again and replaced).
+    Web {
+        /// The project's name or id.
+        project: String,
+        /// The http or https address.
+        url: String,
+        /// Fetch a page saved before again, replacing its file.
+        #[arg(long)]
+        again: bool,
+    },
     /// Rename a project; a name another project has is refused.
     Rename {
         /// The project's name or id.
@@ -680,6 +691,12 @@ enum Line {
         file: Option<String>,
         backup: Option<String>,
         problem: Option<String>,
+    },
+    /// A web page saved into the Working Folder (S169).
+    WebPage {
+        url: String,
+        file: String,
+        saved: String,
     },
     /// A project renamed.
     Renamed {
@@ -1197,6 +1214,9 @@ impl Line {
             Line::Source { name, words, .. } => format!("  Draws on {name}: {words}"),
             Line::Folder { path, words, .. } => format!("  Folder {path}: {words}"),
             Line::Renamed { from, to } => format!("{from} is now called {to}."),
+            Line::WebPage { url, file, saved } => {
+                format!("  Web page {url}: saved as {file}, {saved}")
+            }
             Line::WorkingDocument {
                 project,
                 file,
@@ -2408,6 +2428,13 @@ fn perform(
                     problem: doc.problem,
                 });
             }
+            for w in app.web_pages(&p.id)? {
+                say(Line::WebPage {
+                    url: w.url,
+                    file: w.file.display().to_string(),
+                    saved: w.saved,
+                });
+            }
             for s in app.sources(&p.id)? {
                 say(Line::Source {
                     words: s.words(),
@@ -2728,6 +2755,22 @@ fn perform(
                     .and_then(|c| c.backup.as_ref())
                     .map(|b| b.display().to_string()),
                 problem: None,
+            });
+        }
+        Action::Project {
+            action:
+                ProjectAction::Web {
+                    project,
+                    url,
+                    again,
+                },
+        } => {
+            let p = find(&app, project)?;
+            let page = block_on(app.add_web_address(&p.id, url, *again))??;
+            say(Line::WebPage {
+                url: page.url,
+                file: page.file.display().to_string(),
+                saved: page.saved,
             });
         }
         Action::Project {

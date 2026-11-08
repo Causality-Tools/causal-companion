@@ -77,6 +77,12 @@ export const commands = {
 	setTheme: (dark: boolean) => typedError<boolean, Failure>(__TAURI_INVOKE("set_theme", { dark })),
 	/**  Settings (⌘,), in a window of its own (S167): opened, or brought to the front. */
 	openSettings: () => typedError<null, Failure>(__TAURI_INVOKE("open_settings")),
+	/**  The web pages saved into a project. */
+	webPages: (project: string) => typedError<WebPageView[], Failure>(__TAURI_INVOKE("web_pages", { project })),
+	/**  "Add a web address…", or with `again` Fetch again after asking. */
+	addWebAddress: (project: string, url: string, again: boolean) => typedError<WebPageView[], Failure>(__TAURI_INVOKE("add_web_address", { project, url, again })),
+	/**  Stops listing a web page; its file stays. */
+	removeWebPage: (project: string, url: string) => typedError<WebPageView[], Failure>(__TAURI_INVOKE("remove_web_page", { project, url })),
 	/**  The Working Folder's files, for the project pane. */
 	workingFiles: (project: string) => typedError<WorkingFilesView_Serialize, Failure>(__TAURI_INVOKE("working_files", { project })),
 	/**  The panes as the person last left them. */
@@ -1171,6 +1177,15 @@ export type VerificationView = {
 	verified: boolean,
 	supported: number,
 	unsupported: number,
+};
+
+/**  A web page saved into the Working Folder, as Sources lists it (S169). */
+export type WebPageView = {
+	url: string,
+	/**  The file it was saved as, by name. */
+	file: string,
+	/**  When it was saved, as "3 Nov 2026". */
+	saved: string,
 };
 
 /**

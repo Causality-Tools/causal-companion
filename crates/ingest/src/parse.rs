@@ -35,7 +35,67 @@ pub(crate) fn reads(kind: &str) -> bool {
             | "xlsx"
             | "xlsm"
             | "pptx"
+            | "html"
+            | "htm"
     )
+}
+
+/// A web page's text, as a saved web address is read (S169): scripts, styles and comments dropped, each
+/// block-level tag a line break, every other tag dropped, and the common entities written out. No page is
+/// run or fetched from: it is only read.
+pub(crate) fn html_text(html: &str) -> String {
+    let lower = html.to_lowercase();
+    let mut out = String::with_capacity(html.len() / 2);
+    let mut i = 0;
+    let bytes = html.as_bytes();
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let rest = &lower[i..];
+            let skip_to = |close: &str| rest.find(close).map(|n| i + n + close.len());
+            let end = if rest.starts_with("<!--") {
+                skip_to("-->")
+            } else if rest.starts_with("<script") {
+                skip_to("</script>")
+            } else if rest.starts_with("<style") {
+                skip_to("</style>")
+            } else {
+                rest.find('>').map(|n| i + n + 1)
+            };
+            let Some(end) = end else { break };
+            let tag = rest[1..].trim_start_matches('/');
+            const BLOCKS: [&str; 18] = [
+                "p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section",
+                "article", "header", "footer", "table", "ul", "ol",
+            ];
+            if BLOCKS.iter().any(|b| {
+                tag.starts_with(b) && tag[b.len()..].starts_with(['>', ' ', '/', '\n', '\t'])
+            }) {
+                out.push('\n');
+            }
+            i = end;
+        } else {
+            let next = html[i..].find('<').map_or(html.len(), |n| i + n);
+            out.push_str(&html[i..next]);
+            i = next;
+        }
+    }
+    let decoded = out
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&rsquo;", "\u{2019}")
+        .replace("&lsquo;", "\u{2018}")
+        .replace("&ndash;", "\u{2013}")
+        .replace("&mdash;", "\u{2014}")
+        .replace("&amp;", "&");
+    let lines: Vec<String> = decoded
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|l| !l.is_empty())
+        .collect();
+    lines.join("\n")
 }
 
 /// Parses on a worker thread under the time cap. A parser that panics or overruns is reported, never
@@ -104,6 +164,10 @@ fn parse(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, FileProblem>
                 .unzip();
             kinds = sheet_kinds;
             (texts, total, None, cc_office::office_date(bytes), None)
+        }
+        "html" | "htm" => {
+            let text = String::from_utf8_lossy(bytes);
+            (vec![html_text(&text)], 1, None, None, None)
         }
         "pptx" => {
             let slides = deck(bytes)?;
@@ -330,5 +394,20 @@ pub fn parse_date(s: &str) -> Option<String> {
     match (year, month, day) {
         (Some(y), Some(m), Some(d)) => Some(format!("{y:04}-{m:02}-{d:02}")),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod html_tests {
+    use super::html_text;
+
+    #[test]
+    fn a_web_page_is_read_as_its_text_never_its_scripts_or_styles() {
+        let page = "<html><head><title>Notice</title><style>p{color:red}</style><script>alert(1)</script></head>\
+            <body><!-- hidden --><h1>Lanterns &amp; lamps</h1><p>Delivered by&nbsp;May.</p><ul><li>One</li><li>Two</li></ul></body></html>";
+        assert_eq!(
+            html_text(page),
+            "Notice\nLanterns & lamps\nDelivered by May.\nOne\nTwo"
+        );
     }
 }

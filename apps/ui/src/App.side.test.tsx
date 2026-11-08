@@ -4,6 +4,9 @@ import type { GraphSlice_Serialize, ProjectSummary_Serialize } from "./bindings"
 
 vi.mock("./bindings", () => ({
   commands: {
+    webPages: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    addWebAddress: vi.fn(),
+    removeWebPage: vi.fn(),
     theme: vi.fn(() => Promise.resolve({ status: "ok", data: false })),
     openSettings: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     renameProject: vi.fn(),

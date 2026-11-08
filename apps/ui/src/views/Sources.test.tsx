@@ -5,6 +5,9 @@ import { Sources } from "./Sources";
 
 vi.mock("../bindings", () => ({
   commands: {
+    webPages: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    addWebAddress: vi.fn(),
+    removeWebPage: vi.fn(),
     projectSources: vi.fn(),
     projectFolders: vi.fn(),
     changeFolder: vi.fn(),
@@ -144,5 +147,25 @@ describe("a project's sources", () => {
     expect(await screen.findByText(/it would stay where it is and stop being the Working Document/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Change it anyway" }));
     await waitFor(() => expect(commands.changeFolder).toHaveBeenLastCalledWith("t", "/company", true, true));
+  });
+
+  it("saves a web address into the Working Folder through the core, and says why when it cannot", async () => {
+    const saved = { url: "https://buyer.example/notices/42", file: "Harbour lighting.html", saved: "8 Nov 2026" };
+    vi.mocked(commands.addWebAddress)
+      .mockResolvedValueOnce({
+        status: "error",
+        error: { problem: "app/web-offline", message: "https://buyer.example/notices/42 was not fetched: Internet access is set to Offline, so nothing leaves this computer.", nextStep: "Change it in Settings › Internet access, then add the address again." },
+      })
+      .mockResolvedValueOnce({ status: "ok", data: [saved] });
+    render(<Sources project={reply} projects={[reply, company, other]} />);
+    fireEvent.change(await screen.findByLabelText("Web address"), { target: { value: "https://buyer.example/notices/42" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add a web address…" }));
+    expect(await screen.findByText(/Internet access is set to Offline/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Add a web address…" }));
+    expect(await screen.findByText("Harbour lighting.html")).toBeTruthy();
+    expect(screen.getByText("from https://buyer.example/notices/42 · saved 8 Nov 2026")).toBeTruthy();
+    vi.mocked(commands.addWebAddress).mockResolvedValueOnce({ status: "ok", data: [saved] });
+    fireEvent.click(screen.getByRole("button", { name: "Fetch https://buyer.example/notices/42 again" }));
+    await waitFor(() => expect(commands.addWebAddress).toHaveBeenLastCalledWith("t", "https://buyer.example/notices/42", true));
   });
 });

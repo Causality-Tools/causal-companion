@@ -342,3 +342,4 @@ button { font: inherit; color: inherit; }
 .form-buttons { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 button:disabled { opacity: 0.5; cursor: default; }
 .over-actions { display: flex; gap: 8px; }
+.web-address { display: flex; gap: 6px; } .web-address input { flex: 1; min-width: 0; font: inherit; font-size: 13px; }

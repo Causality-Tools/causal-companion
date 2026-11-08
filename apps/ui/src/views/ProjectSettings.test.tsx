@@ -8,6 +8,9 @@ import { ProjectSettings } from "./ProjectSettings";
 
 vi.mock("../bindings", () => ({
   commands: {
+    webPages: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    addWebAddress: vi.fn(),
+    removeWebPage: vi.fn(),
     sharingWords: vi.fn(),
     setSharing: vi.fn(),
     projectCache: vi.fn(),

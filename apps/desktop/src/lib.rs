@@ -175,6 +175,40 @@ fn open_settings(app: tauri::AppHandle) -> Result<(), Failure> {
     .map_err(|e| commands::not_opened(std::path::Path::new(&format!("Settings ({e})"))))
 }
 
+/// The web pages saved into a project.
+#[tauri::command]
+#[specta::specta]
+async fn web_pages(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::WebPageView>, Failure> {
+    commands::web_pages(&core, project).await
+}
+
+/// "Add a web address…", or with `again` Fetch again after asking.
+#[tauri::command]
+#[specta::specta]
+async fn add_web_address(
+    project: String,
+    url: String,
+    again: bool,
+    core: tauri::State<'_, core::Core>,
+    pickers: tauri::State<'_, SharedPickers>,
+) -> Result<Vec<cc_ipc::WebPageView>, Failure> {
+    commands::add_web_address(&core, pickers.inner().clone(), project, url, again).await
+}
+
+/// Stops listing a web page; its file stays.
+#[tauri::command]
+#[specta::specta]
+async fn remove_web_page(
+    project: String,
+    url: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::WebPageView>, Failure> {
+    commands::remove_web_page(&core, project, url).await
+}
+
 /// Renames a project.
 #[tauri::command]
 #[specta::specta]
@@ -1081,6 +1115,9 @@ pub fn ipc() -> Builder<tauri::Wry> {
             theme,
             set_theme,
             open_settings,
+            web_pages,
+            add_web_address,
+            remove_web_page,
             working_files,
             window_layout,
             set_window_layout,

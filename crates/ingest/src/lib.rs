@@ -790,6 +790,11 @@ pub fn left_out(store: &ProjectStore) -> Result<BTreeSet<String>> {
         .collect()
 }
 
+/// Whether the app reads files of this kind (their extension, lowercase).
+pub fn reads_kind(kind: &str) -> bool {
+    parse::reads(kind)
+}
+
 /// A document's id: stable for its path in the project, so a changed file keeps its id.
 pub fn doc_id(rel_path: &str) -> String {
     format!(

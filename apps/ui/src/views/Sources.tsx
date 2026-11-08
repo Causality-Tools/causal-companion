@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { commands, events, type Failure, type FolderView, type ProjectSummary, type SourceView } from "../bindings";
+import { commands, events, type Failure, type FolderView, type ProjectSummary, type SourceView, type WebPageView } from "../bindings";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 
@@ -21,11 +21,18 @@ export function Sources({
 }) {
   const [sources, setSources] = useState<SourceView[] | null>(null);
   const [folders, setFolders] = useState<FolderView[] | null>(null);
+  const [pages, setPages] = useState<WebPageView[]>([]);
+  const [address, setAddress] = useState("");
+  const [fetching, setFetching] = useState(false);
   const [pending, setPending] = useState<{ other: string; words: string } | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [refused, setRefused] = useState<Failure[]>([]);
 
   useEffect(() => {
+    commands
+      .webPages(project.id)
+      .then((r) => (r.status === "ok" ? setPages(r.data) : setFailure(r.error)))
+      .catch(() => undefined);
     commands
       .projectFolders(project.id)
       .then((r) => (r.status === "ok" ? setFolders(r.data) : setFailure(r.error)))
@@ -91,6 +98,27 @@ export function Sources({
       .catch((e: unknown) => setFailure(notAnswering("The change could not be saved; nothing changed", e)));
   };
 
+  // A web address, fetched once into the Working Folder (S169); Fetch again asks first, in the core.
+  const fetchPage = (url: string, again: boolean) => {
+    setFailure(null);
+    setFetching(true);
+    commands
+      .addWebAddress(project.id, url, again)
+      .then((r) => {
+        if (r.status !== "ok") return setFailure(r.error);
+        setPages(r.data);
+        if (!again) setAddress("");
+      })
+      .catch((e: unknown) => setFailure(notAnswering("The address could not be fetched; nothing was saved", e)))
+      .finally(() => setFetching(false));
+  };
+  const removePage = (url: string) => {
+    commands
+      .removeWebPage(project.id, url)
+      .then((r) => (r.status === "ok" ? setPages(r.data) : setFailure(r.error)))
+      .catch((e: unknown) => setFailure(notAnswering("The change could not be saved; nothing changed", e)));
+  };
+
   const add = (other: string) => {
     if (!other) return;
     commands
@@ -151,6 +179,36 @@ export function Sources({
       {refused.map((r) => (
         <FailureNotice key={r.message} failure={r} />
       ))}
+      <p className="muted">Web pages, saved into the Working Folder:</p>
+      <ul className="source-list">
+        {pages.map((w) => (
+          <li key={w.url} className="source">
+            <span className="source-name" title={w.url}>
+              {w.file}
+            </span>{" "}
+            <span className="muted">{`from ${w.url} · saved ${w.saved}`}</span>{" "}
+            <button type="button" onClick={() => fetchPage(w.url, true)} aria-label={`Fetch ${w.url} again`}>
+              Fetch again
+            </button>{" "}
+            <button type="button" onClick={() => removePage(w.url)} aria-label={`Remove ${w.url}`}>
+              Remove
+            </button>
+          </li>
+        ))}
+      </ul>
+      <form
+        className="web-address"
+        aria-label="Add a web address"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (address.trim()) fetchPage(address.trim(), false);
+        }}
+      >
+        <input type="url" aria-label="Web address" value={address} onChange={(e) => setAddress(e.target.value)} />
+        <button type="submit" disabled={fetching || !address.trim()}>
+          {fetching ? "Fetching…" : "Add a web address…"}
+        </button>
+      </form>
       <p className="muted">From other projects, read as they stand and never mapped again:</p>
       {sources && sources.length === 0 ? <p className="muted">None yet.</p> : null}
       <ul className="source-list">

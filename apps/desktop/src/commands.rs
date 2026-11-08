@@ -708,6 +708,70 @@ pub async fn delete_project(
     Ok(true)
 }
 
+fn page_views(pages: Vec<cc_app::web::WebPage>) -> Vec<cc_ipc::WebPageView> {
+    pages
+        .into_iter()
+        .map(|p| cc_ipc::WebPageView {
+            file: crate::pickers::name_of(&p.file),
+            url: p.url,
+            saved: p.saved,
+        })
+        .collect()
+}
+
+/// The web pages saved into a project's Working Folder (S169).
+pub async fn web_pages(core: &Core, project: String) -> Result<Vec<cc_ipc::WebPageView>, Failure> {
+    core.read(move |reader| {
+        let store = reader.open_project(&project).map_err(fail)?;
+        Ok(page_views(cc_app::web::pages_in(&store).map_err(fail)?))
+    })
+    .await
+}
+
+/// "Add a web address…": fetched once through the gateway as an agreed download and saved into the
+/// Working Folder; with `again`, after the native question, a page saved before is fetched again and
+/// replaced (S169). Returns the project's web pages.
+pub async fn add_web_address(
+    core: &Core,
+    pickers: Arc<dyn crate::pickers::Pickers>,
+    project: String,
+    url: String,
+    again: bool,
+) -> Result<Vec<cc_ipc::WebPageView>, Failure> {
+    if again {
+        let words = format!(
+            "{url} is fetched again as it is now, and replaces the file saved from it before."
+        );
+        if !dialog(pickers, move |p| {
+            p.ask("Fetch it again?", &words, "Fetch again")
+        })
+        .await?
+        {
+            return web_pages(core, project).await;
+        }
+    }
+    core.call(move |app, rt| {
+        rt.block_on(app.add_web_address(&project, &url, again))
+            .map_err(fail)?;
+        Ok(page_views(app.web_pages(&project).map_err(fail)?))
+    })
+    .await
+}
+
+/// Stops listing a web page as a source; its file stays in the Working Folder.
+pub async fn remove_web_page(
+    core: &Core,
+    project: String,
+    url: String,
+) -> Result<Vec<cc_ipc::WebPageView>, Failure> {
+    core.read(move |reader| {
+        let store = reader.open_project(&project).map_err(fail)?;
+        cc_app::web::remove_in(&store, &url).map_err(fail)?;
+        Ok(page_views(cc_app::web::pages_in(&store).map_err(fail)?))
+    })
+    .await
+}
+
 /// Clears the Working Document; the file is left as it is.
 pub async fn clear_working_document(core: &Core, project: String) -> Result<(), Failure> {
     core.read(move |reader| {

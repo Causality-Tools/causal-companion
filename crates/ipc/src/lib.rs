@@ -326,6 +326,17 @@ pub struct DroppedView {
     pub refused: Vec<Failure>,
 }
 
+/// A web page saved into the Working Folder, as Sources lists it (S169).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WebPageView {
+    pub url: String,
+    /// The file it was saved as, by name.
+    pub file: String,
+    /// When it was saved, as "3 Nov 2026".
+    pub saved: String,
+}
+
 /// A folder the person chose in the system's dialog, before the project it is for is made (S161).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

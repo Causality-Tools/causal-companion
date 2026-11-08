@@ -1907,3 +1907,28 @@ fn a_project_is_renamed_and_the_working_folder_moves_from_the_document_only_with
     );
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
 }
+
+#[test]
+fn a_web_address_that_is_not_one_is_refused_in_plain_words() {
+    let t = TempDir::new("web");
+    let kc = MockKeychain::new();
+    let reply = demo_in(&t, "reply");
+    harness(
+        &["project", "new", "Reply", "--folder", &reply],
+        &kc,
+        Some(&t),
+    );
+    let r = harness(
+        &["project", "web", "Reply", "ftp://buyer.example/file"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.err.contains(
+            "is not a web address the app can fetch.\nGive an address starting http:// or https://."
+        ),
+        "{}",
+        r.err
+    );
+}

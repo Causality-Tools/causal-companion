@@ -1537,3 +1537,42 @@ async fn a_project_is_renamed_and_deleted_only_after_the_native_dialog_naming_wh
     assert!(sources[0].gone, "shown as gone where it was drawn on");
     assert!(Path::new(&demo_in(&t, "check")).exists());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_web_address_is_refused_offline_in_the_cores_words_and_fetch_again_asks_first() {
+    use crate::pickers::testing::FakePickers;
+    let (t, core) = core("cmd-web");
+    let p = new_project(&core, "Reply".into(), demo_in(&t, "reply"))
+        .await
+        .expect("made");
+    core.call(|app, _| {
+        app.gateway().set_mode(cc_egress::Mode::Offline);
+        Ok(())
+    })
+    .await
+    .expect("offline");
+    let err = add_web_address(
+        &core,
+        Arc::new(FakePickers::default()),
+        p.id.clone(),
+        "https://buyer.example/notices/42".into(),
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.problem, "app/web-offline");
+    let no = Arc::new(FakePickers::default());
+    let pages = add_web_address(
+        &core,
+        no.clone(),
+        p.id.clone(),
+        "https://buyer.example/notices/42".into(),
+        true,
+    )
+    .await
+    .expect("asked");
+    assert!(pages.is_empty(), "Cancel fetches nothing");
+    assert!(no.asked.lock().expect("lock")[0].starts_with(
+        "Fetch it again? | https://buyer.example/notices/42 is fetched again as it is now"
+    ));
+}
