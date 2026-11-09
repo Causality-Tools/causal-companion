@@ -1813,7 +1813,34 @@ fn block(b: Block) -> CodexBlock {
         Block::ListItem { text } => CodexBlock::ListItem { text },
         Block::Quote { text } => CodexBlock::Quote { text },
         Block::Code { text } => CodexBlock::Code { text },
+        Block::Diagram { kind, source } => CodexBlock::Diagram {
+            language: kind,
+            source,
+        },
     }
+}
+
+/// The Codex pages search finds for `query`, best first (S062).
+pub async fn codex_search(
+    core: &Core,
+    project: String,
+    query: String,
+) -> Result<Vec<cc_ipc::CodexHitView>, Failure> {
+    core.read(move |reader| {
+        let store = open(reader, &project)?;
+        Ok(Codex::new(&store)
+            .map_err(fail)?
+            .search(&query, 20)
+            .map_err(fail)?
+            .into_iter()
+            .map(|h| cc_ipc::CodexHitView {
+                path: h.path,
+                title: h.title,
+                snippet: h.snippet,
+            })
+            .collect())
+    })
+    .await
 }
 
 /// One Codex page, its body as typed blocks, and why it is out of date when it is.

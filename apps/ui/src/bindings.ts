@@ -141,6 +141,8 @@ export const commands = {
 	 *  (S028): a line of words for each.
 	 */
 	addDroppedDocuments: (project: string, id: number) => typedError<string[], Failure>(__TAURI_INVOKE("add_dropped_documents", { project, id })),
+	/**  The Codex pages search finds for a query, best first (S062). */
+	codexSearch: (project: string, query: string) => typedError<CodexHitView[], Failure>(__TAURI_INVOKE("codex_search", { project, query })),
 	/**  What the project's search by meaning cannot reach yet, in words, or none (S019). */
 	meaningBehind: (project: string) => typedError<string | null, Failure>(__TAURI_INVOKE("meaning_behind", { project })),
 	/**
@@ -466,7 +468,9 @@ export type ClaimView_Serialize = {
 };
 
 /**  One block of a Codex page's body. */
-export type CodexBlock = { kind: "heading"; level: number; text: string } | { kind: "paragraph"; text: string } | { kind: "listItem"; text: string } | { kind: "quote"; text: string } | { kind: "code"; text: string };
+export type CodexBlock = { kind: "heading"; level: number; text: string } | { kind: "paragraph"; text: string } | { kind: "listItem"; text: string } | { kind: "quote"; text: string } | { kind: "code"; text: string } | 
+/**  A diagram the window cannot draw: its language and source, shown as they are (S062). */
+{ kind: "diagram"; language: string; source: string };
 
 /**  One page in the Codex's tree. */
 export type CodexEntryView = CodexEntryView_Serialize | CodexEntryView_Deserialize;
@@ -500,6 +504,13 @@ export type CodexFolderView_Deserialize = {
 export type CodexFolderView_Serialize = {
 	name: string,
 	pages: CodexEntryView_Serialize[],
+};
+
+/**  A Codex page search found (S062): its path to open, its title and the words around what matched. */
+export type CodexHitView = {
+	path: string,
+	title: string,
+	snippet: string,
 };
 
 /**  One Codex page to read. */

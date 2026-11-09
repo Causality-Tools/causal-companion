@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { commands, type CodexPageView, type CodexTree, type Failure } from "../bindings";
+import { commands, type CodexHitView, type CodexPageView, type CodexTree, type Failure } from "../bindings";
 import { CodexView } from "./CodexView";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
@@ -9,6 +9,8 @@ export function ProjectCodex({ project }: { project: string }) {
   const [tree, setTree] = useState<CodexTree | null>(null);
   const [page, setPage] = useState<CodexPageView | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
+  const [query, setQuery] = useState("");
+  const [hits, setHits] = useState<CodexHitView[] | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -33,11 +35,45 @@ export function ProjectCodex({ project }: { project: string }) {
       .catch((e: unknown) => setFailure(notAnswering("The page could not be opened", e)));
   };
 
+  // Search finds pages by their words (S062); an empty query shows the tree again.
+  const search = (e: React.FormEvent) => {
+    e.preventDefault();
+    setFailure(null);
+    if (query.trim() === "") return setHits(null);
+    commands
+      .codexSearch(project, query)
+      .then((r) => (r.status === "ok" ? setHits(r.data) : setFailure(r.error)))
+      .catch((err: unknown) => setFailure(notAnswering("The Codex could not be searched", err)));
+  };
+
   if (!tree && !failure) return <p className="empty side-empty">Loading the Codex…</p>;
   return (
     <div className="project-codex">
       {failure ? <FailureNotice failure={failure} /> : null}
-      {tree ? <CodexView tree={tree} page={page} onOpenPage={open} onBack={() => setPage(null)} /> : null}
+      {page ? null : (
+        <form className="codex-search" role="search" aria-label="Search the Codex" onSubmit={search}>
+          <input aria-label="Search the Codex" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search the Codex" />
+          <button type="submit">Search</button>
+        </form>
+      )}
+      {!page && hits ? (
+        hits.length === 0 ? (
+          <p className="empty">No Codex page holds “{query}”.</p>
+        ) : (
+          <ul className="codex-hits" aria-label="Pages found">
+            {hits.map((h) => (
+              <li key={h.path}>
+                <button type="button" className="codex-entry" onClick={() => open(h.path)}>
+                  {h.title}
+                </button>
+                <span className="muted">{h.snippet}</span>
+              </li>
+            ))}
+          </ul>
+        )
+      ) : tree ? (
+        <CodexView tree={tree} page={page} onOpenPage={open} onBack={() => setPage(null)} />
+      ) : null}
     </div>
   );
 }

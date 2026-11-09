@@ -903,15 +903,41 @@ pub struct CodexPageView {
     pub stale: Option<String>,
 }
 
+/// A Codex page search found (S062): its path to open, its title and the words around what matched.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexHitView {
+    pub path: String,
+    pub title: String,
+    pub snippet: String,
+}
+
 /// One block of a Codex page's body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum CodexBlock {
-    Heading { level: u8, text: String },
-    Paragraph { text: String },
-    ListItem { text: String },
-    Quote { text: String },
-    Code { text: String },
+    Heading {
+        level: u8,
+        text: String,
+    },
+    Paragraph {
+        text: String,
+    },
+    ListItem {
+        text: String,
+    },
+    Quote {
+        text: String,
+    },
+    Code {
+        text: String,
+    },
+    /// A diagram the window cannot draw: its language and source, shown as they are (S062).
+    #[serde(rename_all = "camelCase")]
+    Diagram {
+        language: String,
+        source: String,
+    },
 }
 
 #[cfg(test)]

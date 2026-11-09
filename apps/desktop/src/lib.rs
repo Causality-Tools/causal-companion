@@ -962,6 +962,17 @@ async fn codex_tree(
     commands::codex_tree(&core, project).await
 }
 
+/// The Codex pages search finds for a query, best first (S062).
+#[tauri::command]
+#[specta::specta]
+async fn codex_search(
+    project: String,
+    query: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::CodexHitView>, Failure> {
+    commands::codex_search(&core, project, query).await
+}
+
 /// One Codex page with its body as blocks, and why it is out of date when it is.
 #[tauri::command]
 #[specta::specta]
@@ -1255,6 +1266,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             download_model,
             chat,
             add_dropped_documents,
+            codex_search,
             meaning_behind,
             embed_project,
             add_host,

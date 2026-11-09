@@ -668,3 +668,26 @@ fn a_page_written_before_the_caller_gave_the_time_reads_as_iso_8601() {
     let read = codex.page("entities/a.md").expect("read").expect("page");
     assert_eq!(read.written_at, "2026-11-04T23:59:01Z");
 }
+
+/// S062: a fenced diagram is a block of its own, with its language and source; other code stays code.
+#[test]
+fn a_diagram_in_a_page_is_a_block_of_its_own() {
+    let b = crate::blocks(
+        "Before.\n\n```mermaid\ngraph TD\n  A --> B\n```\n\n```rust\nfn main() {}\n```\n",
+    );
+    assert_eq!(
+        b,
+        [
+            crate::Block::Paragraph {
+                text: "Before.".into()
+            },
+            crate::Block::Diagram {
+                kind: "mermaid".into(),
+                source: "graph TD\n  A --> B".into()
+            },
+            crate::Block::Code {
+                text: "fn main() {}".into()
+            },
+        ]
+    );
+}

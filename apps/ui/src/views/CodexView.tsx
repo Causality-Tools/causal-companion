@@ -70,6 +70,16 @@ function Block({ block }: { block: CodexBlock }) {
       );
     case "listItem":
       return <p>{block.text}</p>;
+    case "diagram":
+      // The window draws no diagram language: it says so and shows the source as written (S062).
+      return (
+        <figure className="codex-diagram">
+          <figcaption role="note">This {block.language} diagram could not be drawn here; its source:</figcaption>
+          <pre>
+            <code>{block.source}</code>
+          </pre>
+        </figure>
+      );
   }
 }
 

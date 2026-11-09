@@ -6,12 +6,32 @@ use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 /// One block of a page's body. The composition root maps it to the window's own type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
-    Heading { level: u8, text: String },
-    Paragraph { text: String },
-    ListItem { text: String },
-    Quote { text: String },
-    Code { text: String },
+    Heading {
+        level: u8,
+        text: String,
+    },
+    Paragraph {
+        text: String,
+    },
+    ListItem {
+        text: String,
+    },
+    Quote {
+        text: String,
+    },
+    Code {
+        text: String,
+    },
+    /// A diagram in a page, by its language (`mermaid`, `dot`): the window cannot draw it, so it shows its
+    /// source, saying so (S062).
+    Diagram {
+        kind: String,
+        source: String,
+    },
 }
+
+/// The fenced languages read as diagrams.
+const DIAGRAMS: &[&str] = &["mermaid", "dot", "graphviz", "plantuml", "d2"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Open {
@@ -29,6 +49,7 @@ pub fn blocks(body_md: &str) -> Vec<Block> {
     let mut items = 0usize;
     let mut open: Option<Open> = None;
     let mut text = String::new();
+    let mut diagram: Option<String> = None;
     let flush = |out: &mut Vec<Block>, open: Option<Open>, text: &mut String, quoted: bool| {
         let t = std::mem::take(text);
         let t = if matches!(open, Some(Open::Code)) {
@@ -56,9 +77,20 @@ pub fn blocks(body_md: &str) -> Vec<Block> {
                 flush(&mut out, open, &mut text, quote_depth > 0);
                 open = Some(Open::Heading(level_number(level)));
             }
-            Event::Start(Tag::CodeBlock(_)) => {
+            Event::Start(Tag::CodeBlock(kind)) => {
                 flush(&mut out, open, &mut text, quote_depth > 0);
                 open = Some(Open::Code);
+                if let pulldown_cmark::CodeBlockKind::Fenced(info) = kind {
+                    let lang = info.split_whitespace().next().unwrap_or("").to_lowercase();
+                    diagram = DIAGRAMS.contains(&lang.as_str()).then_some(lang);
+                }
+            }
+            Event::End(TagEnd::CodeBlock) if diagram.is_some() => {
+                let source = std::mem::take(&mut text).trim_end_matches('\n').to_string();
+                if let Some(kind) = diagram.take() {
+                    out.push(Block::Diagram { kind, source });
+                }
+                open = (items > 0).then_some(Open::Item);
             }
             Event::Start(Tag::Item) => {
                 flush(&mut out, open, &mut text, quote_depth > 0);
