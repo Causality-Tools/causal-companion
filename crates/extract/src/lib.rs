@@ -269,7 +269,7 @@ pub fn count_drops(drops: &[Drop]) -> BTreeMap<&'static str, usize> {
 
 /// How [`find_quote`] matches, in the versions of extraction and summaries: a better matcher does both
 /// again, keeping what it would now find.
-pub const MATCHER: &str = "markdown marks folded";
+pub const MATCHER: &str = "markdown marks folded; hyphens and dashes folded";
 
 /// Finds a quote in the text: exactly, or else ignoring differences of spacing, case and curly quotes.
 /// Returns the span in characters and the text's own words there.
@@ -299,14 +299,41 @@ pub fn find_quote(text: &str, quote: &str) -> Option<(usize, usize, String)> {
 }
 
 /// Folds text for matching: whitespace runs become one space, curly quotes straight, letters lower case,
-/// and Markdown's emphasis and code marks (`*`, `_`, backticks) left out.
+/// and Markdown's emphasis and code marks (`*`, `_`, backticks) left out. A hyphen or dash after a letter is
+/// left out with the spaces beside it (S150), so a word broken at a line's end ("manage-⏎ment") meets the
+/// word whole, "customer-⏎controlled" meets "customer-controlled", and "bubbles —re-keying" meets
+/// "bubbles — re-keying"; a soft hyphen is always left out. A dash not after a letter, such as a minus
+/// before a figure, is kept.
 /// Each folded character keeps the byte place and length of the original character it came from.
 fn fold(text: &str) -> (Vec<char>, Vec<(usize, usize)>) {
-    let mut out = Vec::new();
+    let mut out: Vec<char> = Vec::new();
     let mut places = Vec::new();
     let mut in_space = false;
+    // After a dash that was left out, the spaces that follow it are too.
+    let mut after_dash = false;
     for (b, c) in text.char_indices() {
+        if c == '\u{00AD}' {
+            continue;
+        }
+        if matches!(
+            c,
+            '-' | '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}'
+        ) {
+            let before = out.iter().rev().find(|x| **x != ' ');
+            if before.is_some_and(|x| x.is_alphabetic()) {
+                while out.last() == Some(&' ') {
+                    out.pop();
+                    places.pop();
+                }
+                in_space = false;
+                after_dash = true;
+                continue;
+            }
+        }
         if c.is_whitespace() {
+            if after_dash {
+                continue;
+            }
             if !in_space {
                 out.push(' ');
                 places.push((b, c.len_utf8()));
@@ -314,6 +341,7 @@ fn fold(text: &str) -> (Vec<char>, Vec<(usize, usize)>) {
             in_space = true;
             continue;
         }
+        after_dash = false;
         // Markdown's emphasis and code marks are not words: a quote of the words alone matches.
         if matches!(c, '*' | '_' | '`') {
             continue;

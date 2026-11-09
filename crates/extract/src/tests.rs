@@ -124,6 +124,36 @@ fn quotes_are_found_exactly_or_tolerantly_and_never_invented() {
 }
 
 #[test]
+fn a_line_end_hyphen_and_the_spaces_by_a_dash_are_folded_and_nothing_is_invented() {
+    // S150: what the PDF bench's sample lost.
+    let text = "Data stays customer-\ncontrolled, under our manage-\nment, with no bubbles —re-keying the form.";
+    let (s, e, words) = find_quote(text, "customer-controlled").expect("across the line's end");
+    assert_eq!(words, "customer-\ncontrolled");
+    assert_eq!(text.chars().skip(s).take(e - s).collect::<String>(), words);
+    assert_eq!(
+        find_quote(text, "under our management")
+            .map(|x| x.2)
+            .as_deref(),
+        Some("under our manage-\nment")
+    );
+    assert_eq!(
+        find_quote(text, "no bubbles — re-keying the form")
+            .map(|x| x.2)
+            .as_deref(),
+        Some("no bubbles —re-keying the form")
+    );
+    // Words that differ are still not found.
+    assert_eq!(find_quote(text, "customer-owned"), None);
+    assert_eq!(find_quote(text, "under our managers"), None);
+    // A minus before a figure is kept.
+    assert_eq!(
+        find_quote("Costs fell by -5% and rose 5%.", "by 5% and"),
+        None
+    );
+    assert!(find_quote("Costs fell by -5% and rose 5%.", "by -5% and").is_some());
+}
+
+#[test]
 fn the_schema_and_prompts_name_the_ontology() {
     let s = extraction_schema();
     assert_eq!(s["required"], json!(["entities", "relations"]));
