@@ -243,6 +243,10 @@ impl Meter {
 pub struct ModelReply {
     pub text: String,
     pub meter: Meter,
+    /// Why the call ran on another host than its role's route, in the person's words: that host stopped
+    /// answering (S014). The host sends it to the step as [`Frame::Moved`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<String>,
 }
 
 /// One thing a tool output showed, by its key. The core mints its handle and adds it to the ledger.
@@ -385,6 +389,9 @@ pub enum Frame {
     },
     /// A model call's reply came from the response cache: no model ran (S153). Sent by the host.
     FromCache { effect: EffectId },
+    /// A model call ran on another host than its role's route, because that host stopped answering, in
+    /// the person's words (S014). Sent by the host.
+    Moved { effect: EffectId, words: String },
     /// The run's last frame; sent by the host with the outcome.
     Ended { ending: Ending, words: String },
 }

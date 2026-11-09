@@ -2088,3 +2088,15 @@ fn a_slot_cut_at_the_cap_is_written_from_its_parts_in_order_and_left_empty_only_
             .starts_with("too long to answer at once, with no parts of its own to ask it in")
     );
 }
+
+/// S014: a step whose model call moved to another host says so, under the step.
+#[test]
+fn a_moved_step_says_where_it_ran() {
+    let words =
+        "The model host a.local:11434 is not answering, so this step ran on m:1b at b.local:11434.";
+    let frame = cc_core::Frame::Moved {
+        effect: cc_core::EffectId(1),
+        words: words.into(),
+    };
+    assert_eq!(frame_words(&frame, None), format!("  {words}"));
+}

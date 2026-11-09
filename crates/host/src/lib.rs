@@ -499,6 +499,14 @@ where
                         {
                             (*f)(Frame::FromCache { effect: id });
                         }
+                        if let Some(words) = &reply.moved
+                            && let Ok(mut f) = frames.lock()
+                        {
+                            (*f)(Frame::Moved {
+                                effect: id,
+                                words: words.clone(),
+                            });
+                        }
                         EffectResult::Model { id, reply }
                     }
                     Err(failure) => EffectResult::Failed { id, failure },

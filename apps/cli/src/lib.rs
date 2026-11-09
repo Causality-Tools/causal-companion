@@ -2186,6 +2186,7 @@ fn frame_words(frame: &Frame, model: Option<&str>) -> String {
             unsupported
         ),
         Frame::FromCache { .. } => "  answered from the cache".into(),
+        Frame::Moved { words, .. } => format!("  {words}"),
         Frame::Ended { words, .. } => words.clone(),
     }
 }

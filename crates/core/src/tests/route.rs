@@ -53,6 +53,7 @@ fn drive(input: RunInput, decision: Decision, replies: &[&str]) -> RunLog {
                         Effect::Model { id, .. } => Some(EffectResult::Model {
                             id: *id,
                             reply: ModelReply {
+                                moved: None,
                                 text: replies.next().copied().unwrap_or("{}").into(),
                                 meter: Meter::default(),
                             },

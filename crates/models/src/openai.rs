@@ -249,6 +249,7 @@ impl OpenAiClient {
             .await
             .map_err(|_| self.timed_out(self.idle))?
             .map_err(|e| self.egress(e))?;
+        crate::seen::answered(&self.host.id);
         if !resp.is_success() {
             let status = resp.status;
             let said = resp.collect().await.map_err(|e| self.egress(e))?;
@@ -294,6 +295,7 @@ impl OpenAiClient {
             .await
             .map_err(|_| self.timed_out(CALL_TIMEOUT))?
             .map_err(|e| self.egress(e))?;
+        crate::seen::answered(&self.host.id);
         if resp.is_success() {
             Ok(resp)
         } else {
@@ -314,6 +316,7 @@ impl OpenAiClient {
                 ModelsError::HostUnreachable {
                     host: self.host.id.clone(),
                     address: self.base.clone(),
+                    last_answered: crate::seen::ago(&self.host.id),
                 }
             }
             other => ModelsError::Egress(other),
@@ -350,6 +353,7 @@ impl OpenAiClient {
                 ModelsError::ModelMissing {
                     model: model.to_string(),
                     host: self.host.id.clone(),
+                    role: None,
                 }
             }
             _ => e,

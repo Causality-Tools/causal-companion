@@ -68,6 +68,7 @@ impl Performer for Scripted {
             tokens(word);
         }
         Ok(ModelReply {
+            moved: None,
             text,
             meter: Meter {
                 calls: 1,
@@ -296,6 +297,7 @@ impl Performer for Overlapping {
             .flatten()
             .unwrap_or_default();
         Ok(ModelReply {
+            moved: None,
             text,
             meter: Meter::default(),
         })
@@ -401,6 +403,7 @@ impl Performer for Approving {
             .flatten()
             .unwrap_or_default();
         Ok(ModelReply {
+            moved: None,
             text,
             meter: Meter::default(),
         })

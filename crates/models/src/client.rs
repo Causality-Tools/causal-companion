@@ -206,6 +206,23 @@ impl ModelClient {
             ModelClient::Ollama(c) => c.chat(req).await,
             ModelClient::OpenAi(c) => c.chat(req).await,
         }
+        .map_err(|e| self.naming_role(e))
+    }
+
+    /// A missing model named with the role this client calls it for, when the client is a role's (S014).
+    fn naming_role(&self, e: ModelsError) -> ModelsError {
+        match e {
+            ModelsError::ModelMissing {
+                model,
+                host,
+                role: None,
+            } => ModelsError::ModelMissing {
+                model,
+                host,
+                role: crate::Role::from_key(&self.caching().role),
+            },
+            other => other,
+        }
     }
 
     pub async fn chat_reply(&self, req: &ChatRequest) -> Result<ChatReply, ModelsError> {
@@ -259,6 +276,7 @@ impl ModelClient {
             ModelClient::Ollama(c) => c.chat_json(req, schema).await,
             ModelClient::OpenAi(c) => c.chat_json(req, schema).await,
         }
+        .map_err(|e| self.naming_role(e))
     }
 
     /// What the host declares about a model before it is measured. An OpenAI-compatible server
@@ -275,6 +293,7 @@ impl ModelClient {
                     .ok_or_else(|| ModelsError::ModelMissing {
                         model: model.to_string(),
                         host: c.host().id.clone(),
+                        role: None,
                     })?;
                 Ok(ModelDetails {
                     context_length: served.context_length,

@@ -552,6 +552,7 @@ impl<'s> Hosts<'s> {
         .ok_or_else(|| ModelsError::ModelMissing {
             model: model.to_string(),
             host: id.to_string(),
+            role: None,
         })?;
         let measuring = client.for_role(MEASURE_ROLE).with_digest(digest.clone());
         let found = probe(&measuring, model).await?;

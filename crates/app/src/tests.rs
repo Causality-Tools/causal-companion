@@ -586,6 +586,7 @@ async fn part_reads_spread_across_two_hosts_within_each_hosts_slots() {
         asking: Default::default(),
         embedding: app.embedding(),
         readers: crate::work::HostSlots::of(&routes, Role::PartReader),
+        lost: Default::default(),
     };
     assert_eq!(performer.readers.total(), 4);
     let p = &performer;
@@ -664,6 +665,72 @@ async fn a_chats_later_turns_stay_on_its_host_while_it_answers() {
         planner(&app.chat_routes(&entry).await.expect("routes")),
         first
     );
+}
+
+/// S014: a host that stops answering mid-task hands its role to another fitting host, and the step says so;
+/// later calls go straight there; with none left, the step fails naming the host.
+#[tokio::test(flavor = "current_thread")]
+async fn a_role_moves_to_another_host_when_its_host_stops_answering() {
+    use cc_host::Performer;
+    let t = TempDir::new("app-moves").expect("temp");
+    let (a, b, app, entry, routes) = two_hosts(&t).await;
+    let planner = routes.get(Role::Planner).expect("planner").clone();
+    let next = routes.spread(Role::Planner)[1].clone();
+    let (lost, kept) = if planner.host == cc_models::host_id_for(&a.url()).expect("id") {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let performer = crate::work::AppPerformer {
+        drawn: std::sync::Mutex::new(Vec::new()),
+        store: std::sync::Mutex::new(app.open_project(&entry.id).expect("open")),
+        routes: routes.clone(),
+        project: entry.id.clone(),
+        run: "ask-1".into(),
+        system_one: None,
+        routed: std::sync::Mutex::new(None),
+        approvals: app.approvals(),
+        asking: Default::default(),
+        embedding: app.embedding(),
+        readers: crate::work::HostSlots::of(&routes, Role::PartReader),
+        lost: Default::default(),
+    };
+    kept.script_chat(ChatScript::answer("first"));
+    kept.script_chat(ChatScript::answer("second"));
+    drop(lost);
+    let call = |i: u32, prompt: &str| cc_host::ModelCall {
+        id: cc_core::EffectId(i),
+        role: cc_core::Role::Planner,
+        system: "Plan the turn.".into(),
+        prompt: prompt.into(),
+        schema: None,
+    };
+    let mut sink = |_: &str| {};
+    let moved = performer
+        .model(call(1, "one"), &mut sink)
+        .await
+        .expect("moved");
+    assert_eq!(moved.text, "first");
+    let words = format!(
+        "The model host {} is not answering, so this step ran on {} at {}.",
+        planner.address, next.model, next.address
+    );
+    assert_eq!(moved.moved.as_deref(), Some(words.as_str()));
+    let again = performer
+        .model(call(2, "two"), &mut sink)
+        .await
+        .expect("straight there");
+    assert_eq!(
+        (again.text.as_str(), again.moved.as_deref()),
+        ("second", Some(words.as_str()))
+    );
+    drop(kept);
+    let none = performer
+        .model(call(3, "three"), &mut sink)
+        .await
+        .unwrap_err();
+    assert_eq!(none.problem, "models/host-unreachable");
+    assert!(none.message.contains(&next.address), "{}", none.message);
 }
 
 /// Two hosts on this computer, each measured with a chat model, and the demo project mapped.
@@ -1043,6 +1110,7 @@ async fn an_asking_tool_needs_a_valid_approval_and_runs_once_on_it() {
         asking: ["resolve".to_string()].into_iter().collect(),
         embedding: app.embedding(),
         readers: Default::default(),
+        lost: Default::default(),
     };
     let call = cc_tools::ToolCall {
         id: cc_core::EffectId(1),

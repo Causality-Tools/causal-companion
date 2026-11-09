@@ -17,6 +17,7 @@ fn finish(input: RunInput, replies: &[&str]) -> (Run, Outcome, Vec<Effect>) {
                         Effect::Model { id, .. } => Some(EffectResult::Model {
                             id: *id,
                             reply: ModelReply {
+                                moved: None,
                                 text: replies.next().copied().unwrap_or("{}").into(),
                                 meter: Meter::default(),
                             },

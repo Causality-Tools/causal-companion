@@ -8,7 +8,7 @@ export type StepListProps = {
 };
 
 type Row =
-  | { kind: "step"; key: string; words: string; who: string; tokens: number; cached: boolean }
+  | { kind: "step"; key: string; words: string; who: string; tokens: number; cached: boolean; moved?: string }
   | { kind: "tool"; key: string; name: string; summary: string }
   | { kind: "approval"; key: string; effect: number; words: string }
   | { kind: "verified"; key: string; verification: VerificationView }
@@ -47,6 +47,12 @@ function rows(frames: TurnFrame[]): Row[] {
       const step = out[at];
       if (step?.kind === "step") out[at] = { ...step, cached: true };
     }
+    else if (f.kind === "moved") {
+      // The step's model call ran on another host, because its own stopped answering (S014): said once.
+      const at = out.map((r) => r.kind).lastIndexOf("step");
+      const step = out[at];
+      if (step?.kind === "step") out[at] = { ...step, moved: f.words };
+    }
     else if (f.kind === "toolCall") out.push({ kind: "tool", key, name: f.name, summary: f.summary });
     else if (f.kind === "approvalNeeded") out.push({ kind: "approval", key, effect: f.effect, words: f.words });
     else if (f.kind === "verified") out.push({ kind: "verified", key, verification: f.verification });
@@ -83,6 +89,7 @@ export function StepList({ frames, onApprove, onDeny }: StepListProps) {
               <li key={r.key} className={running ? "step current" : "step"}>
                 <span className="step-words">{r.words}</span>
                 {r.cached ? <span className="step-cached">answered from the cache</span> : null}
+                {r.moved ? <span className="step-moved">{r.moved}</span> : null}
                 {running ? <span className="step-working">working…</span> : null}
                 {details.length > 0 ? (
                   <details className="step-details">

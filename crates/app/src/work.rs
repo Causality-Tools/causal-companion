@@ -86,8 +86,9 @@ impl Routes {
         self.spread(Role::Extractor)
     }
 
-    /// Every host a role's work spreads across: its route, then the others that fit. Only the extractor's
-    /// and the part reader's work spreads; another role has its route alone.
+    /// Every host a role's work can go to: its route, then the others that fit. The extractor's and the
+    /// part reader's work spreads across them (S013); any role's moves to the next when its host stops
+    /// answering (S014).
     pub fn spread(&self, role: Role) -> Vec<&Routed> {
         self.roles
             .get(&role)
@@ -519,19 +520,18 @@ impl App {
             })
             .collect();
         unmeasured.sort_by_key(|(untrusted, _)| *untrusted);
-        // The extractor's and the part reader's work spread across every other allowed host whose model
-        // fits them.
+        // Every other allowed host whose model fits each role: the extractor's and the part reader's work
+        // spreads across them (S013), and a role whose host stops answering moves to the next (S014).
         let mut spread: BTreeMap<Role, Vec<Routed>> = BTreeMap::new();
-        for (role, (config, model)) in
-            [Role::Extractor, Role::PartReader]
+        let routed_on: BTreeMap<Role, String> =
+            routes.iter().map(|(r, x)| (*r, x.host.clone())).collect();
+        for (role, (config, model)) in Role::ALL.into_iter().flat_map(|role| {
+            let own = routed_on.get(&role).cloned();
+            pool.spread_for(role, level)
                 .into_iter()
-                .flat_map(|role| {
-                    pool.spread_for(role, level)
-                        .into_iter()
-                        .skip(1)
-                        .map(move |found| (role, found))
-                })
-        {
+                .filter(move |(c, _)| own.as_ref() != Some(&c.id))
+                .map(move |found| (role, found))
+        }) {
             let view = views
                 .iter()
                 .filter(|v| v.id == config.id)
@@ -1176,6 +1176,7 @@ impl App {
                 .collect(),
             embedding: self.embedding(),
             readers: HostSlots::of(routes, Role::PartReader),
+            lost: Default::default(),
         };
         // Up to every part reader's slot at once, and never fewer than the host's own four.
         let (outcome, log) =
@@ -2411,6 +2412,8 @@ pub(crate) struct AppPerformer {
     pub(crate) embedding: (crate::Embedding, std::path::PathBuf),
     /// The part reader's hosts' slots, in the order of [`Routes::spread`] (S013).
     pub(crate) readers: HostSlots,
+    /// The hosts that stopped answering in this run, by id: each later call goes past them (S014).
+    pub(crate) lost: Mutex<std::collections::BTreeSet<String>>,
 }
 
 /// Calls in flight on each of a role's hosts, none past the slots its host measured: a call takes the
@@ -2419,17 +2422,41 @@ pub(crate) struct AppPerformer {
 #[derive(Default)]
 pub(crate) struct HostSlots {
     slots: Vec<u32>,
-    /// Calls in flight on each host, and the calls waiting for a slot.
-    state: Mutex<(Vec<u32>, Vec<std::task::Waker>)>,
+    state: Mutex<SlotState>,
+}
+
+/// Calls in flight on each host, the hosts that stopped answering, and the calls waiting for a slot.
+#[derive(Default)]
+struct SlotState {
+    busy: Vec<u32>,
+    lost: Vec<bool>,
+    waiting: Vec<std::task::Waker>,
 }
 
 impl HostSlots {
     pub(crate) fn new(slots: Vec<u32>) -> Self {
         let slots: Vec<u32> = slots.into_iter().map(|n| n.max(1)).collect();
-        let busy = vec![0; slots.len()];
         HostSlots {
+            state: Mutex::new(SlotState {
+                busy: vec![0; slots.len()],
+                lost: vec![false; slots.len()],
+                waiting: Vec::new(),
+            }),
             slots,
-            state: Mutex::new((busy, Vec::new())),
+        }
+    }
+
+    /// The host stopped answering: no call is given its slots again in this run (S014).
+    pub(crate) fn lose(&self, host: usize) {
+        let waiting = {
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(l) = state.lost.get_mut(host) {
+                *l = true;
+            }
+            std::mem::take(&mut state.waiting)
+        };
+        for w in waiting {
+            w.wake();
         }
     }
 
@@ -2449,27 +2476,31 @@ impl HostSlots {
         self.slots.iter().map(|&n| n as usize).sum()
     }
 
-    /// A slot on the least busy host with one free, by its place in the spread; given back when dropped.
-    pub(crate) async fn take(&self) -> SlotTaken<'_> {
+    /// A slot on the least busy answering host with one free, by its place in the spread; given back when
+    /// dropped. None once every host has stopped answering.
+    pub(crate) async fn take(&self) -> Option<SlotTaken<'_>> {
         let host = futures_util::future::poll_fn(|cx| {
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let busy = &state.0;
+            if state.lost.iter().all(|&l| l) {
+                return std::task::Poll::Ready(None);
+            }
+            let (busy, lost) = (&state.busy, &state.lost);
             let free = (0..self.slots.len())
-                .filter(|&i| busy[i] < self.slots[i])
+                .filter(|&i| !lost[i] && busy[i] < self.slots[i])
                 .min_by(|&a, &b| (busy[a] * self.slots[b]).cmp(&(busy[b] * self.slots[a])));
             match free {
                 Some(i) => {
-                    state.0[i] += 1;
-                    std::task::Poll::Ready(i)
+                    state.busy[i] += 1;
+                    std::task::Poll::Ready(Some(i))
                 }
                 None => {
-                    state.1.push(cx.waker().clone());
+                    state.waiting.push(cx.waker().clone());
                     std::task::Poll::Pending
                 }
             }
         })
-        .await;
-        SlotTaken { slots: self, host }
+        .await?;
+        Some(SlotTaken { slots: self, host })
     }
 }
 
@@ -2484,8 +2515,8 @@ impl Drop for SlotTaken<'_> {
     fn drop(&mut self) {
         let waiting = {
             let mut state = self.slots.state.lock().unwrap_or_else(|p| p.into_inner());
-            state.0[self.host] = state.0[self.host].saturating_sub(1);
-            std::mem::take(&mut state.1)
+            state.busy[self.host] = state.busy[self.host].saturating_sub(1);
+            std::mem::take(&mut state.waiting)
         };
         for w in waiting {
             w.wake();
@@ -2494,6 +2525,45 @@ impl Drop for SlotTaken<'_> {
 }
 
 impl AppPerformer {
+    /// One model call on one routed host: its reply's text and what it cost.
+    async fn call_on(
+        &self,
+        routed: &Routed,
+        call: &ModelCall,
+        tokens: TokenSink<'_>,
+    ) -> std::result::Result<(String, Meter), ModelsError> {
+        let req = ChatRequest {
+            model: routed.model.clone(),
+            system: Some(call.system.clone()),
+            messages: vec![ChatMessage::user(call.prompt.clone())],
+            format: call.schema.clone(),
+            think: routed.abilities.as_ref().is_some_and(|a| a.think),
+            num_ctx: routed.num_ctx(),
+        };
+        let client = routed
+            .client
+            .clone()
+            .for_project(Some(self.project.clone()));
+        let mut stream = client.chat(&req).await?;
+        let (mut text, mut meter) = (String::new(), Meter::default());
+        while let Some(frame) = stream.next().await {
+            match frame? {
+                ChatFrame::Token(t) => tokens(&t),
+                ChatFrame::Thinking(_) => {}
+                ChatFrame::Done { text: t, usage } => {
+                    text = t;
+                    meter = Meter {
+                        calls: 1,
+                        tokens: u64::from(usage.tokens_in) + u64::from(usage.tokens_out),
+                        millis: usage.total_ms,
+                        cached: u32::from(usage.cached),
+                    };
+                }
+            }
+        }
+        Ok((text, meter))
+    }
+
     fn with_store<T>(&self, f: impl FnOnce(&ProjectStore, &[cc_ingest::Drawn<'_>]) -> T) -> T {
         let guard = self.store.lock().unwrap_or_else(|p| p.into_inner());
         let drawn = self.drawn.lock().unwrap_or_else(|p| p.into_inner());
@@ -2591,48 +2661,67 @@ impl Performer for AppPerformer {
         tokens: TokenSink<'_>,
     ) -> std::result::Result<ModelReply, Failure> {
         let role = pool_role(call.role);
-        // A part read goes to whichever of the part reader's hosts has a slot free (S013).
         let spread = self.routes.spread(role);
-        let taken = if role == Role::PartReader && spread.len() > 1 {
-            Some(self.readers.take().await)
-        } else {
-            None
+        let Some(route) = spread.first().copied() else {
+            return Err(failure(&ModelsError::NoModelForRole { role }));
         };
-        let routed = taken
-            .as_ref()
-            .and_then(|t| spread.get(t.host).copied())
-            .or_else(|| self.routes.get(role))
-            .ok_or_else(|| failure(&ModelsError::NoModelForRole { role }))?;
-        let req = ChatRequest {
-            model: routed.model.clone(),
-            system: Some(call.system),
-            messages: vec![ChatMessage::user(call.prompt)],
-            format: call.schema,
-            think: routed.abilities.as_ref().is_some_and(|a| a.think),
-            num_ctx: routed.num_ctx(),
+        // A part read goes to whichever of the part reader's hosts has a slot free (S013).
+        let spreads = role == Role::PartReader && spread.len() > 1;
+        let is_lost = |host: &str| {
+            self.lost
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains(host)
         };
-        let client = routed
-            .client
-            .clone()
-            .for_project(Some(self.project.clone()));
-        let mut stream = client.chat(&req).await.map_err(|e| failure(&e))?;
-        let (mut text, mut meter) = (String::new(), Meter::default());
-        while let Some(frame) = stream.next().await {
-            match frame.map_err(|e| failure(&e))? {
-                ChatFrame::Token(t) => tokens(&t),
-                ChatFrame::Thinking(_) => {}
-                ChatFrame::Done { text: t, usage } => {
-                    text = t;
-                    meter = Meter {
-                        calls: 1,
-                        tokens: u64::from(usage.tokens_in) + u64::from(usage.tokens_out),
-                        millis: usage.total_ms,
-                        cached: u32::from(usage.cached),
-                    };
+        let mut last: Option<ModelsError> = None;
+        loop {
+            let taken = if spreads {
+                match self.readers.take().await {
+                    Some(t) => Some(t),
+                    None => break,
                 }
+            } else {
+                None
+            };
+            let routed = match &taken {
+                Some(t) => spread.get(t.host).copied().unwrap_or(route),
+                None => match spread.iter().find(|r| !is_lost(&r.host)) {
+                    Some(r) => *r,
+                    None => break,
+                },
+            };
+            match self.call_on(routed, &call, &mut *tokens).await {
+                Ok((text, meter)) => {
+                    // Said on the step when the role's own host stopped answering and another took it.
+                    let moved = (routed.host != route.host && is_lost(&route.host)).then(|| {
+                        format!(
+                            "The model host {} is not answering, so this step ran on {} at {}.",
+                            route.address, routed.model, routed.address
+                        )
+                    });
+                    return Ok(ModelReply { text, meter, moved });
+                }
+                // A host that stops answering, or cannot hold the model, hands the role on (S014).
+                Err(
+                    e @ (ModelsError::HostUnreachable { .. }
+                    | ModelsError::TimedOut { .. }
+                    | ModelsError::TooBigForMemory { .. }),
+                ) => {
+                    self.lost
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .insert(routed.host.clone());
+                    if let Some(t) = &taken {
+                        self.readers.lose(t.host);
+                    }
+                    last = Some(e);
+                }
+                Err(e) => return Err(failure(&e)),
             }
         }
-        Ok(ModelReply { text, meter })
+        Err(failure(
+            &last.unwrap_or(ModelsError::NoModelForRole { role }),
+        ))
     }
 
     async fn tool(

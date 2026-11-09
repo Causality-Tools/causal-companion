@@ -127,6 +127,10 @@ fn turn_frame(f: Frame, routes: &Routes, used: &Mutex<Vec<AnswererView>>) -> Tur
             },
         },
         Frame::FromCache { effect } => TurnFrame::FromCache { effect: effect.0 },
+        Frame::Moved { effect, words } => TurnFrame::Moved {
+            effect: effect.0,
+            words,
+        },
         Frame::Ended { ending: e, words } => TurnFrame::Outcome {
             ending: ending(e),
             words,

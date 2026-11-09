@@ -121,6 +121,82 @@ async fn a_missing_model_is_named() {
     );
 }
 
+/// S014: a role's client names the role that uses the missing model.
+#[tokio::test]
+async fn a_missing_model_is_named_with_the_role_that_uses_it() {
+    let (stub, c) = setup().await;
+    stub.script_chat(ChatScript::error(
+        404,
+        "model \"nope\" not found, try pulling it first",
+    ));
+    let err = ModelClient::Ollama(c)
+        .for_role(Role::Planner.key())
+        .chat(&ChatRequest {
+            model: "nope".into(),
+            ..request()
+        })
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        err.to_string(),
+        "The model nope, which the planner and answerer uses, is not on stub. Pull it on that host, or choose \
+         another model."
+    );
+}
+
+/// S014: a model the host has not the memory to load is named with both sizes.
+#[tokio::test]
+async fn a_model_too_big_for_its_hosts_memory_says_both_sizes() {
+    let (stub, c) = setup().await;
+    stub.script_chat(ChatScript::error(
+        500,
+        "model requires more system memory (24.3 GiB) than is available (12.1 GiB)",
+    ));
+    let err = c.chat(&request()).await.err().unwrap();
+    assert_eq!(err.entry().problem, "models/too-big-for-memory");
+    assert_eq!(
+        err.to_string(),
+        "The model stub:1b needs 24.3 GiB of memory to run on stub, which has 12.1 GiB free. Use it on a host \
+         with more memory, or choose a smaller model or quantisation."
+    );
+}
+
+/// S014: a host that stops answering is named with when it last answered.
+#[tokio::test]
+async fn a_host_that_stops_answering_says_when_it_last_answered() {
+    let stub = StubServer::ollama("stub:1b").await.unwrap();
+    let (log, _) = OutboundLog::memory();
+    let gw = Gateway::new(
+        EgressConfig {
+            mode: Mode::Standard,
+            model_hosts: vec![stub.host_port()],
+        },
+        log,
+    )
+    .unwrap();
+    let base = stub.url();
+    let c = OllamaClient::new(
+        gw,
+        HostConfig {
+            id: "studio-7".into(),
+            base_url: base.clone(),
+            trusted_for_private: false,
+            api_key: None,
+        },
+    );
+    c.version().await.expect("answers");
+    drop(stub);
+    let err = c.version().await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "The model host studio-7 is not answering at {base}; it last answered under a minute ago. Check it is \
+             running and that this computer can reach it."
+        )
+    );
+}
+
 #[tokio::test]
 async fn a_broken_stream_fails_visibly() {
     let (stub, c) = setup().await;

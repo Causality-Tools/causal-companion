@@ -1207,7 +1207,12 @@ export type TurnFrame_Deserialize = { kind: "stepStarted"; step: number; words: 
  */
 model?: string | null; host?: string | null } | { kind: "token"; effect: number; text: string } | { kind: "toolCall"; effect: number; name: string; summary: string } | { kind: "approvalNeeded"; effect: number; tool: string; class: ApprovalClassView; words: string } | { kind: "verified"; verification: VerificationView } | 
 /**  The step's model call was answered from the response cache: no model ran (S153). */
-{ kind: "fromCache"; effect: number } | { kind: "outcome"; ending: Ending; words: string };
+{ kind: "fromCache"; effect: number } | 
+/**
+ *  The step's model call ran on another host than its role's, because that host stopped answering,
+ *  in the person's words (S014).
+ */
+{ kind: "moved"; effect: number; words: string } | { kind: "outcome"; ending: Ending; words: string };
 
 /**  One frame of a turn, sent over the turn's channel as it happens. */
 export type TurnFrame_Serialize = { kind: "stepStarted"; step: number; words: string; role: string | null; 
@@ -1217,7 +1222,12 @@ export type TurnFrame_Serialize = { kind: "stepStarted"; step: number; words: st
  */
 model?: string; host?: string } | { kind: "token"; effect: number; text: string } | { kind: "toolCall"; effect: number; name: string; summary: string } | { kind: "approvalNeeded"; effect: number; tool: string; class: ApprovalClassView; words: string } | { kind: "verified"; verification: VerificationView } | 
 /**  The step's model call was answered from the response cache: no model ran (S153). */
-{ kind: "fromCache"; effect: number } | { kind: "outcome"; ending: Ending; words: string };
+{ kind: "fromCache"; effect: number } | 
+/**
+ *  The step's model call ran on another host than its role's, because that host stopped answering,
+ *  in the person's words (S014).
+ */
+{ kind: "moved"; effect: number; words: string } | { kind: "outcome"; ending: Ending; words: string };
 
 /**  What the person answered to "Save changes to <name>?" (S163). */
 export type UnsavedAnswer = "save" | "dontSave" | "cancel";

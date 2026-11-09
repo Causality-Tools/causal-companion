@@ -15,6 +15,7 @@ mod openai;
 mod pool;
 mod probe;
 pub mod schema;
+mod seen;
 mod state;
 mod systemone;
 
@@ -600,6 +601,7 @@ impl OllamaClient {
             .await
             .map_err(|_| self.timed_out(self.idle))?
             .map_err(|e| self.egress(e))?;
+        seen::answered(&self.host.id);
         if !resp.is_success() {
             let status = resp.status;
             let body = resp.collect().await.map_err(|e| self.egress(e))?;
@@ -633,6 +635,7 @@ impl OllamaClient {
             .await
             .map_err(|_| self.timed_out(CALL_TIMEOUT))?
             .map_err(|e| self.egress(e))?;
+        seen::answered(&self.host.id);
         if resp.is_success() {
             Ok(resp)
         } else {
@@ -653,6 +656,7 @@ impl OllamaClient {
                 ModelsError::HostUnreachable {
                     host: self.host.id.clone(),
                     address: self.base.clone(),
+                    last_answered: seen::ago(&self.host.id),
                 }
             }
             other => ModelsError::Egress(other),
@@ -695,7 +699,8 @@ impl OllamaClient {
         }
     }
 
-    /// Ollama answers 404 "model … not found" for a model it does not hold.
+    /// Ollama answers 404 "model … not found" for a model it does not hold, and "model requires more
+    /// system memory (24.3 GiB) than is available (12.1 GiB)" for one it cannot load.
     fn missing_model(&self, e: ModelsError, model: &str) -> ModelsError {
         match &e {
             ModelsError::HostRefused {
@@ -703,10 +708,33 @@ impl OllamaClient {
             } if said.contains("not found") => ModelsError::ModelMissing {
                 model: model.to_string(),
                 host: self.host.id.clone(),
+                role: None,
+            },
+            ModelsError::HostRefused { said, .. } => match memory_sizes(said) {
+                Some((needs, free)) => ModelsError::TooBigForMemory {
+                    model: model.to_string(),
+                    host: self.host.id.clone(),
+                    needs,
+                    free,
+                },
+                None => e,
             },
             _ => e,
         }
     }
+}
+
+/// The two sizes in Ollama's "model requires more system memory (24.3 GiB) than is available (12.1 GiB)".
+fn memory_sizes(said: &str) -> Option<(String, String)> {
+    let rest = &said[said.find("requires more system memory")?..];
+    let inside = |s: &str| -> Option<(String, usize)> {
+        let open = s.find('(')?;
+        let close = open + s[open..].find(')')?;
+        Some((s[open + 1..close].trim().to_string(), close + 1))
+    };
+    let (needs, after) = inside(rest)?;
+    let (free, _) = inside(&rest[after..])?;
+    Some((needs, free))
 }
 
 /// A chat whose answer must fit `schema`, whichever server answers: the schema goes with the request,

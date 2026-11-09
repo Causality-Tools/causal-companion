@@ -9,12 +9,27 @@ use std::fmt;
 pub enum ModelsError {
     /// The gateway refused or could not make the call.
     Egress(EgressError),
-    /// The host is not answering.
-    HostUnreachable { host: String, address: String },
+    /// The host is not answering; how many seconds ago it last did, if it has since the app started.
+    HostUnreachable {
+        host: String,
+        address: String,
+        last_answered: Option<u64>,
+    },
     /// Something answered, but not as Ollama does.
     NotOllama { address: String },
-    /// The model is not on the host.
-    ModelMissing { model: String, host: String },
+    /// The model is not on the host; the role that uses it, where the call named one.
+    ModelMissing {
+        model: String,
+        host: String,
+        role: Option<Role>,
+    },
+    /// The host cannot load the model: it needs more memory than the host has free, in the host's sizes.
+    TooBigForMemory {
+        model: String,
+        host: String,
+        needs: String,
+        free: String,
+    },
     /// The host answered with an error.
     HostRefused {
         host: String,
@@ -117,9 +132,19 @@ impl Catalogued for ModelsError {
     fn entry(&self) -> Entry {
         match self {
             Self::Egress(e) => e.entry(),
-            Self::HostUnreachable { host, address } => Entry::new(
+            Self::HostUnreachable {
+                host,
+                address,
+                last_answered,
+            } => Entry::new(
                 "models/host-unreachable",
-                format!("The model host {host} is not answering at {address}."),
+                match last_answered {
+                    Some(secs) => format!(
+                        "The model host {host} is not answering at {address}; it last answered {}.",
+                        crate::seen::words(*secs)
+                    ),
+                    None => format!("The model host {host} is not answering at {address}."),
+                },
                 "Check it is running and that this computer can reach it.",
             ),
             Self::NotOllama { address } => Entry::new(
@@ -127,10 +152,28 @@ impl Catalogued for ModelsError {
                 format!("Something answered at {address}, but it is not Ollama, SGLang or vLLM."),
                 "Check the address and port of your model server.",
             ),
-            Self::ModelMissing { model, host } => Entry::new(
+            Self::ModelMissing { model, host, role } => Entry::new(
                 "models/model-missing",
-                format!("The model {model} is not on {host}."),
+                match role {
+                    Some(r) => format!(
+                        "The model {model}, which the {} uses, is not on {host}.",
+                        r.words()
+                    ),
+                    None => format!("The model {model} is not on {host}."),
+                },
                 "Pull it on that host, or choose another model.",
+            ),
+            Self::TooBigForMemory {
+                model,
+                host,
+                needs,
+                free,
+            } => Entry::new(
+                "models/too-big-for-memory",
+                format!(
+                    "The model {model} needs {needs} of memory to run on {host}, which has {free} free."
+                ),
+                "Use it on a host with more memory, or choose a smaller model or quantisation.",
             ),
             Self::HostRefused { host, status, said } => Entry::new(
                 "models/host-refused",

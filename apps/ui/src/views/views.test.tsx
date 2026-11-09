@@ -53,6 +53,21 @@ describe("the chat thread", () => {
     expect(within(asked).queryByText("answered from the cache")).toBeNull();
   });
 
+  it("says once on its step that a model call moved to another host, because its own stopped answering", () => {
+    const words = "The model host studio.local:11434 is not answering, so this step ran on qwen3.8:27b at spark.local:11434.";
+    const frames: TurnFrame[] = [
+      { kind: "stepStarted", step: 1, words: "Reading the material in 2 parts", role: "part reader" },
+      { kind: "moved", effect: 1, words },
+      { kind: "moved", effect: 2, words },
+      { kind: "stepStarted", step: 2, words: "Answering", role: "planner" },
+    ];
+    render(<StepList frames={frames} />);
+    const read = screen.getByText("Reading the material in 2 parts").closest("li") as HTMLElement;
+    expect(within(read).getAllByText(words)).toHaveLength(1);
+    const answering = screen.getByText("Answering").closest("li") as HTMLElement;
+    expect(within(answering).queryByText(words)).toBeNull();
+  });
+
   it("keeps a step's words on their own, with its details behind a separate control", () => {
     const { container } = render(<StepList frames={midwayFrames} />);
     const words = [...container.querySelectorAll(".step-words")].map((w) => w.textContent);

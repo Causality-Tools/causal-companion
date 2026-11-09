@@ -657,6 +657,10 @@ pub enum TurnFrame {
     /// The step's model call was answered from the response cache: no model ran (S153).
     #[serde(rename_all = "camelCase")]
     FromCache { effect: u32 },
+    /// The step's model call ran on another host than its role's, because that host stopped answering,
+    /// in the person's words (S014).
+    #[serde(rename_all = "camelCase")]
+    Moved { effect: u32, words: String },
     #[serde(rename_all = "camelCase")]
     Outcome { ending: Ending, words: String },
 }

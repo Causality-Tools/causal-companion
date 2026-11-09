@@ -40,6 +40,7 @@ fn reply(id: EffectId, text: &str) -> EffectResult {
     EffectResult::Model {
         id,
         reply: ModelReply {
+            moved: None,
             text: text.into(),
             meter: Meter {
                 calls: 1,
