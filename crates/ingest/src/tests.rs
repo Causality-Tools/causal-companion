@@ -961,3 +961,55 @@ fn an_unchanged_file_read_by_an_older_reader_is_read_again_and_one_it_cannot_rea
         .to_string();
     assert_eq!(state, "parsed", "its older reading stands");
 }
+
+/// S085: a Word file's tracked changes and comments are read with who made them and when, each a line of the
+/// document's text after its body, so search finds them and a claim can cite them.
+#[test]
+fn a_word_files_tracked_changes_and_comments_are_evidence() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+    let f = TempDir::new("docx-markup").expect("temp");
+    std::fs::copy(
+        samples.join("docx/editor-spike/structured-marked.docx"),
+        f.path().join("marked.docx"),
+    )
+    .expect("copy");
+    let (_t, store) = temp_project("docx-markup").expect("project");
+    map_folder(f.path(), &store, |_| {}).expect("map");
+    let doc = document_by_path(&store, "marked.docx")
+        .expect("ok")
+        .expect("doc");
+    let text = parsed(&store, &doc.id).expect("parsed").expect("text").text;
+    let tail = &text[text
+        .find("## Tracked changes and comments\n")
+        .expect("the section")..];
+    let lines: Vec<&str> = tail.lines().skip(1).collect();
+    assert!(
+        lines.iter().any(|l| l.starts_with("- Inserted by ")),
+        "{tail}"
+    );
+    assert!(
+        lines.iter().any(|l| l.starts_with("- Deleted by ")),
+        "{tail}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("- Comment by ") && l.contains(" on \"")),
+        "{tail}"
+    );
+    let comment = lines
+        .iter()
+        .find(|l| l.starts_with("- Comment by "))
+        .expect("a comment");
+    let words: String = comment
+        .rsplit(": \"")
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('"')
+        .to_string();
+    let (hits, _) = crate::search_across(&store, &[], &words, 5, None).expect("search");
+    assert!(
+        hits.iter().any(|h| h.chunk.doc_id == doc.id),
+        "the comment is found: {words}"
+    );
+}

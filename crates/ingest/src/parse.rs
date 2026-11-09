@@ -27,8 +27,9 @@ pub(crate) struct ParseOut {
 /// format's number when its reader reads more of a file than before.
 pub fn reader_version(kind: &str) -> i64 {
     match kind {
-        // Word with a table inside a cell read as a table (S152), after its structure (S146).
-        "docx" => 3,
+        // Word with its tracked changes and comments as evidence (S085), a table inside a cell read as a table
+        // (S152), and its structure (S146).
+        "docx" => 4,
         // Excel with its cells cited (S144), PDF by oxidize-pdf (S143).
         "xlsx" | "xlsm" | "pdf" => 2,
         _ => 1,
@@ -289,11 +290,54 @@ fn deck(bytes: &[u8]) -> Result<Vec<String>, FileProblem> {
 /// deep, and so read flattened into their cells.
 fn docx(bytes: &[u8]) -> Result<(String, u32), FileProblem> {
     cc_office::read_markup(bytes)
-        .map(|m| (m.text, m.deep_tables))
+        .map(|m| (with_markup(&m), m.deep_tables))
         .map_err(|e| FileProblem::Damaged {
             kind: "docx".into(),
             why: e.entry().message.trim_end_matches('.').to_string(),
         })
+}
+
+/// A Word file's text, then its tracked changes and comments, each a line naming who made it and when, so
+/// each can be found and cited as evidence like any passage (S085). The body's own offsets are unchanged.
+fn with_markup(m: &cc_office::Markup) -> String {
+    if m.items.is_empty() {
+        return m.text.clone();
+    }
+    let chars: Vec<char> = m.text.chars().collect();
+    let who = |i: &cc_office::MarkupItem| {
+        let author = i.author.as_deref().unwrap_or("someone unnamed");
+        match i.date.as_deref().map(|d| d.get(..10).unwrap_or(d)) {
+            Some(d) => format!("{author}, {d}"),
+            None => author.to_string(),
+        }
+    };
+    let quoted = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = format!("{}\n\n## Tracked changes and comments\n", m.text);
+    for i in &m.items {
+        let line = match i.kind {
+            cc_office::MarkupKind::Insertion => {
+                format!("- Inserted by {}: \"{}\"", who(i), quoted(&i.text))
+            }
+            cc_office::MarkupKind::Deletion => {
+                format!("- Deleted by {}: \"{}\"", who(i), quoted(&i.text))
+            }
+            cc_office::MarkupKind::Comment => {
+                let on: String = chars
+                    .get(i.start as usize..(i.end as usize).min(chars.len()))
+                    .map(|c| c.iter().collect())
+                    .unwrap_or_default();
+                format!(
+                    "- Comment by {} on \"{}\": \"{}\"",
+                    who(i),
+                    quoted(&on),
+                    quoted(&i.text)
+                )
+            }
+        };
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out.trim_end().to_string()
 }
 
 /// What a source page says of the tables nested more than two deep (S152).
