@@ -1070,6 +1070,9 @@ enum Line {
         fully: Option<eval::Spread>,
         requirements_cited: Option<eval::Spread>,
         requirements_supported: Option<eval::Spread>,
+        /// Requirements a cited claim answers and commits to, when that was checked on every run (S154).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        requirements_committed: Option<eval::Spread>,
     },
     /// A response document's slots (S147).
     Slots {
@@ -1766,6 +1769,7 @@ impl Line {
                 fully,
                 requirements_cited,
                 requirements_supported,
+                requirements_committed,
             } => {
                 let mut s = format!(
                 "Across {}: sentences covered {:.1} of {sentences} on average (least {}, most {}, deviation {:.1}); rows {:.1} of {scoreable} (least {}, most {}, deviation {:.1}); claims {:.1} ({} to {}); {:.0} s a run ({} to {} s).",
@@ -1820,6 +1824,9 @@ impl Line {
                     ));
                     if let Some(su) = requirements_supported {
                         s.push_str(&format!("; supported {}", sp(su)));
+                    }
+                    if let Some(co) = requirements_committed {
+                        s.push_str(&format!("; committed {}", sp(co)));
                     }
                     s.push('.');
                 }
@@ -2073,6 +2080,10 @@ fn requirements_words(r: &Option<Result<eval::Requirements, String>>) -> String 
             match r.supported {
                 Some(n) => s.push_str(&format!(", supported {n}")),
                 None => s.push_str(", supported not checked"),
+            }
+            match r.committed {
+                Some(n) => s.push_str(&format!(", committed {n}")),
+                None => s.push_str(", committed not checked"),
             }
             if r.limited > 0 {
                 s.push_str(&format!(
@@ -3367,6 +3378,7 @@ fn run_eval(
     let mut meaning_every_run = true;
     let (mut answered_n, mut fully_n) = (Vec::new(), Vec::new());
     let (mut req_cited_n, mut req_supported_n) = (Vec::new(), Vec::new());
+    let mut req_committed_n: Vec<f64> = Vec::new();
     let traps_total = {
         let mut t: Vec<&str> = key.traps.iter().map(|t| t.trap.as_str()).collect();
         t.dedup();
@@ -3448,6 +3460,9 @@ fn run_eval(
             if let Some(n) = r.supported {
                 req_supported_n.push(n as f64);
             }
+            if let Some(n) = r.committed {
+                req_committed_n.push(n as f64);
+            }
         }
         match &meaning {
             Ok(m) => {
@@ -3526,6 +3541,9 @@ fn run_eval(
         requirements_supported: (!key.requirements.is_empty()
             && req_supported_n.len() == runs as usize)
             .then(|| eval::spread(&req_supported_n)),
+        requirements_committed: (!key.requirements.is_empty()
+            && req_committed_n.len() == runs as usize)
+            .then(|| eval::spread(&req_committed_n)),
     });
     Ok(EXIT_OK)
 }
@@ -3571,7 +3589,7 @@ async fn requirement_check(
     s1: &cc_models::OllamaSystemOne,
     requirements: &[eval::Requirement],
     candidates: &[eval::Candidate],
-) -> Result<Vec<Vec<f64>>, String> {
+) -> Result<(Vec<Vec<f64>>, Option<Vec<Vec<Option<f64>>>>), String> {
     use cc_models::DecisionModel;
     let qs: std::collections::BTreeMap<String, cc_models::Question> = [(
         "makes".to_string(),
@@ -3596,7 +3614,38 @@ async fn requirement_check(
         }
         out.push(ps);
     }
-    Ok(out)
+    // Each line that answers a requirement is asked whether it commits to it (S154); a check that fails
+    // leaves commitment not checked, and the rest of the score stands.
+    let commit_q: std::collections::BTreeMap<String, cc_models::Question> = [(
+        "commits".to_string(),
+        cc_models::Question::Noul {
+            instructions: eval::COMMIT_QUESTION.to_string(),
+        },
+    )]
+    .into_iter()
+    .collect();
+    let mut commits = Vec::with_capacity(requirements.len());
+    for (r, ps) in requirements.iter().zip(&out) {
+        let mut row = Vec::with_capacity(candidates.len());
+        for (c, p) in candidates.iter().zip(ps) {
+            if *p < eval::MEANING_LINE {
+                row.push(None);
+                continue;
+            }
+            match s1
+                .decide(&eval::commit_state(&r.text, &c.text), &commit_q)
+                .await
+            {
+                Ok(a) => row.push(Some(match a.get("commits") {
+                    Some(cc_models::Answer::Noul { yes, .. }) => *yes,
+                    _ => 0.0,
+                })),
+                Err(_) => return Ok((out, None)),
+            }
+        }
+        commits.push(row);
+    }
+    Ok((out, Some(commits)))
 }
 
 /// The app's System One model, on the host that serves it, for a project's response cache or none.
@@ -4039,8 +4088,14 @@ fn check_requirements(
     Some(match judge {
         Ok((s1, model)) => rt
             .block_on(requirement_check(s1, &key.requirements, candidates))
-            .map(|yes| {
-                eval::score_requirements(model.clone(), &key.requirements, candidates, &yes)
+            .map(|(yes, commits)| {
+                eval::score_requirements(
+                    model.clone(),
+                    &key.requirements,
+                    candidates,
+                    &yes,
+                    commits.as_deref(),
+                )
             }),
         Err(why) => Err(why.clone()),
     })

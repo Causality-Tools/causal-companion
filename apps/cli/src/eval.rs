@@ -377,6 +377,16 @@ impl Meaning {
 pub const MEANING_QUESTION: &str =
     "Does the answer line make the key point, in substance if not in the same words?";
 
+/// The commitment check (S154): whether a line that answers a requirement says how the respondent will meet
+/// it, rather than restate the buyer's terms.
+pub const COMMIT_QUESTION: &str =
+    "Does the line say how the respondent will meet the requirement, rather than repeat it?";
+
+/// The state the commitment check shows System One for one requirement and one line that answers it.
+pub fn commit_state(requirement: &str, line: &str) -> String {
+    format!("Requirement: {requirement}\n\nLine: {line}")
+}
+
 /// The state the meaning check shows System One for one key line and one claim.
 pub fn meaning_state(key_line: &str, claim: &str) -> String {
     format!("Key point: {key_line}\n\nAnswer line: {claim}")
@@ -658,6 +668,8 @@ pub struct RequirementScore {
     pub cited: bool,
     /// Some candidate that answers it passed the support check; `None` when no check ran.
     pub supported: Option<bool>,
+    /// A cited candidate that answers it also says how it will be met (S154); `None` when not checked.
+    pub committed: Option<bool>,
     /// The words of the candidates that answer it.
     pub words: usize,
     /// Within the buyer's word limit; `None` when there is none, or it cannot be measured.
@@ -675,6 +687,8 @@ pub struct Requirements {
     pub cited: usize,
     /// Requirements a supported candidate answers; `None` when no check ran on any candidate.
     pub supported: Option<usize>,
+    /// Requirements a cited candidate answers and commits to (S154); `None` when that was not checked.
+    pub committed: Option<usize>,
     /// Requirements with a word limit, and those within it.
     pub limited: usize,
     pub within: usize,
@@ -683,17 +697,32 @@ pub struct Requirements {
 }
 
 /// Scores each requirement from `yes[r][c]`, System One's probability that candidate `c` answers
-/// requirement `r`.
+/// requirement `r`, and `commits[r][c]`, its probability that an answering candidate commits to it (S154),
+/// asked only of the candidates that answer it; `None` when the commitment check did not run.
 pub fn score_requirements(
     model: String,
     requirements: &[Requirement],
     candidates: &[Candidate],
     yes: &[Vec<f64>],
+    commits: Option<&[Vec<Option<f64>>]>,
 ) -> Requirements {
     let rows: Vec<RequirementScore> = requirements
         .iter()
         .zip(yes)
-        .map(|(r, ps)| {
+        .enumerate()
+        .map(|(ri, (r, ps))| {
+            let committed = commits.map(|cs| {
+                candidates.iter().enumerate().any(|(ci, c)| {
+                    c.cited
+                        && ps.get(ci).is_some_and(|p| *p >= MEANING_LINE)
+                        && cs
+                            .get(ri)
+                            .and_then(|row| row.get(ci))
+                            .copied()
+                            .flatten()
+                            .is_some_and(|p| p >= MEANING_LINE)
+                })
+            });
             let answering: Vec<&Candidate> = candidates
                 .iter()
                 .zip(ps)
@@ -713,6 +742,7 @@ pub fn score_requirements(
                 fully: best >= MEANING_STATED,
                 cited: answering.iter().any(|c| c.cited),
                 supported: checked.then(|| answering.iter().any(|c| c.supported == Some(true))),
+                committed,
                 words,
                 within: match &r.limit {
                     Some(Limit::Words(n)) if best >= MEANING_LINE => Some(words <= *n),
@@ -729,6 +759,7 @@ pub fn score_requirements(
         fully: rows.iter().filter(|r| r.fully).count(),
         cited: rows.iter().filter(|r| r.cited).count(),
         supported: any_checked.then(|| rows.iter().filter(|r| r.supported == Some(true)).count()),
+        committed: commits.map(|_| rows.iter().filter(|r| r.committed == Some(true)).count()),
         limited: requirements
             .iter()
             .filter(|r| matches!(r.limit, Some(Limit::Words(_))))
@@ -1080,6 +1111,54 @@ mod tests {
     }
 
     #[test]
+    fn a_requirement_counts_as_committed_only_when_a_cited_line_that_answers_it_says_how() {
+        let key = parse_key(DOC_KEY).unwrap();
+        let candidates = [
+            cand(
+                "We host the service in two UK data centres we run.",
+                true,
+                Some(true),
+            ),
+            cand("The service must be hosted in the UK.", true, Some(true)),
+            cand("Work starts on 4 May.", false, Some(false)),
+        ];
+        let yes = vec![
+            vec![0.9, 0.8, 0.0],
+            vec![0.0, 0.6, 0.0],
+            vec![0.0, 0.0, 0.5],
+        ];
+        // Only the lines that answer were asked; the restated terms do not commit, the uncited line does.
+        let commits = vec![
+            vec![Some(0.8), Some(0.1), None],
+            vec![None, Some(0.2), None],
+            vec![None, None, Some(0.9)],
+        ];
+        let r = score_requirements(
+            "m".into(),
+            &key.requirements,
+            &candidates,
+            &yes,
+            Some(&commits),
+        );
+        assert_eq!(r.answered, 3);
+        assert_eq!(
+            r.committed,
+            Some(1),
+            "only the hosting line says how; the start date cites nothing"
+        );
+        assert_eq!(
+            r.rows.iter().map(|x| x.committed).collect::<Vec<_>>(),
+            [Some(true), Some(false), Some(false)]
+        );
+        let unchecked = score_requirements("m".into(), &key.requirements, &candidates, &yes, None);
+        assert_eq!(
+            unchecked.committed, None,
+            "not checked when the question did not run"
+        );
+        assert!(unchecked.rows.iter().all(|x| x.committed.is_none()));
+    }
+
+    #[test]
     fn each_requirement_is_scored_answered_cited_supported_and_within_its_limit() {
         let key = parse_key(DOC_KEY).unwrap();
         let candidates = [
@@ -1101,7 +1180,7 @@ mod tests {
             vec![0.1, 0.0, 0.2],
             vec![0.0, 0.0, 0.4],
         ];
-        let r = score_requirements("a model".into(), &key.requirements, &candidates, &yes);
+        let r = score_requirements("a model".into(), &key.requirements, &candidates, &yes, None);
         assert_eq!((r.total, r.answered, r.fully, r.cited), (3, 2, 1, 2));
         assert_eq!(
             r.supported,
@@ -1133,7 +1212,7 @@ mod tests {
         let key = parse_key(DOC_KEY).unwrap();
         let candidates = [cand("We host it ourselves.", false, None)];
         let yes = vec![vec![0.8], vec![0.0], vec![0.0]];
-        let r = score_requirements("m".into(), &key.requirements, &candidates, &yes);
+        let r = score_requirements("m".into(), &key.requirements, &candidates, &yes, None);
         assert_eq!((r.answered, r.cited), (1, 0));
         assert_eq!(r.supported, None, "no support check ran");
     }
