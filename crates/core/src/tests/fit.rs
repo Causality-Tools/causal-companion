@@ -149,4 +149,22 @@ fn the_latest_result_is_kept_even_when_it_alone_is_past_the_limit() {
     let last = &fitted[fitted.len() - 1].1;
     assert!(last.contains("RESULT FOR second"));
     assert!(!last.contains("RESULT FOR first"));
+    // The step names the result that alone is past the limit, with its size (S122).
+    let noted: Vec<&str> = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Emit(Frame::Noted { words }) => Some(words.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        noted.iter().any(|w| w
+            .starts_with("The latest tool result, resolve({\"name\":\"second\"}), is about ")
+            && w.ends_with(
+                " tokens on its own: past what the model reads with the rest of the prompt."
+            )),
+        "{noted:?}"
+    );
 }

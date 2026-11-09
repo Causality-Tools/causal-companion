@@ -1324,6 +1324,24 @@ impl Run {
             role: Some(Role::Planner),
             words: words.to_string(),
         })];
+        // The latest result alone keeping the prompt past the model's context is named with its size: the
+        // host then gives it to a model that reads more, or refuses the step (S122).
+        let over =
+            system.chars().count() + schema.to_string().chars().count() + prompt.chars().count()
+                > usize::try_from(self.input.limits.prompt_chars).unwrap_or(usize::MAX);
+        if over && let Some(last) = self.notes.last() {
+            let what = last
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches(':');
+            effects.push(Effect::Emit(Frame::Noted {
+                words: format!(
+                    "The latest tool result, {what}, is about {} tokens on its own: past what the model reads with the rest of the prompt.",
+                    last.chars().count().div_ceil(3)
+                ),
+            }));
+        }
         // The step says what it set aside to fit the model's context, when it set more aside (S122).
         if self.notes_from > set_aside_before {
             effects.push(Effect::Emit(Frame::Noted {
