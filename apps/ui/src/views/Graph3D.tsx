@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import ForceGraph3D from "react-force-graph-3d";
 import { GraphDetail, reducedMotion, type GraphSelection, type GraphViewProps } from "./GraphView";
-import { LAYOUTS, layoutPositions, remember, remembered, type Layout } from "./graphLayouts";
+import { LAYOUTS, layoutPositions } from "./graphLayouts";
 
 type Colours = { panel: string; accent: string; kinds: string[] };
 const LIGHT: Colours = { panel: "#ffffff", accent: "#0c7a70", kinds: ["#2a78d6", "#4a3aa7", "#b25e00", "#0c7a70", "#a8327a", "#5b6474"] };
@@ -9,15 +9,7 @@ const LIGHT: Colours = { panel: "#ffffff", accent: "#0c7a70", kinds: ["#2a78d6",
 // The idea of causality-tools' 3D graph viewer on react-force-graph-3d, with its gravity, card-sphere and time
 // layouts (S060). Its tooltips would insert label text as HTML, so they are off: hover and selection are drawn as
 // text by React below.
-export default function Graph3D({ slice, onSelectNode, onSelectEdge, onOpenEvidence, project }: GraphViewProps) {
-  const layoutKey = `cc-graph3d-layout:${project ?? ""}`;
-  const [layout, setLayoutNow] = useState<Layout>(() =>
-    remembered(layoutKey, LAYOUTS.map((l) => l.key), "gravity"),
-  );
-  const setLayout = (l: Layout) => {
-    setLayoutNow(l);
-    if (project) remember(layoutKey, l);
-  };
+export default function Graph3D({ slice, onSelectNode, onSelectEdge, onOpenEvidence, layout = "gravity", onLayout }: GraphViewProps) {
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(356);
   const [colours, setColours] = useState<Colours>(LIGHT);
@@ -60,7 +52,7 @@ export default function Graph3D({ slice, onSelectNode, onSelectEdge, onOpenEvide
     <section className="graph graph-3d" aria-label="Graph in 3D">
       <div className="graph-layouts" role="group" aria-label="Layout">
         {LAYOUTS.map((l) => (
-          <button key={l.key} type="button" aria-pressed={layout === l.key} onClick={() => setLayout(l.key)}>
+          <button key={l.key} type="button" aria-pressed={layout === l.key} onClick={() => onLayout?.(l.key)}>
             {l.words}
           </button>
         ))}

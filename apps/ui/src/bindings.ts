@@ -143,6 +143,10 @@ export const commands = {
 	addDroppedDocuments: (project: string, id: number) => typedError<string[], Failure>(__TAURI_INVOKE("add_dropped_documents", { project, id })),
 	/**  The Codex pages search finds for a query, best first (S062). */
 	codexSearch: (project: string, query: string) => typedError<CodexHitView[], Failure>(__TAURI_INVOKE("codex_search", { project, query })),
+	/**  How a project's graph was last shown (S060). */
+	graphView: (project: string) => typedError<GraphViewChoice, Failure>(__TAURI_INVOKE("graph_view", { project })),
+	/**  Keeps how a project's graph is shown (S060). */
+	setGraphView: (project: string, choice: GraphViewChoice) => typedError<null, Failure>(__TAURI_INVOKE("set_graph_view", { project, choice })),
 	/**  What the project's search by meaning cannot reach yet, in words, or none (S019). */
 	meaningBehind: (project: string) => typedError<string | null, Failure>(__TAURI_INVOKE("meaning_behind", { project })),
 	/**
@@ -815,6 +819,15 @@ export type GraphSlice_Deserialize = {
 export type GraphSlice_Serialize = {
 	nodes: GraphNodeView_Serialize[],
 	edges: GraphEdgeView_Serialize[],
+};
+
+/**
+ *  How a project's graph is shown, kept by the core for the next time it opens (S060): `2d` or `3d`, and the
+ *  3D layout, `gravity`, `sphere` or `time`.
+ */
+export type GraphViewChoice = {
+	mode: string,
+	layout: string,
 };
 
 /**

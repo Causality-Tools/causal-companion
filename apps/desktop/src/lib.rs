@@ -962,6 +962,27 @@ async fn codex_tree(
     commands::codex_tree(&core, project).await
 }
 
+/// How a project's graph was last shown (S060).
+#[tauri::command]
+#[specta::specta]
+async fn graph_view(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::GraphViewChoice, Failure> {
+    commands::graph_view(&core, project).await
+}
+
+/// Keeps how a project's graph is shown (S060).
+#[tauri::command]
+#[specta::specta]
+async fn set_graph_view(
+    project: String,
+    choice: cc_ipc::GraphViewChoice,
+    core: tauri::State<'_, core::Core>,
+) -> Result<(), Failure> {
+    commands::set_graph_view(&core, project, choice).await
+}
+
 /// The Codex pages search finds for a query, best first (S062).
 #[tauri::command]
 #[specta::specta]
@@ -1267,6 +1288,8 @@ pub fn ipc() -> Builder<tauri::Wry> {
             chat,
             add_dropped_documents,
             codex_search,
+            graph_view,
+            set_graph_view,
             meaning_behind,
             embed_project,
             add_host,

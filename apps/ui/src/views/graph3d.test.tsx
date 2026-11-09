@@ -1,6 +1,17 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { slice } from "../fixtures/graph";
+
+const kept = vi.hoisted(() => ({ choice: { mode: "2d", layout: "gravity" } }));
+vi.mock("../bindings", () => ({
+  commands: {
+    graphView: vi.fn(() => Promise.resolve({ status: "ok", data: kept.choice })),
+    setGraphView: vi.fn((_: string, choice: { mode: string; layout: string }) => {
+      kept.choice = choice;
+      return Promise.resolve({ status: "ok", data: null });
+    }),
+  },
+}));
 import { GraphPanel } from "./GraphPanel";
 
 // WebGL does not run under jsdom, so the 3D view is a stand-in here; the toggle and its failure are what is tested.
@@ -46,14 +57,15 @@ describe("the 3D toggle", () => {
     expect(screen.getByRole("button", { name: "The Director, person" })).toBeTruthy();
   });
 
-  it("remembers the choice of 3D for the project", async () => {
+  it("has the core keep the choice of 3D for the project", async () => {
     const first = render(<GraphPanel slice={slice} project="p1" onSelectNode={vi.fn()} onSelectEdge={vi.fn()} onOpenEvidence={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "3D" }));
     expect(await screen.findByText("The 3D stand-in")).toBeTruthy();
     first.unmount();
     render(<GraphPanel slice={slice} project="p1" onSelectNode={vi.fn()} onSelectEdge={vi.fn()} onOpenEvidence={vi.fn()} />);
     expect(await screen.findByText("The 3D stand-in")).toBeTruthy();
-    window.localStorage.clear();
+    expect(kept.choice).toEqual({ mode: "3d", layout: "gravity" });
+    kept.choice = { mode: "2d", layout: "gravity" };
   });
 
   it("offers no toggle while there is no graph", () => {

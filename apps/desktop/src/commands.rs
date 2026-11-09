@@ -2424,3 +2424,63 @@ pub async fn add_dropped_documents(
     }
     Ok(said)
 }
+
+// ---- S060 how a project's graph is shown, kept by the core ----
+
+const GRAPH_MODES: [&str; 2] = ["2d", "3d"];
+const GRAPH_LAYOUTS: [&str; 3] = ["gravity", "sphere", "time"];
+
+/// How the project's graph was last shown: 2D and gravity until chosen.
+pub async fn graph_view(core: &Core, project: String) -> Result<cc_ipc::GraphViewChoice, Failure> {
+    core.read(move |reader| {
+        let kept = reader
+            .person()
+            .setting(&format!("graph_view:{project}"))
+            .map_err(fail)?
+            .unwrap_or_default();
+        let (mode, layout) = kept.split_once(' ').unwrap_or(("2d", "gravity"));
+        Ok(cc_ipc::GraphViewChoice {
+            mode: if GRAPH_MODES.contains(&mode) {
+                mode
+            } else {
+                "2d"
+            }
+            .into(),
+            layout: if GRAPH_LAYOUTS.contains(&layout) {
+                layout
+            } else {
+                "gravity"
+            }
+            .into(),
+        })
+    })
+    .await
+}
+
+/// Keeps how the project's graph is shown; an unknown mode or layout is kept as the default.
+pub async fn set_graph_view(
+    core: &Core,
+    project: String,
+    choice: cc_ipc::GraphViewChoice,
+) -> Result<(), Failure> {
+    core.read(move |reader| {
+        let mode = if GRAPH_MODES.contains(&choice.mode.as_str()) {
+            choice.mode.as_str()
+        } else {
+            "2d"
+        };
+        let layout = if GRAPH_LAYOUTS.contains(&choice.layout.as_str()) {
+            choice.layout.as_str()
+        } else {
+            "gravity"
+        };
+        reader
+            .person()
+            .set_setting(
+                &format!("graph_view:{project}"),
+                &format!("{mode} {layout}"),
+            )
+            .map_err(fail)
+    })
+    .await
+}

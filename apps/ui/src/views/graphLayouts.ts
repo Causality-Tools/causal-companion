@@ -34,21 +34,3 @@ export function layoutPositions(nodes: GraphNodeView[], layout: Layout): Record<
   }
   return out;
 }
-
-/** The view's choice for a project, kept in this window's storage; none, or storage refused, gives `fallback`. */
-export function remembered<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
-  try {
-    const v = window.localStorage.getItem(key);
-    return v !== null && (allowed as readonly string[]).includes(v) ? (v as T) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-export function remember(key: string, value: string) {
-  try {
-    window.localStorage.setItem(key, value);
-  } catch {
-    // A refused storage forgets the choice; the view still works.
-  }
-}

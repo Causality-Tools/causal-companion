@@ -2,6 +2,7 @@ import { forceCenter, forceCollide, forceLink, forceManyBody, forceSimulation, t
 import { useEffect, useRef, useState } from "react";
 import type { CitationView, GraphEdgeView, GraphSlice } from "../bindings";
 import { citeName, spanWords } from "./citations";
+import type { Layout } from "./graphLayouts";
 
 export type GraphViewProps = {
   slice: GraphSlice;
@@ -9,8 +10,11 @@ export type GraphViewProps = {
   onSelectEdge: (id: string) => void;
   /** Opens one of a connection's evidence spans in the document view, as a citation does. */
   onOpenEvidence: (citation: CitationView) => void;
-  /** The project, so the view's choices are remembered for it (S060). */
+  /** The project, so the core keeps the view's choices for it (S060). */
   project?: string;
+  /** The 3D view's layout, and the choice of another, when the panel holds it. */
+  layout?: Layout;
+  onLayout?: (layout: Layout) => void;
 };
 
 type SimNode = SimulationNodeDatum & { id: string };

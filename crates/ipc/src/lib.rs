@@ -903,6 +903,15 @@ pub struct CodexPageView {
     pub stale: Option<String>,
 }
 
+/// How a project's graph is shown, kept by the core for the next time it opens (S060): `2d` or `3d`, and the
+/// 3D layout, `gravity`, `sphere` or `time`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphViewChoice {
+    pub mode: String,
+    pub layout: String,
+}
+
 /// A Codex page search found (S062): its path to open, its title and the words around what matched.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
