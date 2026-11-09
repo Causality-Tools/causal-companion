@@ -31,6 +31,7 @@ async fn an_answer_streams_its_steps_and_comes_back_with_numbered_sources_and_a_
         &core,
         project.clone(),
         "What led to the delay, and who decided it?".into(),
+        None,
         Cancel::new(),
         move |f| sink.lock().expect("frames").push(f),
     )
@@ -133,6 +134,7 @@ async fn a_cancelled_ask_stops_and_says_so() {
         &core,
         project.clone(),
         "Who decided?".into(),
+        None,
         cancel,
         |_| {},
     )
@@ -156,6 +158,7 @@ async fn with_no_chat_model_an_ask_says_what_is_missing() {
         &core,
         p.id.clone(),
         "Who decided?".into(),
+        None,
         Cancel::new(),
         |_| {},
     )
@@ -177,9 +180,9 @@ async fn a_document_opens_while_a_slow_ask_is_running_and_the_ask_still_stops() 
     let cancel = Cancel::new();
     let asking = {
         let (core, project, cancel) = (core.clone(), project.clone(), cancel.clone());
-        tokio::spawn(
-            async move { ask(&core, project, "Who decided?".into(), cancel, |_| {}).await },
-        )
+        tokio::spawn(async move {
+            ask(&core, project, "Who decided?".into(), None, cancel, |_| {}).await
+        })
     };
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(
@@ -257,9 +260,16 @@ async fn system_one_s_shadow_route_shows_in_how_the_answer_was_made() {
     for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
-    let asked = ask(&core, project, "Who decided?".into(), Cancel::new(), |_| {})
-        .await
-        .expect("asked");
+    let asked = ask(
+        &core,
+        project,
+        "Who decided?".into(),
+        None,
+        Cancel::new(),
+        |_| {},
+    )
+    .await
+    .expect("asked");
     let made = asked.answer.expect("an answer").made.expect("made");
     let routing = made
         .checks
@@ -313,6 +323,7 @@ async fn an_untrusted_host_is_refused_for_a_private_project_in_words_that_say_wh
         &core,
         project.clone(),
         "Who decided?".into(),
+        None,
         Cancel::new(),
         |_| {},
     )
@@ -328,8 +339,15 @@ async fn an_untrusted_host_is_refused_for_a_private_project_in_words_that_say_wh
     for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
-    let asked = ask(&core, project, "Who decided?".into(), Cancel::new(), |_| {})
-        .await
-        .expect("asked");
+    let asked = ask(
+        &core,
+        project,
+        "Who decided?".into(),
+        None,
+        Cancel::new(),
+        |_| {},
+    )
+    .await
+    .expect("asked");
     assert_eq!(asked.ending, Ending::Delivered);
 }

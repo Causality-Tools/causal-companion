@@ -20,6 +20,7 @@ vi.mock("./bindings", () => ({
     cancelJob: vi.fn(),
     mapProject: vi.fn(),
     meaningBehind: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
+    chat: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     embedProject: vi.fn(),
     workingDocument: vi.fn(),
     workingFiles: vi.fn(),

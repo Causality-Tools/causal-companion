@@ -816,6 +816,36 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
     ] {
         assert!(text.contains(words), "missing {words:?} in:\n{text}");
     }
+
+    // A chat (S028): asked with --chat, each question is a turn after the newest; --after branches.
+    for question in [
+        "Who set the date?",
+        "And when is it?",
+        "And who signed it off?",
+    ] {
+        for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+            stub.script_chat(ChatScript::answer(reply));
+        }
+        let args: Vec<&str> = if question.contains("signed") {
+            vec!["ask", "Demo", question, "--after", "1"]
+        } else {
+            vec!["ask", "Demo", question, "--chat"]
+        };
+        let r = harness(&args, &kc, Some(&t));
+        assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+        let kept = match question {
+            "Who set the date?" => "Kept as turn 1 of the chat, the first of its line.",
+            "And when is it?" => "Kept as turn 2 of the chat, after turn 1.",
+            _ => "Kept as turn 3 of the chat, after turn 1.",
+        };
+        assert!(r.out.contains(kept), "{}", r.out);
+    }
+    let r = harness(&["chat", "Demo"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        "1. Who set the date?\n2. (after 1) And when is it?\n3. (after 1) And who signed it off?\n"
+    );
 }
 
 const EXTRACTED: &str = r#"{"entities":[

@@ -131,6 +131,16 @@ export const commands = {
 	 *  job's id at once, for `cancel_job` (S018).
 	 */
 	downloadModel: (model: string, onFrame: Channel<JobFrame_Deserialize>) => __TAURI_INVOKE<number>("download_model", { model, onFrame }),
+	/**
+	 *  The project's chat on the line through a turn to its newest, or the newest line: each turn's question,
+	 *  its answer and its branches (S028).
+	 */
+	chat: (project: string, through: number | null) => typedError<ChatTurnView_Serialize[], Failure>(__TAURI_INVOKE("chat", { project, through })),
+	/**
+	 *  The files of drop `id`, dropped into the composer, made the project's documents on the person's yes
+	 *  (S028): a line of words for each.
+	 */
+	addDroppedDocuments: (project: string, id: number) => typedError<string[], Failure>(__TAURI_INVOKE("add_dropped_documents", { project, id })),
 	/**  What the project's search by meaning cannot reach yet, in words, or none (S019). */
 	meaningBehind: (project: string) => typedError<string | null, Failure>(__TAURI_INVOKE("meaning_behind", { project })),
 	/**
@@ -189,7 +199,7 @@ export const commands = {
 	 *  Asks a question of a project, streaming each step over `on_frame` as it happens; returns how it
 	 *  ended and, when delivered, the answer with numbered sources and how it was made.
 	 */
-	ask: (project: string, question: string, onFrame: Channel<TurnFrame_Deserialize>) => typedError<AskResult_Serialize, Failure>(__TAURI_INVOKE("ask", { project, question, onFrame })),
+	ask: (project: string, question: string, after: number | null, onFrame: Channel<TurnFrame_Deserialize>) => typedError<AskResult_Serialize, Failure>(__TAURI_INVOKE("ask", { project, question, after, onFrame })),
 	/**  Stops the question running on a project; its run ends "Stopped" within a second. False if none runs. */
 	cancelAsk: (project: string) => __TAURI_INVOKE<boolean>("cancel_ask", { project }),
 	/**  The project's last delivered answer, for reopening it. */
@@ -295,6 +305,8 @@ export type AskResult_Deserialize = {
 	ending: Ending,
 	words: string,
 	answer?: AnswerView_Deserialize | null,
+	/**  The turn the question made in the project's chat (S028). */
+	turn: number,
 };
 
 /**  How an ask ended: the ending, its words, and the answer when one was delivered. */
@@ -302,6 +314,8 @@ export type AskResult_Serialize = {
 	ending: Ending,
 	words: string,
 	answer: AnswerView_Serialize | null,
+	/**  The turn the question made in the project's chat (S028). */
+	turn: number,
 };
 
 /**  What the person answered to the backup warning. */
@@ -314,6 +328,36 @@ export type CacheSettingsView = {
 	replies: number,
 	/**  "4,812 replies · 38.4 MB". */
 	words: string,
+};
+
+/**
+ *  One turn of a project's chat on the line the window shows (S028): the question, its answer when it was
+ *  delivered, and the turns sharing its parent, itself among them, so the person can move between branches.
+ */
+export type ChatTurnView = ChatTurnView_Serialize | ChatTurnView_Deserialize;
+
+/**
+ *  One turn of a project's chat on the line the window shows (S028): the question, its answer when it was
+ *  delivered, and the turns sharing its parent, itself among them, so the person can move between branches.
+ */
+export type ChatTurnView_Deserialize = {
+	id: number,
+	parent?: number | null,
+	question: string,
+	answer?: AnswerView_Deserialize | null,
+	siblings: number[],
+};
+
+/**
+ *  One turn of a project's chat on the line the window shows (S028): the question, its answer when it was
+ *  delivered, and the turns sharing its parent, itself among them, so the person can move between branches.
+ */
+export type ChatTurnView_Serialize = {
+	id: number,
+	parent?: number,
+	question: string,
+	answer?: AnswerView_Serialize,
+	siblings: number[],
 };
 
 /**  One check behind an answer (files opened, sensitivity, internet access, sources) and its result. */
@@ -693,6 +737,12 @@ export type FolderView = {
 export type FoldersDropped = {
 	id: number,
 	names: string[],
+	/**
+	 *  Where in the window it was dropped, in the window's own pixels, so a view can tell a drop onto
+	 *  itself, such as the composer's (S028).
+	 */
+	x: number | null,
+	y: number | null,
 };
 
 /**  An edge in a slice of the graph. Every edge carries its reason. */
@@ -1252,7 +1302,9 @@ export type TurnFrame_Deserialize = { kind: "stepStarted"; step: number; words: 
  *  The model that runs this step, and its host's address (`host:port`), when the step calls
  *  a model.
  */
-model?: string | null; host?: string | null } | { kind: "token"; effect: number; text: string } | { kind: "toolCall"; effect: number; name: string; summary: string } | { kind: "approvalNeeded"; effect: number; tool: string; class: ApprovalClassView; words: string } | { kind: "verified"; verification: VerificationView } | 
+model?: string | null; host?: string | null; 
+/**  The step that summarised the chat's earlier turns: the step list shows it as a divider (S028). */
+divider?: boolean | null } | { kind: "token"; effect: number; text: string } | { kind: "toolCall"; effect: number; name: string; summary: string } | { kind: "approvalNeeded"; effect: number; tool: string; class: ApprovalClassView; words: string } | { kind: "verified"; verification: VerificationView } | 
 /**  The step's model call was answered from the response cache: no model ran (S153). */
 { kind: "fromCache"; effect: number } | 
 /**
@@ -1267,7 +1319,9 @@ export type TurnFrame_Serialize = { kind: "stepStarted"; step: number; words: st
  *  The model that runs this step, and its host's address (`host:port`), when the step calls
  *  a model.
  */
-model?: string; host?: string } | { kind: "token"; effect: number; text: string } | { kind: "toolCall"; effect: number; name: string; summary: string } | { kind: "approvalNeeded"; effect: number; tool: string; class: ApprovalClassView; words: string } | { kind: "verified"; verification: VerificationView } | 
+model?: string; host?: string; 
+/**  The step that summarised the chat's earlier turns: the step list shows it as a divider (S028). */
+divider?: boolean } | { kind: "token"; effect: number; text: string } | { kind: "toolCall"; effect: number; name: string; summary: string } | { kind: "approvalNeeded"; effect: number; tool: string; class: ApprovalClassView; words: string } | { kind: "verified"; verification: VerificationView } | 
 /**  The step's model call was answered from the response cache: no model ran (S153). */
 { kind: "fromCache"; effect: number } | 
 /**

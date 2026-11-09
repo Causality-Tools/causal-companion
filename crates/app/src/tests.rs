@@ -733,6 +733,132 @@ async fn a_role_moves_to_another_host_when_its_host_stops_answering() {
     assert!(none.message.contains(&next.address), "{}", none.message);
 }
 
+/// S028: a project's chat keeps each turn with its parent; a later turn's run starts from its line's
+/// history; asking after an earlier turn makes a branch, and both lines stay.
+#[tokio::test(flavor = "current_thread")]
+async fn a_chat_keeps_its_turns_with_their_parents_and_a_branch_keeps_both_lines() {
+    let t = TempDir::new("app-chat").expect("temp");
+    let (a, b, app, entry, routes) = two_hosts(&t).await;
+    let cancel = cc_host::Cancel::new();
+    let ask = async |q: &str, after: Option<u32>| {
+        app.ask_in_chat(&entry, q, &routes, after, |_| {}, &cancel)
+            .await
+            .expect("asked")
+            .1
+    };
+    let first = ask("Who decided the opening date?", None).await;
+    let bodies = |stub: &StubServer| -> Vec<String> {
+        stub.requests()
+            .into_iter()
+            .filter(|r| r.path == "/api/chat")
+            .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+            .collect()
+    };
+    let (on_a, on_b) = (bodies(&a).len(), bodies(&b).len());
+    let second = ask("And why was it moved?", Some(first)).await;
+    let since: Vec<String> = bodies(&a)[on_a..]
+        .iter()
+        .chain(&bodies(&b)[on_b..])
+        .cloned()
+        .collect();
+    assert!(
+        since
+            .iter()
+            .any(|body| body.contains("Who decided the opening date?")),
+        "the second turn's run is shown the first: {since:?}"
+    );
+    let fresh = ask("What does the café serve?", None).await;
+    let branch = ask("And who signed it off?", Some(first)).await;
+    let chat = app.chat(&entry).expect("chat");
+    let parents: Vec<(u32, Option<u32>)> =
+        chat.chat.turns.iter().map(|t| (t.id, t.parent)).collect();
+    assert_eq!(
+        parents,
+        [
+            (first, None),
+            (second, Some(first)),
+            (fresh, None),
+            (branch, Some(first))
+        ]
+    );
+    assert_eq!(chat.siblings(branch), [second, branch], "both lines stay");
+    assert_eq!(chat.newest_from(first), branch);
+    assert_eq!(
+        chat.line(branch).iter().map(|t| t.id).collect::<Vec<_>>(),
+        [first, branch]
+    );
+    assert_eq!(chat.latest(), Some(branch));
+    assert!(chat.run_of(second).is_some_and(|r| r.starts_with("ask-")));
+    let e = app
+        .ask_in_chat(&entry, "x", &routes, Some(99), |_| {}, &cancel)
+        .await
+        .unwrap_err();
+    assert_eq!(e.entry().problem, "app/no-such-turn");
+}
+
+/// S028: a chat is summarised once its earlier turns pass 60 % of the answering model's context, at three
+/// characters a token.
+#[test]
+fn a_chat_is_summarised_past_sixty_percent_of_the_models_context() {
+    assert_eq!(crate::work::history_chars_for(10_000), 18_000);
+    assert_eq!(crate::work::history_chars_for(32_768), 58_982);
+}
+
+/// S028: a file dropped into the composer is copied into the Working Folder, read, and can be cited; a
+/// different file of the same name is kept beside it; a folder is refused saying where it goes.
+#[test]
+fn a_file_dropped_into_the_composer_becomes_a_project_document() {
+    let t = TempDir::new("app-drop").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let folder = t.path().join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("plan.md"), "The plan.").expect("plan");
+    app.new_project("Demo", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    let elsewhere = t.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).expect("elsewhere");
+    let dropped = elsewhere.join("notes.md");
+    std::fs::write(&dropped, "The courier lost the display cases on 3 March.").expect("notes");
+    assert_eq!(
+        app.add_document(&entry, &dropped).expect("added"),
+        "notes.md is now one of Demo's documents: ask about it, and the answer can cite it."
+    );
+    assert!(dropped.exists(), "the original is left as it is");
+    let store = app.open_project(&entry.id).expect("store");
+    let doc = cc_ingest::document_by_path(&store, "notes.md")
+        .expect("ok")
+        .expect("a document");
+    assert!(cc_ingest::parsed(&store, &doc.id).expect("ok").is_some());
+    let (hits, _) =
+        cc_ingest::search_across(&store, &[], "courier display cases", 5, None).expect("search");
+    assert!(
+        hits.iter().any(|h| h.chunk.doc_id == doc.id),
+        "it can be found and cited"
+    );
+    drop(store);
+    // Dropped again, the same file is not copied twice; a different one of that name goes beside it.
+    app.add_document(&entry, &dropped).expect("again");
+    std::fs::write(&dropped, "Another note.").expect("changed");
+    assert_eq!(
+        app.add_document(&entry, &dropped).expect("beside"),
+        "notes (2).md is now one of Demo's documents: ask about it, and the answer can cite it."
+    );
+    let names: Vec<String> = std::fs::read_dir(&folder)
+        .expect("read")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("notes"))
+        .collect();
+    assert_eq!(names.len(), 2);
+    let e = app.add_document(&entry, &elsewhere).unwrap_err();
+    assert_eq!(e.entry().problem, "app/dropped-a-folder");
+}
+
 /// Two hosts on this computer, each measured with a chat model, and the demo project mapped.
 async fn two_hosts(t: &TempDir) -> (StubServer, StubServer, App, ProjectEntry, Routes) {
     let a = StubServer::ollama("qwen3.8:27b").await.expect("stub a");

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { AnswerView, CitationView, Ending, Failure, TurnFrame } from "../bindings";
 import { Answer, type InsertInto } from "./Answer";
 import { FailureNotice } from "./FailureNotice";
@@ -13,6 +14,12 @@ export type TurnView = {
   ending?: { ending: Ending; words: string } | null;
   /** The failure the ask came back with, shown in place. */
   failure?: Failure | null;
+  /** Its turn in the project's chat, once kept (S028). */
+  id?: number;
+  /** The turn it follows, or none on a line's first. */
+  parent?: number | null;
+  /** The turns sharing its parent, itself among them: its branches. */
+  siblings?: number[];
 };
 
 export type TurnEvents = {
@@ -22,15 +29,67 @@ export type TurnEvents = {
   onAskAgainInFull: () => void;
   onApprove: (effect: number) => void;
   onDeny: (effect: number) => void;
+  /** Sends the question edited, after the turn's parent: a branch (S028). None while a question runs. */
+  onEdit?: (question: string) => void;
+  /** Shows the line through another of the turn's branches. */
+  onBranch?: (turn: number) => void;
 };
 
 export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
+  const [editing, setEditing] = useState<string | null>(null);
+  const branches = turn.siblings ?? [];
+  const at = turn.id === undefined ? -1 : branches.indexOf(turn.id);
   return (
     <article className="turn" aria-label={`Turn: ${turn.question}`}>
-      <p className="question">
-        <span className="who">You</span>
-        {turn.question}
-      </p>
+      {editing !== null && events.onEdit ? (
+        <form
+          className="question edit"
+          aria-label="Edit your question"
+          onSubmit={(e) => {
+            e.preventDefault();
+            events.onEdit?.(editing);
+            setEditing(null);
+          }}
+        >
+          <textarea aria-label="Your question, edited" value={editing} onChange={(e) => setEditing(e.target.value)} rows={2} />
+          <div className="form-buttons">
+            <button type="submit" disabled={editing.trim() === ""}>
+              Send
+            </button>
+            <button type="button" onClick={() => setEditing(null)}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      ) : (
+        <p className="question">
+          <span className="who">You</span>
+          {turn.question}
+          {turn.id !== undefined && events.onEdit ? (
+            <button type="button" className="link" onClick={() => setEditing(turn.question)}>
+              Edit
+            </button>
+          ) : null}
+        </p>
+      )}
+      {branches.length > 1 && at >= 0 && events.onBranch ? (
+        <nav className="branches" aria-label="Branches">
+          <button type="button" aria-label="Earlier branch" disabled={at === 0} onClick={() => events.onBranch?.(branches[at - 1])}>
+            ‹
+          </button>
+          <span>
+            {at + 1} of {branches.length}
+          </span>
+          <button
+            type="button"
+            aria-label="Later branch"
+            disabled={at === branches.length - 1}
+            onClick={() => events.onBranch?.(branches[at + 1])}
+          >
+            ›
+          </button>
+        </nav>
+      ) : null}
       <StepList frames={turn.frames} onApprove={events.onApprove} onDeny={events.onDeny} />
       {turn.answer ? (
         <>
@@ -63,10 +122,24 @@ export type ThreadProps = {
   onDeny: (turn: number, effect: number) => void;
   /** Putting an answer into the Working Document, when one is open (S166). */
   insert?: InsertInto;
+  /** Sends a turn's question edited, as a branch; none while a question runs (S028). */
+  onEdit?: (turn: number, question: string) => void;
+  /** Shows the line through another branch of a turn. */
+  onBranch?: (turn: number, to: number) => void;
 };
 
 /** The chat thread: each turn in order, or the empty state. */
-export function Thread({ turns, empty = "Choose a folder to start a project.", onOpenCitation, onAskAgainInFull, onApprove, onDeny, insert }: ThreadProps) {
+export function Thread({
+  turns,
+  empty = "Choose a folder to start a project.",
+  onOpenCitation,
+  onAskAgainInFull,
+  onApprove,
+  onDeny,
+  insert,
+  onEdit,
+  onBranch,
+}: ThreadProps) {
   if (turns.length === 0) return <p className="empty thread-empty">{empty}</p>;
   return (
     <div className="turns">
@@ -79,6 +152,8 @@ export function Thread({ turns, empty = "Choose a folder to start a project.", o
           onApprove={(e) => onApprove(i, e)}
           onDeny={(e) => onDeny(i, e)}
           insert={insert}
+          onEdit={onEdit ? (q) => onEdit(i, q) : undefined}
+          onBranch={onBranch ? (to) => onBranch(i, to) : undefined}
         />
       ))}
     </div>

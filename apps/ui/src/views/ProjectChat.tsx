@@ -1,5 +1,5 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { Channel, commands, type CitationView, type Failure, type TurnFrame } from "../bindings";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Channel, commands, events, type CitationView, type Failure, type TurnFrame } from "../bindings";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 import { Thread, type TurnView } from "./Thread";
@@ -16,25 +16,74 @@ export type ProjectChatProps = {
   insert?: InsertInto;
 };
 
-/** The selected project's chat: the last answer reopened, then each question asked, streamed and delivered. */
+/**
+ * The selected project's chat (S028): the line of its newest turn reopened, then each question asked after
+ * it, streamed and delivered. Editing an earlier question sends it after that turn's parent, a branch; both
+ * lines stay, and a turn with branches moves between them. A project asked before chats were kept reopens
+ * its last answer.
+ */
 export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitation, insert }: ProjectChatProps) {
   const [turns, setTurns] = useState<TurnView[]>([]);
   const [question, setQuestion] = useState("");
   const [running, setRunning] = useState(false);
   const [reopenFailure, setReopenFailure] = useState<Failure | null>(null);
+  const [added, setAdded] = useState<string[]>([]);
+  const composer = useRef<HTMLFormElement | null>(null);
+
+  // A file dropped from the Finder onto the composer becomes one of the project's documents (S028): the core
+  // holds the drop and asks before copying it in. A drop anywhere else is another view's.
+  useEffect(() => {
+    let gone = false;
+    const stop = events.foldersDropped.listen((e) => {
+      if (gone) return;
+      const { x, y } = e.payload;
+      if (x === null || y === null) return;
+      const at = document.elementFromPoint(x, y);
+      if (!at || !composer.current?.contains(at)) return;
+      commands
+        .addDroppedDocuments(project, e.payload.id)
+        .then((r) => (r.status === "ok" ? setAdded(r.data) : setReopenFailure(r.error)))
+        .catch((err: unknown) => setReopenFailure(notAnswering("The dropped file could not be added", err)));
+    });
+    return () => {
+      gone = true;
+      void stop.then((unlisten) => unlisten()).catch(() => undefined);
+    };
+  }, [project]);
+
+  const line = (through: number | null) =>
+    commands.chat(project, through).then((r) => {
+      if (r.status === "error") {
+        setReopenFailure(r.error);
+        return null;
+      }
+      return r.data.map(
+        (t): TurnView => ({
+          id: t.id,
+          parent: t.parent ?? null,
+          question: t.question,
+          frames: [],
+          answer: t.answer ?? null,
+          siblings: t.siblings,
+        }),
+      );
+    });
 
   useEffect(() => {
     let live = true;
-    commands
-      .lastAnswer(project)
-      .then((r) => {
-        if (!live) return;
-        if (r.status === "error") return setReopenFailure(r.error);
-        const answer = r.data;
-        if (answer)
-          setTurns((ts) => (ts.length > 0 ? ts : [{ question: lastQuestion ?? "Your last question", frames: [], answer }]));
+    line(null)
+      .then((shown) => {
+        if (!live || shown === null) return;
+        if (shown.length > 0) return setTurns((ts) => (ts.length > 0 ? ts : shown));
+        return commands.lastAnswer(project).then((r) => {
+          if (!live) return;
+          if (r.status === "error") return setReopenFailure(r.error);
+          const answer = r.data;
+          if (answer)
+            setTurns((ts) => (ts.length > 0 ? ts : [{ question: lastQuestion ?? "Your last question", frames: [], answer }]));
+        });
       })
-      .catch((e: unknown) => live && setReopenFailure(notAnswering("The last answer could not be reopened", e)));
+      .catch((e: unknown) => live && setReopenFailure(notAnswering("The chat could not be reopened", e)));
     return () => {
       live = false;
     };
@@ -44,26 +93,48 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
   const updateLast = (change: (t: TurnView) => TurnView) =>
     setTurns((ts) => ts.map((t, i) => (i === ts.length - 1 ? change(t) : t)));
 
+  /** Asks `q` after the turn `after`, the shown line cut to `before` turns first. */
+  const send = (q: string, after: number | null, before: TurnView[]) => {
+    setRunning(true);
+    onAsked(q);
+    setTurns([...before, { question: q, frames: [], answer: null, parent: after }]);
+    const channel = new Channel<TurnFrame>();
+    channel.onmessage = (f) => updateLast((t) => ({ ...t, frames: [...t.frames, f] }));
+    commands
+      .ask(project, q, after, channel)
+      .then((r) => {
+        if (r.status !== "ok") return updateLast((t) => ({ ...t, failure: r.error }));
+        updateLast((t) => ({
+          ...t,
+          id: r.data.turn,
+          answer: r.data.answer ?? null,
+          ending: { ending: r.data.ending, words: r.data.words },
+        }));
+        // Its branches, now that it is one of them; the steps just watched stay.
+        return line(r.data.turn).then((shown) => {
+          if (shown === null || shown.length === 0) return;
+          setTurns((ts) => {
+            const last = ts[ts.length - 1];
+            return shown.map((t) => (t.id === r.data.turn && last ? { ...last, siblings: t.siblings } : t));
+          });
+        });
+      })
+      .catch((err: unknown) => updateLast((t) => ({ ...t, failure: notAnswering("The question could not be asked", err) })))
+      .finally(() => setRunning(false));
+  };
+
   const ask = (e: FormEvent) => {
     e.preventDefault();
     const q = question;
     setQuestion("");
-    setRunning(true);
-    onAsked(q);
-    setTurns((ts) => [...ts, { question: q, frames: [], answer: null }]);
-    const channel = new Channel<TurnFrame>();
-    channel.onmessage = (f) => updateLast((t) => ({ ...t, frames: [...t.frames, f] }));
-    commands
-      .ask(project, q, channel)
-      .then((r) =>
-        updateLast((t) =>
-          r.status === "ok"
-            ? { ...t, answer: r.data.answer ?? null, ending: { ending: r.data.ending, words: r.data.words } }
-            : { ...t, failure: r.error },
-        ),
-      )
-      .catch((err: unknown) => updateLast((t) => ({ ...t, failure: notAnswering("The question could not be asked", err) })))
-      .finally(() => setRunning(false));
+    const tip = turns.length > 0 ? (turns[turns.length - 1].id ?? null) : null;
+    send(q, tip, turns);
+  };
+  const edit = (i: number, q: string) => send(q, turns[i].parent ?? null, turns.slice(0, i));
+  const branch = (_: number, to: number) => {
+    line(to)
+      .then((shown) => shown && setTurns(shown))
+      .catch((e: unknown) => setReopenFailure(notAnswering("The branch could not be shown", e)));
   };
   const stop = () => void commands.cancelAsk(project);
   const ignore = () => undefined;
@@ -79,8 +150,17 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
         onApprove={ignore}
         onDeny={ignore}
         insert={insert}
+        onEdit={running ? undefined : edit}
+        onBranch={running ? undefined : branch}
       />
-      <form className="ask" aria-label="Ask" onSubmit={ask}>
+      {added.length > 0 ? (
+        <ul className="added-documents" role="status" aria-label="Documents added">
+          {added.map((w, i) => (
+            <li key={i}>{w}</li>
+          ))}
+        </ul>
+      ) : null}
+      <form className="ask" aria-label="Ask" onSubmit={ask} ref={composer}>
         <textarea
           aria-label="Your question"
           value={question}

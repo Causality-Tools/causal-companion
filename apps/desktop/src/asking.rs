@@ -85,6 +85,8 @@ fn turn_frame(f: Frame, routes: &Routes, used: &Mutex<Vec<AnswererView>>) -> Tur
                 role: role_words,
                 model: routed.map(|r| r.model.clone()),
                 host: routed.map(|r| r.address.clone()),
+                // A turn's only summariser step summarises the chat's earlier turns (S028).
+                divider: (role == Some(cc_core::Role::Summariser)).then_some(true),
             }
         }
         Frame::Token { effect, text } => TurnFrame::Token {
@@ -243,12 +245,14 @@ fn words_only(words: &str) -> ReadingView {
     }
 }
 
-/// Asks `question` of `project` under `cancel`, sending each step to `send` as it happens. The result
-/// carries the ending in words and, when delivered, the answer.
+/// Asks `question` of `project` in its chat after the turn `after` (none for a new line) under `cancel`,
+/// sending each step to `send` as it happens. The result carries the ending in words, the turn it made,
+/// and, when delivered, the answer.
 pub async fn ask(
     core: &Core,
     project: String,
     question: String,
+    after: Option<u32>,
     cancel: Cancel,
     send: impl Fn(TurnFrame) + Send + Sync + 'static,
 ) -> Result<AskResult, Failure> {
@@ -261,8 +265,8 @@ pub async fn ask(
             let (routes, used) = (routes.clone(), used.clone());
             move |f: Frame| send(turn_frame(f, &routes, &used))
         };
-        let asked = rt
-            .block_on(app.ask(&entry, &question, &routes, frames, &cancel))
+        let (asked, turn) = rt
+            .block_on(app.ask_in_chat(&entry, &question, &routes, after, frames, &cancel))
             .map_err(fail)?;
         let answered_by = used.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let answer = asked.answer.map(|r| {
@@ -273,7 +277,47 @@ pub async fn ask(
             ending: ending(asked.outcome.ending()),
             words: asked.outcome.words(),
             answer,
+            turn,
         })
+    })
+    .await
+}
+
+/// The project's chat on the line through `through` to its newest turn, or, with none, the line of the
+/// chat's newest turn: each turn's question, its answer when delivered, and its branches (S028). Empty
+/// before the first question.
+pub async fn chat(
+    core: &Core,
+    project: String,
+    through: Option<u32>,
+) -> Result<Vec<cc_ipc::ChatTurnView>, Failure> {
+    core.call(move |app, _| {
+        let entry = entry_of(app, &project)?;
+        let chat = app.chat(&entry).map_err(fail)?;
+        let Some(tip) = through
+            .or_else(|| chat.latest())
+            .map(|t| chat.newest_from(t))
+        else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for t in chat.line(tip) {
+            let answer = match chat.run_of(t.id) {
+                Some(run) => app.answer_by_run(&entry, run).map_err(fail)?.map(|r| {
+                    let reading = words_only(&r.reading);
+                    answer_view(r, reading, Vec::new())
+                }),
+                None => None,
+            };
+            out.push(cc_ipc::ChatTurnView {
+                id: t.id,
+                parent: t.parent,
+                question: t.turn.task.clone(),
+                answer,
+                siblings: chat.siblings(t.id),
+            });
+        }
+        Ok(out)
     })
     .await
 }

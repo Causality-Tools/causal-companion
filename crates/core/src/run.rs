@@ -1193,6 +1193,8 @@ impl Run {
         let id = self.next_id();
         let mut p = self.tools_section();
         p.push_str(&self.orientation_section());
+        // In a chat, the plan reads the earlier turns too, so a follow-up is planned as one (S028).
+        p.push_str(&self.history_section());
         p.push_str(&format!("Task: {}\n", self.input.task.text));
         p.push_str(&self.material_line());
         p.push_str(&self.corrections_section());

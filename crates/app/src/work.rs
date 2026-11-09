@@ -1021,7 +1021,8 @@ impl App {
     /// Asks a question of a project: a run of the core through the host, with the read tools, the
     /// Codex's case index to orient it, and a performer over the routed models and the project's
     /// store. `frames` gets the step list as it happens. A delivered answer is resolved to its
-    /// sources and saved as the project's last answer.
+    /// sources and saved as the project's last answer. It starts afresh and is kept in no chat, so the
+    /// same question asks the same of the models every time (an eval's asks, a fill's slots).
     pub async fn ask(
         &self,
         project: &ProjectEntry,
@@ -1030,6 +1031,41 @@ impl App {
         frames: impl FnMut(Frame) + Send,
         cancel: &Cancel,
     ) -> Result<Asked> {
+        Ok(self
+            .ask_with(project, question, routes, None, frames, cancel)
+            .await?
+            .0)
+    }
+
+    /// Asks a question in the project's chat after the turn `after` (none for a new line), its run
+    /// seeded with that line's history: the earlier turns' claims, or their summary once the
+    /// conversation passed 60 % of the answering model's measured context, and every handle shown so
+    /// far, so a claim from an earlier turn still verifies (S028). Asking after an earlier turn than the
+    /// line's last makes a branch, and both lines stay. Gives the new turn's id beside what asking gave.
+    pub async fn ask_in_chat(
+        &self,
+        project: &ProjectEntry,
+        question: &str,
+        routes: &Routes,
+        after: Option<u32>,
+        frames: impl FnMut(Frame) + Send,
+        cancel: &Cancel,
+    ) -> Result<(Asked, u32)> {
+        let (asked, turn) = self
+            .ask_with(project, question, routes, Some(after), frames, cancel)
+            .await?;
+        Ok((asked, turn.unwrap_or(0)))
+    }
+
+    async fn ask_with(
+        &self,
+        project: &ProjectEntry,
+        question: &str,
+        routes: &Routes,
+        in_chat: Option<Option<u32>>,
+        frames: impl FnMut(Frame) + Send,
+        cancel: &Cancel,
+    ) -> Result<(Asked, Option<u32>)> {
         let Some(planner) = routes.get(Role::Planner) else {
             return Err(routes.missing(Role::Planner).into());
         };
@@ -1112,7 +1148,27 @@ impl App {
         if let Some(planner) = routes.get(Role::Planner) {
             input.limits.prompt_chars = cc_core::Limits::prompt_chars_for(planner.num_ctx());
             input.limits.read_chars = input.limits.prompt_chars / 2;
+            // A chat is summarised once its earlier turns pass 60 % of the model's context (S028).
+            input.limits.history_chars = history_chars_for(planner.num_ctx());
         }
+        // In a chat, the run starts from its line's history (S028).
+        let chat = match in_chat {
+            Some(after) => {
+                let chat = crate::chat::load(&store)?;
+                if let Some(a) = after
+                    && chat.chat.turn(a).is_none()
+                {
+                    return Err(AppError::Work(cc_catalogue::Entry::new(
+                        "app/no-such-turn",
+                        format!("This project's chat has no turn {a}."),
+                        "Ask after one of the chat's turns, or start a new line.",
+                    )));
+                }
+                input.history = chat.chat.history(after);
+                Some((chat, after))
+            }
+            None => None,
+        };
         // What the question starts from (ADR 0061): every summary, the documents System One chose to
         // read whole (S126), then what search finds for it.
         let whole = self
@@ -1199,6 +1255,18 @@ impl App {
             .into_inner()
             .unwrap_or_else(|p| p.into_inner());
         let drawn = drawn_of(&drawn_files);
+        // The turn kept in the chat, with the run its answer is saved under (S028).
+        let turn = match chat {
+            Some((mut chat, after)) => {
+                let run = run_of(&log);
+                let id = chat.chat.record(after, &run, &outcome);
+                if let Some(t) = chat.chat.turn(id) {
+                    crate::chat::keep(&store, t, &run_id)?;
+                }
+                Some(id)
+            }
+            None => None,
+        };
         let answer = match &outcome {
             Outcome::Delivered {
                 delivery,
@@ -1266,7 +1334,7 @@ impl App {
             }
             _ => None,
         };
-        Ok(Asked { outcome, answer })
+        Ok((Asked { outcome, answer }, turn))
     }
 
     /// A delivered answer of the project, by its run.
@@ -1503,12 +1571,23 @@ fn graph_error(e: cc_graph::GraphError) -> AppError {
 /// The run's handle book, rebuilt from its log: the core is deterministic, so feeding it the logged
 /// results mints the same handles.
 pub fn book_of(log: &RunLog) -> HandleBook {
+    run_of(log).book().clone()
+}
+
+/// The run a log ended as, its book, ledger and summary with it.
+fn run_of(log: &RunLog) -> Run {
     let mut run = Run::start(log.input.clone());
     for turn in &log.turns {
         let _ = run.next();
         run.feed(turn.results.clone());
     }
-    run.book().clone()
+    run
+}
+
+/// The characters of earlier turns a chat holds before it is summarised: 60 % of the answering model's
+/// context, at three characters a token (S028; S122's `assumption`).
+pub(crate) fn history_chars_for(context_tokens: u32) -> u32 {
+    context_tokens.saturating_mul(3).saturating_mul(3) / 5
 }
 
 /// How many spans one cited link or quote is shown by, at most; a node (often a bare name) by one.

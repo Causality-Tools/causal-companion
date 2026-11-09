@@ -53,6 +53,16 @@ describe("the chat thread", () => {
     expect(within(asked).queryByText("answered from the cache")).toBeNull();
   });
 
+  it("shows the step that summarised the chat's earlier turns as a divider, not a step (S028)", () => {
+    const frames: TurnFrame[] = [
+      { kind: "stepStarted", step: 1, words: "Summarising the earlier conversation", role: "summariser", divider: true },
+      { kind: "stepStarted", step: 2, words: "Planning", role: "planner" },
+    ];
+    render(<StepList frames={frames} />);
+    expect(screen.getByRole("separator", { name: "Summarising the earlier conversation" })).toBeTruthy();
+    expect(screen.getByText("Working: Planning")).toBeTruthy();
+  });
+
   it("says once on its step that a model call moved to another host, because its own stopped answering", () => {
     const words = "The model host studio.local:11434 is not answering, so this step ran on qwen3.8:27b at spark.local:11434.";
     const frames: TurnFrame[] = [

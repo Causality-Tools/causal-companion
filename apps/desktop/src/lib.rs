@@ -369,6 +369,20 @@ async fn add_dropped(
     commands::add_dropped(&core, &drops, project, id).await
 }
 
+/// The files of drop `id`, dropped into the composer, made the project's documents on the person's yes
+/// (S028): a line of words for each.
+#[tauri::command]
+#[specta::specta]
+async fn add_dropped_documents(
+    project: String,
+    id: u32,
+    core: tauri::State<'_, core::Core>,
+    pickers: tauri::State<'_, SharedPickers>,
+    drops: tauri::State<'_, Arc<pickers::Drops>>,
+) -> Result<Vec<String>, Failure> {
+    commands::add_dropped_documents(&core, pickers.inner().clone(), &drops, project, id).await
+}
+
 /// A project's Working Document, if it has one.
 #[tauri::command]
 #[specta::specta]
@@ -1071,12 +1085,13 @@ struct SharedEditorSettings(Arc<std::sync::RwLock<EditorSettings>>);
 async fn ask(
     project: String,
     question: String,
+    after: Option<u32>,
     on_frame: Channel<TurnFrame>,
     core: tauri::State<'_, core::Core>,
     asks: tauri::State<'_, Arc<asking::Asks>>,
 ) -> Result<AskResult, Failure> {
     let cancel = asks.start(&project);
-    let answer = asking::ask(&core, project.clone(), question, cancel, move |f| {
+    let answer = asking::ask(&core, project.clone(), question, after, cancel, move |f| {
         let _ = on_frame.send(f);
     })
     .await;
@@ -1089,6 +1104,18 @@ async fn ask(
 #[specta::specta]
 fn cancel_ask(project: String, asks: tauri::State<'_, Arc<asking::Asks>>) -> bool {
     asks.cancel(&project)
+}
+
+/// The project's chat on the line through a turn to its newest, or the newest line: each turn's question,
+/// its answer and its branches (S028).
+#[tauri::command]
+#[specta::specta]
+async fn chat(
+    project: String,
+    through: Option<u32>,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::ChatTurnView>, Failure> {
+    asking::chat(&core, project, through).await
 }
 
 /// The project's last delivered answer, for reopening it.
@@ -1142,6 +1169,10 @@ fn open_data(app: &tauri::AppHandle) -> (core::Core, DataRoot) {
 pub struct FoldersDropped {
     pub id: u32,
     pub names: Vec<String>,
+    /// Where in the window it was dropped, in the window's own pixels, so a view can tell a drop onto
+    /// itself, such as the composer's (S028).
+    pub x: f64,
+    pub y: f64,
 }
 
 /// The person chose Save when the window was closing or the app quitting with unsaved edits: the window
@@ -1222,6 +1253,8 @@ pub fn ipc() -> Builder<tauri::Wry> {
             list_hosts,
             models_offered,
             download_model,
+            chat,
+            add_dropped_documents,
             meaning_behind,
             embed_project,
             add_host,
@@ -1402,13 +1435,22 @@ pub fn run() {
             // A drop from the Finder reaches the core through the shell's own event, with its paths (S161).
             let handle = app.handle().clone();
             if let Some(window) = app.get_webview_window("main") {
+                let scaled = window.clone();
                 window.on_window_event(move |event| match event {
-                    tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. })
-                        if !paths.is_empty() =>
-                    {
+                    tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
+                        paths,
+                        position,
+                    }) if !paths.is_empty() => {
                         let names = paths.iter().map(|p| pickers::name_of(p)).collect();
                         let id = drops.keep(paths.clone());
-                        let _ = FoldersDropped { id, names }.emit(&handle);
+                        let at = position.to_logical::<f64>(scaled.scale_factor().unwrap_or(1.0));
+                        let _ = FoldersDropped {
+                            id,
+                            names,
+                            x: at.x,
+                            y: at.y,
+                        }
+                        .emit(&handle);
                     }
                     // Closing with unsaved edits asks first (S163).
                     tauri::WindowEvent::CloseRequested { api, .. } => {

@@ -80,6 +80,8 @@ pub const MIGRATIONS: Migrations = (
         INSERT INTO answer (run, answer, saved_at) SELECT run, answer, saved_at FROM last_answer;",
         // Claims put into the Working Document, mapped on each save until the editor opens it again (S166).
         working::PENDING_STEP,
+        // The project's chat, its turns with their parents (S028).
+        chat::STEP,
     ],
 );
 
@@ -1267,6 +1269,8 @@ pub fn folder(store: &ProjectStore) -> Result<Option<PathBuf>> {
     folders::working_folder(store)
 }
 
+mod chat;
+pub use chat::ProjectChat;
 pub(crate) mod work;
 /// A drop's words by its key, for the roots that show an extraction report.
 pub use cc_extract::drop_words;

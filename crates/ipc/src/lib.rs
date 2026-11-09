@@ -655,6 +655,10 @@ pub enum TurnFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[specta(optional)]
         host: Option<String>,
+        /// The step that summarised the chat's earlier turns: the step list shows it as a divider (S028).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        divider: Option<bool>,
     },
     #[serde(rename_all = "camelCase")]
     Token { effect: u32, text: String },
@@ -745,6 +749,24 @@ pub struct AskResult {
     pub ending: Ending,
     pub words: String,
     pub answer: Option<AnswerView>,
+    /// The turn the question made in the project's chat (S028).
+    pub turn: u32,
+}
+
+/// One turn of a project's chat on the line the window shows (S028): the question, its answer when it was
+/// delivered, and the turns sharing its parent, itself among them, so the person can move between branches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatTurnView {
+    pub id: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub parent: Option<u32>,
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub answer: Option<AnswerView>,
+    pub siblings: Vec<u32>,
 }
 
 /// One check behind an answer (files opened, sensitivity, internet access, sources) and its result.

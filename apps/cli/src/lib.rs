@@ -96,12 +96,25 @@ enum Action {
         /// The project's name or id.
         project: String,
     },
-    /// Ask a question of a project: the steps as they happen, then the answer with its sources.
+    /// Ask a question of a project: the steps as they happen, then the answer with its sources. Alone, it
+    /// starts afresh and is kept in no chat; with --chat or --after it is a turn of the project's chat,
+    /// shown the line before it (S028).
     Ask {
         /// The project's name or id.
         project: String,
         /// The question.
         question: String,
+        /// Ask it in the project's chat, after its newest turn.
+        #[arg(long)]
+        chat: bool,
+        /// Ask it in the project's chat after this turn: after an earlier one than its line's last, a branch.
+        #[arg(long, value_name = "TURN")]
+        after: Option<u32>,
+    },
+    /// List a project's chat: each turn, with the turn it follows (S028).
+    Chat {
+        /// The project's name or id.
+        project: String,
     },
     /// List a response document's slots: where a buyer's form or your own template wants an answer,
     /// before anything is written (S147).
@@ -989,6 +1002,17 @@ enum Line {
     ReadAgain {
         words: String,
     },
+    /// The turn a question made in the project's chat, and the turn it follows (S028).
+    ChatTurn {
+        turn: u32,
+        after: Option<u32>,
+    },
+    /// One turn of a project's chat, as `harness chat` lists it.
+    ChatListed {
+        turn: u32,
+        after: Option<u32>,
+        question: String,
+    },
     CodexWritten {
         source_pages: usize,
         extraction_pages: usize,
@@ -1607,6 +1631,18 @@ impl Line {
             Line::ExtractStopped { words }
             | Line::LeftOutOfGraph { words }
             | Line::ReadAgain { words } => words.clone(),
+            Line::ChatTurn { turn, after } => match after {
+                Some(a) => format!("Kept as turn {turn} of the chat, after turn {a}."),
+                None => format!("Kept as turn {turn} of the chat, the first of its line."),
+            },
+            Line::ChatListed {
+                turn,
+                after,
+                question,
+            } => match after {
+                Some(a) => format!("{turn}. (after {a}) {question}"),
+                None => format!("{turn}. {question}"),
+            },
             Line::Summaries { words } | Line::Gate { words } => words.clone(),
             Line::SummaryFailed { path, why } => {
                 format!("  {path}: not summarised ({why}); it is tried again next time.")
@@ -3083,15 +3119,36 @@ fn perform(
                 say(Line::CacheLifeSet { days: *days });
             }
         },
-        Action::Ask { project, question } => {
+        Action::Ask {
+            project,
+            question,
+            chat,
+            after,
+        } => {
             let p = find(&app, project)?;
             say(Line::Asking {
                 project: p.name.clone(),
                 question: question.clone(),
             });
-            let code = ask(&app, &p, question, args.json && args.tokens, say)?;
+            // In the chat: after the turn named, or its newest with --chat (S028).
+            let in_chat = match (after, chat) {
+                (Some(a), _) => Some(Some(*a)),
+                (None, true) => Some(app.chat(&p)?.latest()),
+                (None, false) => None,
+            };
+            let code = ask(&app, &p, question, in_chat, args.json && args.tokens, say)?;
             said_cache(&app, say);
             return Ok(code);
+        }
+        Action::Chat { project } => {
+            let p = find(&app, project)?;
+            for t in &app.chat(&p)?.chat.turns {
+                say(Line::ChatListed {
+                    turn: t.id,
+                    after: t.parent,
+                    question: t.turn.task.clone(),
+                });
+            }
         }
         Action::Eval {
             project,
@@ -3171,11 +3228,13 @@ fn perform(
     Ok(EXIT_OK)
 }
 
-/// Asks, printing the step list as it streams, then the answer or why there is none.
+/// Asks, printing the step list as it streams, then the answer or why there is none. With `in_chat`, the
+/// question is a turn of the project's chat after the turn it names (none for a new line).
 fn ask(
     app: &App,
     p: &ProjectEntry,
     question: &str,
+    in_chat: Option<Option<u32>>,
     tokens: bool,
     say: &mut dyn FnMut(Line),
 ) -> Result<u8, HarnessError> {
@@ -3191,15 +3250,21 @@ fn ask(
     // The host wants a frame sink it can send across threads; the printing stays on this one.
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Frame>();
     let cancel = cc_host::Cancel::new();
-    let asking = app.ask(
-        p,
-        question,
-        &routes,
-        move |f| {
-            let _ = tx.send(f);
-        },
-        &cancel,
-    );
+    let frames = move |f| {
+        let _ = tx.send(f);
+    };
+    let asking = async {
+        match in_chat {
+            Some(after) => app
+                .ask_in_chat(p, question, &routes, after, frames, &cancel)
+                .await
+                .map(|(asked, turn)| (asked, Some((turn, after)))),
+            None => app
+                .ask(p, question, &routes, frames, &cancel)
+                .await
+                .map(|asked| (asked, None)),
+        }
+    };
     let printing = async {
         while let Some(frame) = rx.recv().await {
             if !tokens && matches!(frame, Frame::Token { .. }) {
@@ -3213,9 +3278,12 @@ fn ask(
         }
     };
     let (asked, ()) = rt.block_on(futures_util::future::join(asking, printing));
-    let asked = asked?;
+    let (asked, turn) = asked?;
     if let Some(answer) = asked.answer {
         say(Line::Answer { answer });
+    }
+    if let Some((turn, after)) = turn {
+        say(Line::ChatTurn { turn, after });
     }
     Ok(match asked.outcome {
         Outcome::Delivered { .. } => EXIT_OK,

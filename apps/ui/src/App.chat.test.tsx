@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnswerView_Serialize, AskResult_Serialize, Failure, JobFrame, ProjectSummary_Serialize, TurnFrame } from "./bindings";
 
@@ -49,6 +49,7 @@ vi.mock("./bindings", () => ({
     setSharing: vi.fn(),
     mapProject: vi.fn(),
     meaningBehind: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
+    chat: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     embedProject: vi.fn(),
     cancelJob: vi.fn(),
     startCount: vi.fn(),
@@ -148,7 +149,7 @@ describe("asking in the window", () => {
   it("streams the turn's steps, then delivers the answer with its numbered, titled sources", async () => {
     const settle = held();
     const { chat, form } = await chooseAndAsk();
-    expect(commands.ask).toHaveBeenCalledWith("p1", question, expect.anything());
+    expect(commands.ask).toHaveBeenCalledWith("p1", question, null, expect.anything());
     expect(within(chat).getByText(question)).toBeTruthy();
     expect(within(form).getByRole("button", { name: "Ask" })).toHaveProperty("disabled", true);
     send({ kind: "stepStarted", step: 1, words: "Reading 2 documents in full", role: "part reader", model: "qwen3.8:27b", host: "studio.local:31434" });
@@ -159,7 +160,7 @@ describe("asking in the window", () => {
     expect(within(chat).queryByText(/The minutes of 14 March/)).toBeNull();
     send({ kind: "verified", verification: answer.verification });
     send({ kind: "outcome", ending: "delivered", words: "answered with 2 sources" });
-    await settle({ status: "ok", data: { ending: "delivered", words: "Answered.", answer } });
+    await settle({ status: "ok", data: { turn: 1, ending: "delivered", words: "Answered.", answer } });
 
     const delivered = within(chat).getByRole("region", { name: "Answer" });
     expect(within(delivered).getByText(/The Director decided to move the opening\./)).toBeTruthy();
@@ -179,7 +180,7 @@ describe("asking in the window", () => {
     fireEvent.click(within(form).getByRole("button", { name: "Stop" }));
     expect(commands.cancelAsk).toHaveBeenCalledWith("p1");
     send({ kind: "outcome", ending: "stopped", words: "Stopped, with what was done so far kept." });
-    await settle({ status: "ok", data: { ending: "stopped", words: "Stopped, with what was done so far kept.", answer: null } });
+    await settle({ status: "ok", data: { turn: 2, ending: "stopped", words: "Stopped, with what was done so far kept.", answer: null } });
     const turn = within(chat).getByRole("article", { name: `Turn: ${question}` });
     expect(within(turn).getByRole("status").textContent).toBe("Stopped, with what was done so far kept.");
     expect(within(chat).getByText("1 step · Stopped")).toBeTruthy();
@@ -191,7 +192,7 @@ describe("asking in the window", () => {
     const settle = held();
     const { chat } = await chooseAndAsk();
     const words = "Stopped: web_search needs your approval, and nobody was there to give it. Run the task where you can approve it.";
-    await settle({ status: "ok", data: { ending: "needsApproval", words, answer: null } });
+    await settle({ status: "ok", data: { turn: 3, ending: "needsApproval", words, answer: null } });
     expect(within(within(chat).getByRole("article", { name: `Turn: ${question}` })).getByRole("status").textContent).toBe(words);
   });
 
@@ -211,7 +212,8 @@ describe("asking in the window", () => {
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
     const chat = screen.getByRole("complementary", { name: "Companion" });
-    expect(commands.lastAnswer).toHaveBeenCalledWith("p1");
+    await waitFor(() => expect(commands.lastAnswer).toHaveBeenCalledWith("p1"));
+    expect(commands.chat).toHaveBeenCalledWith("p1", null);
     expect(await within(chat).findByText("Your last question")).toBeTruthy();
     expect(within(chat).getByRole("region", { name: "Answer" }).textContent).toContain("Cover for the loaned works was not confirmed in time.");
   });
@@ -219,7 +221,7 @@ describe("asking in the window", () => {
   it("remembers this session's question when the project is chosen again", async () => {
     const settle = held();
     await chooseAndAsk();
-    await settle({ status: "ok", data: { ending: "delivered", words: "Answered.", answer } });
+    await settle({ status: "ok", data: { turn: 4, ending: "delivered", words: "Answered.", answer } });
     vi.mocked(commands.listProjects).mockResolvedValue({
       status: "ok",
       data: [demo, { id: "p2", name: "Other", folder: null, documents: 0, mapped: false, private: false }],

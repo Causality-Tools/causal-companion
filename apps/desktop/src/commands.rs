@@ -2335,3 +2335,56 @@ pub async fn embed_project(
     })
     .await
 }
+
+// ---- S028 a file dropped into the composer becomes one of the project's documents ----
+
+/// Each file of drop `id`, dropped into the composer: copied into the project's Working Folder on the
+/// person's yes, then read so the next question can cite it. A line of words for each: what became of it,
+/// or why not; a file the person said no to is left out.
+pub async fn add_dropped_documents(
+    core: &Core,
+    pickers: Arc<dyn crate::pickers::Pickers>,
+    drops: &crate::pickers::Drops,
+    project: String,
+    id: u32,
+) -> Result<Vec<String>, Failure> {
+    let paths = drops.take(id).ok_or_else(|| fail(CommandError::DropGone))?;
+    let name = core
+        .call({
+            let project = project.clone();
+            move |app, _| Ok(entry_of(app, &project)?.name)
+        })
+        .await?;
+    let mut said = Vec::new();
+    for path in paths {
+        if !path.is_dir() {
+            let words = format!(
+                "Copy {} into {name}'s Working Folder, so it is one of its documents? The original is left as it is.",
+                crate::pickers::name_of(&path)
+            );
+            let yes = dialog(pickers.clone(), move |p| {
+                p.ask(
+                    "Make it one of the project's documents?",
+                    &words,
+                    "Copy it in",
+                )
+            })
+            .await?;
+            if !yes {
+                continue;
+            }
+        }
+        let project = project.clone();
+        let line = core
+            .call(move |app, _| {
+                let entry = entry_of(app, &project)?;
+                Ok(match app.add_document(&entry, &path) {
+                    Ok(words) => words,
+                    Err(e) => fail(e).message,
+                })
+            })
+            .await?;
+        said.push(line);
+    }
+    Ok(said)
+}

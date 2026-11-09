@@ -9,6 +9,7 @@ export type StepListProps = {
 
 type Row =
   | { kind: "step"; key: string; words: string; who: string; tokens: number; cached: boolean; moved?: string }
+  | { kind: "divider"; key: string; words: string }
   | { kind: "tool"; key: string; name: string; summary: string }
   | { kind: "approval"; key: string; effect: number; words: string }
   | { kind: "verified"; key: string; verification: VerificationView }
@@ -37,7 +38,9 @@ function rows(frames: TurnFrame[]): Row[] {
   frames.forEach((f, i) => {
     const key = String(i);
     const last = out[out.length - 1];
-    if (f.kind === "stepStarted")
+    // The step that summarised the chat's earlier turns is a divider, not a step of its own (S028).
+    if (f.kind === "stepStarted" && f.divider) out.push({ kind: "divider", key, words: f.words });
+    else if (f.kind === "stepStarted")
       out.push({ kind: "step", key, words: f.words, who: who(f.role, f.model, f.host), tokens: 0, cached: false });
     else if (f.kind === "token" && last?.kind === "step") out[out.length - 1] = { ...last, tokens: last.tokens + 1 };
     else if (f.kind === "token") out.push({ kind: "step", key, words: "Writing", who: "", tokens: 1, cached: false });
@@ -100,6 +103,12 @@ export function StepList({ frames, onApprove, onDeny }: StepListProps) {
               </li>
             );
           }
+          if (r.kind === "divider")
+            return (
+              <li key={r.key} className="step-divider" role="separator" aria-label={r.words}>
+                {r.words}
+              </li>
+            );
           if (r.kind === "tool")
             return (
               <li key={r.key} className="step tool">
