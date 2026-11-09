@@ -23,7 +23,7 @@ macOS for now; Linux and then Windows come later.
 | --- | --- | --- |
 | Rust, through rustup | Everything is Rust. The repo pins its toolchain (`rust-toolchain.toml`), and rustup installs it on the first `cargo` command | [rustup.rs](https://rustup.rs) |
 | Xcode Command Line Tools | The Tauri app's native build | `xcode-select --install` |
-| Node.js 22.12 or newer | The window's build tools (Vite, TypeScript, Vitest) | [nodejs.org](https://nodejs.org) |
+| Node.js 22.12 or newer | The window's build tools (Vite, TypeScript, Vitest), and the Word editor's build from our fork | [nodejs.org](https://nodejs.org) |
 | Tauri's command, 2.12 | Builds and runs the window | `cargo install tauri-cli --version "^2.12" --locked` |
 | cargo-deny and cargo-vet | Only for the gate's supply-chain step | `cargo install --locked cargo-deny cargo-vet` |
 | A model server with a chat model | Every answer comes from a model you run: on this computer or on a machine on your network | [Ollama](https://ollama.com), then `ollama pull <model>`; or SGLang or vLLM, started with the model |
@@ -48,8 +48,12 @@ app, on this computer's CPU. `harness model list` shows it with its size and lic
 Then, once, from the repo's folder:
 
 ```sh
-npm run setup        # installs the window's packages into apps/ui
+git submodule update --init   # the Word editor's source, our fork of eigenpal's open core (third_party/eigenpal-base)
+npm run setup                 # builds the Word editor from it with Node, then installs the window's packages into apps/ui
 ```
+
+Run `npm run setup` again after the fork changes. The editor is built with Node and npm alone; its packages never
+come from npm's registry, and the gate builds it again to check it is the one the window installed.
 
 ## Start the app
 

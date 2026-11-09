@@ -5,7 +5,7 @@
   "license": "Apache-2.0",
   "description": "Start-up scripts only: the code is Rust, and the window's own package is apps/ui. See README.md.",
   "scripts": {
-    "setup": "npm ci --prefix apps/ui",
+    "setup": "node scripts/editor-build.mjs && npm ci --prefix apps/ui",
     "dev": "cd apps/desktop && cargo tauri dev",
     "dev:scratch": "node scripts/scratch.mjs window",
     "harness": "cargo run -q -p cc-cli --",

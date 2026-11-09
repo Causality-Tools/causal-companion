@@ -95,6 +95,10 @@ fn gate(root: &Path) -> Result<(), String> {
     })?;
     let ui = root.join("apps/ui");
     if ui.join("package.json").exists() {
+        // The Word editor from our fork, built again and checked against what the window installed (ADR 0087).
+        step("the Word editor built from our fork", || {
+            run(root, "node", &["scripts/editor-build.mjs", "--check"], true)
+        })?;
         if !ui.join("node_modules").exists() {
             return Err("apps/ui has no node_modules: run `npm ci` in apps/ui first".into());
         }

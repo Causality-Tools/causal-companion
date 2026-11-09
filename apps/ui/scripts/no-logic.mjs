@@ -21,8 +21,9 @@ const ALLOWED_IMPORTS = [/^\.\.?\//, /^react$/, /^react\/jsx-runtime$/, /^react-
 const VETTED_IMPORTS = [
   /^d3-force$/, // the 2D graph's layout (ADR 0051, Graph Bloom); ISC, with d3-dispatch, d3-quadtree, d3-timer
   /^react-force-graph-3d$/, // the 3D toggle (ADR 0051 names it); MIT, bringing three.js; its HTML tooltips stay off
-  // The Word editor (ADR 0079, spike S4): eigenpal's open core, Apache-2.0, pinned, with ProseMirror and HarfBuzz;
-  // its fonts are handed over by the core, never fetched. Its Pro packages are refused below.
+  // The Word editor (ADR 0079, ADR 0087, spike S4): our own fork of eigenpal's open core, Apache-2.0, built from
+  // source in third_party/eigenpal-base, with ProseMirror and HarfBuzz; its fonts are handed over by the core, never
+  // fetched. Its Pro packages are refused below.
   /^@docx-editor\.dev\/(core|react|fonts)(\/(styles\/editor\.css|styles\.css|layout|editor))?$/,
 ];
 // Never in the window, wherever it is imported (the spike's page included): eigenpal's Pro packages, under an
@@ -31,8 +32,10 @@ const REFUSED_PACKAGES = [
   [/^@docx-editor\.dev\/(pro|editor-api|docx-to-pdf|telemetry)(\/|$)/, "is eigenpal's Pro package, never used (ADR 0079)"],
   [/^@docx-editor\.dev\/fonts\/google$/, "fetches fonts from Google: the window's fonts are bundled"],
 ];
-// eigenpal's open core is pinned to an exact version, upgraded only after a check (Supply chain).
-const PINNED = /^@docx-editor\.dev\//;
+// The editor's packages come only from our fork's build (ADR 0087, S175), never from npm's registry: each is a
+// tarball packed in third_party/eigenpal-base, which the lockfile pins by its integrity.
+const OURS = /^@docx-editor\.dev\//;
+const FORK_PACKS = "file:../../third_party/eigenpal-base/packs/";
 
 function files(dir) {
   return readdirSync(dir).flatMap((n) => {
@@ -58,13 +61,16 @@ for (const dir of ["src", "spike"]) {
 const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
 for (const [name, version] of Object.entries({ ...pkg.dependencies, ...pkg.devDependencies })) {
   if (REFUSED_PACKAGES.some(([re]) => re.test(name))) problems.push(`package.json: ${name} is refused`);
-  if (PINNED.test(name) && !/^\d+\.\d+\.\d+$/.test(version))
-    problems.push(`package.json: ${name} is "${version}"; it is pinned to an exact version`);
+  if (OURS.test(name) && !(version.startsWith(FORK_PACKS) && version.endsWith(".tgz")))
+    problems.push(`package.json: ${name} is "${version}"; it comes only from our fork's build (${FORK_PACKS})`);
 }
 const lock = JSON.parse(readFileSync(join(ROOT, "package-lock.json"), "utf8"));
 for (const path of Object.keys(lock.packages ?? {})) {
   const name = path.replace(/^.*node_modules\//, "");
   if (REFUSED_PACKAGES.some(([re]) => re.test(name))) problems.push(`package-lock.json: ${name} is refused`);
+  const entry = lock.packages[path];
+  if (OURS.test(name) && !entry.link && !(entry.resolved ?? "").startsWith(FORK_PACKS))
+    problems.push(`package-lock.json: ${name} resolves to ${entry.resolved ?? "nothing"}, not our fork's build`);
 }
 
 for (const f of files(SRC)) {

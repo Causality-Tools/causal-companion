@@ -1,0 +1,4 @@
+[submodule "third_party/eigenpal-base"]
+	path = third_party/eigenpal-base
+	url = https://github.com/NoWayJA/eigenpal-base.git
+	branch = causal

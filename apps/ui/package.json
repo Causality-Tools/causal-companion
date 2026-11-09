@@ -10,9 +10,10 @@
     "check": "tsc --noEmit && node scripts/no-logic.mjs && vitest run"
   },
   "dependencies": {
-    "@docx-editor.dev/core": "2.35.0",
-    "@docx-editor.dev/fonts": "2.35.0",
-    "@docx-editor.dev/react": "2.35.0",
+    "@docx-editor.dev/core": "file:../../third_party/eigenpal-base/packs/docx-editor.dev-core-2.36.0.tgz",
+    "@docx-editor.dev/fonts": "file:../../third_party/eigenpal-base/packs/docx-editor.dev-fonts-2.36.0.tgz",
+    "@docx-editor.dev/i18n": "file:../../third_party/eigenpal-base/packs/docx-editor.dev-i18n-2.36.0.tgz",
+    "@docx-editor.dev/react": "file:../../third_party/eigenpal-base/packs/docx-editor.dev-react-2.36.0.tgz",
     "@tauri-apps/api": "^2.12.4",
     "d3-force": "^3.0.1",
     "react": "^19.3.1",
@@ -29,5 +30,9 @@
     "typescript": "^7.0.2",
     "vite": "^8.3.5",
     "vitest": "^5.1.0"
+  },
+  "overrides": {
+    "@docx-editor.dev/core": "$@docx-editor.dev/core",
+    "@docx-editor.dev/i18n": "$@docx-editor.dev/i18n"
   }
 }
