@@ -3418,3 +3418,67 @@ fn an_extractions_expected_time_comes_from_the_hosts_measured_speed() {
         None
     );
 }
+
+/// S038: System One scores every cited fact first; one it scores under its line is not stated, and the
+/// checker role is never asked to judge it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_fact_system_one_doubts_is_marked_without_the_checkers_judgement() {
+    let t = TempDir::new("app-support-s1").expect("temp");
+    let (app, stub) = checker_app(&t).await;
+    let s1 = system_one_host(
+        "pplx-decider-flash:4b",
+        serde_json::json!({"states": {"type": "noul", "noul": 0.05}}),
+    )
+    .await;
+    app.add_host(&s1.url(), true, |_| {})
+        .await
+        .expect("System One host");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    assert!(routes.system_one().is_some());
+    let text_of = |_: &str| Some("A is 15. B is 17.".chars().collect::<Vec<char>>());
+    let mut report = two_claims();
+    report.claims.truncate(1);
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":1,"facts":["A is 15."]}]}"#,
+    ));
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":1,"text":"A is 15.","withdraw":false}]}"#,
+    ));
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":1,"facts":["A is 15."]}]}"#,
+    ));
+    crate::support::check_answer(
+        &mut report,
+        crate::support::Checkers::from_routes(&routes, "p"),
+        &text_of,
+        &|_| Vec::new(),
+    )
+    .await
+    .expect("checked");
+    assert!(
+        s1.requests().iter().any(|r| r.path == "/v1/systemone"),
+        "System One scored it"
+    );
+    let judged = stub
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/api/chat")
+        .filter(|r| {
+            r.json()["messages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain(std::iter::once(&r.json()["system"]))
+                .any(|m| {
+                    m.to_string()
+                        .contains("You check whether passages state a fact")
+                })
+        })
+        .count();
+    assert_eq!(judged, 0, "the checker never judged it");
+    let s = report.support.expect("ran");
+    assert_eq!((s.stated, s.marked), (0, 1));
+}
