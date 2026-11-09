@@ -4,17 +4,20 @@
 //   node scripts/editor-build.mjs           build third_party/eigenpal-base into its packs/ (npm run setup does this)
 //   node scripts/editor-build.mjs --check   build it again and check each pack is the one the window's lockfile
 //                                           installed, byte for byte (the gate does this)
+//   node scripts/editor-build.mjs --take    build it and take the new packs into the window: its lockfile's four
+//                                           entries and node_modules (npm run editor:take, after the fork changes)
 //
 // The fork is a git submodule; its build is deterministic, so the lockfile's integrity for each package pins our
 // build, and a check that fails means the source, its lockfile or the build changed.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
 const fork = join(root, "third_party/eigenpal-base");
 const check = process.argv.includes("--check");
+const take = process.argv.includes("--take");
 const npm = process.platform === "win32" ? "npm.cmd" : "npm";
 
 function fail(why) {
@@ -34,6 +37,8 @@ function run(args, what) {
 }
 run(["ci", "--ignore-scripts", "--no-audit", "--no-fund"], "npm ci");
 run(["run", "build"], "the build");
+// Our own tests of what the fork changes (its causal-tests), with Node alone.
+if (check) run(["test"], "the fork's tests");
 
 if (check) {
   const lock = JSON.parse(readFileSync(join(root, "apps/ui/package-lock.json"), "utf8"));
@@ -47,8 +52,22 @@ if (check) {
     if (integrity !== entry.integrity)
       fail(
         `${path.replace(/^.*node_modules\//, "")}: our build of ${file} is not the one apps/ui installed ` +
-          `(run \`npm run setup\` after changing the fork, so the window's lockfile takes the new build)`,
+          `(run \`npm run editor:take\` after changing the fork, so the window takes the new build)`,
       );
   }
   console.log(`editor-build: ${ours.length} packages built from the fork, each the one the window installed`);
+}
+
+if (take) {
+  // npm keeps a file: tarball it has installed while its path is unchanged, so the four entries go first.
+  const ui = join(root, "apps/ui");
+  const lockPath = join(ui, "package-lock.json");
+  const lock = JSON.parse(readFileSync(lockPath, "utf8"));
+  for (const path of Object.keys(lock.packages ?? {}))
+    if (/node_modules\/@docx-editor\.dev\/[^/]+$/.test(path)) delete lock.packages[path];
+  writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
+  rmSync(join(ui, "node_modules/@docx-editor.dev"), { recursive: true, force: true });
+  const r = spawnSync(npm, ["install", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: ui, stdio: "inherit" });
+  if (r.status !== 0) fail("npm install in apps/ui failed");
+  console.log("editor-build: the window took the new build; run the gate");
 }

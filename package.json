@@ -15,7 +15,8 @@
     "demo:eval": "node scripts/scratch.mjs harness eval Demo --key samples/demo-folder.key.md --runs 3",
     "gate": "cargo xtask gate",
     "ui:check": "npm run check --prefix apps/ui",
-    "bindings": "UPDATE_BINDINGS=1 cargo test -q -p causal-companion bindings_are_current"
+    "bindings": "UPDATE_BINDINGS=1 cargo test -q -p causal-companion bindings_are_current",
+    "editor:take": "node scripts/editor-build.mjs --take"
   },
   "engines": {
     "node": ">=22.12.0"

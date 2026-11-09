@@ -629,6 +629,46 @@ const ALL: Probe[] = [
       }
     },
   },
+  {
+    // S176, on our fork: the paste and the hidden anchors in one history group, one Undo and one Redo.
+    name: "grouped-hidden",
+    file: 0,
+    run: async (log) => {
+      const ed = log.ed as Any;
+      const before = log.paragraphs().map((p) => p.text).join("\n");
+      log.caretAt("caret at end of the Normal paragraph", NORMAL, "end");
+      log.run("focus away", focusAway);
+      const g = ed.beginHistoryGroup();
+      const c0 = log.changes.length;
+      log.exec("paste with the group", { type: "paste", text: ANSWER }, { historyGroup: g });
+      const created = new Set(log.changes.slice(c0).flatMap((c) => c.created ?? []));
+      CLAIMS.forEach((c, i) => {
+        const m = log.match(c, created);
+        ed.selectMatch(m);
+        log.exec(`insertBookmark _cc_${i + 1} hidden, with the group`, { type: "insertBookmark", name: `_cc_${i + 1}`, hidden: true }, { historyGroup: g });
+      });
+      g.end();
+      const after = log.paragraphs().map((p) => p.text).join("\n");
+      log.state("after the grouped insertion");
+      log.exec("one undo", { type: "undo" });
+      log.run("back as before, anchors gone", () => log.paragraphs().map((p) => p.text).join("\n") === before && (ed.query({ type: "bookmarks" }) ?? []).length === 0);
+      log.exec("one redo", { type: "redo" });
+      log.run("answer and anchors back", () => ({ text: log.paragraphs().map((p) => p.text).join("\n") === after, bookmarks: (ed.query({ type: "bookmarks" }) ?? []).map((b: Any) => `${b.name}${b.hidden ? " (hidden)" : ""}`) }));
+    },
+  },
+  {
+    name: "long-claims-whole",
+    file: 1,
+    run: async (log) => {
+      const ed = log.ed as Any;
+      const found = [1, 2, 3, 4, 5, 6, 7].map((n) => {
+        ed.exec({ type: "goToBookmark", name: `_cc_${n}` });
+        const text = ed.query({ type: "selectedText" }) as string;
+        return { n, len: text.length, whole: (ed.findMatches(text, { matchCase: true }) ?? []).length };
+      });
+      log.run("each claim found by its whole text", () => found);
+    },
+  },
 ];
 
 // The probes this run takes: CC_SPIKE_PAGE=caret.html runs every probe; caret.html?only=<name> runs one.
