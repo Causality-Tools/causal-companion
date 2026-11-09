@@ -136,3 +136,63 @@ fn couldnt(path: &std::path::Path, e: &std::io::Error) -> AppError {
         "Check the Working Folder can be written to, then create the document again.",
     ))
 }
+
+/// Where an updated document goes (S087): a new version beside the original by default (class b); the
+/// original itself only on the person's yes in the native dialog (class c), which the caller has asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateInto {
+    NewVersion,
+    /// The person said yes to writing into the original.
+    Original,
+}
+
+impl App {
+    /// Replaces one paragraph of a Word file as a tracked deletion and insertion by the agent, now, with a
+    /// comment giving why; the other side's tracked changes and comments are kept, none accepted or
+    /// rejected. Written as `<name> (agent).docx` beside the original (a name not taken), or into the
+    /// original with [`UpdateInto::Original`]. Gives where it was written.
+    pub fn update_document(
+        &self,
+        path: &std::path::Path,
+        target: &cc_office::ParagraphTarget,
+        text: &str,
+        why: &str,
+        into: UpdateInto,
+    ) -> Result<PathBuf> {
+        let bytes = std::fs::read(path).map_err(|_| AppError::DocumentGone(path.to_path_buf()))?;
+        let explanation = (!why.trim().is_empty()).then(|| cc_office::Explanation {
+            why: why.trim().to_string(),
+            sources: Vec::new(),
+        });
+        let revised = cc_office::replace_paragraph_tracked(
+            &bytes,
+            target,
+            text,
+            &cc_office::Revision::agent(crate::utc_now_iso()),
+            explanation.as_ref(),
+        )
+        .map_err(|e| AppError::Work(e.entry()))?;
+        let to = match into {
+            UpdateInto::Original => path.to_path_buf(),
+            UpdateInto::NewVersion => {
+                let dir = path.parent().unwrap_or(std::path::Path::new("."));
+                let stem = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "document".into());
+                (1..)
+                    .map(|n| {
+                        dir.join(if n == 1 {
+                            format!("{stem} (agent).docx")
+                        } else {
+                            format!("{stem} (agent {n}).docx")
+                        })
+                    })
+                    .find(|p| !p.exists())
+                    .unwrap_or_else(|| dir.join(format!("{stem} (agent).docx")))
+            }
+        };
+        std::fs::write(&to, &revised).map_err(|e| couldnt(&to, &e))?;
+        Ok(to)
+    }
+}

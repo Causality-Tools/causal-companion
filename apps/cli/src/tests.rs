@@ -2138,3 +2138,43 @@ fn a_moved_step_says_where_it_ran() {
     };
     assert_eq!(frame_words(&frame, None), format!("  {words}"));
 }
+
+/// S087: `harness revise` writes the agent's tracked change beside the Word file, saying where.
+#[test]
+fn revise_writes_a_tracked_change_beside_the_file() {
+    let (t, kc, _) = fixture("revise");
+    let work = t.0.join("work");
+    std::fs::create_dir_all(&work).expect("work");
+    let file = work.join("contract.docx");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../samples/docx/editor-spike/structured-marked.docx"),
+        &file,
+    )
+    .expect("copy");
+    let path = file.display().to_string();
+    let r = harness(
+        &[
+            "revise",
+            &path,
+            "--paragraph",
+            "2",
+            "--text",
+            "The supplier delivers in May.",
+            "--why",
+            "The plan moved it.",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let beside = work.join("contract (agent).docx");
+    assert!(beside.exists());
+    assert_eq!(
+        r.out,
+        format!(
+            "Paragraph 2 replaced as a tracked change by Causal Companion, its other changes and comments kept: written to {}.\n",
+            beside.display()
+        )
+    );
+}

@@ -3613,3 +3613,88 @@ fn an_answer_is_written_as_word_into_the_outputs_folder_with_its_casebook_page()
         page.body_md
     );
 }
+
+/// S087: a paragraph replaced as the agent's tracked change, with a comment saying why, written beside the
+/// original as `<name> (agent).docx`, the other side's changes and comments kept; into the original only when
+/// the person said yes.
+#[test]
+fn an_update_is_a_new_version_beside_the_original_unless_the_person_says_otherwise() {
+    let t = TempDir::new("app-update").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let original = t.path().join("contract.docx");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../samples/docx/editor-spike/structured-marked.docx"),
+        &original,
+    )
+    .expect("copy");
+    let before = std::fs::read(&original).expect("bytes");
+    let theirs = cc_office::read_markup(&before).expect("markup").items;
+    let target = cc_office::ParagraphTarget::Index(1);
+    let to = app
+        .update_document(
+            &original,
+            &target,
+            "The supplier delivers in May.",
+            "The plan moved the date.",
+            crate::UpdateInto::NewVersion,
+        )
+        .expect("updated");
+    assert_eq!(to, t.path().join("contract (agent).docx"));
+    assert_eq!(
+        std::fs::read(&original).expect("bytes"),
+        before,
+        "the original is untouched"
+    );
+    let items = cc_office::read_markup(&std::fs::read(&to).expect("bytes"))
+        .expect("markup")
+        .items;
+    for i in &theirs {
+        assert!(
+            items
+                .iter()
+                .any(|x| x.kind == i.kind && x.author == i.author && x.text == i.text),
+            "kept: {i:?}"
+        );
+    }
+    let ours: Vec<&cc_office::MarkupItem> = items
+        .iter()
+        .filter(|i| i.author.as_deref() == Some("Causal Companion"))
+        .collect();
+    assert!(
+        ours.iter()
+            .any(|i| i.kind == cc_office::MarkupKind::Insertion
+                && i.text.contains("The supplier delivers in May."))
+    );
+    assert!(
+        ours.iter().any(|i| i.kind == cc_office::MarkupKind::Comment
+            && i.text.contains("The plan moved the date."))
+    );
+    let again = app
+        .update_document(
+            &original,
+            &target,
+            "Again.",
+            "",
+            crate::UpdateInto::NewVersion,
+        )
+        .expect("again");
+    assert_eq!(again, t.path().join("contract (agent 2).docx"));
+    let into = app
+        .update_document(
+            &original,
+            &target,
+            "Into it.",
+            "",
+            crate::UpdateInto::Original,
+        )
+        .expect("into");
+    assert_eq!(into, original);
+    assert_ne!(std::fs::read(&original).expect("bytes"), before);
+}

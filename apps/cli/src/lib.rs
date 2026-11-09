@@ -157,6 +157,24 @@ enum Action {
         #[arg(long, value_name = "FILE")]
         template: Option<PathBuf>,
     },
+    /// Replace a paragraph of a Word file as the agent's tracked change, with a comment saying why: written
+    /// as `<name> (agent).docx` beside it, or with --into-original into the file itself (S087).
+    Revise {
+        /// The Word file.
+        file: PathBuf,
+        /// The paragraph to replace, counting from 1 in reading order, tables included.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        paragraph: u32,
+        /// Its new text.
+        #[arg(long)]
+        text: String,
+        /// Why, written as a comment on the change.
+        #[arg(long, default_value = "")]
+        why: String,
+        /// Write into the file itself rather than a new version beside it.
+        #[arg(long)]
+        into_original: bool,
+    },
     /// Ask an answer key's question several times and score each answer against the key.
     #[command(after_help = KEY_HELP)]
     Eval {
@@ -1010,6 +1028,11 @@ enum Line {
     },
     /// An eval asked with the follow-up off (S035).
     FollowUpOff,
+    /// A Word file revised as a tracked change, and where it was written (S087).
+    Revised {
+        paragraph: u32,
+        to: String,
+    },
     /// The turn a question made in the project's chat, and the turn it follows (S028).
     ChatTurn {
         turn: u32,
@@ -1645,6 +1668,9 @@ impl Line {
             Line::ExtractStopped { words }
             | Line::LeftOutOfGraph { words }
             | Line::ReadAgain { words } => words.clone(),
+            Line::Revised { paragraph, to } => format!(
+                "Paragraph {paragraph} replaced as a tracked change by Causal Companion, its other changes and comments kept: written to {to}."
+            ),
             Line::FollowUpOff => {
                 "Each run answers without following up what it finds missing (--follow-up off).".into()
             }
@@ -3158,6 +3184,25 @@ fn perform(
             let code = ask(&app, &p, question, in_chat, args.json && args.tokens, say)?;
             said_cache(&app, say);
             return Ok(code);
+        }
+        Action::Revise {
+            file,
+            paragraph,
+            text,
+            why,
+            into_original,
+        } => {
+            let into = if *into_original {
+                cc_app::UpdateInto::Original
+            } else {
+                cc_app::UpdateInto::NewVersion
+            };
+            let target = cc_office::ParagraphTarget::Index(*paragraph as usize - 1);
+            let to = app.update_document(file, &target, text, why, into)?;
+            say(Line::Revised {
+                paragraph: *paragraph,
+                to: to.display().to_string(),
+            });
         }
         Action::Chat { project } => {
             let p = find(&app, project)?;
