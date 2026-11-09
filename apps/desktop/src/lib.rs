@@ -962,6 +962,18 @@ async fn codex_tree(
     commands::codex_tree(&core, project).await
 }
 
+/// Writes an answer as a Word document into the project's outputs folder, asking first (S086); none on No.
+#[tauri::command]
+#[specta::specta]
+async fn create_document(
+    project: String,
+    run: String,
+    core: tauri::State<'_, core::Core>,
+    pickers: tauri::State<'_, SharedPickers>,
+) -> Result<Option<String>, Failure> {
+    commands::create_document(&core, pickers.inner().clone(), project, run).await
+}
+
 /// How a project's graph was last shown (S060).
 #[tauri::command]
 #[specta::specta]
@@ -1290,6 +1302,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             codex_search,
             graph_view,
             set_graph_view,
+            create_document,
             meaning_behind,
             embed_project,
             add_host,

@@ -1305,6 +1305,8 @@ pub fn folder(store: &ProjectStore) -> Result<Option<PathBuf>> {
 
 mod chat;
 pub use chat::ProjectChat;
+mod outputs;
+pub use outputs::Created;
 pub(crate) mod work;
 /// A drop's words by its key, for the roots that show an extraction report.
 pub use cc_extract::drop_words;

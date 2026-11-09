@@ -26,6 +26,8 @@ export type TurnEvents = {
   onOpenCitation: (citation: CitationView) => void;
   /** Putting an answer into the Working Document, when one is open (S166). */
   insert?: InsertInto;
+  /** Writing an answer as a Word document into the outputs folder (S086). */
+  create?: (answer: AnswerView) => Promise<string | null>;
   onAskAgainInFull: () => void;
   onApprove: (effect: number) => void;
   onDeny: (effect: number) => void;
@@ -93,7 +95,13 @@ export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
       <StepList frames={turn.frames} onApprove={events.onApprove} onDeny={events.onDeny} />
       {turn.answer ? (
         <>
-          <Answer answer={turn.answer} onOpenCitation={events.onOpenCitation} onAskAgainInFull={events.onAskAgainInFull} insert={events.insert} />
+          <Answer
+            answer={turn.answer}
+            onOpenCitation={events.onOpenCitation}
+            onAskAgainInFull={events.onAskAgainInFull}
+            insert={events.insert}
+            create={events.create}
+          />
           <HowMade
             answer={turn.answer}
             frames={turn.frames}
@@ -122,6 +130,8 @@ export type ThreadProps = {
   onDeny: (turn: number, effect: number) => void;
   /** Putting an answer into the Working Document, when one is open (S166). */
   insert?: InsertInto;
+  /** Writing an answer as a Word document into the outputs folder (S086). */
+  create?: (answer: AnswerView) => Promise<string | null>;
   /** Sends a turn's question edited, as a branch; none while a question runs (S028). */
   onEdit?: (turn: number, question: string) => void;
   /** Shows the line through another branch of a turn. */
@@ -137,6 +147,7 @@ export function Thread({
   onApprove,
   onDeny,
   insert,
+  create,
   onEdit,
   onBranch,
 }: ThreadProps) {
@@ -152,6 +163,7 @@ export function Thread({
           onApprove={(e) => onApprove(i, e)}
           onDeny={(e) => onDeny(i, e)}
           insert={insert}
+          create={create}
           onEdit={onEdit ? (q) => onEdit(i, q) : undefined}
           onBranch={onBranch ? (to) => onBranch(i, to) : undefined}
         />

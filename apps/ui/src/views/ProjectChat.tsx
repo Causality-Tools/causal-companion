@@ -150,6 +150,11 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
         onApprove={ignore}
         onDeny={ignore}
         insert={insert}
+        create={(a) =>
+          a.run
+            ? commands.createDocument(project, a.run).then((r) => (r.status === "ok" ? r.data : r.error.message))
+            : Promise.resolve(null)
+        }
         onEdit={running ? undefined : edit}
         onBranch={running ? undefined : branch}
       />

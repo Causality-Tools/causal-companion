@@ -12,6 +12,9 @@ vi.mock("../bindings", () => ({
     ask: vi.fn(),
     lastAnswer: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     cancelAsk: vi.fn(),
+    createDocument: vi.fn(() =>
+      Promise.resolve({ status: "ok", data: "Written to outputs/What are A and B.docx: 2 claims, each anchored to its sources." }),
+    ),
     addDroppedDocuments: vi.fn(() =>
       Promise.resolve({ status: "ok", data: ["notes.md is now one of Demo's documents: ask about it, and the answer can cite it."] }),
     ),
@@ -106,5 +109,29 @@ describe("a project's chat with branches (S028)", () => {
         "notes.md is now one of Demo's documents: ask about it, and the answer can cite it.",
       ),
     ).toBeTruthy();
+  });
+
+  it("writes an answer as a Word document into the outputs folder and says where (S086)", async () => {
+    vi.mocked(commands.chat).mockResolvedValue({
+      status: "ok",
+      data: [
+        {
+          id: 1,
+          question: "What are A and B?",
+          siblings: [1],
+          answer: {
+            run: "ask-1",
+            claims: [],
+            caveats: [],
+            verification: { verified: true, supported: 0, unsupported: 0 },
+          },
+        },
+      ],
+    } as never);
+    chat();
+    await screen.findByText("What are A and B?");
+    await act(async () => fireEvent.click(await screen.findByRole("button", { name: "Create a Word document" })));
+    expect(commands.createDocument).toHaveBeenCalledWith("p1", "ask-1");
+    expect(screen.getByText("Written to outputs/What are A and B.docx: 2 claims, each anchored to its sources.")).toBeTruthy();
   });
 });

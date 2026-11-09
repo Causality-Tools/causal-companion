@@ -3563,3 +3563,53 @@ fn a_question_starts_from_the_graph_around_the_things_it_names() {
         "{words}"
     );
 }
+
+/// S086: an answer written as Word into the Working Folder's outputs folder, each claim anchored, a second
+/// under a name not taken, and its casebook page listing each claim and its sources.
+#[test]
+fn an_answer_is_written_as_word_into_the_outputs_folder_with_its_casebook_page() {
+    let t = TempDir::new("app-outputs").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let folder = t.path().join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    app.new_project("Demo", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    let store = app.open_project(&entry.id).expect("store");
+    crate::work::save_last_answer(&store, &two_claims()).expect("saved");
+    drop(store);
+    let made = app
+        .create_document(&entry, "ask-1", None, "harness 0.1.0")
+        .expect("written");
+    let real = folder.canonicalize().expect("real");
+    assert_eq!(
+        made.path,
+        real.join("outputs").join("What are A and B.docx")
+    );
+    let bytes = std::fs::read(&made.path).expect("the file");
+    assert_eq!(cc_office::read_anchors(&bytes).expect("anchors").len(), 2);
+    assert_eq!(made.drafted.claims, 2);
+    let again = app
+        .create_document(&entry, "ask-1", None, "harness 0.1.0")
+        .expect("again");
+    assert_eq!(
+        again.path,
+        real.join("outputs").join("What are A and B (2).docx")
+    );
+    let store = app.open_project(&entry.id).expect("store");
+    let page = cc_codex::Codex::new(&store)
+        .expect("codex")
+        .page("outputs/ask-1.md")
+        .expect("read")
+        .expect("its casebook page");
+    assert!(
+        page.body_md.contains("- A is 15. (d.md, characters 0–8)"),
+        "{}",
+        page.body_md
+    );
+}

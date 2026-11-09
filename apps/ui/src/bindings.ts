@@ -147,6 +147,8 @@ export const commands = {
 	graphView: (project: string) => typedError<GraphViewChoice, Failure>(__TAURI_INVOKE("graph_view", { project })),
 	/**  Keeps how a project's graph is shown (S060). */
 	setGraphView: (project: string, choice: GraphViewChoice) => typedError<null, Failure>(__TAURI_INVOKE("set_graph_view", { project, choice })),
+	/**  Writes an answer as a Word document into the project's outputs folder, asking first (S086); none on No. */
+	createDocument: (project: string, run: string) => typedError<string | null, Failure>(__TAURI_INVOKE("create_document", { project, run })),
 	/**  What the project's search by meaning cannot reach yet, in words, or none (S019). */
 	meaningBehind: (project: string) => typedError<string | null, Failure>(__TAURI_INVOKE("meaning_behind", { project })),
 	/**

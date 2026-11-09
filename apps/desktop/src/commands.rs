@@ -2484,3 +2484,52 @@ pub async fn set_graph_view(
     })
     .await
 }
+
+// ---- S086 an answer written as Word into the project's outputs folder ----
+
+/// Writes the answer of `run` as a Word document into the project's outputs folder, on the person's yes in
+/// the native dialog (class b); says where it went and what it holds, or nothing on No.
+pub async fn create_document(
+    core: &Core,
+    pickers: Arc<dyn crate::pickers::Pickers>,
+    project: String,
+    run: String,
+) -> Result<Option<String>, Failure> {
+    let name = core
+        .call({
+            let project = project.clone();
+            move |app, _| Ok(entry_of(app, &project)?.name)
+        })
+        .await?;
+    let words = format!(
+        "Write this answer as a Word document in {name}'s outputs folder, each claim anchored to its sources?"
+    );
+    if !dialog(pickers, move |p| {
+        p.ask("Create a Word document?", &words, "Create it")
+    })
+    .await?
+    {
+        return Ok(None);
+    }
+    core.call(move |app, _| {
+        let entry = entry_of(app, &project)?;
+        let made = app
+            .create_document(
+                &entry,
+                &run,
+                None,
+                concat!("Causal Companion ", env!("CARGO_PKG_VERSION")),
+            )
+            .map_err(fail)?;
+        let file = made
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Ok(Some(format!(
+            "Written to outputs/{file}: {} claims, each anchored to its sources.",
+            made.drafted.claims
+        )))
+    })
+    .await
+}

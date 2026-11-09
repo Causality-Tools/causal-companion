@@ -15,14 +15,24 @@ export type AnswerProps = {
   onAskAgainInFull: () => void;
   /** Present when a Working Document is open in the editor. */
   insert?: InsertInto;
+  /** Writes the answer as a Word document into the project's outputs folder (S086); the words say where. */
+  create?: (answer: AnswerView) => Promise<string | null>;
 };
 
 /** The delivery: each claim with its numbered sources, unbacked claims marked, caveats and the verdict. */
-export function Answer({ answer, onOpenCitation, onAskAgainInFull, insert }: AnswerProps) {
+export function Answer({ answer, onOpenCitation, onAskAgainInFull, insert, create }: AnswerProps) {
   const first = firstNumbers(answer.claims);
   const { unsupported, verified } = answer.verification;
   const [said, setSaid] = useState<string | null>(null);
   const [putting, setPutting] = useState(false);
+  const [created, setCreated] = useState<string | null>(null);
+  const write = () => {
+    if (!create) return;
+    setCreated(null);
+    void create(answer)
+      .then((w) => w && setCreated(w))
+      .catch(() => setCreated("The document could not be written."));
+  };
   const put = (mode: "cursor" | "section") => {
     if (!insert) return;
     setPutting(true);
@@ -95,6 +105,18 @@ export function Answer({ answer, onOpenCitation, onAskAgainInFull, insert }: Ans
           {said ? (
             <p role="status" className="put-in-said">
               {said}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+      {create ? (
+        <div className="create-document">
+          <button type="button" onClick={write}>
+            Create a Word document
+          </button>
+          {created ? (
+            <p role="status" className="created-said">
+              {created}
             </p>
           ) : null}
         </div>
