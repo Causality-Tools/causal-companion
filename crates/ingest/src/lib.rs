@@ -13,9 +13,11 @@ mod chunk;
 mod parse;
 mod pdf;
 mod sheet;
+mod vtt;
 
 pub use chunk::{Headings, MAX_CHUNK_CHARS, chunk_text};
 pub use parse::parse_date;
+pub use vtt::Cue;
 
 mod meaning;
 use cc_catalogue::{Catalogued, Entry};
@@ -402,17 +404,19 @@ pub struct PageSpan {
     pub kind: PageKind,
 }
 
-/// What a page is: a numbered page (a PDF's), a workbook's sheet by its name, or a deck's slide.
+/// What a page is: a numbered page (a PDF's), a workbook's sheet by its name, a deck's slide, or a meeting
+/// transcript with its cues' times (S151).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageKind {
     Page,
     Sheet(String),
     Slide,
+    Transcript(Vec<Cue>),
 }
 
 /// Where a span is, as a person cites it: a workbook's cell or cells (`Costs!C14`, `Costs!B3:C4`), else
-/// its sheet (`sheet Costs`); a deck's slide (`slide 4`); a PDF's page (`page 3`). None in a document of
-/// one numbered page.
+/// its sheet (`sheet Costs`); a deck's slide (`slide 4`); a PDF's page (`page 3`); a transcript's moment
+/// (`00:14:32, Sam`). None in a document of one numbered page.
 pub fn place(parsed: &Parsed, start: usize, end: usize) -> Option<String> {
     let page = parsed
         .pages
@@ -424,6 +428,10 @@ pub fn place(parsed: &Parsed, start: usize, end: usize) -> Option<String> {
             return (parsed.pages.len() > 1).then(|| format!("page {}", page.number));
         }
         PageKind::Slide => return Some(format!("slide {}", page.number)),
+        PageKind::Transcript(cues) => {
+            let last = end.saturating_sub(1).max(start);
+            return vtt::place(cues, start - page.start, last.saturating_sub(page.start));
+        }
         PageKind::Sheet(name) => name,
     };
     let text: String = parsed
@@ -582,6 +590,7 @@ fn kind_name(kind: &str) -> &'static str {
         "pptx" => "PowerPoint",
         "html" | "htm" => "web page",
         "eml" => "email",
+        "vtt" => "transcript",
         _ => "text",
     }
 }
@@ -1092,6 +1101,13 @@ fn write_doc(
                                 page["name"] = name.as_str().into();
                             }
                             PageKind::Slide => page["kind"] = "slide".into(),
+                            PageKind::Transcript(cues) => {
+                                page["kind"] = "transcript".into();
+                                page["cues"] = cues
+                                    .iter()
+                                    .map(|c| serde_json::json!([c.at, c.seconds, c.speaker]))
+                                    .collect();
+                            }
                         }
                         page
                     })
@@ -1272,6 +1288,20 @@ pub fn parsed(store: &ProjectStore, doc_id: &str) -> Result<Option<Parsed>> {
             // A sheet stored before pages had kinds has its name alone.
             kind: match (p["kind"].as_str(), p["name"].as_str()) {
                 (Some("slide"), _) => PageKind::Slide,
+                (Some("transcript"), _) => PageKind::Transcript(
+                    p["cues"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|c| {
+                            Some(Cue {
+                                at: usize::try_from(c[0].as_u64()?).ok()?,
+                                seconds: u32::try_from(c[1].as_u64()?).ok()?,
+                                speaker: c[2].as_str().map(str::to_string),
+                            })
+                        })
+                        .collect(),
+                ),
                 (Some("sheet") | None, Some(name)) => PageKind::Sheet(name.to_string()),
                 _ => PageKind::Page,
             },

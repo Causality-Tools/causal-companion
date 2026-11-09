@@ -1,6 +1,6 @@
 //! The parsers, in process (the sandboxed parser worker is deferred): text and Markdown with the
 //! standard library, Word with `cc_office::docx_text`, email with `mail-parser`, PDF with `oxidize-pdf`
-//! (the `pdf` module), a span a page.
+//! (the `pdf` module), a span a page; a WebVTT transcript one page, each cue's time kept (the `vtt` module).
 //! Each returns the parsed text with its page spans, and the document's own date when it states one.
 
 use crate::{Caps, FileProblem, PageKind, PageSpan};
@@ -48,6 +48,7 @@ pub(crate) fn reads(kind: &str) -> bool {
             | "pptx"
             | "html"
             | "htm"
+            | "vtt"
     )
 }
 
@@ -179,6 +180,12 @@ fn parse(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, FileProblem>
         "html" | "htm" => {
             let text = String::from_utf8_lossy(bytes);
             (vec![html_text(&text)], 1, None, None, None)
+        }
+        "vtt" => {
+            let text = std::str::from_utf8(bytes).map_err(|_| FileProblem::NotText)?;
+            let transcript = crate::vtt::read(text)?;
+            kinds = vec![PageKind::Transcript(transcript.cues)];
+            (vec![transcript.text], 1, None, None, None)
         }
         "pptx" => {
             let slides = deck(bytes)?;

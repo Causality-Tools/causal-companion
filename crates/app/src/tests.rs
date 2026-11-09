@@ -2533,13 +2533,18 @@ fn a_module_the_app_carries_brings_its_kinds_ends_and_guidance_to_a_project() {
     );
 }
 
-/// S144: each citation of a finished answer names its place: a workbook's cell; none in a document of
-/// one page.
+/// S144, S151: each citation of a finished answer names its place: a workbook's cell, a transcript's moment;
+/// none in a document of one page.
 #[test]
 fn each_citation_names_its_cell_or_page() {
     let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
     let f = TempDir::new("cite-places").expect("temp");
     std::fs::copy(samples.join("xlsx/costs.xlsx"), f.path().join("costs.xlsx")).expect("copy");
+    std::fs::copy(
+        samples.join("vtt/meeting.vtt"),
+        f.path().join("meeting.vtt"),
+    )
+    .expect("copy");
     std::fs::write(f.path().join("plan.md"), "The total cost is agreed.").expect("write");
     let (_t, store) = cc_store::testing::temp_project("cite-places").expect("project");
     cc_ingest::map_folder(f.path(), &store, |_| {}).expect("map");
@@ -2564,7 +2569,11 @@ fn each_citation_names_its_cell_or_page() {
     };
     let mut claims = vec![crate::CitedClaim {
         text: "The total is 1525.5.".into(),
-        citations: vec![cite("costs.xlsx", "1525.5"), cite("plan.md", "total cost")],
+        citations: vec![
+            cite("costs.xlsx", "1525.5"),
+            cite("plan.md", "total cost"),
+            cite("meeting.vtt", "the first of May"),
+        ],
         support: None,
     }];
     crate::work::place_citations(&store, &[], &mut claims);
@@ -2573,7 +2582,10 @@ fn each_citation_names_its_cell_or_page() {
         .iter()
         .map(|c| c.place.as_deref())
         .collect();
-    assert_eq!(places, [Some("'Cost model'!C5"), None]);
+    assert_eq!(
+        places,
+        [Some("'Cost model'!C5"), None, Some("00:14:36, Sam Okafor")]
+    );
 }
 
 // ---- S166 an answer put into the Working Document at the cursor ----

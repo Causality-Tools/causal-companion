@@ -73,6 +73,12 @@ hidden slide. Every word in it is invented. Regenerate it from this folder with:
 python3 pptx.sources/make-decks.py
 ```
 
+## The transcript reader's test file
+
+`vtt/meeting.vtt` is a WebVTT meeting transcript written by hand, its cues identified as Microsoft Teams writes
+them: one speaker's utterance split over two cues with another's cue between, a note, a style block, cue settings,
+an entity, an empty cue and a voice with a class. Every name and word in it is invented.
+
 ## The Word reader's structure test file
 
 `docx/structured.docx` is written part by part from the WordprocessingML standard, with Python's standard library

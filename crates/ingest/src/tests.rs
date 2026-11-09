@@ -710,6 +710,65 @@ fn a_deck_is_read_a_slide_a_page_and_a_span_names_its_slide() {
     assert_eq!(place_of("An idea set aside.").as_deref(), Some("slide 3"));
 }
 
+/// S151: a meeting transcript is read an utterance a line, its cues' times kept with the stored text, so a
+/// span names its moment; a file that is not WebVTT is named with why.
+#[test]
+fn a_transcript_is_read_with_its_speakers_and_a_span_names_its_time() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+    let f = TempDir::new("vtt-folder").expect("temp");
+    std::fs::copy(
+        samples.join("vtt/meeting.vtt"),
+        f.path().join("meeting.vtt"),
+    )
+    .expect("copy");
+    write(
+        f.path(),
+        "captions.vtt",
+        b"1\n00:00:01,000 --> 00:00:02,000\nAn SRT file.\n",
+    );
+    let (_t, store) = temp_project("vtt").expect("project");
+    let report = map_folder(f.path(), &store, |_| {}).expect("map");
+    assert_eq!(report.parsed, 1);
+    assert_eq!(
+        report
+            .unreadable
+            .iter()
+            .map(|n| (n.path.as_str(), n.why.as_str()))
+            .collect::<Vec<_>>(),
+        [(
+            "captions.vtt",
+            "Couldn't open this .vtt file: it does not begin with WEBVTT, so it is not a WebVTT transcript."
+        )]
+    );
+    let docs = documents(&store).expect("documents");
+    let meeting = docs
+        .iter()
+        .find(|d| d.path == "meeting.vtt")
+        .expect("meeting");
+    let parsed = parsed(&store, &meeting.id).expect("parsed").expect("text");
+    assert!(
+        parsed
+            .text
+            .starts_with("[00:14:32] Sam Okafor: The display cases"),
+        "{}",
+        parsed.text
+    );
+    let place_of = |quote: &str| {
+        let b = parsed.text.find(quote).expect(quote);
+        let start = parsed.text[..b].chars().count();
+        place(&parsed, start, start + quote.chars().count())
+    };
+    assert_eq!(
+        place_of("the first of May").as_deref(),
+        Some("00:14:36, Sam Okafor")
+    );
+    assert_eq!(place_of("Right.").as_deref(), Some("00:14:35, Ann Lee"));
+    assert_eq!(
+        place_of("I will tell the volunteers.").as_deref(),
+        Some("00:15:10, Ann Lee")
+    );
+}
+
 /// S146: a Word file is read with its structure, and every chunk of it, found by words or listed, knows
 /// the headings it is under.
 #[test]
