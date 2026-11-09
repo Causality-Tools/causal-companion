@@ -2261,3 +2261,77 @@ pub async fn download_model(
     })
     .await
 }
+
+// ---- S019 a project's passages embedded again when its meaning model changes ----
+
+/// What the project's search by meaning cannot reach yet, in words; none when it reaches every passage or
+/// the meaning model is not downloaded.
+pub async fn meaning_behind(core: &Core, project: String) -> Result<Option<String>, Failure> {
+    core.call(move |app, _| {
+        let entry = entry_of(app, &project)?;
+        app.meaning_behind(&entry).map_err(fail)
+    })
+    .await
+}
+
+/// Embeds the project's passages that wait for the meaning model's vectors, streaming the passages done;
+/// a stop keeps what was embedded. The last frame says how it ended.
+pub async fn embed_project(
+    core: &Core,
+    job: u32,
+    project: String,
+    cancel: Arc<AtomicBool>,
+    send: impl Fn(JobFrame) -> bool + Send + 'static,
+) -> Result<JobFrame, Failure> {
+    core.call(move |app, _| {
+        let entry = entry_of(app, &project)?;
+        let mut started = false;
+        let mut total = 0u32;
+        let stop = || cancel.load(Ordering::Relaxed);
+        let embedded = app.embed_project(
+            &entry,
+            |done, to_do| {
+                let (done, to_do) = (
+                    u32::try_from(done).unwrap_or(u32::MAX),
+                    u32::try_from(to_do).unwrap_or(u32::MAX),
+                );
+                total = to_do;
+                if !started {
+                    started = true;
+                    send(JobFrame::Started {
+                        job,
+                        words: format!("Embedding {}'s passages by meaning", entry.name),
+                        total: to_do,
+                    });
+                }
+                send(JobFrame::Progress { done, total: to_do });
+            },
+            &stop,
+        );
+        let last = match embedded {
+            Ok(Some(r)) if r.stopped => JobFrame::Stopped {
+                done: u32::try_from(r.embedded).unwrap_or(u32::MAX),
+                total,
+                words: Some(format!(
+                    "Stopped with {} of {total} passages embedded. They are kept; the rest are embedded next time.",
+                    r.embedded
+                )),
+            },
+            Ok(Some(r)) => JobFrame::Finished {
+                words: format!(
+                    "Search by meaning reaches every passage of {}: {} embedded now.",
+                    entry.name, r.embedded
+                ),
+                notes: Vec::new(),
+            },
+            Ok(None) => JobFrame::Finished {
+                words: "Search by meaning waits for its model: download it in Settings › On this computer.".into(),
+                notes: Vec::new(),
+            },
+            Err(e) => JobFrame::Failed { failure: fail(e) },
+        };
+        send(last.clone());
+        Ok(last)
+    })
+    .await
+}

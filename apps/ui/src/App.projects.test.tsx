@@ -53,6 +53,8 @@ vi.mock("./bindings", () => ({
     sharingWords: vi.fn(),
     setSharing: vi.fn(),
     mapProject: vi.fn(),
+    meaningBehind: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
+    embedProject: vi.fn(),
     cancelJob: vi.fn(),
     startCount: vi.fn(),
     graphSlice: vi.fn(),

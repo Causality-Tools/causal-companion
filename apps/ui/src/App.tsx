@@ -12,6 +12,7 @@ import {
   type WorkingDocumentView,
 } from "./bindings";
 import { FailureNotice } from "./views/FailureNotice";
+import { EmbedJob } from "./views/EmbedJob";
 import { MapJob } from "./views/MapJob";
 import { NewProjectSheet } from "./views/NewProjectSheet";
 import { NoDocument } from "./views/NoDocument";
@@ -413,20 +414,23 @@ export function App() {
         level={current.private ? "Private" : "Shared"}
         notice={showEditor ? (doc?.notice ?? null) : null}
         jobs={
-          <MapJob
-            key={current.id}
-            project={current.id}
-            startNow={current.id === fresh}
-            onRunning={(running) => {
-              const id = current.id;
-              setMapping((m) => (running ? id : m === id ? null : m));
-            }}
-            onFinished={() => {
-              setFresh(null);
-              setMaps((n) => n + 1);
-              loadProjects();
-            }}
-          />
+          <>
+            <MapJob
+              key={current.id}
+              project={current.id}
+              startNow={current.id === fresh}
+              onRunning={(running) => {
+                const id = current.id;
+                setMapping((m) => (running ? id : m === id ? null : m));
+              }}
+              onFinished={() => {
+                setFresh(null);
+                setMaps((n) => n + 1);
+                loadProjects();
+              }}
+            />
+            <EmbedJob key={`embed-${current.id}`} project={current.id} />
+          </>
         }
       />
       {newProject}

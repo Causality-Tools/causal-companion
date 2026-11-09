@@ -726,6 +726,42 @@ fn map_project(
     id
 }
 
+/// What the project's search by meaning cannot reach yet, in words, or none (S019).
+#[tauri::command]
+#[specta::specta]
+async fn meaning_behind(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Option<String>, Failure> {
+    commands::meaning_behind(&core, project).await
+}
+
+/// Embeds the project's passages that wait for the meaning model, streaming progress over `on_frame`;
+/// returns the job's id at once, for `cancel_job` (S019).
+#[tauri::command]
+#[specta::specta]
+fn embed_project(
+    project: String,
+    on_frame: Channel<JobFrame>,
+    core: tauri::State<'_, core::Core>,
+    state: tauri::State<'_, Arc<jobs::Jobs>>,
+) -> u32 {
+    let jobs = state.inner().clone();
+    let core = core.inner().clone();
+    let (id, cancel) = jobs.start();
+    tauri::async_runtime::spawn(async move {
+        let frames = on_frame.clone();
+        let sent =
+            commands::embed_project(&core, id, project, cancel, move |f| frames.send(f).is_ok())
+                .await;
+        if let Err(failure) = sent {
+            let _ = on_frame.send(JobFrame::Failed { failure });
+        }
+        jobs.end(id);
+    });
+    id
+}
+
 /// Each in-app model on offer, with its name, purpose, size and licence (S018).
 #[tauri::command]
 #[specta::specta]
@@ -1186,6 +1222,8 @@ pub fn ipc() -> Builder<tauri::Wry> {
             list_hosts,
             models_offered,
             download_model,
+            meaning_behind,
+            embed_project,
             add_host,
             remeasure_host,
             host_states,

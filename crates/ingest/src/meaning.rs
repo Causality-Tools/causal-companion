@@ -80,7 +80,53 @@ pub fn embed_chunks(
         report.embedded += batch.len();
         progress(report.embedded, todo.len());
     }
+    // Every passage has a vector by this model now: the project's search by meaning is this model's.
+    if !report.stopped {
+        store.db().exec(
+            "INSERT INTO meaning_model (one, model) VALUES (1, ?1)
+             ON CONFLICT (one) DO UPDATE SET model = excluded.model",
+            &[Val::from(&model)],
+        )?;
+    }
     Ok(report)
+}
+
+/// How far a project's search by meaning reaches with `model` (S019): the passages it has embedded, of
+/// all, and the model the project's passages were last all embedded with, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Meaning {
+    pub embedded: usize,
+    pub total: usize,
+    pub recorded: Option<String>,
+}
+
+impl Meaning {
+    /// Some passages wait for `model`'s vectors.
+    pub fn behind(&self) -> bool {
+        self.embedded < self.total
+    }
+}
+
+/// How far `model` reaches in the project's passages, and the model it records.
+pub fn meaning_of(store: &ProjectStore, model: &str) -> Result<Meaning> {
+    store.migrate(MIGRATIONS)?;
+    let rows = store.db().rows(
+        "SELECT (SELECT count(*) FROM chunk),
+                (SELECT count(*) FROM chunk_vector v JOIN chunk c ON c.n = v.chunk_n WHERE v.model = ?1),
+                (SELECT model FROM meaning_model WHERE one = 1)",
+        &[Val::from(model)],
+    )?;
+    let r = rows.first();
+    let n = |i: usize| {
+        r.and_then(|r| r.int(i).ok())
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(0)
+    };
+    Ok(Meaning {
+        total: n(0),
+        embedded: n(1),
+        recorded: r.and_then(|r| r.opt_text(2).ok().flatten().map(str::to_string)),
+    })
 }
 
 /// The chunks nearest `query` by meaning among those `model` embedded, best first, with their

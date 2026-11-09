@@ -1149,6 +1149,8 @@ impl App {
             let (embedding, models) = self.embedding();
             crate::embedding::meaning_failure(&embedding, &models)
         };
+        // Passages the meaning model has not embedded yet, after it changed or while new ones wait (S019).
+        let meaning_behind = crate::embedding::behind_in(&self.data_dir().models(), &store)?;
         input.material = material;
         input.orientation = Some(orientation);
         let run_id = format!("ask-{}", now_secs());
@@ -1215,6 +1217,7 @@ impl App {
                         .cloned()
                         .chain(unmapped.clone())
                         .chain(words_only.clone())
+                        .chain(meaning_behind.clone())
                         .chain(passed_over.clone())
                         .collect(),
                     verified: verification.verified,

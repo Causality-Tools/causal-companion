@@ -23,9 +23,9 @@ mod meaning;
 use cc_catalogue::{Catalogued, Entry};
 use cc_store::{Migrations, ProjectStore, Row, StoreError, Val};
 pub use meaning::{
-    Drawn, Embed, EmbedReport, chunks_across, documents_across, embed_chunks, file_of,
-    parsed_across, qualify, qualify_key, search_across, search_by_meaning, search_hybrid,
-    searchable_by_meaning, unqualify, unqualify_key,
+    Drawn, Embed, EmbedReport, Meaning, chunks_across, documents_across, embed_chunks, file_of,
+    meaning_of, parsed_across, qualify, qualify_key, search_across, search_by_meaning,
+    search_hybrid, searchable_by_meaning, unqualify, unqualify_key,
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -89,6 +89,11 @@ pub const MIGRATIONS: Migrations = (
         "ALTER TABLE document ADD COLUMN reader INTEGER;",
         // Something about how a document was read that its source page says (S152).
         "ALTER TABLE document ADD COLUMN note TEXT;",
+        // The model the project's passages were last all embedded with (S019).
+        "CREATE TABLE meaning_model (
+            one INTEGER PRIMARY KEY CHECK (one = 1),
+            model TEXT NOT NULL CHECK (length(trim(model)) > 0)
+        );",
     ],
 );
 

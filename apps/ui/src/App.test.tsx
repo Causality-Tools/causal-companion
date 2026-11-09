@@ -19,6 +19,8 @@ vi.mock("./bindings", () => ({
     startCount: vi.fn(),
     cancelJob: vi.fn(),
     mapProject: vi.fn(),
+    meaningBehind: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
+    embedProject: vi.fn(),
     workingDocument: vi.fn(),
     workingFiles: vi.fn(),
     windowLayout: vi.fn(),

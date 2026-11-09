@@ -143,7 +143,82 @@ impl App {
     }
 }
 
+impl App {
+    /// What the project's search by meaning cannot reach yet, in words, when the meaning model is here and
+    /// some of its passages wait for this model's vectors (S019): after the model changes, or while new
+    /// passages wait. None when search by meaning reaches every passage, or the model is not downloaded.
+    pub fn meaning_behind(&self, project: &ProjectEntry) -> Result<Option<String>> {
+        let store = self.open_project(&project.id)?;
+        behind_in(&self.data_dir().models(), &store)
+    }
+}
+
+/// [`App::meaning_behind`] for a project already open.
+pub(crate) fn behind_in(models: &Path, store: &cc_store::ProjectStore) -> Result<Option<String>> {
+    if !here(models) {
+        return Ok(None);
+    }
+    Ok(behind_words(&cc_ingest::meaning_of(store, MODEL.id)?))
+}
+
+/// "Search by meaning reaches 120 of 400 passages: …", when some wait for the model's vectors.
+pub(crate) fn behind_words(m: &cc_ingest::Meaning) -> Option<String> {
+    if !m.behind() {
+        return None;
+    }
+    let (n, of) = (m.embedded, m.total);
+    Some(match &m.recorded {
+        Some(before) if before != MODEL.id => format!(
+            "Search by meaning reaches {n} of {of} passages: the meaning model changed to {}, and the rest are \
+             being embedded with it. Until then they are found by words alone.",
+            MODEL.name
+        ),
+        _ => format!(
+            "Search by meaning reaches {n} of {of} passages: the rest are being embedded with {}, and until then \
+             are found by words alone.",
+            MODEL.name
+        ),
+    })
+}
+
 /// The id of the model that embeds, and its files' total size, for the person's words.
 pub fn embedding_model() -> (&'static str, &'static str) {
     (MODEL.id, MODEL.name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_search_by_meaning_cannot_reach_yet_is_said_and_why() {
+        let m = |embedded, recorded: Option<&str>| cc_ingest::Meaning {
+            embedded,
+            total: 400,
+            recorded: recorded.map(str::to_string),
+        };
+        assert_eq!(behind_words(&m(400, Some(MODEL.id))), None);
+        assert_eq!(
+            behind_words(&m(120, Some("an-older-model"))).as_deref(),
+            Some(
+                format!(
+                    "Search by meaning reaches 120 of 400 passages: the meaning model changed to {}, and the rest \
+                     are being embedded with it. Until then they are found by words alone.",
+                    MODEL.name
+                )
+                .as_str()
+            )
+        );
+        assert_eq!(
+            behind_words(&m(390, Some(MODEL.id))).as_deref(),
+            Some(
+                format!(
+                    "Search by meaning reaches 390 of 400 passages: the rest are being embedded with {}, and until \
+                     then are found by words alone.",
+                    MODEL.name
+                )
+                .as_str()
+            )
+        );
+    }
 }

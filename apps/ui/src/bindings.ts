@@ -131,6 +131,13 @@ export const commands = {
 	 *  job's id at once, for `cancel_job` (S018).
 	 */
 	downloadModel: (model: string, onFrame: Channel<JobFrame_Deserialize>) => __TAURI_INVOKE<number>("download_model", { model, onFrame }),
+	/**  What the project's search by meaning cannot reach yet, in words, or none (S019). */
+	meaningBehind: (project: string) => typedError<string | null, Failure>(__TAURI_INVOKE("meaning_behind", { project })),
+	/**
+	 *  Embeds the project's passages that wait for the meaning model, streaming progress over `on_frame`;
+	 *  returns the job's id at once, for `cancel_job` (S019).
+	 */
+	embedProject: (project: string, onFrame: Channel<JobFrame_Deserialize>) => __TAURI_INVOKE<number>("embed_project", { project, onFrame }),
 	/**
 	 *  Adds a model host and measures its chat models; plain HTTP off a private network needs the person's yes,
 	 *  and a server started with an API key is given it, pasted.

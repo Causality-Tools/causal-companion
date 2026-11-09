@@ -147,3 +147,44 @@ fn meaning_finds_what_words_miss_and_the_fusion_keeps_both() {
         "best first, lower rank better"
     );
 }
+
+/// A second model, for a change of the project's embedding model.
+struct Other;
+
+impl Embed for Other {
+    fn model(&self) -> &str {
+        "other-4"
+    }
+    fn documents(&mut self, texts: &[String]) -> std::result::Result<Vec<Vec<f32>>, Entry> {
+        Ok(texts.iter().map(|t| vector(t)).collect())
+    }
+}
+
+/// S019: a project records the model its passages were all embedded with; after the model changes, it
+/// says how far the new one reaches until every passage has its vector.
+#[test]
+fn a_project_records_its_embedding_model_and_how_far_a_new_one_reaches() {
+    let (_folder, _data, store) = project();
+    let none = meaning_of(&store, "fake-4").unwrap();
+    assert_eq!((none.embedded, none.total, none.recorded), (0, 3, None));
+    embed_chunks(&store, &mut Fake { calls: 0 }, |_, _| {}, &|| false).unwrap();
+    let all = meaning_of(&store, "fake-4").unwrap();
+    assert_eq!((all.embedded, all.total), (3, 3));
+    assert_eq!(all.recorded.as_deref(), Some("fake-4"));
+    assert!(!all.behind());
+
+    let changed = meaning_of(&store, "other-4").unwrap();
+    assert!(changed.behind(), "the new model has embedded nothing yet");
+    assert_eq!(changed.recorded.as_deref(), Some("fake-4"));
+    let stopped = embed_chunks(&store, &mut Other, |_, _| {}, &|| true).unwrap();
+    assert!(stopped.stopped);
+    assert_eq!(
+        meaning_of(&store, "other-4").unwrap().recorded.as_deref(),
+        Some("fake-4"),
+        "a stopped pass changes nothing recorded"
+    );
+    embed_chunks(&store, &mut Other, |_, _| {}, &|| false).unwrap();
+    let after = meaning_of(&store, "other-4").unwrap();
+    assert_eq!((after.embedded, after.total), (3, 3));
+    assert_eq!(after.recorded.as_deref(), Some("other-4"));
+}
