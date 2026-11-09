@@ -659,6 +659,7 @@ async fn a_models_thinking_effort_is_offered_and_set_from_the_window() {
     let h = add_host(&core, stub.url(), false, None)
         .await
         .expect("added");
+    assert!(!h.can_pull, "an SGLang or vLLM server never pulls (S015)");
     let chosen = |hs: &[HostView]| -> Vec<String> {
         hs[0].models[0]
             .efforts
@@ -1643,4 +1644,173 @@ fn each_font_the_editor_ships_is_named_with_its_licence_and_its_text() {
             other => panic!("{other}"),
         }
     }
+}
+
+// ---- S015 a model pulled onto an Ollama host from the window ----
+
+/// A core whose pulls read their offer from `stub` as Ollama's registry, so no test reaches the internet.
+fn core_pulling_from(name: &str, stub: &StubServer) -> (TempDir, Core) {
+    let t = TempDir::new(name).expect("temp");
+    let root = t.path().join("data");
+    let registry = stub.url();
+    let core = Core::start(move || {
+        App::open(root, &MockKeychain::new(), IfMissing::Create, HOLDER)
+            .map(|app| app.with_pull_registry(registry))
+            .map_err(open_failure)
+    });
+    (t, core)
+}
+
+const TINY_LICENCE: &str = "EXAMPLE MODEL LICENCE\nFor non-commercial research only.";
+
+/// The stub as the registry's `tiny:1b`, a 3 MB model under a licence that forbids commercial use, and as
+/// the Ollama host it is pulled onto, measured.
+async fn a_host_offering_tiny(name: &str) -> (StubServer, TempDir, Core, HostView) {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    crate::testing::script_probe(&stub);
+    stub.respond_json(
+        "/v2/library/tiny/manifests/1b",
+        200,
+        &serde_json::json!({"config": {"size": 500}, "layers": [
+            {"mediaType": "application/vnd.ollama.image.model", "digest": "sha256:aa", "size": 3_000_000},
+            {"mediaType": "application/vnd.ollama.image.license", "digest": "sha256:lic", "size": 60}
+        ]}),
+    );
+    stub.respond(
+        "/v2/library/tiny/blobs/sha256:lic",
+        200,
+        "text/plain",
+        TINY_LICENCE,
+    );
+    let (t, core) = core_pulling_from(name, &stub);
+    let h = add_host(&core, stub.url(), false, None)
+        .await
+        .expect("added");
+    (stub, t, core, h)
+}
+
+/// Ollama's progress lines for the 3 MB layer at each of `completed`, then its success.
+fn pull_lines(completed: &[u64]) -> String {
+    let mut lines: Vec<String> = completed
+        .iter()
+        .map(|c| {
+            serde_json::json!({"status": "pulling aa", "digest": "sha256:aa", "total": 3_000_000, "completed": c})
+                .to_string()
+        })
+        .collect();
+    lines.push(r#"{"status":"success"}"#.into());
+    lines.join("\n") + "\n"
+}
+
+/// S015: the offer names the model, its size, its licence and what the licence limits, and pulls nothing; only
+/// an Ollama host offers a pull.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_models_size_and_licence_are_said_before_anything_is_pulled() {
+    let (stub, _t, core, h) = a_host_offering_tiny("cmd-pull-offer").await;
+    assert!(h.can_pull, "an Ollama host pulls");
+    let offer = pull_offer(&core, " tiny:1b ".into()).await.expect("offer");
+    assert_eq!(
+        offer,
+        cc_ipc::PullOfferView {
+            model: "tiny:1b".into(),
+            size: "3 MB".into(),
+            licence: Some("EXAMPLE MODEL LICENCE".into()),
+            licence_text: Some(TINY_LICENCE.into()),
+            licence_limits: Some(
+                "Its licence limits use: it forbids commercial use. Read it before pulling.".into()
+            ),
+        }
+    );
+    assert!(
+        !stub.requests().iter().any(|r| r.path == "/api/pull"),
+        "nothing pulls before the yes"
+    );
+    let missing = pull_offer(&core, "nope".into()).await.unwrap_err();
+    assert_eq!(missing.problem, "models/pull-failed");
+    assert!(
+        missing.message.contains("no model of that name"),
+        "{missing:?}"
+    );
+}
+
+/// S015: a pull streams its megabytes; stopped part way it says what arrived is kept, and pulled again it goes
+/// on and ends with the host measured again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_streams_its_progress_stops_part_way_and_goes_on_when_pulled_again() {
+    let (stub, _t, core, h) = a_host_offering_tiny("cmd-pull").await;
+    stub.respond(
+        "/api/pull",
+        200,
+        "application/x-ndjson",
+        pull_lines(&[1_000_000, 2_000_000, 3_000_000]),
+    );
+    let pull = async |stop_at_progress: bool| {
+        let frames = Arc::new(Mutex::new(Vec::new()));
+        let sink = frames.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        let last = pull_model(&core, 3, h.id.clone(), "tiny:1b".into(), cancel, move |f| {
+            if stop_at_progress && matches!(f, JobFrame::Progress { .. }) {
+                stop.store(true, Ordering::Relaxed);
+            }
+            sink.lock().expect("frames").push(f);
+            true
+        })
+        .await
+        .expect("pulled");
+        let frames = frames.lock().expect("frames").clone();
+        assert_eq!(frames.last(), Some(&last));
+        frames
+    };
+    let started = JobFrame::Started {
+        job: 3,
+        words: "Pulling tiny:1b, in MB".into(),
+        total: 3,
+    };
+    assert_eq!(
+        pull(true).await,
+        [
+            started.clone(),
+            JobFrame::Progress { done: 1, total: 3 },
+            JobFrame::Stopped {
+                done: 1,
+                total: 3,
+                words: Some(
+                    "Stopped with 1 of 3 MB on the host. What arrived is kept; pull again to go on."
+                        .into()
+                ),
+            }
+        ]
+    );
+
+    // Ollama goes on from what it kept, so its count starts where the stop left it.
+    stub.respond(
+        "/api/pull",
+        200,
+        "application/x-ndjson",
+        pull_lines(&[2_000_000, 3_000_000]),
+    );
+    crate::testing::script_probe(&stub);
+    assert_eq!(
+        pull(false).await,
+        [
+            started,
+            JobFrame::Progress { done: 2, total: 3 },
+            JobFrame::Progress { done: 3, total: 3 },
+            JobFrame::Finished {
+                words: format!(
+                    "tiny:1b is on {}, measured with the host's other models.",
+                    h.base_url
+                ),
+                notes: Vec::new(),
+            }
+        ]
+    );
+    let pulls: Vec<_> = stub
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/api/pull")
+        .map(|r| r.json()["model"].clone())
+        .collect();
+    assert_eq!(pulls, ["tiny:1b", "tiny:1b"]);
 }

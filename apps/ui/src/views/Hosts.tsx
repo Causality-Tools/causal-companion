@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { commands, type Failure, type HostStateView, type HostView } from "../bindings";
+import { Channel, commands, type Failure, type HostStateView, type HostView, type JobFrame, type PullOfferView } from "../bindings";
 import { FailureNotice } from "./FailureNotice";
+import { JobProgress } from "./JobProgress";
 import { notAnswering } from "./failures";
 import { SavedReplies } from "./SavedReplies";
 
@@ -58,6 +59,116 @@ function HostKey({ host, onHosts }: { host: HostView; onHosts: (hosts: HostView[
         </button>
       ) : null}
       {failure ? <FailureNotice failure={failure} /> : null}
+    </div>
+  );
+}
+
+/** Pulls a model onto an Ollama host (S015): its name typed, then what the core read of it from Ollama's registry
+ * (its size, its licence and what that limits), then the person's yes. Nothing pulls before the yes. The pull's
+ * progress shows with Stop; a stopped pull keeps what arrived and pulling again goes on. View state only. */
+function HostPull({ host, onPulled }: { host: HostView; onPulled: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [model, setModel] = useState("");
+  const [reading, setReading] = useState(false);
+  const [offer, setOffer] = useState<PullOfferView | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const [pulled, setPulled] = useState<string | null>(null);
+  const [frame, setFrame] = useState<JobFrame | null>(null);
+  const [words, setWords] = useState<string | null>(null);
+  const [job, setJob] = useState<number | null>(null);
+  const running = frame?.kind === "started" || frame?.kind === "progress";
+
+  const read = (e: FormEvent) => {
+    e.preventDefault();
+    setFailure(null);
+    setOffer(null);
+    setReading(true);
+    commands
+      .pullOffer(model)
+      .then((r) => (r.status === "ok" ? setOffer(r.data) : setFailure(r.error)))
+      .catch((err: unknown) => setFailure(notAnswering("What the model is could not be read", err)))
+      .finally(() => setReading(false));
+  };
+
+  const pull = (name: string) => {
+    setOffer(null);
+    setOpen(false);
+    setPulled(name);
+    const channel = new Channel<JobFrame>();
+    channel.onmessage = (f) => {
+      if (f.kind === "started") {
+        setWords(f.words);
+        setJob(f.job);
+      }
+      setFrame(f);
+      if (f.kind === "finished") onPulled();
+    };
+    commands
+      .pullModel(host.id, name, channel)
+      .then(setJob)
+      .catch((err: unknown) => setFrame({ kind: "failed", failure: notAnswering("The model could not be pulled", err) }));
+  };
+
+  const close = () => {
+    setOpen(false);
+    setOffer(null);
+    setFailure(null);
+  };
+
+  return (
+    <div className="host-pull">
+      {open ? (
+        <form aria-label={`Pull a model onto ${host.baseUrl}`} onSubmit={read}>
+          <label>
+            Model, as Ollama names it
+            <input type="text" autoComplete="off" value={model} onChange={(e) => setModel(e.target.value)} placeholder="qwen3:8b" required />
+          </label>
+          <button type="submit" disabled={reading}>
+            {reading ? "Reading its size and licence…" : "Show its size and licence"}
+          </button>
+          <button type="button" onClick={close}>
+            Cancel
+          </button>
+        </form>
+      ) : (
+        <button type="button" disabled={running} onClick={() => setOpen(true)}>
+          Pull a model…
+        </button>
+      )}
+      {failure ? <FailureNotice failure={failure} /> : null}
+      {offer ? (
+        <div className="sharing-change" role="alertdialog" aria-label={`Pull ${offer.model}`}>
+          <p>
+            Pull {offer.model}, {offer.size}, onto {host.baseUrl}? Licence: {offer.licence ?? "none it states"}.
+          </p>
+          {offer.licenceLimits ? <p className="licence-limits">{offer.licenceLimits}</p> : null}
+          {offer.licenceText ? (
+            <details>
+              <summary>Read the licence</summary>
+              <pre className="licence-text">{offer.licenceText}</pre>
+            </details>
+          ) : null}
+          <div className="form-buttons">
+            <button type="button" onClick={() => pull(offer.model)}>
+              Pull
+            </button>
+            <button type="button" onClick={close}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {frame && pulled ? (
+        <JobProgress
+          words={words}
+          frame={frame}
+          onStart={() => pull(pulled)}
+          onCancel={() => {
+            if (job !== null) void commands.cancelJob(job);
+          }}
+          againWords="Pull again"
+        />
+      ) : null}
     </div>
   );
 }
@@ -275,6 +386,7 @@ export function Hosts({ seen = true }: { seen?: boolean }) {
             </label>
             <HostNow state={states.find((s) => s.id === h.id)} onStopped={() => void readStates()} />
             <HostKey host={h} onHosts={setHosts} />
+            {h.canPull ? <HostPull host={h} onPulled={load} /> : null}
             {h.models.length === 0 ? <span className="muted">No models found</span> : null}
             <ul className="host-models">
               {h.models.map((m) => (

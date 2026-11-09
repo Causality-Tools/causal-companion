@@ -34,7 +34,9 @@ pub use hosts::{
 pub use openai::{OpenAiClient, ServedModel};
 pub use pool::{Abilities, Effort, MIN_READING_CONTEXT, Pool, Role, Sensitivity, is_remote_model};
 pub use probe::{Probe, probe};
-pub use pull::{OLLAMA_REGISTRY, PullOffer, licence_limits, pull_offer};
+pub use pull::{
+    OLLAMA_REGISTRY, PullOffer, licence_limits, licence_name, pull_offer, pull_offer_as,
+};
 pub use state::HostState;
 pub use systemone::{
     Answer, Answers, DecisionModel, MAX_QUESTIONS, OllamaSystemOne, Question, confidence,

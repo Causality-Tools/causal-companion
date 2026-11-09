@@ -1424,6 +1424,7 @@ fn host_view(r: HostReport) -> HostView {
     };
     HostView {
         server,
+        can_pull: r.kind == cc_models::HostKind::Ollama,
         reachable: r.problem.is_none(),
         // The person's own choice, kept with the host: only a trusted host reads Private projects.
         trusted_for_private: r.trusted_for_private,
@@ -2288,6 +2289,86 @@ pub async fn download_model(
                 total,
                 words: Some(format!(
                     "Stopped with {done} of {total} MB here. What arrived is kept; download again to go on."
+                )),
+            },
+            Err(e) => JobFrame::Failed { failure: fail(e) },
+        };
+        send(last.clone());
+        Ok(last)
+    })
+    .await
+}
+
+// ---- S015 a model pulled onto an Ollama host with the person's yes ----
+
+/// What a model is before it is pulled (S015): its name, size and licence from Ollama's registry, and what the
+/// licence limits in plain words. Nothing is pulled.
+pub async fn pull_offer(core: &Core, model: String) -> Result<cc_ipc::PullOfferView, Failure> {
+    core.call(move |app, rt| {
+        let offer = rt.block_on(app.pull_offer(model.trim())).map_err(fail)?;
+        Ok(cc_ipc::PullOfferView {
+            model: offer.model,
+            size: cc_app::size_words(offer.size),
+            licence: offer.licence.as_deref().map(cc_models::licence_name),
+            licence_text: offer.licence,
+            licence_limits: offer.limits,
+        })
+    })
+    .await
+}
+
+/// Pulls a model the person said yes to onto a saved Ollama host, streaming its megabytes so far against the
+/// size its offer said; a stop keeps what arrived on the host, so pulling again goes on from there. Once it
+/// is there the host's models are measured again, the new one with them. The last frame says how it ended.
+pub async fn pull_model(
+    core: &Core,
+    job: u32,
+    host: String,
+    model: String,
+    cancel: Arc<AtomicBool>,
+    send: impl Fn(JobFrame) -> bool + Send + 'static,
+) -> Result<JobFrame, Failure> {
+    core.call(move |app, rt| {
+        let model = model.trim().to_string();
+        let mb = |bytes: u64| u32::try_from(bytes / 1_000_000).unwrap_or(u32::MAX);
+        let total = match rt.block_on(app.pull_offer(&model)) {
+            Ok(offer) => mb(offer.size).max(1),
+            Err(e) => {
+                let last = JobFrame::Failed { failure: fail(e) };
+                send(last.clone());
+                return Ok(last);
+            }
+        };
+        send(JobFrame::Started {
+            job,
+            words: format!("Pulling {model}, in MB"),
+            total,
+        });
+        let mut done = 0;
+        let stop = || cancel.load(Ordering::Relaxed);
+        let got = rt.block_on(app.pull_model(
+            &host,
+            &model,
+            true,
+            |bytes, _| {
+                done = mb(bytes).min(total);
+                send(JobFrame::Progress { done, total });
+            },
+            &stop,
+        ));
+        let last = match got {
+            Ok(report) => JobFrame::Finished {
+                words: format!(
+                    "{model} is on {}, measured with the host's other models.",
+                    report.base_url
+                ),
+                notes: Vec::new(),
+            },
+            Err(e) if e.entry().problem == "models/pull-stopped" => JobFrame::Stopped {
+                done,
+                total,
+                words: Some(format!(
+                    "Stopped with {done} of {total} MB on the host. What arrived is kept; pull again to go on."
                 )),
             },
             Err(e) => JobFrame::Failed { failure: fail(e) },

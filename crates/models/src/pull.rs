@@ -34,13 +34,39 @@ fn reference(model: &str) -> (String, String) {
     (repo, tag.to_string())
 }
 
+/// Whether a licence's text is Apache-2.0's.
+fn is_apache(t: &str) -> bool {
+    t.contains("apache license") && t.contains("version 2.0")
+}
+
+/// Whether a licence's text is MIT's.
+fn is_mit(t: &str) -> bool {
+    t.contains("mit license") || t.contains("permission is hereby granted, free of charge")
+}
+
+/// A licence's name: "Apache-2.0" or "MIT" when it is one, else its first line of text ("LLAMA 3.1 COMMUNITY
+/// LICENSE AGREEMENT").
+pub fn licence_name(text: &str) -> String {
+    let t = text.to_lowercase();
+    if is_apache(&t) {
+        return "Apache-2.0".into();
+    }
+    if is_mit(&t) {
+        return "MIT".into();
+    }
+    text.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map_or_else(
+            || "a licence with no text".into(),
+            |l| l.chars().take(120).collect(),
+        )
+}
+
 /// What a licence limits, in so many words; none when it is Apache-2.0 or MIT.
 pub fn licence_limits(text: &str) -> Option<String> {
     let t = text.to_lowercase();
-    let apache = t.contains("apache license") && t.contains("version 2.0");
-    let mit =
-        t.contains("mit license") || t.contains("permission is hereby granted, free of charge");
-    if apache || mit {
+    if is_apache(&t) || is_mit(&t) {
         return None;
     }
     let mut said = Vec::new();
@@ -68,8 +94,19 @@ pub async fn pull_offer(
     registry: &str,
     model: &str,
 ) -> Result<PullOffer, ModelsError> {
+    pull_offer_as(gateway, registry, Purpose::Download, model).await
+}
+
+/// [`pull_offer`] read for `purpose`: a registry served by a configured model host, as a test's stub host is,
+/// is reached as a model call, since a download must reach a public address.
+pub async fn pull_offer_as(
+    gateway: &Gateway,
+    registry: &str,
+    purpose: Purpose,
+    model: &str,
+) -> Result<PullOffer, ModelsError> {
     let fetch = async |url: String, accept: Option<&str>| -> Result<(u16, Vec<u8>), String> {
-        let mut req = OutboundRequest::get(url, Purpose::Download);
+        let mut req = OutboundRequest::get(url, purpose);
         if let Some(a) = accept {
             req.headers.push(("Accept".into(), a.into()));
         }
@@ -176,6 +213,11 @@ impl OllamaClient {
             let chunk = chunk.map_err(|e| failed(e.to_string()))?;
             pending.push_str(&String::from_utf8_lossy(&chunk));
             while let Some(at) = pending.find('\n') {
+                if stop() {
+                    return Err(ModelsError::PullStopped {
+                        model: model.to_string(),
+                    });
+                }
                 let line: String = pending.drain(..=at).collect();
                 let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
                     continue;
@@ -242,6 +284,20 @@ mod tests {
                 .expect("limits")
                 .contains("neither Apache-2.0 nor MIT")
         );
+    }
+
+    #[test]
+    fn a_licence_is_named_by_its_kind_or_its_first_line() {
+        assert_eq!(
+            licence_name("\n      Apache License\n  Version 2.0, January 2004"),
+            "Apache-2.0"
+        );
+        assert_eq!(licence_name("MIT License\n\nCopyright"), "MIT");
+        assert_eq!(
+            licence_name("\n  EXAMPLE COMMUNITY LICENSE AGREEMENT\nVersion 1"),
+            "EXAMPLE COMMUNITY LICENSE AGREEMENT"
+        );
+        assert_eq!(licence_name("  \n"), "a licence with no text");
     }
 
     /// S015: a model's size and licence are read from the registry before anything is pulled.
@@ -314,6 +370,19 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             cc_catalogue::Catalogued::entry(&stopped).problem,
+            "models/pull-stopped"
+        );
+        // A stop part way is heard at the next line, though the lines came together.
+        let told = std::cell::Cell::new(0);
+        let part_way = client(&stub)
+            .pull("tiny:1b", |_, _| told.set(told.get() + 1), &|| {
+                told.get() > 0
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(told.get(), 1, "stopped after its first progress");
+        assert_eq!(
+            cc_catalogue::Catalogued::entry(&part_way).problem,
             "models/pull-stopped"
         );
         stub.respond(

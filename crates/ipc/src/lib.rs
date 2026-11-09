@@ -391,6 +391,29 @@ pub struct ModelOfferView {
     pub here: bool,
 }
 
+/// A model on offer to pull onto an Ollama host, before the person says yes (S015): its name, its size and
+/// its licence, read from Ollama's registry, and what the licence limits in plain words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PullOfferView {
+    /// The model as Ollama names it: "qwen3:8b".
+    pub model: String,
+    /// Its size in the person's words: "5.2 GB".
+    pub size: String,
+    /// The licence's name, "Apache-2.0" or its first line, when the model carries one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub licence: Option<String>,
+    /// The licence's whole text, to read before the yes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub licence_text: Option<String>,
+    /// What the licence limits, in plain words; none for Apache-2.0 or MIT.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub licence_limits: Option<String>,
+}
+
 /// The saved model replies, as Settings › Model hosts shows them (S153).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -522,6 +545,10 @@ pub struct HostView {
     pub trusted_for_private: bool,
     /// The host has an API key set (S133). The key itself never comes to the window.
     pub has_api_key: bool,
+    /// The host can pull a model onto itself: an Ollama host, never an SGLang or vLLM server (S015).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub can_pull: bool,
     pub models: Vec<ModelView>,
 }
 

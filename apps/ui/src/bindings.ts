@@ -132,6 +132,16 @@ export const commands = {
 	 */
 	downloadModel: (model: string, onFrame: Channel<JobFrame_Deserialize>) => __TAURI_INVOKE<number>("download_model", { model, onFrame }),
 	/**
+	 *  What a model is before it is pulled onto an Ollama host: its size, licence and what the licence limits
+	 *  (S015). Nothing is pulled.
+	 */
+	pullOffer: (model: string) => typedError<PullOfferView_Serialize, Failure>(__TAURI_INVOKE("pull_offer", { model })),
+	/**
+	 *  Pulls a model the person said yes to onto an Ollama host, streaming its progress over `on_frame`; returns
+	 *  the job's id at once, for `cancel_job` (S015).
+	 */
+	pullModel: (host: string, model: string, onFrame: Channel<JobFrame_Deserialize>) => __TAURI_INVOKE<number>("pull_model", { host, model, onFrame }),
+	/**
 	 *  The project's chat on the line through a turn to its newest, or the newest line: each turn's question,
 	 *  its answer and its branches (S028).
 	 */
@@ -902,6 +912,8 @@ export type HostView_Deserialize = {
 	trustedForPrivate: boolean,
 	/**  The host has an API key set (S133). The key itself never comes to the window. */
 	hasApiKey: boolean,
+	/**  The host can pull a model onto itself: an Ollama host, never an SGLang or vLLM server (S015). */
+	canPull?: boolean,
 	models: ModelView_Deserialize[],
 };
 
@@ -915,6 +927,8 @@ export type HostView_Serialize = {
 	trustedForPrivate: boolean,
 	/**  The host has an API key set (S133). The key itself never comes to the window. */
 	hasApiKey: boolean,
+	/**  The host can pull a model onto itself: an Ollama host, never an SGLang or vLLM server (S015). */
+	canPull?: boolean,
 	models: ModelView_Serialize[],
 };
 
@@ -1244,6 +1258,46 @@ export type ProjectSummary_Serialize = {
 	workingDocument?: string,
 	/**  When its Working Document was last edited, as "today" or "3 Nov 2026". */
 	edited?: string,
+};
+
+/**
+ *  A model on offer to pull onto an Ollama host, before the person says yes (S015): its name, its size and
+ *  its licence, read from Ollama's registry, and what the licence limits in plain words.
+ */
+export type PullOfferView = PullOfferView_Serialize | PullOfferView_Deserialize;
+
+/**
+ *  A model on offer to pull onto an Ollama host, before the person says yes (S015): its name, its size and
+ *  its licence, read from Ollama's registry, and what the licence limits in plain words.
+ */
+export type PullOfferView_Deserialize = {
+	/**  The model as Ollama names it: "qwen3:8b". */
+	model: string,
+	/**  Its size in the person's words: "5.2 GB". */
+	size: string,
+	/**  The licence's name, "Apache-2.0" or its first line, when the model carries one. */
+	licence?: string | null,
+	/**  The licence's whole text, to read before the yes. */
+	licenceText?: string | null,
+	/**  What the licence limits, in plain words; none for Apache-2.0 or MIT. */
+	licenceLimits?: string | null,
+};
+
+/**
+ *  A model on offer to pull onto an Ollama host, before the person says yes (S015): its name, its size and
+ *  its licence, read from Ollama's registry, and what the licence limits in plain words.
+ */
+export type PullOfferView_Serialize = {
+	/**  The model as Ollama names it: "qwen3:8b". */
+	model: string,
+	/**  Its size in the person's words: "5.2 GB". */
+	size: string,
+	/**  The licence's name, "Apache-2.0" or its first line, when the model carries one. */
+	licence?: string,
+	/**  The licence's whole text, to read before the yes. */
+	licenceText?: string,
+	/**  What the licence limits, in plain words; none for Apache-2.0 or MIT. */
+	licenceLimits?: string,
 };
 
 /**  What the run read for an answer. Targeted reading names every part it skipped. */

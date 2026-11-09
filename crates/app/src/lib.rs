@@ -757,6 +757,8 @@ pub struct App {
     /// Whether a run follows up what its answer, or its reading's parts, found missing (S035); on unless
     /// an eval compares without it.
     follow_up: std::sync::atomic::AtomicBool,
+    /// Where a pull's offer is read (S015): Ollama's registry unless a test serves one from its stub host.
+    pull_registry: Option<String>,
 }
 
 /// Marks a project Shared or Private over `person`, and moves its saved replies with `cache`: into its
@@ -836,7 +838,16 @@ impl App {
             cache,
             answered_on: Default::default(),
             follow_up: std::sync::atomic::AtomicBool::new(true),
+            pull_registry: None,
         })
+    }
+
+    /// The app reading a pull's offer from `registry`, a configured model host that serves the registry's
+    /// paths, in place of Ollama's own: for tests, so none reaches the internet (S015).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_pull_registry(mut self, registry: impl Into<String>) -> Self {
+        self.pull_registry = Some(registry.into());
+        self
     }
 
     /// A second app over the same data folder, for another thread (S044): questions asked while a long
@@ -854,6 +865,7 @@ impl App {
             cache: self.cache.clone(),
             answered_on: Default::default(),
             follow_up: std::sync::atomic::AtomicBool::new(self.follows_up()),
+            pull_registry: self.pull_registry.clone(),
         })
     }
 
@@ -971,7 +983,15 @@ impl App {
     /// What a model is before it is pulled (S015): its size and its licence from Ollama's registry, read
     /// through the gateway, and what the licence limits in plain words.
     pub async fn pull_offer(&self, model: &str) -> Result<cc_models::PullOffer> {
-        Ok(cc_models::pull_offer(self.gateway(), cc_models::OLLAMA_REGISTRY, model).await?)
+        Ok(match &self.pull_registry {
+            None => {
+                cc_models::pull_offer(self.gateway(), cc_models::OLLAMA_REGISTRY, model).await?
+            }
+            Some(stub) => {
+                cc_models::pull_offer_as(self.gateway(), stub, cc_egress::Purpose::ModelCall, model)
+                    .await?
+            }
+        })
     }
 
     /// Pulls a model onto a saved Ollama host, only with the person's yes, telling `progress` the bytes so

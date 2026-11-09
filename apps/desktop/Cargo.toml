@@ -62,6 +62,7 @@ quick-xml = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt", "net", "time", "sync"] }
 
 [dev-dependencies]
+cc-app = { path = "../../crates/app", features = ["test-support"] }
 cc-egress = { path = "../../crates/egress", features = ["test-support"] }
 cc-keychain = { path = "../../crates/keychain", features = ["mock"] }
 cc-store = { path = "../../crates/store", features = ["test-support"] }

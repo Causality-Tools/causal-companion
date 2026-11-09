@@ -10,6 +10,10 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# `App::with_pull_registry`: a pull's offer read from a test's stub host, never Ollama's registry.
+test-support = []
+
 [dependencies]
 cc-approvals = { path = "../approvals" }
 cc-catalogue = { path = "../catalogue" }

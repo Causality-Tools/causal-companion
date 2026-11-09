@@ -2655,11 +2655,7 @@ fn perform(
                 say(Line::PullOffer {
                     model: model.clone(),
                     size: cc_app::size_words(offer.size),
-                    licence: offer
-                        .licence
-                        .as_deref()
-                        .and_then(|l| l.lines().find(|x| !x.trim().is_empty()))
-                        .map(|l| l.trim().to_string()),
+                    licence: offer.licence.as_deref().map(cc_models::licence_name),
                     limits: offer.limits,
                     host: id.clone(),
                 });

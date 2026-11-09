@@ -811,6 +811,45 @@ fn download_model(
     id
 }
 
+/// What a model is before it is pulled onto an Ollama host: its size, licence and what the licence limits
+/// (S015). Nothing is pulled.
+#[tauri::command]
+#[specta::specta]
+async fn pull_offer(
+    model: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::PullOfferView, Failure> {
+    commands::pull_offer(&core, model).await
+}
+
+/// Pulls a model the person said yes to onto an Ollama host, streaming its progress over `on_frame`; returns
+/// the job's id at once, for `cancel_job` (S015).
+#[tauri::command]
+#[specta::specta]
+fn pull_model(
+    host: String,
+    model: String,
+    on_frame: Channel<JobFrame>,
+    core: tauri::State<'_, core::Core>,
+    state: tauri::State<'_, Arc<jobs::Jobs>>,
+) -> u32 {
+    let jobs = state.inner().clone();
+    let core = core.inner().clone();
+    let (id, cancel) = jobs.start();
+    tauri::async_runtime::spawn(async move {
+        let frames = on_frame.clone();
+        let sent = commands::pull_model(&core, id, host, model, cancel, move |f| {
+            frames.send(f).is_ok()
+        })
+        .await;
+        if let Err(failure) = sent {
+            let _ = on_frame.send(JobFrame::Failed { failure });
+        }
+        jobs.end(id);
+    });
+    id
+}
+
 /// Every saved model host, with its models and what each was measured to do.
 #[tauri::command]
 #[specta::specta]
@@ -1304,6 +1343,8 @@ pub fn ipc() -> Builder<tauri::Wry> {
             list_hosts,
             models_offered,
             download_model,
+            pull_offer,
+            pull_model,
             chat,
             add_dropped_documents,
             codex_search,
