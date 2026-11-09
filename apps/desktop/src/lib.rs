@@ -822,13 +822,14 @@ async fn pull_offer(
     commands::pull_offer(&core, model).await
 }
 
-/// Pulls a model the person said yes to onto an Ollama host, streaming its progress over `on_frame`; returns
-/// the job's id at once, for `cancel_job` (S015).
+/// Pulls a model the person said yes to onto an Ollama host, streaming its progress over `on_frame` against
+/// `mb`, the size its offer said; returns the job's id at once, for `cancel_job` (S015).
 #[tauri::command]
 #[specta::specta]
 fn pull_model(
     host: String,
     model: String,
+    mb: u32,
     on_frame: Channel<JobFrame>,
     core: tauri::State<'_, core::Core>,
     state: tauri::State<'_, Arc<jobs::Jobs>>,
@@ -838,7 +839,7 @@ fn pull_model(
     let (id, cancel) = jobs.start();
     tauri::async_runtime::spawn(async move {
         let frames = on_frame.clone();
-        let sent = commands::pull_model(&core, id, host, model, cancel, move |f| {
+        let sent = commands::pull_model(&core, id, host, model, mb, cancel, move |f| {
             frames.send(f).is_ok()
         })
         .await;

@@ -35,6 +35,8 @@ vi.mock("./bindings", () => ({
     lastAnswer: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     documentText: vi.fn(),
     listHosts: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    pullOffer: vi.fn(),
+    pullModel: vi.fn(),
     hostStates: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     cacheSettings: vi.fn(() => Promise.resolve({ status: "ok", data: { lifeDays: 60, replies: 0, words: "0 replies · 0.0 MB" } })),
     editorSettings: vi.fn(() => Promise.resolve({ status: "ok", data: { pictures: true, harfbuzz: false } })),

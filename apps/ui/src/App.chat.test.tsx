@@ -60,6 +60,8 @@ vi.mock("./bindings", () => ({
     codexPage: vi.fn(),
     documentText: vi.fn(),
     listHosts: vi.fn(),
+    pullOffer: vi.fn(),
+    pullModel: vi.fn(),
     hostStates: vi.fn().mockResolvedValue({ status: "ok", data: [] }),
     projectModules: vi.fn().mockResolvedValue({ status: "ok", data: [] }),
     setProjectModule: vi.fn(),

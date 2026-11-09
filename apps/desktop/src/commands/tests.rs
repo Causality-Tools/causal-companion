@@ -1714,6 +1714,7 @@ async fn a_models_size_and_licence_are_said_before_anything_is_pulled() {
         cc_ipc::PullOfferView {
             model: "tiny:1b".into(),
             size: "3 MB".into(),
+            mb: 3,
             licence: Some("EXAMPLE MODEL LICENCE".into()),
             licence_text: Some(TINY_LICENCE.into()),
             licence_limits: Some(
@@ -1733,10 +1734,12 @@ async fn a_models_size_and_licence_are_said_before_anything_is_pulled() {
     );
 }
 
-/// S015: a pull streams its megabytes; stopped part way it says what arrived is kept, and pulled again it goes
-/// on and ends with the host measured again.
+/// S015: a pull streams its megabytes against the size its offer said; stopped part way it says what arrived
+/// is kept, and pulled again it asks the host again and counts from what the host says it has, ending with the
+/// host measured again. That Ollama keeps a stopped pull's bytes and goes on from them is the host's own, so
+/// the stub's second count stands for it here; a real pull checks it at the end.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_pull_streams_its_progress_stops_part_way_and_goes_on_when_pulled_again() {
+async fn a_pull_streams_its_progress_stops_part_way_and_is_asked_again_when_pulled_again() {
     let (stub, _t, core, h) = a_host_offering_tiny("cmd-pull").await;
     stub.respond(
         "/api/pull",
@@ -1749,13 +1752,21 @@ async fn a_pull_streams_its_progress_stops_part_way_and_goes_on_when_pulled_agai
         let sink = frames.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
-        let last = pull_model(&core, 3, h.id.clone(), "tiny:1b".into(), cancel, move |f| {
-            if stop_at_progress && matches!(f, JobFrame::Progress { .. }) {
-                stop.store(true, Ordering::Relaxed);
-            }
-            sink.lock().expect("frames").push(f);
-            true
-        })
+        let last = pull_model(
+            &core,
+            3,
+            h.id.clone(),
+            "tiny:1b".into(),
+            3,
+            cancel,
+            move |f| {
+                if stop_at_progress && matches!(f, JobFrame::Progress { .. }) {
+                    stop.store(true, Ordering::Relaxed);
+                }
+                sink.lock().expect("frames").push(f);
+                true
+            },
+        )
         .await
         .expect("pulled");
         let frames = frames.lock().expect("frames").clone();
@@ -1783,7 +1794,7 @@ async fn a_pull_streams_its_progress_stops_part_way_and_goes_on_when_pulled_agai
         ]
     );
 
-    // Ollama goes on from what it kept, so its count starts where the stop left it.
+    // A host that kept what arrived counts on from there: the stub says so, as Ollama would.
     stub.respond(
         "/api/pull",
         200,
@@ -1813,4 +1824,112 @@ async fn a_pull_streams_its_progress_stops_part_way_and_goes_on_when_pulled_agai
         .map(|r| r.json()["model"].clone())
         .collect();
     assert_eq!(pulls, ["tiny:1b", "tiny:1b"]);
+}
+
+/// S015: while a model of many gigabytes arrives, the core answers the tab's other commands (its hosts, their
+/// state, Stop all), since the pull runs beside it; a pull stopped before the host was asked asks nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_core_answers_while_a_pull_goes_on_and_a_pull_stopped_at_once_asks_nothing() {
+    let (stub, _t, core, h) = a_host_offering_tiny("cmd-pull-beside").await;
+    stub.respond(
+        "/api/pull",
+        200,
+        "application/x-ndjson",
+        pull_lines(&[1_000_000, 3_000_000]),
+    );
+    let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let go = Mutex::new(Some(go_rx));
+    let pulling = tokio::spawn({
+        let core = core.clone();
+        let host = h.id.clone();
+        async move {
+            pull_model(
+                &core,
+                7,
+                host,
+                "tiny:1b".into(),
+                3,
+                Arc::new(AtomicBool::new(false)),
+                move |f| {
+                    // The pull holds at its first megabyte until the test has asked the core.
+                    if matches!(f, JobFrame::Progress { done: 1, .. })
+                        && let Some(rx) = go.lock().expect("go").take()
+                    {
+                        let _ = held_tx.send(());
+                        let _ = rx.recv_timeout(std::time::Duration::from_secs(10));
+                    }
+                    true
+                },
+            )
+            .await
+        }
+    });
+    tokio::task::spawn_blocking(move || held_rx.recv_timeout(std::time::Duration::from_secs(10)))
+        .await
+        .expect("joined")
+        .expect("the pull is under way");
+    let hosts = tokio::time::timeout(std::time::Duration::from_secs(5), list_hosts(&core))
+        .await
+        .expect("the core answers while the pull goes on")
+        .expect("hosts");
+    assert_eq!(hosts.len(), 1);
+    go_tx.send(()).expect("go on");
+    assert!(
+        matches!(
+            pulling.await.expect("joined").expect("pulled"),
+            JobFrame::Finished { .. }
+        ),
+        "the held pull ends"
+    );
+
+    let asked = stub
+        .requests()
+        .iter()
+        .filter(|r| r.path == "/api/pull")
+        .count();
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let sink = frames.clone();
+    let last = pull_model(
+        &core,
+        8,
+        h.id.clone(),
+        "tiny:1b".into(),
+        3,
+        Arc::new(AtomicBool::new(true)),
+        move |f| {
+            sink.lock().expect("frames").push(f);
+            true
+        },
+    )
+    .await
+    .expect("stopped");
+    assert_eq!(
+        last,
+        JobFrame::Stopped {
+            done: 0,
+            total: 3,
+            words: Some(
+                "Stopped with 0 of 3 MB on the host. What arrived is kept; pull again to go on."
+                    .into()
+            ),
+        }
+    );
+    assert_eq!(
+        frames.lock().expect("frames").first(),
+        Some(&JobFrame::Started {
+            job: 8,
+            words: "Pulling tiny:1b, in MB".into(),
+            total: 3,
+        }),
+        "the progress shows from the first frame, before the core is reached"
+    );
+    assert_eq!(
+        stub.requests()
+            .iter()
+            .filter(|r| r.path == "/api/pull")
+            .count(),
+        asked,
+        "a pull stopped before it began asks the host nothing"
+    );
 }

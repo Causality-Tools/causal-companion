@@ -869,6 +869,15 @@ impl App {
         })
     }
 
+    /// A twin ([`App::twin`]) whose calls go out on connections of its own, its gateway's settings and log
+    /// still shared: for a long job on a thread and runtime of its own, as a model's pull is (S015), since a
+    /// pooled connection is driven by the runtime that opened it and would wait while that one is idle.
+    pub fn twin_with_own_connections(&self) -> Result<App> {
+        let mut twin = self.twin()?;
+        twin.gateway = self.gateway.with_own_pool()?;
+        Ok(twin)
+    }
+
     /// Turns the follow-up after an answer's or a reading's gaps on or off for this app's questions (S035):
     /// off, an eval measures the answers without it.
     pub fn set_follow_up(&self, on: bool) {

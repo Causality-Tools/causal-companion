@@ -2301,6 +2301,11 @@ pub async fn download_model(
 
 // ---- S015 a model pulled onto an Ollama host with the person's yes ----
 
+/// Bytes as whole megabytes, for a pull's progress.
+fn whole_mb(bytes: u64) -> u32 {
+    u32::try_from(bytes / 1_000_000).unwrap_or(u32::MAX)
+}
+
 /// What a model is before it is pulled (S015): its name, size and licence from Ollama's registry, and what the
 /// licence limits in plain words. Nothing is pulled.
 pub async fn pull_offer(core: &Core, model: String) -> Result<cc_ipc::PullOfferView, Failure> {
@@ -2309,6 +2314,7 @@ pub async fn pull_offer(core: &Core, model: String) -> Result<cc_ipc::PullOfferV
         Ok(cc_ipc::PullOfferView {
             model: offer.model,
             size: cc_app::size_words(offer.size),
+            mb: whole_mb(offer.size).max(1),
             licence: offer.licence.as_deref().map(cc_models::licence_name),
             licence_text: offer.licence,
             licence_limits: offer.limits,
@@ -2317,66 +2323,106 @@ pub async fn pull_offer(core: &Core, model: String) -> Result<cc_ipc::PullOfferV
     .await
 }
 
-/// Pulls a model the person said yes to onto a saved Ollama host, streaming its megabytes so far against the
-/// size its offer said; a stop keeps what arrived on the host, so pulling again goes on from there. Once it
-/// is there the host's models are measured again, the new one with them. The last frame says how it ended.
+/// Pulls a model the person said yes to onto a saved Ollama host, streaming its megabytes so far against `mb`,
+/// the size its offer told them, from the first frame on; a stop keeps what arrived on the host, so pulling
+/// again goes on from there. Once it is there the host's models are measured again, the new one with them.
+/// The last frame says how it ended.
+///
+/// The pull runs on a thread of its own, over a twin of the app with connections of its own, so the core's
+/// other commands (the tab's state read, Stop all, adding a host) answer while gigabytes arrive.
 pub async fn pull_model(
     core: &Core,
     job: u32,
     host: String,
     model: String,
+    mb: u32,
     cancel: Arc<AtomicBool>,
     send: impl Fn(JobFrame) -> bool + Send + 'static,
 ) -> Result<JobFrame, Failure> {
-    core.call(move |app, rt| {
-        let model = model.trim().to_string();
-        let mb = |bytes: u64| u32::try_from(bytes / 1_000_000).unwrap_or(u32::MAX);
-        let total = match rt.block_on(app.pull_offer(&model)) {
-            Ok(offer) => mb(offer.size).max(1),
-            Err(e) => {
-                let last = JobFrame::Failed { failure: fail(e) };
-                send(last.clone());
-                return Ok(last);
-            }
-        };
-        send(JobFrame::Started {
-            job,
-            words: format!("Pulling {model}, in MB"),
-            total,
-        });
-        let mut done = 0;
-        let stop = || cancel.load(Ordering::Relaxed);
-        let got = rt.block_on(app.pull_model(
-            &host,
-            &model,
-            true,
-            |bytes, _| {
-                done = mb(bytes).min(total);
-                send(JobFrame::Progress { done, total });
-            },
-            &stop,
-        ));
-        let last = match got {
-            Ok(report) => JobFrame::Finished {
-                words: format!(
-                    "{model} is on {}, measured with the host's other models.",
-                    report.base_url
-                ),
-                notes: Vec::new(),
-            },
-            Err(e) if e.entry().problem == "models/pull-stopped" => JobFrame::Stopped {
-                done,
-                total,
-                words: Some(format!(
-                    "Stopped with {done} of {total} MB on the host. What arrived is kept; pull again to go on."
-                )),
-            },
-            Err(e) => JobFrame::Failed { failure: fail(e) },
-        };
+    let model = model.trim().to_string();
+    let total = mb.max(1);
+    send(JobFrame::Started {
+        job,
+        words: format!("Pulling {model}, in MB"),
+        total,
+    });
+    let twin = match core
+        .call(|app, _| app.twin_with_own_connections().map_err(fail))
+        .await
+    {
+        Ok(twin) => twin,
+        Err(failure) => {
+            let last = JobFrame::Failed { failure };
+            send(last.clone());
+            return Ok(last);
+        }
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let last = pull_on(&twin, &host, &model, total, &cancel, &send);
         send(last.clone());
-        Ok(last)
-    })
-    .await
+        let _ = tx.send(last);
+    });
+    rx.await
+        .map_err(|_| Failure::from(crate::core::CoreError::Gone.entry()))
+}
+
+/// The pull itself, on the calling thread with a runtime of its own; its last frame.
+fn pull_on(
+    app: &App,
+    host: &str,
+    model: &str,
+    total: u32,
+    cancel: &AtomicBool,
+    send: &impl Fn(JobFrame) -> bool,
+) -> JobFrame {
+    let stopped = |done: u32| JobFrame::Stopped {
+        done,
+        total,
+        words: Some(format!(
+            "Stopped with {done} of {total} MB on the host. What arrived is kept; pull again to go on."
+        )),
+    };
+    let stop = || cancel.load(Ordering::Relaxed);
+    // Stopped while it waited for the core: nothing was asked of the host.
+    if stop() {
+        return stopped(0);
+    }
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            return JobFrame::Failed {
+                failure: crate::core::CoreError::NoRuntime(e.to_string())
+                    .entry()
+                    .into(),
+            };
+        }
+    };
+    let mut done = 0;
+    let got = rt.block_on(app.pull_model(
+        host,
+        model,
+        true,
+        |bytes, _| {
+            done = whole_mb(bytes).min(total);
+            send(JobFrame::Progress { done, total });
+        },
+        &stop,
+    ));
+    match got {
+        Ok(report) => JobFrame::Finished {
+            words: format!(
+                "{model} is on {}, measured with the host's other models.",
+                report.base_url
+            ),
+            notes: Vec::new(),
+        },
+        Err(e) if e.entry().problem == "models/pull-stopped" => stopped(done),
+        Err(e) => JobFrame::Failed { failure: fail(e) },
+    }
 }
 
 // ---- S019 a project's passages embedded again when its meaning model changes ----

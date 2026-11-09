@@ -360,6 +360,22 @@ struct Inner {
     body_limit: AtomicU64,
 }
 
+/// The HTTP client every call goes out on, its lookups checked by the guard against `cfg`.
+fn client_for(cfg: &Arc<RwLock<EgressConfig>>) -> Result<reqwest::Client, EgressError> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .dns_resolver(Arc::new(guard::GuardedResolver { cfg: cfg.clone() }))
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(READ_TIMEOUT)
+        .pool_idle_timeout(POOL_IDLE)
+        .user_agent(concat!("causal-companion/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| EgressError::Setup {
+            detail: e.to_string(),
+        })
+}
+
 /// The one way out. Clones share the configuration, the log and the connection pool.
 #[derive(Clone)]
 pub struct Gateway {
@@ -371,24 +387,27 @@ impl Gateway {
         // rustls on ring; installing it twice is harmless.
         let _ = rustls::crypto::ring::default_provider().install_default();
         let cfg = Arc::new(RwLock::new(config));
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .dns_resolver(Arc::new(guard::GuardedResolver { cfg: cfg.clone() }))
-            .connect_timeout(Duration::from_secs(10))
-            .read_timeout(READ_TIMEOUT)
-            .pool_idle_timeout(POOL_IDLE)
-            .user_agent(concat!("causal-companion/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|e| EgressError::Setup {
-                detail: e.to_string(),
-            })?;
+        let client = client_for(&cfg)?;
         Ok(Self {
             inner: Arc::new(Inner {
                 cfg,
                 log,
                 client,
                 body_limit: AtomicU64::new(DEFAULT_BODY_LIMIT),
+            }),
+        })
+    }
+
+    /// A gateway sharing this one's settings and log, its body limit this one's now, with connections of its
+    /// own: for work on another thread's runtime (S015). A pooled connection is driven by the runtime that
+    /// opened it, so a call on another runtime that took it up would wait whenever that runtime is idle.
+    pub fn with_own_pool(&self) -> Result<Self, EgressError> {
+        Ok(Self {
+            inner: Arc::new(Inner {
+                cfg: self.inner.cfg.clone(),
+                log: self.inner.log.clone(),
+                client: client_for(&self.inner.cfg)?,
+                body_limit: AtomicU64::new(self.inner.body_limit.load(Ordering::Relaxed)),
             }),
         })
     }

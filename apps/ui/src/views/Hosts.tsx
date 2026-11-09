@@ -65,18 +65,20 @@ function HostKey({ host, onHosts }: { host: HostView; onHosts: (hosts: HostView[
 
 /** Pulls a model onto an Ollama host (S015): its name typed, then what the core read of it from Ollama's registry
  * (its size, its licence and what that limits), then the person's yes. Nothing pulls before the yes. The pull's
- * progress shows with Stop; a stopped pull keeps what arrived and pulling again goes on. View state only. */
+ * progress shows with Stop, counted against the size the offer said; a stopped pull keeps what arrived and pulling
+ * again goes on. From the yes to the core's first frame nothing else can start a pull. View state only. */
 function HostPull({ host, onPulled }: { host: HostView; onPulled: () => void }) {
   const [open, setOpen] = useState(false);
   const [model, setModel] = useState("");
   const [reading, setReading] = useState(false);
   const [offer, setOffer] = useState<PullOfferView | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
-  const [pulled, setPulled] = useState<string | null>(null);
+  const [pulled, setPulled] = useState<{ model: string; mb: number } | null>(null);
+  const [starting, setStarting] = useState(false);
   const [frame, setFrame] = useState<JobFrame | null>(null);
   const [words, setWords] = useState<string | null>(null);
   const [job, setJob] = useState<number | null>(null);
-  const running = frame?.kind === "started" || frame?.kind === "progress";
+  const running = starting || frame?.kind === "started" || frame?.kind === "progress";
 
   const read = (e: FormEvent) => {
     e.preventDefault();
@@ -90,23 +92,30 @@ function HostPull({ host, onPulled }: { host: HostView; onPulled: () => void }) 
       .finally(() => setReading(false));
   };
 
-  const pull = (name: string) => {
+  const pull = (what: { model: string; mb: number }) => {
+    if (running) return;
     setOffer(null);
     setOpen(false);
-    setPulled(name);
+    setPulled(what);
+    setFrame(null);
+    setStarting(true);
     const channel = new Channel<JobFrame>();
     channel.onmessage = (f) => {
       if (f.kind === "started") {
         setWords(f.words);
         setJob(f.job);
       }
+      setStarting(false);
       setFrame(f);
       if (f.kind === "finished") onPulled();
     };
     commands
-      .pullModel(host.id, name, channel)
+      .pullModel(host.id, what.model, what.mb, channel)
       .then(setJob)
-      .catch((err: unknown) => setFrame({ kind: "failed", failure: notAnswering("The model could not be pulled", err) }));
+      .catch((err: unknown) => {
+        setStarting(false);
+        setFrame({ kind: "failed", failure: notAnswering("The model could not be pulled", err) });
+      });
   };
 
   const close = () => {
@@ -149,7 +158,7 @@ function HostPull({ host, onPulled }: { host: HostView; onPulled: () => void }) 
             </details>
           ) : null}
           <div className="form-buttons">
-            <button type="button" onClick={() => pull(offer.model)}>
+            <button type="button" onClick={() => pull({ model: offer.model, mb: offer.mb })}>
               Pull
             </button>
             <button type="button" onClick={close}>
@@ -157,6 +166,11 @@ function HostPull({ host, onPulled }: { host: HostView; onPulled: () => void }) 
             </button>
           </div>
         </div>
+      ) : null}
+      {starting && pulled ? (
+        <p className="muted" role="status">
+          Starting the pull of {pulled.model}…
+        </p>
       ) : null}
       {frame && pulled ? (
         <JobProgress

@@ -137,10 +137,10 @@ export const commands = {
 	 */
 	pullOffer: (model: string) => typedError<PullOfferView_Serialize, Failure>(__TAURI_INVOKE("pull_offer", { model })),
 	/**
-	 *  Pulls a model the person said yes to onto an Ollama host, streaming its progress over `on_frame`; returns
-	 *  the job's id at once, for `cancel_job` (S015).
+	 *  Pulls a model the person said yes to onto an Ollama host, streaming its progress over `on_frame` against
+	 *  `mb`, the size its offer said; returns the job's id at once, for `cancel_job` (S015).
 	 */
-	pullModel: (host: string, model: string, onFrame: Channel<JobFrame_Deserialize>) => __TAURI_INVOKE<number>("pull_model", { host, model, onFrame }),
+	pullModel: (host: string, model: string, mb: number, onFrame: Channel<JobFrame_Deserialize>) => __TAURI_INVOKE<number>("pull_model", { host, model, mb, onFrame }),
 	/**
 	 *  The project's chat on the line through a turn to its newest, or the newest line: each turn's question,
 	 *  its answer and its branches (S028).
@@ -1275,6 +1275,8 @@ export type PullOfferView_Deserialize = {
 	model: string,
 	/**  Its size in the person's words: "5.2 GB". */
 	size: string,
+	/**  Its size in whole megabytes, at least 1: what the pull's progress counts to, as the person was told. */
+	mb: number,
 	/**  The licence's name, "Apache-2.0" or its first line, when the model carries one. */
 	licence?: string | null,
 	/**  The licence's whole text, to read before the yes. */
@@ -1292,6 +1294,8 @@ export type PullOfferView_Serialize = {
 	model: string,
 	/**  Its size in the person's words: "5.2 GB". */
 	size: string,
+	/**  Its size in whole megabytes, at least 1: what the pull's progress counts to, as the person was told. */
+	mb: number,
 	/**  The licence's name, "Apache-2.0" or its first line, when the model carries one. */
 	licence?: string,
 	/**  The licence's whole text, to read before the yes. */

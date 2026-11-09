@@ -384,6 +384,7 @@ describe("pulling a model onto an Ollama host (S015)", () => {
   const offer = {
     model: "tiny:1b",
     size: "3 MB",
+    mb: 3,
     licence: "EXAMPLE MODEL LICENCE",
     licenceText: "EXAMPLE MODEL LICENCE\nFor non-commercial research only.",
     licenceLimits: "Its licence limits use: it forbids commercial use. Read it before pulling.",
@@ -435,10 +436,10 @@ describe("pulling a model onto an Ollama host (S015)", () => {
     expect(commands.pullModel).not.toHaveBeenCalled();
   });
 
-  it("pulls on the yes with its progress, stops through the job, pulls again, and lists the hosts again once it is there", async () => {
+  it("pulls on the yes against the offer's size with its progress, stops through the job, pulls again, and lists the hosts again once it is there", async () => {
     vi.mocked(commands.pullOffer).mockResolvedValue({ status: "ok", data: offer });
     let channel: { onmessage: ((f: JobFrame) => void) | null } = { onmessage: null };
-    vi.mocked(commands.pullModel).mockImplementation((_h, _m, ch) => {
+    vi.mocked(commands.pullModel).mockImplementation((_h, _m, _mb, ch) => {
       channel = ch as unknown as typeof channel;
       return Promise.resolve(4);
     });
@@ -447,9 +448,13 @@ describe("pulling a model onto an Ollama host (S015)", () => {
     const host = await askFor("tiny:1b");
     const yes = within(await screen.findByRole("alertdialog", { name: "Pull tiny:1b" })).getByRole("button", { name: "Pull" });
     await act(async () => fireEvent.click(yes));
-    expect(commands.pullModel).toHaveBeenCalledWith("h1", "tiny:1b", expect.anything());
+    expect(commands.pullModel).toHaveBeenCalledWith("h1", "tiny:1b", 3, expect.anything());
+    // From the yes to the core's first frame, the pull is starting: nothing else can start one.
+    expect(within(host).getByRole("status").textContent).toBe("Starting the pull of tiny:1b…");
+    expect(within(host).getByRole("button", { name: "Pull a model…" })).toHaveProperty("disabled", true);
     const send = (f: JobFrame) => act(async () => channel.onmessage?.(f));
     await send({ kind: "started", job: 4, words: "Pulling tiny:1b, in MB", total: 3 });
+    expect(within(host).queryByText("Starting the pull of tiny:1b…")).toBeNull();
     await send({ kind: "progress", done: 1, total: 3 });
     expect(host.textContent).toContain("Pulling tiny:1b, in MB: 1 of 3");
     expect(within(host).getByRole("button", { name: "Pull a model…" })).toHaveProperty("disabled", true);
@@ -460,7 +465,11 @@ describe("pulling a model onto an Ollama host (S015)", () => {
     const again = within(host).getByRole("button", { name: "Pull again" });
     await act(async () => fireEvent.click(again));
     expect(commands.pullModel).toHaveBeenCalledTimes(2);
-    expect(commands.pullModel).toHaveBeenLastCalledWith("h1", "tiny:1b", expect.anything());
+    expect(commands.pullModel).toHaveBeenLastCalledWith("h1", "tiny:1b", 3, expect.anything());
+    // The stopped pull's Pull again is gone until the new one starts, so it cannot start a second.
+    expect(within(host).queryByRole("button", { name: "Pull again" })).toBeNull();
+    expect(within(host).getByRole("button", { name: "Pull a model…" })).toHaveProperty("disabled", true);
+    expect(within(host).getByRole("status").textContent).toBe("Starting the pull of tiny:1b…");
     const listed = vi.mocked(commands.listHosts).mock.calls.length;
     await send({ kind: "started", job: 5, words: "Pulling tiny:1b, in MB", total: 3 });
     await send({ kind: "finished", words: "tiny:1b is on http://studio.local:31434, measured with the host's other models.", notes: [] });

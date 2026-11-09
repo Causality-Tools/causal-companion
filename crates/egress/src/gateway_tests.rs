@@ -327,3 +327,31 @@ async fn a_call_after_a_pause_never_goes_out_on_a_connection_the_host_is_closing
     assert_eq!(after.text(), "ok");
     assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
+
+/// S015: a gateway with its own pool shares the settings and the log, never a connection, so work on another
+/// thread's runtime never waits on a connection the first runtime drives.
+#[tokio::test]
+async fn a_gateway_with_its_own_pool_shares_the_settings_and_log_but_no_connection() {
+    let (hp, connections) = closes_idle_connections().await;
+    let (gw, sink) = gateway(Mode::Standard, vec![]);
+    let own = gw.with_own_pool().expect("own pool");
+    // A host allowed on the first is allowed on the second: one set of settings.
+    gw.allow_model_host(hp.clone());
+    let get = || OutboundRequest::get(format!("http://{hp}/metrics"), Purpose::ModelCall);
+    assert_eq!(gw.send(get()).await.expect("first").text(), "ok");
+    assert_eq!(own.send(get()).await.expect("own pool").text(), "ok");
+    assert_eq!(
+        connections.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "the own pool opened its own connection"
+    );
+    assert_eq!(gw.send(get()).await.expect("again").text(), "ok");
+    assert_eq!(
+        connections.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "the first kept its own"
+    );
+    let entries = sink.entries();
+    assert_eq!(entries.len(), 3, "one log");
+    assert_eq!(verify_chain(&entries), Ok(()));
+}

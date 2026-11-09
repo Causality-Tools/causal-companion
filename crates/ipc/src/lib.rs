@@ -400,6 +400,8 @@ pub struct PullOfferView {
     pub model: String,
     /// Its size in the person's words: "5.2 GB".
     pub size: String,
+    /// Its size in whole megabytes, at least 1: what the pull's progress counts to, as the person was told.
+    pub mb: u32,
     /// The licence's name, "Apache-2.0" or its first line, when the model carries one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
