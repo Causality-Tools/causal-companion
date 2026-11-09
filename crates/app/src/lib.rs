@@ -804,6 +804,23 @@ impl App {
         })
     }
 
+    /// A second app over the same data folder, for another thread (S044): questions asked while a long
+    /// job maps on this one. It has its own connection to the person's file and shares the gateway and
+    /// its log, the approvals, the response cache and the embedding model, so a model is loaded once and
+    /// an approval given to one is checked by both. Projects' locks are this process's either way.
+    pub fn twin(&self) -> Result<App> {
+        Ok(App {
+            dir: self.dir.clone(),
+            person: self.person.reopen()?,
+            gateway: self.gateway.clone(),
+            holder: self.holder,
+            approvals: self.approvals.clone(),
+            embedder: self.embedder.clone(),
+            cache: self.cache.clone(),
+            answered_on: Default::default(),
+        })
+    }
+
     /// The response cache: every model call's complete reply, in the project's file or the person's.
     pub fn cache(&self) -> &cc_models::ResponseCache {
         &self.cache
@@ -1300,3 +1317,10 @@ pub use support::{FACT_QUESTION, FOUND_BY_CHECK, NOT_STATED_BELOW, SupportReport
 
 #[cfg(test)]
 mod tests;
+
+/// The window's core sends a twin of the app to a thread of its own for questions (S044), so the app
+/// must be `Send`.
+const _: fn() = || {
+    fn sendable<T: Send>() {}
+    sendable::<App>();
+};

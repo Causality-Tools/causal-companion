@@ -12,9 +12,11 @@ const EMBED_THREADS: usize = 4;
 
 /// The model behind ingest's [`cc_ingest::Embed`].
 /// The embedder, its passages answered from the response cache where they can be (S153): a passage
-/// embedded for one Shared project is not embedded again for another.
+/// embedded for one Shared project is not embedded again for another. It is locked a batch at a time,
+/// so a question's search embeds its query between batches of a map's (S044).
 struct Model<'a> {
-    embedder: &'a mut Embedder,
+    embedding: &'a Embedding,
+    models: &'a Path,
     cache: &'a cc_models::ResponseCache,
     project: &'a str,
     private: bool,
@@ -38,10 +40,20 @@ impl cc_ingest::Embed for Model<'_> {
             .map(|(t, _)| t.clone())
             .collect();
         if !missing.is_empty() {
-            let made = self
-                .embedder
-                .embed(&missing, Kind::Document)
-                .map_err(|e| e.entry())?;
+            let made = {
+                let mut slot = self.embedding.lock().unwrap_or_else(|p| p.into_inner());
+                ready(&mut slot, self.models)?;
+                let Some(embedder) = slot.as_mut() else {
+                    return Err(Entry::new(
+                        "app/meaning-model-gone",
+                        "The meaning model is no longer on this computer.",
+                        "Download it again in Settings › On this computer.",
+                    ));
+                };
+                embedder
+                    .embed(&missing, Kind::Document)
+                    .map_err(|e| e.entry())?
+            };
             let mut made = missing.iter().zip(made);
             for slot in out.iter_mut().filter(|v| v.is_none()) {
                 if let Some((text, v)) = made.next() {
@@ -124,16 +136,17 @@ impl App {
         progress: impl FnMut(usize, usize),
         stop: &dyn Fn() -> bool,
     ) -> Result<Option<cc_ingest::EmbedReport>> {
-        let mut slot = self.embedder.lock().unwrap_or_else(|p| p.into_inner());
-        if !ready(&mut slot, &self.data_dir().models()).map_err(AppError::Work)? {
-            return Ok(None);
+        let models = self.data_dir().models();
+        {
+            let mut slot = self.embedder.lock().unwrap_or_else(|p| p.into_inner());
+            if !ready(&mut slot, &models).map_err(AppError::Work)? {
+                return Ok(None);
+            }
         }
-        let Some(embedder) = slot.as_mut() else {
-            return Ok(None);
-        };
         let store = self.open_project(&project.id)?;
         let mut model = Model {
-            embedder,
+            embedding: &self.embedder,
+            models: &models,
             cache: &self.cache,
             project: &project.id,
             private: project.private,

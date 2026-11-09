@@ -257,7 +257,8 @@ pub async fn ask(
     cancel: Cancel,
     send: impl Fn(TurnFrame) + Send + Sync + 'static,
 ) -> Result<AskResult, Failure> {
-    core.call(move |app, rt| {
+    // On the asker's thread, so a question is answered while a map goes on (S044).
+    core.ask_call(move |app, rt| {
         let entry = entry_of(app, &project)?;
         // The chat's later turns stay on the host its last one was answered on (S013).
         let routes = rt.block_on(app.chat_routes(&entry)).map_err(fail)?;

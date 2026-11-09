@@ -1576,3 +1576,42 @@ async fn a_web_address_is_refused_offline_in_the_cores_words_and_fetch_again_ask
         "Fetch it again? | https://buyer.example/notices/42 is fetched again as it is now"
     ));
 }
+
+/// S044: a question is answered on the asker's thread while a long job holds the core's: the job here
+/// waits until the question has been answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_is_answered_while_a_long_job_runs() {
+    let t = TempDir::new("cmd-ask-while-mapping").expect("temp");
+    let core = crate::testing::core(&t);
+    new_project(&core, "Demo".into(), demo_folder())
+        .await
+        .expect("made");
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let job = {
+        let core = core.clone();
+        tokio::spawn(async move {
+            core.call(move |_, _| {
+                held.recv_timeout(std::time::Duration::from_secs(20))
+                    .map_err(|_| {
+                        Failure::from(cc_catalogue::Entry::new(
+                            "test/never-released",
+                            "never released",
+                            "",
+                        ))
+                    })
+            })
+            .await
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let projects = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        core.ask_call(|app, _| app.projects().map_err(|e| Failure::from(e.entry()))),
+    )
+    .await
+    .expect("answered while the job holds the core's thread")
+    .expect("projects");
+    assert_eq!(projects.len(), 1);
+    release.send(()).expect("released");
+    job.await.expect("joined").expect("the job ends");
+}

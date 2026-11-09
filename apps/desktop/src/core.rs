@@ -1,8 +1,10 @@
-//! The opened data folder, held on its own thread. The store's connections and the host registry's futures
-//! are not `Send`, so one thread owns the `cc_app::App` and a current-thread runtime, and commands hand it
-//! work and await the answer. A second thread, the reader, holds its own connection to the person's file
-//! and answers the views' reads (projects, graph, Codex, documents), so a long job on the core's thread
-//! never makes them wait: a project the job holds is shared with the reader (the store's same-holder lock).
+//! The opened data folder, held on its own thread. The host registry's futures are not `Send`, so one
+//! thread owns the `cc_app::App` and a current-thread runtime, and commands hand it work and await the
+//! answer. A second thread, the reader, holds its own connection to the person's file and answers the
+//! views' reads (projects, graph, Codex, documents), so a long job on the core's thread never makes them
+//! wait: a project the job holds is shared with the reader (the store's same-holder lock). A third, the
+//! asker, holds a twin of the app ([`cc_app::App::twin`]) and runs the person's questions, so a question
+//! is answered over what is read so far while a map goes on (S044).
 //! Tauri-free, so it can move to the shared wiring in Phase 2.
 
 use cc_app::App;
@@ -78,6 +80,7 @@ impl Catalogued for CoreError {
 pub struct Core {
     tx: mpsc::Sender<Work>,
     read_tx: mpsc::Sender<ReadWork>,
+    ask_tx: mpsc::Sender<Work>,
 }
 
 impl Core {
@@ -86,7 +89,9 @@ impl Core {
     pub fn start(open: impl FnOnce() -> Result<App, Failure> + Send + 'static) -> Self {
         let (tx, rx) = mpsc::channel::<Work>();
         let (read_tx, read_rx) = mpsc::channel::<ReadWork>();
+        let (ask_tx, ask_rx) = mpsc::channel::<Work>();
         let (person_tx, person_rx) = mpsc::channel::<Result<Reader, Failure>>();
+        let (twin_tx, twin_rx) = mpsc::channel::<Result<App, Failure>>();
         std::thread::spawn(move || {
             let opened = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -106,7 +111,27 @@ impl Core {
                 Err(f) => Err(f.clone()),
             };
             let _ = person_tx.send(reader);
+            let twin = match &opened {
+                Ok(o) => o.app.twin().map_err(|e| Failure::from(e.entry())),
+                Err(f) => Err(f.clone()),
+            };
+            let _ = twin_tx.send(twin);
             for work in rx {
+                work(opened.as_ref());
+            }
+        });
+        std::thread::spawn(move || {
+            let opened = twin_rx
+                .recv()
+                .unwrap_or_else(|_| Err(Failure::from(CoreError::Gone.entry())))
+                .and_then(|app| {
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map(|rt| Opened { app, rt })
+                        .map_err(|e| Failure::from(CoreError::NoRuntime(e.to_string()).entry()))
+                });
+            for work in ask_rx {
                 work(opened.as_ref());
             }
         });
@@ -118,7 +143,32 @@ impl Core {
                 work(reader.as_ref());
             }
         });
-        Self { tx, read_tx }
+        Self {
+            tx,
+            read_tx,
+            ask_tx,
+        }
+    }
+
+    /// Runs `f` on the asker's thread with the app's twin and its own runtime, beside any long job on the
+    /// core's: the person's questions (S044).
+    pub async fn ask_call<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&App, &Runtime) -> Result<T, Failure> + Send + 'static,
+    ) -> Result<T, Failure> {
+        let (otx, orx) = tokio::sync::oneshot::channel();
+        let work: Work = Box::new(move |opened| {
+            let answer = match opened {
+                Ok(o) => f(&o.app, &o.rt),
+                Err(failure) => Err(failure.clone()),
+            };
+            let _ = otx.send(answer);
+        });
+        self.ask_tx
+            .send(work)
+            .map_err(|_| Failure::from(CoreError::Gone.entry()))?;
+        orx.await
+            .map_err(|_| Failure::from(CoreError::Gone.entry()))?
     }
 
     /// Runs `f` on the reader's thread with its own connection, beside any long job on the core's.
