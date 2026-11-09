@@ -74,6 +74,11 @@ export interface EditorEvents {
    */
   reviewChangesResolved: (event: ReviewChangesResolvedEvent) => void;
   /**
+   * Changed for Causal Companion (ADR 0087, S180): a paste that carried formatting came in as plain text, and why, so a
+   * host can say so. Not sent for a paste the person asked to be plain (Cmd+Shift+V).
+   */
+  pastedPlain: (event: PastedPlain) => void;
+  /**
    * The editor's pages are now in another document: it was attached for the first time, moved
    * into another element or window, detached (`document` is `null`), or found its element
    * moved to another window by the host. Custom chrome that listens on the editor's document
@@ -95,6 +100,16 @@ export interface EditorEvents {
  *
  * @public
  */
+/** Why a paste that carried formatting came in as plain text (Changed for Causal Companion (ADR 0087, S180)). */
+export interface PastedPlain {
+  /**
+   * `not-here`: formatting is pasted only into the document's body; `too-large`: the formatted copy was too large
+   * to read; `unreadable`: it could not be read (the window refused it, or it held nothing readable);
+   * `refused`: what it held could not be put in here.
+   */
+  readonly reason: 'not-here' | 'too-large' | 'unreadable' | 'refused';
+}
+
 export interface EditorHostChange {
   /** The document the pages are mounted in now, or `null` while the editor is detached. */
   readonly document: EditorHostDocument | null;

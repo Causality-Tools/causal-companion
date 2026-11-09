@@ -4,6 +4,7 @@ import type {
   EditorEvents,
   EditorHostChange,
   EditorSnapshot,
+  PastedPlain,
   ReviewChangesResolvedEvent,
   ReviewItemRevealEvent,
   Unsubscribe,
@@ -29,6 +30,8 @@ export function createEditorEvents(
     reviewItemReveal: new Set(),
     reviewChangesResolved: new Set(),
     hostChange: new Set(),
+    // Changed for Causal Companion (ADR 0087, S180).
+    pastedPlain: new Set(),
   };
   /**
    * Report a new host document. Every attach, move, heal and detach also re-publishes the
@@ -106,6 +109,12 @@ export function createEditorEvents(
     emitHistoryDiagnostic(diagnostic: HistoryDiagnostic) {
       dispatch(() => {
         for (const handler of [...handlers.historyDiagnostic]) handler(diagnostic);
+      });
+    },
+    // Changed for Causal Companion (ADR 0087, S180): a formatted paste came in as plain text.
+    emitPastedPlain(event: PastedPlain) {
+      dispatch(() => {
+        for (const handler of [...handlers.pastedPlain]) handler(event);
       });
     },
     emitDiagnostic(event: EditorDiagnostic) {

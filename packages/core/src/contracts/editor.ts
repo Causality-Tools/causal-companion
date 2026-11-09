@@ -68,6 +68,7 @@ export type {
   EditorEvents,
   EditorHostChange,
   EditorHostDocument,
+  PastedPlain,
   ReviewChangesResolvedEvent,
   ReviewItemRevealEvent,
   ReviewItemRevealSource,

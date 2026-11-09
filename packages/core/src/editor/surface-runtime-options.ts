@@ -15,6 +15,8 @@ import type { PendingTextFormInput } from './surface-text-form-fields.ts';
 /** The public mount options plus the engine-internal ones. @internal */
 export type PaginatedSurfaceRuntimeOptions = PaginatedSurfaceOptions & {
   readonly onTrackedChange?: () => void;
+  /** Changed for Causal Companion (ADR 0087, S180): a formatted paste came in as plain text, and why. */
+  readonly onPastedPlain?: (why: 'not-here' | 'too-large' | 'unreadable' | 'refused') => void;
   readonly reviewAuthorSlots?: StableReviewAuthorSlots;
   readonly revisionAuthorVisibility?: RevisionAuthorVisibility;
   /**

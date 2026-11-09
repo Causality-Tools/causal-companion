@@ -734,6 +734,9 @@ export function createDocxEditor(config: DocxEditorConfig): DocxEditorInstance {
       ...preparedOpen.takePreparedOpen(bytes),
       ...(modules.collaboration ? { collaborationModel: modules.collaboration } : {}),
       onHostMoved: followHost,
+      // Changed for Causal Companion (ADR 0087, S180): a formatted paste came in as plain text; the host is told why.
+      onPastedPlain: (reason: 'not-here' | 'too-large' | 'unreadable' | 'refused') =>
+        events.emitPastedPlain({ reason }),
       onTrackedChange: () => {
         if (reviewPaneOpen || !reviewPane.opensOnTrackedChange()) return;
         reviewPaneOpen = true;
@@ -784,7 +787,10 @@ export function createDocxEditor(config: DocxEditorConfig): DocxEditorInstance {
         if (!reviewVisibilityMoved && moved === 'pages') pagesNotice();
         else emitSelectionChange();
       },
-    } as PaginatedSurfaceOptions & { readonly onTrackedChange?: () => void });
+    } as PaginatedSurfaceOptions & {
+      readonly onTrackedChange?: () => void;
+      readonly onPastedPlain?: (why: 'not-here' | 'too-large' | 'unreadable' | 'refused') => void;
+    });
     if (!result.ok) {
       openFailure.reject(result.reason, result.limit, result.detail);
       // Failure is observable state too: `snapshot().parseError` moved.

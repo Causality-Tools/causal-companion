@@ -25,6 +25,8 @@ export interface PasteRouteInput {
   readonly text: string;
   /** Cmd+Shift+V or the pasteWithoutFormatting command: plain lane, no questions. */
   readonly forcePlain: boolean;
+  /** Changed for Causal Companion (ADR 0087, S180): told why a payload with HTML landed plain. */
+  readonly onPlain?: (why: 'not-here' | 'too-large' | 'unreadable' | 'refused') => void;
 }
 
 export type PasteRouteLane =
@@ -45,6 +47,7 @@ export function routePaste(target: PasteRouteTarget, input: PasteRouteInput): Pa
   const embedded = fragmentFromHtml(html);
   if (!target.richLaneOpen) {
     if (embedded && fragmentContainsClipboardObject(embedded.bytes)) return 'unsupported-content';
+    input.onPlain?.('not-here');
     return plain();
   }
   if (embedded) {
@@ -54,12 +57,18 @@ export function routePaste(target: PasteRouteTarget, input: PasteRouteInput): Pa
   }
 
   const projected = projectExternalHtml(html);
-  if (projected.ok && projected.truncated && input.text.length > 0) return plain();
+  if (projected.ok && projected.truncated && input.text.length > 0) {
+    input.onPlain?.('too-large');
+    return plain();
+  }
   if (projected.ok) {
     const result = target.pasteFragment(projected.fragmentBytes, projected.lastMarkCovered);
     if (result === 'unsupported-content') return 'unsupported-content';
     if (result) return 'external-html';
   }
-
+  if (input.text.length > 0)
+    input.onPlain?.(
+      projected.ok ? 'refused' : projected.reason === 'too-large' ? 'too-large' : 'unreadable'
+    );
   return plain();
 }

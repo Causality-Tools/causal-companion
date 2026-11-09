@@ -4377,6 +4377,8 @@ export function mountPaginatedSurface(
       },
       trackedOps,
       trackedChangeLanded: () => runtimeOptions.onTrackedChange?.(),
+      // Changed for Causal Companion (ADR 0087, S180).
+      pastedPlain: (why) => runtimeOptions.onPastedPlain?.(why),
       revisionDisplayMode,
       commit,
     });

@@ -126,6 +126,8 @@ export interface SurfaceClipboardDeps {
   trackedOps?(ops: readonly TreeDocOp[], date?: string): TreeDocOp[];
   /** Tell the host a tracked change landed, as every other tracked lane does. */
   trackedChangeLanded?(): void;
+  /** Changed for Causal Companion (ADR 0087, S180): a formatted paste came in as plain text, and why. */
+  pastedPlain?(why: 'not-here' | 'too-large' | 'unreadable' | 'refused'): void;
   commit(
     run: () => TreeApplyResult | boolean,
     selectionAfter?: () => SemanticSelection | null
@@ -428,7 +430,7 @@ export function createSurfaceClipboardOps(deps: SurfaceClipboardDeps): SurfaceCl
           pasteFragmentBytes(fragmentBytes, lastMarkCovered),
         insertPlainText,
       },
-      { html, text, forcePlain }
+      { html, text, forcePlain, onPlain: (why) => deps.pastedPlain?.(why) }
     );
     if (lane === 'unsupported-content') {
       // Read again only on refusal: a chart refuses with the sentence hosts translate.
