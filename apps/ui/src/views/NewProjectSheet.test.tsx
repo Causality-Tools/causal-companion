@@ -141,7 +141,8 @@ describe("a new project in a three-step sheet (S165)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add a folder…" }));
     await screen.findByText("Working Folder");
     fireEvent.click(await screen.findByRole("button", { name: "Next" }));
-    fireEvent.click(screen.getByRole("button", { name: "Skip: this project only holds knowledge" }));
+    // The next step is checked by the core first; under a loaded gate it can take a moment to show.
+    fireEvent.click(await screen.findByRole("button", { name: "Skip: this project only holds knowledge" }));
     await waitFor(() => expect((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     fireEvent.click(await screen.findByRole("button", { name: "Make the project" }));
