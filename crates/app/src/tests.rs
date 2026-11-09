@@ -3338,3 +3338,43 @@ fn a_question_starts_from_what_each_project_drawn_on_knows_by_its_graph_and_code
         "{words}"
     );
 }
+
+/// S068: a question reads at its project's level, Private when it draws on a Private project, and the
+/// egress chokepoint reads the same level.
+#[test]
+fn the_egress_chokepoint_reads_the_level_a_question_is_asked_at() {
+    use cc_models::Sensitivity;
+    use cc_tools::TurnLevel;
+    assert_eq!(
+        crate::work::turn_level(Sensitivity::Public),
+        TurnLevel::Public
+    );
+    assert_eq!(
+        crate::work::turn_level(Sensitivity::Confidential),
+        TurnLevel::Confidential
+    );
+    assert_eq!(
+        crate::work::turn_level(Sensitivity::Private),
+        TurnLevel::Private
+    );
+    let t = TempDir::new("app-levels").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let shared = app.person().create_project("Shared one").expect("made");
+    assert_eq!(
+        crate::work::turn_level(app.ask_level(&shared)),
+        TurnLevel::Confidential
+    );
+    app.set_sharing(&shared.id, crate::Sharing::Private)
+        .expect("private");
+    let private = app.projects().expect("list").remove(0);
+    assert_eq!(
+        crate::work::turn_level(app.ask_level(&private)),
+        TurnLevel::Private
+    );
+}

@@ -36,6 +36,67 @@ pub struct ToolSpec {
     pub name: String,
     pub schema: Value,
     pub class: ApprovalClass,
+    /// It carries the run's text off this computer (a web search, a fetch, a message sent): the turn's
+    /// level decides whether it asks or is offered at all (S068).
+    #[serde(default)]
+    pub outward: bool,
+}
+
+/// A turn's level as the egress chokepoint reads it (ADR 0057): the highest level in its context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TurnLevel {
+    Public,
+    Confidential,
+    Private,
+}
+
+/// The tools a turn at `level` is offered, and those held back: an outward tool keeps its class from a
+/// Public turn, asks as class (c), with its exact text in the native dialog, from a Confidential one, and
+/// from a Private one is not offered at all (S068).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Offered {
+    pub offers: Vec<ToolOffer>,
+    /// The outward tools a Private turn is not offered, by name.
+    pub blocked: Vec<String>,
+}
+
+impl Offered {
+    /// The block, in the person's words, when tools were held back.
+    pub fn blocked_words(&self) -> Option<String> {
+        match self.blocked.as_slice() {
+            [] => None,
+            [one] => Some(format!(
+                "Nothing left this computer: {one} was not offered, because this question reads Private material."
+            )),
+            many => Some(format!(
+                "Nothing left this computer: {} were not offered, because this question reads Private material.",
+                many.join(", ")
+            )),
+        }
+    }
+}
+
+/// The tools of `set` as a turn at `level` is offered them ([`Offered`]).
+pub fn offers_at(set: &ToolSet, level: TurnLevel) -> Offered {
+    let mut out = Offered {
+        offers: Vec::new(),
+        blocked: Vec::new(),
+    };
+    for spec in set.specs() {
+        let mut offer = ToolOffer::from(spec);
+        if spec.outward {
+            match level {
+                TurnLevel::Public => {}
+                TurnLevel::Confidential => offer.class = ToolClass::C,
+                TurnLevel::Private => {
+                    out.blocked.push(spec.name.clone());
+                    continue;
+                }
+            }
+        }
+        out.offers.push(offer);
+    }
+    out
 }
 
 impl From<&ToolSpec> for ToolOffer {
@@ -255,7 +316,40 @@ mod tests {
                 "additionalProperties": false
             }),
             class: ApprovalClass::A,
+            outward: false,
         }])
+    }
+
+    /// S068: an outward tool keeps its class from a Public turn, asks as class (c) from a Confidential one,
+    /// and is not offered to a Private one, the block said; a tool that stays on this computer is offered
+    /// as it is at every level.
+    #[test]
+    fn an_outward_tool_asks_from_a_confidential_turn_and_is_blocked_from_a_private_one() {
+        let mut specs = set().specs().to_vec();
+        specs.push(ToolSpec {
+            name: "web_search".into(),
+            schema: json!({"type": "object", "properties": {"q": {"type": "string"}}, "required": ["q"]}),
+            class: ApprovalClass::B,
+            outward: true,
+        });
+        let both = ToolSet::new(specs);
+        let class_of =
+            |o: &Offered, name: &str| o.offers.iter().find(|t| t.name == name).map(|t| t.class);
+        let public = offers_at(&both, TurnLevel::Public);
+        assert_eq!(class_of(&public, "web_search"), Some(ToolClass::B));
+        assert_eq!(public.blocked_words(), None);
+        let confidential = offers_at(&both, TurnLevel::Confidential);
+        assert_eq!(class_of(&confidential, "web_search"), Some(ToolClass::C));
+        assert_eq!(class_of(&confidential, "neighbourhood"), Some(ToolClass::A));
+        let private = offers_at(&both, TurnLevel::Private);
+        assert_eq!(class_of(&private, "web_search"), None);
+        assert_eq!(class_of(&private, "neighbourhood"), Some(ToolClass::A));
+        assert_eq!(
+            private.blocked_words().as_deref(),
+            Some(
+                "Nothing left this computer: web_search was not offered, because this question reads Private material."
+            )
+        );
     }
 
     fn call(name: &str, args: Value) -> ToolCall {

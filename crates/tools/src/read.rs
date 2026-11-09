@@ -80,6 +80,7 @@ fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> 
             "additionalProperties": false
         }),
         class: ApprovalClass::A,
+        outward: false,
     }
 }
 

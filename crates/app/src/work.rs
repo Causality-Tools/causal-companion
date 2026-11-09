@@ -1142,7 +1142,14 @@ impl App {
             index
         };
         let mut input = RunInput::new(TaskKind::Answer, question);
-        input.tools = cc_tools::offers(&cc_tools::read_tool_set());
+        // The tools at the turn's level: an outward one asks with its exact text from a Confidential
+        // turn and is not offered to a Private one, saying so (S068).
+        let offered = cc_tools::offers_at(
+            &cc_tools::read_tool_set(),
+            turn_level(self.ask_level(project)),
+        );
+        let blocked = offered.blocked_words();
+        input.tools = offered.offers;
         // Every prompt within the answering model's measured context; a reading is half of it, so
         // the summaries of a folder of this size are read at once.
         if let Some(planner) = routes.get(Role::Planner) {
@@ -1286,6 +1293,7 @@ impl App {
                         .chain(unmapped.clone())
                         .chain(words_only.clone())
                         .chain(meaning_behind.clone())
+                        .chain(blocked.clone())
                         .chain(passed_over.clone())
                         .collect(),
                     verified: verification.verified,
@@ -1582,6 +1590,15 @@ fn run_of(log: &RunLog) -> Run {
         run.feed(turn.results.clone());
     }
     run
+}
+
+/// A turn's level as the egress chokepoint reads it, from the level its project is asked at (S068).
+pub(crate) fn turn_level(level: Sensitivity) -> cc_tools::TurnLevel {
+    match level {
+        Sensitivity::Public => cc_tools::TurnLevel::Public,
+        Sensitivity::Confidential => cc_tools::TurnLevel::Confidential,
+        Sensitivity::Private => cc_tools::TurnLevel::Private,
+    }
 }
 
 /// A model call's size in characters: its instructions, its prompt and the schema its answer must fit.
