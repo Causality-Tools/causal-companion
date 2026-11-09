@@ -718,6 +718,9 @@ pub struct App {
     embedder: Embedding,
     /// Every model call's complete reply, kept so the same call is never made twice (S153).
     cache: cc_models::ResponseCache,
+    /// The host each project's last question was asked on, by project id, so its chat's later turns go
+    /// there while it answers (S013).
+    pub(crate) answered_on: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
 }
 
 /// Marks a project Shared or Private over `person`, and moves its saved replies with `cache`: into its
@@ -795,6 +798,7 @@ impl App {
             ))),
             embedder: std::sync::Arc::new(std::sync::Mutex::new(None)),
             cache,
+            answered_on: Default::default(),
         })
     }
 

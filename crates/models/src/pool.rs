@@ -55,6 +55,18 @@ impl Role {
             Role::Checker => "checker",
         }
     }
+
+    /// What a model needs to act as this role, as its measurements decide it ([`Abilities::fits`]), in the
+    /// person's words: "reads at least 8,192 tokens and gives structured answers".
+    pub fn needs(self) -> String {
+        let reads = format!("reads at least {} tokens", thousands(MIN_READING_CONTEXT));
+        let structured = "gives structured answers";
+        match self {
+            Role::Planner | Role::Checker => format!("{reads} and {structured}"),
+            Role::PartReader => reads,
+            Role::Extractor | Role::Summariser => structured.to_string(),
+        }
+    }
 }
 
 /// How hard a thinking model reasons before it answers, for a model on an OpenAI-compatible host
@@ -321,6 +333,27 @@ impl Pool {
         })
     }
 
+    /// The host and model for a role at `level`, as [`Pool::route_for`], but kept on `host` while the level
+    /// allows it and it holds a measured model that fits, its loaded one first (S013: a chat's later turns
+    /// go where it began). A pin still wins.
+    pub fn route_keeping(
+        &self,
+        role: Role,
+        level: Sensitivity,
+        host: &str,
+    ) -> Result<(HostConfig, String), ModelsError> {
+        if !self.pins.contains_key(&role)
+            && let Some(h) = self
+                .hosts
+                .iter()
+                .find(|h| h.config.id == host && level.allows(&h.config))
+            && let Some(m) = best_on(h, role)
+        {
+            return Ok((h.config.clone(), m.name.clone()));
+        }
+        self.route_for(role, level)
+    }
+
     /// Every host a role's work can be spread across at `level`: the host [`Pool::route_for`] picks
     /// first, then each other allowed host with a measured model that fits, its loaded one first. A
     /// role the person pinned goes only to the pin.
@@ -379,6 +412,31 @@ impl Pool {
     }
 }
 
+/// A host's measured model that fits a role, its loaded one first.
+fn best_on(h: &PoolHost, role: Role) -> Option<&PoolModel> {
+    let mut best: Option<&PoolModel> = None;
+    for m in &h.models {
+        let fits = !is_remote_model(&m.name) && m.abilities.as_ref().is_some_and(|a| a.fits(role));
+        if fits && best.is_none_or(|b| m.loaded && !b.loaded) {
+            best = Some(m);
+        }
+    }
+    best
+}
+
+/// `8192` as `8,192`.
+fn thousands(n: u32) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,6 +489,58 @@ mod tests {
         assert_eq!(
             ids(p.spread_for(Role::Extractor, Sensitivity::Private)),
             ["spark-2"]
+        );
+    }
+
+    #[test]
+    fn a_chats_later_turns_keep_their_host_while_it_fits_and_a_pin_still_wins() {
+        let mut p = Pool::new();
+        p.add_host(host("spark"));
+        p.add_model("spark", "qwen3.8:27b", Some(good()));
+        p.add_host(HostConfig {
+            trusted_for_private: true,
+            ..host("mac")
+        });
+        p.add_model("mac", "qwen3.8:27b", Some(good()));
+        p.set_loaded("mac", &["qwen3.8:27b".to_string()]);
+        let on = |r: Result<(HostConfig, String), ModelsError>| r.expect("routes").0.id;
+        assert_eq!(
+            on(p.route_for(Role::Planner, Sensitivity::Public)),
+            "mac",
+            "loaded first"
+        );
+        assert_eq!(
+            on(p.route_keeping(Role::Planner, Sensitivity::Public, "spark")),
+            "spark",
+            "kept where the chat began"
+        );
+        assert_eq!(
+            on(p.route_keeping(Role::Planner, Sensitivity::Private, "spark")),
+            "mac",
+            "not kept on a host the level does not allow"
+        );
+        assert_eq!(
+            on(p.route_keeping(Role::Planner, Sensitivity::Public, "gone")),
+            "mac"
+        );
+        p.add_host(host("tiny"));
+        p.add_model(
+            "tiny",
+            "small:1b",
+            Some(Abilities {
+                context_length: 2048,
+                ..good()
+            }),
+        );
+        assert_eq!(
+            on(p.route_keeping(Role::Planner, Sensitivity::Public, "tiny")),
+            "mac",
+            "not kept on a host whose model no longer fits"
+        );
+        p.pin(Role::Planner, "mac", "qwen3.8:27b");
+        assert_eq!(
+            on(p.route_keeping(Role::Planner, Sensitivity::Public, "spark")),
+            "mac"
         );
     }
 

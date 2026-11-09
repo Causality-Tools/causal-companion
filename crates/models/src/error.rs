@@ -300,8 +300,9 @@ impl Catalogued for ModelsError {
             Self::NoModelForRole { role } => Entry::new(
                 "models/no-model-for-role",
                 format!(
-                    "No model in your hosts can act as the {} yet.",
-                    role.words()
+                    "No model in your hosts can act as the {} yet: it needs a model that {}.",
+                    role.words(),
+                    role.needs()
                 ),
                 "Add a host with a model that fits, or pin one to this role.",
             ),

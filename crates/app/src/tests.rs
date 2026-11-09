@@ -549,6 +549,123 @@ async fn documents_are_extracted_side_by_side_up_to_the_hosts_slots() {
     assert!(!parallel.stopped);
 }
 
+/// S013: ten part reads on a pool of two hosts, each measured for two calls at once, run on both, and never
+/// more than two at once on either.
+#[tokio::test(flavor = "current_thread")]
+async fn part_reads_spread_across_two_hosts_within_each_hosts_slots() {
+    use cc_host::Performer;
+    let t = TempDir::new("app-readers").expect("temp");
+    let (a, b, app, entry, _) = two_hosts(&t).await;
+    app.person()
+        .db()
+        .exec(
+            "UPDATE model_measure SET abilities = json_set(abilities, '$.parallel_slots', 2)",
+            &[],
+        )
+        .expect("slots");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    assert_eq!(routes.spread(Role::PartReader).len(), 2);
+    let before = (chats(&a), chats(&b));
+    for stub in [&a, &b] {
+        for _ in 0..10 {
+            stub.script_chat(ChatScript::answer(r#"{"notes": []}"#).delayed(40));
+        }
+    }
+    let performer = crate::work::AppPerformer {
+        drawn: std::sync::Mutex::new(Vec::new()),
+        store: std::sync::Mutex::new(app.open_project(&entry.id).expect("open")),
+        routes: routes.clone(),
+        project: entry.id.clone(),
+        run: "ask-1".into(),
+        system_one: None,
+        routed: std::sync::Mutex::new(None),
+        approvals: app.approvals(),
+        asking: Default::default(),
+        embedding: app.embedding(),
+        readers: crate::work::HostSlots::of(&routes, Role::PartReader),
+    };
+    assert_eq!(performer.readers.total(), 4);
+    let p = &performer;
+    let reads = (0..10u32).map(|i| async move {
+        let mut sink = |_: &str| {};
+        p.model(
+            cc_host::ModelCall {
+                id: cc_core::EffectId(i),
+                role: cc_core::Role::PartReader,
+                system: "Read the part.".into(),
+                prompt: format!("Part {} of 10", i + 1),
+                schema: None,
+            },
+            &mut sink,
+        )
+        .await
+    });
+    let replies = futures_util::future::join_all(reads).await;
+    assert!(replies.iter().all(|r| r.is_ok()), "{replies:?}");
+    let (on_a, on_b) = (chats(&a) - before.0, chats(&b) - before.1);
+    assert_eq!(on_a + on_b, 10);
+    assert!(on_a > 0 && on_b > 0, "both hosts read: {on_a} and {on_b}");
+    assert!(a.max_in_flight() <= 2 && b.max_in_flight() <= 2);
+    assert_eq!(
+        (a.max_in_flight(), b.max_in_flight()),
+        (2, 2),
+        "each host's two slots used"
+    );
+}
+
+/// S013: a chat's later turns go to the host its last question was asked on, while that host answers, even
+/// when the pool would now pick the other.
+#[tokio::test(flavor = "current_thread")]
+async fn a_chats_later_turns_stay_on_its_host_while_it_answers() {
+    let t = TempDir::new("app-chat-host").expect("temp");
+    let (a, b, app, entry, routes) = two_hosts(&t).await;
+    let id = |s: &StubServer| cc_models::host_id_for(&s.url()).expect("id");
+    let planner = |r: &Routes| r.get(Role::Planner).expect("planner").host.clone();
+    let first = planner(&routes);
+    let other = if first == id(&a) { id(&b) } else { id(&a) };
+    assert_eq!(
+        planner(&app.chat_routes(&entry).await.expect("routes")),
+        first
+    );
+    // Asked on the other host: the ask records it, whatever its run makes of the stub's silence.
+    let on_other = app
+        .routes_keeping(app.ask_level(&entry), Some(&other))
+        .await
+        .expect("routes");
+    assert_eq!(planner(&on_other), other);
+    let _ = app
+        .ask(
+            &entry,
+            "Who decided?",
+            &on_other,
+            |_| {},
+            &cc_host::Cancel::new(),
+        )
+        .await;
+    assert_eq!(
+        planner(&app.chat_routes(&entry).await.expect("routes")),
+        other,
+        "the next turn goes where the last was asked"
+    );
+    assert_eq!(
+        planner(&app.routes(app.ask_level(&entry)).await.expect("routes")),
+        first
+    );
+    // That host stops answering: the next turn goes where the pool picks.
+    if other == id(&a) {
+        drop(a);
+    } else {
+        drop(b);
+    }
+    assert_eq!(
+        planner(&app.chat_routes(&entry).await.expect("routes")),
+        first
+    );
+}
+
 /// Two hosts on this computer, each measured with a chat model, and the demo project mapped.
 async fn two_hosts(t: &TempDir) -> (StubServer, StubServer, App, ProjectEntry, Routes) {
     let a = StubServer::ollama("qwen3.8:27b").await.expect("stub a");
@@ -925,6 +1042,7 @@ async fn an_asking_tool_needs_a_valid_approval_and_runs_once_on_it() {
         approvals: app.approvals(),
         asking: ["resolve".to_string()].into_iter().collect(),
         embedding: app.embedding(),
+        readers: Default::default(),
     };
     let call = cc_tools::ToolCall {
         id: cc_core::EffectId(1),

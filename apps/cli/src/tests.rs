@@ -992,7 +992,7 @@ fn with_no_chat_model_map_skips_extraction_and_says_so() {
     assert_eq!(r.code, EXIT_FAILED);
     assert!(
         r.err
-            .starts_with("No model in your hosts can act as the planner and answerer yet."),
+            .starts_with("No model in your hosts can act as the planner and answerer yet: it needs a model that reads at least 8,192 tokens and gives structured answers."),
         "{}",
         r.err
     );

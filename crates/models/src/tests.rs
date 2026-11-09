@@ -280,7 +280,7 @@ fn remote_models_and_roles_in_plain_words() {
             role: Role::PartReader
         }
         .to_string(),
-        "No model in your hosts can act as the part reader yet. Add a host with a model that fits, or pin one to this role."
+        "No model in your hosts can act as the part reader yet: it needs a model that reads at least 8,192 tokens. Add a host with a model that fits, or pin one to this role."
     );
 }
 

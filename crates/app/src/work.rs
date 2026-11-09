@@ -75,17 +75,24 @@ pub struct Routes {
     untrusted: BTreeMap<Role, ModelsError>,
     /// Models whose measurement failed, so they are never routed, those on trusted hosts first.
     unmeasured: Vec<ModelsError>,
-    /// The other hosts the extractor's work spreads across, after its own route (ADR 0064).
-    spread: Vec<Routed>,
+    /// The other hosts the extractor's and the part reader's work spreads across, after each role's own
+    /// route (ADR 0064, S013).
+    spread: BTreeMap<Role, Vec<Routed>>,
 }
 
 impl Routes {
     /// Every host extraction spreads across: the extractor's route, then the others that fit.
     pub fn extractors(&self) -> Vec<&Routed> {
+        self.spread(Role::Extractor)
+    }
+
+    /// Every host a role's work spreads across: its route, then the others that fit. Only the extractor's
+    /// and the part reader's work spreads; another role has its route alone.
+    pub fn spread(&self, role: Role) -> Vec<&Routed> {
         self.roles
-            .get(&Role::Extractor)
+            .get(&role)
             .into_iter()
-            .chain(&self.spread)
+            .chain(self.spread.get(&role).into_iter().flatten())
             .collect()
     }
 
@@ -390,13 +397,42 @@ impl App {
     /// hosts the level allows, since the extractor, the answerer and System One read its documents.
     /// Asks each host what it holds now, for the measurements of the models it still has.
     pub async fn routes(&self, level: Sensitivity) -> Result<Routes> {
+        self.routes_keeping(level, None).await
+    }
+
+    /// The routes for the next question in `project`'s chat: as [`App::routes`] at the level it is asked
+    /// at, with the planner and answerer kept on the host its last question was asked on while that
+    /// host answers and holds a model that fits (S013). A pin still wins.
+    pub async fn chat_routes(&self, project: &ProjectEntry) -> Result<Routes> {
+        let kept = self
+            .answered_on
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&project.id)
+            .cloned();
+        self.routes_keeping(self.ask_level(project), kept.as_deref())
+            .await
+    }
+
+    /// [`App::routes`], with the planner and answerer kept on `keep` while it answers and fits.
+    pub(crate) async fn routes_keeping(
+        &self,
+        level: Sensitivity,
+        keep: Option<&str>,
+    ) -> Result<Routes> {
         let hosts = self.hosts()?;
         let pool = hosts.pool()?;
         let views = hosts.list().await?;
+        // A host is kept only while it answers.
+        let keep = keep.filter(|id| views.iter().any(|v| &v.id == id && v.problem.is_none()));
         let mut routes = BTreeMap::new();
         let mut untrusted = BTreeMap::new();
         for role in Role::ALL {
-            let (config, model) = match pool.route_for(role, level) {
+            let found = match keep {
+                Some(host) if role == Role::Planner => pool.route_keeping(role, level, host),
+                _ => pool.route_for(role, level),
+            };
+            let (config, model) = match found {
                 Ok(found) => found,
                 Err(
                     e @ (ModelsError::NoTrustedHost { .. }
@@ -483,9 +519,19 @@ impl App {
             })
             .collect();
         unmeasured.sort_by_key(|(untrusted, _)| *untrusted);
-        // The extractor's work spreads across every other allowed host whose model fits it.
-        let mut spread = Vec::new();
-        for (config, model) in pool.spread_for(Role::Extractor, level).into_iter().skip(1) {
+        // The extractor's and the part reader's work spread across every other allowed host whose model
+        // fits them.
+        let mut spread: BTreeMap<Role, Vec<Routed>> = BTreeMap::new();
+        for (role, (config, model)) in
+            [Role::Extractor, Role::PartReader]
+                .into_iter()
+                .flat_map(|role| {
+                    pool.spread_for(role, level)
+                        .into_iter()
+                        .skip(1)
+                        .map(move |found| (role, found))
+                })
+        {
             let view = views
                 .iter()
                 .filter(|v| v.id == config.id)
@@ -493,10 +539,10 @@ impl App {
                 .find(|m| m.name == model);
             let abilities = view.and_then(|m| m.abilities.clone());
             let digest = view.map(|m| m.digest.clone()).unwrap_or_default();
-            spread.push(Routed {
+            spread.entry(role).or_default().push(Routed {
                 client: hosts
                     .client_for(&config.id, &model)?
-                    .for_role(Role::Extractor.key())
+                    .for_role(role.key())
                     .with_digest(digest)
                     .at_level(level),
                 host: config.id.clone(),
@@ -984,9 +1030,9 @@ impl App {
         frames: impl FnMut(Frame) + Send,
         cancel: &Cancel,
     ) -> Result<Asked> {
-        if routes.get(Role::Planner).is_none() {
+        let Some(planner) = routes.get(Role::Planner) else {
             return Err(routes.missing(Role::Planner).into());
-        }
+        };
         let store = self.open_project(&project.id)?;
         store.migrate(crate::MIGRATIONS)?;
         // Nothing read means nothing to answer from: refuse before any model call, never run blind.
@@ -1000,6 +1046,11 @@ impl App {
         if !read_any {
             return Err(AppError::NotMapped(project.name.clone()));
         }
+        // The chat's later turns go to this host while it answers (S013).
+        self.answered_on
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(project.id.clone(), planner.host.clone());
         // The projects it draws on, each opened to read only, with no lock (S158); one that cannot be
         // opened is passed over and named beside the answer.
         let (drawn_files, mut passed_over) = self.drawn_files(&project.id)?;
@@ -1124,10 +1175,13 @@ impl App {
                 .map(|t| t.name.clone())
                 .collect(),
             embedding: self.embedding(),
+            readers: HostSlots::of(routes, Role::PartReader),
         };
-        let (outcome, log) = Host::new()
-            .run_logged(input, &performer, frames, cancel)
-            .await;
+        // Up to every part reader's slot at once, and never fewer than the host's own four.
+        let (outcome, log) =
+            Host::with_in_flight(performer.readers.total().max(Host::new().in_flight))
+                .run_logged(input, &performer, frames, cancel)
+                .await;
         let routing = performer
             .routed
             .lock()
@@ -2355,6 +2409,88 @@ pub(crate) struct AppPerformer {
     pub(crate) asking: std::collections::BTreeSet<String>,
     /// The app's embedding model and where its files are, so a search finds by meaning too.
     pub(crate) embedding: (crate::Embedding, std::path::PathBuf),
+    /// The part reader's hosts' slots, in the order of [`Routes::spread`] (S013).
+    pub(crate) readers: HostSlots,
+}
+
+/// Calls in flight on each of a role's hosts, none past the slots its host measured: a call takes the
+/// least busy host with a slot free, the role's own route first when they are even, and waits while every
+/// slot is taken (S013).
+#[derive(Default)]
+pub(crate) struct HostSlots {
+    slots: Vec<u32>,
+    /// Calls in flight on each host, and the calls waiting for a slot.
+    state: Mutex<(Vec<u32>, Vec<std::task::Waker>)>,
+}
+
+impl HostSlots {
+    pub(crate) fn new(slots: Vec<u32>) -> Self {
+        let slots: Vec<u32> = slots.into_iter().map(|n| n.max(1)).collect();
+        let busy = vec![0; slots.len()];
+        HostSlots {
+            slots,
+            state: Mutex::new((busy, Vec::new())),
+        }
+    }
+
+    /// The slots of each host a role's work spreads across, as each measured them; one where unmeasured.
+    pub(crate) fn of(routes: &Routes, role: Role) -> Self {
+        HostSlots::new(
+            routes
+                .spread(role)
+                .iter()
+                .map(|r| r.abilities.as_ref().map_or(1, |a| a.parallel_slots))
+                .collect(),
+        )
+    }
+
+    /// The slots of every host together.
+    pub(crate) fn total(&self) -> usize {
+        self.slots.iter().map(|&n| n as usize).sum()
+    }
+
+    /// A slot on the least busy host with one free, by its place in the spread; given back when dropped.
+    pub(crate) async fn take(&self) -> SlotTaken<'_> {
+        let host = futures_util::future::poll_fn(|cx| {
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let busy = &state.0;
+            let free = (0..self.slots.len())
+                .filter(|&i| busy[i] < self.slots[i])
+                .min_by(|&a, &b| (busy[a] * self.slots[b]).cmp(&(busy[b] * self.slots[a])));
+            match free {
+                Some(i) => {
+                    state.0[i] += 1;
+                    std::task::Poll::Ready(i)
+                }
+                None => {
+                    state.1.push(cx.waker().clone());
+                    std::task::Poll::Pending
+                }
+            }
+        })
+        .await;
+        SlotTaken { slots: self, host }
+    }
+}
+
+/// A slot taken on one host of a spread, given back when dropped, whether its call finished, failed or
+/// was abandoned.
+pub(crate) struct SlotTaken<'a> {
+    slots: &'a HostSlots,
+    pub(crate) host: usize,
+}
+
+impl Drop for SlotTaken<'_> {
+    fn drop(&mut self) {
+        let waiting = {
+            let mut state = self.slots.state.lock().unwrap_or_else(|p| p.into_inner());
+            state.0[self.host] = state.0[self.host].saturating_sub(1);
+            std::mem::take(&mut state.1)
+        };
+        for w in waiting {
+            w.wake();
+        }
+    }
 }
 
 impl AppPerformer {
@@ -2455,9 +2591,17 @@ impl Performer for AppPerformer {
         tokens: TokenSink<'_>,
     ) -> std::result::Result<ModelReply, Failure> {
         let role = pool_role(call.role);
-        let routed = self
-            .routes
-            .get(role)
+        // A part read goes to whichever of the part reader's hosts has a slot free (S013).
+        let spread = self.routes.spread(role);
+        let taken = if role == Role::PartReader && spread.len() > 1 {
+            Some(self.readers.take().await)
+        } else {
+            None
+        };
+        let routed = taken
+            .as_ref()
+            .and_then(|t| spread.get(t.host).copied())
+            .or_else(|| self.routes.get(role))
             .ok_or_else(|| failure(&ModelsError::NoModelForRole { role }))?;
         let req = ChatRequest {
             model: routed.model.clone(),

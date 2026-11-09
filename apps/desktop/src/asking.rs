@@ -250,9 +250,8 @@ pub async fn ask(
 ) -> Result<AskResult, Failure> {
     core.call(move |app, rt| {
         let entry = entry_of(app, &project)?;
-        let routes = rt
-            .block_on(app.routes(app.ask_level(&entry)))
-            .map_err(fail)?;
+        // The chat's later turns stay on the host its last one was answered on (S013).
+        let routes = rt.block_on(app.chat_routes(&entry)).map_err(fail)?;
         let used = Arc::new(Mutex::new(Vec::new()));
         let frames = {
             let (routes, used) = (routes.clone(), used.clone());
