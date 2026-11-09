@@ -10,19 +10,33 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // eigenpal's editor cannot run in jsdom: a stand-in that saves three bytes and reports an edit on demand.
 let edit: (() => void) | null = null;
-vi.mock("@docx-editor.dev/react", () => ({
+// The editor's events a test fires: "pastedPlain" (S180).
+const fire: Record<string, (e: unknown) => void> = {};
+vi.mock("@docx-editor.dev/react", async () => {
+  const { useEffect } = await import("react");
+  return {
   DocxEditor: forwardRef(function Stub(
-    props: { onChange?: (c: { revision: number; source?: string }) => void },
+    props: { onChange?: (c: { revision: number; source?: string }) => void; onReady?: (e: unknown) => void },
     ref,
   ) {
     useImperativeHandle(ref, () => ({
       save: async () => new Uint8Array([1, 2, 3]).buffer,
     }));
     edit = () => props.onChange?.({ revision: 2 });
+    useEffect(() => {
+      props.onReady?.({
+        findMatches: () => [],
+        on: (event: string, handler: (e: unknown) => void) => {
+          fire[event] = handler;
+          return () => delete fire[event];
+        },
+      });
+    }, []);
     return <div data-testid="editor" />;
   }),
   useFonts: (f: unknown) => f,
-}));
+  };
+});
 vi.mock("@docx-editor.dev/fonts", () => ({
   packagedFonts: () => () => Promise.resolve({}),
 }));
@@ -190,5 +204,19 @@ describe("the Working Document saved into itself (S163)", () => {
     act(() => saveThenClose?.({ payload: { quit: true } }));
     await waitFor(() => expect(c.closeAfterSave).toHaveBeenCalledWith(true));
     expect(await handle.current?.save()).toBe(true);
+  });
+});
+
+describe("a formatted paste that came in plain is said (S180)", () => {
+  it("says why in the state the status bar shows, past the paste's own change, until the next edit", async () => {
+    const states: { notice?: string | null }[] = [];
+    render(<WorkingEditor project="p1" onState={(st) => states.push(st)} />);
+    await waitFor(() => expect(fire.pastedPlain).toBeTruthy());
+    act(() => fire.pastedPlain!({ reason: "too-large" }));
+    await waitFor(() => expect(states.at(-1)?.notice).toBe("Pasted as plain text: its formatting was too large to read."));
+    act(() => edit!());
+    expect(states.at(-1)?.notice).toBe("Pasted as plain text: its formatting was too large to read.");
+    act(() => edit!());
+    await waitFor(() => expect(states.at(-1)?.notice).toBeNull());
   });
 });

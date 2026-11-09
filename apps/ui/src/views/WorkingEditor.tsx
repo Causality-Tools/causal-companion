@@ -9,6 +9,20 @@ import { notAnswering } from "./failures";
 import { ClaimsMargin, type Highlighter, type MarginClaim } from "./ClaimsMargin";
 import { bookmarkNames, insertAnswer, sectionAt, type InsertEngine, type InsertOutcome } from "./insertAnswer";
 
+/** Why a formatted paste came in as plain text, in the person's words (S180). */
+export function pastedWhy(reason: string): string {
+  switch (reason) {
+    case "not-here":
+      return "formatting is kept only in the body of the document";
+    case "too-large":
+      return "its formatting was too large to read";
+    case "refused":
+      return "its formatting could not be put in here";
+    default:
+      return "its formatting could not be read";
+  }
+}
+
 /** How often the window asks the core whether the file changed outside the app. */
 export const STAMP_EVERY_MS = 5000;
 
@@ -41,6 +55,8 @@ export type WorkingEditorState = {
   outline: OutlineItem[];
   /** The heading of the section the cursor is in, for Replace <section> (S166); null outside one. */
   section: string | null;
+  /** "Pasted as plain text: <why>", until the next edit (S180). */
+  notice?: string | null;
 };
 
 type Opened = { name: string; bytes: Uint8Array; stamp: string; claims: ClaimStateView[] };
@@ -76,6 +92,11 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
   const [loads, setLoads] = useState(0);
   const [outline, setOutline] = useState<OutlineItem[]>([]);
   const [section, setSection] = useState<string | null>(null);
+  // A formatted paste that came in plain, said until the next edit (S180). The editor says so before the plain
+  // text goes in, so the paste's own change is let pass.
+  const [notice, setNotice] = useState<string | null>(null);
+  const pasteToCome = useRef(false);
+  const stopPasted = useRef<(() => void) | null>(null);
   // Claims put in since the file was opened or saved: shown in the margin until the core reads them back.
   const [inserted, setInserted] = useState<MarginClaim[]>([]);
   // Rises with each change, so the margin finds its claims again.
@@ -137,11 +158,17 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
   }, [open]);
 
   useEffect(() => {
-    if (doc) onState?.({ name: doc.name, unsaved, outline, section });
+    if (doc) onState?.({ name: doc.name, unsaved, outline, section, notice });
     void commands.setUnsaved(doc && unsaved ? doc.name : null).catch(() => undefined);
-  }, [doc, unsaved, outline, section, onState]);
+  }, [doc, unsaved, outline, section, notice, onState]);
   useEffect(() => () => void commands.setUnsaved(null).catch(() => undefined), []);
-  useEffect(() => () => stopSelection.current?.(), []);
+  useEffect(
+    () => () => {
+      stopSelection.current?.();
+      stopPasted.current?.();
+    },
+    [],
+  );
 
   const save = useCallback(
     async (keep: KeepView | null = null): Promise<boolean> => {
@@ -297,11 +324,22 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
                 setReady(engine.current);
                 stopSelection.current?.();
                 stopSelection.current = engine.current.on?.("selectionChange", readSection) ?? null;
+                stopPasted.current?.();
+                stopPasted.current =
+                  (engine.current.on as ((event: string, handler: (e: { reason: string }) => void) => () => void) | undefined)?.(
+                    "pastedPlain",
+                    (e) => {
+                      pasteToCome.current = true;
+                      setNotice(`Pasted as plain text: ${pastedWhy(e.reason)}.`);
+                    },
+                  ) ?? null;
                 readOutline();
                 readSection();
               }}
               onChange={(c) => {
                 if (!c.source) setUnsaved(true);
+                if (pasteToCome.current) pasteToCome.current = false;
+                else if (!c.source) setNotice(null);
                 readOutline();
                 setTick((t) => t + 1);
               }}

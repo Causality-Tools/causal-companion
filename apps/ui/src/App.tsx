@@ -411,6 +411,7 @@ export function App() {
       </div>
       <StatusBar
         level={current.private ? "Private" : "Shared"}
+        notice={showEditor ? (doc?.notice ?? null) : null}
         jobs={
           <MapJob
             key={current.id}

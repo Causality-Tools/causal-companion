@@ -52,7 +52,7 @@ export function ClaimsMargin({
 
   // Mark each claim's text, and note those whose words the document no longer holds.
   useEffect(() => {
-    if (!engine) return;
+    if (!engine || typeof engine.findMatches !== "function") return;
     const ranges: (Range & { expectedText: string })[] = [];
     const owner: number[] = [];
     const missing = new Set<number>();
