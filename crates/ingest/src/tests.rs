@@ -816,3 +816,85 @@ fn a_question_searches_and_reads_the_projects_it_draws_on_each_in_its_own_file()
     let (alone, _) = search_across(&own, &[], "harbour crane", 10, None).expect("search");
     assert_eq!(alone.len(), 1);
 }
+
+// ---- S149 a newer reader reads an unchanged file again ----
+
+#[test]
+fn an_unchanged_file_read_by_an_older_reader_is_read_again_and_one_it_cannot_read_keeps_its_reading()
+ {
+    let f = TempDir::new("reread").expect("folder");
+    let docx = include_bytes!("../../../samples/docx/editor-spike/structured.docx");
+    write(f.path(), "response.docx", docx);
+    write(
+        f.path(),
+        "notes.md",
+        b"# Notes\n\nA note that never changes.",
+    );
+    let (_t, store) = temp_project("reread").expect("project");
+    let first = map_folder(f.path(), &store, |_| {}).expect("first");
+    assert_eq!(first.parsed, 2);
+    assert!(first.read_again.is_empty());
+
+    // As a reading stored before versions were kept: version 1, older than Word's reader now.
+    store
+        .db()
+        .exec("UPDATE document SET reader = NULL", &[])
+        .expect("older");
+    let again = map_folder(f.path(), &store, |_| {}).expect("again");
+    assert_eq!(
+        again.read_again,
+        [("response.docx".to_string(), "docx".to_string())]
+    );
+    assert_eq!(again.unchanged, 1, "the text file's reader is no newer");
+    assert_eq!(
+        again.read_again_words().as_deref(),
+        Some("1 Word file read again by a newer reader.")
+    );
+    let id = doc_id("response.docx");
+    let reader = store
+        .db()
+        .rows(
+            "SELECT reader FROM document WHERE id = ?",
+            &[id.as_str().into()],
+        )
+        .expect("rows")[0]
+        .int(0)
+        .expect("int");
+    assert_eq!(reader, 2, "the newer reader's version is stored");
+    assert!(
+        !chunks(&store, &id).expect("chunks").is_empty(),
+        "its chunks are redone"
+    );
+    let third = map_folder(f.path(), &store, |_| {}).expect("third");
+    assert!(
+        third.read_again.is_empty(),
+        "read once by the newer reader is enough"
+    );
+
+    // A file the newer reader cannot read keeps its older reading, and is named.
+    let garbled = b"not a zip at all";
+    write(f.path(), "old.docx", garbled);
+    let sha = hex::encode(sha2::Sha256::digest(garbled));
+    let old = doc_id("old.docx");
+    store
+        .db()
+        .exec(
+            "INSERT INTO document (id, path, kind, sha256, bytes, state) VALUES (?, 'old.docx', 'docx', ?, 16, 'parsed')",
+            &[old.as_str().into(), sha.as_str().into()],
+        )
+        .expect("an older reading");
+    let kept = map_folder(f.path(), &store, |_| {}).expect("kept");
+    assert_eq!(kept.kept_older.len(), 1);
+    assert_eq!(kept.kept_older[0].path, "old.docx");
+    let state = store
+        .db()
+        .rows(
+            "SELECT state FROM document WHERE id = ?",
+            &[old.as_str().into()],
+        )
+        .expect("rows")[0]
+        .text(0)
+        .expect("text")
+        .to_string();
+    assert_eq!(state, "parsed", "its older reading stands");
+}

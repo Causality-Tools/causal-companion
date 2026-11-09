@@ -985,6 +985,10 @@ enum Line {
     LeftOutOfGraph {
         words: String,
     },
+    /// Unchanged files read again by a newer reader, and those it could not read (S149).
+    ReadAgain {
+        words: String,
+    },
     CodexWritten {
         source_pages: usize,
         extraction_pages: usize,
@@ -1600,7 +1604,9 @@ impl Line {
             Line::ExtractFailure { path, why } => {
                 format!("  {path}: not extracted ({why}); it is tried again next time.")
             }
-            Line::ExtractStopped { words } | Line::LeftOutOfGraph { words } => words.clone(),
+            Line::ExtractStopped { words }
+            | Line::LeftOutOfGraph { words }
+            | Line::ReadAgain { words } => words.clone(),
             Line::Summaries { words } | Line::Gate { words } => words.clone(),
             Line::SummaryFailed { path, why } => {
                 format!("  {path}: not summarised ({why}); it is tried again next time.")
@@ -4293,6 +4299,18 @@ fn say_report(r: &MapReport, say: &mut dyn FnMut(Line)) {
         unreadable: r.unreadable.len(),
         missing: r.missing.len(),
     });
+    if let Some(words) = r.read_again_words() {
+        say(Line::ReadAgain { words });
+    }
+    for f in &r.kept_older {
+        say(Line::ReadAgain {
+            words: format!(
+                "  {}: the newer reader could not read it ({}); its older reading is kept.",
+                f.path,
+                cc_catalogue::Catalogued::entry(&f.problem).message
+            ),
+        });
+    }
 }
 
 /// A project by its id, or else by its name, ignoring case.

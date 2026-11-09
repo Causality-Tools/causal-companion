@@ -251,3 +251,41 @@ async fn a_graph_that_cannot_be_changed_leaves_the_document_left_out_and_says_it
         "nothing half taken out"
     );
 }
+
+// ---- S149 a newer reader's reading keeps the extraction of every part whose text is unchanged ----
+
+#[tokio::test]
+async fn a_file_read_again_by_a_newer_reader_keeps_the_extraction_of_its_unchanged_parts() {
+    let folder = TempDir::new("reread-extract").expect("folder");
+    std::fs::write(
+        folder.path().join("response.docx"),
+        include_bytes!("../../../samples/docx/editor-spike/structured.docx"),
+    )
+    .expect("write");
+    let (_t, store) = temp_project("reread-extract").expect("project");
+    cc_ingest::map_folder(folder.path(), &store, |_| {}).expect("map");
+    let o = Ontology::base();
+    let calls = Cell::new(0);
+    let call = async |_: &str, _: &str, _: &Value| -> Result<String, Entry> {
+        calls.set(calls.get() + 1);
+        Ok(r#"{"entities": [], "relations": []}"#.to_string())
+    };
+    let doc = cc_ingest::document_by_path(&store, "response.docx")
+        .expect("ok")
+        .expect("doc");
+    extract_document(&store, &doc.id, &o, &call, |_| {})
+        .await
+        .expect("extracted");
+    assert!(calls.get() > 0);
+    store
+        .db()
+        .exec("UPDATE document SET reader = NULL", &[])
+        .expect("older");
+    let again = cc_ingest::map_folder(folder.path(), &store, |_| {}).expect("again");
+    assert_eq!(again.read_again.len(), 1, "read again by the newer reader");
+    assert_eq!(
+        estimate(&store, &o).expect("estimate").documents,
+        0,
+        "its unchanged parts keep their extraction"
+    );
+}

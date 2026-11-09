@@ -1220,6 +1220,17 @@ pub async fn map_project(
             "Mapped {}: {} files seen, {} read, {} unchanged, {} passages indexed.",
             entry.name, r.files_seen, r.parsed, r.unchanged, r.chunks
         );
+        // Unchanged files read again by a newer reader, and those it could not read (S149).
+        if let Some(words) = r.read_again_words() {
+            summary.push(' ');
+            summary.push_str(&words);
+        }
+        notes.extend(r.kept_older.iter().map(|f| {
+            format!(
+                "{}: the newer reader could not read it ({}); its older reading is kept.",
+                f.path, f.problem.entry().message
+            )
+        }));
 
         // Every passage by meaning too, once the model is here (S044).
         match app.embed_project(&entry, |_, _| {}, &stop) {

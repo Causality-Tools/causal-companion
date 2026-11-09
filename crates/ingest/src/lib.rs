@@ -83,6 +83,8 @@ pub const MIGRATIONS: Migrations = (
         // What the document says it is, and the rules its date and status were last read with (S125).
         "ALTER TABLE document ADD COLUMN doc_status TEXT;
         ALTER TABLE document ADD COLUMN stated INTEGER;",
+        // The version of the reader that read each document (S149); none, before versions were kept, is 1.
+        "ALTER TABLE document ADD COLUMN reader INTEGER;",
     ],
 );
 
@@ -534,6 +536,54 @@ pub struct MapReport {
     pub folders_unread: Vec<FolderNote>,
     /// Files left out of the evidence: the Working Document, read as the person's draft (S168).
     pub left_out: Vec<String>,
+    /// Unchanged files read again because their format's reader is newer than the one that read them (S149),
+    /// by path with their kind.
+    pub read_again: Vec<(String, String)>,
+    /// Files the newer reader could not read, which keep their older reading, with why.
+    pub kept_older: Vec<FileNote>,
+}
+
+impl MapReport {
+    /// The files read again by a newer reader, in words: "12 Word files and 1 PDF read again by a newer
+    /// reader." (S149)
+    pub fn read_again_words(&self) -> Option<String> {
+        if self.read_again.is_empty() {
+            return None;
+        }
+        let mut by: std::collections::BTreeMap<&'static str, usize> =
+            std::collections::BTreeMap::new();
+        for (_, kind) in &self.read_again {
+            *by.entry(kind_name(kind)).or_insert(0) += 1;
+        }
+        let parts: Vec<String> = by
+            .iter()
+            .map(|(name, n)| match (*n, *name) {
+                (1, "PDF") => "1 PDF".to_string(),
+                (n, "PDF") => format!("{n} PDFs"),
+                (1, name) => format!("1 {name} file"),
+                (n, name) => format!("{n} {name} files"),
+            })
+            .collect();
+        let list = match parts.as_slice() {
+            [one] => one.clone(),
+            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+            [] => String::new(),
+        };
+        Some(format!("{list} read again by a newer reader."))
+    }
+}
+
+/// A format's name as a person says it.
+fn kind_name(kind: &str) -> &'static str {
+    match kind {
+        "docx" => "Word",
+        "xlsx" | "xlsm" => "Excel",
+        "pdf" => "PDF",
+        "pptx" => "PowerPoint",
+        "html" | "htm" => "web page",
+        "eml" => "email",
+        _ => "text",
+    }
 }
 
 /// Where mapping is, after each file.
@@ -857,18 +907,23 @@ fn map_file(
     };
     let sha = hex::encode(Sha256::digest(&bytes));
     let known = db.rows(
-        "SELECT sha256, state FROM document WHERE id = ?",
+        "SELECT sha256, state, COALESCE(reader, 1) FROM document WHERE id = ?",
         &[id.as_str().into()],
     )?;
+    // Read before, unchanged, by a reader older than its format's now (S149): read again.
+    let mut again = false;
     if let Some(r) = known.first()
         && r.text(0)? == sha
         && matches!(r.text(1)?, "parsed" | "read_in_part")
     {
-        // Unchanged and read: skipped, its date and status read again if their rules changed. A
-        // file not read before is tried again, since a newer parser may read it now.
-        restate(store, &id)?;
-        report.unchanged += 1;
-        return Ok(());
+        if r.int(2)? >= parse::reader_version(&kind) {
+            // Unchanged and read: skipped, its date and status read again if their rules changed. A
+            // file not read before is tried again, since a newer parser may read it now.
+            restate(store, &id)?;
+            report.unchanged += 1;
+            return Ok(());
+        }
+        again = true;
     }
     let out = if parse::reads(&kind) {
         parse::parse_with_limit(&kind, bytes, caps)
@@ -877,12 +932,22 @@ fn map_file(
     };
     let out = match out {
         Ok(out) => out,
+        Err(problem) if again => {
+            // The newer reader could not read it: its older reading stands, and it is named.
+            restate(store, &id)?;
+            report.unchanged += 1;
+            report.kept_older.push(FileNote::new(rel, problem));
+            return Ok(());
+        }
         Err(problem) => {
             record(store, &id, rel, &kind, &sha, size, &problem)?;
             report.unreadable.push(FileNote::new(rel, problem));
             return Ok(());
         }
     };
+    if again {
+        report.read_again.push((rel.to_string(), kind.clone()));
+    }
     let mut chunks = chunk_text(&out.text);
     let mut in_part = out.in_part.clone();
     if chunks.len() > caps.max_chunks {
@@ -994,11 +1059,12 @@ fn write_doc(
     let words = problem.map(|p| p.entry().message);
     store.db().tx(|tx| -> std::result::Result<(), StoreError> {
         tx.exec(
-            "INSERT INTO document (id, path, kind, sha256, bytes, state, problem, doc_date)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            "INSERT INTO document (id, path, kind, sha256, bytes, state, problem, doc_date, reader)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (id) DO UPDATE SET sha256 = excluded.sha256, bytes = excluded.bytes,
                  kind = excluded.kind, state = excluded.state, problem = excluded.problem,
-                 doc_date = excluded.doc_date, stated = NULL, mapped_at = datetime('now')",
+                 doc_date = excluded.doc_date, reader = excluded.reader, stated = NULL,
+                 mapped_at = datetime('now')",
             &[
                 id.into(),
                 rel.into(),
@@ -1008,6 +1074,7 @@ fn write_doc(
                 state.as_str().into(),
                 words.clone().into(),
                 date.clone().into(),
+                Val::Int(parse::reader_version(kind)),
             ],
         )?;
         tx.exec("DELETE FROM chunk WHERE doc_id = ?", &[id.into()])?;

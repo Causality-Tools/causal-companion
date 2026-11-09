@@ -20,6 +20,17 @@ pub(crate) struct ParseOut {
     pub in_part: Option<FileProblem>,
 }
 
+/// Each format's reader's version (S149): a document read by an older one is read again on the next map,
+/// though its bytes are unchanged. A reading stored before versions were kept counts as version 1. Raise a
+/// format's number when its reader reads more of a file than before.
+pub fn reader_version(kind: &str) -> i64 {
+    match kind {
+        // Word read with its structure (S146), Excel with its cells cited (S144), PDF by oxidize-pdf (S143).
+        "docx" | "xlsx" | "xlsm" | "pdf" => 2,
+        _ => 1,
+    }
+}
+
 /// The formats read tonight, by extension.
 pub(crate) fn reads(kind: &str) -> bool {
     matches!(
