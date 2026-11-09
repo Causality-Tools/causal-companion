@@ -15,8 +15,9 @@ import { isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { rollup } from 'rollup';
-import dts from 'rollup-plugin-dts';
+// Changed for Causal Companion (ADR 0087, S179): TypeScript's own declarations shipped as a tree
+// (scripts/causal-declarations.mjs), not bundled by rollup-plugin-dts, which is LGPL-3.0-only.
+import { writeDeclarationTree } from './causal-declarations.mjs';
 import { declarationCompilerOptions } from './declaration-options.mjs';
 import {
   absolutePaths,
@@ -250,36 +251,16 @@ export async function buildDeclarations(configUrl, options) {
         packageDocumentationOf(readFileSync(resolve(packageDir, source), 'utf8')),
       ])
     );
-    const bundle = await rollup({
-      input: Object.fromEntries(
-        Object.entries(entries).map(([name, source]) => [name, emitted(source)])
-      ),
-      plugins: [declarationResolver(packageDir, outDir, manifest, options.selfImports), dts()],
+    void packageDocs;
+    writeDeclarationTree({
+      emitRoot: join(outDir, 'emit'),
+      sourceRoot: packageDir,
+      dist,
+      entries: Object.entries(entries).map(([name, source]) => ({ name, emitted: emitted(source) })),
+      extensions,
+      manifest,
+      jsonType,
     });
-    try {
-      // tsup's `clean` (or the package build script) already emptied `dist`.
-      for (const extension of extensions) {
-        await bundle.write({
-          dir: dist,
-          format: 'es',
-          // API Extractor reads the first doc comment of an entry as the package's own.
-          banner: (chunk) =>
-            [options.banner, chunk.isEntry ? packageDocs.get(chunk.name) : null]
-              .filter(Boolean)
-              .join('\n'),
-          entryFileNames: `[name]${extension}`,
-          // A chunk takes its name from its first module, `types.d.ts`, so drop the `.d`.
-          chunkFileNames: (chunk) => `${chunk.name.replace(/\.d$/, '')}-[hash]${extension}`,
-        });
-      }
-    } finally {
-      await bundle.close();
-    }
-    const missing = Object.keys(entries).filter(
-      (name) => !extensions.every((extension) => existsSync(join(dist, `${name}${extension}`)))
-    );
-    if (missing.length > 0)
-      throw new Error(`No declarations written for ${missing.join(', ')} in ${manifest.name}.`);
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }

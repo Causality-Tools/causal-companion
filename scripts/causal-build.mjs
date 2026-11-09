@@ -7,7 +7,7 @@
 //
 // This file is ours; upstream builds with bun (`bun run build:packages`).
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
@@ -22,6 +22,16 @@ function run(args, what) {
     process.exit(1);
   }
   console.log(`causal-build: ${what} in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+}
+
+// No copyleft package in the build, even a build tool (S179): the lockfile's licences, checked before building.
+const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
+const copyleft = Object.entries(lock.packages ?? {})
+  .filter(([path, p]) => path.includes('node_modules/') && /\b(A|L)?GPL\b|\bEUPL\b|\bMPL\b|\bCDDL\b/i.test(p.license ?? ''))
+  .map(([path, p]) => `${path.replace(/^.*node_modules\//, '')} (${p.license})`);
+if (copyleft.length > 0) {
+  console.error(`causal-build: copyleft packages in the build: ${copyleft.join(', ')}`);
+  process.exit(1);
 }
 
 for (const name of order) run(['run', 'build', '-w', name], `${name} build`);

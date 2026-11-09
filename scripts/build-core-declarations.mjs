@@ -26,8 +26,9 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { rollup } from 'rollup';
-import dts from 'rollup-plugin-dts';
+// Changed for Causal Companion (ADR 0087, S179): TypeScript's own declarations shipped as a tree
+// (scripts/causal-declarations.mjs), not bundled by rollup-plugin-dts, which is LGPL-3.0-only.
+import { writeDeclarationTree } from './causal-declarations.mjs';
 import ts from 'typescript';
 import {
   absolutePaths,
@@ -157,32 +158,15 @@ function declarationResolver(entries, outDir) {
 }
 
 async function bundleDeclarations(entries, outDir) {
-  const bundle = await rollup({
-    input: Object.fromEntries(
-      entries.map((entry) => [entry.name, declarationFor(outDir, entry.source)])
-    ),
-    plugins: [declarationResolver(entries, outDir), dts()],
+  removeDeclarations(dist);
+  writeDeclarationTree({
+    emitRoot: outDir,
+    sourceRoot: src,
+    dist,
+    entries: entries.map((entry) => ({ name: entry.name, emitted: declarationFor(outDir, entry.source) })),
+    extensions: ['.d.ts'],
+    manifest: JSON.parse(readFileSync(join(core, 'package.json'), 'utf8')),
   });
-  try {
-    removeDeclarations(dist);
-    const packageDocs = new Map(
-      entries.map((entry) => [
-        entry.name,
-        packageDocumentationOf(readFileSync(entry.source, 'utf8')),
-      ])
-    );
-    await bundle.write({
-      dir: dist,
-      format: 'es',
-      // API Extractor reads the first doc comment of an entry as the package's own.
-      banner: (chunk) => (chunk.isEntry ? (packageDocs.get(chunk.name) ?? '') : ''),
-      entryFileNames: '[name].d.ts',
-      // A chunk takes its name from its first module, `types-barrel.d.ts`, so drop the `.d`.
-      chunkFileNames: (chunk) => `${chunk.name.replace(/\.d$/, '')}-[hash].d.ts`,
-    });
-  } finally {
-    await bundle.close();
-  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
