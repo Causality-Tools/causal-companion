@@ -3,7 +3,8 @@
 //!
 //! The text is the document as it reads now, as Markdown with its structure (S146): insertions in,
 //! deletions out; headings marked from their styles' outline levels; automatic numbers written out as
-//! Word draws them; bullets as list items; tables as Markdown rows; footnotes and endnotes after the body
+//! Word draws them; bullets as list items; tables as Markdown rows, a table inside a cell as a table of its own
+//! after its outer one (S152); footnotes and endnotes after the body
 //! as `[^1]: ...`, and its headers and footers once each at the end. Offsets count characters in it, as
 //! chunk offsets do. A deletion is an empty span where the deleted text was, carrying that text; a
 //! comment spans the text it is anchored on and carries its own words.
@@ -30,6 +31,9 @@ pub struct Markup {
     /// Each body paragraph's place in [`Markup::text`] and its place in the file (S146).
     #[serde(default)]
     pub paragraphs: Vec<ParagraphSpan>,
+    /// Tables nested more than two deep, each read flattened into its cell (S152).
+    #[serde(default)]
+    pub deep_tables: u32,
 }
 
 /// One paragraph of the file: its order among the document's paragraphs (`w:p`, from 0, tables and
@@ -410,6 +414,87 @@ struct TableState {
     cells: usize,
 }
 
+/// The phrase left in a cell whose table was moved after the outer table.
+const TABLE_BELOW: &str = "(table below) ";
+
+/// Moves each table written inside a top-level table's cells (`inner`, from where each began to where it
+/// ended, in the text so far) to after that table, a blank line before each, as a table of its own (S152);
+/// every place recorded inside one moves with it.
+fn lift_inner_tables(
+    text: &mut Text,
+    inner: &[(u64, u64)],
+    items: &mut [MarkupItem],
+    paragraphs: &mut [ParagraphSpan],
+    ranges: &mut BTreeMap<String, u64>,
+) {
+    let Some(&(first, _)) = inner.first() else {
+        return;
+    };
+    let byte = text
+        .s
+        .char_indices()
+        .nth(first as usize)
+        .map_or(text.s.len(), |(b, _)| b);
+    let tail: Vec<char> = text.s[byte..].chars().collect();
+    let at = |p: u64| (p - first) as usize;
+    let removed: u64 = inner.iter().map(|(a, b)| b - a).sum();
+    let (mut outer, mut moved) = (String::new(), String::new());
+    // Each inner table's old span and where it now begins.
+    let mut placed: Vec<(u64, u64, u64)> = Vec::new();
+    let (mut from, mut next) = (first, text.chars - removed);
+    for &(a, b) in inner {
+        outer.extend(&tail[at(from)..at(a)]);
+        moved.push('\n');
+        next += 1;
+        placed.push((a, b, next));
+        moved.extend(&tail[at(a)..at(b)]);
+        next += b - a;
+        from = b;
+    }
+    outer.extend(&tail[at(from)..]);
+    text.s.truncate(byte);
+    text.chars = first;
+    text.push(&outer);
+    text.push(&moved);
+    // A place inside an inner table moves with it; one after it moves back by what was taken out before it. A
+    // start at a table's first character is inside it, and an end at its last.
+    let map = |p: u64, end: bool| -> u64 {
+        if p < first {
+            return p;
+        }
+        let mut back = 0;
+        for &(a, b, now) in &placed {
+            let inside = if end {
+                p > a && p <= b
+            } else {
+                p >= a && p < b
+            };
+            if inside {
+                return now + (p - a);
+            }
+            if p >= b {
+                back += b - a;
+            }
+        }
+        p - back
+    };
+    for i in items.iter_mut() {
+        let start = map(i.start, false);
+        let end = if i.end == i.start {
+            start
+        } else {
+            map(i.end, true)
+        };
+        (i.start, i.end) = (start, end.max(start));
+    }
+    for p in paragraphs.iter_mut() {
+        (p.start, p.end) = (map(p.start, false), map(p.end, true));
+    }
+    for r in ranges.values_mut() {
+        *r = map(*r, false);
+    }
+}
+
 fn walk(
     document: &str,
     comments: &Comments,
@@ -435,6 +520,11 @@ fn walk(
     let mut words_at: Option<u64> = None;
     let mut tables: Vec<TableState> = Vec::new();
     let mut in_cell = 0usize;
+    // The tables inside the top-level table's cells, and where the one being read began (S152); deeper ones
+    // are flattened into their cells and counted.
+    let mut inner: Vec<(u64, u64)> = Vec::new();
+    let mut inner_from = 0u64;
+    let mut deep_tables = 0u32;
     let mut reader = NsReader::from_str(document);
     loop {
         let (is_w, event) = match reader.read_resolved_event() {
@@ -489,9 +579,14 @@ fn walk(
                     }
                     "pPr" if is_start => in_ppr = true,
                     "tbl" if is_start => {
+                        match tables.len() {
+                            1 => inner_from = text.chars,
+                            0 => {}
+                            _ => deep_tables += 1,
+                        }
                         tables.push(TableState { rows: 0, cells: 0 });
                     }
-                    "tr" if is_start && tables.len() == 1 => {
+                    "tr" if is_start && matches!(tables.len(), 1 | 2) => {
                         text.push("| ");
                         if let Some(t) = tables.last_mut() {
                             t.cells = 0;
@@ -638,8 +733,8 @@ fn walk(
                     }
                     "tc" => {
                         in_cell = in_cell.saturating_sub(1);
-                        if tables.len() == 1 {
-                            text.pop_if(' ');
+                        text.pop_if(' ');
+                        if matches!(tables.len(), 1 | 2) {
                             text.push(" | ");
                             if let Some(t) = tables.last_mut() {
                                 t.cells += 1;
@@ -648,7 +743,7 @@ fn walk(
                             text.push(" ");
                         }
                     }
-                    "tr" if tables.len() == 1 => {
+                    "tr" if matches!(tables.len(), 1 | 2) => {
                         text.pop_if(' ');
                         text.push("\n");
                         if let Some(t) = tables.last_mut() {
@@ -659,6 +754,23 @@ fn walk(
                         }
                     }
                     "tbl" => {
+                        match tables.len() {
+                            2 => {
+                                inner.push((inner_from, text.chars));
+                                text.push(TABLE_BELOW);
+                            }
+                            1 => {
+                                lift_inner_tables(
+                                    &mut text,
+                                    &inner,
+                                    &mut items,
+                                    &mut paragraphs,
+                                    &mut ranges,
+                                );
+                                inner.clear();
+                            }
+                            _ => {}
+                        }
                         tables.pop();
                     }
                     _ => {}
@@ -724,5 +836,6 @@ fn walk(
         text,
         items,
         paragraphs,
+        deep_tables,
     })
 }

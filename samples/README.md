@@ -73,6 +73,17 @@ hidden slide. Every word in it is invented. Regenerate it from this folder with:
 python3 pptx.sources/make-decks.py
 ```
 
+## The Word reader's nested-table test file
+
+`docx/nested-tables.docx` is written part by part from the WordprocessingML standard, with Python's standard
+library only: a partner table whose cells hold a table of tasks (one figure a tracked insertion) and a table of
+sites with a table inside one of its cells, three deep. Every word in it is invented. Regenerate it from this
+folder with:
+
+```sh
+python3 docx.sources/make-nested.py
+```
+
 ## The transcript reader's test file
 
 `vtt/meeting.vtt` is a WebVTT meeting transcript written by hand, its cues identified as Microsoft Teams writes

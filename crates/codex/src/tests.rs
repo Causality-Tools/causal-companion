@@ -272,6 +272,36 @@ fn source_and_extraction_pages_are_written_from_rows_and_an_unreadable_file_gets
     assert_eq!(page.written_by_run, "run_x");
 }
 
+/// S152: a Word file with a table nested more than two deep says on its source page that it was flattened.
+#[test]
+fn a_source_page_counts_the_tables_read_flattened() {
+    let folder = TempDir::new("codex-nested-folder").expect("folder");
+    put(
+        folder.path(),
+        "partners.docx",
+        include_bytes!("../../../samples/docx/nested-tables.docx"),
+    );
+    let (_t, store) = temp_project("codex-nested").expect("project");
+    cc_ingest::map_folder(folder.path(), &store, |_| {}).expect("map");
+    let codex = Codex::new(&store).expect("codex").at(WHEN);
+    let rows = gather_sources(&store).expect("rows");
+    codex.write_sources("run_map", &rows).expect("write");
+    let page = codex
+        .page(&format!(
+            "documents/{}/source.md",
+            cc_ingest::doc_id("partners.docx")
+        ))
+        .expect("read")
+        .expect("page");
+    assert!(
+        page.body_md.contains(
+            "- Read: in full.\n- Note: 1 table nested more than two deep is read flattened into its cell.\n"
+        ),
+        "{}",
+        page.body_md
+    );
+}
+
 #[test]
 fn the_case_index_gathers_rows_and_the_same_rows_give_the_same_bytes() {
     let (_f, _t, store) = mapped("codex-case-index");

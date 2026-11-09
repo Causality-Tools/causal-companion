@@ -194,6 +194,9 @@ pub(crate) fn source_body(row: &SourceRow) -> String {
         }
     };
     out.push_str(&read);
+    if let Some(note) = &d.note {
+        out.push_str(&format!("- Note: {note}.\n"));
+    }
     if let Some(s) = &row.summary {
         out.push_str("\n## Summary\n\n");
         match &s.problem {

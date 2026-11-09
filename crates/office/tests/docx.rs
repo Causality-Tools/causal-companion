@@ -919,3 +919,55 @@ fn a_word_file_reads_with_its_structure_and_maps_each_paragraph() {
         "two empty paragraphs before it"
     );
 }
+
+/// S152: a table inside a table's cell reads as a table of its own after its outer table, the cell saying
+/// where it went; each of its paragraphs, and a tracked change in it, keeps its place; a table three deep is
+/// flattened into its cell and counted.
+#[test]
+fn a_table_inside_a_cell_reads_as_its_own_table_after_its_outer_one() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../samples/docx/nested-tables.docx");
+    let docx = std::fs::read(&path).expect("the nested-tables sample");
+    let m = read_markup(&docx).expect("reads");
+    assert_eq!(
+        m.text,
+        "Partners and their roles\n\
+         | Partner | Role |\n\
+         |---|---|\n\
+         | Harbour Lab | Contributes: (table below) Lead: Ann Lee |\n\
+         | Fen Works | (table below) |\n\
+         \n\
+         | Task | Months |\n\
+         |---|---|\n\
+         | Pilot | 6 |\n\
+         | Rollout | 4 |\n\
+         \n\
+         | Site | Detail |\n\
+         |---|---|\n\
+         | North | Phase one Phase two |\n\
+         After the table."
+    );
+    assert_eq!(docx_text(&docx), Ok(m.text.clone()));
+    assert_eq!(m.deep_tables, 1);
+    // Every paragraph's span reads as that paragraph of the file.
+    let file = document_text(&parts(&docx)["word/document.xml"]);
+    let mapped: Vec<(u32, String)> = m
+        .paragraphs
+        .iter()
+        .map(|p| (p.index, slice(&m.text, p.start, p.end)))
+        .collect();
+    assert_eq!(mapped.len(), file.iter().filter(|l| !l.is_empty()).count());
+    for (index, text) in &mapped {
+        assert_eq!(&file[*index as usize], text, "paragraph {index}");
+    }
+    assert!(mapped.contains(&(8, "6".to_string())), "{mapped:?}");
+    let insertion = &m.items[0];
+    assert_eq!(insertion.kind, MarkupKind::Insertion);
+    assert_eq!(
+        (
+            slice(&m.text, insertion.start, insertion.end),
+            insertion.text.as_str()
+        ),
+        ("6".to_string(), "6")
+    );
+}

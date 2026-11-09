@@ -87,6 +87,8 @@ pub const MIGRATIONS: Migrations = (
         ALTER TABLE document ADD COLUMN stated INTEGER;",
         // The version of the reader that read each document (S149); none, before versions were kept, is 1.
         "ALTER TABLE document ADD COLUMN reader INTEGER;",
+        // Something about how a document was read that its source page says (S152).
+        "ALTER TABLE document ADD COLUMN note TEXT;",
     ],
 );
 
@@ -393,6 +395,9 @@ pub struct Document {
     pub date: Option<String>,
     /// What the document says it is, from a `Status:` field near its top (S125).
     pub status: Option<String>,
+    /// Something about how it was read that its source page says: "1 table nested more than two deep is read
+    /// flattened into its cell" (S152).
+    pub note: Option<String>,
 }
 
 /// One page's place in the parsed text, in characters. Text and Markdown are one page.
@@ -982,6 +987,7 @@ fn map_file(
         &parsed,
         &chunks,
         out.date,
+        out.note.as_deref(),
     )?;
     restate(store, &id)?;
     report.parsed += 1;
@@ -1015,6 +1021,7 @@ fn record(
         None,
         &[],
         None,
+        None,
     )
 }
 
@@ -1030,6 +1037,7 @@ fn record_parsed(
     parsed: &Parsed,
     chunks: &[(usize, usize, String)],
     date: Option<String>,
+    note: Option<&str>,
 ) -> Result<()> {
     let state = if problem.is_some() {
         DocState::ReadInPart
@@ -1048,6 +1056,7 @@ fn record_parsed(
         Some(parsed),
         chunks,
         date,
+        note,
     )
 }
 
@@ -1064,15 +1073,16 @@ fn write_doc(
     parsed: Option<&Parsed>,
     chunks: &[(usize, usize, String)],
     date: Option<String>,
+    note: Option<&str>,
 ) -> Result<()> {
     let words = problem.map(|p| p.entry().message);
     store.db().tx(|tx| -> std::result::Result<(), StoreError> {
         tx.exec(
-            "INSERT INTO document (id, path, kind, sha256, bytes, state, problem, doc_date, reader)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            "INSERT INTO document (id, path, kind, sha256, bytes, state, problem, doc_date, reader, note)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (id) DO UPDATE SET sha256 = excluded.sha256, bytes = excluded.bytes,
                  kind = excluded.kind, state = excluded.state, problem = excluded.problem,
-                 doc_date = excluded.doc_date, reader = excluded.reader, stated = NULL,
+                 doc_date = excluded.doc_date, reader = excluded.reader, note = excluded.note, stated = NULL,
                  mapped_at = datetime('now')",
             &[
                 id.into(),
@@ -1084,6 +1094,7 @@ fn write_doc(
                 words.clone().into(),
                 date.clone().into(),
                 Val::Int(parse::reader_version(kind)),
+                note.into(),
             ],
         )?;
         tx.exec("DELETE FROM chunk WHERE doc_id = ?", &[id.into()])?;
@@ -1183,7 +1194,7 @@ pub fn documents(store: &ProjectStore) -> Result<Vec<Document>> {
     store
         .db()
         .rows(
-            "SELECT id, path, kind, sha256, state, problem, doc_date, doc_status FROM document
+            "SELECT id, path, kind, sha256, state, problem, doc_date, doc_status, note FROM document
              WHERE excluded_at IS NULL ORDER BY path",
             &[],
         )?
@@ -1198,6 +1209,7 @@ pub fn documents(store: &ProjectStore) -> Result<Vec<Document>> {
                 problem: r.opt_text(5)?.map(str::to_string),
                 date: r.opt_text(6)?.map(str::to_string),
                 status: r.opt_text(7)?.map(str::to_string),
+                note: r.opt_text(8)?.map(str::to_string),
             })
         })
         .collect()

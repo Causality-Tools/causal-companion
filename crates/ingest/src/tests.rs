@@ -919,7 +919,11 @@ fn an_unchanged_file_read_by_an_older_reader_is_read_again_and_one_it_cannot_rea
         .expect("rows")[0]
         .int(0)
         .expect("int");
-    assert_eq!(reader, 2, "the newer reader's version is stored");
+    assert_eq!(
+        reader,
+        parse::reader_version("docx"),
+        "the newer reader's version is stored"
+    );
     assert!(
         !chunks(&store, &id).expect("chunks").is_empty(),
         "its chunks are redone"

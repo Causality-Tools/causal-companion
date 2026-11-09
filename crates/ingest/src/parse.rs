@@ -18,6 +18,8 @@ pub(crate) struct ParseOut {
     pub date: Option<String>,
     /// Why only part was read, when a cap cut it short.
     pub in_part: Option<FileProblem>,
+    /// Something about how it was read that its source page says, in plain words (S152).
+    pub note: Option<String>,
 }
 
 /// Each format's reader's version (S149): a document read by an older one is read again on the next map,
@@ -25,8 +27,10 @@ pub(crate) struct ParseOut {
 /// format's number when its reader reads more of a file than before.
 pub fn reader_version(kind: &str) -> i64 {
     match kind {
-        // Word read with its structure (S146), Excel with its cells cited (S144), PDF by oxidize-pdf (S143).
-        "docx" | "xlsx" | "xlsm" | "pdf" => 2,
+        // Word with a table inside a cell read as a table (S152), after its structure (S146).
+        "docx" => 3,
+        // Excel with its cells cited (S144), PDF by oxidize-pdf (S143).
+        "xlsx" | "xlsm" | "pdf" => 2,
         _ => 1,
     }
 }
@@ -150,14 +154,13 @@ fn parse(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, FileProblem>
     // states none. A PDF or a workbook reads only the pages under the cap, and counts them all; a
     // workbook's pages are its sheets, by name, and a deck's its slides.
     let mut kinds: Vec<PageKind> = Vec::new();
+    let mut note = None;
     let (pages, total_pages, date_hint, properties, mut in_part) = match kind {
-        "docx" => (
-            vec![docx(bytes)?],
-            1,
-            None,
-            cc_office::office_date(bytes),
-            None,
-        ),
+        "docx" => {
+            let (text, deep_tables) = docx(bytes)?;
+            note = deep_tables_note(deep_tables);
+            (vec![text], 1, None, cc_office::office_date(bytes), None)
+        }
         "eml" => {
             let (text, date) = eml(bytes)?;
             (vec![text], 1, date, None, None)
@@ -250,6 +253,7 @@ fn parse(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, FileProblem>
         pages: spans,
         date,
         in_part,
+        note,
     })
 }
 
@@ -281,12 +285,26 @@ fn deck(bytes: &[u8]) -> Result<Vec<String>, FileProblem> {
 }
 
 /// A Word file's text, as cc-office reads it: the same text its tracked changes and comments are
-/// placed in, so offsets agree across the two crates.
-fn docx(bytes: &[u8]) -> Result<String, FileProblem> {
-    cc_office::docx_text(bytes).map_err(|e| FileProblem::Damaged {
-        kind: "docx".into(),
-        why: e.entry().message.trim_end_matches('.').to_string(),
-    })
+/// placed in, so offsets agree across the two crates; and how many of its tables are nested more than two
+/// deep, and so read flattened into their cells.
+fn docx(bytes: &[u8]) -> Result<(String, u32), FileProblem> {
+    cc_office::read_markup(bytes)
+        .map(|m| (m.text, m.deep_tables))
+        .map_err(|e| FileProblem::Damaged {
+            kind: "docx".into(),
+            why: e.entry().message.trim_end_matches('.').to_string(),
+        })
+}
+
+/// What a source page says of the tables nested more than two deep (S152).
+fn deep_tables_note(n: u32) -> Option<String> {
+    match n {
+        0 => None,
+        1 => Some("1 table nested more than two deep is read flattened into its cell".into()),
+        n => Some(format!(
+            "{n} tables nested more than two deep are read flattened into their cells"
+        )),
+    }
 }
 
 /// An email's headers people read (From, To, Date, Subject), then its plain-text body.
