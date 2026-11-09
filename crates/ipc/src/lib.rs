@@ -372,6 +372,25 @@ pub struct PickedFolder {
     pub name: String,
 }
 
+/// An in-app model on offer, as Settings › On this computer shows it before it downloads (S018).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelOfferView {
+    pub id: String,
+    pub name: String,
+    /// What the app uses it for, in plain words.
+    pub purpose: String,
+    /// Its size in the person's words: "2.4 GB".
+    pub size: String,
+    pub licence: String,
+    /// What the licence limits, in plain words, when it limits use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub licence_limits: Option<String>,
+    /// Every file is on this computer.
+    pub here: bool,
+}
+
 /// The saved model replies, as Settings › Model hosts shows them (S153).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

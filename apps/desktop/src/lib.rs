@@ -726,6 +726,41 @@ fn map_project(
     id
 }
 
+/// Each in-app model on offer, with its name, purpose, size and licence (S018).
+#[tauri::command]
+#[specta::specta]
+async fn models_offered(
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::ModelOfferView>, Failure> {
+    commands::models_offered(&core).await
+}
+
+/// Downloads an in-app model the person said yes to, streaming its progress over `on_frame`; returns the
+/// job's id at once, for `cancel_job` (S018).
+#[tauri::command]
+#[specta::specta]
+fn download_model(
+    model: String,
+    on_frame: Channel<JobFrame>,
+    core: tauri::State<'_, core::Core>,
+    state: tauri::State<'_, Arc<jobs::Jobs>>,
+) -> u32 {
+    let jobs = state.inner().clone();
+    let core = core.inner().clone();
+    let (id, cancel) = jobs.start();
+    tauri::async_runtime::spawn(async move {
+        let frames = on_frame.clone();
+        let sent =
+            commands::download_model(&core, id, model, cancel, move |f| frames.send(f).is_ok())
+                .await;
+        if let Err(failure) = sent {
+            let _ = on_frame.send(JobFrame::Failed { failure });
+        }
+        jobs.end(id);
+    });
+    id
+}
+
 /// Every saved model host, with its models and what each was measured to do.
 #[tauri::command]
 #[specta::specta]
@@ -1149,6 +1184,8 @@ pub fn ipc() -> Builder<tauri::Wry> {
             project_modules,
             set_project_module,
             list_hosts,
+            models_offered,
+            download_model,
             add_host,
             remeasure_host,
             host_states,

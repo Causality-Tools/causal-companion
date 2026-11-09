@@ -124,6 +124,13 @@ export const commands = {
 	setProjectModule: (project: string, name: string, on: boolean) => typedError<ModuleView[], Failure>(__TAURI_INVOKE("set_project_module", { project, name, on })),
 	/**  Every saved model host, with its models and what each was measured to do. */
 	listHosts: () => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("list_hosts")),
+	/**  Each in-app model on offer, with its name, purpose, size and licence (S018). */
+	modelsOffered: () => typedError<ModelOfferView_Serialize[], Failure>(__TAURI_INVOKE("models_offered")),
+	/**
+	 *  Downloads an in-app model the person said yes to, streaming its progress over `on_frame`; returns the
+	 *  job's id at once, for `cancel_job` (S018).
+	 */
+	downloadModel: (model: string, onFrame: Channel<JobFrame_Deserialize>) => __TAURI_INVOKE<number>("download_model", { model, onFrame }),
 	/**
 	 *  Adds a model host and measures its chat models; plain HTTP off a private network needs the person's yes,
 	 *  and a server started with an API key is given it, pasted.
@@ -864,6 +871,39 @@ export type MadeView = {
 	answeredBy: AnswererView[],
 	/**  The harness tree's hash. */
 	harness: string,
+};
+
+/**  An in-app model on offer, as Settings › On this computer shows it before it downloads (S018). */
+export type ModelOfferView = ModelOfferView_Serialize | ModelOfferView_Deserialize;
+
+/**  An in-app model on offer, as Settings › On this computer shows it before it downloads (S018). */
+export type ModelOfferView_Deserialize = {
+	id: string,
+	name: string,
+	/**  What the app uses it for, in plain words. */
+	purpose: string,
+	/**  Its size in the person's words: "2.4 GB". */
+	size: string,
+	licence: string,
+	/**  What the licence limits, in plain words, when it limits use. */
+	licenceLimits?: string | null,
+	/**  Every file is on this computer. */
+	here: boolean,
+};
+
+/**  An in-app model on offer, as Settings › On this computer shows it before it downloads (S018). */
+export type ModelOfferView_Serialize = {
+	id: string,
+	name: string,
+	/**  What the app uses it for, in plain words. */
+	purpose: string,
+	/**  Its size in the person's words: "2.4 GB". */
+	size: string,
+	licence: string,
+	/**  What the licence limits, in plain words, when it limits use. */
+	licenceLimits?: string,
+	/**  Every file is on this computer. */
+	here: boolean,
 };
 
 /**  One model on a host, with its measured abilities in words. */

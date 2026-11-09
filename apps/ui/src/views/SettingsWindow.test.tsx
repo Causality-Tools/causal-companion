@@ -10,6 +10,7 @@ vi.mock("../bindings", () => ({
     listHosts: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     hostStates: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     cacheSettings: vi.fn(() => Promise.resolve({ status: "ok", data: { lifeDays: 60, replies: 0, words: "0 replies · 0.0 MB" } })),
+    modelsOffered: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
   },
   events: { themeChanged: { listen: vi.fn(() => Promise.resolve(() => undefined)) } },
 }));
@@ -23,6 +24,7 @@ describe("Settings, a window of its own (S167)", () => {
     expect(screen.getByRole("region", { name: "Appearance" })).toBeTruthy();
     expect(await screen.findByRole("region", { name: "Editor" })).toBeTruthy();
     expect(await screen.findByLabelText(/Show pictures/)).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "On this computer" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Dark" }));
     await waitFor(() => expect(commands.setTheme).toHaveBeenCalledWith(true));
     expect(container.querySelector(".window")?.getAttribute("data-theme")).toBe("dark");

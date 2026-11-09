@@ -2186,3 +2186,78 @@ pub fn open_failure(e: AppError) -> Failure {
 
 #[cfg(test)]
 mod tests;
+
+// ---- S018 an in-app model offered, and downloaded only with the person's yes ----
+
+/// Each in-app model on offer: its name, purpose, size and licence, and whether it is here.
+pub async fn models_offered(core: &Core) -> Result<Vec<cc_ipc::ModelOfferView>, Failure> {
+    core.call(|app, _| Ok(app.models_offered().into_iter().map(offer_view).collect()))
+        .await
+}
+
+fn offer_view(m: cc_app::ModelOffer) -> cc_ipc::ModelOfferView {
+    cc_ipc::ModelOfferView {
+        id: m.id,
+        name: m.name,
+        purpose: m.purpose,
+        size: cc_app::size_words(m.size),
+        licence: m.licence,
+        licence_limits: m.licence_limits,
+        here: m.here,
+    }
+}
+
+/// Downloads an in-app model the person said yes to in the window's offer, through the egress gateway,
+/// streaming its megabytes so far; a stop keeps what arrived. The last frame says how it ended.
+pub async fn download_model(
+    core: &Core,
+    job: u32,
+    model: String,
+    cancel: Arc<AtomicBool>,
+    send: impl Fn(JobFrame) -> bool + Send + 'static,
+) -> Result<JobFrame, Failure> {
+    core.call(move |app, rt| {
+        let offer = app
+            .models_offered()
+            .into_iter()
+            .find(|m| m.id == model)
+            .ok_or_else(|| fail(AppError::NoSuchModel(model.clone())))?;
+        let mb = |bytes: u64| u32::try_from(bytes / 1_000_000).unwrap_or(u32::MAX);
+        let total = mb(offer.size).max(1);
+        send(JobFrame::Started {
+            job,
+            words: format!("Downloading {}, in MB", offer.name),
+            total,
+        });
+        let mut each: BTreeMap<String, u64> = BTreeMap::new();
+        let mut done = 0;
+        let stop = || cancel.load(Ordering::Relaxed);
+        let got = rt.block_on(app.download_model(
+            &model,
+            true,
+            |file, bytes, _| {
+                each.insert(file.to_string(), bytes);
+                done = mb(each.values().sum()).min(total);
+                send(JobFrame::Progress { done, total });
+            },
+            &stop,
+        ));
+        let last = match got {
+            Ok(_) => JobFrame::Finished {
+                words: format!("{} is on this computer.", offer.name),
+                notes: Vec::new(),
+            },
+            Err(e) if e.entry().problem == "local-models/stopped" => JobFrame::Stopped {
+                done,
+                total,
+                words: Some(format!(
+                    "Stopped with {done} of {total} MB here. What arrived is kept; download again to go on."
+                )),
+            },
+            Err(e) => JobFrame::Failed { failure: fail(e) },
+        };
+        send(last.clone());
+        Ok(last)
+    })
+    .await
+}

@@ -2,10 +2,11 @@ import { useEffect, useState } from "react";
 import { commands, events } from "../bindings";
 import { EditorSettings } from "./EditorSettings";
 import { Hosts } from "./Hosts";
+import { InAppModels } from "./InAppModels";
 
 /**
- * Settings, in a window of its own (⌘,, S167, ADR 0084): the theme, the editor's settings, and the model hosts
- * with the saved model replies. The theme is kept by the core, and every window follows it.
+ * Settings, in a window of its own (⌘,, S167, ADR 0084): the theme, the editor's settings, the model hosts
+ * with the saved model replies, and the models on this computer (S018). The theme is kept by the core, and every window follows it.
  */
 export function SettingsWindow() {
   const [dark, setDark] = useState(false);
@@ -42,6 +43,7 @@ export function SettingsWindow() {
         </section>
         <EditorSettings />
         <Hosts seen />
+        <InAppModels />
       </main>
     </div>
   );
