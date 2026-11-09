@@ -34,9 +34,10 @@ export function bookmarkCommandRefusal(
 ): Extract<CanResult, { ok: false }> | null {
   if (!isBookmarkCommand(command)) return null;
   if (command.type === 'insertBookmark') {
-    const invalid = bookmarkNameRefusal(command.name);
+    // Changed for Causal Companion (ADR 0087, S176): a hidden name when the host asks for one.
+    const invalid = bookmarkNameRefusal(command.name, command.hidden === true);
     if (invalid) return { ok: false, code: 'invalidArgs', reason: invalid };
-    const refusal = surface.bookmarkEditing.insertRefusal(command.name);
+    const refusal = surface.bookmarkEditing.insertRefusal(command.name, command.hidden === true);
     return refusal ? { ok: false, code: 'locked', reason: refusal } : null;
   }
   if (!hasBookmark(surface, command.name)) {
@@ -88,7 +89,7 @@ export function execBookmarkCommand(
   }
   const done =
     command.type === 'insertBookmark'
-      ? surface.bookmarkEditing.insert(command.name)
+      ? surface.bookmarkEditing.insert(command.name, command.hidden === true)
       : command.type === 'keepFirstBookmark'
         ? surface.bookmarkEditing.keepFirst(command.name)
         : surface.bookmarkEditing.remove(command.name);

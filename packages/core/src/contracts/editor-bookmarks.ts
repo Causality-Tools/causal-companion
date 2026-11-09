@@ -58,8 +58,12 @@ export interface EditorBookmarkCommands {
    * name, which replaces or removes both.
    * Refused with `invalidArgs` for a name that does not start with a letter, holds a
    * character other than a letter, a digit or an underscore, or has more than 40 characters.
+   *
+   * Changed for Causal Companion (ADR 0087, S176): with `hidden: true` the name must instead start with an
+   * underscore, a hidden bookmark Word keeps out of its Bookmark list: an application's own
+   * target, such as a claim's anchor. A person's Bookmark dialog never sends it.
    */
-  insertBookmark: { name: string };
+  insertBookmark: { name: string; hidden?: boolean };
   /**
    * Remove the bookmark with this name, compared without case, and any copies of it in other
    * places. The text stays.

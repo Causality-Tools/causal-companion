@@ -10,7 +10,8 @@
     "packages/react"
   ],
   "scripts": {
-    "build": "node scripts/causal-build.mjs"
+    "build": "node scripts/causal-build.mjs",
+    "test": "node scripts/causal-test.mjs"
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "21.0.4",
@@ -20,6 +21,7 @@
     "autoprefixer": "10.6.2",
     "class-variance-authority": "0.7.1",
     "cssnano": "9.9.0",
+    "esbuild": "0.28.2",
     "fflate": "0.8.3",
     "postcss": "8.5.32",
     "react": "19.3.1",

@@ -14,8 +14,11 @@
 /**
  * Longest accepted query. A query is host input rather than file content, but the scan is
  * proportional to it and there is no legitimate find phrase this long.
+ *
+ * Changed for Causal Companion (ADR 0087, S176): 4096, not 256. The app finds each claim it anchored by its
+ * whole text, and a claim can run to a paragraph; the scan is still `indexOf`, linear in both.
  */
-export const SEARCH_QUERY_MAX = 256;
+export const SEARCH_QUERY_MAX = 4096;
 
 /**
  * Most matches one search returns. A single-character query against a long document would

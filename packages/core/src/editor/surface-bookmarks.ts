@@ -94,9 +94,9 @@ export interface SurfaceBookmarks {
   /** Every bookmark in the document: body first, then headers, footers and notes. */
   list(): readonly BookmarkSummary[];
   /** Why `insert(name)` would be refused now, or null. */
-  insertRefusal(name: string): string | null;
+  insertRefusal(name: string, hidden?: boolean): string | null;
   /** Bookmark the selection under `name`, moving a bookmark that already has it. */
-  insert(name: string): boolean;
+  insert(name: string, hidden?: boolean): boolean;
   /** Remove the bookmark with this name, compared without case, and its copies. */
   remove(name: string): boolean;
   /** Keep the first bookmark with this name and remove its copies, in one transaction. */
@@ -120,10 +120,12 @@ const PROBLEM_REASONS: Record<BookmarkNameProblem, string> = {
 };
 
 /** Why a name cannot be written, as a refusal reason, or null. */
-export function bookmarkNameRefusal(name: string): string | null {
+export function bookmarkNameRefusal(name: string, hidden = false): string | null {
   const problem = bookmarkNameProblem(name);
   if (problem) return PROBLEM_REASONS[problem];
   // Hidden names are for the application's own bookmarks; a person names a visible one.
+  // Changed for Causal Companion (ADR 0087, S176): the application asks for a hidden name with `hidden`.
+  if (hidden) return name.startsWith('_') ? null : 'a hidden bookmark name starts with an underscore';
   return name.startsWith('_') ? 'a bookmark name starts with a letter' : null;
 }
 
@@ -210,8 +212,8 @@ export function createSurfaceBookmarks(deps: SurfaceBookmarkDeps): SurfaceBookma
     return committed;
   };
 
-  const insertRefusal = (name: string): string | null =>
-    bookmarkNameRefusal(name) ?? deps.writeRefusal();
+  const insertRefusal = (name: string, hidden = false): string | null =>
+    bookmarkNameRefusal(name, hidden) ?? deps.writeRefusal();
 
   /** Whether the selection's start is inside a bookmark of the story the selection is in. */
   const holdsSelection = (): ((record: BookmarkRecord, scope: StoryScope) => boolean) => {
@@ -270,8 +272,8 @@ export function createSurfaceBookmarks(deps: SurfaceBookmarkDeps): SurfaceBookma
       return rows;
     },
     insertRefusal,
-    insert(name) {
-      if (insertRefusal(name)) return false;
+    insert(name, hidden = false) {
+      if (insertRefusal(name, hidden)) return false;
       const scope = deps.storyScope();
       const range = deps.orderedRange();
       const key = bookmarkNameKey(name);

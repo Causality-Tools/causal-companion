@@ -3,3 +3,4 @@ dist/
 /packs/
 *.tsbuildinfo
 packages/*/THIRD_PARTY_NOTICES.md
+packages/*/.causal-test/

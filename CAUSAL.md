@@ -10,6 +10,8 @@ what the app needs that the open core lacks. Decided in Causal Companion's ADR 0
 - **Branches**: `vendor` holds upstream's tree as released, one commit per release imported (now `v2.36.0`, upstream
   commit `86869eedede5b793c910be804db6280b036b0b50`). `causal` is ours: it starts from `vendor`, and every change
   of ours is a commit on it.
+- **Testing our changes**: `npm test` bundles each `packages/*/causal-tests/*.test.ts` with esbuild and runs it with Node's
+  test runner in happy-dom, as upstream's bun tests run the editor. Upstream's own tests stay as they are, under `src`.
 - **Building**: `npm ci && npm run build`. It builds the four packages in upstream's order with tsup, writes their
   third-party notices with upstream's own script, and packs them into `packs/`, the tarballs the app installs. The
   build is deterministic: the same source gives the same tarballs, byte for byte, so the app's lockfile pins them.
@@ -29,6 +31,9 @@ Files of upstream's that `causal` changes, each change also marked in the file w
 |---|---|---|
 | `packages/react/package.json`, `packages/fonts/package.json` | The dev dependency on `@docx-editor.dev/core` is `2.36.0`, not `workspace:*` | npm has no `workspace:` protocol; npm workspaces link the local package by version |
 | `packages/core/tsconfig.json`, `packages/react/tsconfig.json`, `packages/fonts/tsconfig.json`, `packages/i18n/tsconfig.json` | `"types": ["node"]`, not `["bun"]` | The declarations are built with Node; no shipped source uses bun |
+| `packages/core/src/editor/editor-history-groups.ts` | A plain-text paste (`paste` without HTML, `pasteWithoutFormatting`) and `insertBookmark` join a history group | An answer put in at the cursor with its claims' anchors is one undo step and one redo (S176) |
+| `packages/core/src/contracts/editor-bookmarks.ts`, `packages/core/src/editor/surface-bookmarks.ts`, `packages/core/src/editor/docx-editor-bookmarks.ts` | `insertBookmark` takes `hidden: true`, then requires a name starting with an underscore; without it the name starts with a letter, as before, and the Bookmark dialog still refuses an underscore | The app's anchors are hidden bookmarks (`_cc_<n>`), named by the app directly (S176) |
+| `packages/core/src/store/store/text-match.ts` | The longest search is 4096 characters, not 256 | A claim the app anchored is found by its whole text, which can run to a paragraph (S176) |
 
-Files that are ours alone: `CAUSAL.md`, `package.json`, `package-lock.json`, `.npmrc`, `.gitignore` and
-`scripts/causal-build.mjs`.
+Files that are ours alone: `CAUSAL.md`, `package.json`, `package-lock.json`, `.npmrc`, `.gitignore`,
+`scripts/causal-build.mjs`, `scripts/causal-test.mjs` and `packages/*/causal-tests/`.

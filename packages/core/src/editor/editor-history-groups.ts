@@ -16,7 +16,14 @@ import { runWithHistoryGroup } from './history-group-scope.ts';
 // refused before writing rather than promised a group it would not get: undo and redo are
 // boundaries, image commands finish asynchronously, typing lands through the type buffer, and
 // view commands write nothing.
+//
+// Changed for Causal Companion (ADR 0087, S176): a plain-text paste and a bookmark also commit synchronously in one
+// transaction each, so they join a group too: an answer put in at the cursor with its claims'
+// anchors is one undo step. A paste with HTML may route to a lane that is not, so it is refused.
 const GROUPABLE = new Set<EditorCommand['type']>([
+  'paste',
+  'pasteWithoutFormatting',
+  'insertBookmark',
   'resolveAllReviewChanges',
   'setReviewChangesAuthor',
   'proposeInsertion',
@@ -127,7 +134,7 @@ export class EditorHistoryGroups {
   ): Extract<CanResult, { ok: false }> | null {
     const invalid = this.validate(options);
     if (invalid || options?.historyGroup === undefined) return invalid;
-    if (!GROUPABLE.has(command.type)) {
+    if (!GROUPABLE.has(command.type) || (command.type === 'paste' && command.html)) {
       return {
         ok: false,
         code: 'unsupported',
