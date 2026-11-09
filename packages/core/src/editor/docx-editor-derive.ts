@@ -215,6 +215,8 @@ export function paragraphSummaries(
       ...(paraId !== undefined ? { paraId } : {}),
       text: paragraphTextOf(part, paragraph.id) ?? '',
       ...(styleId !== undefined ? { styleId } : {}),
+      // Changed for Causal Companion (ADR 0087, S166): the block id, so a host can map a paraId to it.
+      blockId: paragraph.id,
     };
   });
 }

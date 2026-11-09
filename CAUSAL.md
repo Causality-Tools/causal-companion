@@ -34,6 +34,7 @@ Files of upstream's that `causal` changes, each change also marked in the file w
 | `packages/core/src/editor/editor-history-groups.ts` | A plain-text paste (`paste` without HTML, `pasteWithoutFormatting`) and `insertBookmark` join a history group | An answer put in at the cursor with its claims' anchors is one undo step and one redo (S176) |
 | `packages/core/src/contracts/editor-bookmarks.ts`, `packages/core/src/editor/surface-bookmarks.ts`, `packages/core/src/editor/docx-editor-bookmarks.ts` | `insertBookmark` takes `hidden: true`, then requires a name starting with an underscore; without it the name starts with a letter, as before, and the Bookmark dialog still refuses an underscore | The app's anchors are hidden bookmarks (`_cc_<n>`), named by the app directly (S176) |
 | `packages/core/src/store/store/text-match.ts` | The longest search is 4096 characters, not 256 | A claim the app anchored is found by its whole text, which can run to a paragraph (S176) |
+| `packages/core/src/contracts/document.ts`, `packages/core/src/editor/docx-editor-derive.ts` | The paragraphs query gives each paragraph's `blockId` | A host maps the selection's paraId to the block ids the outline, a match and a selection use, to find the section under the cursor (S166) |
 
 Files that are ours alone: `CAUSAL.md`, `package.json`, `package-lock.json`, `.npmrc`, `.gitignore`,
 `scripts/causal-build.mjs`, `scripts/causal-test.mjs` and `packages/*/causal-tests/`.

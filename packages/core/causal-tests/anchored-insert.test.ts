@@ -173,3 +173,17 @@ describe('an answer put in at the cursor, each claim in its anchor', () => {
     });
   });
 });
+
+describe('paragraphs named by their block ids', () => {
+  test('each paragraph lists the block id the outline, the matches and the selection use', () => {
+    withEditor((editor) => {
+      const listed = editor.query({ type: 'paragraphs' });
+      const match = editor.findMatches('requirement', { matchCase: true })[0]!;
+      assert.equal(listed[0]!.blockId, match.blockId, 'the same id as a match');
+      assert.equal(listed[0]!.blockId, editor.surface!.session.paragraphIds()[0], 'and a semantic position');
+      const at = { paragraphId: listed[0]!.blockId!, offset: 3 };
+      assert.equal(editor.exec({ type: 'setSelection', range: { anchor: at, head: at } }).ok, true);
+      assert.equal(editor.snapshot().selection?.from && 'paraId' in editor.snapshot().selection!.from ? editor.snapshot().selection!.from.paraId : undefined, listed[0]!.paraId, 'the selection names its paraId');
+    });
+  });
+});

@@ -251,6 +251,11 @@ export interface ParagraphSummary {
   readonly paraId?: string;
   readonly text: string;
   readonly styleId?: string;
+  /**
+   * Changed for Causal Companion (ADR 0087, S166): the editor's own id for the paragraph, as `TextMatch.blockId`, the
+   * outline's `blockId` and a semantic position's `paragraphId` name it; present in a live editor.
+   */
+  readonly blockId?: string;
 }
 
 /** A content control reduced to what a listing needs: its identity, kind, and lock state. */
