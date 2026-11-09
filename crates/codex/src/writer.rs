@@ -181,9 +181,12 @@ pub(crate) fn source_body(row: &SourceRow) -> String {
     let problem = d.problem.as_deref();
     let read = match d.state {
         DocState::Parsed => "- Read: in full.\n".to_string(),
+        // A cap reached is said in its own words, without their "Read in part:" (S042).
         DocState::ReadInPart => format!(
             "- Read: in part, because {}.\n",
-            problem.unwrap_or("not all of it could be read")
+            problem
+                .map(|p| p.trim_start_matches("Read in part: ").trim_end_matches('.'))
+                .unwrap_or("not all of it could be read")
         ),
         DocState::Unreadable => format!(
             "- Read: not read, because {}.\n",
