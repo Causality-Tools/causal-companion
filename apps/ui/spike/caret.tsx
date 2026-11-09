@@ -753,6 +753,35 @@ const ALL: Probe[] = [
       log.run("mark and hit", () => r && { r: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)], hits: ed.getHighlightsAt(r.x + r.width / 2, r.y + r.height / 2) });
     },
   },
+  {
+    // S177: the person's own Cmd+V of formatted text, as a paste event carrying HTML, in the window's Trusted Types.
+    name: "rich-paste",
+    file: 0,
+    run: async (log) => {
+      const ed = log.ed as Any;
+      log.caretAt("caret at end of the Normal paragraph", NORMAL, "end");
+      ed.focus();
+      const target = document.activeElement as HTMLElement;
+      log.run("focused", () => ({ tag: target?.tagName, cls: target?.className }));
+      const csp: string[] = [];
+      const onCsp = (e: SecurityPolicyViolationEvent) => csp.push(`${e.effectiveDirective} ${e.blockedURI} ${e.sample.slice(0, 60)}`);
+      document.addEventListener("securitypolicyviolation", onCsp);
+      const dt = new DataTransfer();
+      dt.setData("text/plain", " Pasted bold words.");
+      dt.setData("text/html", "<p><b>Pasted bold words.</b></p>");
+      const pasted = target.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      await wait(400);
+      document.removeEventListener("securitypolicyviolation", onCsp);
+      log.run("dispatched", () => ({ notCancelled: pasted, hasData: dt.getData("text/html").length }));
+      log.run("CSP refusals while pasting", () => csp);
+      const m = ed.findMatches("Pasted bold words.")[0];
+      log.run("pasted text found", () => m && { blockId: m.blockId, start: m.start });
+      if (m) {
+        ed.selectMatch(m);
+        log.run("its formatting", () => ed.query({ type: "selectionFormatting" }));
+      }
+    },
+  },
 ];
 
 // The probes this run takes: CC_SPIKE_PAGE=caret.html runs every probe; caret.html?only=<name> runs one.
