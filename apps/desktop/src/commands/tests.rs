@@ -1615,3 +1615,32 @@ async fn a_question_is_answered_while_a_long_job_runs() {
     release.send(()).expect("released");
     job.await.expect("joined").expect("the job ends");
 }
+
+/// S090: each font the editor ships is named with its licence, and the licence's full text travels with the app.
+#[test]
+fn each_font_the_editor_ships_is_named_with_its_licence_and_its_text() {
+    let fonts = font_licences();
+    let names: Vec<&str> = fonts.iter().map(|f| f.font.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Caladea",
+            "Carlito",
+            "Liberation Mono",
+            "Liberation Sans",
+            "Liberation Serif",
+            "Selawik",
+            "TeX Gyre Adventor"
+        ]
+    );
+    for f in &fonts {
+        let upper = f.text.to_uppercase();
+        match f.licence.as_str() {
+            "SIL Open Font Licence 1.1" => {
+                assert!(upper.contains("SIL OPEN FONT LICENSE"), "{}", f.font)
+            }
+            "GUST Font Licence" => assert!(upper.contains("GUST FONT LICENSE"), "{}", f.font),
+            other => panic!("{other}"),
+        }
+    }
+}

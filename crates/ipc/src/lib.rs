@@ -903,6 +903,15 @@ pub struct CodexPageView {
     pub stale: Option<String>,
 }
 
+/// A font the Word editor ships, with its licence's name and full text, for Settings › About (S090).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FontLicenceView {
+    pub font: String,
+    pub licence: String,
+    pub text: String,
+}
+
 /// How a project's graph is shown, kept by the core for the next time it opens (S060): `2d` or `3d`, and the
 /// 3D layout, `gravity`, `sphere` or `time`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]

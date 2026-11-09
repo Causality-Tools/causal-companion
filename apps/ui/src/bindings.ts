@@ -149,6 +149,8 @@ export const commands = {
 	setGraphView: (project: string, choice: GraphViewChoice) => typedError<null, Failure>(__TAURI_INVOKE("set_graph_view", { project, choice })),
 	/**  Writes an answer as a Word document into the project's outputs folder, asking first (S086); none on No. */
 	createDocument: (project: string, run: string) => typedError<string | null, Failure>(__TAURI_INVOKE("create_document", { project, run })),
+	/**  The fonts the Word editor ships, each with its licence and the licence's text, for Settings › About (S090). */
+	fontLicences: () => __TAURI_INVOKE<FontLicenceView[]>("font_licences"),
 	/**  What the project's search by meaning cannot reach yet, in words, or none (S019). */
 	meaningBehind: (project: string) => typedError<string | null, Failure>(__TAURI_INVOKE("meaning_behind", { project })),
 	/**
@@ -760,6 +762,13 @@ export type FoldersDropped = {
 	 */
 	x: number | null,
 	y: number | null,
+};
+
+/**  A font the Word editor ships, with its licence's name and full text, for Settings › About (S090). */
+export type FontLicenceView = {
+	font: string,
+	licence: string,
+	text: string,
 };
 
 /**  An edge in a slice of the graph. Every edge carries its reason. */

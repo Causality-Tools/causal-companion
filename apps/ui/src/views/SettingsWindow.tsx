@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { commands, events } from "../bindings";
 import { EditorSettings } from "./EditorSettings";
 import { Hosts } from "./Hosts";
+import { About } from "./About";
 import { InAppModels } from "./InAppModels";
 
 /**
@@ -44,6 +45,7 @@ export function SettingsWindow() {
         <EditorSettings />
         <Hosts seen />
         <InAppModels />
+        <About />
       </main>
     </div>
   );

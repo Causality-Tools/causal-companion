@@ -974,6 +974,13 @@ async fn create_document(
     commands::create_document(&core, pickers.inner().clone(), project, run).await
 }
 
+/// The fonts the Word editor ships, each with its licence and the licence's text, for Settings › About (S090).
+#[tauri::command]
+#[specta::specta]
+fn font_licences() -> Vec<cc_ipc::FontLicenceView> {
+    commands::font_licences()
+}
+
 /// How a project's graph was last shown (S060).
 #[tauri::command]
 #[specta::specta]
@@ -1303,6 +1310,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             graph_view,
             set_graph_view,
             create_document,
+            font_licences,
             meaning_behind,
             embed_project,
             add_host,

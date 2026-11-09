@@ -2533,3 +2533,66 @@ pub async fn create_document(
     })
     .await
 }
+
+// ---- S090 the fonts the editor ships, each with its licence ----
+
+macro_rules! licence {
+    ($file:literal) => {
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../third_party/eigenpal-base/packages/fonts/licenses/",
+            $file
+        ))
+    };
+}
+
+/// The fonts the Word editor ships, as our fork's fonts package carries them, with each licence's text.
+const FONTS: &[(&str, &str, &str)] = &[
+    (
+        "Caladea",
+        "SIL Open Font Licence 1.1",
+        licence!("OFL-Caladea.txt"),
+    ),
+    (
+        "Carlito",
+        "SIL Open Font Licence 1.1",
+        licence!("OFL-Carlito.txt"),
+    ),
+    (
+        "Liberation Mono",
+        "SIL Open Font Licence 1.1",
+        licence!("LICENSE-Liberation.txt"),
+    ),
+    (
+        "Liberation Sans",
+        "SIL Open Font Licence 1.1",
+        licence!("LICENSE-Liberation.txt"),
+    ),
+    (
+        "Liberation Serif",
+        "SIL Open Font Licence 1.1",
+        licence!("LICENSE-Liberation.txt"),
+    ),
+    (
+        "Selawik",
+        "SIL Open Font Licence 1.1",
+        licence!("OFL-Selawik.txt"),
+    ),
+    (
+        "TeX Gyre Adventor",
+        "GUST Font Licence",
+        licence!("GUST-FONT-LICENSE.txt"),
+    ),
+];
+
+/// Each font the editor ships, its licence and the licence's full text.
+pub fn font_licences() -> Vec<cc_ipc::FontLicenceView> {
+    FONTS
+        .iter()
+        .map(|(font, licence, text)| cc_ipc::FontLicenceView {
+            font: (*font).into(),
+            licence: (*licence).into(),
+            text: (*text).into(),
+        })
+        .collect()
+}
