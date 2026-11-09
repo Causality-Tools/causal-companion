@@ -367,3 +367,94 @@ fn the_case_index_orients_the_plan_within_its_budget_and_the_plan_gives_the_reas
         "the plan: Find the delay, then what led to it and who decided."
     );
 }
+
+// ---- S170 the model told its budget once, and warned near its end (ADR 0086) ----
+
+#[test]
+fn the_first_prompt_states_the_whole_budget_once_and_a_repeated_run_asks_byte_identical_requests() {
+    let (a, b) = (demo(), demo());
+    let effects = |log: &RunLog| {
+        serde_json::to_string(&log.turns.iter().map(|t| &t.effects).collect::<Vec<_>>())
+            .expect("serialise")
+    };
+    assert_eq!(
+        effects(&a),
+        effects(&b),
+        "the same run asks the same requests"
+    );
+    let all = prompts(&a);
+    assert!(
+        all[0]
+            .0
+            .ends_with("Budget for the whole run: 40 model calls and 400000 tokens."),
+        "{}",
+        all[0].0
+    );
+    for (i, (p, _)) in all.iter().enumerate() {
+        assert!(!p.contains("minutes"), "prompt {i} names the time");
+        assert!(!p.contains("Budget left"), "prompt {i} says what is left");
+        if i > 0 {
+            assert!(
+                !p.contains("Budget for the whole run"),
+                "prompt {i} states the budget again"
+            );
+        }
+    }
+}
+
+#[test]
+fn under_a_fifth_of_the_budget_left_the_next_prompt_carries_one_fixed_notice_and_a_replay_meets_it_at_the_same_step()
+ {
+    let run = || {
+        let mut i = demo_input();
+        // Each reply spends 500 tokens: after five, 500 of 3,000 are left, under a fifth.
+        i.budget.tokens = 3_000;
+        drive_with(
+            i,
+            &[PLAN, ROUND_1, ROUND_2, FIRST, REPAIR_CALL, SECOND],
+            tools,
+        )
+    };
+    let (a, b) = (run(), run());
+    let warned: Vec<usize> = prompts(&a)
+        .iter()
+        .enumerate()
+        .filter(|(_, (p, _))| p.contains(NEAR_THE_END))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(
+        warned,
+        [5],
+        "once, in the first prompt after the line was crossed"
+    );
+    assert_eq!(
+        prompts(&a),
+        prompts(&b),
+        "a replay meets it at the same step"
+    );
+    assert!(
+        matches!(a.outcome, Some(Outcome::Delivered { .. })),
+        "{:?}",
+        a.outcome
+    );
+}
+
+#[test]
+fn time_is_never_in_a_prompt_and_its_ceiling_still_ends_a_run_saying_which() {
+    let mut i = demo_input();
+    // Each reply takes 1.2 s: the second reaches a 2 s ceiling.
+    i.budget.millis = 2_000;
+    let log = drive_with(i, &[PLAN, ROUND_1, ROUND_2], tools);
+    assert!(prompts(&log).iter().all(|(p, _)| !p.contains("minute")));
+    assert!(
+        matches!(
+            log.outcome,
+            Some(Outcome::OverBudget {
+                ceiling: Ceiling::Minutes,
+                ..
+            })
+        ),
+        "{:?}",
+        log.outcome
+    );
+}

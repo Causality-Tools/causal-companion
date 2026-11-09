@@ -32,8 +32,8 @@ pub use error::CoreError;
 pub use handle::{BookRow, Handle, HandleBook, HandleKind, Written};
 pub use ledger::Ledger;
 pub use run::{
-    Budget, Ceiling, Limits, Material, Next, Outcome, Reading, RouteMode, Run, RunInput, RunLog,
-    Task, TaskKind, Turn, kind_key, render_output, replay, route_question,
+    Budget, Ceiling, Limits, Material, NEAR_THE_END, Next, Outcome, Reading, RouteMode, Run,
+    RunInput, RunLog, Task, TaskKind, Turn, kind_key, render_output, replay, route_question,
 };
 pub use turn::{
     AskedCall, MAX_PARTS, Note, PartNotes, Plan, PlanPart, ToolOffer, delivery_step, notes_schema,

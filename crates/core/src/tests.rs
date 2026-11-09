@@ -130,7 +130,7 @@ fn the_same_input_asks_byte_identical_effects() {
     assert_eq!(ja, jb);
     assert!(ja.contains("[ev_1] The supplier missed"));
     assert!(ja.contains("[P1] (orientation)"));
-    assert!(ja.contains("Budget left: 40 model calls"));
+    assert!(ja.contains("Budget for the whole run: 40 model calls and 400000 tokens."));
 }
 
 #[test]

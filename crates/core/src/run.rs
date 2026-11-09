@@ -100,14 +100,27 @@ impl Budget {
         }
     }
 
-    /// What is left, in words, as every prompt states it.
-    pub fn left_in_words(&self, spent: &Meter) -> String {
-        let calls = self.calls.saturating_sub(spent.calls);
-        let tokens = self.tokens.saturating_sub(spent.tokens);
-        let minutes = self.millis.saturating_sub(spent.millis) / 60_000;
-        format!("Budget left: {calls} model calls, {tokens} tokens and {minutes} minutes.")
+    /// The whole budget, in fixed words, as the run's first prompt states it once (S170, ADR 0086). Time is
+    /// never in a prompt: the same run asks the same requests, so a repeated run replays from the cache.
+    pub fn stated_in_words(&self) -> String {
+        format!(
+            "Budget for the whole run: {} model calls and {} tokens.",
+            self.calls, self.tokens
+        )
+    }
+
+    /// Whether the calls or the tokens left have fallen under a fifth of the budget.
+    pub fn near_its_end(&self, spent: &Meter) -> bool {
+        self.calls.saturating_sub(spent.calls) * 5 < self.calls
+            || self.tokens.saturating_sub(spent.tokens) * 5 < self.tokens
     }
 }
+
+/// The one notice a run is given near its budget's end, in the same words every time (S170).
+pub const NEAR_THE_END: &str =
+    "The budget is nearly spent: deliver now with what you have, and say what is left undone.";
+
+impl Budget {}
 
 /// One piece of material the run is shown at the start, by its key. The core mints its handle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -659,6 +672,11 @@ pub struct Run {
     pushed_back: bool,
     /// The text each handle was shown with, for the name check beside the verdict.
     texts: std::collections::BTreeMap<Handle, String>,
+    /// Whether a prompt has stated the budget yet, and whether the notice near its end was given (S170).
+    #[serde(default)]
+    budget_stated: bool,
+    #[serde(default)]
+    budget_warned: bool,
     phase: Phase,
 }
 
@@ -711,6 +729,8 @@ impl Run {
             summary: None,
             covered: std::collections::BTreeMap::new(),
             pushed_back: false,
+            budget_stated: false,
+            budget_warned: false,
             texts,
             input,
             book,
@@ -1029,10 +1049,7 @@ impl Run {
                 id,
                 role: Role::Summariser,
                 system: SUMMARISER_SYSTEM.to_string(),
-                prompt: format!(
-                    "The conversation so far:\n{text}\n{}",
-                    self.input.budget.left_in_words(&self.spent)
-                ),
+                prompt: format!("The conversation so far:\n{text}\n{}", self.budget_words()),
                 schema: Some(summary_schema()),
             },
         ];
@@ -1181,7 +1198,8 @@ impl Run {
         p.push_str(&self.corrections_section());
         self.corrections.clear();
         p.push('\n');
-        p.push_str(&self.input.budget.left_in_words(&self.spent));
+        let budget = self.budget_words();
+        p.push_str(&budget);
         let effects = vec![
             Effect::Emit(Frame::StepStarted {
                 step: self.step,
@@ -1333,10 +1351,12 @@ impl Run {
     ) -> String {
         let budget = usize::try_from(self.input.limits.prompt_chars).unwrap_or(usize::MAX);
         let fixed = system.chars().count() + schema.to_string().chars().count();
-        let mut prompt = self.render_prompt(may_call);
+        // What the prompt says of the budget is decided once, however often it is rendered to fit (S170).
+        let said = self.budget_words();
+        let mut prompt = self.render_prompt(may_call, &said);
         while fixed + prompt.chars().count() > budget && self.notes_from + 1 < self.notes.len() {
             self.notes_from += 1;
-            prompt = self.render_prompt(may_call);
+            prompt = self.render_prompt(may_call, &said);
         }
         prompt
     }
@@ -1980,7 +2000,7 @@ impl Run {
     /// The prompt, rebuilt from state in a fixed order, from what changes least to what changes most:
     /// the tools, orientation (until there is a plan), the plan, the task, the material or the parts'
     /// notes, the tools' results, the repair, corrections, then what is left, in words.
-    fn render_prompt(&self, may_call: bool) -> String {
+    fn render_prompt(&self, may_call: bool, budget: &str) -> String {
         let mut p = String::new();
         if may_call {
             p.push_str(&self.tools_section());
@@ -2055,8 +2075,23 @@ impl Run {
                 delivery_step(self.kind)
             ));
         }
-        p.push_str(&self.input.budget.left_in_words(&self.spent));
+        p.push_str(budget);
         p
+    }
+
+    /// What this prompt says of the budget (S170, ADR 0086): the whole budget in the run's first prompt, the one
+    /// notice in the first prompt after the calls or tokens left fall under a fifth, and otherwise nothing, so
+    /// a run's prompts do not change with what it has spent or the time it has taken.
+    fn budget_words(&mut self) -> String {
+        if !self.budget_stated {
+            self.budget_stated = true;
+            return self.input.budget.stated_in_words();
+        }
+        if !self.budget_warned && self.input.budget.near_its_end(&self.spent) {
+            self.budget_warned = true;
+            return NEAR_THE_END.to_string();
+        }
+        String::new()
     }
 }
 
