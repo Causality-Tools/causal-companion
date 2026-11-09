@@ -107,6 +107,107 @@ pub fn section_text(slot: &cc_office::Slot) -> String {
     }
 }
 
+/// A question's own parts (S155), for a slot whose answer ran past the model's reply cap: its lettered or
+/// numbered parts ("(a) … (b) …", "i) … ii) …", "1) … 2) …"), or else its several questions, each ending in a
+/// question mark. Each part has three words or more; a question with fewer than two parts has none.
+pub fn question_parts(label: &str) -> Vec<String> {
+    let marks: Vec<(usize, usize)> = part_marks(label);
+    let mut parts: Vec<String> = if marks.len() >= 2 {
+        let lead = label[..marks[0].0].trim();
+        marks
+            .iter()
+            .enumerate()
+            .map(|(i, &(_, after))| {
+                let end = marks.get(i + 1).map_or(label.len(), |m| m.0);
+                let own = label[after..end]
+                    .trim()
+                    .trim_end_matches([';', ','])
+                    .trim()
+                    .trim_end_matches(" and")
+                    .trim_end_matches([';', ','])
+                    .trim();
+                if lead.is_empty() {
+                    own.to_string()
+                } else {
+                    format!("{lead} {own}")
+                }
+            })
+            .collect()
+    } else {
+        label
+            .split_inclusive('?')
+            .map(|q| q.trim().to_string())
+            .filter(|q| q.ends_with('?'))
+            .collect()
+    };
+    parts.retain(|p| p.split_whitespace().count() >= 3);
+    if parts.len() >= 2 { parts } else { Vec::new() }
+}
+
+/// Where each part's mark is: `(a)` or `a)`, `(i)` or `i)`, `(1)` or `1)`, at a word's start; the first mark
+/// sets the series (`a` letters, `i` roman numerals, `1` digits) and only marks of that series count. Each is
+/// (the mark's start, the text's start after it).
+fn part_marks(label: &str) -> Vec<(usize, usize)> {
+    #[derive(PartialEq)]
+    enum Series {
+        Letters,
+        Roman,
+        Digits,
+    }
+    let fits = |series: &Series, body: &str| match series {
+        Series::Letters => body.len() == 1 && body.chars().all(|c| c.is_ascii_lowercase()),
+        Series::Roman => body.chars().all(|c| "ivx".contains(c)),
+        Series::Digits => body.chars().all(|c| c.is_ascii_digit()),
+    };
+    let mut series: Option<Series> = None;
+    let mut out = Vec::new();
+    for (i, _) in label.char_indices() {
+        if i > 0 && !label[..i].ends_with(' ') {
+            continue;
+        }
+        let rest = &label[i..];
+        let skip = usize::from(rest.starts_with('('));
+        let body: String = rest[skip..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .collect();
+        let close = skip + body.len();
+        if body.is_empty() || body.len() > 4 || rest.as_bytes().get(close) != Some(&b')') {
+            continue;
+        }
+        match &series {
+            None => {
+                series = match body.as_str() {
+                    "a" => Some(Series::Letters),
+                    "i" => Some(Series::Roman),
+                    "1" => Some(Series::Digits),
+                    _ => continue,
+                };
+            }
+            Some(s) if !fits(s, &body) => continue,
+            Some(_) => {}
+        }
+        out.push((i, i + close + 1));
+    }
+    out
+}
+
+/// The question a part of a slot is asked as (S155): the part in the slot's own words, under its label.
+pub fn part_question(slot: &cc_office::Slot, part: &str) -> String {
+    format!(
+        "For our response to the request in this project's documents, answer this part of \"{}\": \"{part}\".",
+        slot.label
+    )
+}
+
+/// The question a template's section is asked as, for one requirement matched to it (S155).
+pub fn requirement_question(slot: &cc_office::Slot, requirement: &str) -> String {
+    format!(
+        "For our response to the request in this project's documents, write the part of the section \"{}\" that meets this requirement: \"{requirement}\".",
+        slot.label
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

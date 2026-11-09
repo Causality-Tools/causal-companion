@@ -125,6 +125,10 @@ enum Action {
         /// How many slots to ask at once.
         #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..=8))]
         at_once: u32,
+        /// A document key whose requirements split a template's section, when its answer runs past the
+        /// model's cap and it is asked again in parts (S155).
+        #[arg(long, value_name = "FILE")]
+        key: Option<PathBuf>,
     },
     /// Draft a Word document: each claim anchored to its sources, then the caveats and sources.
     Draft {
@@ -3109,9 +3113,18 @@ fn perform(
             file,
             out,
             at_once,
+            key,
         } => {
             let p = find(&app, project)?;
-            let code = run_fill(&app, &p, file, out.as_deref(), *at_once as usize, say)?;
+            let code = run_fill(
+                &app,
+                &p,
+                file,
+                out.as_deref(),
+                *at_once as usize,
+                key.as_deref(),
+                say,
+            )?;
             said_cache(&app, say);
             return Ok(code);
         }
@@ -3873,6 +3886,71 @@ fn slot_question(slot: &cc_office::Slot) -> String {
     }
 }
 
+/// Whether an ask ended because the model's reply ran past its cap (S155).
+fn cut_at_cap(asked: &Result<cc_app::Asked, AppError>) -> bool {
+    const CUT: &str = "models/reply-cut";
+    match asked {
+        Err(e) => cc_catalogue::Catalogued::entry(e).problem == CUT,
+        Ok(a) => {
+            matches!(&a.outcome, cc_core::Outcome::Failed { failure } if failure.problem == CUT)
+        }
+    }
+}
+
+/// What a slot's asks gave, joined (S155): the claims fit to write, in the parts' order; those left out, with
+/// why; why it stays empty, when no ask gave a claim; and the first run. `parts` is how many parts it was
+/// asked in, none when it was asked whole.
+struct Joined {
+    claims: Vec<cc_office::ClaimInput>,
+    left_out: Vec<String>,
+    empty: Option<String>,
+    run: Option<String>,
+}
+
+fn join_tries(tries: &[Result<cc_app::Asked, AppError>], parts: usize) -> Joined {
+    let mut out = Joined {
+        claims: Vec::new(),
+        left_out: Vec::new(),
+        empty: None,
+        run: None,
+    };
+    let mut failures = Vec::new();
+    for t in tries {
+        match t {
+            Ok(cc_app::Asked {
+                answer: Some(answer),
+                ..
+            }) => {
+                out.run.get_or_insert_with(|| answer.run.clone());
+                let (claims, mut left) = cc_app::supported_claims(answer);
+                out.claims.extend(claims);
+                out.left_out.append(&mut left);
+                if out.claims.is_empty() {
+                    failures.push(format!(
+                        "no claim the project's sources state answers it ({})",
+                        answer.verdict
+                    ));
+                }
+            }
+            Ok(cc_app::Asked { outcome, .. }) => failures.push(outcome.words()),
+            Err(e) => failures.push(e.to_string()),
+        }
+    }
+    if out.claims.is_empty() {
+        let why = failures.first().cloned().unwrap_or_default();
+        out.empty = Some(match parts {
+            0 if tries.len() == 1 && cut_at_cap(&tries[0]) => {
+                format!("too long to answer at once, with no parts of its own to ask it in ({why})")
+            }
+            0 => why,
+            n => format!(
+                "too long to answer at once, and its {n} parts were not answered either ({why})"
+            ),
+        });
+    }
+    out
+}
+
 /// Claims kept to a word limit, in order: a claim that would pass it is left out, and said.
 fn within_limit(
     claims: Vec<cc_office::ClaimInput>,
@@ -3904,6 +3982,7 @@ fn run_fill(
     file: &std::path::Path,
     out: Option<&std::path::Path>,
     at_once: usize,
+    key: Option<&std::path::Path>,
     say: &mut dyn FnMut(Line),
 ) -> Result<u8, HarnessError> {
     use futures_util::StreamExt;
@@ -3912,6 +3991,19 @@ fn run_fill(
         why,
     };
     let bytes = std::fs::read(file).map_err(|e| unread(e.to_string()))?;
+    let key = match key {
+        Some(path) => {
+            let md = std::fs::read_to_string(path).map_err(|e| HarnessError::KeyUnread {
+                path: path.to_path_buf(),
+                why: e.to_string(),
+            })?;
+            Some(eval::parse_key(&md).map_err(|_| HarnessError::KeyFormat {
+                path: path.to_path_buf(),
+                what: "'## Question' section, and a '## Requirements' table",
+            })?)
+        }
+        None => None,
+    };
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -3944,37 +4036,63 @@ fn run_fill(
             let question = slot_question(slot);
             let routes = &routes;
             let cancel = &cancel;
+            let judge = &judge;
+            let key = key.as_ref();
             async move {
                 let started = std::time::Instant::now();
                 let asked = app.ask(p, &question, routes, |_| {}, cancel).await;
-                (i, asked, started.elapsed().as_secs())
+                // An answer cut at the model's reply cap is asked again in parts (S155): the question's
+                // own parts, or a template section's matched requirements, each on its own, in order.
+                let mut parts = Vec::new();
+                let mut tries = vec![asked];
+                if cut_at_cap(&tries[0]) {
+                    parts = slots::question_parts(&slot.label)
+                        .iter()
+                        .map(|t| slots::part_question(slot, t))
+                        .collect();
+                    if parts.is_empty()
+                        && let (Some(k), Ok((s1, _))) = (key, judge)
+                    {
+                        let text = slots::section_text(slot);
+                        for r in &k.requirements {
+                            if yes_to(
+                                s1,
+                                eval::MEANING_QUESTION,
+                                &eval::meaning_state(&r.text, &text),
+                            )
+                            .await
+                            .is_ok_and(|p| p >= eval::MEANING_LINE)
+                            {
+                                parts.push(slots::requirement_question(slot, &r.text));
+                            }
+                        }
+                    }
+                    if !parts.is_empty() {
+                        tries.clear();
+                        for q in &parts {
+                            tries.push(app.ask(p, q, routes, |_| {}, cancel).await);
+                        }
+                    }
+                }
+                (i, tries, parts.len(), started.elapsed().as_secs())
             }
         }))
         .buffer_unordered(at_once.max(1));
         let mut n = 0;
-        while let Some((i, asked, seconds)) = asking.next().await {
+        while let Some((i, tries, parts, seconds)) = asking.next().await {
             n += 1;
             let slot = found.slots[i].clone();
-            let mut left_out = Vec::new();
-            let (claims, empty) = match asked {
-                Ok(cc_app::Asked {
-                    answer: Some(answer),
-                    ..
-                }) => {
-                    run_id.get_or_insert_with(|| answer.run.clone());
-                    let (claims, mut out) = cc_app::supported_claims(&answer);
-                    left_out.append(&mut out);
-                    let claims = within_limit(claims, slot.limit.as_deref(), &mut left_out);
-                    let empty = claims.is_empty().then(|| {
-                        format!(
-                            "no claim the project's sources state answers it ({})",
-                            answer.verdict
-                        )
-                    });
-                    (claims, empty)
-                }
-                Ok(cc_app::Asked { outcome, .. }) => (Vec::new(), Some(outcome.words())),
-                Err(e) => (Vec::new(), Some(e.to_string())),
+            let joined = join_tries(&tries, parts);
+            if let Some(run) = &joined.run {
+                run_id.get_or_insert_with(|| run.clone());
+            }
+            let mut left_out = joined.left_out;
+            let claims = within_limit(joined.claims, slot.limit.as_deref(), &mut left_out);
+            let empty = match joined.empty {
+                Some(why) => Some(why),
+                None => claims
+                    .is_empty()
+                    .then(|| "no claim the project's sources state answers it".to_string()),
             };
             say(Line::FillSlot {
                 n,

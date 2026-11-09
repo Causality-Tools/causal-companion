@@ -1932,3 +1932,159 @@ fn a_web_address_that_is_not_one_is_refused_in_plain_words() {
         r.err
     );
 }
+
+// ---- S155 a long slot answered in parts ----
+
+#[test]
+fn a_questions_own_parts_are_read_in_its_series_or_as_its_several_questions() {
+    assert_eq!(
+        slots::question_parts(
+            "3.2 Describe (a) your hosting arrangements; (b) your backup policy; and (c) how restores are tested."
+        ),
+        [
+            "3.2 Describe your hosting arrangements",
+            "3.2 Describe your backup policy",
+            "3.2 Describe how restores are tested."
+        ]
+    );
+    assert_eq!(
+        slots::question_parts(
+            "Explain i) the data you hold, ii) who may see it, iii) how long you keep it"
+        ),
+        [
+            "Explain the data you hold",
+            "Explain who may see it",
+            "Explain how long you keep it"
+        ]
+    );
+    assert_eq!(
+        slots::question_parts(
+            "What is your approach to security? How will you train the staff who use it?"
+        ),
+        [
+            "What is your approach to security?",
+            "How will you train the staff who use it?"
+        ]
+    );
+    assert!(
+        slots::question_parts("Describe your approach to delivery.").is_empty(),
+        "one part is no parts"
+    );
+    assert!(
+        slots::question_parts("4. Pricing (see annex b) for the form)").is_empty(),
+        "a lone mark is not a series"
+    );
+}
+
+fn answer_of(run: &str, claims: &[&str]) -> cc_app::AnswerReport {
+    let cite = || cc_app::Citation {
+        number: 1,
+        handle: String::new(),
+        doc_id: "d".into(),
+        document: "d.md".into(),
+        start: 0,
+        end: 8,
+        snippet: "A source.".into(),
+        place: None,
+    };
+    cc_app::AnswerReport {
+        run: run.into(),
+        question: "q".into(),
+        claims: claims
+            .iter()
+            .map(|t| cc_app::CitedClaim {
+                text: t.to_string(),
+                citations: vec![cite()],
+                support: None,
+            })
+            .collect(),
+        caveats: vec![],
+        verified: true,
+        supported: claims.len(),
+        unsupported: 0,
+        verdict: "Verified.".into(),
+        warnings: vec![],
+        reading: String::new(),
+        routing: None,
+        support: None,
+    }
+}
+
+fn cut() -> Result<cc_app::Asked, AppError> {
+    Ok(cc_app::Asked {
+        outcome: cc_core::Outcome::Failed {
+            failure: cc_core::Failure {
+                problem: "models/reply-cut".into(),
+                message: "The model wrote past its limit.".into(),
+                next_step: "Ask again.".into(),
+            },
+        },
+        answer: None,
+    })
+}
+
+#[test]
+fn a_slot_cut_at_the_cap_is_written_from_its_parts_in_order_and_left_empty_only_when_they_fail() {
+    assert!(cut_at_cap(&cut()));
+    let delivered = |run: &str, claims: &[&str]| -> Result<cc_app::Asked, AppError> {
+        Ok(cc_app::Asked {
+            outcome: cc_core::Outcome::Failed {
+                failure: cc_core::Failure {
+                    problem: "none".into(),
+                    message: String::new(),
+                    next_step: String::new(),
+                },
+            },
+            answer: Some(answer_of(run, claims)),
+        })
+    };
+    assert!(!cut_at_cap(&delivered("r", &["A."])));
+
+    // Asked in two parts, each answered: written together, in the parts' order.
+    let joined = join_tries(
+        &[
+            delivered("r1", &["Hosting is in the UK."]),
+            delivered("r2", &["Backups are daily."]),
+        ],
+        2,
+    );
+    assert_eq!(
+        joined
+            .claims
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Hosting is in the UK.", "Backups are daily."]
+    );
+    assert_eq!(joined.empty, None);
+    assert_eq!(joined.run.as_deref(), Some("r1"));
+
+    // One part answered is enough.
+    assert_eq!(
+        join_tries(&[cut(), delivered("r2", &["Backups are daily."])], 2)
+            .claims
+            .len(),
+        1
+    );
+
+    // Every part failed: left empty, saying so.
+    let failed = join_tries(&[cut(), cut()], 2);
+    assert!(failed.claims.is_empty());
+    assert!(
+        failed
+            .empty
+            .as_deref()
+            .unwrap()
+            .starts_with("too long to answer at once, and its 2 parts were not answered either")
+    );
+
+    // Cut, with no parts of its own to ask it in.
+    let unsplit = join_tries(&[cut()], 0);
+    assert!(
+        unsplit
+            .empty
+            .as_deref()
+            .unwrap()
+            .starts_with("too long to answer at once, with no parts of its own to ask it in")
+    );
+}
