@@ -8,6 +8,7 @@
 // bold onto the math runs. Every OMML name passes an allowlist, every value is escaped,
 // and node, depth, and count limits bound the work. A recovered equation drops its
 // fallback picture; an unrecovered one keeps it.
+import { parsableHtml } from './trusted-html.ts';
 import { escapeXmlAttribute } from '../store/package/sinks.ts';
 import { xmlSafeText } from './clipboard-html-xml.ts';
 import { applyElementRunProps, applyInlineTag, tagOf } from './clipboard-html-styles.ts';
@@ -261,7 +262,8 @@ function unwrapEquationComments(document: Document, state: EquationState): void 
       // The comment text is part of the size-capped payload. The result stays inert
       // and detached until the allowlist walk reads it; nothing executes or loads.
       // codeql[js/xss]
-      parsed = new DOMParser().parseFromString(inner, 'text/html');
+      // Changed for Causal Companion (ADR 0087, S177): through the paste policy, as the clipboard's HTML is.
+      parsed = new DOMParser().parseFromString(parsableHtml(inner), 'text/html');
     } catch {
       continue;
     }

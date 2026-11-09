@@ -4,6 +4,7 @@
 // It never attaches parsed nodes, executes markup, or fetches remote resources.
 // Hyperlinks pass `sanitizeHref`, and images accept bounded `data:` URIs only.
 // XML emission escapes all file-derived text and attributes.
+import { parsableHtml } from './trusted-html.ts';
 import { sanitizeHref, escapeXmlAttribute } from '../store/package/sinks.ts';
 import { projectHtmlImage } from './clipboard-html-images.ts';
 import {
@@ -810,7 +811,8 @@ function projectBlocks(html: string, limits: HtmlProjectionLimits): ProjectedBlo
   try {
     // The result stays detached. The bounded allowlist walker emits escaped XML only.
     // codeql[js/xss]
-    parsed = new DOMParser().parseFromString(html, 'text/html');
+    // Changed for Causal Companion (ADR 0087, S177): through the paste policy, so a window's Trusted Types allow it.
+    parsed = new DOMParser().parseFromString(parsableHtml(html), 'text/html');
   } catch {
     return { ok: false, reason: 'parse-unavailable' };
   }
