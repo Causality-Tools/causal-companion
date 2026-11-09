@@ -56,6 +56,25 @@ impl FolderReport {
             s.push_str(&format!(", {} not summarised", self.failed.len()));
         }
         s.push('.');
+        // Each folder not summarised is named with why, and tried again next time (S128).
+        if !self.failed.is_empty() {
+            let named: Vec<String> = self
+                .failed
+                .iter()
+                .map(|(folder, why)| {
+                    let name = if folder.is_empty() {
+                        "the whole project"
+                    } else {
+                        folder.as_str()
+                    };
+                    format!("{name} ({})", why.trim().trim_end_matches('.'))
+                })
+                .collect();
+            s.push_str(&format!(
+                " Not summarised, and tried again next time: {}.",
+                named.join("; ")
+            ));
+        }
         s
     }
 }

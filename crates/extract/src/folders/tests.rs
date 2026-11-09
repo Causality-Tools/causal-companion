@@ -68,3 +68,24 @@ async fn folders_are_summarised_bottom_up_on_their_documents_passages() {
     let r = summarise_folders(&store, &again).await.unwrap();
     assert_eq!((r.written, r.unchanged), (0, 2));
 }
+
+/// S128: a folder that could not be summarised is named on the map with why, and tried again next time.
+#[test]
+fn a_folder_not_summarised_is_named_with_why() {
+    let r = crate::FolderReport {
+        written: 3,
+        unchanged: 1,
+        failed: vec![
+            (
+                "board".into(),
+                "the model's answer did not fit its form.".into(),
+            ),
+            (String::new(), "the host stopped answering".into()),
+        ],
+    };
+    assert_eq!(
+        r.words(),
+        "Folder summaries: 3 written, 1 unchanged, 2 not summarised. Not summarised, and tried again next time: \
+         board (the model's answer did not fit its form); the whole project (the host stopped answering)."
+    );
+}

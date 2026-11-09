@@ -911,6 +911,13 @@ impl App {
                     report.failures.len()
                 ),
             }],
+            // The whole project's summary, from its folders' (S128).
+            summary: cc_extract::folder_summaries(&store)
+                .map_err(|e| AppError::Work(e.entry()))?
+                .into_iter()
+                .find(|f| f.folder.is_empty())
+                .map(|f| f.sentences.into_iter().map(|x| x.text).collect())
+                .unwrap_or_default(),
             ..cc_codex::gather_case_facts(&store).map_err(codex_error)?
         };
         codex.write_index(&facts, &run).map_err(codex_error)?;

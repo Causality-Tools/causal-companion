@@ -332,6 +332,30 @@ fn a_cap_reached_is_recorded_on_the_source_page() {
     );
 }
 
+/// S128: the case index shows the whole project's summary.
+#[test]
+fn the_case_index_shows_the_whole_projects_summary() {
+    let (_f, _t, store) = mapped("codex-index-summary");
+    let codex = Codex::new(&store).expect("codex").at(WHEN);
+    let facts = CaseFacts {
+        summary: vec![
+            "The opening moved to May.".into(),
+            "The Director decided it.".into(),
+        ],
+        ..gather_case_facts(&store).expect("facts")
+    };
+    let index = codex.index(&facts).expect("index");
+    assert!(
+        index.contains("- What the project says, in brief: The opening moved to May. The Director decided it.\n"),
+        "{}",
+        index
+    );
+    let none = codex
+        .index(&gather_case_facts(&store).expect("facts"))
+        .expect("index");
+    assert!(!none.contains("What the project says"));
+}
+
 #[test]
 fn the_case_index_gathers_rows_and_the_same_rows_give_the_same_bytes() {
     let (_f, _t, store) = mapped("codex-case-index");

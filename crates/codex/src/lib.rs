@@ -208,6 +208,8 @@ pub struct CaseFacts {
     pub last_output: Option<String>,
     /// The chapters, each with its size, so a planner can choose what to read.
     pub chapters: Vec<String>,
+    /// The whole project's summary, sentence by sentence, from its folders' (S128).
+    pub summary: Vec<String>,
 }
 
 /// A project's Codex, over its store.
@@ -423,6 +425,13 @@ impl<'s> Codex<'s> {
         match &facts.brief {
             Some(b) if !b.trim().is_empty() => out.push_str(&format!("- Brief: {}\n", b.trim())),
             _ => out.push_str("- No brief yet.\n"),
+        }
+        // What the whole project says, from its folders' summaries (S128).
+        if !facts.summary.is_empty() {
+            out.push_str(&format!(
+                "- What the project says, in brief: {}\n",
+                facts.summary.join(" ")
+            ));
         }
         out.push_str(&format!(
             "- Documents: {} listed; {} read, {} read in part, {} not read, {} missing, {} excluded.\n",
