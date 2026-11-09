@@ -306,14 +306,21 @@ fn a_source_page_counts_the_tables_read_flattened() {
 #[test]
 fn a_cap_reached_is_recorded_on_the_source_page() {
     let folder = TempDir::new("codex-cap-folder").expect("folder");
-    put(folder.path(), "long.txt", "a line of text\n".repeat(70_000).as_bytes());
+    put(
+        folder.path(),
+        "long.txt",
+        "a line of text\n".repeat(70_000).as_bytes(),
+    );
     let (_t, store) = temp_project("codex-cap").expect("project");
     cc_ingest::map_folder(folder.path(), &store, |_| {}).expect("map");
     let codex = Codex::new(&store).expect("codex").at(WHEN);
     let rows = gather_sources(&store).expect("rows");
     codex.write_sources("run_map", &rows).expect("write");
     let page = codex
-        .page(&format!("documents/{}/source.md", cc_ingest::doc_id("long.txt")))
+        .page(&format!(
+            "documents/{}/source.md",
+            cc_ingest::doc_id("long.txt")
+        ))
         .expect("read")
         .expect("page");
     assert!(
