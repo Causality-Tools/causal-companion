@@ -468,7 +468,9 @@ fn main() {
             spike_done
         ])
         .setup(move |app| {
-            tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
+            // `CC_SPIKE_PAGE=caret.html` runs Spike S173's probes (an answer at the cursor, its claims anchored).
+            let page = std::env::var("CC_SPIKE_PAGE").unwrap_or_else(|_| "index.html".into());
+            tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App(page.into()))
                 .title("Spike S4: the Word editor in the window")
                 .inner_size(1280.0, 900.0)
                 .on_navigation(|url| {
