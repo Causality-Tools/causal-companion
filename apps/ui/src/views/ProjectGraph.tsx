@@ -7,8 +7,20 @@ import { GraphPanel } from "./GraphPanel";
 /** How many nodes the side panel asks for. */
 const LIMIT = 200;
 
-/** The selected project's graph, loaded from the core; evidence opens through the citation event. */
-export function ProjectGraph({ project, onOpenEvidence }: { project: string; onOpenEvidence: (c: CitationView) => void }) {
+/**
+ * The selected project's graph, loaded from the core; evidence opens through the citation event. `grown`
+ * changes while a map extracts, and the graph is read again in place, so it grows as nodes and edges are
+ * stored (S046).
+ */
+export function ProjectGraph({
+  project,
+  onOpenEvidence,
+  grown = 0,
+}: {
+  project: string;
+  onOpenEvidence: (c: CitationView) => void;
+  grown?: number;
+}) {
   const [slice, setSlice] = useState<GraphSlice | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
 
@@ -25,7 +37,7 @@ export function ProjectGraph({ project, onOpenEvidence }: { project: string; onO
     return () => {
       live = false;
     };
-  }, [project]);
+  }, [project, grown]);
 
   if (failure) return <FailureNotice failure={failure} />;
   if (!slice) return <p className="empty side-empty">Loading the graph…</p>;

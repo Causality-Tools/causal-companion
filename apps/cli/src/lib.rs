@@ -926,6 +926,8 @@ enum Line {
         input_tokens: usize,
         host: String,
         model: String,
+        /// About how long it will take at the hosts' measured speed (S046).
+        minutes: Option<u32>,
     },
     ExtractPart {
         path: String,
@@ -1557,12 +1559,18 @@ impl Line {
                 input_tokens,
                 host,
                 model,
+                minutes,
             } => {
                 if *calls == 0 {
                     format!("Extraction: nothing new to extract (on {model} at {host}).")
                 } else {
+                    let time = match minutes {
+                        Some(1) => ", about 1 minute".to_string(),
+                        Some(m) => format!(", about {m} minutes"),
+                        None => String::new(),
+                    };
                     format!(
-                        "Extraction: {} to read, {} on {model} at {host}: {characters} characters, about {input_tokens} tokens.",
+                        "Extraction: {} to read, {} on {model} at {host}: {characters} characters, about {input_tokens} tokens{time}.",
                         plural(*documents, "document", "documents"),
                         plural(*calls, "model call", "model calls")
                     )
@@ -2972,6 +2980,7 @@ fn perform(
                         estimate,
                         model,
                         host,
+                        minutes,
                     } => say(Line::ExtractEstimate {
                         documents: estimate.documents,
                         calls: estimate.calls,
@@ -2979,6 +2988,7 @@ fn perform(
                         input_tokens: estimate.input_tokens,
                         host: host.to_string(),
                         model: model.to_string(),
+                        minutes,
                     }),
                     ExtractStep::Part { path, done, total } => say(Line::ExtractPart {
                         path: path.to_string(),

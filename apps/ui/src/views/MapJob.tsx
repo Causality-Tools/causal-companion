@@ -12,12 +12,15 @@ export function MapJob({
   project,
   onFinished,
   onRunning,
+  onProgress,
   startNow = false,
 }: {
   project: string;
   onFinished: () => void;
   /** Told when a map starts and when it ends, however it ends. */
   onRunning?: (running: boolean) => void;
+  /** Told at each step of its progress, so what it builds can be shown as it grows (S046). */
+  onProgress?: () => void;
   startNow?: boolean;
 }) {
   const [frame, setFrame] = useState<JobFrame | null>(null);
@@ -35,6 +38,7 @@ export function MapJob({
       }
       setFrame(f);
       onRunning?.(f.kind === "started" || f.kind === "progress");
+      if (f.kind === "progress") onProgress?.();
       if (f.kind === "finished") onFinished();
     };
     onRunning?.(true);

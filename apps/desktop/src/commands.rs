@@ -1263,11 +1263,19 @@ pub async fn map_project(
         let extracted = rt.block_on(async {
             let routes = app.routes(app.level(&entry)).await?;
             app.extract_until(&entry, &routes, |step| match step {
-                ExtractStep::Estimated { estimate, model, host } => {
+                ExtractStep::Estimated {
+                    estimate,
+                    model,
+                    host,
+                    minutes,
+                } => {
+                    let time = minutes
+                        .map(|m| format!(", about {m} min"))
+                        .unwrap_or_default();
                     window_here &= send(JobFrame::Started {
                         job,
                         words: format!(
-                            "extracting the map: {} documents to read, {} model calls on {model} at {host}",
+                            "extracting the map: {} documents to read, {} model calls on {model} at {host}{time}",
                             estimate.documents, estimate.calls
                         ),
                         total: documents,

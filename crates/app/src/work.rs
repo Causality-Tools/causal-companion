@@ -285,6 +285,8 @@ pub enum ExtractStep<'a> {
         model: &'a str,
         /// The host's address as the person typed it (`host:port`), never its id.
         host: &'a str,
+        /// About how many minutes it will take at the hosts' measured speed (S046); none when unmeasured.
+        minutes: Option<u32>,
     },
     /// A part of a document was extracted (or skipped, unchanged).
     Part {
@@ -601,6 +603,13 @@ impl App {
             estimate: &estimate,
             model: &routed.model,
             host: &addresses.join(" and "),
+            minutes: expected_minutes(
+                &estimate,
+                &extractors
+                    .iter()
+                    .filter_map(|r| r.abilities.as_ref())
+                    .collect::<Vec<_>>(),
+            ),
         });
         struct OnHost {
             client: ModelClient,
@@ -1590,6 +1599,44 @@ fn run_of(log: &RunLog) -> Run {
         run.feed(turn.results.clone());
     }
     run
+}
+
+/// The tokens an extraction reply runs to, for the expected time (`assumption`: to be checked against the
+/// time a map takes, at the end).
+const EXTRACT_REPLY_TOKENS: f64 = 1_000.0;
+/// How many times faster a host reads a prompt than it writes (`assumption`, likewise).
+const PROMPT_READ_FACTOR: f64 = 5.0;
+
+/// About how many minutes an extraction takes on its hosts, from their measured speed, first answer and
+/// slots (S046): each call reads its share of the input and writes a reply, the calls shared across every
+/// slot. None when no host's speed is measured.
+pub(crate) fn expected_minutes(estimate: &Estimate, hosts: &[&Abilities]) -> Option<u32> {
+    if estimate.calls == 0 {
+        return Some(0);
+    }
+    let per_call: Vec<(f64, u32)> = hosts
+        .iter()
+        .filter_map(|a| {
+            let tps = f64::from(a.tokens_per_second?).max(0.1);
+            let first = a.first_token_ms.unwrap_or(0) as f64 / 1_000.0;
+            let read =
+                estimate.input_tokens as f64 / estimate.calls as f64 / (tps * PROMPT_READ_FACTOR);
+            Some((
+                first + read + EXTRACT_REPLY_TOKENS / tps,
+                a.parallel_slots.max(1),
+            ))
+        })
+        .collect();
+    if per_call.is_empty() {
+        return None;
+    }
+    // Calls a second across every slot, then the calls over that rate.
+    let rate: f64 = per_call
+        .iter()
+        .map(|(secs, slots)| f64::from(*slots) / secs)
+        .sum();
+    let minutes = (estimate.calls as f64 / rate / 60.0).ceil();
+    Some(minutes.max(1.0) as u32)
 }
 
 /// A turn's level as the egress chokepoint reads it, from the level its project is asked at (S068).

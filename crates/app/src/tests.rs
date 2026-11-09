@@ -3378,3 +3378,43 @@ fn the_egress_chokepoint_reads_the_level_a_question_is_asked_at() {
         TurnLevel::Private
     );
 }
+
+/// S046: the estimate's expected time, from the hosts' measured speed, first answer and slots; none when
+/// no host's speed is measured.
+#[test]
+fn an_extractions_expected_time_comes_from_the_hosts_measured_speed() {
+    let estimate = cc_extract::Estimate {
+        documents: 10,
+        chunks: 40,
+        calls: 60,
+        characters: 480_000,
+        input_tokens: 120_000,
+    };
+    let host = |tps: f32, slots: u32| cc_models::Abilities {
+        think: false,
+        format_schemas: true,
+        tool_calls: false,
+        context_length: 32_768,
+        first_token_ms: Some(1_000),
+        tokens_per_second: Some(tps),
+        parallel_slots: slots,
+        efforts: None,
+    };
+    // A call reads 2,000 tokens at 5 x 20 a second (20 s), writes 1,000 at 20 (50 s), after 1 s: 71 s.
+    let one = host(20.0, 1);
+    assert_eq!(crate::work::expected_minutes(&estimate, &[&one]), Some(71));
+    let four = host(20.0, 4);
+    assert_eq!(crate::work::expected_minutes(&estimate, &[&four]), Some(18));
+    assert_eq!(
+        crate::work::expected_minutes(&estimate, &[&one, &four]),
+        Some(15)
+    );
+    let unmeasured = cc_models::Abilities {
+        tokens_per_second: None,
+        ..host(20.0, 1)
+    };
+    assert_eq!(
+        crate::work::expected_minutes(&estimate, &[&unmeasured]),
+        None
+    );
+}

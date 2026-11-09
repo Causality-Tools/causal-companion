@@ -68,6 +68,15 @@ export function App() {
   const [fresh, setFresh] = useState<string | null>(null);
   // Counts finished maps, so the project's graph, Codex and files load afresh after each.
   const [maps, setMaps] = useState(0);
+  // Counts a running map's steps, at most one every three seconds, so the graph grows as it is built (S046).
+  const [grown, setGrown] = useState(0);
+  const lastGrown = useRef(0);
+  const grow = () => {
+    const now = Date.now();
+    if (now - lastGrown.current < 3000) return;
+    lastGrown.current = now;
+    setGrown((g) => g + 1);
+  };
   // The project whose map is running, if any: the core does one thing at a time, so a module switch waits.
   const [mapping, setMapping] = useState<string | null>(null);
   // The question last asked in each project this session, since a reopened answer does not carry it.
@@ -322,7 +331,7 @@ export function App() {
                 <button type="button" className="centre-close" onClick={() => setCentre("document")}>
                   Close the graph
                 </button>
-                <ProjectGraph key={`${current.id} ${maps}`} project={current.id} onOpenEvidence={(c) => setOver({ citation: c, file: false })} />
+                <ProjectGraph key={`${current.id} ${maps}`} project={current.id} grown={grown} onOpenEvidence={(c) => setOver({ citation: c, file: false })} />
               </div>
             ) : centre === "codex" ? (
               <div className="centre-view">
@@ -358,7 +367,7 @@ export function App() {
                     }
                   }}
                 />
-                {cannotOpen ? null : <ProjectGraph key={`${current.id} ${maps}`} project={current.id} onOpenEvidence={(c) => setOver({ citation: c, file: false })} />}
+                {cannotOpen ? null : <ProjectGraph key={`${current.id} ${maps}`} project={current.id} grown={grown} onOpenEvidence={(c) => setOver({ citation: c, file: false })} />}
               </div>
             )}
           </PaneBoundary>
@@ -423,6 +432,7 @@ export function App() {
                 const id = current.id;
                 setMapping((m) => (running ? id : m === id ? null : m));
               }}
+              onProgress={grow}
               onFinished={() => {
                 setFresh(null);
                 setMaps((n) => n + 1);
