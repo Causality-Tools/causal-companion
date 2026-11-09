@@ -97,6 +97,30 @@ mod heading_tests {
     use super::*;
 
     #[test]
+    fn a_chunk_ends_at_a_blank_line_else_at_a_sentences_end_never_inside_a_sentence() {
+        let sentence = "The courier left the display cases at the wrong museum on the third. ";
+        let paragraph = |n: usize| sentence.repeat(n).trim_end().to_string();
+        // Paragraphs of about 700 characters: each chunk ends at a blank line.
+        let text = [paragraph(10), paragraph(10), paragraph(10)].join("\n\n");
+        let chunks = chunk_text(&text);
+        let chars: Vec<char> = text.chars().collect();
+        assert!(chunks.len() >= 2);
+        for (_, end, _) in &chunks[..chunks.len() - 1] {
+            assert_eq!(
+                &chars[*end..*end + 2],
+                &['\n', '\n'],
+                "ends at a blank line"
+            );
+        }
+        // One paragraph past a chunk: it ends after a sentence, never inside one.
+        let long = paragraph(40);
+        for (_, _, body) in &chunk_text(&long) {
+            assert!(body.ends_with('.'), "{body:?}");
+            assert!(body.chars().count() <= MAX_CHUNK_CHARS);
+        }
+    }
+
+    #[test]
     fn a_chunk_is_under_the_headings_before_it() {
         let text = "# Invitation\nIntro.\n# 2 Requirements\n## 2.1 Security\nHosted in the UK.\n### 2.1.1 Hosting\nText.\n## 2.2 Pricing\n| a |\n#no space\n";
         let h = Headings::of(text);
