@@ -771,10 +771,24 @@ export type GraphEdgeView_Serialize = {
 };
 
 /**  A node in a slice of the graph. */
-export type GraphNodeView = {
+export type GraphNodeView = GraphNodeView_Serialize | GraphNodeView_Deserialize;
+
+/**  A node in a slice of the graph. */
+export type GraphNodeView_Deserialize = {
 	id: string,
 	label: string,
 	kind: string,
+	/**  When it happened, `YYYY-MM-DD` or its start, for the 3D view's time layout (S060). */
+	date?: string | null,
+};
+
+/**  A node in a slice of the graph. */
+export type GraphNodeView_Serialize = {
+	id: string,
+	label: string,
+	kind: string,
+	/**  When it happened, `YYYY-MM-DD` or its start, for the 3D view's time layout (S060). */
+	date?: string,
 };
 
 /**  The part of the graph a view shows. */
@@ -782,13 +796,13 @@ export type GraphSlice = GraphSlice_Serialize | GraphSlice_Deserialize;
 
 /**  The part of the graph a view shows. */
 export type GraphSlice_Deserialize = {
-	nodes: GraphNodeView[],
+	nodes: GraphNodeView_Deserialize[],
 	edges: GraphEdgeView_Deserialize[],
 };
 
 /**  The part of the graph a view shows. */
 export type GraphSlice_Serialize = {
-	nodes: GraphNodeView[],
+	nodes: GraphNodeView_Serialize[],
 	edges: GraphEdgeView_Serialize[],
 };
 

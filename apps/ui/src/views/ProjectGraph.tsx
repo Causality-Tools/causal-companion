@@ -42,5 +42,5 @@ export function ProjectGraph({
   if (failure) return <FailureNotice failure={failure} />;
   if (!slice) return <p className="empty side-empty">Loading the graph…</p>;
   const ignore = () => undefined;
-  return <GraphPanel slice={slice} onSelectNode={ignore} onSelectEdge={ignore} onOpenEvidence={onOpenEvidence} />;
+  return <GraphPanel slice={slice} project={project} onSelectNode={ignore} onSelectEdge={ignore} onOpenEvidence={onOpenEvidence} />;
 }

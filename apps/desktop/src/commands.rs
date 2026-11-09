@@ -1750,6 +1750,7 @@ pub async fn graph_slice(
                 id: n.id.to_string(),
                 label: n.name,
                 kind: n.kind,
+                date: n.occurred_at,
             });
         }
         let ids: Vec<NodeId> = nodes.keys().cloned().map(NodeId::from_stored).collect();

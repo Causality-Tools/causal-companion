@@ -9,6 +9,8 @@ export type GraphViewProps = {
   onSelectEdge: (id: string) => void;
   /** Opens one of a connection's evidence spans in the document view, as a citation does. */
   onOpenEvidence: (citation: CitationView) => void;
+  /** The project, so the view's choices are remembered for it (S060). */
+  project?: string;
 };
 
 type SimNode = SimulationNodeDatum & { id: string };

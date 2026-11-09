@@ -1,12 +1,18 @@
 import { Component, lazy, Suspense, useState, type ReactNode } from "react";
 import { GraphView, type GraphViewProps } from "./GraphView";
+import { remember, remembered } from "./graphLayouts";
 
 // three.js is large, so the 3D view loads only when the person asks for it.
 const Graph3D = lazy(() => import("./Graph3D"));
 
-/** The graph in the side panel: 2D by default, with a toggle to 3D (ADR 0051). */
+/** The graph in the side panel: 2D by default, with a toggle to 3D (ADR 0051), the choice remembered per project. */
 export function GraphPanel(props: GraphViewProps) {
-  const [mode, setMode] = useState<"2d" | "3d">("2d");
+  const key = `cc-graph-mode:${props.project ?? ""}`;
+  const [mode, setModeNow] = useState<"2d" | "3d">(() => remembered(key, ["2d", "3d"] as const, "2d"));
+  const setMode = (m: "2d" | "3d") => {
+    setModeNow(m);
+    if (props.project) remember(key, m);
+  };
   if (props.slice.nodes.length === 0) return <GraphView {...props} />;
   return (
     <div className="graph-panel">

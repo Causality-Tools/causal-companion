@@ -46,6 +46,16 @@ describe("the 3D toggle", () => {
     expect(screen.getByRole("button", { name: "The Director, person" })).toBeTruthy();
   });
 
+  it("remembers the choice of 3D for the project", async () => {
+    const first = render(<GraphPanel slice={slice} project="p1" onSelectNode={vi.fn()} onSelectEdge={vi.fn()} onOpenEvidence={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "3D" }));
+    expect(await screen.findByText("The 3D stand-in")).toBeTruthy();
+    first.unmount();
+    render(<GraphPanel slice={slice} project="p1" onSelectNode={vi.fn()} onSelectEdge={vi.fn()} onOpenEvidence={vi.fn()} />);
+    expect(await screen.findByText("The 3D stand-in")).toBeTruthy();
+    window.localStorage.clear();
+  });
+
   it("offers no toggle while there is no graph", () => {
     render(<GraphPanel slice={{ nodes: [], edges: [] }} onSelectNode={vi.fn()} onSelectEdge={vi.fn()} onOpenEvidence={vi.fn()} />);
     expect(screen.getByText("No graph yet")).toBeTruthy();

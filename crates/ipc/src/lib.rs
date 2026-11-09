@@ -821,6 +821,10 @@ pub struct GraphNodeView {
     pub id: String,
     pub label: String,
     pub kind: String,
+    /// When it happened, `YYYY-MM-DD` or its start, for the 3D view's time layout (S060).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub date: Option<String>,
 }
 
 /// An edge in a slice of the graph. Every edge carries its reason.
