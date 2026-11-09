@@ -11,6 +11,13 @@ use crate::{ModelsError, OllamaClient};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::sync::{Arc, OnceLock};
+
+/// Characters a token, as the run fits its prompts (S122's `assumption`): a state over the model's context at
+/// this rate is too long.
+const CHARS_PER_TOKEN: usize = 3;
+/// Tokens kept for the request's own framing beside the state and questions.
+const FRAMING_TOKENS: usize = 256;
 
 /// The most questions one request may ask.
 pub const MAX_QUESTIONS: usize = 64;
@@ -70,6 +77,8 @@ pub trait DecisionModel {
 pub struct OllamaSystemOne {
     client: OllamaClient,
     model: String,
+    /// The model's context in tokens, read from its host once; none when the host does not say.
+    context: Arc<OnceLock<Option<u32>>>,
 }
 
 impl OllamaSystemOne {
@@ -77,7 +86,32 @@ impl OllamaSystemOne {
         Self {
             client,
             model: model.into(),
+            context: Arc::new(OnceLock::new()),
         }
+    }
+
+    /// The same, with the model's context known, so its host is not asked.
+    pub fn with_context(self, tokens: u32) -> Self {
+        let context = OnceLock::new();
+        let _ = context.set(Some(tokens));
+        Self {
+            context: Arc::new(context),
+            ..self
+        }
+    }
+
+    /// The model's context in tokens, asked of its host the first time.
+    async fn context(&self) -> Option<u32> {
+        if let Some(c) = self.context.get() {
+            return *c;
+        }
+        let read = self
+            .client
+            .show(&self.model)
+            .await
+            .ok()
+            .and_then(|d| d.context_length);
+        *self.context.get_or_init(|| read)
     }
 
     /// The request body for these questions.
@@ -117,12 +151,68 @@ pub fn confidence(probabilities: &[f64]) -> f64 {
     1.0 - h / (n as f64).ln()
 }
 
+/// The probabilities as given, made to sum to 1.
 fn probabilities(v: &Value) -> BTreeMap<String, f64> {
-    v.as_object()
+    let given: BTreeMap<String, f64> = v
+        .as_object()
         .into_iter()
         .flatten()
-        .filter_map(|(k, p)| Some((k.clone(), p.as_f64()?)))
-        .collect()
+        .filter_map(|(k, p)| Some((k.clone(), p.as_f64()?.max(0.0))))
+        .collect();
+    let sum: f64 = given.values().sum();
+    if sum <= 0.0 {
+        return given;
+    }
+    given.into_iter().map(|(k, p)| (k, p / sum)).collect()
+}
+
+/// The candidate with the most probability; the first by name when two tie.
+fn top(probabilities: &BTreeMap<String, f64>) -> Option<String> {
+    probabilities
+        .iter()
+        .fold(None::<(&String, f64)>, |best, (k, p)| match best {
+            Some((_, b)) if b >= *p => best,
+            _ => Some((k, *p)),
+        })
+        .map(|(k, _)| k.clone())
+}
+
+/// Whether the state and its questions run past `context` tokens at [`CHARS_PER_TOKEN`].
+fn reads_past(state: &str, questions: &BTreeMap<String, Question>, context: u32) -> bool {
+    let asked: usize = questions
+        .iter()
+        .map(|(name, q)| {
+            name.chars().count()
+                + match q {
+                    Question::Choice {
+                        instructions,
+                        criteria,
+                    } => {
+                        instructions.chars().count()
+                            + criteria
+                                .iter()
+                                .map(|(k, v)| k.chars().count() + v.chars().count())
+                                .sum::<usize>()
+                    }
+                    Question::Noul { instructions } => instructions.chars().count(),
+                    Question::Score {
+                        instructions,
+                        levels,
+                    } => {
+                        instructions.chars().count()
+                            + levels.iter().map(|l| l.chars().count()).sum::<usize>()
+                    }
+                }
+        })
+        .sum();
+    let tokens = (state.chars().count() + asked).div_ceil(CHARS_PER_TOKEN) + FRAMING_TOKENS;
+    tokens > context as usize
+}
+
+/// A host's refusal that says the input is past what the model reads.
+fn refused_as_too_long(e: &ModelsError) -> bool {
+    matches!(e, ModelsError::HostRefused { said, .. }
+        if { let s = said.to_lowercase(); s.contains("too long") || (s.contains("context") && s.contains("exceed")) })
 }
 
 fn answer(v: &Value) -> Option<Answer> {
@@ -140,8 +230,9 @@ fn answer(v: &Value) -> Option<Answer> {
             .unwrap_or_else(|| confidence(&probs.values().copied().collect::<Vec<_>>()))
     };
     match v["type"].as_str()? {
+        // The top candidate by the probabilities, where they are given.
         "choice" => Some(Answer::Choice {
-            choice: v["choice"].as_str()?.to_string(),
+            choice: top(&probs).or_else(|| v["choice"].as_str().map(str::to_string))?,
             confidence: conf(&v["confidence"]),
             probabilities: probs.clone(),
         }),
@@ -177,6 +268,18 @@ impl DecisionModel for OllamaSystemOne {
                 questions.len()
             )));
         }
+        // A state past the model's context is "too long" for every question, never sent to be cut.
+        let too_long = || {
+            questions
+                .keys()
+                .map(|name| (name.clone(), Answer::TooLong))
+                .collect::<Answers>()
+        };
+        if let Some(context) = self.context().await
+            && reads_past(state, questions, context)
+        {
+            return Ok(too_long());
+        }
         let body = self.body(state, questions);
         let read = |v: &Value| -> Result<Answers, ModelsError> {
             let mut out = Answers::new();
@@ -211,7 +314,11 @@ impl DecisionModel for OllamaSystemOne {
         if let Some((cache, _)) = &cached {
             cache.asked();
         }
-        let v = self.client.post("/v1/systemone", body).await?;
+        let v = match self.client.post("/v1/systemone", body).await {
+            Ok(v) => v,
+            Err(e) if refused_as_too_long(&e) => return Ok(too_long()),
+            Err(e) => return Err(e),
+        };
         let out = read(&v)?;
         if let Some((cache, key)) = &cached {
             cache.put(project, caching.private, SYSTEM_ONE_ROLE, key, &v);
@@ -304,12 +411,103 @@ mod tests {
         assert!(matches!(a["late"], Answer::Noul { yes, .. } if yes > 0.9));
         assert!(matches!(&a["topic"], Answer::Choice { choice, .. } if choice == "delivery"));
         assert!(matches!(a["clear"], Answer::Score { score, .. } if score > 0.5));
-        let sent = stub.requests()[0].json();
+        let sent = stub
+            .requests()
+            .into_iter()
+            .find(|r| r.path == "/v1/systemone")
+            .expect("asked")
+            .json();
         assert_eq!(
             sent["questions"]["clear"]["criteria"],
             json!(["unclear", "clear"])
         );
         assert_eq!(sent["questions"]["topic"]["type"], "choice");
+    }
+
+    /// S020: probabilities sum to 1, the choice is the top candidate, and confidence is `1 - H(p) / ln N`.
+    #[tokio::test]
+    async fn probabilities_sum_to_one_and_the_choice_is_the_top_candidate() {
+        let stub = StubServer::start().await.unwrap();
+        stub.respond_json(
+            "/v1/systemone",
+            200,
+            &json!({"answers": {
+                "late": {"type": "noul", "noul": 0.75},
+                "topic": {"type": "choice", "choice": "weather",
+                          "probabilities": {"delivery": 0.6, "weather": 0.2}},
+                "clear": {"type": "score", "score": 0.5, "probabilities": {"0": 1.0, "1": 1.0}}
+            }}),
+        );
+        let a = OllamaSystemOne::new(client(&stub.url()), "d1:2b")
+            .decide("The parcel was late.", &questions())
+            .await
+            .unwrap();
+        let Answer::Choice {
+            choice,
+            probabilities,
+            confidence: c,
+        } = &a["topic"]
+        else {
+            panic!("a choice");
+        };
+        assert_eq!(choice, "delivery", "the top candidate");
+        assert!((probabilities.values().sum::<f64>() - 1.0).abs() < 1e-9);
+        assert!((probabilities["delivery"] - 0.75).abs() < 1e-9);
+        assert!((c - confidence(&[0.75, 0.25])).abs() < 1e-9);
+        let Answer::Score {
+            probabilities,
+            confidence: c,
+            ..
+        } = &a["clear"]
+        else {
+            panic!("a score");
+        };
+        assert!((probabilities.values().sum::<f64>() - 1.0).abs() < 1e-9);
+        assert!(c.abs() < 1e-9, "two equal levels: no confidence");
+    }
+
+    /// S020: a state longer than the model's context is "too long" for every question, and nothing is
+    /// sent to be cut; the context is read from the host once.
+    #[tokio::test]
+    async fn a_state_past_the_models_context_is_too_long_and_never_sent() {
+        let stub = StubServer::start().await.unwrap();
+        let s1 = OllamaSystemOne::new(client(&stub.url()), "d1:2b").with_context(512);
+        let long = "The parcel was late. ".repeat(100);
+        let a = s1.decide(&long, &questions()).await.unwrap();
+        assert!(a.values().all(|x| *x == Answer::TooLong), "{a:?}");
+        assert!(stub.requests().is_empty(), "nothing sent");
+
+        stub.respond_json(
+            "/api/show",
+            200,
+            &json!({"model_info": {"general.architecture": "qwen3", "qwen3.context_length": 512}}),
+        );
+        let read = OllamaSystemOne::new(client(&stub.url()), "d1:2b");
+        let a = read.decide(&long, &questions()).await.unwrap();
+        assert!(a.values().all(|x| *x == Answer::TooLong));
+        let _ = read.decide(&long, &questions()).await.unwrap();
+        let paths: Vec<String> = stub.requests().into_iter().map(|r| r.path).collect();
+        assert_eq!(
+            paths,
+            ["/api/show"],
+            "the context is asked once, the state never sent"
+        );
+    }
+
+    /// S020: a host that refuses the state as too long answers "too long", not a failure.
+    #[tokio::test]
+    async fn a_host_refusing_the_state_as_too_long_answers_too_long() {
+        let stub = StubServer::start().await.unwrap();
+        stub.respond_json(
+            "/v1/systemone",
+            400,
+            &json!({"error": "input too long for the model's context"}),
+        );
+        let a = OllamaSystemOne::new(client(&stub.url()), "d1:2b")
+            .decide("The parcel was late.", &questions())
+            .await
+            .unwrap();
+        assert!(a.values().all(|x| *x == Answer::TooLong), "{a:?}");
     }
 
     #[tokio::test]
