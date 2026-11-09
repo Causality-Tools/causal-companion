@@ -3499,3 +3499,67 @@ fn the_follow_up_is_on_unless_an_eval_turns_it_off() {
     assert!(!app.follows_up());
     assert!(!app.twin().expect("twin").follows_up());
 }
+
+/// S126: a question starts from the graph around the things it names in its own project too, each link
+/// quoted from its evidence, and "How this answer was made" says so.
+#[test]
+fn a_question_starts_from_the_graph_around_the_things_it_names() {
+    let t = TempDir::new("app-own-graph").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let made = app.new_project("Demo", &demo_folder()).expect("made");
+    let entry = app
+        .projects()
+        .expect("list")
+        .into_iter()
+        .find(|p| p.id == made.id)
+        .expect("listed");
+    app.map(&entry, |_| {}).expect("mapped");
+    let store = app.open_project(&entry.id).expect("store");
+    let g = cc_graph::Graph::new(&store).expect("graph");
+    let helen = g
+        .add_node(cc_graph::NewNode::new("PERSON", "Helen Okafor"))
+        .expect("helen");
+    let later = g
+        .add_node(cc_graph::NewNode::new("EVENT", "The postponement"))
+        .expect("postponement");
+    g.add_edge(cc_graph::NewEdge {
+        from: helen,
+        kind: "DECIDED".into(),
+        to: later,
+        reason: cc_graph::Reason::new("she wrote to say so").expect("reason"),
+        deterministic: false,
+        evidence: vec![cc_graph::NewEvidence {
+            doc_id: cc_ingest::doc_id("01-exhibition-plan.md"),
+            start: 2,
+            end: 30,
+            snippet: "the decision to postpone was mine".into(),
+        }],
+    })
+    .expect("decided");
+    let (material, started) = app
+        .ask_material(
+            &store,
+            &[],
+            "Why did Helen Okafor postpone the opening?",
+            &crate::work::ReadWhole::default(),
+            &[],
+        )
+        .expect("material");
+    assert!(
+        material.iter().any(|m| m.text
+            == "Helen Okafor --DECIDED--> The postponement: \"the decision to postpone was mine\" (01-exhibition-plan.md)"),
+        "{:?}",
+        material.iter().map(|m| &m.text).collect::<Vec<_>>()
+    );
+    let words = started.words().expect("said");
+    assert!(
+        words.contains("From the graph: 1 thing the question names, with 1 quote."),
+        "{words}"
+    );
+}

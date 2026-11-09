@@ -1749,6 +1749,11 @@ pub(crate) struct StartedFrom {
     pub rerank_note: Option<String>,
     /// What each project drawn on put in front of the run (S171).
     pub drawn: Vec<FromDrawn>,
+    /// The things the question names in this project's graph, and the quotes of their links (S126).
+    pub graph_things: usize,
+    pub graph_quotes: usize,
+    /// The project's graph could not be read, so the run started without it.
+    pub graph_unread: bool,
 }
 
 impl StartedFrom {
@@ -1807,17 +1812,28 @@ impl StartedFrom {
                 }
                 w
             })
-            .map_or_else(
-                || self.drawn_words(),
-                |w| {
-                    Some(
-                        w + &self
-                            .drawn_words()
-                            .map(|d| format!(" {d}"))
-                            .unwrap_or_default(),
-                    )
-                },
+            .into_iter()
+            .chain(self.graph_words())
+            .chain(self.drawn_words())
+            .reduce(|a, b| format!("{a} {b}"))
+    }
+
+    /// What the question's own project's graph gave, in words (S126).
+    fn graph_words(&self) -> Option<String> {
+        let n =
+            |k: usize, one: &str, many: &str| format!("{k} {}", if k == 1 { one } else { many });
+        if self.graph_unread {
+            return Some(
+                "The project's graph could not be read, so the run started without it.".into(),
+            );
+        }
+        (self.graph_quotes > 0).then(|| {
+            format!(
+                "From the graph: {} the question names, with {}.",
+                n(self.graph_things, "thing", "things"),
+                n(self.graph_quotes, "quote", "quotes")
             )
+        })
     }
 
     /// What each project drawn on gave, in words: "From Adappt: 2 things, 3 quotes and 1 Codex page." (S171)
@@ -2292,6 +2308,20 @@ impl App {
                 },
             });
         }
+        // The graph around the things the question names in this project (S126), up to the same share.
+        let room = (material.len() / DRAWN_SHARE).max(DRAWN_LEAST);
+        match graph_around(store, question, &|doc| doc.to_string(), &path) {
+            Ok((quoted, things)) => {
+                started.graph_things = things;
+                for m in quoted.into_iter().take(room) {
+                    if !material.iter().any(|x| x.key == m.key) {
+                        started.graph_quotes += 1;
+                        material.push(m);
+                    }
+                }
+            }
+            Err(_) => started.graph_unread = true,
+        }
         // What each project drawn on knows about the question, up to a share of the starting material (S171).
         let room = (material.len() / DRAWN_SHARE).max(DRAWN_LEAST);
         for d in drawn {
@@ -2305,6 +2335,61 @@ impl App {
         }
         Ok((material, started))
     }
+}
+
+/// The things `question` names in a project's graph, each with links quoted from their evidence (or its own
+/// evidence when it has no link), and how many things: the asking project's (S126) and each drawn on (S171).
+/// `doc_of` keys a document as the run cites it; `named` names a document's key as a quote ends.
+fn graph_around(
+    store: &ProjectStore,
+    question: &str,
+    doc_of: &dyn Fn(&str) -> String,
+    named: &dyn Fn(&str) -> String,
+) -> std::result::Result<(Vec<cc_core::Material>, usize), cc_graph::GraphError> {
+    let g = Graph::new(store)?;
+    let mut quoted = Vec::new();
+    let mut things = 0;
+    for node in g.named_in(question, DRAWN_THINGS)? {
+        things += 1;
+        let near = g.neighbourhood(&node.id, &[], DRAWN_LINKS)?;
+        let mut said = false;
+        for n in &near.items {
+            let (a, b) = match n.direction {
+                cc_graph::Direction::Out => (&node.name, &n.node.name),
+                cc_graph::Direction::In => (&n.node.name, &node.name),
+            };
+            let ev = g.evidence(&cc_graph::EvidenceOf::Ids(n.edge.evidence_ids.clone()))?;
+            if let Some(ev) = ev.into_iter().next() {
+                let doc = doc_of(&ev.doc_id);
+                quoted.push(cc_core::Material {
+                    kind: HandleKind::Evidence,
+                    key: span(&doc, ev.start, ev.end),
+                    text: format!(
+                        "{a} --{}--> {b}: \"{}\" ({})",
+                        n.edge.kind,
+                        ev.snippet,
+                        named(&doc)
+                    ),
+                });
+                said = true;
+            }
+        }
+        // A thing with no link quoted is shown by its own evidence.
+        if !said
+            && let Some(ev) = g
+                .evidence(&cc_graph::EvidenceOf::Node(node.id.clone()))?
+                .into_iter()
+                .next()
+        {
+            let doc = doc_of(&ev.doc_id);
+            quoted.push(cc_core::Material {
+                kind: HandleKind::Evidence,
+                key: span(&doc, ev.start, ev.end),
+                text: format!("{}: \"{}\" ({})", node.name, ev.snippet, named(&doc)),
+            });
+        }
+    }
+    Ok((quoted, things))
 }
 
 /// The share of the starting material each project drawn on may add (a quarter), and the least it may.
@@ -2342,58 +2427,12 @@ fn drawn_knows(
         ..FromDrawn::default()
     };
     let mut out: Vec<cc_core::Material> = Vec::new();
-    let graph = Graph::new(d.store).and_then(|g| -> std::result::Result<_, cc_graph::GraphError> {
-        let mut quoted = Vec::new();
-        let mut things = 0;
-        for node in g.named_in(question, DRAWN_THINGS)? {
-            things += 1;
-            let near = g.neighbourhood(&node.id, &[], DRAWN_LINKS)?;
-            let mut said = false;
-            for n in &near.items {
-                let (a, b) = match n.direction {
-                    cc_graph::Direction::Out => (&node.name, &n.node.name),
-                    cc_graph::Direction::In => (&n.node.name, &node.name),
-                };
-                let ev = g.evidence(&cc_graph::EvidenceOf::Ids(n.edge.evidence_ids.clone()))?;
-                if let Some(ev) = ev.into_iter().next() {
-                    let doc = cc_ingest::qualify(d.id, &ev.doc_id);
-                    quoted.push(cc_core::Material {
-                        kind: HandleKind::Evidence,
-                        key: span(&doc, ev.start, ev.end),
-                        text: format!(
-                            "{a} --{}--> {b}: \"{}\" ({} › {})",
-                            n.edge.kind,
-                            ev.snippet,
-                            d.name,
-                            path(&doc)
-                        ),
-                    });
-                    said = true;
-                }
-            }
-            // A thing with no link quoted is shown by its own evidence.
-            if !said
-                && let Some(ev) = g
-                    .evidence(&cc_graph::EvidenceOf::Node(node.id.clone()))?
-                    .into_iter()
-                    .next()
-            {
-                let doc = cc_ingest::qualify(d.id, &ev.doc_id);
-                quoted.push(cc_core::Material {
-                    kind: HandleKind::Evidence,
-                    key: span(&doc, ev.start, ev.end),
-                    text: format!(
-                        "{}: \"{}\" ({} › {})",
-                        node.name,
-                        ev.snippet,
-                        d.name,
-                        path(&doc)
-                    ),
-                });
-            }
-        }
-        Ok((quoted, things))
-    });
+    let graph = graph_around(
+        d.store,
+        question,
+        &|doc| cc_ingest::qualify(d.id, doc),
+        &|doc| format!("{} › {}", d.name, path(doc)),
+    );
     match graph {
         Ok((quoted, things)) => {
             from.things = things;
