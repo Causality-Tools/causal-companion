@@ -723,6 +723,9 @@ pub struct App {
     /// The host each project's last question was asked on, by project id, so its chat's later turns go
     /// there while it answers (S013).
     pub(crate) answered_on: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
+    /// Whether a run follows up what its answer, or its reading's parts, found missing (S035); on unless
+    /// an eval compares without it.
+    follow_up: std::sync::atomic::AtomicBool,
 }
 
 /// Marks a project Shared or Private over `person`, and moves its saved replies with `cache`: into its
@@ -801,6 +804,7 @@ impl App {
             embedder: std::sync::Arc::new(std::sync::Mutex::new(None)),
             cache,
             answered_on: Default::default(),
+            follow_up: std::sync::atomic::AtomicBool::new(true),
         })
     }
 
@@ -818,7 +822,20 @@ impl App {
             embedder: self.embedder.clone(),
             cache: self.cache.clone(),
             answered_on: Default::default(),
+            follow_up: std::sync::atomic::AtomicBool::new(self.follows_up()),
         })
+    }
+
+    /// Turns the follow-up after an answer's or a reading's gaps on or off for this app's questions (S035):
+    /// off, an eval measures the answers without it.
+    pub fn set_follow_up(&self, on: bool) {
+        self.follow_up
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether questions follow up what was found missing.
+    pub fn follows_up(&self) -> bool {
+        self.follow_up.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The response cache: every model call's complete reply, in the project's file or the person's.

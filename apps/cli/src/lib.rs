@@ -179,6 +179,10 @@ enum Action {
         /// planner,part-reader,checker); every other call is answered from the cache (S153).
         #[arg(long, value_name = "ROLES", value_delimiter = ',', value_parser = parse_fresh_role)]
         fresh: Vec<String>,
+        /// Whether each run follows up what its answer, or its reading's parts, found missing (S035):
+        /// `on` (the default) or `off`, to compare the answers without it.
+        #[arg(long, value_name = "ON|OFF", default_value = "on", value_parser = ["on", "off"])]
+        follow_up: String,
     },
     /// Show the saved model replies: how long each is kept, how many there are and their size.
     Cache {
@@ -1004,6 +1008,8 @@ enum Line {
     ReadAgain {
         words: String,
     },
+    /// An eval asked with the follow-up off (S035).
+    FollowUpOff,
     /// The turn a question made in the project's chat, and the turn it follows (S028).
     ChatTurn {
         turn: u32,
@@ -1639,6 +1645,9 @@ impl Line {
             Line::ExtractStopped { words }
             | Line::LeftOutOfGraph { words }
             | Line::ReadAgain { words } => words.clone(),
+            Line::FollowUpOff => {
+                "Each run answers without following up what it finds missing (--follow-up off).".into()
+            }
             Line::ChatTurn { turn, after } => match after {
                 Some(a) => format!("Kept as turn {turn} of the chat, after turn {a}."),
                 None => format!("Kept as turn {turn} of the chat, the first of its line."),
@@ -3167,8 +3176,13 @@ fn perform(
             answers,
             response,
             fresh,
+            follow_up,
         } => {
             let p = find(&app, project)?;
+            app.set_follow_up(follow_up == "on");
+            if follow_up == "off" {
+                say(Line::FollowUpOff);
+            }
             let opts = EvalOpts {
                 runs: *runs,
                 answers: answers.as_deref(),

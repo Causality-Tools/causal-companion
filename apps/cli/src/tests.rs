@@ -253,6 +253,14 @@ fn a_command_not_understood_exits_2_and_help_exits_0() {
     let r = harness(&["--help"], &kc, None);
     assert_eq!(r.code, EXIT_OK);
     assert!(r.out.contains("Exit codes: 0 done"), "{}", r.out);
+    // An eval's follow-up is on or off, nothing else (S035).
+    let r = harness(
+        &["eval", "Demo", "--key", "key.md", "--follow-up", "sideways"],
+        &kc,
+        None,
+    );
+    assert_eq!(r.code, EXIT_USAGE);
+    assert!(r.err.contains("--follow-up"), "{}", r.err);
 }
 
 // ---- The demo, end to end on a stub host: host add, host list, project new, map ----

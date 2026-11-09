@@ -129,3 +129,61 @@ fn material_that_fits_is_read_in_full() {
         "Read in full: everything given with the question."
     );
 }
+
+/// S035: after a reading in parts, an answer that names nothing missing is sent once to look for what the
+/// parts' readers did not find, with rounds of its own; with no rounds for it, it is not sent.
+#[test]
+fn after_a_reading_in_parts_its_readers_gaps_are_looked_for_when_the_answer_names_none() {
+    let mut i = input();
+    i.limits.plan = false;
+    i.tools = vec![ToolOffer {
+        name: "resolve".into(),
+        description: "Finds a name in the graph.".into(),
+        schema: serde_json::json!({
+            "type": "object",
+            "properties": { "name": { "type": "string" } },
+            "required": ["name"],
+            "additionalProperties": false
+        }),
+        class: ToolClass::A,
+    }];
+    let answer = r#"{"step":"final_answer","claims":[{"text":"The missed delivery led to the delay.","cites":["ev_1"]}],"caveats":[],"gaps":[]}"#;
+    let call = r#"{"step":"call_tools","calls":[{"name":"resolve","args":{"name":"the decision"},"why":"who decided"}]}"#;
+    let found = |_: &str, _: &serde_json::Value| ToolOutput {
+        text: "{0} The board decided to wait.".into(),
+        shown: vec![Shown {
+            kind: HandleKind::Evidence,
+            key: "doc-3:0-40".into(),
+        }],
+        meter: Meter::default(),
+    };
+    let asked = |log: &RunLog| {
+        model_prompts(log)
+            .into_iter()
+            .filter(|(role, _)| *role == Role::Planner)
+            .map(|(_, p)| p)
+            .collect::<Vec<_>>()
+    };
+    let log = super::drive_with(
+        i.clone(),
+        &[PART_1, PART_2, PART_3, answer, call, answer],
+        found,
+    );
+    assert!(
+        asked(&log).iter().any(|p| p.contains(
+            "Before you answer, look for what the readers of its parts did not find: who decided. Find it in the project with the tools"
+        )),
+        "{:?}",
+        asked(&log)
+    );
+    assert!(matches!(log.outcome, Some(Outcome::Delivered { .. })));
+    // With the follow-up off, the first answer stands.
+    i.limits.investigate_rounds = 0;
+    let off = super::drive_with(i, &[PART_1, PART_2, PART_3, answer], found);
+    assert!(
+        !asked(&off)
+            .iter()
+            .any(|p| p.contains("Before you answer, look for"))
+    );
+    assert!(matches!(off.outcome, Some(Outcome::Delivered { .. })));
+}

@@ -3482,3 +3482,20 @@ async fn a_fact_system_one_doubts_is_marked_without_the_checkers_judgement() {
     let s = report.support.expect("ran");
     assert_eq!((s.stated, s.marked), (0, 1));
 }
+
+/// S035: questions follow up what was found missing unless an eval turns it off; a twin takes the setting.
+#[test]
+fn the_follow_up_is_on_unless_an_eval_turns_it_off() {
+    let t = TempDir::new("app-follow-up").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    assert!(app.follows_up());
+    app.set_follow_up(false);
+    assert!(!app.follows_up());
+    assert!(!app.twin().expect("twin").follows_up());
+}

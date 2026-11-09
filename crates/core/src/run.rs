@@ -563,6 +563,8 @@ struct Part {
     keys: Vec<String>,
     /// The part reader's notes, once read.
     notes: Option<String>,
+    /// What the part reader found missing from its part (S035).
+    gaps: Vec<String>,
 }
 
 /// A checked call and the ask that allowed it, if its class asks.
@@ -1739,6 +1741,12 @@ impl Run {
         }
         if let Some(part) = self.parts.get_mut(i) {
             part.notes = Some(lines.join("\n"));
+            part.gaps = notes
+                .gaps
+                .iter()
+                .map(|g| g.trim().trim_end_matches('.').to_string())
+                .filter(|g| !g.is_empty())
+                .collect();
         }
     }
 
@@ -1821,17 +1829,32 @@ impl Run {
                     .map(|(_, w)| w.trim().trim_end_matches('.').to_string())
                     .filter(|w| !w.is_empty())
                     .collect();
+                // After a reading in parts, what its readers found missing, when the answer names nothing
+                // missing itself (S035): each once, at most five.
+                let mut from_parts: Vec<String> = Vec::new();
+                for g in self.parts.iter().flat_map(|p| p.gaps.iter()) {
+                    if from_parts.len() < 5 && !from_parts.iter().any(|f| f.eq_ignore_ascii_case(g))
+                    {
+                        from_parts.push(g.clone());
+                    }
+                }
+                let n = self.input.limits.investigate_rounds;
+                let (lead, what) = if missing.is_empty() {
+                    ("what the readers of its parts did not find", from_parts)
+                } else {
+                    ("what you say is missing", missing)
+                };
                 if may_call
-                    && !missing.is_empty()
+                    && n > 0
+                    && !what.is_empty()
                     && self.investigate_until.is_none()
                     && self.repair.is_none()
                     && !self.input.material.is_empty()
                 {
-                    let n = self.input.limits.investigate_rounds;
                     self.investigate_until = Some(self.rounds + n);
                     self.corrections.push(format!(
-                        "Before you answer, look for what you say is missing: {}. Find it in the project with the tools: search_project for its words, read_document for the documents your notes cite. You have {n} tool rounds for it; if the project does not hold it, answer and name it in gaps again.",
-                        missing.join("; ")
+                        "Before you answer, look for {lead}: {}. Find it in the project with the tools: search_project for its words, read_document for the documents your notes cite. You have {n} tool rounds for it; if the project does not hold it, answer and name it in gaps again.",
+                        what.join("; ")
                     ));
                     return Phase::Think;
                 }
@@ -2204,6 +2227,7 @@ fn cut_into_parts(items: Vec<(Handle, String, String)>, limit: usize) -> Vec<Par
                 handles: Vec::new(),
                 keys: Vec::new(),
                 notes: None,
+                gaps: Vec::new(),
             });
             size = 0;
         }

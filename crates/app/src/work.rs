@@ -1159,6 +1159,10 @@ impl App {
         );
         let blocked = offered.blocked_words();
         input.tools = offered.offers;
+        // An eval may measure answers without the follow-up (S035).
+        if !self.follows_up() {
+            input.limits.investigate_rounds = 0;
+        }
         // Every prompt within the answering model's measured context; a reading is half of it, so
         // the summaries of a folder of this size are read at once.
         if let Some(planner) = routes.get(Role::Planner) {
