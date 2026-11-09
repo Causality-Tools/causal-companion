@@ -37,7 +37,7 @@
     "width:check": "bun scripts/check-width-fidelity.ts"
   },
   "devDependencies": {
-    "@docx-editor.dev/core": "workspace:*",
+    "@docx-editor.dev/core": "2.36.0",
     "@happy-dom/global-registrator": "^21.0.4",
     "fflate": "^0.8.2",
     "typescript7": "npm:typescript@^7.0.2"

@@ -7,7 +7,8 @@
     // until something type-checks without those ambient types.
     "target": "ES2022",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "types": ["bun"],
+    // Changed for Causal Companion (ADR 0087): Node\'s types, not bun\'s; the fork builds with Node alone.
+    "types": ["node"],
     "module": "ESNext",
     "moduleResolution": "bundler",
     "strict": true,
