@@ -314,6 +314,17 @@ enum HostAction {
         /// The host's id, as `harness host list` shows it.
         id: String,
     },
+    /// Pull a model onto an Ollama host: without --yes, says its size and licence and pulls nothing; with
+    /// it, pulls, then measures the host's models again (S015).
+    Pull {
+        /// The host's id, as `harness host list` shows it.
+        id: String,
+        /// The model, as Ollama names it: `qwen3:8b`.
+        model: String,
+        /// Agree to the pull, having seen its size and licence.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Pin a role to a model on a host: that role always goes there while the host is allowed.
     /// Roles: planner (plans and answers), part-reader, extractor, summariser, checker.
     Pin {
@@ -1028,6 +1039,19 @@ enum Line {
     },
     /// An eval asked with the follow-up off (S035).
     FollowUpOff,
+    /// What a model is, before it is pulled (S015).
+    PullOffer {
+        model: String,
+        size: String,
+        licence: Option<String>,
+        limits: Option<String>,
+        host: String,
+    },
+    /// How far a pull has gone.
+    Pulling {
+        model: String,
+        percent: u64,
+    },
     /// A Word file revised as a tracked change, and where it was written (S087).
     Revised {
         paragraph: u32,
@@ -1671,6 +1695,25 @@ impl Line {
             Line::Revised { paragraph, to } => format!(
                 "Paragraph {paragraph} replaced as a tracked change by Causal Companion, its other changes and comments kept: written to {to}."
             ),
+            Line::PullOffer {
+                model,
+                size,
+                licence,
+                limits,
+                host,
+            } => {
+                let mut s = format!(
+                    "{model} is {size}, under {}.",
+                    licence.as_deref().unwrap_or("no licence it states")
+                );
+                if let Some(l) = limits {
+                    s.push(' ');
+                    s.push_str(l);
+                }
+                s.push_str(&format!(" Run harness host pull {host} {model} --yes to pull it."));
+                s
+            }
+            Line::Pulling { model, percent } => format!("  {model}: {percent}%"),
             Line::FollowUpOff => {
                 "Each run answers without following up what it finds missing (--follow-up off).".into()
             }
@@ -2602,6 +2645,43 @@ fn perform(
                     model: model.to_string(),
                 }),
             }))??;
+            say_host(&report, say);
+        }
+        Action::Host {
+            action: HostAction::Pull { id, model, yes },
+        } => {
+            if !*yes {
+                let offer = block_on(app.pull_offer(model))??;
+                say(Line::PullOffer {
+                    model: model.clone(),
+                    size: cc_app::size_words(offer.size),
+                    licence: offer
+                        .licence
+                        .as_deref()
+                        .and_then(|l| l.lines().find(|x| !x.trim().is_empty()))
+                        .map(|l| l.trim().to_string()),
+                    limits: offer.limits,
+                    host: id.clone(),
+                });
+                return Ok(EXIT_NEEDS_APPROVAL);
+            }
+            let mut tenth = 0;
+            let report = block_on(app.pull_model(
+                id,
+                model,
+                true,
+                |done, all| {
+                    let now = (done * 10).checked_div(all).unwrap_or(0);
+                    if now > tenth {
+                        tenth = now;
+                        say(Line::Pulling {
+                            model: model.clone(),
+                            percent: now * 10,
+                        });
+                    }
+                },
+                &|| false,
+            ))??;
             say_host(&report, say);
         }
         Action::Host {

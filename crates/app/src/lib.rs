@@ -189,6 +189,17 @@ pub enum AppError {
         name: String,
         size: String,
     },
+    /// A pull onto a host needs the person's yes, once they have seen its size and licence (S015).
+    #[error("pulling {model} onto {host} needs a yes")]
+    PullNeedsYes {
+        host: String,
+        model: String,
+        size: String,
+        limits: Option<String>,
+    },
+    /// Only an Ollama host pulls models; an SGLang or vLLM server serves the one it was started with.
+    #[error("{0} is not an Ollama host")]
+    PullNotOllama(String),
     #[error(transparent)]
     Keychain(#[from] KeychainError),
     #[error(transparent)]
@@ -468,6 +479,26 @@ impl Catalogued for AppError {
                 "app/no-such-model",
                 format!("There is no in-app model called {id}."),
                 "List them with harness model list.",
+            ),
+            AppError::PullNeedsYes {
+                host,
+                model,
+                size,
+                limits,
+            } => Entry::new(
+                "app/pull-needs-yes",
+                format!(
+                    "Pulling {model} onto {host} needs your yes: it is {size}.{}",
+                    limits.as_ref().map(|l| format!(" {l}")).unwrap_or_default()
+                ),
+                format!("Run harness host pull {host} {model} --yes to agree."),
+            ),
+            AppError::PullNotOllama(host) => Entry::new(
+                "app/pull-not-ollama",
+                format!(
+                    "{host} is not an Ollama host, so it cannot pull a model: an SGLang or vLLM server serves the one it was started with."
+                ),
+                "Pull the model onto an Ollama host, or start the server with it.",
             ),
             AppError::NeedsYes { id, name, size } => Entry::new(
                 "app/needs-yes",
@@ -935,6 +966,41 @@ impl App {
     pub fn set_host_key(&self, id: &str, api_key: Option<&str>) -> Result<()> {
         let key = api_key.map(cc_models::ApiKey::parse).transpose()?;
         Ok(self.hosts()?.set_api_key(id, key.as_ref())?)
+    }
+
+    /// What a model is before it is pulled (S015): its size and its licence from Ollama's registry, read
+    /// through the gateway, and what the licence limits in plain words.
+    pub async fn pull_offer(&self, model: &str) -> Result<cc_models::PullOffer> {
+        Ok(cc_models::pull_offer(self.gateway(), cc_models::OLLAMA_REGISTRY, model).await?)
+    }
+
+    /// Pulls a model onto a saved Ollama host, only with the person's yes, telling `progress` the bytes so
+    /// far and in all; a stop keeps what arrived, so pulling again goes on from there. Then the host's models
+    /// are measured again, the new one with them.
+    pub async fn pull_model(
+        &self,
+        host: &str,
+        model: &str,
+        yes: bool,
+        progress: impl FnMut(u64, u64),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<HostReport> {
+        if !yes {
+            let offer = self.pull_offer(model).await?;
+            return Err(AppError::PullNeedsYes {
+                host: host.to_string(),
+                model: model.to_string(),
+                size: size_words(offer.size),
+                limits: offer.limits,
+            });
+        }
+        let hosts = self.hosts()?;
+        let client = hosts.client(host)?;
+        let ollama = client
+            .ollama()
+            .ok_or_else(|| AppError::PullNotOllama(host.to_string()))?;
+        ollama.pull(model, progress, stop).await?;
+        self.remeasure_host(host, |_| {}).await
     }
 
     /// Measures every chat model on a saved host again, as adding it did: for a model whose

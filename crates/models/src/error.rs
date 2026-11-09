@@ -101,6 +101,10 @@ pub enum ModelsError {
     NeedsApiKey { host: String, address: String },
     /// The server refused the API key it was given.
     ApiKeyRefused { host: String, address: String },
+    /// A model could not be pulled, in the host's or the registry's words (S015).
+    PullFailed { model: String, why: String },
+    /// A pull the person stopped; what arrived stays on the host, so the next pull goes on from there.
+    PullStopped { model: String },
     /// A pasted API key that cannot be one: empty, or holding a space, a line break or a character
     /// a key never has.
     ApiKeyUnusable,
@@ -307,6 +311,19 @@ impl Catalogued for ModelsError {
                 format!(
                     "Check the key with whoever runs the server, then set it again in the host's API key field or with `harness host key {host}`."
                 ),
+            ),
+            Self::PullFailed { model, why } => Entry::new(
+                "models/pull-failed",
+                format!(
+                    "{model} could not be pulled ({}).",
+                    why.trim().trim_end_matches('.')
+                ),
+                "Check the model's name on ollama.com and that the host can reach the internet, then pull again.",
+            ),
+            Self::PullStopped { model } => Entry::new(
+                "models/pull-stopped",
+                format!("The pull of {model} was stopped. What arrived is kept on the host."),
+                "Pull it again to go on from where it stopped.",
             ),
             Self::ApiKeyUnusable => Entry::new(
                 "models/api-key-unusable",

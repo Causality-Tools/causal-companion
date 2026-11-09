@@ -3698,3 +3698,45 @@ fn an_update_is_a_new_version_beside_the_original_unless_the_person_says_otherwi
     assert_eq!(into, original);
     assert_ne!(std::fs::read(&original).expect("bytes"), before);
 }
+
+/// S015: a model is pulled onto an Ollama host on the person's yes, its progress told, and the host's models
+/// measured again after.
+#[tokio::test(flavor = "current_thread")]
+async fn a_model_is_pulled_onto_an_ollama_host_and_measured_after() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let t = TempDir::new("app-pull").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    let id = cc_models::host_id_for(&stub.url()).expect("id");
+    stub.respond(
+        "/api/pull",
+        200,
+        "application/x-ndjson",
+        "{\"status\":\"pulling aa\",\"digest\":\"sha256:aa\",\"total\":10,\"completed\":5}\n\
+         {\"status\":\"pulling aa\",\"digest\":\"sha256:aa\",\"total\":10,\"completed\":10}\n{\"status\":\"success\"}\n",
+    );
+    script_probe(&stub);
+    let mut seen = Vec::new();
+    let report = app
+        .pull_model(&id, "qwen3.8:27b", true, |d, a| seen.push((d, a)), &|| {
+            false
+        })
+        .await
+        .expect("pulled");
+    assert_eq!(seen, [(5, 10), (10, 10)]);
+    assert!(
+        stub.requests()
+            .iter()
+            .any(|r| r.path == "/api/pull" && r.json()["model"] == "qwen3.8:27b")
+    );
+    assert!(!report.models.is_empty(), "measured again");
+}

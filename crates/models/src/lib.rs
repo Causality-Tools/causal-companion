@@ -14,6 +14,7 @@ mod hosts;
 mod openai;
 mod pool;
 mod probe;
+mod pull;
 pub mod schema;
 mod seen;
 mod state;
@@ -33,6 +34,7 @@ pub use hosts::{
 pub use openai::{OpenAiClient, ServedModel};
 pub use pool::{Abilities, Effort, MIN_READING_CONTEXT, Pool, Role, Sensitivity, is_remote_model};
 pub use probe::{Probe, probe};
+pub use pull::{OLLAMA_REGISTRY, PullOffer, licence_limits, pull_offer};
 pub use state::HostState;
 pub use systemone::{
     Answer, Answers, DecisionModel, MAX_QUESTIONS, OllamaSystemOne, Question, confidence,
@@ -586,6 +588,15 @@ impl OllamaClient {
         Ok(ChatStream {
             inner: Box::pin(frames(resp, body, req.model.clone(), self.clone())),
         })
+    }
+
+    /// Sends a request to this host as a stream, with its key and project, whatever its status (S015).
+    async fn stream_request(&self, out: OutboundRequest) -> Result<StreamingResponse, ModelsError> {
+        let out = out.for_project(self.project.clone());
+        let out = ApiKey::authorise(self.host.api_key.as_ref(), out);
+        let resp = self.gateway.stream(out).await.map_err(|e| self.egress(e))?;
+        seen::answered(&self.host.id);
+        Ok(resp)
     }
 
     /// Opens one `/api/chat` stream; a status other than success is the host's refusal.
