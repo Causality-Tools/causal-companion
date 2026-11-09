@@ -392,6 +392,9 @@ pub enum Frame {
     /// A model call ran on another host than its role's route, because that host stopped answering, in
     /// the person's words (S014). Sent by the host.
     Moved { effect: EffectId, words: String },
+    /// A word on the step in progress, in the person's words: what was set aside to fit the model's
+    /// context (S122).
+    Noted { words: String },
     /// The run's last frame; sent by the host with the outcome.
     Ended { ending: Ending, words: String },
 }

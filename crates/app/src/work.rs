@@ -1584,6 +1584,42 @@ fn run_of(log: &RunLog) -> Run {
     run
 }
 
+/// A model call's size in characters: its instructions, its prompt and the schema its answer must fit.
+fn prompt_size(call: &ModelCall) -> usize {
+    call.system.chars().count()
+        + call.prompt.chars().count()
+        + call
+            .schema
+            .as_ref()
+            .map_or(0, |s| s.to_string().chars().count())
+}
+
+/// Whether a call of `size` characters fits the model with room for its reply ([`cc_core::Limits`]).
+fn fits(size: usize, routed: &Routed) -> bool {
+    size <= cc_core::Limits::prompt_chars_for(routed.num_ctx()) as usize
+}
+
+/// A step whose prompt no model in the role's hosts reads well: its size and the most any reads (S122).
+fn prompt_too_long(size: usize, spread: &[&Routed]) -> Entry {
+    let tokens = size.div_ceil(3);
+    let largest = spread.iter().max_by_key(|r| r.num_ctx());
+    let words = match largest {
+        Some(r) => format!(
+            "This step's prompt is about {tokens} tokens, longer than any model in your hosts reads well: the \
+             most, {} at {}, reads {} with room for its reply.",
+            r.model,
+            r.address,
+            cc_core::Limits::prompt_chars_for(r.num_ctx()) / 3
+        ),
+        None => format!("This step's prompt is about {tokens} tokens, and no model can take it."),
+    };
+    Entry::new(
+        "app/prompt-too-long",
+        words,
+        "Add a host with a model that reads more, or ask about less at once.",
+    )
+}
+
 /// The characters of earlier turns a chat holds before it is summarised: 60 % of the answering model's
 /// context, at three characters a token (S028; S122's `assumption`).
 pub(crate) fn history_chars_for(context_tokens: u32) -> u32 {
@@ -2772,15 +2808,37 @@ impl Performer for AppPerformer {
                     None => break,
                 },
             };
+            // A prompt longer than the model reads well, with room for its reply, is never sent to it:
+            // it goes to a model that reads more, or the step fails saying so (S122).
+            let size = prompt_size(&call);
+            let (routed, outgrown) = if fits(size, routed) {
+                (routed, None)
+            } else {
+                match spread
+                    .iter()
+                    .copied()
+                    .find(|r| !is_lost(&r.host) && fits(size, r))
+                {
+                    Some(bigger) => (bigger, Some(routed)),
+                    None => return Err(Failure::from(prompt_too_long(size, &spread))),
+                }
+            };
             match self.call_on(routed, &call, &mut *tokens).await {
                 Ok((text, meter)) => {
-                    // Said on the step when the role's own host stopped answering and another took it.
-                    let moved = (routed.host != route.host && is_lost(&route.host)).then(|| {
-                        format!(
-                            "The model host {} is not answering, so this step ran on {} at {}.",
-                            route.address, routed.model, routed.address
-                        )
-                    });
+                    // Said on the step when another model took it: the prompt outgrew its own, or the
+                    // role's own host stopped answering.
+                    let moved = match outgrown {
+                        Some(small) => Some(format!(
+                            "This step's prompt is longer than {} at {} reads well, so it ran on {} at {}.",
+                            small.model, small.address, routed.model, routed.address
+                        )),
+                        None => (routed.host != route.host && is_lost(&route.host)).then(|| {
+                            format!(
+                                "The model host {} is not answering, so this step ran on {} at {}.",
+                                route.address, routed.model, routed.address
+                            )
+                        }),
+                    };
                     return Ok(ModelReply { text, meter, moved });
                 }
                 // A host that stops answering, or cannot hold the model, hands the role on (S014).

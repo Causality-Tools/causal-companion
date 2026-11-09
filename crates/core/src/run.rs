@@ -1313,17 +1313,27 @@ impl Run {
                 .unwrap_or_else(|| (1..=parts).collect());
             turn_schema_with_parts(self.kind, &self.input.tools, may_call, parts, &call_parts)
         };
+        let set_aside_before = self.notes_from;
         let prompt = self.fitted_prompt(may_call, system, &schema);
         self.corrections.clear();
         let mut record = StepRecord::new(self.step, operation, Some(Role::Planner), &reason);
         record.after = (after > 0).then_some(after).or(record.after);
-        let effects = vec![
-            Effect::Emit(Frame::StepStarted {
-                step: self.step,
-                operation,
-                role: Some(Role::Planner),
-                words: words.to_string(),
-            }),
+        let mut effects = vec![Effect::Emit(Frame::StepStarted {
+            step: self.step,
+            operation,
+            role: Some(Role::Planner),
+            words: words.to_string(),
+        })];
+        // The step says what it set aside to fit the model's context, when it set more aside (S122).
+        if self.notes_from > set_aside_before {
+            effects.push(Effect::Emit(Frame::Noted {
+                words: match self.notes_from {
+                    1 => "To fit the model's context, the first tool result was set aside; the model can ask for it again.".to_string(),
+                    n => format!("To fit the model's context, the first {n} tool results were set aside; the model can ask for any of them again."),
+                },
+            }));
+        }
+        effects.extend([
             Effect::Record(record),
             Effect::Model {
                 id,
@@ -1332,7 +1342,7 @@ impl Run {
                 prompt,
                 schema: Some(schema),
             },
-        ];
+        ]);
         let effects = self.with_records(effects);
         self.phase = Phase::AwaitingModel {
             model: id,

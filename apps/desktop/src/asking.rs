@@ -133,6 +133,7 @@ fn turn_frame(f: Frame, routes: &Routes, used: &Mutex<Vec<AnswererView>>) -> Tur
             effect: effect.0,
             words,
         },
+        Frame::Noted { words } => TurnFrame::Noted { words },
         Frame::Ended { ending: e, words } => TurnFrame::Outcome {
             ending: ending(e),
             words,

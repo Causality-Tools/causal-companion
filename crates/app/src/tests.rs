@@ -859,6 +859,123 @@ fn a_file_dropped_into_the_composer_becomes_a_project_document() {
     assert_eq!(e.entry().problem, "app/dropped-a-folder");
 }
 
+/// S122: a prompt longer than its model reads well, with room for the reply, is never sent to it: one token
+/// over goes to a model that reads more, the step saying so; past every model, the step fails with the
+/// sizes and nothing is sent.
+#[tokio::test(flavor = "current_thread")]
+async fn a_prompt_past_its_models_context_is_never_sent_to_it() {
+    use cc_host::Performer;
+    let t = TempDir::new("app-fits").expect("temp");
+    let (a, b, app, entry, routes) = two_hosts(&t).await;
+    let small = routes.get(Role::Planner).expect("planner").host.clone();
+    let set = |host: &str, context: i64| {
+        app.person()
+            .db()
+            .exec(
+                "UPDATE model_measure SET abilities = json_set(abilities, '$.context_length', ?1) WHERE host_id = ?2",
+                &[Val::Int(context), host.into()],
+            )
+            .expect("context");
+    };
+    let large = if small == cc_models::host_id_for(&a.url()).expect("id") {
+        cc_models::host_id_for(&b.url()).expect("id")
+    } else {
+        cc_models::host_id_for(&a.url()).expect("id")
+    };
+    set(&small, 8_192);
+    set(&large, 32_768);
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    let (planner, other) = (
+        routes.get(Role::Planner).expect("planner").clone(),
+        routes.spread(Role::Planner)[1].clone(),
+    );
+    assert_eq!(
+        (planner.host.as_str(), other.host.as_str()),
+        (small.as_str(), large.as_str())
+    );
+    let (on_small, on_large) = if small == cc_models::host_id_for(&a.url()).expect("id") {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
+    on_large.script_chat(ChatScript::answer("read whole"));
+    let performer = crate::work::AppPerformer {
+        drawn: std::sync::Mutex::new(Vec::new()),
+        store: std::sync::Mutex::new(app.open_project(&entry.id).expect("open")),
+        routes: routes.clone(),
+        project: entry.id.clone(),
+        run: "ask-1".into(),
+        system_one: None,
+        routed: std::sync::Mutex::new(None),
+        approvals: app.approvals(),
+        asking: Default::default(),
+        embedding: app.embedding(),
+        readers: crate::work::HostSlots::of(&routes, Role::PartReader),
+        lost: Default::default(),
+    };
+    let chats = |s: &StubServer| {
+        s.requests()
+            .iter()
+            .filter(|r| r.path == "/api/chat")
+            .count()
+    };
+    let (small_before, large_before) = (chats(on_small), chats(on_large));
+    let room = cc_core::Limits::prompt_chars_for(8_192) as usize;
+    let call = |prompt: String| cc_host::ModelCall {
+        id: cc_core::EffectId(1),
+        role: cc_core::Role::Planner,
+        system: String::new(),
+        prompt,
+        schema: None,
+    };
+    let mut sink = |_: &str| {};
+    let over = performer
+        .model(call("x".repeat(room + 3)), &mut sink)
+        .await
+        .expect("read by the larger model");
+    assert_eq!(over.text, "read whole");
+    assert_eq!(
+        over.moved.as_deref(),
+        Some(
+            format!(
+                "This step's prompt is longer than {} at {} reads well, so it ran on {} at {}.",
+                planner.model, planner.address, other.model, other.address
+            )
+            .as_str()
+        )
+    );
+    assert_eq!(
+        chats(on_small),
+        small_before,
+        "never sent to the model it outgrew"
+    );
+    assert_eq!(chats(on_large), large_before + 1);
+    let past = cc_core::Limits::prompt_chars_for(32_768) as usize + 3;
+    let e = performer
+        .model(call("x".repeat(past)), &mut sink)
+        .await
+        .unwrap_err();
+    assert_eq!(e.problem, "app/prompt-too-long");
+    assert!(
+        e.message.starts_with(&format!(
+            "This step's prompt is about {} tokens, longer than any model in your hosts reads well: the most, {} at {}, reads ",
+            past.div_ceil(3),
+            other.model,
+            other.address
+        )),
+        "{}",
+        e.message
+    );
+    assert_eq!(
+        (chats(on_small), chats(on_large)),
+        (small_before, large_before + 1),
+        "nothing sent"
+    );
+}
+
 /// Two hosts on this computer, each measured with a chat model, and the demo project mapped.
 async fn two_hosts(t: &TempDir) -> (StubServer, StubServer, App, ProjectEntry, Routes) {
     let a = StubServer::ollama("qwen3.8:27b").await.expect("stub a");

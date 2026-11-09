@@ -53,6 +53,20 @@ describe("the chat thread", () => {
     expect(within(asked).queryByText("answered from the cache")).toBeNull();
   });
 
+  it("says on its step what was set aside to fit the model's context (S122)", () => {
+    const words = "To fit the model's context, the first tool result was set aside; the model can ask for it again.";
+    const frames: TurnFrame[] = [
+      { kind: "stepStarted", step: 1, words: "Looking into it", role: "planner" },
+      { kind: "stepStarted", step: 2, words: "Writing the answer", role: "planner" },
+      { kind: "noted", words },
+    ];
+    render(<StepList frames={frames} />);
+    const writing = screen.getByText("Writing the answer").closest("li") as HTMLElement;
+    expect(within(writing).getByText(words)).toBeTruthy();
+    const looking = screen.getByText("Looking into it").closest("li") as HTMLElement;
+    expect(within(looking).queryByText(words)).toBeNull();
+  });
+
   it("shows the step that summarised the chat's earlier turns as a divider, not a step (S028)", () => {
     const frames: TurnFrame[] = [
       { kind: "stepStarted", step: 1, words: "Summarising the earlier conversation", role: "summariser", divider: true },

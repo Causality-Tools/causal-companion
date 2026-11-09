@@ -61,6 +61,7 @@ button { font: inherit; color: inherit; }
 .step-working { color: var(--muted); font-size: 12px; font-style: italic; }
 .step-cached { color: var(--muted); font-size: 12px; }
 .step-moved { color: var(--muted); font-size: 12px; }
+.step-noted { color: var(--muted); font-size: 12px; }
 .step-details { flex-basis: 100%; padding-left: 12px; font-size: 12px; color: var(--muted); }
 .step-details > summary { cursor: pointer; width: max-content; text-decoration: underline dotted; }
 .step-details code { display: block; margin-top: 2px; white-space: pre-wrap; word-break: break-all; }

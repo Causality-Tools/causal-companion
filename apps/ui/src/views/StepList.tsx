@@ -8,7 +8,7 @@ export type StepListProps = {
 };
 
 type Row =
-  | { kind: "step"; key: string; words: string; who: string; tokens: number; cached: boolean; moved?: string }
+  | { kind: "step"; key: string; words: string; who: string; tokens: number; cached: boolean; moved?: string; noted?: string[] }
   | { kind: "divider"; key: string; words: string }
   | { kind: "tool"; key: string; name: string; summary: string }
   | { kind: "approval"; key: string; effect: number; words: string }
@@ -56,6 +56,12 @@ function rows(frames: TurnFrame[]): Row[] {
       const step = out[at];
       if (step?.kind === "step") out[at] = { ...step, moved: f.words };
     }
+    else if (f.kind === "noted") {
+      // What the step set aside to fit the model's context (S122).
+      const at = out.map((r) => r.kind).lastIndexOf("step");
+      const step = out[at];
+      if (step?.kind === "step") out[at] = { ...step, noted: [...(step.noted ?? []), f.words] };
+    }
     else if (f.kind === "toolCall") out.push({ kind: "tool", key, name: f.name, summary: f.summary });
     else if (f.kind === "approvalNeeded") out.push({ kind: "approval", key, effect: f.effect, words: f.words });
     else if (f.kind === "verified") out.push({ kind: "verified", key, verification: f.verification });
@@ -93,6 +99,11 @@ export function StepList({ frames, onApprove, onDeny }: StepListProps) {
                 <span className="step-words">{r.words}</span>
                 {r.cached ? <span className="step-cached">answered from the cache</span> : null}
                 {r.moved ? <span className="step-moved">{r.moved}</span> : null}
+                {(r.noted ?? []).map((n, i) => (
+                  <span key={i} className="step-noted">
+                    {n}
+                  </span>
+                ))}
                 {running ? <span className="step-working">working…</span> : null}
                 {details.length > 0 ? (
                   <details className="step-details">

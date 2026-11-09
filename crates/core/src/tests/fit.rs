@@ -95,6 +95,27 @@ fn past_the_limit_the_oldest_tool_results_are_set_aside_and_the_run_says_so() {
     assert_eq!(fitted.len(), 4);
     let (total, last) = &fitted[3];
     assert!(*total <= tight.limits.prompt_chars as usize, "{total}");
+    // Every prompt the host is sent is within the limit, and the step says what it set aside (S122).
+    assert!(
+        fitted
+            .iter()
+            .all(|(t, _)| *t <= tight.limits.prompt_chars as usize)
+    );
+    let noted: Vec<&str> = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Emit(Frame::Noted { words }) => Some(words.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        noted,
+        [
+            "To fit the model's context, the first tool result was set aside; the model can ask for it again."
+        ]
+    );
     assert!(
         !last.contains("RESULT FOR first"),
         "the oldest result was set aside"
