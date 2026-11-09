@@ -491,12 +491,40 @@ pub async fn open_working_document(
     core.read(move |reader| {
         let store = reader.open_project(&project).map_err(fail)?;
         let opened = cc_app::working::open_in(&store).map_err(fail)?;
+        // The editor opens the file as it is: its map holds every claim saved into it (S166).
+        cc_app::working::forget_pending_in(&store).map_err(fail)?;
         Ok(cc_ipc::OpenedDocumentView {
             name: opened.document.name(),
-            claims: word_claims(&opened.bytes),
+            claims: word_claims_in(Some(&store), &opened.bytes),
             problem: opened.document.problem,
             bytes: opened.bytes,
             stamp: opened.stamp,
+        })
+    })
+    .await
+}
+
+/// Plans putting a delivered answer, by its run, into the Working Document at the cursor (S166): the text,
+/// each claim's hidden bookmark numbered past the document's own (`taken`), the claims left out with why,
+/// and the body style. The anchors are kept until the file is saved holding them.
+pub async fn plan_answer_insert(
+    core: &Core,
+    project: String,
+    run: String,
+    taken: Vec<String>,
+) -> Result<cc_ipc::AnswerInsertView, Failure> {
+    core.read(move |reader| {
+        let store = reader.open_project(&project).map_err(fail)?;
+        let planned = cc_app::working::plan_insert_in(&store, &run, &taken).map_err(fail)?;
+        Ok(cc_ipc::AnswerInsertView {
+            text: planned.text,
+            anchors: planned
+                .anchors
+                .into_iter()
+                .map(|(name, text)| cc_ipc::PlannedAnchorView { name, text })
+                .collect(),
+            left_out: planned.left_out,
+            body_style: planned.body_style,
         })
     })
     .await
@@ -532,11 +560,11 @@ pub async fn save_working_document(
             Some(cc_app::Keep::Theirs) => cc_app::working::open_in(&store)
                 .map(|o| o.bytes)
                 .unwrap_or_default(),
-            _ => bytes,
+            _ => saved.written.clone(),
         };
         Ok(cc_ipc::SavedDocumentView {
             stamp: saved.stamp,
-            claims: word_claims(&now),
+            claims: word_claims_in(Some(&store), &now),
             kept: saved.kept.map(|k| crate::pickers::name_of(&k)),
         })
     })
@@ -1992,6 +2020,13 @@ pub async fn document_file(core: &Core, project: String, doc: String) -> Result<
 
 /// The claims the app anchored in a Word file, each standing, edited or gone, with its words.
 fn word_claims(bytes: &[u8]) -> Vec<cc_ipc::ClaimStateView> {
+    word_claims_in(None, bytes)
+}
+
+/// A Word file's anchored claims, each with its sources resolved to the project's documents when `store`
+/// is given, so the margin opens them over the Companion pane (S166); a source not found in it is named,
+/// with no document to open.
+fn word_claims_in(store: Option<&ProjectStore>, bytes: &[u8]) -> Vec<cc_ipc::ClaimStateView> {
     cc_office::read_anchored_claims(bytes)
         .map(|claims| {
             claims
@@ -2002,10 +2037,32 @@ fn word_claims(bytes: &[u8]) -> Vec<cc_ipc::ClaimStateView> {
                         cc_office::AnchorState::Edited { id } => (id, "edited"),
                         cc_office::AnchorState::Gone { id } => (id, "gone"),
                     };
+                    let sources = c
+                        .evidence
+                        .iter()
+                        .map(|e| {
+                            let doc = store
+                                .and_then(|s| cc_ingest::document_by_path(s, &e.doc).ok().flatten())
+                                .map(|d| d.id)
+                                .unwrap_or_default();
+                            cc_ipc::CitationView {
+                                doc,
+                                start: u32::try_from(e.start).unwrap_or(u32::MAX),
+                                end: u32::try_from(e.end).unwrap_or(u32::MAX),
+                                snippet: String::new(),
+                                title: Some(e.doc.clone()),
+                                number: None,
+                                found: None,
+                                place: None,
+                            }
+                        })
+                        .collect();
                     cc_ipc::ClaimStateView {
                         id,
                         state: state.into(),
                         text: c.text,
+                        bookmark: c.bookmark,
+                        sources,
                     }
                 })
                 .collect()

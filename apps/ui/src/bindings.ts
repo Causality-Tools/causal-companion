@@ -51,6 +51,8 @@ export const commands = {
 	workingDocumentStamp: (project: string) => typedError<string, Failure>(__TAURI_INVOKE("working_document_stamp", { project })),
 	/**  Saves the editor's bytes into the Working Document itself. */
 	saveWorkingDocument: (project: string, bytes: number[], stamp: string, keep: KeepView | null) => typedError<SavedDocumentView_Serialize, Failure>(__TAURI_INVOKE("save_working_document", { project, bytes, stamp, keep })),
+	/**  Plans putting a delivered answer into the Working Document at the cursor (S166). */
+	planAnswerInsert: (project: string, run: string, taken: string[]) => typedError<AnswerInsertView_Serialize, Failure>(__TAURI_INVOKE("plan_answer_insert", { project, run, taken })),
 	/**  Opens the Working Document in Word. */
 	openWorkingInWord: (project: string) => typedError<null, Failure>(__TAURI_INVOKE("open_working_in_word", { project })),
 	/**
@@ -198,11 +200,44 @@ export type AddedFolders = {
 	refused: Failure[],
 };
 
+/**
+ *  An answer planned for the Working Document at the cursor (S166): the text the editor puts in, a line a
+ *  paragraph; each claim's hidden bookmark and its words, in order; the claims left out, each with why;
+ *  and the document's body style, which paragraphs put in after a heading take.
+ */
+export type AnswerInsertView = AnswerInsertView_Serialize | AnswerInsertView_Deserialize;
+
+/**
+ *  An answer planned for the Working Document at the cursor (S166): the text the editor puts in, a line a
+ *  paragraph; each claim's hidden bookmark and its words, in order; the claims left out, each with why;
+ *  and the document's body style, which paragraphs put in after a heading take.
+ */
+export type AnswerInsertView_Deserialize = {
+	text: string,
+	anchors: PlannedAnchorView[],
+	leftOut: string[],
+	bodyStyle?: string | null,
+};
+
+/**
+ *  An answer planned for the Working Document at the cursor (S166): the text the editor puts in, a line a
+ *  paragraph; each claim's hidden bookmark and its words, in order; the claims left out, each with why;
+ *  and the document's body style, which paragraphs put in after a heading take.
+ */
+export type AnswerInsertView_Serialize = {
+	text: string,
+	anchors: PlannedAnchorView[],
+	leftOut: string[],
+	bodyStyle: string | null,
+};
+
 /**  An answer as the thread shows it. */
 export type AnswerView = AnswerView_Serialize | AnswerView_Deserialize;
 
 /**  An answer as the thread shows it. */
 export type AnswerView_Deserialize = {
+	/**  The run that answered it: what putting it into the Working Document names (S166). */
+	run?: string,
 	claims: ClaimView_Deserialize[],
 	caveats: string[],
 	verification: VerificationView,
@@ -212,6 +247,8 @@ export type AnswerView_Deserialize = {
 
 /**  An answer as the thread shows it. */
 export type AnswerView_Serialize = {
+	/**  The run that answered it: what putting it into the Working Document names (S166). */
+	run: string,
 	claims: ClaimView_Serialize[],
 	caveats: string[],
 	verification: VerificationView,
@@ -335,6 +372,10 @@ export type ClaimStateView_Deserialize = {
 	/**  `standing`, `edited` or `gone`. */
 	state: string,
 	text?: string | null,
+	/**  The hidden bookmark that holds it in the document (S166), for the margin to find its text. */
+	bookmark?: string,
+	/**  The spans it stands on, each opening over the Companion pane at its passage (S166). */
+	sources?: CitationView_Deserialize[],
 };
 
 /**  One claim anchored in a Word file: standing on its sources, edited, or gone, with its words. */
@@ -343,6 +384,10 @@ export type ClaimStateView_Serialize = {
 	/**  `standing`, `edited` or `gone`. */
 	state: string,
 	text: string | null,
+	/**  The hidden bookmark that holds it in the document (S166), for the margin to find its text. */
+	bookmark: string,
+	/**  The spans it stands on, each opening over the Companion pane at its passage (S166). */
+	sources: CitationView_Serialize[],
 };
 
 /**  One claim of an answer, its sources, and whether the verifier backed it. */
@@ -989,6 +1034,12 @@ export type PinChoice = {
 	/**  The role in words: "planner and answerer". */
 	words: string,
 	pinned: boolean,
+};
+
+/**  One claim of an answer planned for the document, and the hidden bookmark it goes in. */
+export type PlannedAnchorView = {
+	name: string,
+	text: string,
 };
 
 /**  One project's saved replies, as its settings show them (S153). */

@@ -59,6 +59,15 @@ pub(crate) const STEP: &str = "CREATE TABLE working_document (
     chosen_at TEXT NOT NULL DEFAULT (datetime('now'))
 );";
 
+/// Claims put into the Working Document by the editor (S166), each with its hidden bookmark and anchor: entered
+/// in the file's citation map on every save until the editor opens the file again, as the editor's own copy
+/// of the map does not hold them.
+pub(crate) const PENDING_STEP: &str = "CREATE TABLE pending_anchor (
+    bookmark TEXT PRIMARY KEY CHECK (length(trim(bookmark)) > 0),
+    anchor TEXT NOT NULL CHECK (json_valid(anchor)),
+    planned_at TEXT NOT NULL DEFAULT (datetime('now'))
+);";
+
 /// Word's owner file, left beside a document while Word has it open: `~$` and the name, its first two
 /// characters dropped when the name is long.
 fn open_in_word(path: &Path) -> bool {
@@ -166,6 +175,7 @@ fn swap_left_out(store: &ProjectStore, old: Option<&Path>, new: Option<&Path>) -
 }
 
 fn record(store: &ProjectStore, path: &Path) -> Result<()> {
+    forget_pending_in(store)?;
     let before = working_document(store)?.map(|d| d.path);
     swap_left_out(store, before.as_deref(), Some(path))?;
     store.db().exec(
@@ -341,6 +351,7 @@ pub fn create_in(store: &ProjectStore, name: &str, from: Option<&Path>) -> Resul
 /// Clears the Working Document; the file is not touched.
 pub fn clear_in(store: &ProjectStore) -> Result<()> {
     store.migrate(crate::MIGRATIONS)?;
+    forget_pending_in(store)?;
     let before = working_document(store)?.map(|d| d.path);
     swap_left_out(store, before.as_deref(), None)?;
     store
@@ -375,6 +386,9 @@ pub struct Saved {
     pub stamp: String,
     /// The other side's copy, kept beside it, when a change outside was resolved.
     pub kept: Option<PathBuf>,
+    /// The bytes written: the editor's, with the claims put in since it opened the file entered in the
+    /// citation map (S166). Empty when the person kept the file as it was changed.
+    pub written: Vec<u8>,
 }
 
 /// A stamp of a file's bytes: its SHA-256.
@@ -501,6 +515,7 @@ pub fn save_in(
                 return Ok(Saved {
                     kept: Some(keep_copy(store, &path, "your edits", bytes)?),
                     stamp: now,
+                    written: Vec::new(),
                 });
             }
             Some(Keep::Mine) => {
@@ -511,11 +526,90 @@ pub fn save_in(
     if let Some(author) = their_changes_edited(&current, bytes) {
         return Err(AppError::EditInTheirChange(author));
     }
-    write_in_place(&path, bytes)?;
+    // The claims put in since the editor opened the file, entered in its citation map (S166).
+    let pending = pending_in(store)?;
+    let written = if pending.is_empty() {
+        bytes.to_vec()
+    } else {
+        cc_office::map_new_anchors(bytes, &pending, None)
+            .map_err(|e| AppError::Work(cc_catalogue::Catalogued::entry(&e)))?
+            .bytes
+    };
+    write_in_place(&path, &written)?;
     Ok(Saved {
-        stamp: stamp_of(bytes),
+        stamp: stamp_of(&written),
         kept,
+        written,
     })
+}
+
+/// An answer planned for the Working Document at the cursor (S166): the text the editor puts in, a line a
+/// paragraph; each claim's hidden bookmark and its words, in order; the claims left out, each with why; and
+/// the document's body style, for paragraphs put in after a heading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Planned {
+    pub text: String,
+    pub anchors: Vec<(String, String)>,
+    pub left_out: Vec<String>,
+    pub body_style: Option<String>,
+}
+
+/// Plans putting a delivered answer (by its run) into the Working Document whose bookmarks are `taken`: its
+/// claims fit to write into a document, as a response is filled (S148), three a paragraph, each given a
+/// hidden bookmark numbered past the document's own and past any planned before. Each anchor is kept as
+/// pending, to be entered in the file's citation map when it is saved holding the bookmark.
+pub fn plan_insert_in(store: &ProjectStore, run: &str, taken: &[String]) -> Result<Planned> {
+    let answer = crate::work::answer_in(store, run)?.ok_or(AppError::AnswerGone)?;
+    let path = the_document(store)?;
+    let current = std::fs::read(&path).map_err(|_| AppError::DocumentGone(path.clone()))?;
+    let mut names: Vec<String> = taken.to_vec();
+    names.extend(pending_in(store)?.into_iter().map(|p| p.bookmark));
+    let (kept, left_out) = crate::work::supported_claims(&answer);
+    let plan = cc_office::plan_insert(&kept, &names, &answer.run);
+    for a in &plan.anchors {
+        let json = serde_json::to_string(a).map_err(|e| {
+            AppError::Work(cc_catalogue::Entry::new(
+                "app/anchor-not-kept",
+                format!("The answer's anchors could not be kept ({e})."),
+                "Try again.",
+            ))
+        })?;
+        store.db().exec(
+            "INSERT INTO pending_anchor (bookmark, anchor) VALUES (?1, ?2)
+             ON CONFLICT (bookmark) DO UPDATE SET anchor = excluded.anchor, planned_at = datetime('now')",
+            &[Val::from(a.bookmark.clone()), Val::from(json)],
+        )?;
+    }
+    Ok(Planned {
+        text: plan.text,
+        anchors: plan
+            .anchors
+            .into_iter()
+            .map(|a| (a.bookmark, a.text))
+            .collect(),
+        left_out,
+        body_style: cc_office::body_style(&current),
+    })
+}
+
+/// The anchors planned since the editor opened the Working Document.
+fn pending_in(store: &ProjectStore) -> Result<Vec<cc_office::NewAnchor>> {
+    store.migrate(crate::MIGRATIONS)?;
+    let rows = store
+        .db()
+        .rows("SELECT anchor FROM pending_anchor ORDER BY bookmark", &[])?;
+    Ok(rows
+        .iter()
+        .filter_map(|r| r.text(0).ok())
+        .filter_map(|t| serde_json::from_str(t).ok())
+        .collect())
+}
+
+/// Forgets the anchors planned before: the editor opened the file again, whose map holds those it saved.
+pub fn forget_pending_in(store: &ProjectStore) -> Result<()> {
+    store.migrate(crate::MIGRATIONS)?;
+    store.db().exec("DELETE FROM pending_anchor", &[])?;
+    Ok(())
 }
 
 /// When a file was last changed, as the start screen says it: "today", or "3 Nov 2026".

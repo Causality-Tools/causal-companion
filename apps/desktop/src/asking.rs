@@ -157,6 +157,7 @@ pub fn answer_view(
         )
     };
     AnswerView {
+        run: r.run.clone(),
         claims: r
             .claims
             .into_iter()

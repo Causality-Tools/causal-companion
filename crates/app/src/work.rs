@@ -1205,6 +1205,12 @@ impl App {
         Ok(Asked { outcome, answer })
     }
 
+    /// A delivered answer of the project, by its run.
+    pub fn answer_by_run(&self, project: &ProjectEntry, run: &str) -> Result<Option<AnswerReport>> {
+        let store = self.open_project(&project.id)?;
+        answer_in(&store, run)
+    }
+
     /// The project's last delivered answer, if any.
     pub fn last_answer(&self, project: &ProjectEntry) -> Result<Option<AnswerReport>> {
         let store = self.open_project(&project.id)?;
@@ -2105,7 +2111,20 @@ pub(crate) fn resolve(
     Ok(out)
 }
 
-fn save_last_answer(store: &ProjectStore, report: &AnswerReport) -> Result<()> {
+/// A delivered answer kept in the project's store, by its run (S166).
+pub(crate) fn answer_in(store: &ProjectStore, run: &str) -> Result<Option<AnswerReport>> {
+    store.migrate(crate::MIGRATIONS)?;
+    let rows = store.db().rows(
+        "SELECT answer FROM answer WHERE run = ?1",
+        &[Val::from(run.to_string())],
+    )?;
+    Ok(rows
+        .first()
+        .and_then(|r| r.text(0).ok())
+        .and_then(|t| serde_json::from_str(t).ok()))
+}
+
+pub(crate) fn save_last_answer(store: &ProjectStore, report: &AnswerReport) -> Result<()> {
     let json = serde_json::to_string(report).map_err(|e| {
         AppError::Work(Entry::new(
             "app/answer-not-saved",
@@ -2116,6 +2135,16 @@ fn save_last_answer(store: &ProjectStore, report: &AnswerReport) -> Result<()> {
     store.db().exec(
         "INSERT INTO last_answer (id, run, answer, saved_at) VALUES (1, ?1, ?2, ?3)
          ON CONFLICT(id) DO UPDATE SET run = excluded.run, answer = excluded.answer, saved_at = excluded.saved_at",
+        &[
+            Val::from(report.run.clone()),
+            Val::from(json.clone()),
+            Val::Int(i64::try_from(now_secs()).unwrap_or(0)),
+        ],
+    )?;
+    // Kept by its run too, so it can be put into the Working Document later in the thread (S166).
+    store.db().exec(
+        "INSERT INTO answer (run, answer, saved_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(run) DO UPDATE SET answer = excluded.answer, saved_at = excluded.saved_at",
         &[
             Val::from(report.run.clone()),
             Val::from(json),

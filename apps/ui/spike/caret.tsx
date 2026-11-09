@@ -13,6 +13,8 @@ import "@docx-editor.dev/core/styles/editor.css";
 import "@docx-editor.dev/react/styles.css";
 
 import { note } from "./probe";
+import { insertAnswer, sectionAt, bookmarkNames, type InsertEngine } from "../src/views/insertAnswer";
+import { ClaimsMargin } from "../src/views/ClaimsMargin";
 
 async function ipcFetch(input: RequestInfo | URL): Promise<Response> {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -667,6 +669,88 @@ const ALL: Probe[] = [
         return { n, len: text.length, whole: (ed.findMatches(text, { matchCase: true }) ?? []).length };
       });
       log.run("each claim found by its whole text", () => found);
+    },
+  },
+  {
+    // S166: the window's own insertion code (views/insertAnswer.ts) on the real engine, in each of its ways.
+    name: "app-insert",
+    file: 0,
+    run: async (log) => {
+      const ed = log.ed as Any as InsertEngine;
+      const plan = {
+        text: "Claim alpha stands. Claim beta stands.\nClaim gamma again.",
+        anchors: [
+          { name: "_cc_1", text: "Claim alpha stands." },
+          { name: "_cc_2", text: "Claim beta stands." },
+          { name: "_cc_3", text: "Claim gamma again." },
+        ],
+        leftOut: [],
+        bodyStyle: "Normal",
+      };
+      const before = log.paragraphs().map((p) => p.text).join("\n");
+      log.caretAt("caret at end of the Normal paragraph", NORMAL, "end");
+      log.run("not placed", () => insertAnswer(ed, plan, "cursor", false));
+      log.run("insert at the cursor", () => insertAnswer(ed, plan, "cursor", true));
+      log.state("after insert at the cursor");
+      log.run("bookmark names", () => bookmarkNames(ed));
+      log.exec("one undo", { type: "undo" });
+      log.run("back as before", () => log.paragraphs().map((p) => p.text).join("\n") === before && bookmarkNames(ed).length === 0);
+      log.caretAt("caret at end of the heading Hosting", "Hosting", "end");
+      log.run("insert in a heading", () => insertAnswer(ed, plan, "cursor", true));
+      log.state("after insert in a heading");
+      log.exec("one undo", { type: "undo" });
+      log.caretAt("caret in Backups", "Backups are kept", "start");
+      log.run("the section under the cursor", () => { const s = sectionAt(ed); return s && { heading: s.heading, body: s.body.map((p) => p.text) }; });
+      log.run("replace the section", () => insertAnswer(ed, plan, "section", true));
+      log.state("after replacing the section");
+      log.exec("one undo", { type: "undo" });
+      log.run("back as before", () => log.paragraphs().map((p) => p.text).join("\n") === before && bookmarkNames(ed).length === 0);
+    },
+  },
+  {
+    // S166: the margin component beside the real pages: each claim found, marked and placed by its painted text.
+    name: "app-margin",
+    file: 1,
+    run: async (log) => {
+      const ed = log.ed as Any;
+      const claims = [1, 2, 3].map((n) => {
+        ed.exec({ type: "goToBookmark", name: `_cc_${n}` });
+        return { key: `_cc_${n}`, text: ed.query({ type: "selectedText" }) as string, state: "standing", sources: [] };
+      });
+      ed.exec({ type: "setSelection", anchor: { paraId: log.paragraphs()[0].paraId } });
+      const host = document.createElement("div");
+      host.style.cssText = "position:fixed;right:0;top:0;width:220px;height:100vh;overflow:hidden";
+      document.body.append(host);
+      const root = createRoot(host);
+      const page = document.querySelector(".probe-editor") as HTMLElement;
+      root.render(<ClaimsMargin engine={ed} claims={claims} tick={0} page={page} />);
+      await wait(800);
+      log.run("cards placed beside their text", () => [...host.querySelectorAll(".margin-claim")].map((e) => ({ top: Math.round(parseFloat((e as HTMLElement).style.top)), text: (e.textContent ?? "").slice(0, 40) })));
+      log.run("cards not on screen", () => host.querySelectorAll(".margin-rest li").length);
+      log.run("painted marks", () => document.querySelectorAll(".cc-claim").length);
+      log.run("hits by hand", () => [...document.querySelectorAll(".cc-claim")].slice(0, 4).map((m) => { const r = m.getBoundingClientRect(); return { r: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)], in: page.contains(m), hits: ed.getHighlightsAt(r.x + r.width / 2, r.y + r.height / 2).map((h: Any) => `${h.name}#${h.index}`) }; }));
+      log.run("margin html", () => host.innerHTML.slice(0, 600));
+      root.unmount();
+      host.remove();
+    },
+  },
+  {
+    name: "ids",
+    file: 0,
+    run: async (log) => {
+      const ed = log.ed as Any;
+      log.run("paragraphs blockIds", () => log.paragraphs().slice(0, 9).map((p: Any) => `${p.paraId} ${p.blockId} ${p.text.slice(0, 16)}`));
+      log.run("outline blockIds", () => ed.getOutline().map((h: Any) => `${h.blockId} ${h.text}`));
+      log.run("match blockId", () => ed.findMatches("Backups are kept")[0]?.blockId);
+      log.caretAt("caret at end of the Normal paragraph", NORMAL, "end");
+      log.exec("paste", { type: "paste", text: "X one.\nX two." });
+      log.run("paragraphs after", () => log.paragraphs().slice(0, 6).map((p: Any) => `${p.paraId} ${p.blockId} ${p.text.slice(0, 40)}`));
+      log.run("matches after", () => [ed.findMatches("X one.")[0]?.blockId, ed.findMatches("X two.")[0]?.blockId]);
+      ed.setHighlights("cc-claims", [ed.findMatches("X two.")[0]], { className: "cc-claim" });
+      await wait(500);
+      const m = document.querySelector(".cc-claim") as HTMLElement | null;
+      const r = m?.getBoundingClientRect();
+      log.run("mark and hit", () => r && { r: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)], hits: ed.getHighlightsAt(r.x + r.width / 2, r.y + r.height / 2) });
     },
   },
 ];

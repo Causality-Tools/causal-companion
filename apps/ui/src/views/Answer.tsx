@@ -1,17 +1,38 @@
+import { useState } from "react";
 import type { AnswerView, CitationView } from "../bindings";
 import { citeName, citeNumber, firstNumbers } from "./citations";
 import { verdictWords } from "./StepList";
+
+/** Putting an answer into the Working Document (S166): the section under the cursor, and the putting in. */
+export type InsertInto = {
+  section: string | null;
+  put: (answer: AnswerView, mode: "cursor" | "section") => Promise<string>;
+};
 
 export type AnswerProps = {
   answer: AnswerView;
   onOpenCitation: (citation: CitationView) => void;
   onAskAgainInFull: () => void;
+  /** Present when a Working Document is open in the editor. */
+  insert?: InsertInto;
 };
 
 /** The delivery: each claim with its numbered sources, unbacked claims marked, caveats and the verdict. */
-export function Answer({ answer, onOpenCitation, onAskAgainInFull }: AnswerProps) {
+export function Answer({ answer, onOpenCitation, onAskAgainInFull, insert }: AnswerProps) {
   const first = firstNumbers(answer.claims);
   const { unsupported, verified } = answer.verification;
+  const [said, setSaid] = useState<string | null>(null);
+  const [putting, setPutting] = useState(false);
+  const put = (mode: "cursor" | "section") => {
+    if (!insert) return;
+    setPutting(true);
+    setSaid(null);
+    void insert
+      .put(answer, mode)
+      .then(setSaid)
+      .catch(() => setSaid("The answer could not be put in."))
+      .finally(() => setPutting(false));
+  };
   return (
     <section className="answer" aria-label="Answer">
       <p className="claims">
@@ -61,6 +82,23 @@ export function Answer({ answer, onOpenCitation, onAskAgainInFull }: AnswerProps
         <span aria-hidden="true">{verified ? "✓ " : "✗ "}</span>
         {verdictWords(answer.verification)}
       </p>
+      {insert ? (
+        <div className="put-in">
+          <button type="button" onClick={() => put("cursor")} disabled={putting}>
+            Insert at the cursor
+          </button>
+          {insert.section ? (
+            <button type="button" onClick={() => put("section")} disabled={putting}>
+              Replace {insert.section}
+            </button>
+          ) : null}
+          {said ? (
+            <p role="status" className="put-in-said">
+              {said}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
     </section>
   );
 }

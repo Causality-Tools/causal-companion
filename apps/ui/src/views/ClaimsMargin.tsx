@@ -1,0 +1,169 @@
+import { useEffect, useRef, useState } from "react";
+import type { CitationView } from "../bindings";
+import { citeName } from "./citations";
+import { claimWords } from "./claimWords";
+
+/** One claim of the document, as the margin shows it: its words, its state and its sources. */
+export type MarginClaim = { key: string; text: string | null; state: string; sources: CitationView[] };
+
+type Range = { blockId: string; start: number; length: number };
+/** The editor's highlight calls the margin uses (spike S173): each claim's text marked and found again. */
+export type Highlighter = {
+  findMatches: (query: string, options?: { matchCase?: boolean }) => readonly Range[];
+  setHighlights?: (
+    name: string,
+    ranges: readonly (Range & { expectedText?: string })[],
+    options?: { className?: string; color?: string },
+  ) => unknown;
+  clearHighlights?: (name?: string) => void;
+  getHighlightsAt?: (x: number, y: number) => readonly { name: string; index: number }[];
+};
+
+const SET = "cc-claims";
+/** How tall a claim's card is taken to be, so cards beside close claims do not overlap. */
+const CARD = 64;
+
+/**
+ * The document's claims in its margin, beside their text (S166): each standing, "edited by you; check the
+ * source" or no longer tracked, with its sources, which open over the Companion pane. Each claim's text
+ * carries a highlight the editor paints, and moves with its text; a claim whose text the person changes
+ * stops matching at once, and shows as edited before the save. Claims not painted on screen are listed
+ * below the others.
+ */
+export function ClaimsMargin({
+  engine,
+  claims,
+  tick,
+  page,
+  onOpenCitation,
+}: {
+  engine: Highlighter | null;
+  claims: MarginClaim[];
+  /** Rises with each change to the document, so the claims are found again. */
+  tick: number;
+  /** The element the pages are drawn in, whose painted marks place the cards. */
+  page: HTMLElement | null;
+  onOpenCitation?: (c: CitationView) => void;
+}) {
+  const margin = useRef<HTMLElement>(null);
+  const [edited, setEdited] = useState<Set<number>>(new Set());
+  const [tops, setTops] = useState<Map<number, number>>(new Map());
+  const owners = useRef<number[]>([]);
+
+  // Mark each claim's text, and note those whose words the document no longer holds.
+  useEffect(() => {
+    if (!engine) return;
+    const ranges: (Range & { expectedText: string })[] = [];
+    const owner: number[] = [];
+    const missing = new Set<number>();
+    claims.forEach((c, i) => {
+      if (!c.text || c.state === "gone") return;
+      const m = engine.findMatches(c.text, { matchCase: true })[0];
+      if (!m) {
+        missing.add(i);
+        return;
+      }
+      ranges.push({ blockId: m.blockId, start: m.start, length: m.length, expectedText: c.text });
+      owner.push(i);
+    });
+    owners.current = owner;
+    setEdited(missing);
+    try {
+      engine.setHighlights?.(SET, ranges, { className: "cc-claim", color: "rgba(64, 120, 220, 0.12)" });
+    } catch {
+      // A highlight the editor refuses leaves the claims listed below, unplaced.
+    }
+  }, [engine, claims, tick]);
+  useEffect(() => () => engine?.clearHighlights?.(SET), [engine]);
+
+  // Place each card beside the first painted mark of its claim, again as the pages scroll.
+  useEffect(() => {
+    if (!engine || !page) return;
+    let frame = 0;
+    const place = () => {
+      const box = margin.current?.getBoundingClientRect();
+      if (!box) return;
+      const found = new Map<number, number>();
+      for (const mark of page.querySelectorAll(".cc-claim")) {
+        const r = mark.getBoundingClientRect();
+        const hit = engine.getHighlightsAt?.(r.x + r.width / 2, r.y + r.height / 2).find((h) => h.name === SET);
+        const claim = hit ? owners.current[hit.index] : undefined;
+        if (claim === undefined) continue;
+        const top = r.top - box.top;
+        if (!found.has(claim) || top < found.get(claim)!) found.set(claim, top);
+      }
+      setTops(found);
+    };
+    // A timer, not an animation frame: WebKit holds frames back while the window is covered.
+    const soon = () => {
+      window.clearTimeout(frame);
+      frame = window.setTimeout(place, 50);
+    };
+    soon();
+    page.addEventListener("scroll", soon, true);
+    window.addEventListener("resize", soon);
+    // The editor paints the marks after it lays out, and paints pages as they come into view.
+    const painted = typeof MutationObserver === "undefined" ? null : new MutationObserver(soon);
+    painted?.observe(page, { childList: true, subtree: true });
+    return () => {
+      window.clearTimeout(frame);
+      painted?.disconnect();
+      page.removeEventListener("scroll", soon, true);
+      window.removeEventListener("resize", soon);
+    };
+  }, [engine, page, claims, tick]);
+
+  const stateOf = (i: number) => (edited.has(i) && claims[i]!.state === "standing" ? "edited" : claims[i]!.state);
+  const placed = [...tops.entries()].sort((a, b) => a[1] - b[1]);
+  let floor = -Infinity;
+  const at = new Map<number, number>();
+  for (const [i, top] of placed) {
+    const y = Math.max(top, floor);
+    at.set(i, y);
+    floor = y + CARD;
+  }
+  // Beside its text a card needs only the claim's state and sources; listed below, its words too.
+  const card = (c: MarginClaim, i: number, beside: boolean) => (
+    <>
+      <span className="claim-state">{claimWords(stateOf(i))}</span>
+      {c.text && !beside ? <span className="claim-text">{c.text}</span> : null}
+      {c.sources.length > 0 ? (
+        <span className="claim-sources">
+          {c.sources.map((s, j) => (
+            <button
+              key={j}
+              type="button"
+              className="cite"
+              disabled={!s.doc}
+              title={s.doc ? undefined : "This source is not in this project's documents."}
+              onClick={() => onOpenCitation?.(s)}
+            >
+              {citeName(s)}
+            </button>
+          ))}
+        </span>
+      ) : null}
+    </>
+  );
+  return (
+    <aside className="word-claims" aria-label="Claims" ref={margin}>
+      {claims.length === 0 ? <p className="empty">No claim of the app's is anchored in this document.</p> : null}
+      {placed.map(([i]) => (
+        <div key={claims[i]!.key} className={`margin-claim claim-${stateOf(i)}`} style={{ top: at.get(i) }} title={claims[i]!.text ?? undefined}>
+          {card(claims[i]!, i, true)}
+        </div>
+      ))}
+      {claims.some((_, i) => !tops.has(i)) ? (
+        <ol className="margin-rest" aria-label="Claims not on screen">
+          {claims.map((c, i) =>
+            tops.has(i) ? null : (
+              <li key={c.key} className={`claim-${stateOf(i)}`}>
+                {card(c, i, false)}
+              </li>
+            ),
+          )}
+        </ol>
+      ) : null}
+    </aside>
+  );
+}

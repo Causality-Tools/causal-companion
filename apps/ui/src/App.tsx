@@ -30,6 +30,7 @@ import { StatusBar } from "./views/StatusBar";
 import { Toolbar, type DocState } from "./views/Toolbar";
 import { WorkingFiles } from "./views/WorkingFiles";
 import type { WorkingEditorHandle, WorkingEditorState } from "./views/WorkingEditor";
+import type { InsertInto } from "./views/Answer";
 
 // The window draws what the core hands it and holds view state only (ADR 0044).
 
@@ -229,6 +230,33 @@ export function App() {
 
   const docState: DocState = working ? { name: doc?.name ?? working.name, unsaved: doc?.unsaved ?? false } : null;
   const showEditor = working && centre === "document" && !cannotOpen;
+  // An answer put into the Working Document at the cursor, or over the section under it (S166): the core plans
+  // it, the editor puts it in with each claim anchored, and the Companion pane says what happened.
+  const insert: InsertInto | undefined = showEditor
+    ? {
+        section: doc?.section ?? null,
+        put: async (answer, mode) => {
+          const ed = editor.current;
+          if (!ed) return "Open the Working Document first.";
+          if (!ed.placed()) return "Click in the document first.";
+          if (!answer.run) return "This answer can't be put in: ask the question again.";
+          const r = await commands.planAnswerInsert(current.id, answer.run, ed.bookmarkNames());
+          if (r.status !== "ok") return `${r.error.message} ${r.error.nextStep}`;
+          const sources = Object.fromEntries(
+            r.data.anchors.map((a) => [
+              a.name,
+              answer.claims.find((c) => c.text.trim().replace(/\s*\n\s*/g, " ") === a.text)?.citations ?? [],
+            ]),
+          );
+          const out = ed.insertAnswer(r.data, mode, sources);
+          if (!out.ok) return out.words;
+          const where = mode === "cursor" ? "at the cursor" : `in place of ${doc?.section ?? "the section"}`;
+          const claims = out.anchored === 1 ? "1 claim" : `${out.anchored} claims`;
+          const left = r.data.leftOut.length > 0 ? ` Left out: ${r.data.leftOut.join("; ")}.` : "";
+          return `Put in ${where}: ${claims}, each anchored to its sources. Save to keep it.${left}`;
+        },
+      }
+    : undefined;
   return (
     <div className="window" data-theme={dark ? "dark" : "light"}>
       <Toolbar
@@ -313,6 +341,7 @@ export function App() {
                   dark={dark}
                   onState={onEditorState}
                   onCannotOpen={onCannotOpen}
+                  onOpenCitation={(c) => setOver({ citation: c, file: false })}
                 />
               </Suspense>
             ) : (
@@ -373,6 +402,7 @@ export function App() {
                   lastQuestion={questions[current.id] ?? null}
                   onAsked={(q) => setQuestions((qs) => ({ ...qs, [current.id]: q }))}
                   onOpenCitation={(c) => setOver({ citation: c, file: false })}
+                  insert={insert}
                 />
               </div>
             </PaneBoundary>

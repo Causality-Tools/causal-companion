@@ -3,6 +3,7 @@ import { Channel, commands, type CitationView, type Failure, type TurnFrame } fr
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 import { Thread, type TurnView } from "./Thread";
+import type { InsertInto } from "./Answer";
 
 export type ProjectChatProps = {
   project: string;
@@ -11,10 +12,12 @@ export type ProjectChatProps = {
   lastQuestion: string | null;
   onAsked: (question: string) => void;
   onOpenCitation: (citation: CitationView) => void;
+  /** Putting an answer into the Working Document, when one is open in the editor (S166). */
+  insert?: InsertInto;
 };
 
 /** The selected project's chat: the last answer reopened, then each question asked, streamed and delivered. */
-export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitation }: ProjectChatProps) {
+export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitation, insert }: ProjectChatProps) {
   const [turns, setTurns] = useState<TurnView[]>([]);
   const [question, setQuestion] = useState("");
   const [running, setRunning] = useState(false);
@@ -75,6 +78,7 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
         onAskAgainInFull={ignore}
         onApprove={ignore}
         onDeny={ignore}
+        insert={insert}
       />
       <form className="ask" aria-label="Ask" onSubmit={ask}>
         <textarea

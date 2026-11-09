@@ -145,6 +145,32 @@ pub struct ClaimStateView {
     /// `standing`, `edited` or `gone`.
     pub state: String,
     pub text: Option<String>,
+    /// The hidden bookmark that holds it in the document (S166), for the margin to find its text.
+    #[serde(default)]
+    pub bookmark: String,
+    /// The spans it stands on, each opening over the Companion pane at its passage (S166).
+    #[serde(default)]
+    pub sources: Vec<CitationView>,
+}
+
+/// An answer planned for the Working Document at the cursor (S166): the text the editor puts in, a line a
+/// paragraph; each claim's hidden bookmark and its words, in order; the claims left out, each with why;
+/// and the document's body style, which paragraphs put in after a heading take.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerInsertView {
+    pub text: String,
+    pub anchors: Vec<PlannedAnchorView>,
+    pub left_out: Vec<String>,
+    pub body_style: Option<String>,
+}
+
+/// One claim of an answer planned for the document, and the hidden bookmark it goes in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PlannedAnchorView {
+    pub name: String,
+    pub text: String,
 }
 
 /// A new version the editor saved (S090): where it was written, and its claims read again.
@@ -677,6 +703,9 @@ pub struct ClaimView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AnswerView {
+    /// The run that answered it: what putting it into the Working Document names (S166).
+    #[serde(default)]
+    pub run: String,
     pub claims: Vec<ClaimView>,
     pub caveats: Vec<String>,
     pub verification: VerificationView,

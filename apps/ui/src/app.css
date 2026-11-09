@@ -276,6 +276,19 @@ button { font: inherit; color: inherit; }
 .save-state { color: var(--muted); }
 .working-editor { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .working-editor .word-body { flex: 1; min-height: 0; }
+/* The claims in the margin, beside their text (S166) */
+.working-editor .word-body { display: flex; }
+.working-editor .word-page { flex: 1; min-width: 0; }
+.working-editor .word-claims { position: relative; width: 220px; flex: none; overflow: hidden; border-left: 1px solid var(--line); background: var(--panel); font-size: 12px; }
+.working-editor .word-claims .empty { padding: 12px; }
+.margin-claim { position: absolute; left: 8px; right: 8px; display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-left: 3px solid var(--accent); border-radius: 4px; background: var(--bg, var(--panel)); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08); }
+.margin-claim.claim-edited, .margin-rest .claim-edited { border-left-color: #b54708; }
+.margin-claim.claim-gone, .margin-rest .claim-gone { border-left-color: var(--muted); }
+.margin-rest { list-style: none; margin: 0; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+.margin-rest li { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-left: 3px solid var(--accent); }
+.claim-sources { display: flex; flex-wrap: wrap; gap: 4px; }
+.put-in { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.put-in-said { flex-basis: 100%; margin: 0; font-size: 13px; color: var(--muted); }
 .no-document { display: flex; flex-direction: column; gap: 12px; max-width: 640px; }
 .create-document label { display: flex; flex-direction: column; gap: 6px; }
 .primary { background: var(--accent) !important; color: #fff !important; border-color: var(--accent) !important; font-weight: 600; }

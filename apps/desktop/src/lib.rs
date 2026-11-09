@@ -446,6 +446,18 @@ async fn save_working_document(
     commands::save_working_document(&core, project, bytes, stamp, keep).await
 }
 
+/// Plans putting a delivered answer into the Working Document at the cursor (S166).
+#[tauri::command]
+#[specta::specta]
+async fn plan_answer_insert(
+    project: String,
+    run: String,
+    taken: Vec<String>,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::AnswerInsertView, Failure> {
+    commands::plan_answer_insert(&core, project, run, taken).await
+}
+
 /// Opens the Working Document in Word.
 #[tauri::command]
 #[specta::specta]
@@ -1105,6 +1117,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             open_working_document,
             working_document_stamp,
             save_working_document,
+            plan_answer_insert,
             open_working_in_word,
             set_unsaved,
             ask_unsaved,

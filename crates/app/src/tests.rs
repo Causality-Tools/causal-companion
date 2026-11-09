@@ -2573,3 +2573,112 @@ fn each_citation_names_its_cell_or_page() {
         .collect();
     assert_eq!(places, [Some("'Cost model'!C5"), None]);
 }
+
+// ---- S166 an answer put into the Working Document at the cursor ----
+
+/// The editor's bytes after the person put `text` in under the hidden bookmark `name`.
+fn put_in_by_the_editor(docx: &[u8], name: &str, text: &str) -> Vec<u8> {
+    use std::io::{Read, Write};
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(docx)).expect("a zip");
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i).expect("an entry");
+        let entry = f.name().expect("a name").into_owned();
+        let mut body = Vec::new();
+        f.read_to_end(&mut body).expect("reads");
+        if entry == "word/document.xml" {
+            let x = String::from_utf8(body).expect("text");
+            let at = x.find("<w:body>").expect("a body") + "<w:body>".len();
+            body = format!(
+                r#"{}<w:p><w:bookmarkStart w:id="91" w:name="{name}"/><w:r><w:t>{text}</w:t></w:r><w:bookmarkEnd w:id="91"/></w:p>{}"#,
+                &x[..at],
+                &x[at..]
+            )
+            .into_bytes();
+        }
+        out.start_file(entry.as_str(), zip::write::SimpleFileOptions::default())
+            .expect("starts");
+        out.write_all(&body).expect("writes");
+    }
+    out.finish().expect("finishes").into_inner()
+}
+
+#[test]
+fn an_answer_put_in_at_the_cursor_has_its_anchors_mapped_on_every_save_until_the_file_is_opened_again()
+ {
+    use crate::working::{create_in, forget_pending_in, open_in, plan_insert_in, save_in};
+    let t = TempDir::new("app-insert").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.new_project("Reply", &demo_in(&t, "reply"))
+        .expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    let store = app.open_project(&entry.id).expect("store");
+    store.migrate(crate::MIGRATIONS).expect("migrated");
+    create_in(&store, "Response", None).expect("a Working Document");
+    let mut first = two_claims();
+    first.claims[1].support = Some("its figure is 19".into());
+    crate::work::save_last_answer(&store, &first).expect("saved");
+    let mut second = two_claims();
+    second.run = "ask-2".into();
+    crate::work::save_last_answer(&store, &second).expect("saved");
+
+    // The earlier answer in the thread is planned by its run: the claim its sources do not state is left out.
+    let planned = plan_insert_in(&store, "ask-1", &["_cc_3".to_string()]).expect("planned");
+    assert_eq!(planned.text, "A is 15.");
+    assert_eq!(
+        planned.anchors,
+        [("_cc_4".to_string(), "A is 15.".to_string())]
+    );
+    assert_eq!(
+        planned.left_out,
+        ["not stated by its sources (its figure is 19): B is 17."]
+    );
+    assert_eq!(planned.body_style.as_deref(), Some("Normal"));
+    // Planned again, numbered past the anchors already planned.
+    let next = plan_insert_in(&store, "ask-2", &[]).expect("planned");
+    assert_eq!(
+        next.anchors
+            .iter()
+            .map(|(b, _)| b.as_str())
+            .collect::<Vec<_>>(),
+        ["_cc_5", "_cc_6"]
+    );
+    assert_eq!(next.text, "A is 15. B is 17.");
+
+    // The editor saves with the first anchor in the document: it is mapped, standing on its evidence.
+    let opened = open_in(&store).expect("opens");
+    let editors = put_in_by_the_editor(&opened.bytes, "_cc_4", "A is 15.");
+    let saved = save_in(&store, &editors, &opened.stamp, None).expect("saves");
+    assert_eq!(
+        cc_office::read_anchors(&saved.written).expect("a map"),
+        [cc_office::AnchorState::Standing {
+            id: "ask-1/_cc_4".into()
+        }]
+    );
+    // Saved again from the editor's copy, whose map does not hold it: mapped again.
+    let again = save_in(&store, &editors, &saved.stamp, None).expect("saves");
+    assert_eq!(
+        cc_office::read_anchors(&again.written)
+            .expect("a map")
+            .len(),
+        1
+    );
+    assert_eq!(
+        std::fs::read(open_in(&store).expect("opens").document.path).expect("read"),
+        again.written
+    );
+
+    // Opened again, the file's map holds it; what was planned before is forgotten.
+    forget_pending_in(&store).expect("forgot");
+    let fresh = plan_insert_in(&store, "ask-2", &[]).expect("planned");
+    assert_eq!(fresh.anchors[0].0, "_cc_1");
+
+    let gone = plan_insert_in(&store, "ask-9", &[]).expect_err("not kept");
+    assert_eq!(gone.entry().problem, "app/answer-gone");
+}

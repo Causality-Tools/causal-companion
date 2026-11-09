@@ -70,6 +70,16 @@ pub const MIGRATIONS: Migrations = (
         working::STEP,
         // The web pages saved into the Working Folder (S169).
         web::STEP,
+        // Every delivered answer by its run, so one in the thread can be put into the Working Document
+        // (S166); the last answer is kept as before.
+        "CREATE TABLE answer (
+            run TEXT PRIMARY KEY CHECK (length(trim(run)) > 0),
+            answer TEXT NOT NULL CHECK (json_valid(answer)),
+            saved_at INTEGER NOT NULL
+        );
+        INSERT INTO answer (run, answer, saved_at) SELECT run, answer, saved_at FROM last_answer;",
+        // Claims put into the Working Document, mapped on each save until the editor opens it again (S166).
+        working::PENDING_STEP,
     ],
 );
 
@@ -165,6 +175,8 @@ pub enum AppError {
     WebSavedBefore(String),
     #[error("the project {0} has no answer to draft from yet")]
     NoLastAnswer(String),
+    #[error("that answer is no longer kept")]
+    AnswerGone,
     #[error("the project {0} has nothing mapped yet")]
     NotMapped(String),
     #[error("there is no in-app model called {0}")]
@@ -439,6 +451,11 @@ impl Catalogued for AppError {
                 "app/draft-incomplete",
                 missing.clone(),
                 "Finish that step, then make the project; nothing has been made.",
+            ),
+            AppError::AnswerGone => Entry::new(
+                "app/answer-gone",
+                "That answer is no longer kept.".to_string(),
+                "Ask the question again, then put its answer in.",
             ),
             AppError::NoLastAnswer(name) => Entry::new(
                 "app/no-last-answer",

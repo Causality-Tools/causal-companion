@@ -52,7 +52,7 @@ pub struct Filled {
 }
 
 /// Claims a paragraph holds before the next starts.
-const CLAIMS_A_PARAGRAPH: usize = 3;
+pub(crate) const CLAIMS_A_PARAGRAPH: usize = 3;
 
 /// Fills a response document's slots and returns the new file; the original bytes are not touched.
 pub fn fill_slots(

@@ -3,10 +3,11 @@ import { DocxEditor, useFonts, type DocxEditorRef } from "@docx-editor.dev/react
 import { packagedFonts } from "@docx-editor.dev/fonts";
 import "@docx-editor.dev/core/styles/editor.css";
 import "@docx-editor.dev/react/styles.css";
-import { commands, events, type ClaimStateView, type Failure, type KeepView } from "../bindings";
+import { commands, events, type AnswerInsertView, type CitationView, type ClaimStateView, type Failure, type KeepView } from "../bindings";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
-import { claimWords } from "./claimWords";
+import { ClaimsMargin, type Highlighter, type MarginClaim } from "./ClaimsMargin";
+import { bookmarkNames, insertAnswer, sectionAt, type InsertEngine, type InsertOutcome } from "./insertAnswer";
 
 /** How often the window asks the core whether the file changed outside the app. */
 export const STAMP_EVERY_MS = 5000;
@@ -24,11 +25,23 @@ export type WorkingEditorHandle = {
   save: () => Promise<boolean>;
   /** Scrolls the editor to a heading of the outline. */
   scrollTo: (blockId: string) => void;
+  /** Whether the person has clicked or typed in the document since it opened (S166). */
+  placed: () => boolean;
+  /** The document's bookmarks now, unsaved ones included, for the core to number past. */
+  bookmarkNames: () => string[];
+  /** Puts a planned answer in at the cursor or over the section under it; `sources` by bookmark, for the margin. */
+  insertAnswer: (plan: AnswerInsertView, mode: "cursor" | "section", sources: Record<string, CitationView[]>) => InsertOutcome;
 };
 
 export type OutlineItem = { text: string; level: number; blockId: string };
 
-export type WorkingEditorState = { name: string; unsaved: boolean; outline: OutlineItem[] };
+export type WorkingEditorState = {
+  name: string;
+  unsaved: boolean;
+  outline: OutlineItem[];
+  /** The heading of the section the cursor is in, for Replace <section> (S166); null outside one. */
+  section: string | null;
+};
 
 type Opened = { name: string; bytes: Uint8Array; stamp: string; claims: ClaimStateView[] };
 
@@ -39,6 +52,8 @@ type Props = {
   onState?: (s: WorkingEditorState) => void;
   /** The Working Document could not be opened (gone, damaged): the centre says so, with Choose another. */
   onCannotOpen?: (f: Failure) => void;
+  /** A claim's source, chosen in the margin, opens over the Companion pane (S166). */
+  onOpenCitation?: (c: CitationView) => void;
 };
 
 /**
@@ -49,7 +64,7 @@ type Props = {
  * the other kept as a copy. Closing the window or quitting with unsaved edits is asked about by the core, which
  * tells this view to save. Its name, its state and its outline go up to the toolbar and the project pane.
  */
-const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEditor({ project, dark = false, onState, onCannotOpen }, handle) {
+const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEditor({ project, dark = false, onState, onCannotOpen, onOpenCitation }, handle) {
   const ref = useRef<DocxEditorRef>(null);
   const fonts = useFonts(useMemo(() => packagedFonts({ fetcher: bundledFont as typeof fetch }), []));
   const [doc, setDoc] = useState<Opened | null>(null);
@@ -60,15 +75,35 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
   // Bumped each time the file is read from disk, so the editor loads it afresh; a save keeps the editor.
   const [loads, setLoads] = useState(0);
   const [outline, setOutline] = useState<OutlineItem[]>([]);
+  const [section, setSection] = useState<string | null>(null);
+  // Claims put in since the file was opened or saved: shown in the margin until the core reads them back.
+  const [inserted, setInserted] = useState<MarginClaim[]>([]);
+  // Rises with each change, so the margin finds its claims again.
+  const [tick, setTick] = useState(0);
+  const placed = useRef(false);
+  const [page, setPage] = useState<HTMLDivElement | null>(null);
   // The latest values, for the timer and the events, which outlive a render.
   const live = useRef({ doc, unsaved });
   live.current = { doc, unsaved };
 
   // The editor, as it said it was ready: its outline is read from it after each change.
-  const engine = useRef<{
-    getOutline?: () => readonly { text: string; level: number; blockId: string }[];
-    scrollToBlock?: (id: string, o?: object) => boolean;
-  } | null>(null);
+  type Engine = Partial<InsertEngine> &
+    Highlighter & {
+      scrollToBlock?: (id: string, o?: object) => boolean;
+      on?: (event: string, handler: () => void) => () => void;
+    };
+  const engine = useRef<Engine | null>(null);
+  const [ready, setReady] = useState<Engine | null>(null);
+  const stopSelection = useRef<(() => void) | null>(null);
+  const readSection = () => {
+    const e = engine.current;
+    if (!e?.query || !e.snapshot || !e.getOutline) return setSection(null);
+    try {
+      setSection(sectionAt(e as InsertEngine)?.heading ?? null);
+    } catch {
+      setSection(null);
+    }
+  };
   const readOutline = () => {
     const items = (engine.current ?? ref.current?.getEditor?.())?.getOutline?.() ?? [];
     setOutline(items.map((h) => ({ text: h.text, level: h.level, blockId: h.blockId })));
@@ -84,6 +119,8 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
             return setFailure(r.error);
           }
           setDoc({ name: r.data.name, bytes: new Uint8Array(r.data.bytes), stamp: r.data.stamp, claims: r.data.claims });
+          setInserted([]);
+          placed.current = false;
           setLoads((n) => n + 1);
           setUnsaved(false);
           setChangedOutside(false);
@@ -100,10 +137,11 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
   }, [open]);
 
   useEffect(() => {
-    if (doc) onState?.({ name: doc.name, unsaved, outline });
+    if (doc) onState?.({ name: doc.name, unsaved, outline, section });
     void commands.setUnsaved(doc && unsaved ? doc.name : null).catch(() => undefined);
-  }, [doc, unsaved, outline, onState]);
+  }, [doc, unsaved, outline, section, onState]);
   useEffect(() => () => void commands.setUnsaved(null).catch(() => undefined), []);
+  useEffect(() => () => stopSelection.current?.(), []);
 
   const save = useCallback(
     async (keep: KeepView | null = null): Promise<boolean> => {
@@ -124,6 +162,8 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
         return true;
       }
       setDoc({ ...current, stamp: r.data.stamp, claims: r.data.claims });
+      // The core read the claims put in back from the saved file, with their sources.
+      setInserted((ins) => ins.filter((c) => !r.data.claims.some((k) => k.bookmark === c.key)));
       setUnsaved(false);
       setChangedOutside(false);
       setNote(r.data.kept ? `Saved. The file as it was changed is kept as ${r.data.kept}.` : null);
@@ -138,6 +178,22 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
       save: () => save(),
       scrollTo: (blockId: string) => {
         (engine.current ?? ref.current?.getEditor?.())?.scrollToBlock?.(blockId, { block: "start" });
+      },
+      placed: () => placed.current,
+      bookmarkNames: () => {
+        const e = engine.current;
+        return e?.query ? bookmarkNames(e as InsertEngine) : [];
+      },
+      insertAnswer: (plan, mode, sources) => {
+        const e = engine.current;
+        if (!e?.exec || !e.query || !e.beginHistoryGroup) return { ok: false, words: "The editor is not ready yet." };
+        const out = insertAnswer(e as InsertEngine, plan, mode, placed.current);
+        if (out.ok)
+          setInserted((ins) => [
+            ...ins,
+            ...plan.anchors.map((a) => ({ key: a.name, text: a.text, state: "standing", sources: sources[a.name] ?? [] })),
+          ]);
+        return out;
       },
     }),
     [save],
@@ -216,7 +272,12 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
       {failure ? <FailureNotice failure={failure} /> : null}
       {note ? <p className="saved">{note}</p> : null}
       <div className="word-body">
-        <div className="word-page">
+        <div
+          className="word-page"
+          ref={setPage}
+          onPointerDownCapture={() => (placed.current = true)}
+          onKeyDownCapture={() => (placed.current = true)}
+        >
           {doc === null ? (
             <p className="empty">{failure ? "" : "Opening the document…"}</p>
           ) : (
@@ -232,31 +293,31 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
               onSave={() => void save()}
               colorMode={dark ? "dark" : "light"}
               onReady={(ed) => {
-                engine.current = ed as typeof engine.current;
+                engine.current = ed as unknown as Engine;
+                setReady(engine.current);
+                stopSelection.current?.();
+                stopSelection.current = engine.current.on?.("selectionChange", readSection) ?? null;
                 readOutline();
+                readSection();
               }}
               onChange={(c) => {
                 if (!c.source) setUnsaved(true);
                 readOutline();
+                setTick((t) => t + 1);
               }}
             />
           )}
         </div>
-        <aside className="word-claims" aria-label="Claims">
-          <h3>Claims</h3>
-          {!doc || doc.claims.length === 0 ? (
-            <p className="empty">No claim of the app's is anchored in this document.</p>
-          ) : (
-            <ol>
-              {doc.claims.map((c) => (
-                <li key={c.id} className={`claim-${c.state}`}>
-                  <span className="claim-text">{c.text ?? c.id}</span>
-                  <span className="claim-state">{claimWords(c.state)}</span>
-                </li>
-              ))}
-            </ol>
-          )}
-        </aside>
+        <ClaimsMargin
+          engine={ready}
+          page={page}
+          tick={tick}
+          onOpenCitation={onOpenCitation}
+          claims={[
+            ...(doc?.claims ?? []).map((c) => ({ key: c.bookmark || c.id, text: c.text ?? null, state: c.state, sources: c.sources ?? [] })),
+            ...inserted.filter((c) => !(doc?.claims ?? []).some((k) => k.bookmark === c.key)),
+          ]}
+        />
       </div>
     </section>
   );

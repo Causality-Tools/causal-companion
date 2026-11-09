@@ -40,3 +40,4 @@ cc-egress = { path = "../egress", features = ["test-support"] }
 cc-keychain = { path = "../keychain", features = ["mock"] }
 cc-store = { path = "../store", features = ["test-support"] }
 tokio = { workspace = true, features = ["rt", "macros"] }
+zip.workspace = true

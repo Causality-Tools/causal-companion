@@ -84,6 +84,7 @@ type Asked = { status: "ok"; data: AskResult_Serialize } | { status: "error"; er
 const demo: ProjectSummary_Serialize = { id: "p1", name: "Demo", folder: "/Users/someone/demo-folder", documents: 13, mapped: true, private: false };
 const question = "What led to the delay, and who decided it?";
 const answer: AnswerView_Serialize = {
+  run: "ask-1",
   claims: [
     {
       text: "Cover for the loaned works was not confirmed in time.",

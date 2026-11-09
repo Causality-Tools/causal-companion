@@ -28,6 +28,8 @@ pub(crate) struct Mapped {
     /// The claim's length in characters (decks only, where the claim is found inside its shape).
     pub(crate) length: Option<u64>,
     pub(crate) text_hash: String,
+    /// The spans the claim stands on, as the map lists them (S166's margin opens them).
+    pub(crate) evidence: Vec<crate::EvidenceRef>,
 }
 
 /// Reads the anchors of a `.docx` written by [`crate::write_docx`] and reports each one as standing
@@ -46,6 +48,10 @@ pub fn read_anchors(docx: &[u8]) -> Result<Vec<AnchorState>, OfficeError> {
 pub struct AnchoredClaim {
     pub state: AnchorState,
     pub text: Option<String>,
+    /// Where the claim is: its bookmark's name in Word.
+    pub bookmark: String,
+    /// The spans it stands on, as the map lists them.
+    pub evidence: Vec<crate::EvidenceRef>,
 }
 
 /// [`read_anchors`], with each claim's text as the file now has it (S095 scores a response by it).
@@ -69,7 +75,12 @@ pub fn read_anchored_claims(docx: &[u8]) -> Result<Vec<AnchoredClaim>, OfficeErr
                 // vouched for.
                 Some(_) => AnchorState::Edited { id: m.id },
             };
-            AnchoredClaim { state, text }
+            AnchoredClaim {
+                state,
+                text,
+                bookmark: m.place,
+                evidence: m.evidence,
+            }
         })
         .collect())
 }
@@ -194,7 +205,19 @@ fn parse_map(text: &str) -> Result<Option<Vec<Mapped>>, ()> {
                             place: get("bookmark").or_else(|_| get("shape"))?,
                             length: a.get("length").and_then(|l| l.parse().ok()),
                             text_hash: get("text-hash")?,
+                            evidence: Vec::new(),
                         });
+                    }
+                    Some(_) if ns && local == "evidence" => {
+                        let a = attributes(&e)?;
+                        if let Some(last) = mapped.last_mut() {
+                            last.evidence.push(crate::EvidenceRef {
+                                doc: a.get("doc").cloned().unwrap_or_default(),
+                                start: a.get("start").and_then(|s| s.parse().ok()).unwrap_or(0),
+                                end: a.get("end").and_then(|s| s.parse().ok()).unwrap_or(0),
+                                snippet_hash: a.get("snippet-hash").cloned().unwrap_or_default(),
+                            });
+                        }
                     }
                     Some(_) => {}
                 }
