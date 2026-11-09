@@ -2038,6 +2038,73 @@ async fn each_document_is_summarised_after_extraction_and_not_again_while_unchan
     );
 }
 
+/// S124: documents' summaries are written side by side, up to the host's measured slots.
+#[tokio::test(flavor = "current_thread")]
+async fn summaries_are_written_side_by_side_up_to_the_hosts_slots() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let t = TempDir::new("app-summary-slots").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    app.new_project("Demo", &demo_folder()).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let summary = r#"{"sentences":[{"text":"It is part of the demo.","quote":"the"}]}"#;
+    let folder = r#"{"sentences":[{"text":"The demo tells one story.","rests_on":["S1"]}]}"#;
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    for _ in 0..DEMO_DOCS {
+        stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
+    }
+    for _ in 0..DEMO_DOCS {
+        stub.script_chat(ChatScript::answer(summary));
+    }
+    stub.script_chat(ChatScript::answer(folder));
+    app.extract(&entry, &routes, |_| {}).await.expect("first");
+    // Only the summaries are left to write, on a host measured for three calls at once.
+    app.open_project(&entry.id)
+        .expect("store")
+        .db()
+        .exec("DELETE FROM doc_summary", &[])
+        .expect("cleared");
+    app.cache().clear(None).expect("no reply kept");
+    app.cache()
+        .clear(Some(&entry.id))
+        .expect("none kept for it");
+    app.person()
+        .db()
+        .exec(
+            "UPDATE model_measure SET abilities = json_set(abilities, '$.parallel_slots', 3)",
+            &[],
+        )
+        .expect("slots");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    for _ in 0..DEMO_DOCS {
+        stub.script_chat(ChatScript::answer(summary).delayed(60));
+    }
+    stub.script_chat(ChatScript::answer(folder));
+    stub.reset_max_in_flight();
+    let Extraction::Ran(ran) = app.extract(&entry, &routes, |_| {}).await.expect("again") else {
+        panic!("ran");
+    };
+    assert_eq!(ran.report.parts_done, 0, "nothing new to extract");
+    assert_eq!(ran.summaries.written, DEMO_DOCS);
+    assert_eq!(stub.max_in_flight(), 3, "three summaries at once");
+}
+
 // ---- S126 a question starts from every summary and what search finds ----
 
 #[tokio::test(flavor = "current_thread")]

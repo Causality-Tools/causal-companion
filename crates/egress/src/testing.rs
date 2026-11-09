@@ -336,6 +336,11 @@ impl StubServer {
         self.with_state(|s| s.max_in_flight)
     }
 
+    /// Counts the most chat answers at once afresh, from now.
+    pub fn reset_max_in_flight(&self) {
+        self.with_state(|s| s.max_in_flight = s.in_flight);
+    }
+
     /// Queues the next chat answer, for `/api/chat` or `/v1/chat/completions`.
     pub fn script_chat(&self, script: ChatScript) {
         self.with_state(|s| s.chats.push_back(script));
