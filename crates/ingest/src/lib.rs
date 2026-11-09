@@ -790,6 +790,20 @@ pub fn left_out(store: &ProjectStore) -> Result<BTreeSet<String>> {
         .collect()
 }
 
+/// The documents left out of the evidence, by id with their paths (S174).
+pub fn left_out_documents(store: &ProjectStore) -> Result<Vec<(String, String)>> {
+    store.migrate(MIGRATIONS)?;
+    store
+        .db()
+        .rows(
+            "SELECT id, path FROM document WHERE excluded_at IS NOT NULL ORDER BY path",
+            &[],
+        )?
+        .iter()
+        .map(|r| Ok((r.text(0)?.to_string(), r.text(1)?.to_string())))
+        .collect()
+}
+
 /// Whether the app reads files of this kind (their extension, lowercase).
 pub fn reads_kind(kind: &str) -> bool {
     parse::reads(kind)

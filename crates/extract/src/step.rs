@@ -143,6 +143,8 @@ pub struct ExtractReport {
     pub parts_cut: usize,
     /// What earlier readings wrote that the current ones replaced, taken back (S137).
     pub retracted: cc_graph::Retracted,
+    /// What documents left out of the evidence held up, taken out of the graph (S174).
+    pub left_out: LeftOut,
 }
 
 impl ExtractReport {
@@ -348,6 +350,80 @@ pub fn retract_missing(store: &ProjectStore) -> Result<cc_graph::Retracted, Extr
     for doc in cc_ingest::documents(store)? {
         if doc.state == cc_ingest::DocState::Missing {
             out.absorb(graph.retract_stale(&doc.id, &[])?);
+        }
+    }
+    Ok(out)
+}
+
+/// What leaving documents out of the evidence took from the graph (S174): the things and links that went,
+/// the documents they went with, and each document the graph could not be changed for, in plain words.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    pub retracted: cc_graph::Retracted,
+    pub documents: Vec<String>,
+    pub failed: Vec<String>,
+}
+
+impl LeftOut {
+    /// What went, in a sentence, when anything did.
+    pub fn words(&self) -> Option<String> {
+        if self.documents.is_empty() {
+            return None;
+        }
+        let r = &self.retracted;
+        let count =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        Some(format!(
+            "Left out of the evidence, {}: {} and {} went from the graph with {}.",
+            self.documents.join(", "),
+            count(r.nodes, "thing", "things"),
+            count(r.edges, "link", "links"),
+            if self.documents.len() == 1 {
+                "it"
+            } else {
+                "them"
+            }
+        ))
+    }
+}
+
+/// Takes out of the graph everything documents left out of the evidence held up (S174), such as the person's
+/// Working Document, and forgets the parts read from them, so one brought back is read and extracted again
+/// like a new file. A document the graph cannot be changed for stays left out of the index, and is said.
+pub fn retract_left_out(store: &ProjectStore) -> Result<LeftOut, ExtractError> {
+    store.migrate(MIGRATIONS)?;
+    let graph = Graph::new(store)?;
+    let mut out = LeftOut::default();
+    for (id, path) in cc_ingest::left_out_documents(store)? {
+        let held = !store
+            .db()
+            .rows(
+                "SELECT 1 FROM evidence WHERE doc_id = ?1
+                 UNION ALL SELECT 1 FROM extract_part WHERE doc_id = ?1 LIMIT 1",
+                &[id.as_str().into()],
+            )?
+            .is_empty();
+        if !held {
+            continue;
+        }
+        let taken = graph.retract_document(&id).and_then(|r| {
+            store
+                .db()
+                .exec(
+                    "DELETE FROM extract_part WHERE doc_id = ?",
+                    &[id.as_str().into()],
+                )
+                .map_err(cc_graph::GraphError::from)?;
+            Ok(r)
+        });
+        match taken {
+            Ok(r) => {
+                out.retracted.absorb(r);
+                out.documents.push(path);
+            }
+            Err(e) => out.failed.push(format!(
+                "{path} is left out of the evidence, but the graph still holds what it said, as it could not be changed ({e}). Map again to take it out."
+            )),
         }
     }
     Ok(out)

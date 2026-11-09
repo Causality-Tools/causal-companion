@@ -649,7 +649,12 @@ impl App {
             None => Gate::NotRun,
         };
         let run = format!("map-{}", now_secs());
-        let mut report = ExtractReport::default();
+        // What a document left out of the evidence, such as the Working Document, held up leaves the graph
+        // before anything is read (S174).
+        let mut report = ExtractReport {
+            left_out: cc_extract::retract_left_out(&store).map_err(extract_error)?,
+            ..ExtractReport::default()
+        };
         let mut rows = Vec::new();
         // One worker for each slot of each host, every worker taking the next document from one
         // queue: a host takes as many documents at once as it was measured to take, one until

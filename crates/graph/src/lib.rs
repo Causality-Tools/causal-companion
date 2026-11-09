@@ -667,6 +667,83 @@ impl<'s> Graph<'s> {
         Ok(out)
     }
 
+    /// Takes a document out of the graph's evidence (S174), as when it becomes the person's Working Document:
+    /// each thing and link loses the document's evidence; a link left with none, and not one the rules made,
+    /// goes; a thing left with no evidence and no link goes, with its other names. Nothing else changes.
+    pub fn retract_document(&self, doc_id: &str) -> Result<Retracted> {
+        let mut out = Retracted::default();
+        self.store.db().tx(|tx| -> Result<()> {
+            let doc_ev: BTreeSet<String> = tx
+                .rows("SELECT id FROM evidence WHERE doc_id = ?", &[doc_id.into()])?
+                .iter()
+                .map(|r| r.text(0).map(str::to_string))
+                .collect::<std::result::Result<_, _>>()?;
+            if doc_ev.is_empty() {
+                return Ok(());
+            }
+            let mut touched: BTreeSet<String> = BTreeSet::new();
+            for r in &tx.rows(
+                "SELECT ne.node_id FROM graph_node_evidence ne
+                 JOIN evidence ev ON ev.id = ne.evidence_id WHERE ev.doc_id = ?",
+                &[doc_id.into()],
+            )? {
+                touched.insert(r.text(0)?.to_string());
+                out.evidence_links += 1;
+            }
+            tx.exec(
+                "DELETE FROM graph_node_evidence WHERE evidence_id IN (SELECT id FROM evidence WHERE doc_id = ?)",
+                &[doc_id.into()],
+            )?;
+            for r in &tx.rows(
+                "SELECT from_id, type, to_id, deterministic, evidence_ids FROM graph_edge",
+                &[],
+            )? {
+                let (from, kind, to) = (r.text(0)?, r.text(1)?, r.text(2)?);
+                let deterministic = r.int(3)? == 1;
+                let ids = parse_ids(r.text(4)?);
+                let left: BTreeSet<String> = ids.iter().filter(|id| !doc_ev.contains(*id)).cloned().collect();
+                let dropped = ids.len() - left.len();
+                if dropped == 0 {
+                    continue;
+                }
+                out.evidence_links += dropped;
+                let key = [Val::from(from), Val::from(kind), Val::from(to)];
+                if left.is_empty() && !deterministic {
+                    tx.exec(
+                        "DELETE FROM graph_edge WHERE from_id = ? AND type = ? AND to_id = ?",
+                        &key,
+                    )?;
+                    out.edges += 1;
+                    touched.insert(from.to_string());
+                    touched.insert(to.to_string());
+                } else {
+                    tx.exec(
+                        "UPDATE graph_edge SET evidence_ids = ? WHERE from_id = ? AND type = ? AND to_id = ?",
+                        &[ids_json(&left).into(), key[0].clone(), key[1].clone(), key[2].clone()],
+                    )?;
+                }
+            }
+            // A thing with no evidence and no link left is no longer held up by anything.
+            for node in touched {
+                let held = tx.rows(
+                    "SELECT 1 FROM graph_node_evidence WHERE node_id = ?1
+                     UNION ALL SELECT 1 FROM graph_edge WHERE from_id = ?1 OR to_id = ?1 LIMIT 1",
+                    &[node.as_str().into()],
+                )?;
+                if !held.is_empty() {
+                    continue;
+                }
+                tx.exec("DELETE FROM graph_alias WHERE node_id = ?", &[node.as_str().into()])?;
+                tx.exec("DELETE FROM graph_node WHERE id = ?", &[node.as_str().into()])?;
+                out.nodes += 1;
+            }
+            tx.exec("DELETE FROM graph_link_part WHERE doc_id = ?", &[doc_id.into()])?;
+            tx.exec("DELETE FROM evidence WHERE doc_id = ?", &[doc_id.into()])?;
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
     pub fn ontology(&self) -> &Ontology {
         &self.ontology
     }

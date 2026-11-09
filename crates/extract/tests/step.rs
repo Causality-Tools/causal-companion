@@ -153,3 +153,101 @@ async fn an_undated_event_takes_its_documents_date_marked_as_inferred() {
             .all(|n| n.occurred_at.as_deref() == Some("2026-03-01") && n.date_inferred)
     );
 }
+
+// ---- S174 a document left out of the evidence leaves the graph too ----
+
+#[tokio::test]
+async fn a_document_left_out_leaves_the_graph_and_brought_back_is_extracted_again_like_a_new_file()
+{
+    let (folder, _t, store) = mapped(&[("memo.md", MEMO)]);
+    let o = Ontology::base();
+    let call =
+        async |_: &str, _: &str, _: &Value| -> Result<String, Entry> { Ok(ANSWER.to_string()) };
+    let doc = cc_ingest::document_by_path(&store, "memo.md")
+        .expect("ok")
+        .expect("doc");
+    extract_document(&store, &doc.id, &o, &call, |_| {})
+        .await
+        .expect("extracted");
+    let graph = Graph::new(&store).expect("graph");
+    let before = graph.stats().expect("stats");
+    assert!(before.nodes >= 3 && before.edges == 2, "{before:?}");
+
+    // It becomes the Working Document: left out, and at the next mapping out of the graph too.
+    cc_ingest::leave_out(&store, "memo.md").expect("left out");
+    let left = cc_extract::retract_left_out(&store).expect("retracted");
+    assert_eq!(left.documents, ["memo.md"]);
+    assert_eq!(left.retracted.edges, 2);
+    assert_eq!(
+        left.retracted.nodes as i64, before.nodes,
+        "nothing else held its things up"
+    );
+    assert!(left.failed.is_empty());
+    assert_eq!(
+        left.words().as_deref(),
+        Some(format!("Left out of the evidence, memo.md: {} things and 2 links went from the graph with it.", before.nodes).as_str())
+    );
+    let after = graph.stats().expect("stats");
+    assert_eq!((after.nodes, after.edges, after.evidence), (0, 0, 0));
+    // Asked again, nothing is left to take out, and nothing is said.
+    let again = cc_extract::retract_left_out(&store).expect("again");
+    assert!(again.documents.is_empty() && again.words().is_none());
+
+    // Brought back (the Working Document cleared), it is read and extracted again like a new file.
+    cc_ingest::bring_back(&store, "memo.md").expect("back");
+    cc_ingest::map_folder(folder.path(), &store, |_| {}).expect("mapped again");
+    assert_eq!(
+        estimate(&store, &o).expect("estimate").documents,
+        1,
+        "its parts are to be read again"
+    );
+    extract_document(&store, &doc.id, &o, &call, |_| {})
+        .await
+        .expect("extracted again");
+    assert_eq!(graph.stats().expect("stats").edges, 2);
+}
+
+#[tokio::test]
+async fn a_graph_that_cannot_be_changed_leaves_the_document_left_out_and_says_its_evidence_is_still_held()
+ {
+    let (_f, _t, store) = mapped(&[("memo.md", MEMO)]);
+    let o = Ontology::base();
+    let call =
+        async |_: &str, _: &str, _: &Value| -> Result<String, Entry> { Ok(ANSWER.to_string()) };
+    let doc = cc_ingest::document_by_path(&store, "memo.md")
+        .expect("ok")
+        .expect("doc");
+    extract_document(&store, &doc.id, &o, &call, |_| {})
+        .await
+        .expect("extracted");
+    cc_ingest::leave_out(&store, "memo.md").expect("left out");
+    // The graph's links can no longer be written.
+    store
+        .db()
+        .exec("CREATE TRIGGER no_change BEFORE DELETE ON graph_edge BEGIN SELECT RAISE(ABORT, 'read only'); END", &[])
+        .expect("trigger");
+    let left = cc_extract::retract_left_out(&store).expect("runs");
+    assert!(left.documents.is_empty());
+    assert_eq!(left.failed.len(), 1);
+    assert!(
+        left.failed[0].starts_with(
+            "memo.md is left out of the evidence, but the graph still holds what it said"
+        ),
+        "{}",
+        left.failed[0]
+    );
+    assert!(left.failed[0].ends_with("Map again to take it out."));
+    assert!(
+        cc_ingest::left_out(&store).expect("ids").contains(&doc.id),
+        "still left out of the index"
+    );
+    assert_eq!(
+        Graph::new(&store)
+            .expect("graph")
+            .stats()
+            .expect("stats")
+            .edges,
+        2,
+        "nothing half taken out"
+    );
+}

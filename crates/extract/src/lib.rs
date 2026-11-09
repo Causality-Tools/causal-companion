@@ -20,8 +20,9 @@ pub use summary::{
 };
 
 pub use step::{
-    Estimate, ExtractError, ExtractProgress, ExtractReport, MIGRATIONS, PART_CHARS, PartFailure,
-    estimate, extract_all, extract_document, prompt_version, retract_missing,
+    Estimate, ExtractError, ExtractProgress, ExtractReport, LeftOut, MIGRATIONS, PART_CHARS,
+    PartFailure, estimate, extract_all, extract_document, prompt_version, retract_left_out,
+    retract_missing,
 };
 
 use cc_catalogue::{Catalogued, Entry};

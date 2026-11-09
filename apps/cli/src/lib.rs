@@ -977,6 +977,10 @@ enum Line {
     ExtractStopped {
         words: String,
     },
+    /// What documents left out of the evidence took from the graph, and any it could not (S174).
+    LeftOutOfGraph {
+        words: String,
+    },
     CodexWritten {
         source_pages: usize,
         extraction_pages: usize,
@@ -1589,7 +1593,7 @@ impl Line {
             Line::ExtractFailure { path, why } => {
                 format!("  {path}: not extracted ({why}); it is tried again next time.")
             }
-            Line::ExtractStopped { words } => words.clone(),
+            Line::ExtractStopped { words } | Line::LeftOutOfGraph { words } => words.clone(),
             Line::Summaries { words } | Line::Gate { words } => words.clone(),
             Line::SummaryFailed { path, why } => {
                 format!("  {path}: not summarised ({why}); it is tried again next time.")
@@ -2957,6 +2961,14 @@ fn perform(
                                 lost.message, lost.next_step
                             ),
                         });
+                    }
+                    for words in report
+                        .left_out
+                        .words()
+                        .into_iter()
+                        .chain(report.left_out.failed.iter().cloned())
+                    {
+                        say(Line::LeftOutOfGraph { words });
                     }
                     say(Line::Extracted {
                         parts_done: report.parts_done,

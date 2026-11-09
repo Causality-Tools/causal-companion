@@ -1157,3 +1157,56 @@ fn a_long_made_up_name_finds_the_things_its_words_name() {
     let exact = g.resolve("Brackwater Cases Ltd", 10).expect("exact").items;
     assert_eq!(exact.len(), 1);
 }
+
+// ---- S174 a document left out of the evidence leaves the graph too ----
+
+#[test]
+fn a_document_left_out_takes_its_evidence_and_what_only_it_held_up_out_of_the_graph() {
+    let (_t, store) = project("left-out");
+    let g = Graph::new(&store).expect("graph");
+    let (ada, miss, delay, late) = story(&g);
+    // Ada is also named in the draft, d1, and nowhere else; the delay is named in d2 as well.
+    g.add_node(NewNode::new("PERSON", "Ada Byron").with_evidence(ev("d1", 0, "Ada Byron")))
+        .expect("ada named");
+    g.add_node(NewNode::new("EVENT", "The delay").with_evidence(ev("d2", 20, "The delay")))
+        .expect("delay named");
+    // A link the rules made holds without evidence.
+    g.add_edge(NewEdge {
+        deterministic: true,
+        evidence: vec![],
+        ..edge(&miss, "PRECEDED", &delay, "dated earlier", vec![])
+    })
+    .expect("preceded");
+    let before = g.stats().expect("stats");
+
+    let r = g.retract_document("d1").expect("retracted");
+    // d1 held the DECIDED and CAUSED links alone, and Ada's name: both links go, and Ada, left with
+    // nothing. The missed delivery keeps the link the rules made; the delay its d2 evidence and link.
+    assert_eq!(r.edges, 2, "{r:?}");
+    assert_eq!(r.nodes, 1);
+    assert_eq!(r.evidence_links, 3);
+    assert!(
+        g.node(&ada).expect("read").is_none(),
+        "Ada had nothing left"
+    );
+    for kept in [&miss, &delay, &late] {
+        assert!(
+            g.node(kept).expect("read").is_some(),
+            "{kept:?} is still held up"
+        );
+    }
+    let after = g.stats().expect("stats");
+    assert_eq!(after.nodes, before.nodes - 1);
+    assert_eq!(after.edges, before.edges - 2);
+    assert_eq!(
+        store
+            .db()
+            .rows("SELECT 1 FROM evidence WHERE doc_id = 'd1'", &[])
+            .expect("rows")
+            .len(),
+        0,
+        "none of d1's evidence is left"
+    );
+    // Taken out twice, nothing more changes.
+    assert_eq!(g.retract_document("d1").expect("again").edges, 0);
+}

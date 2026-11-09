@@ -1324,6 +1324,11 @@ pub async fn map_project(
                         x.parts_cut
                     ));
                 }
+                if let Some(words) = x.left_out.words() {
+                    summary.push(' ');
+                    summary.push_str(&words);
+                }
+                notes.extend(x.left_out.failed.iter().cloned());
                 let r = &x.retracted;
                 if r.evidence_links + r.edges + r.nodes > 0 {
                     summary.push_str(&format!(
