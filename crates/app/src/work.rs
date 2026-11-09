@@ -1086,7 +1086,8 @@ impl App {
         });
         let found = self.fused_passages(&store, &drawn, question, RERANK_DEPTH)?;
         let (passages, rerank_note) = rerank(s1.as_ref(), question, found).await;
-        let (material, mut started) = self.ask_material(&store, &drawn, &whole, &passages)?;
+        let (material, mut started) =
+            self.ask_material(&store, &drawn, question, &whole, &passages)?;
         drop(drawn);
         started.reranked = rerank_note.is_none();
         started.rerank_note = rerank_note;
@@ -1505,6 +1506,8 @@ pub(crate) struct StartedFrom {
     /// Whether System One reordered search's passages, or why not (S136).
     pub reranked: bool,
     pub rerank_note: Option<String>,
+    /// What each project drawn on put in front of the run (S171).
+    pub drawn: Vec<FromDrawn>,
 }
 
 impl StartedFrom {
@@ -1541,27 +1544,75 @@ impl StartedFrom {
                 self.reordered()
             )),
         };
-        words.map(|w| {
-            let mut w = match folders.is_empty() {
-                true => w,
-                false => w.replacen("Started from ", &format!("Started from {folders}"), 1),
-            };
-            if !self.whole.is_empty() {
-                w.push_str(&format!(
-                    " Read whole, as System One chose for the question: {}.",
-                    self.whole.join(", ")
-                ));
-            }
-            if let Some(note) = &self.whole_note {
-                w.push(' ');
-                w.push_str(note);
-            }
-            if let Some(note) = self.rerank_note.as_ref().filter(|_| self.passages > 0) {
-                w.push(' ');
-                w.push_str(note);
-            }
-            w
-        })
+        words
+            .map(|w| {
+                let mut w = match folders.is_empty() {
+                    true => w,
+                    false => w.replacen("Started from ", &format!("Started from {folders}"), 1),
+                };
+                if !self.whole.is_empty() {
+                    w.push_str(&format!(
+                        " Read whole, as System One chose for the question: {}.",
+                        self.whole.join(", ")
+                    ));
+                }
+                if let Some(note) = &self.whole_note {
+                    w.push(' ');
+                    w.push_str(note);
+                }
+                if let Some(note) = self.rerank_note.as_ref().filter(|_| self.passages > 0) {
+                    w.push(' ');
+                    w.push_str(note);
+                }
+                w
+            })
+            .map_or_else(
+                || self.drawn_words(),
+                |w| {
+                    Some(
+                        w + &self
+                            .drawn_words()
+                            .map(|d| format!(" {d}"))
+                            .unwrap_or_default(),
+                    )
+                },
+            )
+    }
+
+    /// What each project drawn on gave, in words: "From Adappt: 2 things, 3 quotes and 1 Codex page." (S171)
+    fn drawn_words(&self) -> Option<String> {
+        let n =
+            |k: usize, one: &str, many: &str| format!("{k} {}", if k == 1 { one } else { many });
+        let said: Vec<String> = self
+            .drawn
+            .iter()
+            .flat_map(|d| {
+                let mut out = Vec::new();
+                if d.things + d.quotes + d.pages > 0 {
+                    out.push(format!(
+                        "From {}: {}, {} and {}.",
+                        d.project,
+                        n(d.things, "thing", "things"),
+                        n(d.quotes, "quote", "quotes"),
+                        n(d.pages, "Codex page", "Codex pages")
+                    ));
+                }
+                if !d.passed_over.is_empty() {
+                    out.push(format!(
+                        "From {}, {} could not be read and {} passed over.",
+                        d.project,
+                        d.passed_over.join(" and "),
+                        if d.passed_over.len() == 1 {
+                            "was"
+                        } else {
+                            "were"
+                        }
+                    ));
+                }
+                out
+            })
+            .collect();
+        (!said.is_empty()).then(|| said.join(" "))
     }
 
     fn reordered(&self) -> &'static str {
@@ -1886,6 +1937,7 @@ impl App {
         &self,
         store: &ProjectStore,
         drawn: &[cc_ingest::Drawn<'_>],
+        question: &str,
         whole: &ReadWhole,
         passages: &[cc_ingest::ChunkHit],
     ) -> Result<(Vec<cc_core::Material>, StartedFrom)> {
@@ -1999,8 +2051,132 @@ impl App {
                 },
             });
         }
+        // What each project drawn on knows about the question, up to a share of the starting material (S171).
+        let room = (material.len() / DRAWN_SHARE).max(DRAWN_LEAST);
+        for d in drawn {
+            let (items, from) = drawn_knows(d, question, room, &path);
+            for m in items {
+                if !material.iter().any(|x| x.key == m.key) {
+                    material.push(m);
+                }
+            }
+            started.drawn.push(from);
+        }
         Ok((material, started))
     }
+}
+
+/// The share of the starting material each project drawn on may add (a quarter), and the least it may.
+const DRAWN_SHARE: usize = 4;
+const DRAWN_LEAST: usize = 6;
+/// The things a question names that a project drawn on is asked about, the links quoted for each, and its
+/// Codex pages.
+const DRAWN_THINGS: usize = 4;
+const DRAWN_LINKS: usize = 4;
+const DRAWN_PAGES: usize = 2;
+
+/// What the run started from out of one project drawn on (S171), for "How this answer was made".
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct FromDrawn {
+    pub project: String,
+    pub things: usize,
+    pub quotes: usize,
+    pub pages: usize,
+    /// What could not be read, and was passed over: "its graph", "its Codex".
+    pub passed_over: Vec<&'static str>,
+}
+
+/// What a project drawn on knows about the question (S171): the things the question names, resolved in its
+/// own graph, each with links quoted from their evidence; and its Codex pages searched for the question. Only
+/// what its own map holds is read: nothing is mapped, extracted or summarised for it, and no model is called.
+/// At most `room` items; a part that cannot be read is passed over and said.
+fn drawn_knows(
+    d: &cc_ingest::Drawn<'_>,
+    question: &str,
+    room: usize,
+    path: &dyn Fn(&str) -> String,
+) -> (Vec<cc_core::Material>, FromDrawn) {
+    let mut from = FromDrawn {
+        project: d.name.to_string(),
+        ..FromDrawn::default()
+    };
+    let mut out: Vec<cc_core::Material> = Vec::new();
+    let graph = Graph::new(d.store).and_then(|g| -> std::result::Result<_, cc_graph::GraphError> {
+        let mut quoted = Vec::new();
+        let mut things = 0;
+        for node in g.named_in(question, DRAWN_THINGS)? {
+            things += 1;
+            let near = g.neighbourhood(&node.id, &[], DRAWN_LINKS)?;
+            let mut said = false;
+            for n in &near.items {
+                let (a, b) = match n.direction {
+                    cc_graph::Direction::Out => (&node.name, &n.node.name),
+                    cc_graph::Direction::In => (&n.node.name, &node.name),
+                };
+                let ev = g.evidence(&cc_graph::EvidenceOf::Ids(n.edge.evidence_ids.clone()))?;
+                if let Some(ev) = ev.into_iter().next() {
+                    let doc = cc_ingest::qualify(d.id, &ev.doc_id);
+                    quoted.push(cc_core::Material {
+                        kind: HandleKind::Evidence,
+                        key: span(&doc, ev.start, ev.end),
+                        text: format!(
+                            "{a} --{}--> {b}: \"{}\" ({} › {})",
+                            n.edge.kind,
+                            ev.snippet,
+                            d.name,
+                            path(&doc)
+                        ),
+                    });
+                    said = true;
+                }
+            }
+            // A thing with no link quoted is shown by its own evidence.
+            if !said
+                && let Some(ev) = g
+                    .evidence(&cc_graph::EvidenceOf::Node(node.id.clone()))?
+                    .into_iter()
+                    .next()
+            {
+                let doc = cc_ingest::qualify(d.id, &ev.doc_id);
+                quoted.push(cc_core::Material {
+                    kind: HandleKind::Evidence,
+                    key: span(&doc, ev.start, ev.end),
+                    text: format!(
+                        "{}: \"{}\" ({} › {})",
+                        node.name,
+                        ev.snippet,
+                        d.name,
+                        path(&doc)
+                    ),
+                });
+            }
+        }
+        Ok((quoted, things))
+    });
+    match graph {
+        Ok((quoted, things)) => {
+            from.things = things;
+            for m in quoted.into_iter().take(room) {
+                from.quotes += 1;
+                out.push(m);
+            }
+        }
+        Err(_) => from.passed_over.push("its graph"),
+    }
+    match cc_codex::Codex::new(d.store).and_then(|c| c.search(question, DRAWN_PAGES)) {
+        Ok(hits) => {
+            for h in hits.into_iter().take(room.saturating_sub(out.len())) {
+                from.pages += 1;
+                out.push(cc_core::Material {
+                    kind: HandleKind::Page,
+                    key: cc_ingest::qualify(d.id, &h.path),
+                    text: format!("{} (a Codex page of {}): {}", h.title, d.name, h.snippet),
+                });
+            }
+        }
+        Err(_) => from.passed_over.push("its Codex"),
+    }
+    (out, from)
 }
 
 pub(crate) fn resolve(

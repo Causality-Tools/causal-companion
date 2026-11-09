@@ -1879,6 +1879,7 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
         .ask_material(
             &store,
             &[],
+            "Who decided to postpone the opening?",
             &crate::work::ReadWhole::default(),
             &app.fused_passages(&store, &[], "Who decided to postpone the opening?", 5)
                 .expect("search"),
@@ -1918,6 +1919,7 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
         .ask_material(
             &store,
             &[],
+            "Who decided to postpone the opening?",
             &crate::work::ReadWhole::default(),
             &app.fused_passages(&store, &[], "Who decided to postpone the opening?", 5)
                 .expect("search"),
@@ -2000,7 +2002,7 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
     assert_eq!(whole.docs.len(), crate::work::WHOLE_MAX);
     let passages = app.fused_passages(&store, &[], q, 5).expect("search");
     let (material, started) = app
-        .ask_material(&store, &[], &whole, &passages)
+        .ask_material(&store, &[], "", &whole, &passages)
         .expect("material");
     assert_eq!(started.whole.len(), crate::work::WHOLE_MAX);
     let first = &started.whole[0];
@@ -2681,4 +2683,150 @@ fn an_answer_put_in_at_the_cursor_has_its_anchors_mapped_on_every_save_until_the
 
     let gone = plan_insert_in(&store, "ask-9", &[]).expect_err("not kept");
     assert_eq!(gone.entry().problem, "app/answer-gone");
+}
+
+// ---- S171 each project drawn on puts what it knows in front of the run ----
+
+#[test]
+fn a_question_starts_from_what_each_project_drawn_on_knows_by_its_graph_and_codex_named_with_it() {
+    let t = TempDir::new("app-drawn-knows").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let reply = app
+        .new_project("Harbour reply", &demo_folder())
+        .expect("made");
+    let company = app
+        .new_project_as(
+            "Company project",
+            &demo_in(&t, "company"),
+            crate::Sharing::Shared,
+        )
+        .expect("made");
+    let entries = app.projects().expect("list");
+    let entry = |id: &str| entries.iter().find(|p| p.id == id).expect("listed").clone();
+    let (reply, company) = (entry(&reply.id), entry(&company.id));
+    app.map(&company, |_| {}).expect("mapped");
+    app.map(&reply, |_| {}).expect("mapped");
+    app.draw_on(&reply.id, &company.id).expect("added");
+
+    // What the company's own map holds: a thing the question names, a link quoted, and a Codex page.
+    let theirs = app.open_project(&company.id).expect("theirs");
+    let g = cc_graph::Graph::new(&theirs).expect("graph");
+    let helen = g
+        .add_node(cc_graph::NewNode::new("PERSON", "Helen Okafor"))
+        .expect("helen");
+    let later = g
+        .add_node(cc_graph::NewNode::new("EVENT", "The postponement"))
+        .expect("postponement");
+    let doc = cc_ingest::doc_id("01-exhibition-plan.md");
+    g.add_edge(cc_graph::NewEdge {
+        from: helen,
+        kind: "DECIDED".into(),
+        to: later,
+        reason: cc_graph::Reason::new("she wrote to say so").expect("reason"),
+        deterministic: false,
+        evidence: vec![cc_graph::NewEvidence {
+            doc_id: doc.clone(),
+            start: 2,
+            end: 30,
+            snippet: "the decision to postpone was mine".into(),
+        }],
+    })
+    .expect("decided");
+    cc_codex::Codex::new(&theirs)
+        .expect("codex")
+        .at("2026-11-09T10:00:00Z")
+        .write(
+            cc_codex::Writer::Wiki,
+            &cc_codex::Page {
+                path: "entities/helen-okafor.md".into(),
+                title: "Helen Okafor".into(),
+                description: "The director.".into(),
+                body_md: "Helen Okafor decided to postpone the opening.".into(),
+                written_by_run: "run_1".into(),
+                as_of: "fp".into(),
+                ..cc_codex::Page::default()
+            },
+        )
+        .expect("page");
+    let docs_before = cc_ingest::documents(&theirs).expect("docs").len();
+    let graph_before = g.stats().expect("stats");
+
+    let (files, _) = app.drawn_files(&reply.id).expect("opened");
+    let drawn = crate::work::drawn_of(&files);
+    let store = app.open_project(&reply.id).expect("store");
+    let question = "Why did Helen Okafor postpone the opening?";
+    let (material, started) = app
+        .ask_material(
+            &store,
+            &drawn,
+            question,
+            &crate::work::ReadWhole::default(),
+            &[],
+        )
+        .expect("material");
+    let quote = material
+        .iter()
+        .find(|m| m.key.starts_with(&format!("span:{}/", company.id)))
+        .expect("a quote from the company's graph");
+    assert!(
+        quote.text.starts_with("Helen Okafor --DECIDED--> The postponement: \"the decision to postpone was mine\" (Company project › "),
+        "{}",
+        quote.text
+    );
+    let page = material
+        .iter()
+        .find(|m| {
+            m.kind == cc_core::HandleKind::Page
+                && m.key == cc_ingest::qualify(&company.id, "entities/helen-okafor.md")
+        })
+        .expect("its Codex page");
+    assert!(
+        page.text
+            .starts_with("Helen Okafor (a Codex page of Company project):"),
+        "{}",
+        page.text
+    );
+    let words = started.words().expect("said");
+    assert!(
+        words.contains("From Company project: 1 thing, 1 quote and 1 Codex page."),
+        "{words}"
+    );
+
+    // Nothing in the project drawn on was mapped, extracted or summarised for it.
+    assert_eq!(
+        cc_ingest::documents(&theirs).expect("docs").len(),
+        docs_before
+    );
+    assert_eq!(g.stats().expect("stats"), graph_before);
+
+    // A Codex that cannot be read is passed over, and said; the graph still gives what it can.
+    theirs
+        .db()
+        .exec("DROP TABLE codex_fts", &[])
+        .expect("dropped");
+    let (material, started) = app
+        .ask_material(
+            &store,
+            &drawn,
+            question,
+            &crate::work::ReadWhole::default(),
+            &[],
+        )
+        .expect("material");
+    assert!(
+        material
+            .iter()
+            .any(|m| m.key.starts_with(&format!("span:{}/", company.id)))
+    );
+    let words = started.words().expect("said");
+    assert!(
+        words.contains("From Company project, its Codex could not be read and was passed over."),
+        "{words}"
+    );
 }

@@ -1019,6 +1019,35 @@ impl<'s> Graph<'s> {
         })
     }
 
+    /// The things a text names (S171): each whose name, or another name recorded for it, appears in the text
+    /// as whole words, of four letters or more, longest names first, at most `limit`. Only reads.
+    pub fn named_in(&self, text: &str, limit: usize) -> Result<Vec<Node>> {
+        let padded = format!(" {} ", normalise(text));
+        let rows = self.store.db().rows(
+            &format!(
+                "SELECT {NODE_COLS}, length(m.norm) AS l FROM (
+                     SELECT id AS node_id, norm_name AS norm FROM graph_node
+                     UNION SELECT node_id, norm_alias FROM graph_alias
+                 ) m JOIN graph_node n ON n.id = m.node_id
+                 WHERE length(m.norm) >= 4 AND instr(?1, ' ' || m.norm || ' ') > 0
+                 ORDER BY l DESC, n.id"
+            ),
+            &[padded.into()],
+        )?;
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        for r in &rows {
+            let node = node_from(r)?;
+            if seen.insert(node.id.clone()) {
+                out.push(node);
+            }
+            if out.len() >= limit {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
     /// What touches a node or anything the same as it, out and in, optionally only by the given edge
     /// types. The `SAME_AS` links inside its identity are not listed.
     pub fn neighbourhood(

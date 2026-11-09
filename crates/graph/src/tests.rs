@@ -1210,3 +1210,25 @@ fn a_document_left_out_takes_its_evidence_and_what_only_it_held_up_out_of_the_gr
     // Taken out twice, nothing more changes.
     assert_eq!(g.retract_document("d1").expect("again").edges, 0);
 }
+
+// ---- S171 the things a question names, in a project drawn on ----
+
+#[test]
+fn the_things_a_text_names_are_found_by_their_names_and_other_names_as_whole_words() {
+    let (_t, store) = project("named-in");
+    let g = Graph::new(&store).expect("graph");
+    let (ada, _miss, delay, _late) = story(&g);
+    g.add_node(NewNode::new("PERSON", "Ada Byron").with_alias("Countess of Lovelace"))
+        .expect("alias");
+    let found = g
+        .named_in("Who told the Countess of Lovelace about the delay?", 5)
+        .expect("named");
+    assert_eq!(
+        found.iter().map(|n| &n.id).collect::<Vec<_>>(),
+        [&ada, &delay],
+        "longest names first"
+    );
+    // "The delay" is four letters or more as a whole; parts of words never match.
+    assert!(g.named_in("Delayed launches", 5).expect("named").is_empty());
+    assert_eq!(g.named_in("the delay", 1).expect("named").len(), 1);
+}
