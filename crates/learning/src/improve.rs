@@ -6,13 +6,14 @@
 //!   before anything is asked, and no editor can raise it: the budget is the caller's, outside the tree.
 //! - **The editors.** Two, each scoped to its half of the harness tree ([`Editor`]). Each is shown the
 //!   first run's trajectory ([`Trajectory`]): the question, the steps it took and the claims it gave.
-//!   Never a score: the type has no field for a verdict, a count of what stood or a measure, so none can
-//!   be handed to it. A proposal is checked with no model ([`judge_proposal`]): within its editor's
-//!   paths, every edit traced to a step the run took, and through the tree's validator.
-//! - **The pool.** The outputs are anonymised and shuffled by a recorded seed ([`blind_pool`]). One
-//!   with an unsupported claim, or no output, is out; the first run's output stays in, so the current
-//!   harness can win; a candidate that drops a source behind one of the first's supported claims, without
-//!   a caveat naming it, is out.
+//!   Never a score: the type has no field for a verdict, a count of what stood or a measure, and a
+//!   step's line leaves out how many of the things its lookup showed a claim that stood cites. A
+//!   proposal is checked with no model ([`judge_proposal`]): within its editor's paths, each change
+//!   traced by its path to a step the run took, and through the tree's validator.
+//! - **The pool.** The outputs are anonymised and shuffled by a recorded seed ([`blind_pool`]). The
+//!   first run's output stays in whatever its claims, so the current harness can win and no candidate
+//!   is chosen without it. A candidate with an unsupported claim, or no output, is out, and so is one
+//!   that drops a source behind one of the first's supported claims without a caveat naming it.
 //! - **The choice.** The selector answers with a label and reasons, each citing steps by label and
 //!   number; a reason citing no step that exists is refused ([`judge_choice`]).
 //!
@@ -190,28 +191,30 @@ pub fn budget_words(budget: &Budget) -> String {
     )
 }
 
-/// The tip beside the box: what a pass would cost, from the meter of the answer it would start from,
-/// and where it stops; that it would not start, when the estimate is over its budget; or, with no
-/// answer's meter to go by, only where it stops.
-pub fn estimate_words(first: Option<&Meter>, budget: &Budget) -> String {
+/// The tip beside the box, before the question is asked: what a pass would cost if this answer costs
+/// what the project's last one did, by that answer's meter, and where the pass stops; that it would not
+/// start, when that is over its budget; or, with no answer's meter to go by, only where it stops. The
+/// pass's own estimate, from the meter of the answer it starts from, is [`pass_words`].
+pub fn estimate_words(last: Option<&Meter>, budget: &Budget) -> String {
     let stops = format!(
         "The pass has its own budget and stops at {}.",
         budget_words(budget)
     );
-    match first {
+    let own = "The pass gives its own estimate, from this answer's meter, as it starts.";
+    match last {
         None => format!(
-            "The cost is estimated from the answer's own meter once it is given: about twice what the answer cost. {stops}"
+            "A pass costs about twice what its answer did, a run for each of {CANDIDATES} candidates. {own} {stops}"
         ),
-        Some(first) => {
-            let cost = estimate(first);
+        Some(last) => {
+            let cost = estimate(last);
             match over(&cost, budget) {
                 false => format!(
-                    "About {} more: twice what the last answer cost ({}), a run for each of {CANDIDATES} candidates. {stops}",
+                    "About {} more, if this answer costs what the last one did ({}): a run for each of {CANDIDATES} candidates. {own} {stops}",
                     cost_words(&cost),
-                    cost_words(first)
+                    cost_words(last)
                 ),
                 true => format!(
-                    "It would cost about {}, twice what the last answer cost, which is over the pass's budget of {}, so it would not start.",
+                    "If this answer costs what the last one did, the pass would cost about {}, which is over its budget of {}, and it would not start. {own}",
                     cost_words(&cost),
                     budget_words(budget)
                 ),
@@ -220,15 +223,27 @@ pub fn estimate_words(first: Option<&Meter>, budget: &Budget) -> String {
     }
 }
 
+/// A pass's own estimate, in a sentence: what it is expected to cost by the meter of the answer it
+/// starts from ([`estimate`]), and where it stops. Said as the pass starts and kept beside what it
+/// spent.
+pub fn pass_words(estimate: &Meter, budget: &Budget) -> String {
+    format!(
+        "This pass is estimated at {} from this answer's own meter: a run like it for each of {CANDIDATES} candidates. It has its own budget and stops at {}.",
+        cost_words(estimate),
+        budget_words(budget)
+    )
+}
+
 /// A run as an editor reads it: the question, each step it took by number, and the claims it gave.
 ///
-/// It holds no score: no verdict, no count of what stood, no measure against a key. It is built only
-/// from a run's steps and its claims' words ([`Trajectory::of`]), so nothing else can be passed in.
+/// It holds no score: no verdict, no count of what stood, by the run or by the lookup, and no measure
+/// against a key. It is built only from what a run's steps did ([`Step::took`]) and its claims' words
+/// ([`Trajectory::of`]), so nothing else can be passed in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Trajectory {
     pub question: String,
-    /// Each step's line, numbered from 1 in the order taken: what it was, the lookup it made with what
-    /// that showed, and why.
+    /// Each step's line, numbered from 1 in the order taken: what it was, the lookup it made with how
+    /// many things that showed, and why. Never how many of those a claim that stood cites.
     pub steps: Vec<String>,
     /// The claims the run gave, in its words.
     pub claims: Vec<String>,
@@ -236,11 +251,12 @@ pub struct Trajectory {
 
 impl Trajectory {
     /// The trajectory of a run from its trail and the claims it gave. The trail's sentence of how the
-    /// run went, its verdict, is left out, and so is each step's row id: a step is cited by its number.
+    /// run went, its verdict, is left out, and so are each lookup's count of what a claim that stood
+    /// cites and each step's row id: a step is cited by its number.
     pub fn of(trail: &Trail, claims: &[String]) -> Trajectory {
         Trajectory {
             question: trail.question.trim().to_string(),
-            steps: trail.steps.iter().map(Step::shows).collect(),
+            steps: trail.steps.iter().map(Step::took).collect(),
             claims: claims.iter().map(|c| c.trim().to_string()).collect(),
         }
     }
@@ -305,7 +321,7 @@ pub fn editor_prompt(
 }
 
 /// The shape an editor answers in: the paths it changes, each with its whole new text or none to remove
-/// it, and what in the trajectory each change answers.
+/// it, and for each changed path the step of the trajectory it answers.
 pub fn proposal_schema() -> Value {
     json!({
         "type": "object",
@@ -328,9 +344,10 @@ pub fn proposal_schema() -> Value {
                 "type": "array",
                 "items": {
                     "type": "object",
-                    "required": ["step", "note"],
+                    "required": ["path", "step", "note"],
                     "additionalProperties": false,
                     "properties": {
+                        "path": {"type": "string"},
                         "step": {"type": "string"},
                         "note": {"type": "string"}
                     }
@@ -340,9 +357,13 @@ pub fn proposal_schema() -> Value {
     })
 }
 
-/// The moment in the trajectory a change answers: a step by its number, and what it showed.
+/// The moment in the trajectory a change answers: the path changed, a step by its number, and what
+/// that step showed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Because {
+    /// The path of the change this answers.
+    #[serde(default)]
+    pub path: String,
     pub step: String,
     pub note: String,
 }
@@ -379,8 +400,9 @@ fn step_number(cited: &str, prefix: &str) -> Option<usize> {
 
 /// Checks an editor's answer against the tree it edits and the trajectory it was shown, with no model.
 /// It is refused when it does not answer in its form, changes more than [`EDITS_CAP`] paths or a path
-/// that is not its editor's, gives no step for its changes or one the run did not take, or when the
-/// tree's validator refuses it, in the validator's words. Nothing refused is half-applied.
+/// that is not its editor's, when a change is traced by its path to no step, to a step the run did not
+/// take or with no note of what that step showed, when it gives a step for a path it does not change,
+/// or when the tree's validator refuses it, in the validator's words. Nothing refused is half-applied.
 pub fn judge_proposal(
     editor: Editor,
     reply: &Value,
@@ -400,12 +422,26 @@ pub fn judge_proposal(
             edits.len()
         ));
     }
+    let because: Vec<Because> = reply
+        .get("because")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|b| serde_json::from_value::<Because>(b.clone()).ok())
+        .map(|b| Because {
+            path: b.path.trim().to_string(),
+            ..b
+        })
+        .collect();
     let mut edit = Edit::new();
+    // Every path the proposal names, its editor's or not.
+    let mut named: BTreeSet<&str> = BTreeSet::new();
     for e in edits {
         let Some(path) = e.get("path").and_then(Value::as_str).map(str::trim) else {
             refusals.push("a change names no path".into());
             continue;
         };
+        named.insert(path);
         if !editor.may_change(path) {
             refusals.push(format!(
                 "{path} is not a path {} may change",
@@ -413,23 +449,28 @@ pub fn judge_proposal(
             ));
             continue;
         }
+        // Each change answers a moment in the trajectory, by its own path: one step does not carry
+        // another path's change.
+        if !because.iter().any(|b| b.path == path) {
+            refusals.push(format!(
+                "it traces its change to {path} to no step; every change answers a moment in the trajectory"
+            ));
+        }
         edit = match e.get("text").and_then(Value::as_str) {
             Some(text) => edit.set(path, text),
             None => edit.remove(path),
         };
     }
-    let because: Vec<Because> = reply
-        .get("because")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|b| serde_json::from_value(b.clone()).ok())
+    let unchanged: BTreeSet<&str> = because
+        .iter()
+        .map(|b| b.path.as_str())
+        .filter(|p| !named.contains(p))
         .collect();
-    if because.is_empty() {
-        refusals.push(
-            "it traces its changes to no step; every change answers a moment in the trajectory"
-                .into(),
-        );
+    for path in unchanged {
+        refusals.push(match path.is_empty() {
+            true => "it gives a step without the path of the change it answers".to_string(),
+            false => format!("it gives a step for {path}, which it does not change"),
+        });
     }
     let not_taken: Vec<&str> = because
         .iter()
@@ -440,6 +481,16 @@ pub fn judge_proposal(
         refusals.push(format!(
             "it cites {}, which this run did not take",
             not_taken.join(", ")
+        ));
+    }
+    let unsaid: BTreeSet<&str> = because
+        .iter()
+        .filter(|b| b.note.trim().is_empty() && named.contains(b.path.as_str()))
+        .map(|b| b.path.as_str())
+        .collect();
+    for path in unsaid {
+        refusals.push(format!(
+            "it cites a step for {path} without a note of what that step showed"
         ));
     }
     if !refusals.is_empty() {
@@ -588,11 +639,12 @@ pub fn shuffled<T>(mut items: Vec<T>, seed: &str) -> Vec<T> {
     items
 }
 
-/// The pool for a pass's entries (Learning.md, Loop B, Select). An entry with no output is out, and so
-/// is one with an unsupported claim or no claim at all, the first run's included. The first run's
-/// output is otherwise in the pool, so the current harness can win. A candidate that drops a source
-/// behind one of the first run's supported claims is out unless one of its caveats names that source:
-/// saying less is never the safe answer. What is left is shuffled by `seed` and labelled.
+/// The pool for a pass's entries (Learning.md, Loop B, Select). The first run's output stays in the
+/// pool whatever its claims: the current harness can always win, and no candidate is chosen without it
+/// there to be chosen instead. A candidate with no output is out, and so is one with an unsupported
+/// claim or no claim at all. A candidate that drops a source behind one of the first run's supported
+/// claims is out unless one of its caveats names that source: saying less is never the safe answer.
+/// What is left is shuffled by `seed` and labelled.
 pub fn blind_pool(entries: &[Entrant], seed: &str) -> Pool {
     let base = entries.iter().find_map(|e| match (&e.who, &e.ran) {
         (Who::Base, Ran::Answered(o)) => Some(o),
@@ -610,11 +662,13 @@ pub fn blind_pool(entries: &[Entrant], seed: &str) -> Pool {
             Ran::Outage(why) => Some(format!(
                 "its run did not answer, which is no result either way: {why}"
             )),
+            // The current harness stays in the pool.
+            Ran::Answered(_) if e.who == Who::Base => None,
             Ran::Answered(o) if o.claims.is_empty() => Some("it gave no claim".into()),
             Ran::Answered(o) if o.has_unsupported() => {
                 Some("it holds a claim its sources do not support".into())
             }
-            Ran::Answered(o) if e.who != Who::Base => {
+            Ran::Answered(o) => {
                 let kept = o.behind();
                 let said = o.caveats.join("\n").to_lowercase();
                 let dropped: Vec<&str> = behind
@@ -630,7 +684,6 @@ pub fn blind_pool(entries: &[Entrant], seed: &str) -> Pool {
                     )
                 })
             }
-            Ran::Answered(_) => None,
         };
         match why {
             Some(why) => out.push(Out { who: e.who, why }),

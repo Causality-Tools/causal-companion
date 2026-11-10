@@ -424,8 +424,9 @@ pub async fn review(
     .await
 }
 
-/// What ticking "Improve the harness with this task" would cost (S101), for the tip beside the box: from
-/// the meter of the project's last answer, with the pass's own budget.
+/// What ticking "Improve the harness with this task" would cost (S101), for the tip beside the box: the
+/// question is not asked yet, so it goes by the meter of the project's last answer, with the pass's own
+/// budget. The pass's own estimate, from the answer it starts from, comes with the pass.
 pub async fn improve_estimate(
     core: &Core,
     project: String,
@@ -465,6 +466,7 @@ fn improved_view(
             .and_then(|v| v.as_str().map(str::to_string))
             .unwrap_or_default(),
         words: pass.words,
+        estimate: cc_app::improve_pass_words(&pass.estimate, &pass.budget),
         spent: cc_app::improve_cost_words(&pass.spent),
         lanes: pass
             .lanes
@@ -496,8 +498,9 @@ fn improved_view(
 }
 
 /// Runs the improve pass on the delivered answer of `run` (S101), on the asker's thread, under `cancel`,
-/// the pass's own Stop, sending each stage to `send` as it happens. What it came to is kept by the run
-/// and returned with the chosen output, which the thread shows beside the first answer.
+/// the pass's own Stop, sending each stage to `send` as it happens, each with the pass's estimate from
+/// that answer's own meter. What it came to is kept by the run and returned with the chosen output,
+/// which the thread shows beside the first answer.
 pub async fn improve(
     core: &Core,
     project: String,
@@ -508,6 +511,7 @@ pub async fn improve(
     core.ask_call(move |app, rt| {
         let entry = entry_of(app, &project)?;
         let routes = rt.block_on(app.chat_routes(&entry)).map_err(fail)?;
+        let estimate = app.improve_estimate_of(&entry, &run).map_err(fail)?;
         let pass = rt
             .block_on(app.improve(
                 &entry,
@@ -516,6 +520,7 @@ pub async fn improve(
                 |words| {
                     send(cc_ipc::ImproveFrame {
                         words: words.to_string(),
+                        estimate: estimate.clone(),
                     })
                 },
                 &cancel,

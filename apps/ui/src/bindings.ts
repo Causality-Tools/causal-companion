@@ -262,7 +262,7 @@ export const commands = {
 	 *  (S101): a job of its own, with its own Stop and its own budget. Returns what it came to, with the
 	 *  chosen output to show beside the first answer.
 	 */
-	improve: (project: string, run: string, onFrame: Channel<ImproveFrame>) => typedError<ImprovedView_Serialize, Failure>(__TAURI_INVOKE("improve", { project, run, onFrame })),
+	improve: (project: string, run: string, onFrame: Channel<ImproveFrame_Deserialize>) => typedError<ImprovedView_Serialize, Failure>(__TAURI_INVOKE("improve", { project, run, onFrame })),
 	/**  Stops the improve pass running on a project; the first result stands. False if none runs (S101). */
 	cancelImprove: (project: string) => __TAURI_INVOKE<boolean>("cancel_improve", { project }),
 	/**  The project's last delivered answer, for reopening it. */
@@ -999,15 +999,37 @@ export type HostView_Serialize = {
 
 /**  What ticking "Improve the harness with this task" would cost (S101), for the tip beside the box. */
 export type ImproveEstimateView = {
-	/**  The estimate from the last answer's meter, with where the pass stops, in a sentence or two. */
+	/**
+	 *  What a pass would cost if the answer to come costs what the project's last one did, by that
+	 *  answer's meter, with where the pass stops, in a sentence or two. The pass's own estimate, from
+	 *  the meter of the answer it starts from, comes with the pass ([`ImprovedView::estimate`]).
+	 */
 	words: string,
-	/**  Whether a pass from the last answer would be over its budget, and so would not start. */
+	/**  Whether a pass costing that would be over its budget, and so would not start. */
 	over: boolean,
 };
 
 /**  One stage of an improve pass as it happens (S101), in words. */
-export type ImproveFrame = {
+export type ImproveFrame = ImproveFrame_Serialize | ImproveFrame_Deserialize;
+
+/**  One stage of an improve pass as it happens (S101), in words. */
+export type ImproveFrame_Deserialize = {
 	words: string,
+	/**
+	 *  What the pass is expected to cost, from the meter of the answer it started from, and where it
+	 *  stops, in a sentence: said with every stage, so the thread shows it from the pass's start.
+	 */
+	estimate?: string | null,
+};
+
+/**  One stage of an improve pass as it happens (S101), in words. */
+export type ImproveFrame_Serialize = {
+	words: string,
+	/**
+	 *  What the pass is expected to cost, from the meter of the answer it started from, and where it
+	 *  stops, in a sentence: said with every stage, so the thread shows it from the pass's start.
+	 */
+	estimate: string | null,
 };
 
 /**  One editor's lane of an improve pass (S101): who, and what came of its candidate. */
@@ -1026,8 +1048,13 @@ export type ImprovedView_Deserialize = {
 	run: string,
 	/**  `running`, `chosen`, `kept_first`, `refused`, `over_budget`, `stopped` or `failed`. */
 	ending: string,
-	/**  What it came to, in the person's words. */
+	/**  What it came to, in the person's words; while it runs, the stage it is at. */
 	words: string,
+	/**
+	 *  What it was expected to cost, from the meter of the answer it started from, and where it
+	 *  stops, in a sentence.
+	 */
+	estimate: string,
 	/**  What it spent, in words: "12 model calls, 48,000 tokens and about 3 minutes". */
 	spent: string,
 	lanes: ImproveLaneView[],
@@ -1045,8 +1072,13 @@ export type ImprovedView_Serialize = {
 	run: string,
 	/**  `running`, `chosen`, `kept_first`, `refused`, `over_budget`, `stopped` or `failed`. */
 	ending: string,
-	/**  What it came to, in the person's words. */
+	/**  What it came to, in the person's words; while it runs, the stage it is at. */
 	words: string,
+	/**
+	 *  What it was expected to cost, from the meter of the answer it started from, and where it
+	 *  stops, in a sentence.
+	 */
+	estimate: string,
 	/**  What it spent, in words: "12 model calls, 48,000 tokens and about 3 minutes". */
 	spent: string,
 	lanes: ImproveLaneView[],

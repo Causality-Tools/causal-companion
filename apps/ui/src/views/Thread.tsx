@@ -21,9 +21,15 @@ export type TurnView = {
   parent?: number | null;
   /** The turns sharing its parent, itself among them: its branches. */
   siblings?: number[];
-  /** The stage its improve pass is at, in the core's words, while one runs (S101). */
-  improving?: string | null;
-  /** What its improve pass came to, with the chosen output to draw beside the answer (S101). */
+  /**
+   * The stage its improve pass is at, in the core's words, while this view runs one (S101), with the pass's
+   * estimate from this answer's own meter once the core has said it.
+   */
+  improving?: { words: string; estimate?: string | null } | null;
+  /**
+   * Its improve pass as the core keeps it (S101): what it came to, with the chosen output to draw beside the
+   * answer; or, read back while it still runs, the stage it is at.
+   */
   improved?: ImprovedView | null;
 };
 
@@ -48,6 +54,10 @@ export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
   const [editing, setEditing] = useState<string | null>(null);
   const branches = turn.siblings ?? [];
   const at = turn.id === undefined ? -1 : branches.indexOf(turn.id);
+  // A pass still running: the one this view started, or one the chat handed back as running, as after a
+  // branch was shown or the project reopened. Either is drawn with its stage, its estimate and its own Stop.
+  const pass = turn.improved ?? null;
+  const live = turn.improving ?? (pass?.ending === "running" ? { words: pass.words, estimate: pass.estimate } : null);
   return (
     <article className="turn" aria-label={`Turn: ${turn.question}`}>
       {editing !== null && events.onEdit ? (
@@ -117,17 +127,25 @@ export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
           />
         </>
       ) : null}
-      {turn.improving != null ? (
-        <p role="status" className="improving" aria-label="Improving the harness">
-          Improving the harness with this task. {turn.improving}
-          {events.onStopImproving ? (
-            <button type="button" onClick={events.onStopImproving}>
-              Stop improving
-            </button>
+      {live ? (
+        <>
+          <p role="status" className="improving" aria-label="Improving the harness">
+            Improving the harness with this task. {live.words}
+            {events.onStopImproving ? (
+              <button type="button" onClick={events.onStopImproving}>
+                Stop improving
+              </button>
+            ) : null}
+          </p>
+          {live.estimate ? (
+            <p role="note" className="improve-estimate" aria-label="What this pass is expected to cost">
+              {live.estimate}
+            </p>
           ) : null}
-        </p>
+        </>
+      ) : pass ? (
+        <Improved pass={pass} onOpenCitation={events.onOpenCitation} />
       ) : null}
-      {turn.improved ? <Improved pass={turn.improved} onOpenCitation={events.onOpenCitation} /> : null}
       {turn.ending && turn.ending.ending !== "delivered" ? (
         <p role="status" className={`turn-ending ${turn.ending.ending}`}>
           {turn.ending.words}

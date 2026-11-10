@@ -23,7 +23,8 @@ pub use improve::{
     BUDGET_TIMES, Because, CANDIDATES, Candidate, Chosen, Claim, EDITOR, EDITS_CAP, Editor,
     Entrant, Labelled, Out, Output, Pool, Proposed, Ran, Reason, SELECTOR, Source, Trajectory, Who,
     blind_pool, budget_words, choice_schema, cost_words, editor_prompt, estimate, estimate_words,
-    judge_choice, judge_proposal, over, pass_budget, proposal_schema, selector_prompt, shuffled,
+    judge_choice, judge_proposal, over, pass_budget, pass_words, proposal_schema, selector_prompt,
+    shuffled,
 };
 pub use lesson::{
     Confidence, Held, LESSONS_CAP, Lesson, Lessons, MIGRATIONS, Untrusted, beside_of, beside_words,

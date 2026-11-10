@@ -460,9 +460,11 @@ async fn a_review_follows_the_answer_asks_nothing_while_off_and_a_new_question_s
     );
 }
 
-/// S101: the improve box. The tip's estimate comes from the last answer's meter; the pass is a job of
-/// its own, streaming its stages, and what it came to is handed to the window with the chosen output,
-/// which the project's chat then shows beside the first answer, never in its place.
+/// S101: the improve box. The tip, read before the question is asked, goes by the last answer's meter
+/// and says so; the pass is a job of its own, streaming its stages, each with its estimate from the
+/// meter of the answer it started from, and what it came to is handed to the window with that estimate
+/// beside what it spent and the chosen output, which the project's chat then shows beside the first
+/// answer, never in its place.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_improve_pass_streams_its_stages_and_hands_back_the_chosen_output_beside_the_first() {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
@@ -476,7 +478,9 @@ async fn an_improve_pass_streams_its_stages_and_hands_back_the_chosen_output_bes
         .expect("estimate");
     assert!(!tip.over);
     assert!(
-        tip.words.contains("once it is given") && tip.words.contains("stops at 160 model calls"),
+        tip.words
+            .contains("gives its own estimate, from this answer's meter, as it starts")
+            && tip.words.contains("stops at 160 model calls"),
         "{}",
         tip.words
     );
@@ -502,7 +506,7 @@ async fn an_improve_pass_streams_its_stages_and_hands_back_the_chosen_output_bes
         tip.words.starts_with("About 10 model calls, ")
             && tip
                 .words
-                .contains("twice what the last answer cost (5 model calls, "),
+                .contains("if this answer costs what the last one did (5 model calls, "),
         "{}",
         tip.words
     );
@@ -511,7 +515,7 @@ async fn an_improve_pass_streams_its_stages_and_hands_back_the_chosen_output_bes
     // first's over again, its edit reaching no prompt yet, so only the check after it asks the host; and
     // the selector chooses the candidate's label.
     stub.script_chat(ChatScript::answer(
-        r#"{"edits":[{"path":"approach.md","text":"Look a person up in the map before reading."}],"because":[{"step":"S1","note":"the plan chose where to start"}]}"#,
+        r#"{"edits":[{"path":"approach.md","text":"Look a person up in the map before reading."}],"because":[{"path":"approach.md","step":"S1","note":"the plan chose where to start"}]}"#,
     ));
     stub.script_chat(ChatScript::answer(r#"{"edits":[],"because":[]}"#));
     stub.script_chat(ChatScript::error(500, "no check"));
@@ -533,14 +537,32 @@ async fn an_improve_pass_streams_its_stages_and_hands_back_the_chosen_output_bes
         project.clone(),
         first.run.clone(),
         cancel,
-        move |f| sink.lock().expect("frames").push(f.words),
+        move |f| sink.lock().expect("frames").push((f.words, f.estimate)),
     )
     .await
     .expect("a pass");
     passes.end(&project, id);
     assert!(!passes.cancel(&project), "an ended pass is forgotten");
 
+    // Every stage comes with the pass's estimate, from the first answer's own meter: the window shows
+    // it from the pass's start, and the pass keeps it beside what it spent.
     let frames = frames.lock().expect("frames").clone();
+    assert!(
+        pass.estimate
+            .starts_with("This pass is estimated at 10 model calls, ")
+            && pass
+                .estimate
+                .ends_with("It has its own budget and stops at 160 model calls, 1,600,000 tokens or about 120 minutes."),
+        "{}",
+        pass.estimate
+    );
+    assert!(
+        frames
+            .iter()
+            .all(|(_, estimate)| estimate.as_deref() == Some(pass.estimate.as_str())),
+        "{frames:?}"
+    );
+    let frames: Vec<String> = frames.into_iter().map(|(words, _)| words).collect();
     for words in [
         "Asking the procedure editor what it would change",
         "Asking the practice editor what it would change",
@@ -645,7 +667,8 @@ fn a_pass_has_its_own_stop_and_a_new_question_stops_it() {
 }
 
 /// S101: a pass the person stops ends saying so, and the first result stands: nothing is chosen, and
-/// the chat shows the answer as it was given with the stopped pass beside it.
+/// the chat shows the answer as it was given with the stopped pass beside it. Read while it runs, the
+/// chat hands the pass back as running, with the stage it is at.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stopped_pass_ends_saying_so_and_the_first_result_stands() {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
@@ -677,6 +700,29 @@ async fn a_stopped_pass_ends_saying_so_and_the_first_result_stands() {
     };
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(!improving.is_finished(), "the pass is waiting on its model");
+    // Read while it runs, as a chat reopened part way: the pass is there as running, at the stage it
+    // has reached, with its estimate and each editor's lane in words.
+    let line = chat(&core, project.clone(), None).await.expect("chat");
+    let running = line[0].improved.clone().expect("the running pass");
+    assert_eq!(running.ending, "running");
+    assert_eq!(
+        running.words,
+        "Asking the procedure editor what it would change."
+    );
+    assert!(
+        running.estimate.starts_with("This pass is estimated at "),
+        "{}",
+        running.estimate
+    );
+    assert_eq!(
+        running
+            .lanes
+            .iter()
+            .map(|l| l.words.as_str())
+            .collect::<Vec<_>>(),
+        ["Its editor has not answered yet."; 2]
+    );
+    assert_eq!(running.chosen, None);
     assert!(passes.cancel(&project));
     let pass = tokio::time::timeout(std::time::Duration::from_secs(10), improving)
         .await

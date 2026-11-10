@@ -3,7 +3,9 @@
 //! the same task better.
 //!
 //! 1. **Estimate.** What the pass would cost is twice what the first run's meter says it cost, a run
-//!    for each candidate. Over the pass's budget, nothing is started.
+//!    for each candidate: the pass says so as it starts and keeps it beside what it spent. Over the
+//!    pass's budget, nothing is started. The tip beside the box, read before the question is asked,
+//!    goes by the project's last answer instead, and says so.
 //! 2. **Propose.** Two editors, each scoped to its half of the harness tree, are each one structured
 //!    call to the answering model. Each reads the first run's steps and claims, never a score, and
 //!    proposes an edit; `cc_learning::judge_proposal` and the tree's validator check it with no model,
@@ -12,14 +14,15 @@
 //!    same line of the chat, under what the pass has left. A probe is kept in no chat and never takes
 //!    the last answer's place.
 //! 4. **Select, blind.** The outputs are pooled with the first, anonymised and shuffled by the first
-//!    run's id; one with an unsupported claim or no output is out, and so is a candidate that drops a
-//!    source behind the first answer's supported claims without saying why. One call chooses, its
-//!    reasons citing steps; a choice that is refused keeps the first answer.
+//!    run's id. The first answer is always in the pool; a candidate with an unsupported claim or no
+//!    output is out, and so is one that drops a source behind the first answer's supported claims
+//!    without saying why. One call chooses, its reasons citing steps; a choice that is refused keeps
+//!    the first answer, and with no candidate left no call is made.
 //!
 //! What the pass came to is kept by the run it started from, with each candidate's edit, so the chosen
 //! output is shown beside the first and never in its place. Nothing is adopted here (S102). A pass
-//! lives in this process alone: one still kept as running after a restart reads back as failed, and
-//! nothing starts it again.
+//! that cannot go on ends as failed, saying why. A pass lives in this process alone: one still kept as
+//! running after a restart reads back as failed, and nothing starts it again.
 
 use crate::work::{Asked, Routes};
 use crate::{AnswerReport, App, AppError, Result};
@@ -85,12 +88,13 @@ pub(crate) fn cost_of(store: &ProjectStore, run: &str) -> Result<Option<Meter>> 
         .and_then(|t| serde_json::from_str(t).ok()))
 }
 
-/// What ticking the box would cost, for the tip beside it.
+/// What ticking the box would cost, for the tip beside it: a forecast from the project's last answer,
+/// the question the box is ticked for not being asked yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImproveEstimate {
     /// The meter of the project's last answer, when it has one whose cost was kept.
-    pub first: Option<Meter>,
-    /// What a pass from that answer is expected to cost.
+    pub last: Option<Meter>,
+    /// What a pass would cost if the answer to come costs what that one did.
     pub cost: Option<Meter>,
     /// The pass's own budget.
     pub budget: Budget,
@@ -167,7 +171,7 @@ impl Lane {
         Lane {
             editor,
             state: LaneState::Proposing,
-            words: String::new(),
+            words: "Its editor has not answered yet.".into(),
             edit: Edit::new(),
             because: Vec::new(),
             refusals: Vec::new(),
@@ -183,7 +187,7 @@ pub struct Improved {
     /// The run of the first answer.
     pub run: String,
     pub ending: ImproveEnding,
-    /// What it came to, in the person's words.
+    /// What it came to, in the person's words; while it runs, the stage it is at.
     pub words: String,
     /// What it was expected to cost, from the first run's meter.
     pub estimate: Meter,
@@ -240,8 +244,9 @@ fn read_pass(store: &ProjectStore, run: &str) -> Result<Option<Improved>> {
         .and_then(|t| serde_json::from_str(t).ok()))
 }
 
-/// What a pass cut short by a restart reads back as.
-pub const CUT_SHORT: &str = "The app closed while this pass was running, so it ended there and was not started again. The first result stands.";
+/// What a pass kept as running that no process holds reads back as: the app closed while it ran, or
+/// its ending could not be written.
+pub const CUT_SHORT: &str = "This pass was cut short: the app closed while it was running, or its ending could not be kept. It was not started again. The first result stands.";
 
 /// A pass among those running in this process, taken out again when it ends however it ends.
 struct Running<'a> {
@@ -302,6 +307,32 @@ fn left_for_a_run(budget: &Budget, spent: &Meter) -> Budget {
     }
 }
 
+/// What a pass starts from, read before it is kept as running: the first answer with its run's trail,
+/// the harness it ran on, the line of the chat it started from, and the pass's budget.
+#[derive(Clone, Copy)]
+struct Start<'a> {
+    store: &'a ProjectStore,
+    first: &'a AnswerReport,
+    trail: &'a cc_learning::Trail,
+    base: &'a Assembled,
+    after: Option<Option<u32>>,
+    budget: Budget,
+}
+
+/// Says a stage of a running pass to the caller and keeps it as the pass's words, for a reader that
+/// was not listening when it was said.
+fn stage(
+    store: &ProjectStore,
+    pass: &mut Improved,
+    progress: &mut impl FnMut(&str),
+    words: &str,
+) -> Result<()> {
+    pass.words = format!("{words}.");
+    write_pass(store, pass)?;
+    progress(words);
+    Ok(())
+}
+
 /// One structured call's reply and what it cost; none when it was stopped.
 type Called = Option<std::result::Result<(Value, Meter), String>>;
 
@@ -312,24 +343,36 @@ impl App {
         cc_learning::pass_budget(Budget::default())
     }
 
-    /// What ticking "Improve the harness with this task" would cost (S101), for the tip beside the box:
-    /// from the meter of the project's last answer, with the pass's own budget.
+    /// What ticking "Improve the harness with this task" would cost (S101), for the tip beside the box.
+    /// The question is not asked yet, so this goes by the meter of the project's last answer, with the
+    /// pass's own budget, and says so; the pass's own estimate is [`App::improve_estimate_of`].
     pub fn improve_estimate(&self, project: &ProjectEntry) -> Result<ImproveEstimate> {
         let store = self.open_project(&project.id)?;
         store.migrate(crate::MIGRATIONS)?;
-        let first = match self.last_answer(project)? {
+        let last = match self.last_answer(project)? {
             Some(answer) => cost_of(&store, &answer.run)?,
             None => None,
         };
         let budget = self.improve_budget();
-        let cost = first.as_ref().map(cc_learning::estimate);
+        let cost = last.as_ref().map(cc_learning::estimate);
         Ok(ImproveEstimate {
             over: cost.as_ref().is_some_and(|c| cc_learning::over(c, &budget)),
-            words: cc_learning::estimate_words(first.as_ref(), &budget),
-            first,
+            words: cc_learning::estimate_words(last.as_ref(), &budget),
+            last,
             cost,
             budget,
         })
+    }
+
+    /// What a pass on the answer of `run` is expected to cost, from that run's own meter, with where
+    /// the pass stops, in a sentence (S101): what the pass is shown with from its start. None when the
+    /// run's cost was not kept, and then no pass starts on it.
+    pub fn improve_estimate_of(&self, project: &ProjectEntry, run: &str) -> Result<Option<String>> {
+        let store = self.open_project(&project.id)?;
+        store.migrate(crate::MIGRATIONS)?;
+        Ok(cost_of(&store, run)?.map(|first| {
+            cc_learning::pass_words(&cc_learning::estimate(&first), &self.improve_budget())
+        }))
     }
 
     /// The improve pass kept for an answer's run, if one was started (S101). One kept as running that
@@ -388,9 +431,9 @@ impl App {
         mut progress: impl FnMut(&str) + Send,
         cancel: &Cancel,
     ) -> Result<Improved> {
-        let Some(model) = routes.get(Role::Planner) else {
+        if routes.get(Role::Planner).is_none() {
             return Err(routes.missing(Role::Planner).into());
-        };
+        }
         let store = self.open_project(&project.id)?;
         store.migrate(crate::MIGRATIONS)?;
         let Some(first) = crate::work::answer_in(&store, run)? else {
@@ -417,7 +460,7 @@ impl App {
         let mut pass = Improved {
             run: run.to_string(),
             ending: ImproveEnding::Running,
-            words: String::new(),
+            words: "Starting.".into(),
             estimate: cc_learning::estimate(&cost),
             budget,
             spent: Meter::default(),
@@ -483,7 +526,58 @@ impl App {
             app: self,
             key: pass_key(&project.id, run),
         };
-        write_pass(&store, &pass)?;
+        // From here on the pass is kept as running, so whatever happens it is given an ending: an
+        // error part way ends it as failed, saying why, and never leaves it for a reader to take as
+        // cut short by a restart.
+        let start = Start {
+            store: &store,
+            first: &first,
+            trail: &trail,
+            base: &base,
+            after,
+            budget,
+        };
+        let ended = self
+            .pass_stages(project, routes, &start, &mut pass, &mut progress, cancel)
+            .await;
+        let (ending, words) = match ended {
+            Ok(ended) => ended,
+            Err(e) => (
+                ImproveEnding::Failed,
+                format!(
+                    "The pass could not go on and ended there. {} The first result stands.",
+                    e.entry().message.trim()
+                ),
+            ),
+        };
+        end(pass, ending, words)
+    }
+
+    /// The stages of a pass that is kept as running: propose, probe, select. It gives how the pass
+    /// ended and in what words; an error is the caller's to end the pass on, as failed.
+    async fn pass_stages(
+        &self,
+        project: &ProjectEntry,
+        routes: &Routes,
+        start: &Start<'_>,
+        pass: &mut Improved,
+        progress: &mut (impl FnMut(&str) + Send),
+        cancel: &Cancel,
+    ) -> Result<(ImproveEnding, String)> {
+        let Start {
+            store,
+            first,
+            trail,
+            base,
+            after,
+            budget,
+        } = *start;
+        let Some(model) = routes.get(Role::Planner) else {
+            return Err(routes.missing(Role::Planner).into());
+        };
+        let run = pass.run.clone();
+        let run = run.as_str();
+        write_pass(store, pass)?;
         let stopped = "The pass was stopped. The first result stands.".to_string();
         let over_budget = |budget: &Budget| {
             format!(
@@ -493,10 +587,11 @@ impl App {
         };
 
         // 1. Propose: each editor reads the first run's steps and claims, and never a score.
-        let trajectory = Trajectory::of(&trail, &claims_of(&first));
+        let trajectory = Trajectory::of(trail, &claims_of(first));
         let mut candidates: Vec<(Editor, Assembled)> = Vec::new();
         for (i, editor) in Editor::BOTH.into_iter().enumerate() {
-            progress(&format!("Asking {} what it would change", editor.words()));
+            let said = format!("Asking {} what it would change", editor.words());
+            stage(store, pass, progress, &said)?;
             let mut refusals: Vec<String> = Vec::new();
             let mut proposed = None;
             // The validator's words go back once; then the inherited harness stands.
@@ -513,7 +608,7 @@ impl App {
                     )
                     .await;
                 let Some(called) = called else {
-                    return end(pass, ImproveEnding::Stopped, stopped);
+                    return Ok((ImproveEnding::Stopped, stopped));
                 };
                 match called {
                     Err(why) => {
@@ -572,16 +667,16 @@ impl App {
                     lane.refusals = refusals;
                 }
             }
-            write_pass(&store, &pass)?;
+            write_pass(store, pass)?;
             if budget.reached(&pass.spent).is_some() {
-                return end(pass, ImproveEnding::OverBudget, over_budget(&budget));
+                return Ok((ImproveEnding::OverBudget, over_budget(&budget)));
             }
         }
 
         // 2. Probe: each candidate harness runs the task once, on the project as it stands.
         let mut entries = vec![Entrant {
             who: Who::Base,
-            ran: Ran::Answered(output_of(&first)),
+            ran: Ran::Answered(output_of(first)),
             trajectory: trajectory.clone(),
         }];
         let mut answers: Vec<(Editor, AnswerReport)> = Vec::new();
@@ -594,12 +689,12 @@ impl App {
                         LaneState::Outage => Ran::Outage(pass.lanes[i].words.clone()),
                         _ => Ran::NoEdit,
                     },
-                    trajectory: Trajectory::of(&trail, &[]),
+                    trajectory: Trajectory::of(trail, &[]),
                 });
                 continue;
             };
             if cancel.is_cancelled() {
-                return end(pass, ImproveEnding::Stopped, stopped);
+                return Ok((ImproveEnding::Stopped, stopped));
             }
             let probe = Probe {
                 harness: harness.clone(),
@@ -609,17 +704,21 @@ impl App {
             };
             pass.lanes[i].run = Some(probe.run.clone());
             let said = format!("Running the task on {}'s candidate", editor.words());
-            progress(&said);
+            stage(store, pass, progress, &said)?;
             let asked = self
                 .ask_probe(
                     project,
                     &first.question,
                     routes,
                     &probe,
-                    |f| {
-                        if let Frame::StepStarted { words, .. } = f {
-                            progress(&format!("{said}: {words}"));
-                        }
+                    |f| match f {
+                        Frame::StepStarted { words, .. } => progress(&format!("{said}: {words}")),
+                        // What is left of its run is the check after a delivery.
+                        Frame::Ended {
+                            ending: Ending::Delivered,
+                            ..
+                        } => progress(&format!("{said}: its run has answered")),
+                        _ => {}
                     },
                     cancel,
                 )
@@ -647,7 +746,7 @@ impl App {
                             (ran, LaneState::Answered, words)
                         }
                         (Ending::Stopped, _) if cancel.is_cancelled() => {
-                            return end(pass, ImproveEnding::Stopped, stopped);
+                            return Ok((ImproveEnding::Stopped, stopped));
                         }
                         (Ending::Failed, _) => (
                             Ran::Outage(outcome.words()),
@@ -667,7 +766,7 @@ impl App {
             };
             let probed = match &ran {
                 Ran::Answered(_) => {
-                    crate::work_graph::review_trail(&store, &probe.run, &first.question)
+                    crate::work_graph::review_trail(store, &probe.run, &first.question)
                         .map_err(work_error)?
                 }
                 _ => None,
@@ -676,30 +775,33 @@ impl App {
                 who,
                 trajectory: match (&probed, answers.last()) {
                     (Some(t), Some((_, a))) => Trajectory::of(t, &claims_of(a)),
-                    _ => Trajectory::of(&trail, &[]),
+                    _ => Trajectory::of(trail, &[]),
                 },
                 ran,
             });
             pass.lanes[i].state = state;
             pass.lanes[i].words = words;
-            write_pass(&store, &pass)?;
+            write_pass(store, pass)?;
             if budget.reached(&pass.spent).is_some() {
-                return end(pass, ImproveEnding::OverBudget, over_budget(&budget));
+                return Ok((ImproveEnding::OverBudget, over_budget(&budget)));
             }
         }
+        // A Stop pressed since the last candidate's run was handed over, as during the check after its
+        // delivery, is honoured before anything is chosen, a call to choose or none.
+        if cancel.is_cancelled() {
+            return Ok((ImproveEnding::Stopped, stopped));
+        }
 
-        // 3. Select, blind: the first answer in the pool, shuffled by the first run's id.
+        // 3. Select, blind: the first answer always in the pool, shuffled by the first run's id.
         let pool = cc_learning::blind_pool(&entries, run);
         pass.pool = Some(pool.clone());
-        let in_pool = |who: Who| pool.labelled.iter().any(|l| l.who == who);
-        let (who, refused) = match pool.labelled.as_slice() {
-            [] => (None, None),
-            [only] => (Some(only.who), None),
+        let candidates_left = pool.labelled.iter().filter(|l| l.who != Who::Base).count();
+        let (who, refused) = match candidates_left {
+            // The first answer alone: nothing to choose between, and no call is made.
+            0 => (Who::Base, None),
             _ => {
-                progress(&format!(
-                    "Choosing blind among {} answers",
-                    pool.labelled.len()
-                ));
+                let said = format!("Choosing blind among {} answers", pool.labelled.len());
+                stage(store, pass, progress, &said)?;
                 let prompt = cc_learning::selector_prompt(&first.question, &pool, &entries);
                 let called = self
                     .structured(
@@ -712,7 +814,7 @@ impl App {
                     )
                     .await;
                 let Some(called) = called else {
-                    return end(pass, ImproveEnding::Stopped, stopped);
+                    return Ok((ImproveEnding::Stopped, stopped));
                 };
                 let judged = called.and_then(|(reply, meter)| {
                     pass.spent.add(meter);
@@ -721,52 +823,42 @@ impl App {
                 match judged {
                     Ok(chosen) => {
                         pass.reasons = chosen.reasons;
-                        (Some(chosen.who), None)
+                        (chosen.who, None)
                     }
                     // A choice that does not stand keeps the first answer.
-                    Err(why) => (in_pool(Who::Base).then_some(Who::Base), Some(why)),
+                    Err(why) => (Who::Base, Some(why)),
                 }
             }
         };
-        let others = pool.labelled.len().saturating_sub(1);
-        let (ending, words) = match (who, refused) {
-            (Some(Who::Candidate(editor)), _) => {
+        Ok(match (who, refused) {
+            // A candidate is chosen only by the selector, blind, and only with the first answer in
+            // the pool beside it.
+            (Who::Candidate(editor), _) => {
                 pass.chosen = Some(editor);
                 (
                     ImproveEnding::Chosen,
-                    match in_pool(Who::Base) {
-                        true => format!(
-                            "The answer made on {}'s candidate was chosen, blind, with the first answer in the pool. It is shown beside the first, which stands as it was given.",
-                            editor.words()
-                        ),
-                        false => format!(
-                            "The answer made on {}'s candidate was the only one left to choose. It is shown beside the first, which stands as it was given.",
-                            editor.words()
-                        ),
-                    },
+                    format!(
+                        "The answer made on {}'s candidate was chosen, blind, with the first answer in the pool. It is shown beside the first, which stands as it was given.",
+                        editor.words()
+                    ),
                 )
             }
-            (_, Some(why)) => (
+            (Who::Base, Some(why)) => (
                 ImproveEnding::KeptFirst,
                 format!(
                     "The selector's choice was refused ({}), so the first result stands.",
                     why.trim_end_matches('.')
                 ),
             ),
-            (Some(Who::Base), None) if others == 0 => (
+            (Who::Base, None) if candidates_left == 0 => (
                 ImproveEnding::KeptFirst,
                 "No candidate's answer was left to choose from, so the first result stands.".into(),
             ),
-            (Some(Who::Base), None) => (
+            (Who::Base, None) => (
                 ImproveEnding::KeptFirst,
                 "The first answer was chosen, blind, over the candidates: the harness as it is did best, and the first result stands.".into(),
             ),
-            (None, None) => (
-                ImproveEnding::KeptFirst,
-                "No answer was left to choose from, so the first result stands.".into(),
-            ),
-        };
-        end(pass, ending, words)
+        })
     }
 
     /// The chosen output of a pass, as an answer to show beside the first; none when the first stands.

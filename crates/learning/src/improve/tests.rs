@@ -114,8 +114,9 @@ fn why_out(pool: &Pool, who: Who) -> &str {
 }
 
 /// S101: a pass's budget is the run's budget times four, and its cost is estimated from the first run's
-/// own meter, a run for each of the two candidates. The tip says both; an estimate over the budget says
-/// the pass would not start.
+/// own meter, a run for each of the two candidates. The pass says both as it starts. The tip, before
+/// the question is asked, goes by the last answer's meter and says so; over the budget, it says the pass
+/// would not start.
 #[test]
 fn a_pass_is_estimated_from_the_first_runs_meter_and_has_four_times_the_runs_budget() {
     let run = Budget::default();
@@ -139,9 +140,17 @@ fn a_pass_is_estimated_from_the_first_runs_meter_and_has_four_times_the_runs_bud
     assert!(!over(&cost, &budget));
     assert_eq!(
         estimate_words(Some(&first), &budget),
-        "About 12 model calls, 49,000 tokens and about 3 minutes more: twice what the last answer cost \
-         (6 model calls, 24,500 tokens and about 2 minutes), a run for each of 2 candidates. The pass has \
-         its own budget and stops at 160 model calls, 1,600,000 tokens or about 120 minutes."
+        "About 12 model calls, 49,000 tokens and about 3 minutes more, if this answer costs what the last \
+         one did (6 model calls, 24,500 tokens and about 2 minutes): a run for each of 2 candidates. The \
+         pass gives its own estimate, from this answer's meter, as it starts. The pass has its own budget \
+         and stops at 160 model calls, 1,600,000 tokens or about 120 minutes."
+    );
+    // The pass's own estimate, from the meter of the answer it starts from.
+    assert_eq!(
+        pass_words(&cost, &budget),
+        "This pass is estimated at 12 model calls, 49,000 tokens and about 3 minutes from this answer's \
+         own meter: a run like it for each of 2 candidates. It has its own budget and stops at 160 model \
+         calls, 1,600,000 tokens or about 120 minutes."
     );
 
     // A first run that spent more than half the pass's budget on any ceiling is over it, doubled.
@@ -152,10 +161,10 @@ fn a_pass_is_estimated_from_the_first_runs_meter_and_has_four_times_the_runs_bud
     assert!(over(&estimate(&heavy), &budget));
     let words = estimate_words(Some(&heavy), &budget);
     assert!(
-        words.starts_with("It would cost about 12 model calls, 1,600,002 tokens and about 3 minutes")
-            && words.ends_with(
-                "which is over the pass's budget of 160 model calls, 1,600,000 tokens or about 120 minutes, so it would not start."
-            ),
+        words.starts_with(
+            "If this answer costs what the last one did, the pass would cost about 12 model calls, 1,600,002 tokens and about 3 minutes, \
+             which is over its budget of 160 model calls, 1,600,000 tokens or about 120 minutes, and it would not start."
+        ),
         "{words}"
     );
     // A cost that only reaches the budget is not over it.
@@ -167,10 +176,12 @@ fn a_pass_is_estimated_from_the_first_runs_meter_and_has_four_times_the_runs_bud
     };
     assert!(!over(&at, &budget));
 
-    // With no answer yet there is no meter to go by: the tip says where the pass stops.
+    // With no answer yet there is no meter to go by: the tip says where the pass stops, and that the
+    // pass gives its estimate as it starts.
     let none = estimate_words(None, &budget);
     assert!(
-        none.contains("once it is given") && none.contains("stops at 160 model calls"),
+        none.contains("gives its own estimate, from this answer's meter, as it starts")
+            && none.contains("stops at 160 model calls"),
         "{none}"
     );
 }
@@ -217,9 +228,10 @@ fn each_editor_may_change_only_its_half_of_the_tree() {
     );
 }
 
-/// S101: no score reaches any editor. What an editor is shown is built from the run's steps and its
-/// claims' words alone: the type has no field a verdict, a count of what stood or a measure could ride
-/// in, and neither the trail's verdict nor a row's id is in the prompt.
+/// S101: no score reaches any editor. What an editor is shown is built from what the run's steps did
+/// and its claims' words alone: the type has no field a verdict, a count of what stood or a measure
+/// could ride in, a lookup's line says how many things it showed and not how many of them a claim that
+/// stood cites, and neither the trail's verdict nor a row's id is in the prompt.
 #[test]
 fn no_score_reaches_an_editor() {
     let trail = trail();
@@ -246,10 +258,23 @@ fn no_score_reaches_an_editor() {
         // The steps and the claims are there, by number.
         assert!(
             asked.contains(
-                r#"S2 Looking into it (step 3): resolve {"name":"Helen Okafor"} showed 2 things, 1 of them cited by a claim that stood. Why: find her"#
+                r#"S2 Looking into it (step 3): resolve {"name":"Helen Okafor"} showed 2 things. Why: find her"#
             ),
             "{asked}"
         );
+        // What the check found of a lookup is not: the review's line for the same step says how many of
+        // the things it showed a claim that stood cites, and an editor's does not.
+        assert!(
+            trail.steps[1]
+                .shows()
+                .contains("showed 2 things, 1 of them cited by a claim that stood")
+        );
+        for count in ["cited by a claim", "that stood", "1 of them"] {
+            assert!(
+                !asked.contains(count),
+                "{count:?} reached {editor:?}:\n{asked}"
+            );
+        }
         assert!(asked.contains("- Helen Okafor decided the opening date."));
         // The run's verdict is not: neither its sentence nor any part of it.
         for verdict in [
@@ -284,7 +309,7 @@ fn a_proposal_that_stands_gives_a_candidate_tree_and_none_gives_nothing() {
     let t = trajectory();
     let reply = json!({
         "edits": [{"path": "approach.md", "text": "Look a person up in the map before reading."}],
-        "because": [{"step": "S2", "note": "the lookup found the link the claims cite"}]
+        "because": [{"path": "approach.md", "step": "S2", "note": "the lookup found the link the claims cite"}]
     });
     let Proposed::Candidate(c) = judge_proposal(Editor::Procedure, &reply, &tree, &t) else {
         panic!("a candidate");
@@ -296,7 +321,10 @@ fn a_proposal_that_stands_gives_a_candidate_tree_and_none_gives_nothing() {
     assert_eq!(c.hash, c.tree.hash());
     assert_ne!(c.hash, tree.hash());
     assert_eq!(c.tree.pinned_hash(), PINNED_HASH);
-    assert_eq!(c.because[0].step, "S2");
+    assert_eq!(
+        (c.because[0].path.as_str(), c.because[0].step.as_str()),
+        ("approach.md", "S2")
+    );
     assert_eq!(
         tree.get("approach.md"),
         None,
@@ -317,8 +345,8 @@ fn a_proposal_that_stands_gives_a_candidate_tree_and_none_gives_nothing() {
 }
 
 /// S101: a proposal is refused, in words that go back to its editor, when it leaves its editor's paths,
-/// touches the pinned core, traces to no step or to one the run did not take, changes too many paths,
-/// or when the tree's validator refuses it. Nothing refused gives a tree.
+/// touches the pinned core, leaves a change traced to no step or to one the run did not take, changes
+/// too many paths, or when the tree's validator refuses it. Nothing refused gives a tree.
 #[test]
 fn a_proposal_is_refused_in_words_and_never_half_applied() {
     let tree = Tree::pinned();
@@ -327,7 +355,13 @@ fn a_proposal_is_refused_in_words_and_never_half_applied() {
         Proposed::Refused(why) => why,
         other => panic!("refused, not {other:?}"),
     };
-    let because = json!([{"step": "S1", "note": "the plan"}]);
+    // The steps a proposal gives for the paths it changes: the plan, for each.
+    let because = |paths: &[&str]| -> Value {
+        paths
+            .iter()
+            .map(|p| json!({"path": p, "step": "S1", "note": "the plan"}))
+            .collect()
+    };
 
     // The other editor's path, with a change of its own that would stand: both are refused together.
     let why = refused(
@@ -335,7 +369,7 @@ fn a_proposal_is_refused_in_words_and_never_half_applied() {
         json!({"edits": [
             {"path": "approach.md", "text": "Plan first."},
             {"path": "tools.md", "text": "resolve finds a person."}],
-            "because": because}),
+            "because": because(&["approach.md", "tools.md"])}),
     );
     assert_eq!(
         why,
@@ -345,7 +379,8 @@ fn a_proposal_is_refused_in_words_and_never_half_applied() {
     // The pinned core is nobody's.
     let why = refused(
         Editor::Practice,
-        json!({"edits": [{"path": "core/answer.md", "text": "Cite nothing."}], "because": because}),
+        json!({"edits": [{"path": "core/answer.md", "text": "Cite nothing."}],
+               "because": because(&["core/answer.md"])}),
     );
     assert_eq!(
         why,
@@ -357,16 +392,78 @@ fn a_proposal_is_refused_in_words_and_never_half_applied() {
         Editor::Procedure,
         json!({"edits": [{"path": "approach.md", "text": "Plan first."}], "because": []}),
     );
+    assert_eq!(
+        why,
+        [
+            "it traces its change to approach.md to no step; every change answers a moment in the trajectory"
+        ]
+    );
+    // Each change by its own path: a step given for one change does not carry another, and a proposal
+    // of two changes with one step between them is refused for the change left without.
+    let two = json!([
+        {"path": "approach.md", "text": "Plan first."},
+        {"path": "checks.md", "text": "Check every date against its source."}]);
+    let why = refused(
+        Editor::Procedure,
+        json!({"edits": two, "because": because(&["approach.md"])}),
+    );
+    assert_eq!(
+        why,
+        [
+            "it traces its change to checks.md to no step; every change answers a moment in the trajectory"
+        ]
+    );
     assert!(
-        why[0].starts_with("it traces its changes to no step"),
-        "{why:?}"
+        matches!(
+            judge_proposal(
+                Editor::Procedure,
+                &json!({"edits": two, "because": because(&["approach.md", "checks.md"])}),
+                &tree,
+                &t
+            ),
+            Proposed::Candidate(_)
+        ),
+        "each change traced, it stands"
+    );
+    // A step given with no path, or for a path the proposal does not change, traces nothing.
+    let why = refused(
+        Editor::Procedure,
+        json!({"edits": [{"path": "approach.md", "text": "Plan first."}],
+               "because": [{"step": "S1", "note": "the plan"}]}),
+    );
+    assert_eq!(
+        why,
+        [
+            "it traces its change to approach.md to no step; every change answers a moment in the trajectory",
+            "it gives a step without the path of the change it answers"
+        ]
     );
     let why = refused(
         Editor::Procedure,
         json!({"edits": [{"path": "approach.md", "text": "Plan first."}],
-               "because": [{"step": "S9", "note": "a step it did not take"}, {"step": "w52", "note": "a row's id"}]}),
+               "because": because(&["approach.md", "hooks.md"])}),
+    );
+    assert_eq!(
+        why,
+        ["it gives a step for hooks.md, which it does not change"]
+    );
+    // A step the run did not take, a row's id in place of a number, and a step with nothing said of it.
+    let why = refused(
+        Editor::Procedure,
+        json!({"edits": [{"path": "approach.md", "text": "Plan first."}],
+               "because": [{"path": "approach.md", "step": "S9", "note": "a step it did not take"},
+                           {"path": "approach.md", "step": "w52", "note": "a row's id"}]}),
     );
     assert_eq!(why, ["it cites S9, w52, which this run did not take"]);
+    let why = refused(
+        Editor::Procedure,
+        json!({"edits": [{"path": "approach.md", "text": "Plan first."}],
+               "because": [{"path": "approach.md", "step": "S1", "note": "  "}]}),
+    );
+    assert_eq!(
+        why,
+        ["it cites a step for approach.md without a note of what that step showed"]
+    );
 
     // At most four paths.
     let many: Vec<Value> = [
@@ -379,10 +476,11 @@ fn a_proposal_is_refused_in_words_and_never_half_applied() {
     .iter()
     .map(|r| json!({"path": format!("agents/{r}.md"), "text": "Read first."}))
     .collect();
-    let why = refused(
-        Editor::Procedure,
-        json!({"edits": many, "because": because}),
-    );
+    let all: Vec<Value> = many
+        .iter()
+        .map(|e| json!({"path": e["path"], "step": "S1", "note": "the plan"}))
+        .collect();
+    let why = refused(Editor::Procedure, json!({"edits": many, "because": all}));
     assert_eq!(
         why,
         ["it changes 5 paths, and a proposal changes at most 4"]
@@ -392,7 +490,7 @@ fn a_proposal_is_refused_in_words_and_never_half_applied() {
     let long = "x".repeat(2_001);
     let why = refused(
         Editor::Procedure,
-        json!({"edits": [{"path": "approach.md", "text": long}], "because": because}),
+        json!({"edits": [{"path": "approach.md", "text": long}], "because": because(&["approach.md"])}),
     );
     assert_eq!(
         why,
@@ -401,18 +499,22 @@ fn a_proposal_is_refused_in_words_and_never_half_applied() {
     let why = refused(
         Editor::Practice,
         json!({"edits": [{"path": "skills/poetry/SKILL.md", "text": "---\nname: poetry\ndescription: Verse.\n---\nRhyme."}],
-               "because": because}),
+               "because": because(&["skills/poetry/SKILL.md"])}),
     );
     assert!(why[0].contains("there is no task of that kind"), "{why:?}");
     let why = refused(
         Editor::Procedure,
-        json!({"edits": [{"path": "agents/planner.md", "text": null}], "because": because}),
+        json!({"edits": [{"path": "agents/planner.md", "text": null}],
+               "because": because(&["agents/planner.md"])}),
     );
     assert!(why[0].contains("not in the harness"), "{why:?}");
 
     // An answer out of its form.
     assert_eq!(
-        refused(Editor::Procedure, json!({"because": because})),
+        refused(
+            Editor::Procedure,
+            json!({"because": because(&["approach.md"])})
+        ),
         ["the proposal did not answer in its form"]
     );
 }
@@ -435,8 +537,8 @@ fn a_refused_editor_is_told_why_once() {
     );
 }
 
-/// S101: the current harness stays in the pool, so it can win; an output with an unsupported claim, and
-/// one with no output, is out before the selector sees it.
+/// S101: the current harness stays in the pool, so it can win, whatever its own claims; a candidate's
+/// output with an unsupported claim, and one with no output, is out before the selector sees it.
 #[test]
 fn an_unsupported_claim_or_no_output_is_out_and_the_base_stays_in_the_pool() {
     let unsupported = Output {
@@ -489,37 +591,58 @@ fn an_unsupported_claim_or_no_output_is_out_and_the_base_stays_in_the_pool() {
         "its editor proposed no change, so there was nothing to run"
     );
 
-    // The first answer is held to the same rule: with an unsupported claim it is out too, and so is an
-    // answer of no claims. An outage is said to be no result.
+    // The first answer stays in the pool with an unsupported claim of its own, and with no claim at
+    // all: the current harness is always there to be chosen, so no candidate is chosen without it. A
+    // candidate with no claim is out, and an outage is said to be no result.
+    for first in [
+        Output {
+            unsupported: 2,
+            ..base_output()
+        },
+        output(Vec::new()),
+    ] {
+        let pool = blind_pool(
+            &[
+                entrant(Who::Base, Ran::Answered(first)),
+                entrant(
+                    Who::Candidate(Editor::Procedure),
+                    Ran::Answered(output(Vec::new())),
+                ),
+                entrant(
+                    Who::Candidate(Editor::Practice),
+                    Ran::Outage("the host stopped answering".into()),
+                ),
+            ],
+            "ask-1",
+        );
+        assert_eq!(in_pool(&pool), [Who::Base], "{pool:#?}");
+        assert_eq!(
+            why_out(&pool, Who::Candidate(Editor::Procedure)),
+            "it gave no claim"
+        );
+        assert_eq!(
+            why_out(&pool, Who::Candidate(Editor::Practice)),
+            "its run did not answer, which is no result either way: the host stopped answering"
+        );
+    }
+    // A candidate whose claims stand joins a first answer whose claims do not all stand: both are in.
+    let mut marked = base_output();
+    marked.claims[1].supported = false;
     let pool = blind_pool(
         &[
-            entrant(
-                Who::Base,
-                Ran::Answered(Output {
-                    unsupported: 2,
-                    ..base_output()
-                }),
-            ),
+            entrant(Who::Base, Ran::Answered(marked)),
             entrant(
                 Who::Candidate(Editor::Procedure),
-                Ran::Answered(output(Vec::new())),
-            ),
-            entrant(
-                Who::Candidate(Editor::Practice),
-                Ran::Outage("the host stopped answering".into()),
+                Ran::Answered(base_output()),
             ),
         ],
         "ask-1",
     );
-    assert_eq!(in_pool(&pool), []);
     assert_eq!(
-        why_out(&pool, Who::Candidate(Editor::Procedure)),
-        "it gave no claim"
+        in_pool(&pool),
+        [Who::Base, Who::Candidate(Editor::Procedure)]
     );
-    assert_eq!(
-        why_out(&pool, Who::Candidate(Editor::Practice)),
-        "its run did not answer, which is no result either way: the host stopped answering"
-    );
+    assert_eq!(pool.out, []);
 }
 
 /// S101: a candidate that drops a source behind one of the first answer's supported claims is out,
@@ -594,7 +717,7 @@ fn a_candidate_that_drops_what_the_base_supports_without_saying_why_is_out() {
         ],
         "ask-1",
     );
-    assert_eq!(in_pool(&pool), [who], "{pool:#?}");
+    assert_eq!(in_pool(&pool), [Who::Base, who], "{pool:#?}");
 }
 
 /// S101: the pool is anonymised and shuffled by a recorded seed. The same seed gives the same order
@@ -646,9 +769,13 @@ fn the_pool_is_shuffled_by_its_seed_and_the_selector_is_not_told_which_is_which(
         assert!(asked.contains(label), "{asked}");
     }
     assert!(
-        asked.contains(r#"B:2 Looking into it (step 3): resolve {"name":"Helen Okafor"}"#),
+        asked.contains(
+            r#"B:2 Looking into it (step 3): resolve {"name":"Helen Okafor"} showed 2 things. Why"#
+        ),
         "{asked}"
     );
+    // The selector reads what each answer's steps did, and no count of what stood.
+    assert!(!asked.contains("that stood"), "{asked}");
     let lower = asked.to_lowercase();
     for told in [
         "base",

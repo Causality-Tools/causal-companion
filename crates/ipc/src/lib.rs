@@ -945,9 +945,11 @@ pub struct ChatTurnView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ImproveEstimateView {
-    /// The estimate from the last answer's meter, with where the pass stops, in a sentence or two.
+    /// What a pass would cost if the answer to come costs what the project's last one did, by that
+    /// answer's meter, with where the pass stops, in a sentence or two. The pass's own estimate, from
+    /// the meter of the answer it starts from, comes with the pass ([`ImprovedView::estimate`]).
     pub words: String,
-    /// Whether a pass from the last answer would be over its budget, and so would not start.
+    /// Whether a pass costing that would be over its budget, and so would not start.
     pub over: bool,
 }
 
@@ -956,6 +958,9 @@ pub struct ImproveEstimateView {
 #[serde(rename_all = "camelCase")]
 pub struct ImproveFrame {
     pub words: String,
+    /// What the pass is expected to cost, from the meter of the answer it started from, and where it
+    /// stops, in a sentence: said with every stage, so the thread shows it from the pass's start.
+    pub estimate: Option<String>,
 }
 
 /// One editor's lane of an improve pass (S101): who, and what came of its candidate.
@@ -975,8 +980,11 @@ pub struct ImprovedView {
     pub run: String,
     /// `running`, `chosen`, `kept_first`, `refused`, `over_budget`, `stopped` or `failed`.
     pub ending: String,
-    /// What it came to, in the person's words.
+    /// What it came to, in the person's words; while it runs, the stage it is at.
     pub words: String,
+    /// What it was expected to cost, from the meter of the answer it started from, and where it
+    /// stops, in a sentence.
+    pub estimate: String,
     /// What it spent, in words: "12 model calls, 48,000 tokens and about 3 minutes".
     pub spent: String,
     pub lanes: Vec<ImproveLaneView>,

@@ -65,6 +65,18 @@ impl Step {
     /// that cites the step may use the names and numbers in these words, and no others. Its id is the
     /// row's own and shows nothing: a lesson may write the ids it cites, and that is all.
     pub fn shows(&self) -> String {
+        self.told(true)
+    }
+
+    /// What the step did, with nothing of how the answer fared: what it was, the lookup it made with
+    /// how many things that showed, and why. How many of those a claim that stood cites is the check's
+    /// finding, a score by the lookup, and is left out: an improve pass's editors and its selector
+    /// read this (S101).
+    pub fn took(&self) -> String {
+        self.told(false)
+    }
+
+    fn told(&self, stood: bool) -> String {
         let things = |n: usize| if n == 1 { "thing" } else { "things" };
         let what = match &self.lookup {
             None => self.words.clone(),
@@ -73,7 +85,7 @@ impl Step {
                 "{}: {} {} ran and showed nothing",
                 self.words, l.tool, l.args
             ),
-            Some(l) => format!(
+            Some(l) if stood => format!(
                 "{}: {} {} showed {} {}, {} of them cited by a claim that stood",
                 self.words,
                 l.tool,
@@ -81,6 +93,14 @@ impl Step {
                 l.showed,
                 things(l.showed),
                 l.cited
+            ),
+            Some(l) => format!(
+                "{}: {} {} showed {} {}",
+                self.words,
+                l.tool,
+                l.args,
+                l.showed,
+                things(l.showed)
             ),
         };
         format!("{what}. Why: {}", self.why.trim().trim_end_matches('.'))

@@ -31,10 +31,16 @@ export type ProjectChatProps = {
  * lines stay, and a turn with branches moves between them. A project asked before chats were kept reopens
  * its last answer.
  *
- * By the composer, "Improve the harness with this task" (S101), with what a pass would cost from the last
- * answer's meter. Ticked, the question is answered as usual; then the core's improve pass starts on that
- * answer, with a Stop of its own, and what it chose is drawn beside the answer, never in its place.
+ * By the composer, "Improve the harness with this task" (S101), with what a pass would cost if this answer
+ * costs what the last one did, in the core's words. Ticked, the question is answered as usual; then the core's
+ * improve pass starts on that answer, with its estimate from that answer's own meter and a Stop of its own,
+ * and what it chose is drawn beside the answer, never in its place. A pass the chat hands back as still
+ * running, as after a branch was shown or the project reopened, is drawn the same and read again until it ends.
  */
+
+/** How often a pass handed back as running is read again. */
+const PASS_EVERY_MS = 2000;
+
 export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitation, insert }: ProjectChatProps) {
   const [turns, setTurns] = useState<TurnView[]>([]);
   const [question, setQuestion] = useState("");
@@ -44,6 +50,8 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
   const [improve, setImprove] = useState(false);
   const [estimate, setEstimate] = useState<ImproveEstimateView | null>(null);
   const composer = useRef<HTMLFormElement | null>(null);
+  // The project shown now: a reply that comes back for another is dropped.
+  const shown = useRef(project);
 
   // A file dropped from the Finder onto the composer becomes one of the project's documents (S028): the core
   // holds the drop and asks before copying it in. A drop anywhere else is another view's.
@@ -110,23 +118,25 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
   const readEstimate = () =>
     commands
       .improveEstimate(project)
-      .then((r) => setEstimate(r.status === "ok" ? r.data : null))
-      .catch(() => setEstimate(null));
+      .then((r) => shown.current === project && setEstimate(r.status === "ok" ? r.data : null))
+      .catch(() => shown.current === project && setEstimate(null));
   useEffect(() => {
+    shown.current = project;
     setImprove(false);
     setEstimate(null);
     void readEstimate();
     // Read again for each project.
   }, [project]);
 
+  // A run is known within its project: nothing is drawn for a pass of a project no longer shown.
   const updateRun = (run: string, change: (t: TurnView) => TurnView) =>
-    setTurns((ts) => ts.map((t) => (t.answer?.run === run ? change(t) : t)));
+    shown.current === project && setTurns((ts) => ts.map((t) => (t.answer?.run === run ? change(t) : t)));
 
   /** Starts the core's improve pass on the answer of `run`; each stage is drawn under that answer. */
   const improveOn = (run: string) => {
-    updateRun(run, (t) => ({ ...t, improving: "Starting.", improved: null }));
+    updateRun(run, (t) => ({ ...t, improving: { words: "Starting." }, improved: null }));
     const channel = new Channel<ImproveFrame>();
-    channel.onmessage = (f) => updateRun(run, (t) => ({ ...t, improving: `${f.words}.` }));
+    channel.onmessage = (f) => updateRun(run, (t) => ({ ...t, improving: { words: `${f.words}.`, estimate: f.estimate } }));
     commands
       .improve(project, run, channel)
       .then((r) =>
@@ -139,6 +149,38 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
       )
       .finally(() => void readEstimate());
   };
+
+  // A pass the chat handed back as running is not one this view is listening to: it is read again until the
+  // core says how it ended. One this view started is drawn from its own frames instead.
+  const awaited = turns.some((t) => t.improving == null && t.improved?.ending === "running");
+  const through = turns.length > 0 ? (turns[turns.length - 1].id ?? null) : null;
+  useEffect(() => {
+    if (!awaited) return;
+    let stopped = false;
+    let next: ReturnType<typeof setTimeout> | undefined;
+    const again = () => {
+      if (!stopped) next = setTimeout(read, PASS_EVERY_MS);
+    };
+    const read = () =>
+      void commands
+        .chat(project, through)
+        .then((r) => {
+          if (stopped || r.status !== "ok") return;
+          setTurns((ts) =>
+            ts.map((t) => {
+              const now = r.data.find((s) => s.id === t.id);
+              return now && t.improving == null && t.improved?.ending === "running" ? { ...t, improved: now.improved ?? null } : t;
+            }),
+          );
+        })
+        .catch(() => undefined)
+        .then(again);
+    again();
+    return () => {
+      stopped = true;
+      clearTimeout(next);
+    };
+  }, [awaited, project, through]);
 
   const updateLast = (change: (t: TurnView) => TurnView) =>
     setTurns((ts) => ts.map((t, i) => (i === ts.length - 1 ? change(t) : t)));

@@ -40,7 +40,7 @@ fn script_no_check(stub: &StubServer) {
 fn proposal(path: &str, text: &str) -> String {
     json!({
         "edits": [{"path": path, "text": text}],
-        "because": [{"step": "S1", "note": "the plan chose where to start"}]
+        "because": [{"path": path, "step": "S1", "note": "the plan chose where to start"}]
     })
     .to_string()
 }
@@ -104,22 +104,26 @@ fn choice(label: &str) -> String {
         .to_string()
 }
 
-/// S101: the tip's estimate comes from the first run's own meter, kept by its run: twice what the last
-/// answer cost, with the pass's budget, four times a run's. Before any answer, it says only where the
-/// pass stops.
+/// S101: every run's meter is kept by its run. The tip, read before the question is asked, goes by the
+/// last answer's: twice what it cost, with the pass's budget, four times a run's; before any answer it
+/// says only where the pass stops. The pass's own estimate comes from the meter of the run it starts
+/// from, read by that run, and there is none for a run whose cost was not kept.
 #[tokio::test(flavor = "current_thread")]
 async fn the_estimate_comes_from_the_first_runs_meter() {
     let t = TempDir::new("app-improve-estimate").expect("temp");
     let (stub, app, entry, routes) = demo(&t).await;
     let before = app.improve_estimate(&entry).expect("estimate");
-    assert_eq!(
-        (before.first, before.cost, before.over),
-        (None, None, false)
-    );
+    assert_eq!((before.last, before.cost, before.over), (None, None, false));
     assert!(
-        before.words.contains("once it is given"),
+        before
+            .words
+            .starts_with("A pass costs about twice what its answer did"),
         "{}",
         before.words
+    );
+    assert_eq!(
+        app.improve_estimate_of(&entry, "ask-0").expect("read"),
+        None
     );
     assert_eq!(before.budget, cc_learning::pass_budget(Budget::default()));
 
@@ -132,7 +136,7 @@ async fn the_estimate_comes_from_the_first_runs_meter() {
         .expect("asked");
     assert!(asked.spent.calls >= 4, "{:?}", asked.spent);
     let estimate = app.improve_estimate(&entry).expect("estimate");
-    assert_eq!(estimate.first, Some(asked.spent), "the run's own meter");
+    assert_eq!(estimate.last, Some(asked.spent), "the run's own meter");
     let cost = estimate.cost.expect("a cost");
     assert_eq!(
         (cost.calls, cost.tokens, cost.millis),
@@ -145,7 +149,7 @@ async fn the_estimate_comes_from_the_first_runs_meter() {
     assert!(!estimate.over);
     assert!(
         estimate.words.starts_with(&format!(
-            "About {} more: twice what the last answer cost",
+            "About {} more, if this answer costs what the last one did",
             cc_learning::cost_words(&cost)
         )) && estimate.words.ends_with(
             "The pass has its own budget and stops at 160 model calls, 1,600,000 tokens or about 120 minutes."
@@ -153,6 +157,29 @@ async fn the_estimate_comes_from_the_first_runs_meter() {
         "{}",
         estimate.words
     );
+
+    // The pass's own estimate is read by the run it starts from, never by which answer was last, and
+    // the pass keeps it beside what it spends.
+    let first = asked.answer.expect("a delivery");
+    let own = app
+        .improve_estimate_of(&entry, &first.run)
+        .expect("read")
+        .expect("its cost was kept");
+    assert_eq!(
+        own,
+        cc_learning::pass_words(&cost, &cc_learning::pass_budget(Budget::default()))
+    );
+    assert!(
+        own.starts_with(&format!(
+            "This pass is estimated at {} from this answer's own meter",
+            cc_learning::cost_words(&cost)
+        )),
+        "{own}"
+    );
+    stub.script_chat(ChatScript::answer(NOTHING));
+    stub.script_chat(ChatScript::answer(NOTHING));
+    let (pass, _) = improve(&app, &entry, &routes, &first.run).await;
+    assert_eq!(pass.estimate, cost);
 }
 
 /// S101: both editors propose, each candidate runs the task once on its own harness, and a blind
@@ -405,11 +432,12 @@ async fn a_candidates_run_replays_the_first_from_the_cache_while_its_edit_reache
     assert_eq!(pass.lanes[1].run, None, "nothing to run");
 }
 
-/// S101: an output with an unsupported claim is out before the selector sees it, the first answer's
-/// included: one of its claims marked as not stated by its sources puts it out of the pool, and the
-/// candidates are chosen between without it. An answer reads into the pool with what it cites.
+/// S101: the current harness stays in the pool. A first answer with a claim marked as not stated by its
+/// sources is still in the pool beside the candidates, so a candidate is chosen only blind and only
+/// against it; and with the selector's choice refused, the first result stands. An answer reads into
+/// the pool with what it cites.
 #[tokio::test(flavor = "current_thread")]
-async fn an_output_with_an_unsupported_claim_is_out_of_the_pool() {
+async fn the_first_answer_stays_in_the_pool_with_an_unsupported_claim_of_its_own() {
     let t = TempDir::new("app-improve-out").expect("temp");
     let (stub, app, entry, routes) = demo(&t).await;
     let first = asked(&stub, &app, &entry, &routes).await;
@@ -458,24 +486,39 @@ async fn an_output_with_an_unsupported_claim_is_out_of_the_pool() {
     )));
     script_no_check(&stub);
     script_no_check(&stub);
-    stub.script_chat(ChatScript::answer(&choice("A")));
+    // The selector chooses the procedure editor's candidate, by the label the seed gives it.
+    let label = cc_learning::shuffled(
+        vec![
+            Who::Base,
+            Who::Candidate(Editor::Procedure),
+            Who::Candidate(Editor::Practice),
+        ],
+        &first.run,
+    )
+    .iter()
+    .position(|w| *w == Who::Candidate(Editor::Procedure))
+    .map(|i| ["A", "B", "C"][i])
+    .expect("in the pool");
+    stub.script_chat(ChatScript::answer(&choice(label)));
     let (pass, told) = improve(&app, &entry, &routes, &first.run).await;
 
     let pool = pass.pool.clone().expect("a pool");
-    assert_eq!(
-        pool.out,
-        [cc_learning::Out {
-            who: Who::Base,
-            why: "it holds a claim its sources do not support".into()
-        }]
-    );
-    assert_eq!(pool.labelled.len(), 2, "{pool:#?}");
+    assert_eq!(pool.out, [], "{pool:#?}");
+    assert_eq!(pool.labelled.len(), 3, "{pool:#?}");
     assert!(
-        told.iter().any(|w| w == "Choosing blind among 2 answers"),
+        pool.labelled.iter().any(|l| l.who == Who::Base),
+        "the first answer is in the pool: {pool:#?}"
+    );
+    assert!(
+        told.iter().any(|w| w == "Choosing blind among 3 answers"),
         "{told:?}"
     );
     assert_eq!(pass.ending, ImproveEnding::Chosen, "{pass:#?}");
-    assert!(pass.chosen.is_some());
+    assert_eq!(pass.chosen, Some(Editor::Procedure));
+    assert_eq!(
+        pass.words,
+        "The answer made on the procedure editor's candidate was chosen, blind, with the first answer in the pool. It is shown beside the first, which stands as it was given."
+    );
 }
 
 /// S101: an editor whose proposal is refused is told why once and asked again; refused twice, the
@@ -559,7 +602,7 @@ async fn a_pass_refuses_above_its_budget_and_ends_when_it_reaches_it() {
     let cost = app
         .improve_estimate(&entry)
         .expect("estimate")
-        .first
+        .last
         .expect("meter");
     let before = chat_bodies(&stub).len();
     let whole = cc_learning::pass_budget(Budget::default());
@@ -712,7 +755,127 @@ async fn the_pass_stops_on_its_own_switch_and_the_first_result_stands() {
     assert_eq!(app.improved(&entry, &first.run).expect("read"), Some(pass));
 }
 
-/// S101: a pass lives in this process alone. While it runs it reads back as running; one kept as
+/// S101: a Stop pressed after the last candidate's run has delivered, as during the check after its
+/// delivery, is honoured before the pool is drawn, when no call to choose would be made to notice it:
+/// here the one candidate is out of the pool, so the first answer would stand with nothing asked.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_after_the_last_candidates_run_is_honoured_before_anything_is_chosen() {
+    let t = TempDir::new("app-improve-stop-late").expect("temp");
+    let (stub, app, entry, routes) = demo(&t).await;
+    let first = asked(&stub, &app, &entry, &routes).await;
+    // The first answer as kept, with a claim more behind a document of its own: the candidate's run,
+    // replayed from the cache, gives the first answer's claims as they were and so drops it.
+    {
+        let mut more = first.clone();
+        let mut claim = more.claims[0].clone();
+        claim.text = "The fit-out was late too.".into();
+        claim.citations[0].doc_id = "another".into();
+        claim.citations[0].document = "notes/fit-out.md".into();
+        more.claims.push(claim);
+        let store = app.open_project(&entry.id).expect("store");
+        store
+            .db()
+            .exec(
+                "UPDATE answer SET answer = ?2 WHERE run = ?1",
+                &[
+                    Val::from(first.run.clone()),
+                    Val::from(serde_json::to_string(&more).expect("json")),
+                ],
+            )
+            .expect("kept");
+    }
+    let script = || {
+        stub.script_chat(ChatScript::answer(&proposal("approach.md", "Plan first.")));
+        stub.script_chat(ChatScript::answer(NOTHING));
+        script_no_check(&stub);
+    };
+
+    // Left to run, the candidate is out and the first answer stands, with no call to choose.
+    script();
+    let (pass, told) = improve(&app, &entry, &routes, &first.run).await;
+    assert_eq!(pass.ending, ImproveEnding::KeptFirst, "{pass:#?}");
+    assert_eq!(
+        pass.pool.as_ref().expect("a pool").out[0].why,
+        "it drops notes/fit-out.md behind the first answer's supported claims without saying why"
+    );
+    assert!(!told.iter().any(|w| w.starts_with("Choosing blind")));
+    const ANSWERED: &str =
+        "Running the task on the procedure editor's candidate: its run has answered";
+    assert_eq!(told.last().map(String::as_str), Some(ANSWERED));
+
+    // Stopped once the candidate's run has delivered: the pass ends stopped, with no pool drawn.
+    script();
+    let stop = cc_host::Cancel::new();
+    let pass = app
+        .improve(
+            &entry,
+            &first.run,
+            &routes,
+            |w| {
+                if w == ANSWERED {
+                    stop.cancel();
+                }
+            },
+            &stop,
+        )
+        .await
+        .expect("a pass");
+    assert_eq!(pass.ending, ImproveEnding::Stopped, "{pass:#?}");
+    assert_eq!(pass.words, "The pass was stopped. The first result stands.");
+    assert_eq!(pass.pool, None, "nothing was pooled");
+    assert_eq!(app.improved(&entry, &first.run).expect("read"), Some(pass));
+}
+
+/// S101: a pass that cannot go on once it is kept as running ends as failed, saying why, and is never
+/// left as running for a reader to take as cut short by a restart. Here the pass's row cannot be
+/// written once the first editor has answered.
+#[tokio::test(flavor = "current_thread")]
+async fn a_pass_that_cannot_go_on_ends_as_failed_saying_why() {
+    let t = TempDir::new("app-improve-failed").expect("temp");
+    let (stub, app, entry, routes) = demo(&t).await;
+    let first = asked(&stub, &app, &entry, &routes).await;
+    {
+        let store = app.open_project(&entry.id).expect("store");
+        store
+            .db()
+            .exec(
+                "CREATE TRIGGER no_lane BEFORE UPDATE ON improve_pass
+                 WHEN json_extract(NEW.pass, '$.ending') = 'running'
+                  AND json_extract(NEW.pass, '$.lanes[0].state') <> 'proposing'
+                 BEGIN SELECT RAISE(ABORT, 'the row could not be written'); END",
+                &[],
+            )
+            .expect("a store that refuses the lane's row");
+    }
+    stub.script_chat(ChatScript::answer(&proposal("approach.md", "Plan first.")));
+    let before = chat_bodies(&stub).len();
+    let (pass, told) = improve(&app, &entry, &routes, &first.run).await;
+    assert_eq!(pass.ending, ImproveEnding::Failed, "{pass:#?}");
+    assert!(
+        pass.words
+            .starts_with("The pass could not go on and ended there. ")
+            && pass.words.ends_with(" The first result stands."),
+        "{}",
+        pass.words
+    );
+    assert_ne!(pass.words, CUT_SHORT);
+    assert_eq!(pass.chosen, None);
+    assert_eq!(
+        told,
+        ["Asking the procedure editor what it would change"],
+        "nothing went on after it"
+    );
+    assert_eq!(chat_bodies(&stub).len(), before + 1, "one editor was asked");
+    // It reads back as it ended, not as one a restart cut short, and the first result stands.
+    assert_eq!(
+        app.improved(&entry, &first.run).expect("read"),
+        Some(pass.clone())
+    );
+    assert_eq!(app.last_answer(&entry).expect("last"), Some(first));
+}
+
+/// S101: a pass lives in this process alone. While it runs it reads back as running, at the stage it
+/// has reached; one kept as
 /// running that this process does not hold, as after a restart, reads back as failed, saying so, and
 /// nothing starts it again: no model is asked.
 #[tokio::test(flavor = "current_thread")]
@@ -737,7 +900,11 @@ async fn after_a_restart_a_running_pass_reads_as_failed_and_is_never_requeued() 
                 .improved(&entry, &run)
                 .expect("read")
                 .expect("kept from its start");
-            seen.lock().expect("seen").push(pass.ending);
+            assert!(
+                pass.lanes.iter().all(|l| !l.words.is_empty()),
+                "each lane says where it is: {pass:#?}"
+            );
+            seen.lock().expect("seen").push((pass.ending, pass.words));
         }
     };
     let pass = app
@@ -746,10 +913,19 @@ async fn after_a_restart_a_running_pass_reads_as_failed_and_is_never_requeued() 
         .expect("a pass");
     let seen = seen.lock().expect("seen").clone();
     let twin = app.twin().expect("twin");
-    assert!(!seen.is_empty());
-    assert!(
-        seen.iter().all(|e| *e == ImproveEnding::Running),
-        "{seen:?}"
+    // Read while it runs, it says the stage it is at, for a reader that was not listening.
+    assert_eq!(
+        seen,
+        [
+            (
+                ImproveEnding::Running,
+                "Asking the procedure editor what it would change.".to_string()
+            ),
+            (
+                ImproveEnding::Running,
+                "Asking the practice editor what it would change.".to_string()
+            ),
+        ]
     );
     assert_eq!(pass.ending, ImproveEnding::KeptFirst);
     assert_eq!(

@@ -1777,6 +1777,7 @@ mod sources;
 pub use sources::{Source, draw_on_in, draw_on_warning_in, mapped_on, private_warning, sources_of};
 mod improve;
 pub use cc_learning::cost_words as improve_cost_words;
+pub use cc_learning::pass_words as improve_pass_words;
 pub use cc_learning::{Editor, Who as PoolEntrant, shuffled as pool_order};
 pub use improve::{ImproveEnding, ImproveEstimate, Improved, Lane, LaneState};
 mod review;

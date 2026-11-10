@@ -7,9 +7,11 @@ export type ImprovedProps = {
 };
 
 /**
- * An improve pass under the answer it started from (S101): what it came to, each editor's lane, what was
- * left out of the blind pool and why, the selector's reasons, and the chosen output when a candidate's was
- * chosen. The chosen output is drawn beside the first answer, never in its place.
+ * An improve pass that has ended, under the answer it started from (S101): what it came to, each editor's
+ * lane, what was left out of the blind pool and why, the selector's reasons, its estimate from that answer's
+ * own meter beside what it spent, and the chosen output when a candidate's was chosen. The chosen output is
+ * drawn beside the first answer, never in its place. A pass still running is the thread's to draw, with its
+ * Stop.
  */
 export function Improved({ pass, onOpenCitation }: ImprovedProps) {
   return (
@@ -40,7 +42,9 @@ export function Improved({ pass, onOpenCitation }: ImprovedProps) {
             ))}
           </ul>
         ) : null}
-        <p className="improved-spent">The pass spent {pass.spent}.</p>
+        <p className="improved-spent">
+          {pass.estimate} It spent {pass.spent}.
+        </p>
       </details>
       {pass.chosen ? (
         <Answer

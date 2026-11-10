@@ -41,7 +41,11 @@ const line = [
 ];
 
 const TIP =
-  "About 10 model calls, 534 tokens and under a minute more: twice what the last answer cost (5 model calls, 267 tokens and under a minute), a run for each of 2 candidates. The pass has its own budget and stops at 160 model calls, 1,600,000 tokens or about 120 minutes.";
+  "About 10 model calls, 534 tokens and under a minute more, if this answer costs what the last one did (5 model calls, 267 tokens and under a minute): a run for each of 2 candidates. The pass gives its own estimate, from this answer's meter, as it starts. The pass has its own budget and stops at 160 model calls, 1,600,000 tokens or about 120 minutes.";
+
+/** The pass's own estimate, from the meter of the answer it started from, in the core's words. */
+const ESTIMATE =
+  "This pass is estimated at 12 model calls, 640 tokens and under a minute from this answer's own meter: a run like it for each of 2 candidates. It has its own budget and stops at 160 model calls, 1,600,000 tokens or about 120 minutes.";
 
 const answerOf = (run: string, claim: string) => ({
   run,
@@ -55,6 +59,7 @@ const passOf = (over: object = {}) => ({
   ending: "chosen",
   words:
     "The answer made on the procedure editor's candidate was chosen, blind, with the first answer in the pool. It is shown beside the first, which stands as it was given.",
+  estimate: ESTIMATE,
   spent: "7 model calls, 367 tokens and under a minute",
   lanes: [
     { editor: "The procedure editor", words: "Its run answered: Verified: each of the 1 claims cites a source the run was shown." },
@@ -214,9 +219,9 @@ describe("the improve box (S101)", () => {
 
   it("answers as usual, then runs the pass with its own Stop and shows the chosen output beside the first", async () => {
     let finish: (r: unknown) => void = () => undefined;
-    let stage: ((f: { words: string }) => void) | null = null;
+    let stage: ((f: { words: string; estimate?: string }) => void) | null = null;
     vi.mocked(commands.improve).mockImplementation((_p, _r, channel) => {
-      stage = (f) => (channel as unknown as { onmessage: (f: { words: string }) => void }).onmessage(f);
+      stage = (f) => (channel as unknown as { onmessage: (f: { words: string; estimate?: string }) => void }).onmessage(f);
       return new Promise((resolve) => {
         finish = resolve as (r: unknown) => void;
       }) as never;
@@ -234,10 +239,13 @@ describe("the improve box (S101)", () => {
     // The box was for that question: it is unticked for the next.
     expect(box().checked).toBe(false);
 
-    // The pass's stages, with a Stop of its own: it stops the pass, not a question.
-    await act(async () => stage?.({ words: "Running the task on the procedure editor's candidate" }));
+    // The pass's stages, with a Stop of its own: it stops the pass, not a question. With each comes the
+    // pass's estimate from this answer's own meter, which is not the tip's forecast from the last answer.
+    expect(within(turn).queryByRole("note", { name: "What this pass is expected to cost" })).toBeNull();
+    await act(async () => stage?.({ words: "Running the task on the procedure editor's candidate", estimate: ESTIMATE }));
     const status = within(turn).getByRole("status", { name: "Improving the harness" });
     expect(status.textContent).toContain("Running the task on the procedure editor's candidate.");
+    expect(within(turn).getByRole("note", { name: "What this pass is expected to cost" }).textContent).toBe(ESTIMATE);
     fireEvent.click(within(status).getByRole("button", { name: "Stop improving" }));
     expect(commands.cancelImprove).toHaveBeenCalledWith("p1");
     expect(commands.cancelAsk).not.toHaveBeenCalled();
@@ -255,7 +263,9 @@ describe("the improve box (S101)", () => {
     expect(within(first).queryByText("Helen Okafor set the opening date herself.")).toBeNull();
     expect(within(pass).getByText("The practice editor: It proposed no change.")).toBeTruthy();
     expect(within(pass).getByText("Its lookup found the link. (B:1)")).toBeTruthy();
-    expect(within(pass).getByText("The pass spent 7 model calls, 367 tokens and under a minute.")).toBeTruthy();
+    // Its estimate stays beside what it spent.
+    expect(within(turn).queryByRole("note", { name: "What this pass is expected to cost" })).toBeNull();
+    expect(within(pass).getByText(`${ESTIMATE} It spent 7 model calls, 367 tokens and under a minute.`)).toBeTruthy();
   });
 
   it("starts no pass when the box is not ticked, or when no answer was delivered", async () => {
@@ -302,5 +312,87 @@ describe("the improve box (S101)", () => {
     expect(within(pass).getByText(/the harness as it is did best, and the first result stands/)).toBeTruthy();
     expect(within(pass).queryByRole("region", { name: "Answer after improving" })).toBeNull();
     expect(within(within(turn).getByRole("region", { name: "Answer" })).getByText("Helen Okafor decided the opening date.")).toBeTruthy();
+  });
+  it("draws a pass the chat hands back as running with its stage, its estimate and its Stop, and reads it again until it ends", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const turnOf = (improved: object) => ({
+        id: 1,
+        question: "Who decided it?",
+        siblings: [1],
+        answer: answerOf("ask-4", "Helen Okafor decided the opening date."),
+        improved,
+      });
+      const running = passOf({
+        ending: "running",
+        words: "Asking the practice editor what it would change.",
+        spent: "1 model call, 60 tokens and under a minute",
+        lanes: [
+          { editor: "The procedure editor", words: "It proposed a change to approach.md." },
+          { editor: "The practice editor", words: "Its editor has not answered yet." },
+        ],
+        out: [],
+        reasons: [],
+        chosen: undefined,
+      });
+      vi.mocked(commands.chat).mockResolvedValue({ status: "ok", data: [turnOf(running)] } as never);
+      chat();
+      const turn = await screen.findByRole("article", { name: "Turn: Who decided it?" });
+
+      // Running, not a finished pass with nothing in it: its stage, its estimate, and its own Stop.
+      const status = within(turn).getByRole("status", { name: "Improving the harness" });
+      expect(status.textContent).toContain("Asking the practice editor what it would change.");
+      expect(within(turn).getByRole("note", { name: "What this pass is expected to cost" }).textContent).toBe(ESTIMATE);
+      expect(within(turn).queryByRole("region", { name: "Improve pass" })).toBeNull();
+      fireEvent.click(within(status).getByRole("button", { name: "Stop improving" }));
+      expect(commands.cancelImprove).toHaveBeenCalledWith("p1");
+      expect(commands.improve).not.toHaveBeenCalled();
+
+      // Read again: a stage further on, then stopped. Once it has ended it is drawn as it ended and read no more.
+      const reads = vi.mocked(commands.chat).mock.calls.length;
+      vi.mocked(commands.chat).mockResolvedValue({
+        status: "ok",
+        data: [turnOf({ ...running, words: "Running the task on the procedure editor's candidate." })],
+      } as never);
+      await act(async () => vi.advanceTimersByTimeAsync(2000));
+      expect(commands.chat).toHaveBeenLastCalledWith("p1", 1);
+      expect(within(turn).getByRole("status", { name: "Improving the harness" }).textContent).toContain(
+        "Running the task on the procedure editor's candidate.",
+      );
+      vi.mocked(commands.chat).mockResolvedValue({
+        status: "ok",
+        data: [turnOf({ ...running, ending: "stopped", words: "The pass was stopped. The first result stands." })],
+      } as never);
+      await act(async () => vi.advanceTimersByTimeAsync(2000));
+      expect(within(turn).queryByRole("status", { name: "Improving the harness" })).toBeNull();
+      const pass = within(turn).getByRole("region", { name: "Improve pass" });
+      expect(within(pass).getByText("The pass was stopped. The first result stands.")).toBeTruthy();
+      const ended = vi.mocked(commands.chat).mock.calls.length;
+      expect(ended).toBe(reads + 2);
+      await act(async () => vi.advanceTimersByTimeAsync(6000));
+      expect(vi.mocked(commands.chat).mock.calls.length).toBe(ended);
+      // The answer is as it was given throughout.
+      expect(within(within(turn).getByRole("region", { name: "Answer" })).getByText("Helen Okafor decided the opening date.")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops a reply that comes back for a project no longer shown", async () => {
+    let late: (r: unknown) => void = () => undefined;
+    vi.mocked(commands.improveEstimate).mockImplementation((p) =>
+      p === "p1"
+        ? (new Promise((resolve) => {
+            late = resolve as (r: unknown) => void;
+          }) as never)
+        : (Promise.resolve({ status: "ok", data: { words: "The other project's tip.", over: false } }) as never),
+    );
+    const view = chat();
+    await screen.findByText("And why was it moved?");
+    view.rerender(<ProjectChat project="p2" name="Other" lastQuestion={null} onAsked={() => undefined} onOpenCitation={() => undefined} />);
+    await waitFor(() => expect(box().closest("label")?.getAttribute("title")).toBe("The other project's tip."));
+    // The first project's estimate arrives late: the tip stays the shown project's.
+    await act(async () => late({ status: "ok", data: { words: TIP, over: false } }));
+    expect(box().closest("label")?.getAttribute("title")).toBe("The other project's tip.");
   });
 });
