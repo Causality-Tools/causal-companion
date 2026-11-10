@@ -29,27 +29,9 @@ fn main() -> ExitCode {
     };
     #[cfg(not(feature = "dev-keychain"))]
     let keychain = cc_keychain::system_keychain();
-    // A pasted or piped secret (a host's API key): one line of standard input, asked for on a terminal.
-    let read_secret = || -> std::io::Result<String> {
-        use std::io::{BufRead, IsTerminal, Write};
-        let stdin = std::io::stdin();
-        if stdin.is_terminal() {
-            eprint!("Paste the API key, then press Return: ");
-            std::io::stderr().flush()?;
-        }
-        let mut line = String::new();
-        stdin.lock().read_line(&mut line)?;
-        Ok(line)
-    };
-    let env = cc_cli::Env {
-        keychain: keychain.as_ref(),
-        default_data_dir: cc_cli::default_data_dir(),
-        read_secret: &read_secret,
-        parse_in_worker: true,
-    };
-    let code = cc_cli::run(
+    let code = cc_cli::run_for_person(
         args,
-        &env,
+        keychain.as_ref(),
         &mut std::io::stdout().lock(),
         &mut std::io::stderr().lock(),
     );

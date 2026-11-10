@@ -11,6 +11,12 @@ publish = false
 name = "harness"
 path = "src/main.rs"
 
+# `harness map` as a person runs it (S042): the test program is its own trampoline and parser worker, so it
+# has its own `main` rather than the test library's.
+[[test]]
+name = "map_in_worker"
+harness = false
+
 [lints]
 workspace = true
 

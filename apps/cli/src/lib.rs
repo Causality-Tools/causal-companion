@@ -736,8 +736,8 @@ pub struct Env<'a> {
     pub default_data_dir: Option<PathBuf>,
     /// Reads a secret the person pastes or pipes in (a host's API key): one line of standard input.
     pub read_secret: &'a dyn Fn() -> std::io::Result<String>,
-    /// Each mapped file read in the parser worker, this program started again in the sandbox (S042): the
-    /// command's own run; a test's program is no worker, so its files are read in process.
+    /// Each mapped file read in the parser worker, this program started again in the sandbox (S042): a
+    /// person's run ([`run_for_person`]); a test's program is no worker, so its files are read in process.
     pub parse_in_worker: bool,
 }
 
@@ -3410,6 +3410,41 @@ fn model_words(
         ModelKind::Other(caps) if caps.is_empty() => "not a chat model".into(),
         ModelKind::Other(caps) => format!("not a chat model (it offers {})", caps.join(", ")),
     }
+}
+
+/// Runs the command as a person's own run of `harness` does, which is all the program's `main` does once
+/// it is not a worker: over the app's own data folder unless `--data-dir` names another, a secret asked
+/// for on standard input, and each mapped file read in the parser worker, this program started again in
+/// the sandbox (S042). `keychain` is the system's there.
+pub fn run_for_person<I, T>(
+    args: I,
+    keychain: &dyn cc_keychain::Keychain,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    // A pasted or piped secret (a host's API key): one line of standard input, asked for on a terminal.
+    let read_secret = || -> std::io::Result<String> {
+        use std::io::{BufRead, IsTerminal};
+        let stdin = std::io::stdin();
+        if stdin.is_terminal() {
+            eprint!("Paste the API key, then press Return: ");
+            std::io::stderr().flush()?;
+        }
+        let mut line = String::new();
+        stdin.lock().read_line(&mut line)?;
+        Ok(line)
+    };
+    let env = Env {
+        keychain,
+        default_data_dir: default_data_dir(),
+        read_secret: &read_secret,
+        parse_in_worker: true,
+    };
+    run(args, &env, out, err)
 }
 
 /// Runs the command with `args` (the first is the program's name) and returns its exit code.

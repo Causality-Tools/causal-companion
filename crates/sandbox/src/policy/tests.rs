@@ -41,7 +41,13 @@ fn every_profile_refuses_by_default_and_reaches_no_network() {
         let p = of(&policy);
         assert!(p.starts_with("(version 1)\n(deny default)\n"), "{p}");
         assert!(!p.contains("(allow default)"), "{p}");
-        assert!(!p.contains("network"), "{}: {p}", policy.name());
+        // No rule allows the network; the parser's names it only to end the parser that reaches for it.
+        let network: Vec<&str> = p.lines().filter(|l| l.contains("network")).collect();
+        if policy.ends_on_network() {
+            assert_eq!(network, ENDS_ON_NETWORK.lines().collect::<Vec<_>>());
+        } else {
+            assert!(network.is_empty(), "{}: {network:?}", policy.name());
+        }
         // No child leaves its process group by the calls that would take it out of the run's.
         assert!(
             p.contains("(deny syscall-unix (syscall-number SYS_setsid SYS_setpgid))\n"),
@@ -130,9 +136,36 @@ fn the_network_is_the_proxys_local_port_and_nothing_else() {
                 "{}",
                 policy.name()
             );
+        } else if policy.ends_on_network() {
+            assert_eq!(network, ENDS_ON_NETWORK.lines().collect::<Vec<_>>());
         } else {
             assert!(network.is_empty(), "{}: {network:?}", policy.name());
         }
+    }
+}
+
+#[test]
+fn only_the_parser_is_ended_by_the_system_when_it_reaches_for_the_network() {
+    for policy in all(Some(4711)) {
+        let p = of(&policy);
+        if !matches!(policy, Policy::Parser { .. }) {
+            assert!(!policy.ends_on_network(), "{}", policy.name());
+            assert!(!p.contains("send-signal"), "{}: {p}", policy.name());
+            continue;
+        }
+        assert!(policy.ends_on_network());
+        // Straight after the refusal of everything, so no later rule that allows is passed over, and
+        // every kind of network reach is ended on: only the system's log's socket is refused quietly.
+        assert!(
+            p.starts_with(
+                "(version 1)\n(deny default)\n\
+                 (deny network* (with send-signal SIGKILL))\n\
+                 (deny network-outbound (literal \"/private/var/run/syslog\"))\n\
+                 (allow sysctl-read)\n"
+            ),
+            "{p}"
+        );
+        assert!(!p.contains("(allow network"), "{p}");
     }
 }
 

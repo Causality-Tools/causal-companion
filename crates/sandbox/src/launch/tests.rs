@@ -19,7 +19,9 @@ fn trampoline() {
     }
 }
 
-/// A child that connects to the Unix socket it is given and says how it went, as a tool would.
+/// A child that connects to the Unix socket it is given and says how it went, as a tool would; or, asked
+/// to be `quiet`, as a parser turned by its file would: it writes first, says nothing was refused, and only
+/// then connects.
 #[test]
 fn child() {
     let args: Vec<OsString> = std::env::args_os().collect();
@@ -58,6 +60,17 @@ fn child() {
         if args.get(at + 3).is_some_and(|a| a == "stay") {
             std::thread::sleep(Duration::from_secs(30));
         }
+        std::process::exit(0);
+    }
+    // `quiet <socket>`: writes, says nothing was refused, connects, and writes again whatever came of it.
+    #[cfg(unix)]
+    if socket == "quiet" {
+        let socket = args.get(at + 2).expect("a socket");
+        print!("written before");
+        let _ = std::io::stdout().flush();
+        eprintln!("child: nothing was refused");
+        let _ = std::os::unix::net::UnixStream::connect(socket);
+        println!(" and after");
         std::process::exit(0);
     }
     #[cfg(unix)]
@@ -275,7 +288,11 @@ fn refused_every_time(f: &Fixture, policy: &Policy) {
             "{name}, {what}: every refusal told to the sink"
         );
         assert!(sunk.iter().all(|r| r.policy == name), "{sunk:?}");
-        if what.starts_with("connecting") {
+        if what.starts_with("connecting") && policy.ends_on_network() {
+            // Ended by the system's own signal the moment it reached, before it could report anything.
+            assert_eq!(ran.refusals, [Refusal::Ended], "{name}, {what}");
+            assert_eq!(ran.code, None, "{name}, {what}: ended by a signal");
+        } else if what.starts_with("connecting") {
             assert!(
                 ran.refusals
                     .iter()
@@ -283,6 +300,8 @@ fn refused_every_time(f: &Fixture, policy: &Policy) {
                 "{name}, {what}: {:?}",
                 ran.refusals
             );
+        } else {
+            assert!(!ran.refusals.contains(&Refusal::Ended), "{name}, {what}");
         }
     }
     assert!(!f.at("outside/written").exists() && !f.at("project/written").exists());
@@ -435,6 +454,68 @@ fn each_child_reaches_what_its_policy_gives() {
     let said = text(&ran.stderr);
     assert!(said.contains("Connection refused"), "{said}");
     assert!(ran.refusals.is_empty(), "{:?}", ran.refusals);
+}
+
+/// A parser that writes, says nothing was refused and then reaches for the network is ended by the system
+/// there: the launcher learns of it from how the child ended, not from its report, and nothing reaches the
+/// listener. The same child under a policy that does not end it runs on and reports what it likes.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_parser_that_reaches_for_the_network_is_ended_whatever_it_wrote_or_says() {
+    use std::os::unix::net::UnixListener;
+    let f = Fixture::new();
+    let sandbox = f.sandbox();
+    let listener = UnixListener::bind(f.at("s")).expect("listening");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let quiet = args(&[
+        &"--exact",
+        &"launch::tests::child",
+        &"--nocapture",
+        &"--",
+        &TRY,
+        &"quiet",
+        &f.at("s"),
+    ]);
+    let [parser, _, read_only, ..] = <[Policy; 5]>::try_from(f.policies(None)).expect("five");
+    let ran = sandbox
+        .run(&parser, &this_test(), &quiet, &f.scratch(), QUICK)
+        .expect("ran");
+    // What it wrote before it reached is all there is: nothing after. (Before it, the test trampoline's
+    // own harness wrote its lines.)
+    assert!(
+        text(&ran.stdout).ends_with("written before"),
+        "{} {}",
+        text(&ran.stdout),
+        text(&ran.stderr)
+    );
+    assert!(
+        text(&ran.stderr).contains("nothing was refused"),
+        "{}",
+        text(&ran.stderr)
+    );
+    assert_eq!(ran.code, None, "ended by a signal");
+    assert_eq!(ran.refusals, [Refusal::Ended]);
+    assert_eq!(
+        f.seen.lock().expect("seen").last().map(Refused::words),
+        Some(format!(
+            "The parser {} was ended by the system, as the sandbox ends it when it reaches for the network.",
+            this_test().display()
+        ))
+    );
+    // A command is refused the same connection and runs on: what it says of it is all the launcher has.
+    let ran = sandbox
+        .run(&read_only, &this_test(), &quiet, &f.scratch(), QUICK)
+        .expect("ran");
+    assert!(
+        text(&ran.stdout).contains("written before and after"),
+        "{}",
+        text(&ran.stdout)
+    );
+    assert_eq!((ran.code, ran.refusals), (Some(0), vec![]));
+    assert!(
+        matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+        "nothing reached the listener"
+    );
 }
 
 #[cfg(target_os = "macos")]

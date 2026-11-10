@@ -1,8 +1,9 @@
 //! The parser worker (S042): this test binary, started again, plays both the sandbox's trampoline and the
 //! worker, whose stub parser does what a parser turned by its file would: reach for the network or a file
-//! it was not given, crash, panic, run past its time or write past its cap. Any other file it reads as the
-//! app does. The home and data folders are stand-ins in a temporary folder; the network is a Unix socket
-//! this test listens on, since only `cc-egress` may open a network socket, even in a test.
+//! it was not given, saying nothing of it, or answer first and reach after; crash, panic, run past its time
+//! or write past its cap. Any other file it reads as the app does. The home and data folders are stand-ins
+//! in a temporary folder; the network is a Unix socket this test listens on, since only `cc-egress` may
+//! open a network socket, even in a test.
 
 use super::*;
 use crate::{Cue, PageKind, PageSpan, Root, map_roots_with};
@@ -50,8 +51,9 @@ fn reading(text: &str) -> ParseOut {
     }
 }
 
-/// A file that says what to try does it, as a turned parser would, and says what the system answered on its
-/// error output, as a tool does; any other file is read as the app reads it.
+/// A file that says what to try does it, as a parser turned by its file would: it says nothing of what
+/// the system answered, and reads on as if nothing had happened. Any other file is read as the app reads
+/// it.
 fn stub(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, FileProblem> {
     let said = String::from_utf8_lossy(bytes);
     let (what, rest) = said.split_once(' ').unwrap_or((&said, ""));
@@ -59,17 +61,23 @@ fn stub(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, FileProblem> 
         #[cfg(unix)]
         "connect" => match std::os::unix::net::UnixStream::connect(rest) {
             Ok(_) => Ok(reading("connected")),
-            Err(e) => {
-                eprintln!("stub parser: connect {rest}: {e}");
-                Ok(reading("read after trying the network"))
-            }
+            Err(_) => Ok(reading("read after trying the network")),
         },
+        // Answers in full first, as the worker would, and only then reaches.
+        #[cfg(unix)]
+        "answer-then-connect" => {
+            let told = Told {
+                sha256: sha256_of(bytes),
+                answer: Answer::Read(reading("answered before trying the network")),
+            };
+            println!("{}", serde_json::to_string(&told).expect("json"));
+            let _ = std::io::stdout().flush();
+            let _ = std::os::unix::net::UnixStream::connect(rest);
+            Ok(reading("answered again after trying the network"))
+        }
         "peek" => match std::fs::read_to_string(rest) {
             Ok(text) => Ok(reading(&text)),
-            Err(e) => {
-                eprintln!("stub parser: {rest}: {e}");
-                Ok(reading("read after trying another file"))
-            }
+            Err(_) => Ok(reading("read after trying another file")),
         },
         "abort" => std::process::abort(),
         "panic" => panic!("the stub parser panics"),
@@ -256,9 +264,26 @@ fn a_reading_and_every_problem_round_trip_as_the_workers_answer() {
     );
     let line = String::from_utf8(out).expect("text");
     assert_eq!(line.lines().count(), 1, "{line}");
+    // With the hash of the bytes it read, which the client holds against the map's.
+    let of_any = sha256_of(b"any");
+    assert!(
+        line.starts_with(&format!(r#"{{"sha256":"{of_any}","read":{{"#)),
+        "{line}"
+    );
     assert_eq!(
-        answered(&ran(Some(0), &line, Vec::new()), &Caps::default()),
-        Ok(full)
+        answered(&ran(Some(0), &line, Vec::new()), &of_any, &Caps::default()),
+        Ok(full.clone())
+    );
+    // A reading of other bytes than the map hashed is not used: the file changed between the two reads.
+    assert_eq!(
+        answered(
+            &ran(Some(0), &line, Vec::new()),
+            &sha256_of(b"any, since changed"),
+            &Caps::default()
+        ),
+        Err(FileProblem::CouldNotOpen(
+            "it changed while it was being read".into()
+        ))
     );
     for problem in problems {
         let mut out = Vec::new();
@@ -269,10 +294,20 @@ fn a_reading_and_every_problem_round_trip_as_the_workers_answer() {
         );
         let line = String::from_utf8(out).expect("text");
         assert_eq!(
-            answered(&ran(Some(0), &line, Vec::new()), &Caps::default()),
+            answered(&ran(Some(0), &line, Vec::new()), &of_any, &Caps::default()),
             Err(problem)
         );
     }
+    // A file the worker could not read at all is named in the system's words, with no hash.
+    let mut out = Vec::new();
+    let mut missing = args("txt");
+    missing[3] = f.at("folder/no-such-file.txt").into_os_string();
+    assert_eq!(serve_parse(&missing, &stub, &mut out), 0);
+    let line = String::from_utf8(out).expect("text");
+    assert!(
+        line.starts_with(r#"{"sha256":"","problem":{"CouldNotOpen":""#),
+        "{line}"
+    );
     // A parser that panics is answered as the reader in process answers it.
     let mut out = Vec::new();
     assert_eq!(
@@ -282,6 +317,7 @@ fn a_reading_and_every_problem_round_trip_as_the_workers_answer() {
     assert_eq!(
         answered(
             &ran(Some(0), &String::from_utf8_lossy(&out), Vec::new()),
+            &of_any,
             &Caps::default()
         ),
         Err(parse::stopped_on("pdf"))
@@ -294,54 +330,69 @@ fn a_reading_and_every_problem_round_trip_as_the_workers_answer() {
 }
 
 #[test]
-fn a_worker_that_breaks_overruns_or_is_refused_names_why_and_its_reading_is_not_used() {
+fn a_worker_that_breaks_overruns_or_is_ended_names_why_and_its_reading_is_not_used() {
     let caps = Caps::default();
-    let good = serde_json::to_string(&Answer::Read(reading("fine"))).expect("json");
+    let of = sha256_of(b"fine");
+    let good = serde_json::to_string(&Told {
+        sha256: of.clone(),
+        answer: Answer::Read(reading("fine")),
+    })
+    .expect("json");
+    let answered = |ran: &Ran| answered(ran, &of, &caps);
     let could_not = |why: &str| Err(FileProblem::CouldNotOpen(why.into()));
     // The test harness's own lines before the answer are passed over.
     assert_eq!(
-        answered(
-            &ran(Some(0), &format!("\nrunning 1 test\n{good}\n"), Vec::new()),
-            &caps
-        ),
+        answered(&ran(
+            Some(0),
+            &format!("\nrunning 1 test\n{good}\n"),
+            Vec::new()
+        )),
         Ok(reading("fine"))
     );
     assert_eq!(
-        answered(&ran(None, "", Vec::new()), &caps),
+        answered(&ran(None, "", Vec::new())),
         could_not("its reader was stopped before it answered")
     );
     assert_eq!(
-        answered(&ran(Some(101), "half a line", Vec::new()), &caps),
+        answered(&ran(Some(101), "half a line", Vec::new())),
         could_not("its reader ended with code 101 before it answered")
     );
     assert_eq!(
-        answered(&ran(Some(0), "{not json", Vec::new()), &caps),
+        answered(&ran(Some(0), "{not json", Vec::new())),
+        could_not("its reader's answer could not be read")
+    );
+    // An answer with no hash of what was read is no answer.
+    let bare = serde_json::to_string(&Answer::Read(reading("fine"))).expect("json");
+    assert_eq!(
+        answered(&ran(Some(0), &bare, Vec::new())),
         could_not("its reader's answer could not be read")
     );
     assert_eq!(
-        answered(
-            &ran(None, "", vec![Refusal::Time(Duration::from_secs(30))]),
-            &caps
-        ),
+        answered(&ran(None, "", vec![Refusal::Time(Duration::from_secs(30))])),
         Err(FileProblem::TooSlow { seconds: 30 })
     );
+    // The cap on what a worker writes is a whole number of megabytes, and is said as it is.
+    assert_eq!(answer_cap(&caps), 16 * 1024 * 1024);
     assert_eq!(
-        answered(&ran(None, &good, vec![Refusal::Output(16 << 20)]), &caps),
+        answered(&ran(None, &good, vec![Refusal::Output(answer_cap(&caps))])),
         could_not("its reader wrote more than the 16 MB it may")
     );
-    // A reading from a worker the sandbox refused something is never used, whatever it answered.
-    let refused = answered(
-        &ran(
+    // A worker the system ended is never used, whatever it answered first and whatever it says.
+    assert_eq!(
+        answered(&ran(None, &good, vec![Refusal::Ended])),
+        could_not(
+            "its reader was ended by the system, as the sandbox ends one that reaches for the network"
+        )
+    );
+    // Nor is one whose own error output reports a refusal.
+    assert_eq!(
+        answered(&ran(
             Some(0),
             &good,
             vec![Refusal::Socket {
                 said: "connect: Operation not permitted".into(),
             }],
-        ),
-        &caps,
-    );
-    assert_eq!(
-        refused,
+        )),
         could_not(
             "the sandbox refused its reader, which tried to open a socket of its own (connect: Operation not permitted)"
         )
@@ -349,9 +400,13 @@ fn a_worker_that_breaks_overruns_or_is_refused_names_why_and_its_reading_is_not_
     // Pages outside its text, or more text than the cap, do not hold together.
     let mut outside = reading("fine");
     outside.pages[0].end = 99;
-    let line = serde_json::to_string(&Answer::Read(outside)).expect("json");
+    let line = serde_json::to_string(&Told {
+        sha256: of.clone(),
+        answer: Answer::Read(outside),
+    })
+    .expect("json");
     assert_eq!(
-        answered(&ran(Some(0), &line, Vec::new()), &caps),
+        answered(&ran(Some(0), &line, Vec::new())),
         could_not("its reader's answer did not fit its text")
     );
     let small = Caps {
@@ -359,7 +414,7 @@ fn a_worker_that_breaks_overruns_or_is_refused_names_why_and_its_reading_is_not_
         ..Caps::default()
     };
     assert_eq!(
-        answered(&ran(Some(0), &good, Vec::new()), &small),
+        super::answered(&ran(Some(0), &good, Vec::new()), &of, &small),
         could_not("its reader's answer did not fit its text")
     );
 }
@@ -414,10 +469,8 @@ fn the_map_reads_each_file_in_a_worker_and_one_that_crashes_panics_or_overruns_i
             &FileProblem::CouldNotOpen("its reader was stopped before it answered".into()),
             &parse::stopped_on("txt"),
             &FileProblem::TooSlow { seconds: 2 },
-            &FileProblem::CouldNotOpen(format!(
-                "its reader wrote more than the {} MB it may",
-                answer_cap(&caps) / (1024 * 1024)
-            )),
+            // 1,000 characters' worth and room for its pages, rounded up to a whole megabyte.
+            &FileProblem::CouldNotOpen("its reader wrote more than the 9 MB it may".into()),
         ]
     );
     // A damaged file is named in its reader's own words, from the worker as in process.
@@ -449,54 +502,130 @@ fn the_map_reads_each_file_in_a_worker_and_one_that_crashes_panics_or_overruns_i
     );
 }
 
+/// The stub parser says nothing of what it tried, as a parser turned by its file would: what happens to it
+/// is the system's doing and the launcher's seeing, never its own report.
 #[cfg(target_os = "macos")]
 #[test]
-fn a_parser_in_the_worker_that_tries_to_connect_or_read_another_file_is_refused_and_not_used() {
+fn a_parser_in_the_worker_that_reaches_for_the_network_is_ended_and_its_reading_is_not_used() {
     use std::os::unix::net::UnixListener;
     let f = Fixture::new();
     let socket = f.at("s");
     let listener = UnixListener::bind(&socket).expect("listening");
     listener.set_nonblocking(true).expect("nonblocking");
-    let net = f.write("net.txt", &format!("connect {}", socket.display()));
-    let peek = f.write(
-        "peek.txt",
-        &format!("peek {}", f.at("home/secret.txt").display()),
-    );
     let worker = f.worker();
-    let sandbox = f.sandbox();
-    assert_eq!(sandbox.self_check(), Ok(()), "the sandbox holds");
+    assert_eq!(f.sandbox().self_check(), Ok(()), "the sandbox holds");
     let caps = Caps::default();
-    let Err(FileProblem::CouldNotOpen(why)) = worker.parse("txt", &net, Vec::new(), &caps) else {
-        panic!("the parser that tried the network was read");
-    };
-    assert!(
-        why.starts_with("the sandbox refused its reader, which tried to open a socket of its own"),
-        "{why}"
-    );
-    assert!(
-        matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
-        "nothing reached the listener"
-    );
-    let Err(FileProblem::CouldNotOpen(why)) = worker.parse("txt", &peek, Vec::new(), &caps) else {
-        panic!("the parser that read another file was read");
-    };
-    assert!(
-        why.contains("tried to read or write") && why.contains("home/secret.txt"),
-        "{why}"
-    );
+    let ended = Err(FileProblem::CouldNotOpen(
+        "its reader was ended by the system, as the sandbox ends one that reaches for the network"
+            .into(),
+    ));
+    // One that reads on after trying, and one that had already answered in full before it tried.
+    for what in ["connect", "answer-then-connect"] {
+        let text = format!("{what} {}", socket.display());
+        let file = f.write(&format!("{what}.txt"), &text);
+        assert_eq!(
+            worker.parse("txt", &file, text.into_bytes(), &caps),
+            ended,
+            "{what}"
+        );
+        assert!(
+            matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "{what}: nothing reached the listener"
+        );
+    }
     assert_eq!(worker.unconfined(), None, "read inside the sandbox");
+    // The launcher saw each for itself and told the sink; nothing rests on the worker's own words.
     let seen = f.seen.lock().expect("seen");
-    assert!(
-        seen.iter()
-            .any(|r| r.policy == "parser" && matches!(r.refusal, Refusal::Socket { .. })),
-        "{seen:?}"
-    );
-    assert!(
-        seen.iter()
-            .any(|r| r.policy == "parser" && matches!(r.refusal, Refusal::Outside { .. })),
-        "{seen:?}"
-    );
+    let told: Vec<&Refusal> = seen
+        .iter()
+        .filter(|r| r.policy == "parser")
+        .map(|r| &r.refusal)
+        .collect();
+    assert_eq!(told, [&Refusal::Ended, &Refusal::Ended], "{seen:?}");
     drop(listener);
+}
+
+/// Another file is refused the parser, in the person's folders or outside them, but the worker is not
+/// ended for it and the launcher is told nothing unless the worker says so itself: its reading, which has
+/// nothing of the other file in it, is used.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_parser_in_the_worker_is_refused_another_file_and_reads_nothing_of_it() {
+    let f = Fixture::new();
+    std::fs::write(f.at("beside.txt"), "beside the folders").expect("beside");
+    let worker = f.worker();
+    assert_eq!(f.sandbox().self_check(), Ok(()), "the sandbox holds");
+    for other in ["home/secret.txt", "beside.txt"] {
+        let text = format!("peek {}", f.at(other).display());
+        let file = f.write("peek.txt", &text);
+        assert_eq!(
+            worker.parse("txt", &file, text.into_bytes(), &Caps::default()),
+            Ok(reading("read after trying another file")),
+            "{other}"
+        );
+    }
+    assert_eq!(worker.unconfined(), None, "read inside the sandbox");
+    assert!(
+        f.seen.lock().expect("seen").is_empty(),
+        "nothing was noticed"
+    );
+}
+
+/// A file that changes between the map's read and the worker's is not stored with a hash that is not its
+/// text's: it is named, and the next map reads it again.
+#[cfg(unix)]
+#[test]
+fn a_file_that_changed_between_the_maps_read_and_the_workers_is_named_not_stored() {
+    let f = Fixture::new();
+    let file = f.write("memo.md", "# Memo\n\nThe parts arrived late.");
+    let worker = f.worker();
+    let before = b"# Memo\n\nThe parts arrived on time.".to_vec();
+    assert_eq!(
+        worker.parse("md", &file, before, &Caps::default()),
+        Err(FileProblem::CouldNotOpen(
+            "it changed while it was being read".into()
+        ))
+    );
+    let now = std::fs::read(&file).expect("bytes");
+    let read = worker
+        .parse("md", &file, now, &Caps::default())
+        .expect("read");
+    assert_eq!(read.text, "# Memo\n\nThe parts arrived late.");
+}
+
+/// Where the sandbox fails its own check, the worker still reads, as a plain child, and every map says its
+/// files were read outside the sandbox, with why.
+#[cfg(unix)]
+#[test]
+fn where_the_sandbox_fails_its_check_the_worker_reads_as_a_plain_child_and_the_map_says_so() {
+    let f = Fixture::new();
+    f.write("memo.md", "# Memo\n\nThe parts arrived late.");
+    // A trampoline that confines nothing and runs nothing: the sandbox's check of itself fails.
+    let sandbox = Arc::new(Sandbox::new(
+        Launch {
+            program: "/usr/bin/true".into(),
+            args: Vec::new(),
+        },
+        vec![f.at("home"), f.at("data")],
+    ));
+    assert!(sandbox.self_check().is_err());
+    let worker = ParserWorker::new(sandbox, running("worker::tests::worker"));
+    let (_t, store) = temp_project("worker-plain").expect("project");
+    let roots = [Root {
+        path: f.at("folder"),
+        prefix: String::new(),
+    }];
+    let report = map_roots_with(&roots, &store, &Caps::default(), &worker, |_| {}, &|| false)
+        .expect("mapped");
+    assert_eq!(worker.check(), Ok(()), "the worker answers its check");
+    assert_eq!(report.parsed, 1, "{report:?}");
+    let said = report.unconfined.expect("said");
+    assert!(
+        said.starts_with("Files were read by the parser worker outside the sandbox: ")
+            && said.ends_with('.'),
+        "{said}"
+    );
+    assert_eq!(worker.unconfined(), Some(said));
 }
 
 #[test]
@@ -522,4 +651,14 @@ fn a_worker_that_does_not_answer_its_check_leaves_files_read_in_the_app_and_says
         ),
         "{said}"
     );
+    // And a map read that way says so in its report, which the window and `harness map` show.
+    let (_t, store) = temp_project("worker-none").expect("project");
+    let roots = [Root {
+        path: f.at("folder"),
+        prefix: String::new(),
+    }];
+    let report = map_roots_with(&roots, &store, &Caps::default(), &worker, |_| {}, &|| false)
+        .expect("mapped");
+    assert_eq!(report.parsed, 1, "{report:?}");
+    assert_eq!(report.unconfined, Some(said));
 }

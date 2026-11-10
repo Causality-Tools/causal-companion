@@ -4558,3 +4558,38 @@ fn allowlist_commands_parse() {
         help.out
     );
 }
+
+#[test]
+fn a_map_whose_files_were_read_outside_the_sandbox_says_so_after_what_it_mapped() {
+    let said = |report: &MapReport| {
+        let mut lines = Vec::new();
+        say_report(report, &mut |l| lines.push(l));
+        lines
+    };
+    let why =
+        "Files were read in the app itself, outside the sandbox: its parser worker did not start.";
+    let lines = said(&MapReport {
+        files_seen: 2,
+        parsed: 2,
+        unconfined: Some(why.into()),
+        ..MapReport::default()
+    });
+    let plain: Vec<String> = lines.iter().map(Line::plain).collect();
+    assert_eq!(plain.len(), 2, "{plain:?}");
+    assert!(
+        plain[0].starts_with("Mapped 2 files: 2 parsed"),
+        "{plain:?}"
+    );
+    assert_eq!(plain[1], why);
+    let json = serde_json::to_value(&lines[1]).expect("json");
+    assert_eq!(json["kind"], "read_unconfined");
+    assert_eq!(json["words"], why);
+    // A map read in the sandbox says nothing of it.
+    let lines = said(&MapReport {
+        files_seen: 2,
+        parsed: 2,
+        ..MapReport::default()
+    });
+    assert_eq!(lines.len(), 1);
+    assert!(!matches!(lines[0], Line::ReadUnconfined { .. }));
+}

@@ -4,6 +4,8 @@
 //! (the project folder too when the approval says so), and the network is refused, or allowed only to the
 //! egress gateway's proxy on its local port. The home folder and the app's data folder are refused before
 //! the policy's own folders are allowed, so a project inside the home folder is read and nothing else there.
+//! A refusal answers the child with an error and lets it run on; only the parser, whose file may be
+//! hostile, is ended by the system the moment it reaches for the network (S042).
 //! No child may leave its process group by `setsid` or `setpgid`; one started into a group of its own by
 //! `posix_spawn`'s own flags, which the system does not let a profile refuse, is ended by the trampoline's
 //! sweeper when the run ends (launch.rs).
@@ -13,7 +15,8 @@ use std::path::{Path, PathBuf};
 /// What a child may reach, by what it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Policy {
-    /// The parser worker (S042, cc-ingest's): reads the one file it is given, writes nothing, no network.
+    /// The parser worker (S042, cc-ingest's): reads the one file it is given, writes nothing, no network;
+    /// the system ends it the moment it reaches for one ([`Policy::ends_on_network`]).
     Parser { file: PathBuf },
     /// The model worker as the launcher would run it: reads the model files, writes nothing, no network.
     /// The app's model worker (S017) is not started this way yet: it confines itself with confine.rs's own
@@ -71,6 +74,15 @@ impl Policy {
                 r
             }
         }
+    }
+
+    /// Whether the system ends the child, by its own signal, the moment it reaches for the network: only
+    /// the parser's. What it reads comes from a file that may be hostile, and a parser turned by its file
+    /// writes its own error output, so the launcher learns of the reach from the system, never from the
+    /// child's report (S042). Its other reaches (a file it is not given, a write, another program) are
+    /// refused without ending it: the system's own libraries make some of those as a program starts.
+    pub fn ends_on_network(&self) -> bool {
+        matches!(self, Self::Parser { .. })
     }
 
     /// The folders the child writes.
@@ -138,6 +150,14 @@ impl Policy {
 /// holds it, since the workers' profiles let nothing start.
 pub(crate) const STARTS_OTHERS: &str = "(allow process-fork)";
 
+/// The rules that end a child the moment it reaches for the network, by the system's own signal, which no
+/// child can catch: it answers nothing after. They come before every rule that allows, and the profile of
+/// a child given them allows no network. The system's libraries write to its log's socket as a program
+/// starts, the app's own in parser mode among them: that one reach stays refused without ending it, or the
+/// parser would be ended before it read anything.
+pub(crate) const ENDS_ON_NETWORK: &str = "(deny network* (with send-signal SIGKILL))\n\
+     (deny network-outbound (literal \"/private/var/run/syslog\"))\n";
+
 /// The system's own folders every child reads and maps code from: its libraries, its tools and the
 /// dynamic loader's cache. Nothing here is the person's.
 const SYSTEM_READS: &[&str] = &[
@@ -167,10 +187,12 @@ const SYSTEM_FILES: &[&str] = &[
 /// (the home folder and the app's data folder) refused even where the policy's folders sit inside them.
 /// Every path is given as the system resolves it. The last rule that matches wins.
 pub fn profile(policy: &Policy, program: &Path, scratch: &Path, never_read: &[PathBuf]) -> String {
-    let mut p = String::from(
-        "(version 1)\n\
-         (deny default)\n\
-         (allow sysctl-read)\n\
+    let mut p = String::from("(version 1)\n(deny default)\n");
+    if policy.ends_on_network() {
+        p.push_str(ENDS_ON_NETWORK);
+    }
+    p.push_str(
+        "(allow sysctl-read)\n\
          (allow signal (target same-sandbox))\n\
          (allow process-info* (target same-sandbox))\n\
          (allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\"))\n\

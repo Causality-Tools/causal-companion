@@ -1285,15 +1285,18 @@ fn open_data(app: &tauri::AppHandle, shell: SharedPickers) -> (core::Core, DataR
             cc_app::IfMissing::Create,
             core::HOLDER,
         )
-        // A class (c) call is confirmed in the shell's own dialog, never by the window (S067); each mapped
-        // file is read in the parser worker, this program started again in the sandbox (S042).
-        .map(|a| {
-            a.with_confirm(Arc::new(pickers::ShellConfirm(shell)))
-                .parsing_in_worker()
-        })
+        .map(|a| for_the_window(a, shell))
         .map_err(commands::open_failure)
     });
     (core, named)
+}
+
+/// The app as the window runs it: a class (c) call is confirmed in the shell's own dialog, never by the
+/// window (S067), and each mapped file is read in the parser worker, this program started again in the
+/// sandbox (S042).
+fn for_the_window(app: cc_app::App, shell: SharedPickers) -> cc_app::App {
+    app.with_confirm(Arc::new(pickers::ShellConfirm(shell)))
+        .parsing_in_worker()
 }
 
 /// Folders and files dropped from the Finder onto the window, held by the core as drop `id` (S161): the
@@ -1625,6 +1628,51 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The window's app hands each mapped file to the parser worker (S042), this program started again.
+    /// A test's program is no worker and no trampoline (started so, it runs the tests those words name,
+    /// none, and answers nothing), so here the worker fails its check: the files are read in the app
+    /// instead, and the map's last frame tells the window so, with why. An app that read in its own
+    /// process by choice would say nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_windows_app_reads_in_the_parser_worker_and_says_when_it_could_not() {
+        use std::sync::atomic::AtomicBool;
+        let t = cc_store::testing::TempDir::new("window-worker").expect("temp");
+        let folder = t.path().join("folder");
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::fs::write(folder.join("memo.md"), "# Memo\n\nThe parts arrived late.").expect("memo");
+        let root = t.path().join("data");
+        let core = core::Core::start(move || {
+            cc_app::App::open(
+                root,
+                &cc_keychain::MockKeychain::new(),
+                cc_app::IfMissing::Create,
+                core::HOLDER,
+            )
+            .map(|a| for_the_window(a, Arc::new(pickers::testing::FakePickers::default())))
+            .map_err(commands::open_failure)
+        });
+        let p = commands::new_project(&core, "Demo".into(), folder.display().to_string())
+            .await
+            .expect("made");
+        let last =
+            commands::map_project(&core, 1, p.id, Arc::new(AtomicBool::new(false)), |_| true)
+                .await
+                .expect("mapped");
+        let cc_ipc::JobFrame::Finished { words, notes } = last else {
+            panic!("expected Finished, got {last:?}");
+        };
+        assert!(
+            words.starts_with("Mapped Demo: 1 files seen, 1 read, 0 unchanged,"),
+            "{words}"
+        );
+        assert!(
+            notes.iter().any(|n| n.starts_with(
+                "Files were read in the app itself, outside the sandbox: its parser worker could not read its own check file ("
+            )),
+            "{notes:?}"
+        );
+    }
 
     #[test]
     fn the_window_navigates_only_within_its_own_origin() {

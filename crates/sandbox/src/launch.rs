@@ -3,7 +3,9 @@
 //! never the deprecated `sandbox-exec` command: the launcher starts a trampoline (the app's own program in
 //! sandboxed mode), which confines itself and then becomes the child with `exec`, so the child is confined
 //! before its first instruction and everything it starts inherits the sandbox. The one `unsafe` call stays
-//! the model worker's (confine.rs). What the child was refused is told to a sink the caller logs.
+//! the model worker's (confine.rs). What the child was refused is told to a sink the caller logs: its
+//! limits and the system's ending a parser that reached for the network (S042) as the launcher saw them,
+//! anything else as the child's own error output reports it.
 //!
 //! What a child starts is ended with its run twice over. The run is a process group of its own, ended at
 //! the end; no child may leave it by `setsid` or `setpgid` (the profile refuses both). One started into a
@@ -40,6 +42,9 @@ const UNCONFINED: &str = "cc-sandbox: not confined: ";
 /// The trampoline's exit code when the system refused its sandbox, so the child never ran.
 const UNCONFINED_CODE: u8 = 125;
 
+/// The signal the system ends a child with, which no process can catch or hold off.
+const SIGKILL: i32 = 9;
+
 /// How long the launcher waits, once it lets the trampoline's input go, for the sweeper to end what is left.
 const SWEPT_WITHIN: Duration = Duration::from_secs(2);
 
@@ -57,9 +62,10 @@ pub struct Limits {
     pub output: usize,
 }
 
-/// What a child was refused, each in the words a step shows. Its limits are the launcher's own; every other
-/// refusal is read from the child's error output, in its own words, so a child can hide one it was refused
-/// or claim one it was not: those are told as its own report.
+/// What a child was refused, each in the words a step shows. Its limits are the launcher's own, and so is
+/// the system's ending a parser that reached for the network, which the launcher sees in how the child
+/// ended; every other refusal is read from the child's error output, in its own words, so a child can hide
+/// one it was refused or claim one it was not: those are told as its own report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     /// It tried to read or write a path outside every folder its policy gives.
@@ -74,6 +80,11 @@ pub enum Refusal {
     Time(Duration),
     /// It wrote more than its output cap and was stopped.
     Output(usize),
+    /// The system ended it with its own signal, as the sandbox ends a child whose policy
+    /// [ends it on the network](Policy::ends_on_network) the moment it reaches for one (S042). No limit of
+    /// the launcher's stopped it; the launcher cannot tell the sandbox's signal from the same signal sent by
+    /// someone else, so it is said as the system's ending it.
+    Ended,
 }
 
 impl Refusal {
@@ -89,13 +100,17 @@ impl Refusal {
                 secs => format!("stopped at its limit of {secs} seconds"),
             },
             Self::Output(cap) => format!("stopped at its limit of {cap} bytes of output"),
+            Self::Ended => {
+                "was ended by the system, as the sandbox ends it when it reaches for the network"
+                    .into()
+            }
         }
     }
 
-    /// Whether the refusal is the child's own report, read from its error output, rather than one of the
-    /// launcher's limits.
+    /// Whether the refusal is the child's own report, read from its error output, rather than what the
+    /// launcher saw itself: one of its limits, or the system's ending the child.
     pub fn reported_by_child(&self) -> bool {
-        !matches!(self, Self::Time(_) | Self::Output(_))
+        !matches!(self, Self::Time(_) | Self::Output(_) | Self::Ended)
     }
 }
 
@@ -180,10 +195,11 @@ impl Catalogued for LaunchError {
 /// Who is told each refusal: the caller, which logs it.
 pub type Sink = Box<dyn Fn(&Refused) + Send + Sync>;
 
-/// What a supervised child left: its exit code, its output and error output up to the cap, and the
-/// limit it was stopped at.
+/// What a supervised child left: its exit code, or the signal that ended it; its output and error output
+/// up to the cap; and the limit it was stopped at.
 struct Supervised {
     code: Option<i32>,
+    signal: Option<i32>,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
     stopped: Option<Refusal>,
@@ -331,6 +347,7 @@ impl Sandbox {
         };
         let Supervised {
             code,
+            signal,
             stdout,
             stderr,
             stopped,
@@ -347,6 +364,11 @@ impl Sandbox {
         // The child's error output only, where tools report what the system refused them: what it writes
         // to its output (a file it read, say) is never taken for a refusal.
         let mut refusals = refusals_in(&said, &policy, &scratch);
+        // A confined child whose policy ends it on the network, ended by that signal and by no limit of the
+        // launcher's: the system's doing, whatever the child wrote before or says of itself.
+        if confine && policy.ends_on_network() && stopped.is_none() && signal == Some(SIGKILL) {
+            refusals.push(Refusal::Ended);
+        }
         refusals.extend(stopped);
         Ok(Ran {
             code,
@@ -491,8 +513,13 @@ fn supervise(mut c: Command, limits: Limits, confined: bool) -> std::io::Result<
     }
     let take =
         |b: &Arc<Mutex<Vec<u8>>>| std::mem::take(&mut *b.lock().unwrap_or_else(|p| p.into_inner()));
+    #[cfg(unix)]
+    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+    #[cfg(not(unix))]
+    let signal = None;
     Ok(Supervised {
         code: status.code(),
+        signal,
         stdout: take(&stdout),
         stderr: take(&stderr),
         stopped,

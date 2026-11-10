@@ -1,6 +1,8 @@
 //! `harness parse-worker` (S042): the command started as the parser worker, through the sandbox with the
-//! command as its trampoline too, as the app's own program is. It reads the one file it is given, even inside
-//! the home folder, where a project's folder is, while the rest of that folder stays refused.
+//! command as its trampoline too, as the app's own program is, under the parser's policy, which has the
+//! system end a parser that reaches for the network: nothing the command does as it starts ends it. It
+//! reads the one file it is given, even inside the home folder, where a project's folder is, while the
+//! rest of that folder stays refused.
 
 use cc_ingest::{Caps, FileProblem, Parser, ParserWorker};
 use cc_sandbox::{Launch, Sandbox};
@@ -29,12 +31,12 @@ fn the_harness_is_the_parser_worker_and_reads_a_file_inside_the_home_folder() {
     assert_eq!(worker.check(), Ok(()), "the worker answers its check");
     let caps = Caps::default();
     let read = worker
-        .parse("md", &memo, Vec::new(), &caps)
+        .parse("md", &memo, std::fs::read(&memo).expect("bytes"), &caps)
         .expect("read in the worker");
     assert_eq!(read.text, "# Memo\n\nThe parts arrived late.");
     assert!(
         matches!(
-            worker.parse("pdf", &broken, Vec::new(), &caps),
+            worker.parse("pdf", &broken, std::fs::read(&broken).expect("bytes"), &caps),
             Err(FileProblem::Damaged { kind, .. }) if kind == "pdf"
         ),
         "a damaged file is named in its reader's words"

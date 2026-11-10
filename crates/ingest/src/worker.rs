@@ -2,12 +2,18 @@
 //! `<program> parse-worker <kind> <max pages> <max characters> <file>`, only by the sandbox's launcher and
 //! under the parser's policy, which lets it read the one file it is given, write nothing and reach no
 //! network. The launcher holds its time cap and ends it there. It reads the file, parses it under the caps
-//! and writes one line of JSON to its output: `{"read": ParseOut}` or `{"problem": FileProblem}`.
+//! and writes one line of JSON to its output: `{"read": ParseOut}` or `{"problem": FileProblem}`, with the
+//! SHA-256 of the bytes it read.
 //!
-//! Each file is read by a worker of its own, so one that crashes, is stopped at its time or output cap, or
-//! is refused something by the sandbox names its file "couldn't open", with why, and the next file is read.
-//! What a worker the sandbox refused something answers is not used: a parser that reached for what it must
-//! not has been turned by its file.
+//! Each file is read by a worker of its own, so one that crashes or is stopped at its time or output cap
+//! names its file "couldn't open", with why, and the next file is read. The sandbox refuses a parser
+//! turned by its file whatever it reaches for; that refusal is what stops it. What the launcher sees for
+//! itself decides whether a reading is used: a parser that reaches for the network is ended by the system
+//! there, and whatever it had answered is dropped, as is a reading from a worker stopped at a cap or one
+//! whose own error output reports a refusal. A file read or a write the sandbox refused, which the worker
+//! does not report, is refused and not noticed: its reading is used. A reading of other bytes than the map
+//! hashed (the file changed between the map's read and the worker's) is not used either; the next map
+//! reads the file again.
 //!
 //! The first file a session reads is preceded by the worker's check, a file of its own read through it.
 //! Where the worker does not answer that, files are read in the app as they were before the worker, and
@@ -19,6 +25,7 @@ use crate::{Caps, FileProblem, Parser};
 use cc_catalogue::Catalogued;
 use cc_sandbox::{Launch, LaunchError, Limits, Policy, Ran, Refusal, Sandbox};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -32,12 +39,26 @@ pub const PARSE_MODE: &str = "parse-worker";
 /// What the worker's check reads, and must read back.
 const CHECK_TEXT: &str = "The parser worker's own check.";
 
-/// What the worker writes: one line of JSON.
+/// The worker's reading of its file, or why it has none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Answer {
     Read(ParseOut),
     Problem(FileProblem),
+}
+
+/// What the worker writes: one line of JSON, its answer and the SHA-256 (in hex) of the bytes it read,
+/// empty when it could read none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Told {
+    sha256: String,
+    #[serde(flatten)]
+    answer: Answer,
+}
+
+/// The SHA-256 of `bytes`, in hex, as the map keeps a document's.
+fn sha256_of(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
 }
 
 /// A parse as the worker runs one: the kind, the file's bytes and the caps.
@@ -78,22 +99,29 @@ pub fn serve_parse(args: &[OsString], parse: &ParseFn<'_>, out: &mut dyn Write) 
         max_chars,
         ..Caps::default()
     };
-    let answer = match std::fs::read(file) {
-        Err(e) => Answer::Problem(FileProblem::CouldNotOpen(e.to_string())),
-        Ok(bytes) => {
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let told = match std::fs::read(file) {
+        Err(e) => Told {
+            sha256: String::new(),
+            answer: Answer::Problem(FileProblem::CouldNotOpen(e.to_string())),
+        },
+        Ok(bytes) => Told {
+            sha256: sha256_of(&bytes),
+            answer: match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 parse(kind, &bytes, &caps)
             })) {
                 Ok(Ok(read)) => Answer::Read(read),
                 Ok(Err(problem)) => Answer::Problem(problem),
                 Err(_) => Answer::Problem(parse::stopped_on(kind)),
-            }
-        }
+            },
+        },
     };
-    let line = serde_json::to_string(&answer).unwrap_or_else(|e| {
-        let problem = Answer::Problem(FileProblem::CouldNotOpen(format!(
-            "its reading could not be written ({e})"
-        )));
+    let line = serde_json::to_string(&told).unwrap_or_else(|e| {
+        let problem = Told {
+            sha256: told.sha256.clone(),
+            answer: Answer::Problem(FileProblem::CouldNotOpen(format!(
+                "its reading could not be written ({e})"
+            ))),
+        };
         serde_json::to_string(&problem).unwrap_or_default()
     });
     match writeln!(out, "{line}").and_then(|()| out.flush()) {
@@ -136,7 +164,12 @@ impl ParserWorker {
         let file = dir.join("check.txt");
         let made = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, CHECK_TEXT));
         let read = match made {
-            Ok(()) => self.in_worker("txt", &file, &Caps::default()),
+            Ok(()) => self.in_worker(
+                "txt",
+                &file,
+                &sha256_of(CHECK_TEXT.as_bytes()),
+                &Caps::default(),
+            ),
             Err(e) => Err(FileProblem::CouldNotOpen(format!(
                 "its check file could not be made ({e})"
             ))),
@@ -155,8 +188,15 @@ impl ParserWorker {
         }
     }
 
-    /// Reads `path` in a worker of its own, under the parser's policy and the caps.
-    fn in_worker(&self, kind: &str, path: &Path, caps: &Caps) -> Result<ParseOut, FileProblem> {
+    /// Reads `path` in a worker of its own, under the parser's policy and the caps. `sha256` is of the
+    /// bytes the map read there: a reading of any others is not used.
+    fn in_worker(
+        &self,
+        kind: &str,
+        path: &Path,
+        sha256: &str,
+        caps: &Caps,
+    ) -> Result<ParseOut, FileProblem> {
         // The file as the system resolves it, which is the one path the policy lets the worker read.
         let file = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let mut args = self.worker.args.clone();
@@ -180,7 +220,7 @@ impl ParserWorker {
             &scratch,
             limits,
         ) {
-            Ok(ran) => answered(&ran, caps),
+            Ok(ran) => answered(&ran, sha256, caps),
             Err(e) => Err(FileProblem::CouldNotOpen(not_run(&e))),
         }
     }
@@ -195,7 +235,8 @@ impl Parser for ParserWorker {
         caps: &Caps,
     ) -> Result<ParseOut, FileProblem> {
         match self.check() {
-            Ok(()) => self.in_worker(kind, path, caps),
+            Ok(()) => self.in_worker(kind, path, &sha256_of(&bytes), caps),
+            // No worker reads: the file is read here, in the app, and every map says so (`unconfined`).
             Err(_) => parse::parse_with_limit(kind, bytes, caps),
         }
     }
@@ -212,15 +253,33 @@ impl Parser for ParserWorker {
     }
 }
 
+/// A megabyte as the app's words count one.
+const MEGABYTE: usize = 1024 * 1024;
+
 /// The most a worker may write: every character of its text escaped (at most six bytes of JSON each), and
-/// room for its pages, which are far smaller than its text.
+/// room for its pages, which are far smaller than its text; a whole number of megabytes, so the words that
+/// name it say it exactly.
 fn answer_cap(caps: &Caps) -> usize {
-    caps.max_chars.saturating_mul(8).saturating_add(8 << 20)
+    caps.max_chars
+        .saturating_mul(8)
+        .saturating_add(8 * MEGABYTE)
+        .div_ceil(MEGABYTE)
+        .saturating_mul(MEGABYTE)
 }
 
-/// What a worker's run comes to: its reading, or why it has none. A reading is used only from a worker the
-/// sandbox refused nothing, that answered within its caps, and whose pages lie inside its text.
-fn answered(ran: &Ran, caps: &Caps) -> Result<ParseOut, FileProblem> {
+/// What a worker's run comes to: its reading, or why it has none. A reading is used only from a worker
+/// the system did not end, that the launcher stopped at no cap, whose error output reports no refusal,
+/// that read the bytes the map hashed (`sha256`), and whose pages lie inside its text. The sandbox's
+/// refusal of anything else it reached for is not seen here.
+fn answered(ran: &Ran, sha256: &str, caps: &Caps) -> Result<ParseOut, FileProblem> {
+    // The launcher saw this for itself, in how the worker ended: whatever it wrote before is dropped.
+    if ran.refusals.contains(&Refusal::Ended) {
+        return Err(FileProblem::CouldNotOpen(
+            "its reader was ended by the system, as the sandbox ends one that reaches for the network"
+                .into(),
+        ));
+    }
+    // The worker's own report, on its error output: a reader turned by its file would not make it.
     if let Some(refused) = ran.refusals.iter().find(|r| r.reported_by_child()) {
         return Err(FileProblem::CouldNotOpen(format!(
             "the sandbox refused its reader, which {}",
@@ -235,9 +294,10 @@ fn answered(ran: &Ran, caps: &Caps) -> Result<ParseOut, FileProblem> {
                 });
             }
             Refusal::Output(cap) => {
+                // The cap is a whole number of megabytes ([`answer_cap`]), so this names it exactly.
                 return Err(FileProblem::CouldNotOpen(format!(
                     "its reader wrote more than the {} MB it may",
-                    cap / (1024 * 1024)
+                    cap / MEGABYTE
                 )));
             }
             _ => {}
@@ -250,14 +310,20 @@ fn answered(ran: &Ran, caps: &Caps) -> Result<ParseOut, FileProblem> {
             None => "its reader was stopped before it answered".into(),
         }));
     };
-    match serde_json::from_str::<Answer>(line) {
-        Ok(Answer::Read(out)) if holds(&out, caps) => Ok(out),
-        Ok(Answer::Read(_)) => Err(FileProblem::CouldNotOpen(
-            "its reader's answer did not fit its text".into(),
-        )),
-        Ok(Answer::Problem(problem)) => Err(problem),
-        Err(_) => Err(FileProblem::CouldNotOpen(
+    let Ok(told) = serde_json::from_str::<Told>(line) else {
+        return Err(FileProblem::CouldNotOpen(
             "its reader's answer could not be read".into(),
+        ));
+    };
+    match told.answer {
+        Answer::Problem(problem) => Err(problem),
+        // Other bytes than the map hashed: stored, its text would not be the text of its hash.
+        Answer::Read(_) if told.sha256 != sha256 => Err(FileProblem::CouldNotOpen(
+            "it changed while it was being read".into(),
+        )),
+        Answer::Read(out) if holds(&out, caps) => Ok(out),
+        Answer::Read(_) => Err(FileProblem::CouldNotOpen(
+            "its reader's answer did not fit its text".into(),
         )),
     }
 }
