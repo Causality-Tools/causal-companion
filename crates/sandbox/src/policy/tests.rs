@@ -1,0 +1,187 @@
+//! Each policy's profile, read as rules: refused by default, the person's folders refused before the
+//! policy's own are allowed, writes only where the policy writes, and the network only to the proxy.
+
+use super::*;
+
+fn all(proxy: Option<u16>) -> Vec<Policy> {
+    vec![
+        Policy::Parser {
+            file: "/p/doc.pdf".into(),
+        },
+        Policy::ModelWorker {
+            models: "/d/models".into(),
+        },
+        Policy::ReadOnlyCommand {
+            project: "/h/project".into(),
+        },
+        Policy::ProjectCommand {
+            project: "/h/project".into(),
+            writes_project: false,
+            proxy,
+        },
+        Policy::AddOn {
+            code: vec!["/a/code".into()],
+            proxy,
+        },
+    ]
+}
+
+fn of(policy: &Policy) -> String {
+    profile(
+        policy,
+        Path::new("/bin/cat"),
+        Path::new("/d/scratch"),
+        &[PathBuf::from("/h"), PathBuf::from("/d")],
+    )
+}
+
+#[test]
+fn every_profile_refuses_by_default_and_reaches_no_network() {
+    for policy in all(None) {
+        let p = of(&policy);
+        assert!(p.starts_with("(version 1)\n(deny default)\n"), "{p}");
+        assert!(!p.contains("(allow default)"), "{p}");
+        assert!(!p.contains("network"), "{}: {p}", policy.name());
+        // The person's folders are refused, and only then is the policy's own allowed.
+        let home = p.find(r#"(deny file-read* (subpath "/h"))"#).expect("home");
+        let data = p.find(r#"(deny file-read* (subpath "/d"))"#).expect("data");
+        let first_allowed = p.find("(allow process-exec file-read*").expect("program");
+        assert!(home < first_allowed && data < first_allowed, "{p}");
+    }
+}
+
+#[test]
+fn each_policy_reads_and_writes_only_its_own() {
+    let [parser, worker, read_only, command, add_on] =
+        <[Policy; 5]>::try_from(all(None)).expect("five");
+    let p = of(&parser);
+    assert!(
+        p.contains(r#"(allow file-read* (subpath "/p/doc.pdf"))"#),
+        "{p}"
+    );
+    assert!(!p.contains("file-write* "), "{p}");
+    assert!(
+        !p.contains("(allow process-fork)"),
+        "a worker starts nothing: {p}"
+    );
+    let p = of(&worker);
+    assert!(
+        p.contains(r#"(allow file-read* (subpath "/d/models"))"#),
+        "{p}"
+    );
+    assert!(!p.contains("file-write* "), "{p}");
+    let p = of(&read_only);
+    assert!(p.contains(r#"(subpath "/h/project"))"#), "{p}");
+    assert!(p.contains(r#"(subpath "/d/scratch"))"#), "{p}");
+    assert!(
+        !p.contains("file-write* "),
+        "a read-only command writes nothing: {p}"
+    );
+    let p = of(&command);
+    assert!(
+        p.contains(r#"(allow file-write* (subpath "/d/scratch"))"#),
+        "{p}"
+    );
+    assert!(
+        !p.contains(r#"(allow file-write* (subpath "/h/project"))"#),
+        "{p}"
+    );
+    let p = of(&Policy::ProjectCommand {
+        project: "/h/project".into(),
+        writes_project: true,
+        proxy: None,
+    });
+    assert!(
+        p.contains(r#"(allow file-write* (subpath "/h/project"))"#),
+        "{p}"
+    );
+    let p = of(&add_on);
+    assert!(p.contains(r#"(subpath "/a/code"))"#), "{p}");
+    assert!(
+        p.contains(r#"(allow file-write* (subpath "/d/scratch"))"#),
+        "{p}"
+    );
+    // Only the one file is written outside them: the system's empty sink.
+    for p in all(None).iter().map(of) {
+        let writes: Vec<&str> = p.lines().filter(|l| l.contains("file-write")).collect();
+        assert!(
+            writes.iter().all(|l| l.contains("/dev/null")
+                || l.contains("/d/scratch")
+                || l.contains("/h/project")),
+            "{writes:?}"
+        );
+    }
+}
+
+#[test]
+fn the_network_is_the_proxys_local_port_and_nothing_else() {
+    for policy in all(Some(4711)) {
+        let p = of(&policy);
+        let network: Vec<&str> = p.lines().filter(|l| l.contains("network")).collect();
+        if matches!(policy, Policy::ProjectCommand { .. } | Policy::AddOn { .. }) {
+            assert_eq!(
+                network,
+                [r#"(allow network-outbound (remote ip "localhost:4711"))"#],
+                "{}",
+                policy.name()
+            );
+        } else {
+            assert!(network.is_empty(), "{}: {network:?}", policy.name());
+        }
+    }
+}
+
+#[test]
+fn the_folders_above_a_granted_one_are_looked_at_never_listed() {
+    let p = of(&Policy::ReadOnlyCommand {
+        project: "/h/project".into(),
+    });
+    assert!(
+        p.contains(r#"(allow file-read-metadata (literal "/h"))"#),
+        "{p}"
+    );
+    assert!(!p.contains(r#"(allow file-read* (subpath "/h"))"#), "{p}");
+}
+
+#[test]
+fn a_folder_that_holds_the_home_or_data_folder_is_never_granted() {
+    let never = [
+        PathBuf::from("/Users/a"),
+        PathBuf::from("/Users/a/Library/data"),
+    ];
+    let scratch = Path::new("/Users/a/Library/data/projects/p/scratch");
+    for project in ["/Users/a", "/Users", "/", "/Users/a/Library"] {
+        let why = unsafe_grant(
+            &Policy::ReadOnlyCommand {
+                project: project.into(),
+            },
+            scratch,
+            &never,
+        );
+        assert!(
+            why.is_some_and(|w| w.contains("which no child may read")),
+            "{project}"
+        );
+    }
+    // A project inside the home folder, and a scratch folder inside the data folder, are fine.
+    assert_eq!(
+        unsafe_grant(
+            &Policy::ProjectCommand {
+                project: "/Users/a/Documents/p".into(),
+                writes_project: true,
+                proxy: None,
+            },
+            scratch,
+            &never
+        ),
+        None
+    );
+}
+
+#[test]
+fn a_quote_in_a_path_cannot_end_the_profiles_string() {
+    let p = of(&Policy::Parser {
+        file: "/p/a\"b\\c".into(),
+    });
+    assert!(p.contains(r#"(subpath "/p/a\"b\\c")"#), "{p}");
+}

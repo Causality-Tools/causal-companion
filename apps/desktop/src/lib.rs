@@ -749,6 +749,13 @@ async fn in_app_models_notice(
     commands::in_app_models_notice(&core).await
 }
 
+/// Why add-ons and project commands are off, when the sandbox failed its self-check, or none (S063).
+#[tauri::command]
+#[specta::specta]
+async fn sandbox_off(core: tauri::State<'_, core::Core>) -> Result<Option<String>, Failure> {
+    commands::sandbox_off(&core).await
+}
+
 /// What the project's search by meaning cannot reach yet, in words, or none (S019).
 #[tauri::command]
 #[specta::specta]
@@ -1364,6 +1371,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             font_licences,
             meaning_behind,
             in_app_models_notice,
+            sandbox_off,
             embed_project,
             add_host,
             remeasure_host,

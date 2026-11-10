@@ -821,6 +821,8 @@ pub struct App {
     approvals: std::sync::Arc<std::sync::Mutex<cc_approvals::Approvals>>,
     /// The in-app embedding model, loaded the first time meaning is needed (S044).
     embedder: Embedding,
+    /// The sandbox every child process runs in, and whether it holds, checked once (S063).
+    sandbox: std::sync::Arc<cc_sandbox::Sandbox>,
     /// Every model call's complete reply, kept so the same call is never made twice (S153).
     cache: cc_models::ResponseCache,
     /// The host each project's last question was asked on, by project id, so its chat's later turns go
@@ -899,11 +901,17 @@ impl App {
         let gateway = Gateway::new(EgressConfig::default(), log)?;
         let approval_key = cc_approvals::SigningKey::new(*Key::generate().as_bytes());
         let cache = cc_models::ResponseCache::open(person.reopen()?, holder)?;
-        // The model worker is this program started again in model mode (S017).
-        let embedder = std::sync::Arc::new(InAppModels::new(
-            std::env::current_exe().unwrap_or_default(),
-            &dir,
+        // The model worker is this program started again in model mode (S017), and the sandbox's
+        // trampoline this program started again in sandboxed mode (S063).
+        let program = std::env::current_exe().unwrap_or_default();
+        let sandbox = std::sync::Arc::new(cc_sandbox::Sandbox::for_app(
+            cc_sandbox::Launch {
+                program: program.clone(),
+                args: Vec::new(),
+            },
+            dir.root(),
         ));
+        let embedder = std::sync::Arc::new(InAppModels::new(program, &dir));
         Ok(Self {
             dir,
             person,
@@ -913,6 +921,7 @@ impl App {
                 approval_key,
             ))),
             embedder,
+            sandbox,
             cache,
             answered_on: Default::default(),
             levers: std::sync::Mutex::new(Levers::default()),
@@ -936,6 +945,20 @@ impl App {
         self
     }
 
+    /// The app's sandbox started through `trampoline`, in place of this program in sandboxed mode: for
+    /// tests, whose own program is no trampoline (S063).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_sandbox(mut self, trampoline: cc_sandbox::Launch) -> Self {
+        self.sandbox =
+            std::sync::Arc::new(cc_sandbox::Sandbox::for_app(trampoline, self.dir.root()));
+        self
+    }
+
+    /// The sandbox every child process the app starts runs in (S063), shared with its twins and readers.
+    pub fn sandbox(&self) -> std::sync::Arc<cc_sandbox::Sandbox> {
+        self.sandbox.clone()
+    }
+
     /// A second app over the same data folder, for another thread (S044): questions asked while a long
     /// job maps on this one. It has its own connection to the person's file and shares the gateway and
     /// its log, the approvals, the response cache and the embedding model, so a model is loaded once and
@@ -948,6 +971,7 @@ impl App {
             holder: self.holder,
             approvals: self.approvals.clone(),
             embedder: self.embedder.clone(),
+            sandbox: self.sandbox.clone(),
             cache: self.cache.clone(),
             answered_on: Default::default(),
             levers: std::sync::Mutex::new(self.levers()),
@@ -1515,6 +1539,9 @@ mod embedding;
 pub use embedding::stand_in_embedding_model;
 pub use embedding::{InAppModels, embedding_model};
 mod model_worker;
+/// The sandbox's trampoline (S063): this program started as `<program> sandboxed <profile> <child> ...`
+/// confines itself and becomes the child.
+pub use cc_sandbox::serve_sandboxed_if_asked;
 pub use model_worker::serve_model_worker_if_asked;
 
 pub mod figures;

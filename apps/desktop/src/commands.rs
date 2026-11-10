@@ -2435,6 +2435,14 @@ pub async fn in_app_models_notice(core: &Core) -> Result<Option<String>, Failure
         .await
 }
 
+// ---- S063 the macOS sandbox ----
+
+/// What Settings says when the sandbox failed its self-check: add-ons and project commands are installed
+/// but off, with why. None while it holds. Checked once a session.
+pub async fn sandbox_off(core: &Core) -> Result<Option<String>, Failure> {
+    core.read(|reader| Ok(reader.sandbox().off())).await
+}
+
 // ---- S019 a project's passages embedded again when its meaning model changes ----
 
 /// What the project's search by meaning cannot reach yet, in words; none when it reaches every passage or

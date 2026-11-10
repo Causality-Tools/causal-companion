@@ -235,6 +235,36 @@ async fn the_status_bar_is_told_when_in_app_models_are_off_for_the_session() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn settings_is_told_when_the_sandbox_fails_its_check_and_why() {
+    let t = TempDir::new("cmd-sandbox-off").expect("temp");
+    let root = t.path().join("data");
+    // A stand-in trampoline that ignores its profile, so a child reads beside its folder.
+    let core = Core::start(move || {
+        App::open(root, &MockKeychain::new(), IfMissing::Create, HOLDER)
+            .map(|app| {
+                app.with_sandbox(cc_sandbox::Launch {
+                    program: "/bin/sh".into(),
+                    args: ["-c", "shift 2; exec \"$@\"", "sh"]
+                        .map(Into::into)
+                        .to_vec(),
+                })
+            })
+            .map_err(open_failure)
+    });
+    let off = sandbox_off(&core).await.expect("read").expect("off");
+    assert!(
+        off.starts_with("Add-ons and project commands are installed but off: "),
+        "{off}"
+    );
+    if cfg!(target_os = "macos") {
+        assert!(
+            off.ends_with("the sandbox let a child read a file outside its folder."),
+            "{off}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_saved_model_replies_show_their_life_and_size_and_clear() {
     let (t, core) = core("cmd-cache");
     let shared = new_project(&core, "Open".into(), demo_folder())

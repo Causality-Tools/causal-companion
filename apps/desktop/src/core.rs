@@ -31,6 +31,8 @@ pub struct Reader {
     holder: &'static str,
     /// The app's in-app models, so what is said about them is read beside a long job (S017).
     models: cc_app::Embedding,
+    /// The app's sandbox, so whether it holds is read beside a long job (S063).
+    sandbox: std::sync::Arc<cc_sandbox::Sandbox>,
 }
 
 impl Reader {
@@ -41,6 +43,11 @@ impl Reader {
     /// The app's in-app models and their worker.
     pub fn in_app_models(&self) -> &cc_app::InAppModels {
         &self.models
+    }
+
+    /// The sandbox every child process runs in.
+    pub fn sandbox(&self) -> &cc_sandbox::Sandbox {
+        &self.sandbox
     }
 
     /// The projects, in the order made.
@@ -114,6 +121,7 @@ impl Core {
                         person,
                         holder: o.app.holder(),
                         models: o.app.in_app_models(),
+                        sandbox: o.app.sandbox(),
                     })
                     .map_err(|e| Failure::from(e.entry())),
                 Err(f) => Err(f.clone()),

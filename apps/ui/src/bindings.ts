@@ -165,6 +165,8 @@ export const commands = {
 	meaningBehind: (project: string) => typedError<string | null, Failure>(__TAURI_INVOKE("meaning_behind", { project })),
 	/**  What the person is told about the in-app models this session, or none (S017). */
 	inAppModelsNotice: () => typedError<string | null, Failure>(__TAURI_INVOKE("in_app_models_notice")),
+	/**  Why add-ons and project commands are off, when the sandbox failed its self-check, or none (S063). */
+	sandboxOff: () => typedError<string | null, Failure>(__TAURI_INVOKE("sandbox_off")),
 	/**
 	 *  Embeds the project's passages that wait for the meaning model, streaming progress over `on_frame`;
 	 *  returns the job's id at once, for `cancel_job` (S019).

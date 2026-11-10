@@ -7,8 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
-# One of the two crates allowed an `unsafe` block: the model worker putting itself in its macOS sandbox
-# through `sandbox_init`, libSystem's own call (S017; the other is cc-store's sqlite-vec). Everything else in
+# One of the two crates allowed an `unsafe` block: a process putting itself in its macOS sandbox through
+# `sandbox_init`, libSystem's own call, which the model worker (S017) and the launcher's trampoline (S063)
+# both make through the one call in confine.rs (the other crate is cc-store's sqlite-vec). Everything else in
 # the workspace forbids it.
 [lints.rust]
 unsafe_code = "deny"

@@ -1,13 +1,20 @@
 //! The per-platform sandbox launcher and its policies. The only crate that starts a process.
 //!
-//! Specified on the Causal Companion wiki: Product/Code-Layout.md.
+//! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Security/Approvals-and-Sandboxing.md.
 
 use std::path::Path;
 
 mod confine;
+mod launch;
+mod policy;
 mod worker;
 
 pub use confine::{confine_model_worker, model_worker_profile};
+pub use launch::{
+    LaunchError, Limits, MODE, Ran, Refusal, Refused, Sandbox, Sink, sandboxed,
+    serve_sandboxed_if_asked,
+};
+pub use policy::{Policy, profile};
 pub use worker::{CRASHES_WITHIN, Launch, ModelWorker, WorkerError};
 
 /// Hands a file to one of the person's own apps through the operating system (macOS's `open`, which asks

@@ -11,6 +11,7 @@ vi.mock("../bindings", () => ({
     hostStates: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     cacheSettings: vi.fn(() => Promise.resolve({ status: "ok", data: { lifeDays: 60, replies: 0, words: "0 replies · 0.0 MB" } })),
     modelsOffered: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    sandboxOff: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     appInfo: vi.fn(() => Promise.resolve({ name: "Causal Companion", version: "0.1.0" })),
     fontLicences: vi.fn(() =>
       Promise.resolve([{ font: "Carlito", licence: "SIL Open Font Licence 1.1", text: "SIL OPEN FONT LICENSE Version 1.1" }]),
@@ -34,8 +35,21 @@ describe("Settings, a window of its own (S167)", () => {
     expect(await within(about).findByText("Carlito: SIL Open Font Licence 1.1")).toBeTruthy();
     expect(within(about).getByText("SIL OPEN FONT LICENSE Version 1.1")).toBeTruthy();
     expect(within(about).getByText("Causal Companion 0.1.0, Apache-2.0.")).toBeTruthy();
+    // S063: the sandbox passed its check, so add-ons and project commands may run in it.
+    const sandbox = await screen.findByRole("region", { name: "Sandbox" });
+    expect(await within(sandbox).findByText(/run in the macOS sandbox, which passed its check/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Dark" }));
     await waitFor(() => expect(commands.setTheme).toHaveBeenCalledWith(true));
     expect(container.querySelector(".window")?.getAttribute("data-theme")).toBe("dark");
+  });
+});
+
+describe("Settings › Sandbox (S063)", () => {
+  it("says add-ons and project commands are installed but off, with the core's why, when the check failed", async () => {
+    const off = "Add-ons and project commands are installed but off: the sandbox let a child read a file outside its folder.";
+    vi.mocked(commands.sandboxOff).mockResolvedValueOnce({ status: "ok", data: off });
+    render(<SettingsWindow />);
+    const sandbox = await screen.findByRole("region", { name: "Sandbox" });
+    expect((await within(sandbox).findByRole("status")).textContent).toBe(off);
   });
 });

@@ -4,6 +4,7 @@
 //! data folder. Everything else (the system's own libraries and services) stays as it is: the worker is
 //! trusted code, kept apart for stability rather than for trust (ADR 0055).
 
+use crate::policy::{quoted, resolved};
 use std::path::{Path, PathBuf};
 
 /// The Seatbelt profile for the model worker reading the model files under `models`, with `never_read`
@@ -37,17 +38,6 @@ pub fn model_worker_profile(models: &Path, never_read: &[PathBuf]) -> String {
     p
 }
 
-/// A path as a profile's string.
-fn quoted(path: &Path) -> String {
-    let s = path.to_string_lossy();
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
-}
-
-/// A path as the system resolves it, or as given when it is not there.
-fn resolved(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| std::path::absolute(path).unwrap_or(path.into()))
-}
-
 /// Puts this process in the model worker's sandbox for the rest of its life: the model files under
 /// `models` readable, the home folder and `data` (the app's data folder) never. What failed, in words,
 /// when it could not; the worker then runs as a plain child and says so.
@@ -55,11 +45,19 @@ pub fn confine_model_worker(models: &Path, data: Option<&Path>) -> Result<(), St
     let mut never: Vec<PathBuf> = std::env::home_dir().into_iter().collect();
     never.extend(data.map(Path::to_path_buf));
     let never: Vec<PathBuf> = never.iter().map(|p| resolved(p)).collect();
+    if !cfg!(target_os = "macos") {
+        return Err(
+            "the model worker's sandbox on this system comes with Linux and Windows (E18)".into(),
+        );
+    }
     apply(&model_worker_profile(&resolved(models), &never))
+        .map_err(|why| format!("the system refused the model worker's sandbox: {why}"))
 }
 
+/// Puts this process in the Seatbelt sandbox `profile` describes, for the rest of its life and every
+/// process it starts; the system's words when it refuses. The model worker's and the trampoline's (S063).
 #[cfg(target_os = "macos")]
-fn apply(profile: &str) -> Result<(), String> {
+pub(crate) fn apply(profile: &str) -> Result<(), String> {
     use std::ffi::{CStr, CString, c_char, c_int};
     #[allow(unsafe_code)]
     unsafe extern "C" {
@@ -85,14 +83,12 @@ fn apply(profile: &str) -> Result<(), String> {
             why
         }
     };
-    Err(format!(
-        "the system refused the model worker's sandbox: {why}"
-    ))
+    Err(why)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn apply(_profile: &str) -> Result<(), String> {
-    Err("the model worker's sandbox on this system comes with Linux and Windows (E18)".into())
+pub(crate) fn apply(_profile: &str) -> Result<(), String> {
+    Err("the sandbox on this system comes with Linux and Windows (E18)".into())
 }
 
 #[cfg(test)]

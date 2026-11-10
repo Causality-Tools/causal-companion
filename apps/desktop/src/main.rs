@@ -7,6 +7,10 @@ fn main() -> std::process::ExitCode {
     if let Some(code) = cc_app::serve_model_worker_if_asked(&args) {
         return std::process::ExitCode::from(code);
     }
+    // Started as the sandbox's trampoline (S063): it confines itself and becomes the child.
+    if let Some(code) = cc_app::serve_sandboxed_if_asked(&args) {
+        return std::process::ExitCode::from(code);
+    }
     causal_companion::run();
     std::process::ExitCode::SUCCESS
 }
