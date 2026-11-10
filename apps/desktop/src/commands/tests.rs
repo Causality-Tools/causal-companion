@@ -2228,7 +2228,7 @@ async fn the_search_engines_are_listed_and_set_and_braves_key_is_never_handed_ba
         let (kc, guard) = (kc.clone(), crate::keys::KeyGuard::default());
         Core::start(move || {
             crate::keys::open(root, kc.as_ref(), None, &guard)
-                .map(|a| a.with_search_keys(Arc::new(crate::keys::SearchKeys(kc.clone()))))
+                .map(|a| a.with_search_keys(Arc::new(crate::keys::SearchKeys::new(kc.clone()))))
         })
     };
 
@@ -3938,4 +3938,38 @@ async fn the_shell_unlocks_the_keys_and_settings_says_what_protects_the_data_key
     assert_eq!(refused.problem, "keychain/hardware-missing");
     assert_eq!(refused.next_step, "Use your recovery code.");
     assert_eq!(guard.protection(), None);
+}
+
+/// S106: the handle the app and the search hold serves a search engine's key and nothing else: the
+/// keychain's other items (the data key, wrapped or not, the person file's salt, the approval key) are
+/// refused before the keychain is asked, whether read, replaced or deleted, and stay as they were.
+#[test]
+fn the_search_s_handle_on_the_keychain_reaches_only_a_search_engine_s_key() {
+    use cc_app::SearchKeys as _;
+    use cc_keychain::{APPROVAL_KEY, DATA_KEY, DATA_KEY_WRAPPED, Keychain as _, PERSON_SALT};
+    let kc = Arc::new(MockKeychain::new());
+    let others = [DATA_KEY, DATA_KEY_WRAPPED, PERSON_SALT, APPROVAL_KEY];
+    for name in others {
+        kc.put(name, &[7; 32]).expect("put");
+    }
+    let handle = crate::keys::SearchKeys::new(kc.clone());
+
+    for name in others.into_iter().chain(["search-key-", "search-key", ""]) {
+        let refused = "only a search engine's key is kept or read here";
+        assert_eq!(handle.get(name).unwrap_err(), refused, "{name}");
+        assert_eq!(handle.put(name, b"other").unwrap_err(), refused, "{name}");
+        assert_eq!(handle.delete(name).unwrap_err(), refused, "{name}");
+    }
+    for name in others {
+        let kept = kc.get(name).expect("get").expect("still there");
+        assert_eq!(kept.as_slice(), [7; 32], "{name} is as it was");
+    }
+    assert!(!kc.contains("search-key-") && !kc.contains("search-key") && !kc.contains(""));
+
+    // A search engine's key is kept, read and removed, as before.
+    handle.put("search-key-invented", b"a key").expect("kept");
+    let read = handle.get("search-key-invented").expect("read");
+    assert_eq!(read.expect("there").as_slice(), b"a key");
+    handle.delete("search-key-invented").expect("removed");
+    assert!(!kc.contains("search-key-invented"));
 }

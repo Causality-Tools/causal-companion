@@ -1663,7 +1663,8 @@ fn open_data(
         // The window's app (`for_the_window`), with the keychain a search engine's API key is read from
         // when a search runs (S079), behind the search's own port.
         keys::open(root, keychain.as_ref(), hardware.as_deref(), &found).map(|a| {
-            for_the_window(a, shell).with_search_keys(Arc::new(keys::SearchKeys(keychain.clone())))
+            for_the_window(a, shell)
+                .with_search_keys(Arc::new(keys::SearchKeys::new(keychain.clone())))
         })
     });
     (core, named, guard)

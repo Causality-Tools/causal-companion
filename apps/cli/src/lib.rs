@@ -5283,7 +5283,9 @@ fn perform(
             // On an allowlist the run has nobody present: refused before asking unless its signature holds.
             let app = match allowlist {
                 Some(file) => {
-                    let list = cc_app::open_allowlist(file, &approval_key(env)?)?;
+                    // The file is read first: the keychain is asked for the approval key only for
+                    // a list that is there.
+                    let list = cc_app::allowlist_file(file)?.open(&approval_key(env)?)?;
                     say(Line::Allowlist {
                         file: file.display().to_string(),
                         entries: list.entries().len(),
@@ -5630,7 +5632,6 @@ fn allowlist(
     env: &Env<'_>,
     say: &mut dyn FnMut(Line),
 ) -> Result<u8, HarnessError> {
-    let key = approval_key(env)?;
     let compact = |v: &serde_json::Value| v.to_string();
     match action {
         AllowlistAction::Add {
@@ -5642,7 +5643,7 @@ fn allowlist(
             // The entry is kept trimmed, its host lower-cased, as a call's host is read.
             let added = cc_app::add_to_allowlist(
                 file,
-                &key,
+                &approval_key(env)?,
                 cc_app::AllowEntry {
                     tool: tool.clone(),
                     host: host.clone(),
@@ -5665,7 +5666,9 @@ fn allowlist(
             Ok(EXIT_OK)
         }
         AllowlistAction::Show { file } => {
-            let kept = cc_app::read_allowlist(file, &key)?;
+            // The file is read first: a missing or unreadable list is said before the keychain is
+            // asked, and no approval key is made for it.
+            let kept = cc_app::allowlist_file(file)?.kept(&approval_key(env)?);
             for e in &kept.entries {
                 say(Line::AllowlistEntry {
                     tool: e.tool.clone(),

@@ -50,9 +50,28 @@ pub fn open(
     App::open(root, &keys, IfMissing::Create, HOLDER).map_err(crate::commands::open_failure)
 }
 
-/// The shell's keychain behind the port a search engine's API key is kept and read through (S079), so
-/// the app and the search never touch the keychain itself.
-pub struct SearchKeys(pub Arc<dyn Keychain>);
+/// The shell's keychain behind the port a search engine's API key is kept and read through (S079). Only
+/// a search engine's key passes: every other name is refused before the keychain is asked, so the handle
+/// the app and the search hold reaches none of the keychain's other items (the data key, wrapped or not,
+/// the person file's salt, the approval key).
+pub struct SearchKeys(Arc<dyn Keychain>);
+
+/// What every search engine's key is kept under: the only names [`SearchKeys`] serves.
+const SEARCH_KEY: &str = "search-key-";
+
+impl SearchKeys {
+    pub fn new(keychain: Arc<dyn Keychain>) -> Self {
+        Self(keychain)
+    }
+
+    /// The keychain, for `name` alone when it is a search engine's key.
+    fn keychain(&self, name: &str) -> Result<&dyn Keychain, String> {
+        match name.strip_prefix(SEARCH_KEY) {
+            Some(engine) if !engine.is_empty() => Ok(self.0.as_ref()),
+            _ => Err("only a search engine's key is kept or read here".into()),
+        }
+    }
+}
 
 /// Why the keychain refused, in its own words; never a secret.
 fn why(e: KeychainError) -> String {
@@ -63,19 +82,16 @@ fn why(e: KeychainError) -> String {
 }
 
 impl cc_app::SearchKeys for SearchKeys {
-    fn get(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
-        self.0
-            .get(name)
-            .map(|kept| kept.map(|k| k.to_vec()))
-            .map_err(why)
+    fn get(&self, name: &str) -> Result<Option<cc_app::SearchSecret>, String> {
+        self.keychain(name)?.get(name).map_err(why)
     }
 
     fn put(&self, name: &str, secret: &[u8]) -> Result<(), String> {
-        self.0.put(name, secret).map_err(why)
+        self.keychain(name)?.put(name, secret).map_err(why)
     }
 
     fn delete(&self, name: &str) -> Result<(), String> {
-        self.0.delete(name).map_err(why)
+        self.keychain(name)?.delete(name).map_err(why)
     }
 }
 

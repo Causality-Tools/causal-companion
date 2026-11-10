@@ -87,6 +87,7 @@ impl Keychain for MockKeychain {
 pub struct MockHardwareKey {
     pad: [u8; 32],
     refusal: Option<String>,
+    faulty: bool,
 }
 
 impl Default for MockHardwareKey {
@@ -100,6 +101,15 @@ impl MockHardwareKey {
         Self {
             pad: *crate::Secret32::random().as_bytes(),
             refusal: None,
+            faulty: false,
+        }
+    }
+
+    /// Hardware with a fault: what it wraps unwraps without complaint, to something else.
+    pub fn faulty() -> Self {
+        Self {
+            faulty: true,
+            ..Self::new()
         }
     }
 
@@ -135,6 +145,11 @@ impl HardwareKey for MockHardwareKey {
         self.check()?;
         let mut out = self.pad[..8].to_vec();
         out.extend(self.mixed(secret));
+        if self.faulty
+            && let Some(last) = out.last_mut()
+        {
+            *last ^= 1;
+        }
         Ok(out)
     }
 

@@ -263,9 +263,10 @@ pub struct Unlocked {
 /// and a missing one is refused, since a new key could never open the existing files.
 ///
 /// With `hardware`, the data key is kept only wrapped by it: a new key is wrapped before it is stored, and
-/// one kept unwrapped before is wrapped and its unwrapped copy deleted. Where wrapping cannot be done the
-/// key stays with the keychain alone, and `protection` says so. A wrapped key with no hardware here, or
-/// one this hardware will not unwrap, is refused, never replaced.
+/// one kept unwrapped before is wrapped and its unwrapped copy deleted, each only once the wrapped copy
+/// kept is seen to unwrap to the same key. Where that cannot be done the key stays with the keychain
+/// alone, and `protection` says so. A wrapped key with no hardware here, or one this hardware will not
+/// unwrap, is refused, never replaced, unless its unwrapped copy is still kept, which then opens the data.
 pub fn unlock(
     keychain: &dyn Keychain,
     hardware: Option<&dyn HardwareKey>,
@@ -287,23 +288,39 @@ pub fn unlock(
 
 /// The data key, and what guards it: unwrapped by the hardware where a wrapped copy is kept, else read
 /// from the keychain (or made, on a first run) and wrapped where there is hardware to wrap it.
+///
+/// The unwrapped copy is the one a wrapped copy was made from, so while it is still kept it is the key:
+/// it opens the data where the hardware is missing or refuses, and it is deleted only once the wrapped
+/// copy, read back from the keychain, unwraps to the same key.
 fn data_key(
     keychain: &dyn Keychain,
     hardware: Option<&dyn HardwareKey>,
     state: DataDirState,
 ) -> Result<(Secret32, Protection)> {
     if let Some(wrapped) = keychain.get(DATA_KEY_WRAPPED)? {
-        let hardware = hardware.ok_or(KeychainError::NoHardware)?;
-        let key = secret32(&hardware.unwrap(&wrapped)?, DATA_KEY_WRAPPED)?;
-        // An unwrapped copy left behind (its delete failed once) is deleted now; while it is still
-        // there, the keychain alone is what guards the key.
-        let left = keychain.get(DATA_KEY)?.is_some() && keychain.delete(DATA_KEY).is_err();
-        let protection = if left {
-            keychain.guards()
-        } else {
-            Protection::Hardware
+        let unwrapped = hardware
+            .ok_or(KeychainError::NoHardware)
+            .and_then(|h| h.unwrap(&wrapped))
+            .and_then(|bytes| secret32(&bytes, DATA_KEY_WRAPPED));
+        // An unwrapped copy left behind (its delete failed once, or the wrapped copy would not unwrap
+        // and could not be removed): while it is there, the keychain alone is what guards the key.
+        let left = keychain
+            .get(DATA_KEY)?
+            .and_then(|bytes| secret32(&bytes, DATA_KEY).ok());
+        return match (unwrapped, left) {
+            (Ok(key), Some(left)) if left == key => Ok(without_the_copy(keychain, key)),
+            (unwrapped, Some(left)) => {
+                // A wrapped copy that unwraps to another key could never open the data: it is removed
+                // where it can be, so the next unlock wraps the key again.
+                if unwrapped.is_ok() {
+                    let _ = keychain.delete(DATA_KEY_WRAPPED);
+                }
+                Ok((left, keychain.guards()))
+            }
+            // No copy that is a key: one that is damaged is no use, and is deleted where it can be.
+            (Ok(key), None) => Ok(without_the_copy(keychain, key)),
+            (Err(e), None) => Err(e),
         };
-        return Ok((key, protection));
     }
     let kept = read(keychain, DATA_KEY)?;
     let key = match (kept.clone(), state) {
@@ -311,24 +328,47 @@ fn data_key(
         (None, DataDirState::Empty) => Secret32::random(),
         (None, DataDirState::HasData) => return Err(KeychainError::Missing { item: DATA_KEY }),
     };
-    let wrapped = hardware.is_some_and(|h| {
-        h.wrap(key.as_bytes())
-            .and_then(|w| keychain.put(DATA_KEY_WRAPPED, &w))
-            .is_ok()
-    });
-    if wrapped {
-        let left = kept.is_some() && keychain.delete(DATA_KEY).is_err();
-        let protection = if left {
-            keychain.guards()
-        } else {
-            Protection::Hardware
-        };
-        return Ok((key, protection));
+    if hardware.is_some_and(|h| keep_wrapped(keychain, h, &key)) {
+        return Ok(without_the_copy(keychain, key));
     }
     if kept.is_none() {
         keychain.put(DATA_KEY, key.as_bytes())?;
     }
     Ok((key, keychain.guards()))
+}
+
+/// Wraps `key` and keeps the wrapped copy, then reads that copy back and unwraps it: true only when what
+/// the keychain now holds unwraps to the same key, so the unwrapped copy is never given up for a wrapped
+/// one that could not open the data. A wrapped copy that fails the check is removed.
+fn keep_wrapped(keychain: &dyn Keychain, hardware: &dyn HardwareKey, key: &Secret32) -> bool {
+    let holds = hardware
+        .wrap(key.as_bytes())
+        .and_then(|wrapped| keychain.put(DATA_KEY_WRAPPED, &wrapped))
+        .and_then(|()| keychain.get(DATA_KEY_WRAPPED))
+        .and_then(|kept| {
+            kept.ok_or(KeychainError::Missing {
+                item: DATA_KEY_WRAPPED,
+            })
+        })
+        .and_then(|kept| hardware.unwrap(&kept))
+        .is_ok_and(|unwrapped| unwrapped.as_slice() == key.as_bytes());
+    if !holds {
+        // Best effort: where it stays, the unwrapped copy beside it is still the key.
+        let _ = keychain.delete(DATA_KEY_WRAPPED);
+    }
+    holds
+}
+
+/// `key`, held wrapped, with any unwrapped copy deleted: the hardware guards it, unless the copy could
+/// not be deleted, when the keychain alone still does.
+fn without_the_copy(keychain: &dyn Keychain, key: Secret32) -> (Secret32, Protection) {
+    let left = !matches!(keychain.get(DATA_KEY), Ok(None)) && keychain.delete(DATA_KEY).is_err();
+    let protection = if left {
+        keychain.guards()
+    } else {
+        Protection::Hardware
+    };
+    (key, protection)
 }
 
 /// The approval signing key, made and stored on first use. A new one only voids earlier approvals, which

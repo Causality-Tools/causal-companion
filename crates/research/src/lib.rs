@@ -24,7 +24,7 @@ pub use engines::{AT_YOUR_OWN_RISK, Endpoints, Engine, Engines, Listed, SearchRe
 pub use error::ResearchError;
 #[cfg(any(test, feature = "test-support"))]
 pub use key::MemoryKeys;
-pub use key::{BRAVE_KEY, KeyStore, has_brave_key, set_brave_key};
+pub use key::{BRAVE_KEY, KeyStore, Secret, has_brave_key, set_brave_key};
 pub use order::{LEVELS, ORDER_MAX, Ordered, order};
 pub use pages::{
     PAGE_MAX_BYTES, Pace, Page, PageRead, ROBOTS_KEPT_SECS, Unread, page_address, page_host,

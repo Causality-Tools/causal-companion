@@ -228,6 +228,81 @@ fn a_key_that_could_not_be_wrapped_or_whose_copy_stays_is_said_to_be_the_keychai
     assert_eq!(again.protection, Protection::KeychainAlone);
 }
 
+/// S106: the unwrapped copy is given up only for a wrapped copy that is seen to unwrap to the same key.
+/// Hardware whose wrap does not unwrap to the key, or a keychain that keeps the wrapped copy cut short,
+/// leaves the key with the keychain alone, on a first run and for a key kept before, and the data still
+/// opens afterwards.
+#[test]
+fn a_wrap_that_does_not_unwrap_to_the_key_never_costs_the_unwrapped_copy() {
+    // A first run on faulty hardware: the new key is kept unwrapped, and no wrapped copy stays.
+    let (kc, faulty) = (MockKeychain::new(), MockHardwareKey::faulty());
+    let first = unlock(&kc, Some(&faulty), DataDirState::Empty).expect("first run");
+    assert_eq!(first.protection, Protection::KeychainAlone);
+    assert!(kc.contains(DATA_KEY) && !kc.contains(DATA_KEY_WRAPPED));
+    let later = unlock(&kc, Some(&faulty), DataDirState::HasData).expect("later run");
+    assert_eq!(later.data_key, first.data_key);
+    assert_eq!(later.protection, Protection::KeychainAlone);
+
+    // A key kept before, and a keychain that cuts the wrapped copy short: the same.
+    let kc = CuttingShort(MockKeychain::new());
+    let before = unlock(&kc, None, DataDirState::Empty).expect("first run");
+    let hw = MockHardwareKey::new();
+    let after = unlock(&kc, Some(&hw), DataDirState::HasData).expect("unlocked");
+    assert_eq!(after.data_key, before.data_key);
+    assert_eq!(after.protection, Protection::KeychainAlone);
+    assert!(kc.0.contains(DATA_KEY) && !kc.0.contains(DATA_KEY_WRAPPED));
+}
+
+/// A keychain that keeps only the first half of a wrapped data key, as a put that failed part way.
+struct CuttingShort(MockKeychain);
+
+impl Keychain for CuttingShort {
+    fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        self.0.get(name)
+    }
+    fn put(&self, name: &str, secret: &[u8]) -> Result<()> {
+        let kept = if name == DATA_KEY_WRAPPED {
+            &secret[..secret.len() / 2]
+        } else {
+            secret
+        };
+        self.0.put(name, kept)
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.0.delete(name)
+    }
+}
+
+/// S106: while the unwrapped copy is still kept beside a wrapped one, it is the key: it opens the data
+/// where the hardware is missing, is another computer's, refuses, or unwraps the wrapped copy to
+/// something else, and unlocking says the keychain alone guards it.
+#[test]
+fn an_unwrapped_copy_still_kept_opens_the_data_whatever_the_hardware_does() {
+    // The wrapped copy is good, and the unwrapped one could not be deleted.
+    let kc = MockKeychain::never_deleting();
+    let before = unlock(&kc, None, DataDirState::Empty).expect("first run");
+    let hw = MockHardwareKey::new();
+    unlock(&kc, Some(&hw), DataDirState::HasData).expect("wrapped, the copy left");
+    assert!(kc.contains(DATA_KEY_WRAPPED) && kc.contains(DATA_KEY));
+    let other = MockHardwareKey::new();
+    let locked = MockHardwareKey::refusing("it is locked");
+    for hardware in [None, Some(&other), Some(&locked)] {
+        let hardware = hardware.map(|h| h as &dyn HardwareKey);
+        let opened = unlock(&kc, hardware, DataDirState::HasData).expect("the copy opens it");
+        assert_eq!(opened.data_key, before.data_key);
+        assert_eq!(opened.protection, Protection::KeychainAlone);
+    }
+
+    // The wrapped copy is faulty and could not be removed: the unwrapped copy is the key, not what the
+    // hardware makes of the wrapped one.
+    let (kc, faulty) = (MockKeychain::never_deleting(), MockHardwareKey::faulty());
+    let first = unlock(&kc, Some(&faulty), DataDirState::Empty).expect("first run");
+    assert!(kc.contains(DATA_KEY_WRAPPED) && kc.contains(DATA_KEY));
+    let later = unlock(&kc, Some(&faulty), DataDirState::HasData).expect("later run");
+    assert_eq!(later.data_key, first.data_key);
+    assert_eq!(later.protection, Protection::KeychainAlone);
+}
+
 /// S106: the development build's plain files say what they are.
 #[cfg(feature = "dev-keychain")]
 #[test]

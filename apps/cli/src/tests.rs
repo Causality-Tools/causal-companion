@@ -5908,6 +5908,44 @@ fn an_edited_allowlist_allows_nothing() {
     assert_eq!(r.code, EXIT_FAILED);
 }
 
+/// S106: a list that is missing or cannot be read is said before the keychain is asked for the approval
+/// key, by `allowlist show` and by `ask --allowlist`: a locked keychain is not what is reported, and no
+/// approval key is made for a list that is not there.
+#[test]
+fn a_missing_or_unreadable_allowlist_is_said_before_the_approval_key_is_asked_for() {
+    let t = TempDir::new("allowlist-order");
+    let none = t.0.join("none.json").display().to_string();
+    let broken = t.0.join("broken.json");
+    std::fs::write(&broken, "not a list").expect("written");
+    let broken = broken.display().to_string();
+
+    let locked = MockKeychain::refusing("the keychain must not be asked");
+    let r = harness(&["allowlist", "show", &none], &locked, None);
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(r.err.starts_with("There is no allowlist at"), "{}", r.err);
+    let r = harness(&["allowlist", "show", &broken], &locked, None);
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(r.err.contains("could not be read"), "{}", r.err);
+
+    // On a run, the data's keys are read first, as for any ask; the approval key is not made.
+    let (data, kc, _) = fixture("allowlist-order-ask");
+    for file in [&none, &broken] {
+        let r = harness(
+            &["ask", "Demo", "Who decided?", "--allowlist", file],
+            &kc,
+            Some(&data),
+        );
+        assert_eq!(r.code, EXIT_FAILED);
+        assert_eq!(r.out, "", "nothing was asked");
+    }
+    let r = harness(&["allowlist", "show", &none], &kc, None);
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        !kc.contains(cc_keychain::APPROVAL_KEY),
+        "no approval key is made for a list that is not there"
+    );
+}
+
 /// S069: `harness allowlist` parses: an entry's arguments are a JSON object, the host defaults to this
 /// computer, a missing list is said, and `ask` takes `--allowlist FILE`.
 #[test]

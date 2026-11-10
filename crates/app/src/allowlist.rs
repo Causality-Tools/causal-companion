@@ -55,21 +55,44 @@ pub fn tool_class(tool: &str) -> Option<ApprovalClass> {
     .map(|s| s.class)
 }
 
-/// The list in `path`, and whether its signature holds under `key`: the keychain's approval key, made on
-/// first use. A new key only voids the lists signed before it, which then allow nothing.
+/// A list as its file holds it, read before its signature is checked: a file that is missing or cannot
+/// be read is refused by [`allowlist_file`], so a composition root asks the keychain for the approval
+/// key only for a list that is there.
+#[derive(Debug, Clone)]
+pub struct AllowlistFile(SignedAllowlist);
+
+/// The list in `path`, as its file holds it: refused when there is none, or it cannot be read.
+pub fn allowlist_file(path: &Path) -> Result<AllowlistFile> {
+    read_file(path)?
+        .map(AllowlistFile)
+        .ok_or_else(|| missing(path))
+}
+
+impl AllowlistFile {
+    /// The list's entries, and whether its signature holds under `key`: the keychain's approval key,
+    /// made on first use. A new key only voids the lists signed before it, which then allow nothing.
+    pub fn kept(self, key: &SigningKey) -> KeptAllowlist {
+        let voided = Allowlist::open(&self.0, key).err().map(|e| e.entry());
+        KeptAllowlist {
+            entries: self.0.entries,
+            voided,
+        }
+    }
+
+    /// The list, for a run with nobody present: refused unless its signature holds under `key`.
+    pub fn open(self, key: &SigningKey) -> Result<Allowlist> {
+        Allowlist::open(&self.0, key).map_err(listed)
+    }
+}
+
+/// The list in `path`, and whether its signature holds under `key` ([`AllowlistFile::kept`]).
 pub fn read_allowlist(path: &Path, key: &SigningKey) -> Result<KeptAllowlist> {
-    let signed = read_file(path)?.ok_or_else(|| missing(path))?;
-    let voided = Allowlist::open(&signed, key).err().map(|e| e.entry());
-    Ok(KeptAllowlist {
-        entries: signed.entries,
-        voided,
-    })
+    Ok(allowlist_file(path)?.kept(key))
 }
 
 /// The list in `path`, for a run with nobody present: refused unless its signature holds.
 pub fn open_allowlist(path: &Path, key: &SigningKey) -> Result<Allowlist> {
-    let signed = read_file(path)?.ok_or_else(|| missing(path))?;
-    Allowlist::open(&signed, key).map_err(listed)
+    allowlist_file(path)?.open(key)
 }
 
 /// Adds `entry` to the list in `path`, making the file if there is none, and signs it again: refused for

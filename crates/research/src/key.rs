@@ -9,12 +9,15 @@ use crate::ResearchError;
 /// alone. A refusal carries why in plain words, never a secret.
 pub trait KeyStore: Send + Sync {
     /// The secret kept under `name`; none when there is none.
-    fn get(&self, name: &str) -> Result<Option<Vec<u8>>, String>;
+    fn get(&self, name: &str) -> Result<Option<Secret>, String>;
     /// Keeps `secret` under `name`, in place of any kept before.
     fn put(&self, name: &str, secret: &[u8]) -> Result<(), String>;
     /// Removes what is kept under `name`; removing nothing is no error.
     fn delete(&self, name: &str) -> Result<(), String>;
 }
+
+/// A secret as a [`KeyStore`] hands it over: its bytes are wiped from memory when it is dropped.
+pub type Secret = zeroize::Zeroizing<Vec<u8>>;
 
 /// The keychain item Brave Search's API key is kept under.
 pub const BRAVE_KEY: &str = "search-key-brave";
@@ -106,9 +109,9 @@ impl MemoryKeys {
 
 #[cfg(any(test, feature = "test-support"))]
 impl KeyStore for MemoryKeys {
-    fn get(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
+    fn get(&self, name: &str) -> Result<Option<Secret>, String> {
         self.check()?;
-        Ok(self.items().get(name).cloned())
+        Ok(self.items().get(name).cloned().map(Secret::new))
     }
 
     fn put(&self, name: &str, secret: &[u8]) -> Result<(), String> {

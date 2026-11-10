@@ -1780,7 +1780,8 @@ mod keys;
 pub use keys::{DataFolder, Keys, data_folder};
 mod allowlist;
 pub use allowlist::{
-    AddedEntry, KeptAllowlist, add_to_allowlist, open_allowlist, read_allowlist, tool_class,
+    AddedEntry, AllowlistFile, KeptAllowlist, add_to_allowlist, allowlist_file, open_allowlist,
+    read_allowlist, tool_class,
 };
 /// The key allowlists are signed under, as a composition root hands it over from the keychain.
 pub use cc_approvals::SigningKey as ApprovalKey;
@@ -1828,6 +1829,8 @@ mod search;
 pub use cc_research::Engine as SearchEngine;
 /// Where a search engine's API key is kept: the port the shell puts its keychain behind.
 pub use cc_research::KeyStore as SearchKeys;
+/// A search engine's API key as that port hands it over: wiped from memory when dropped.
+pub use cc_research::Secret as SearchSecret;
 pub use search::{EngineLine, SearchEngines};
 pub mod web;
 pub mod working;
