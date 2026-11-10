@@ -93,7 +93,7 @@ fn a_closed_form_is_typed_fields_and_a_value_written_out_is_refused() {
         ClosedForm::parse("answer", &form.render(), &TOOLS).expect("read back"),
         form
     );
-    assert_eq!(form.open_words(), "name\nname\nnode\nfound\ndepth");
+    assert_eq!(form.open_words(), "name\nname\nnode\nfound\ndepth\n2");
 
     for (kind, text, why) in [
         (
@@ -188,6 +188,19 @@ fn a_closed_form_naming_a_projects_id_or_label_is_refused() {
         ),
         // A short label.
         ("- resolve(ox: {name})", "Ox"),
+    ] {
+        let carrying = ClosedForm::parse("answer", walk, &TOOLS).expect(walk);
+        assert_eq!(leaked(&carrying, &store).expect("lint"), [name], "{walk}");
+    }
+    // A number written out is read too: a thing a project knows by a year or a reference number is
+    // named by it, alone or with the argument it is given to. A number that names nothing is not.
+    graph.add_node(NewNode::new("EVENT", "2019")).expect("node");
+    graph
+        .add_node(NewNode::new("DOCUMENT", "Report 41"))
+        .expect("node");
+    for (walk, name) in [
+        ("- timeline(from: 2019)", "2019"),
+        ("- timeline(report: 41)", "Report 41"),
     ] {
         let carrying = ClosedForm::parse("answer", walk, &TOOLS).expect(walk);
         assert_eq!(leaked(&carrying, &store).expect("lint"), [name], "{walk}");
@@ -321,9 +334,9 @@ fn a_promotion_is_the_learned_layer_until_it_is_reverted_with_why_and_the_run() 
     // The layer holds the rendered form and nothing of a project: no id of one is in it.
     assert!(!serde_json::to_string(&layer).expect("json").contains("p1"));
 
-    // On another module base it is given on the base it recorded, which the run's harness suspends.
+    // A run on another module base assembles nothing of it: it was never measured there.
     let other = "b".repeat(64);
-    assert_eq!(promotions.layer(&other).expect("layer").base, Some(h0()));
+    assert_eq!(promotions.layer(&other).expect("layer"), Layer::default());
 
     // A later win for the same kind of task takes its place.
     let walk = ClosedForm::parse("answer", "- timeline(from: {start})", &TOOLS).expect("form");

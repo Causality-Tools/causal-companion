@@ -4,12 +4,13 @@
 //! - **The closed form.** Only typed fields travel above a project ([`ClosedForm`]): the kind of task,
 //!   then the walk to start it from, one tool call a step, each argument bound from the plan or a
 //!   number. It is read from a win's `recipes/<kind>.md` in a closed grammar ([`ClosedForm::parse`]):
-//!   the tools are the app's own, and no value is ever written out, so no name, path or sentence of a
-//!   project can be carried. Everything else a win changed, a skill, a tool's words, a role, stays in
-//!   its project.
-//! - **The lint.** The grammar is the guard and the lint the backstop ([`leaked`]): an argument's name
-//!   and what it is bound from are the only words not drawn from a closed list, and a form carrying a
-//!   contributing project's node id or label in them is refused.
+//!   the tools are the app's own, and no value but a whole number is ever written out, so no path or
+//!   sentence of a project can be carried. Everything else a win changed, a skill, a tool's words, a
+//!   role, stays in its project.
+//! - **The lint.** The grammar is the guard and the lint the backstop ([`leaked`]): an argument's
+//!   name, what it is bound from and a number written out are the only words not drawn from a closed
+//!   list, and a form carrying a contributing project's node id or label in them, a thing named by a
+//!   number among them, is refused.
 //! - **The rule.** A form is promoted once it won blind selection in at least three runs across at
 //!   least two projects, each with no unsupported claim, no recall lost against the base and its pass
 //!   under the ceiling ([`judge_wins`]). A project marked Private is never read for its wins: that is
@@ -191,18 +192,20 @@ impl ClosedForm {
         )
     }
 
-    /// The words of the form that come from no closed list: each argument's name and what it is bound
-    /// from, a line each. The kind, the tools and the numbers are the grammar's own.
+    /// The words of the form that come from no closed list: each argument's name and what it is given,
+    /// the name it is bound from or the number written out, a line each. A number is one of them: a
+    /// project may know a thing by a year or a reference number. The kind and the tools are the
+    /// grammar's own.
     pub fn open_words(&self) -> String {
         self.steps
             .iter()
             .flat_map(|s| &s.args)
             .flat_map(|a| {
-                let bound = match &a.value {
-                    Bound::Plan(name) => Some(name.as_str()),
-                    Bound::Number(_) => None,
+                let given = match &a.value {
+                    Bound::Plan(name) => name.clone(),
+                    Bound::Number(n) => n.to_string(),
                 };
-                std::iter::once(a.name.as_str()).chain(bound)
+                [a.name.clone(), given]
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -364,8 +367,8 @@ pub enum PromotionState {
     /// A later run that worked by it had an unsupported claim: out of the layer, and never promoted
     /// again.
     Reverted,
-    /// A project it rested on no longer contributes, and too few wins are left: out of the layer until
-    /// it is measured again.
+    /// A win it rested on no longer stands (its project is Private now or deleted, or the person went
+    /// back from it), and too few are left: out of the layer until it is measured again.
     Withdrawn,
     /// A later promotion for the same kind of task took its place.
     Replaced,
@@ -462,26 +465,22 @@ impl<'p> Promotions<'p> {
     }
 
     /// The learned layer a run on the module base `h0` assembles: each promoted form measured on that
-    /// base, rendered at its recipe's path. With none for this base while others are promoted, those
-    /// are given on the base they recorded, so the run's harness leaves them out and says they are
-    /// suspended until measured again. Empty when nothing is promoted.
+    /// base, rendered at its recipe's path. Empty when nothing is promoted on this base: a form
+    /// measured on another project's base was never this one's, so the run assembles nothing of it
+    /// and has nothing to say of it.
     pub fn layer(&self, h0: &str) -> Result<Layer> {
-        let promoted = self.promoted()?;
-        let base = match promoted.iter().any(|p| p.h0 == h0) {
-            true => h0.to_string(),
-            false => match promoted.first() {
-                Some(p) => p.h0.clone(),
-                None => return Ok(Layer::default()),
-            },
-        };
-        let tree: Tree = promoted
+        let tree: Tree = self
+            .promoted()?
             .iter()
-            .filter(|p| p.h0 == base)
+            .filter(|p| p.h0 == h0)
             .map(|p| (p.form.path(), p.form.render()))
             .collect();
-        Ok(Layer {
-            tree,
-            base: Some(base),
+        Ok(match tree.is_empty() {
+            true => Layer::default(),
+            false => Layer {
+                tree,
+                base: Some(h0.to_string()),
+            },
         })
     }
 
@@ -519,8 +518,8 @@ impl<'p> Promotions<'p> {
         self.by_id(id)
     }
 
-    /// The wins a promotion rests on, written again: as when a project it rested on no longer
-    /// contributes and enough others still do.
+    /// The wins a promotion rests on, written again: as when a win it rested on no longer stands and
+    /// enough others still do, or when more have been measured since.
     pub fn rest_on(&self, id: i64, wins: &[Contribution]) -> Result<Promotion> {
         let rests_on =
             serde_json::to_string(wins).map_err(|e| LearningError::Unreadable(e.to_string()))?;

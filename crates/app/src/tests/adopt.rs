@@ -351,6 +351,27 @@ fn seed_win(app: &App, project: &str, evidence: Win, walk: &str) {
         .expect("adopted");
 }
 
+/// A win as [`seed_win`] adopts it, adopted at `at` as the project's file would have written it.
+fn seed_win_at(app: &App, project: &str, evidence: Win, walk: &str, at: &str) {
+    seed_win(app, project, evidence, walk);
+    let store = app.open_project(project).expect("store");
+    store
+        .db()
+        .exec(
+            "UPDATE adopted SET at = ? WHERE version = (SELECT max(version) FROM adopted)",
+            &[at.into()],
+        )
+        .expect("dated");
+}
+
+fn states(app: &App) -> Vec<(i64, PromotionState)> {
+    app.promotions()
+        .expect("read")
+        .iter()
+        .map(|p| (p.id, p.state))
+        .collect()
+}
+
 fn bare_project(app: &App, name: &str) -> ProjectEntry {
     app.person().create_project(name).expect("project")
 }
@@ -733,4 +754,259 @@ fn a_run_reverts_only_a_win_it_worked_by() {
         states.contains(&(promoted.id, PromotionState::Reverted)),
         "{states:?}"
     );
+}
+
+/// S102, criteria 1 and 2: a win gone back from counts for nothing above its project, in a promotion
+/// that already rests on it too. The promotion rests on the wins left while they meet the rule and
+/// is withdrawn once they do not, saying why; a project gone back to what it inherits works by what
+/// is still shared, and a form withdrawn is shared again once measured again.
+#[test]
+fn going_back_from_a_win_takes_it_out_of_what_is_shared() {
+    let t = TempDir::new("app-promote-back").expect("temp");
+    let app = open_app(&t);
+    let (one, two, three, other) = (
+        bare_project(&app, "One"),
+        bare_project(&app, "Two"),
+        bare_project(&app, "Three"),
+        bare_project(&app, "Other"),
+    );
+    seed_win(&app, &one.id, win("ask-1", "answer"), WALK);
+    seed_win(&app, &one.id, win("ask-2", "answer"), WALK);
+    seed_win(&app, &two.id, win("ask-3", "answer"), WALK);
+    let promoted = app.promote_wins().expect("counted").promoted;
+    assert_eq!(promoted.len(), 1);
+    assert_eq!(promoted[0].wins.len(), 3);
+
+    // A win measured since joins what the promotion rests on at the next count.
+    seed_win(&app, &three.id, win("ask-4", "answer"), WALK);
+    assert_eq!(app.promote_wins().expect("counted"), Promoting::default());
+    assert_eq!(app.promotions().expect("read")[0].wins.len(), 4);
+
+    // Go back in Two: its win leaves, and three across One and Three still hold the form up. Two is
+    // back on what it inherits, which is what the person's projects still share.
+    app.go_back(&two).expect("went back");
+    let standing = app.promotions().expect("read").remove(0);
+    assert_eq!(standing.state, PromotionState::Promoted);
+    assert_eq!(standing.wins.len(), 3);
+    assert!(
+        standing.wins.iter().all(|w| w.project != two.id),
+        "{:?}",
+        standing.wins
+    );
+    assert_eq!(learned(&app, &two.id).as_deref(), Some(WALK));
+
+    // Go back in One, from its second win: two wins are left, too few. The form is withdrawn at
+    // once, saying why, and no project works by it but the one that still has it as its own.
+    app.go_back(&one).expect("went back");
+    let all = app.promotions().expect("read");
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].state, PromotionState::Withdrawn);
+    assert_eq!(
+        all[0].why.as_deref(),
+        Some(
+            "A win it was measured on was gone back from, and the wins left are too few to share it."
+        )
+    );
+    assert_eq!(learned(&app, &other.id), None);
+    assert_eq!(learned(&app, &two.id), None);
+    assert_eq!(learned(&app, &one.id).as_deref(), Some(WALK));
+    assert_eq!(app.promote_wins().expect("counted"), Promoting::default());
+
+    // Measured again in Two, it is shared again, on the wins that stand.
+    seed_win(&app, &two.id, win("ask-5", "answer"), WALK);
+    let again = app.promote_wins().expect("counted").promoted;
+    assert_eq!(again.len(), 1);
+    let mut runs: Vec<&str> = again[0].wins.iter().map(|w| w.run.as_str()).collect();
+    runs.sort_unstable();
+    assert_eq!(runs, ["ask-1", "ask-4", "ask-5"]);
+    assert_eq!(learned(&app, &other.id).as_deref(), Some(WALK));
+}
+
+/// S102, criterion 2: one form is shared for a kind of task on a module base, the newest win's among
+/// those that meet the rule. A form whose place was taken keeps its wins and is not promoted again
+/// by them, so two forms never swap places count after count; it comes back by a newer win of its
+/// own. Two that first meet the rule in one count give the newest win's, whatever order the projects
+/// are read in.
+#[test]
+fn two_forms_for_one_kind_of_task_never_swap_places() {
+    let t = TempDir::new("app-promote-two-forms").expect("temp");
+    let app = open_app(&t);
+    let other = bare_project(&app, "Other");
+    let first = seed_promotion(&app, "answer", WALK);
+    let timeline = "- timeline(from: {start})\n";
+    let (three, four) = (bare_project(&app, "Three"), bare_project(&app, "Four"));
+    seed_win_at(
+        &app,
+        &three.id,
+        win("ask-4", "answer"),
+        timeline,
+        "2030-01-01 09:00:00",
+    );
+    seed_win_at(
+        &app,
+        &three.id,
+        win("ask-5", "answer"),
+        timeline,
+        "2030-01-02 09:00:00",
+    );
+    assert_eq!(app.promote_wins().expect("counted"), Promoting::default());
+    seed_win_at(
+        &app,
+        &four.id,
+        win("ask-6", "answer"),
+        timeline,
+        "2030-01-03 09:00:00",
+    );
+
+    // The newer walk meets the rule: it takes the first one's place, once.
+    let promoting = app.promote_wins().expect("counted");
+    assert_eq!(promoting.promoted.len(), 1, "{promoting:#?}");
+    let newer = promoting.promoted[0].clone();
+    assert_eq!(newer.form.render(), timeline);
+    assert_eq!(
+        states(&app),
+        [
+            (newer.id, PromotionState::Promoted),
+            (first.id, PromotionState::Replaced)
+        ]
+    );
+    // The first still has its three clean wins. Counted again and again, nothing changes.
+    for _ in 0..3 {
+        assert_eq!(app.promote_wins().expect("counted"), Promoting::default());
+    }
+    assert_eq!(states(&app).len(), 2);
+    assert_eq!(learned(&app, &other.id).as_deref(), Some(timeline));
+
+    // A newer win of the first walk: it is the newest win's form again, and takes the place back.
+    seed_win_at(
+        &app,
+        &first.wins[0].project,
+        win("ask-7", "answer"),
+        WALK,
+        "2031-01-01 09:00:00",
+    );
+    let promoting = app.promote_wins().expect("counted");
+    assert_eq!(promoting.promoted.len(), 1, "{promoting:#?}");
+    assert_eq!(promoting.promoted[0].form, first.form);
+    assert_eq!(promoting.promoted[0].wins.len(), 4);
+    assert_eq!(app.promote_wins().expect("counted"), Promoting::default());
+    assert_eq!(
+        states(&app)
+            .iter()
+            .map(|(_, state)| *state)
+            .collect::<Vec<_>>(),
+        [
+            PromotionState::Promoted,
+            PromotionState::Replaced,
+            PromotionState::Replaced
+        ]
+    );
+    assert_eq!(learned(&app, &other.id).as_deref(), Some(WALK));
+
+    // Two forms that first meet the rule in one count: the newest win's is promoted and the other
+    // is not, though the other's wins are read last.
+    let t = TempDir::new("app-promote-two-at-once").expect("temp");
+    let app = open_app(&t);
+    let (one, two) = (bare_project(&app, "One"), bare_project(&app, "Two"));
+    for (project, run, walk, at) in [
+        (&one, "ask-1", timeline, "2030-01-01 09:00:00"),
+        (&one, "ask-2", timeline, "2030-01-02 09:00:00"),
+        (&one, "ask-3", WALK, "2029-01-01 09:00:00"),
+        (&one, "ask-4", WALK, "2029-01-02 09:00:00"),
+        (&two, "ask-5", timeline, "2030-01-03 09:00:00"),
+        (&two, "ask-6", WALK, "2029-01-03 09:00:00"),
+    ] {
+        seed_win_at(&app, &project.id, win(run, "answer"), walk, at);
+    }
+    let promoting = app.promote_wins().expect("counted");
+    assert_eq!(promoting.promoted.len(), 1, "{promoting:#?}");
+    assert_eq!(promoting.promoted[0].form.render(), timeline);
+    assert_eq!(app.promote_wins().expect("counted"), Promoting::default());
+    assert_eq!(states(&app).len(), 1);
+}
+
+/// S102, criterion 2: a deleted project's wins hold nothing up. Deleting it takes them out of what
+/// is shared at once, the promotion resting on the wins left or withdrawn, saying why; and a count
+/// holds every promotion to the wins that stand, however one stopped standing.
+#[test]
+fn a_deleted_projects_wins_hold_nothing_up() {
+    let t = TempDir::new("app-promote-deleted").expect("temp");
+    let app = open_app(&t);
+    let (one, two, three, other) = (
+        bare_project(&app, "One"),
+        bare_project(&app, "Two"),
+        bare_project(&app, "Three"),
+        bare_project(&app, "Other"),
+    );
+    seed_win(&app, &one.id, win("ask-1", "answer"), WALK);
+    seed_win(&app, &one.id, win("ask-2", "answer"), WALK);
+    seed_win(&app, &two.id, win("ask-3", "answer"), WALK);
+    seed_win(&app, &three.id, win("ask-4", "answer"), WALK);
+    assert_eq!(app.promote_wins().expect("counted").promoted.len(), 1);
+
+    // Three deleted: the form rests on the three wins left, and the record names Three no more.
+    app.delete_project(&three.id).expect("deleted");
+    let standing = app.promotions().expect("read").remove(0);
+    assert_eq!(standing.state, PromotionState::Promoted);
+    assert_eq!(standing.wins.len(), 3);
+    assert!(standing.wins.iter().all(|w| w.project != three.id));
+    // Two deleted: two wins in one project are left, and the form is withdrawn, saying why.
+    app.delete_project(&two.id).expect("deleted");
+    let all = app.promotions().expect("read");
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].state, PromotionState::Withdrawn);
+    assert_eq!(
+        all[0].why.as_deref(),
+        Some(
+            "A project it was measured in was deleted, and the wins left are too few to share it."
+        )
+    );
+    assert_eq!(learned(&app, &other.id), None);
+
+    // A project that went without the app taking its wins out: the next count does.
+    let t = TempDir::new("app-promote-recount").expect("temp");
+    let app = open_app(&t);
+    let promoted = seed_promotion(&app, "answer", WALK);
+    let gone = promoted.wins.last().expect("a win").project.clone();
+    app.person().delete_project(&gone).expect("deleted");
+    assert_eq!(states(&app), [(promoted.id, PromotionState::Promoted)]);
+    let promoting = app.promote_wins().expect("counted");
+    assert_eq!(promoting.promoted, []);
+    assert_eq!(promoting.withdrawn.len(), 1, "{promoting:#?}");
+    assert_eq!(
+        promoting.withdrawn[0].why.as_deref(),
+        Some(
+            "A win it was measured on no longer stands, and the wins left are too few to share it."
+        )
+    );
+    assert_eq!(states(&app), [(promoted.id, PromotionState::Withdrawn)]);
+}
+
+/// S102, criterion 4: marking a project Private moves its saved replies out of the shared cache
+/// whatever comes of taking its wins out of what is shared. With a promotion record that cannot be
+/// read, the mark is refused saying so, and the project is Private with its replies in its own file.
+#[tokio::test(flavor = "current_thread")]
+async fn marking_a_project_private_moves_its_saved_replies_before_its_wins_are_taken_out() {
+    let t = TempDir::new("app-private-order").expect("temp");
+    let (_stub, app, entry, _routes) = demo(&t).await;
+    seed_promotion(&app, "answer", WALK);
+    app.person()
+        .db()
+        .exec("UPDATE promotion SET form = '{}'", &[])
+        .expect("written");
+
+    let refused = app
+        .set_sharing(&entry.id, Sharing::Private)
+        .expect_err("the record cannot be read");
+    assert!(matches!(refused, AppError::Work(_)), "{refused:?}");
+    let now = app
+        .projects()
+        .expect("list")
+        .into_iter()
+        .find(|p| p.id == entry.id)
+        .expect("listed");
+    assert!(now.private);
+    // Its saved replies moved all the same: marked Shared again, they move back.
+    let back = app.set_sharing(&entry.id, Sharing::Shared).expect("shared");
+    assert!(back.moved + back.copied > 0, "{back:?}");
 }

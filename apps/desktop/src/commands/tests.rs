@@ -2756,8 +2756,8 @@ async fn win_in(core: &Core, project: &str, run: &str) {
 
 /// S102: Memory says the version of its harness each project works by and what Go back restores; Go
 /// back restores it, down to what the project inherits, and is refused with nothing adopted. A win
-/// shared across projects is listed with what it rests on, and one that reverted itself says which,
-/// why, and the run that showed harm.
+/// shared across projects is listed with what it rests on; one a Go back left too few wins for says
+/// so, and one that reverted itself says which, why, and the run that showed harm.
 #[tokio::test(flavor = "multi_thread")]
 async fn memory_says_the_adopted_harness_goes_back_and_says_why_a_shared_win_was_reverted() {
     let (t, core) = core("cmd-memory-adopted");
@@ -2832,9 +2832,25 @@ async fn memory_says_the_adopted_harness_goes_back_and_says_why_a_shared_win_was
     );
 
     // Go back: version 1 is Demo's again; again, and it runs on what it inherits and is listed no
-    // more; with nothing adopted, Go back is refused.
+    // more; with nothing adopted, Go back is refused. The win gone back from holds the shared win
+    // up no longer: two are left, too few, and Memory says why it is no longer shared.
     let back = go_back(&core, p.id.clone()).await.expect("went back");
     assert_eq!(back, lessons(&core).await.expect("listed"));
+    assert_eq!(back.shared.len(), 1);
+    assert_eq!(back.shared[0].state, "withdrawn");
+    assert!(
+        back.shared[0].words.starts_with(
+            "No longer shared: how an answer task starts from resolve, then neighbourhood, measured in 3 wins across 2 projects"
+        ),
+        "{}",
+        back.shared[0].words
+    );
+    assert_eq!(
+        back.shared[0].why.as_deref(),
+        Some(
+            "A win it was measured on was gone back from, and the wins left are too few to share it."
+        )
+    );
     let demo = named(&back, "Demo").adopted.expect("adopted");
     assert!(
         demo.words
@@ -2861,7 +2877,16 @@ async fn memory_says_the_adopted_harness_goes_back_and_says_why_a_shared_win_was
         "This project has adopted no harness to go back from."
     );
 
-    // The shared win reverts itself on harm: Memory says which, why, and the run that showed it.
+    // Measured again in Demo, the win is shared again. It reverts itself on harm: Memory says which,
+    // why, and the run that showed it.
+    win_in(&core, &p.id, "ask-4").await;
+    win_in(&core, &p.id, "ask-5").await;
+    let promoted = core
+        .call(|app, _| app.promote_wins().map_err(fail))
+        .await
+        .expect("counted")
+        .promoted;
+    assert_eq!(promoted.len(), 1);
     let (id, project) = (promoted[0].id, p.id.clone());
     core.call(move |app, _| {
         cc_learning::Promotions::new(app.person())
@@ -2880,8 +2905,15 @@ async fn memory_says_the_adopted_harness_goes_back_and_says_why_a_shared_win_was
     .await
     .expect("reverted");
     let listed = lessons(&core).await.expect("listed");
+    assert_eq!(
+        listed
+            .shared
+            .iter()
+            .map(|s| s.state.as_str())
+            .collect::<Vec<_>>(),
+        ["reverted", "withdrawn"]
+    );
     let shared = &listed.shared[0];
-    assert_eq!(shared.state, "reverted");
     assert!(
         shared.words.starts_with(
             "No longer shared: how an answer task starts from resolve, then neighbourhood, measured in 3 wins across 2 projects"

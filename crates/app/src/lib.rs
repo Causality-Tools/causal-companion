@@ -915,16 +915,18 @@ pub fn apply_sharing(
         .ok_or_else(|| cc_store::StoreError::NoSuchProject(id.to_string()))?
         .private;
     person.set_private(id, sharing.is_private())?;
-    // A project marked Private contributes nothing from here on: what was shared on its wins rests
-    // on the wins left, or is withdrawn (S102).
-    if !was && sharing.is_private() {
-        adopt::stop_contributing(person, id)?;
-    }
-    Ok(match (was, sharing.is_private()) {
+    let moved = match (was, sharing.is_private()) {
         (false, true) => cache.make_private(id)?,
         (true, false) => cache.make_shared(id)?,
         _ => cc_models::CacheMoved::default(),
-    })
+    };
+    // A project marked Private contributes nothing from here on: what was shared on its wins rests
+    // on the wins left, or is withdrawn (S102). Last, so the saved replies have moved whatever comes
+    // of it; a count of the wins never opens a Private project either way.
+    if !was && sharing.is_private() {
+        adopt::stop_contributing(person, id)?;
+    }
+    Ok(moved)
 }
 
 /// The app's one embedding model, asked through the model worker (S017), shared by mapping and every run's
@@ -1515,11 +1517,13 @@ impl App {
     }
 
     /// Deletes a project: its file, scratch folder and key, and the shared cache's entries only it
-    /// used (ADR 0082).
+    /// used (ADR 0082). Its wins hold nothing up from here on: what was shared on them rests on the
+    /// wins left, or is withdrawn (S102).
     pub fn delete_project(&self, id: &str) -> Result<()> {
         // A project another draws on keeps its row there, by name, so it shows as gone (S157).
         self.person.delete_project(id)?;
         self.cache.forget_project(id)?;
+        adopt::project_deleted(&self.person, id)?;
         Ok(())
     }
 
