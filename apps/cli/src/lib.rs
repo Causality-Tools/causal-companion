@@ -268,15 +268,17 @@ enum Action {
 
 #[derive(Debug, Subcommand)]
 enum AllowlistAction {
-    /// Add an entry to the allowlist in FILE, making it if there is none, and sign it again. A tool that
-    /// cannot be undone (class c) is never added, and a list changed since it was signed is not signed again.
+    /// Add an entry to the allowlist in FILE, making it if there is none, and sign it again. Only the app's
+    /// own tools are added, never one that cannot be undone (class c), and a list changed since it was
+    /// signed is not signed again.
     Add {
         /// The allowlist file (JSON).
         file: PathBuf,
         /// The tool, by name.
         #[arg(long)]
         tool: String,
-        /// The host its calls reach, as their address names it: `local` for this computer.
+        /// The host its calls reach, as their address names it (with its port when it is not the scheme's
+        /// own): `local` for this computer.
         #[arg(long, default_value = cc_app::LOCAL_HOST)]
         host: String,
         /// Its arguments as a JSON object: each value fixed, or an open slot such as "{topic}" that the run
@@ -989,10 +991,8 @@ enum Line {
         tool: String,
         host: String,
         args: String,
-        /// The class it was added as: `a` or `b`.
+        /// The class it was added as, its tool's: `a` or `b`.
         class: &'static str,
-        /// Whether the tool is one of the app's own, whose class is fixed in code.
-        known: bool,
         new: bool,
         entries: usize,
     },
@@ -1756,7 +1756,6 @@ impl Line {
                 tool,
                 host,
                 args,
-                known,
                 new,
                 entries,
                 ..
@@ -1765,16 +1764,10 @@ impl Line {
                 if !*new {
                     return format!("{file} already allows {tool} on {place} with {args}; nothing changed.");
                 }
-                let mut s = format!(
+                format!(
                     "Added to {file}: {tool} on {place} with {args}. Signed on this computer; it holds {}.",
                     plural(*entries, "entry", "entries")
-                );
-                if !*known {
-                    s.push_str(&format!(
-                        "\n{tool} is not one of the app's own tools, so it was added as class (b); its class is checked again on every call."
-                    ));
-                }
-                s
+                )
             }
             Line::AllowlistEntry {
                 tool,
@@ -4532,12 +4525,13 @@ fn allowlist(
             host,
             args,
         } => {
+            // The entry is kept trimmed, its host lower-cased, as a call's host is read.
             let added = cc_app::add_to_allowlist(
                 file,
                 keychain,
                 cc_app::AllowEntry {
-                    tool: tool.trim().to_string(),
-                    host: host.trim().to_lowercase(),
+                    tool: tool.clone(),
+                    host: host.clone(),
                     args: args.clone(),
                 },
             )?;
@@ -4551,7 +4545,6 @@ fn allowlist(
                     cc_app::ApprovalClass::B => "b",
                     cc_app::ApprovalClass::C => "c",
                 },
-                known: added.known,
                 new: added.new,
                 entries: added.entries,
             });

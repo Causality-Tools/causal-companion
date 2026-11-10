@@ -158,30 +158,37 @@ impl ToolCall {
 
 impl ToolCall {
     /// The host the call reaches, as an unattended run's allowlist binds it (S069): the host of its `url`
-    /// argument, or its `host` argument, lower-cased; otherwise [`cc_approvals::LOCAL_HOST`], this
-    /// computer. A tool that reaches a host of its own configuration names it when it comes (E11).
+    /// argument as the request reads it, or its `host` argument, lower-cased; otherwise
+    /// [`cc_approvals::LOCAL_HOST`], this computer. A call whose `url` names no host that can be read is
+    /// said to reach [`cc_approvals::UNREAD_HOST`], which no entry names, never this computer or its `host`.
+    /// A tool that reaches a host of its own configuration names it when it comes (E11).
     pub fn host(&self) -> String {
-        let named = |a: &str| {
-            self.args
-                .get(a)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        };
-        named("url")
-            .and_then(url_host)
-            .or_else(|| named("host").map(str::to_string))
-            .map(|h| h.to_lowercase())
+        if let Some(url) = self.args.get("url") {
+            return url
+                .as_str()
+                .and_then(url_host)
+                .unwrap_or_else(|| cc_approvals::UNREAD_HOST.to_string());
+        }
+        self.args
+            .get("host")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase)
             .unwrap_or_else(|| cc_approvals::LOCAL_HOST.to_string())
     }
 }
 
-/// The host of a web address: what follows its scheme, up to its path, without any name and password.
+/// The host a web address reaches, lower-cased, with its port when it is not the scheme's own: read by
+/// the URL standard's parser, as the egress crate's request reads it, so an address the request would
+/// send elsewhere (a `\` taken as the path's start, say) is never read as the host it seems to name.
 fn url_host(url: &str) -> Option<String> {
-    let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    (!host.is_empty()).then(|| host.to_string())
+    let parsed = url::Url::parse(url.trim()).ok()?;
+    let host = parsed.host_str().filter(|h| !h.is_empty())?.to_lowercase();
+    Some(match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    })
 }
 
 /// The arguments that name who or what receives a call, in the order looked for: who it is sent to, the
@@ -446,7 +453,50 @@ mod tests {
             call("write_note", json!({"file": "notes.md"})).host(),
             "local"
         );
-        assert_eq!(call("fetch_page", json!({"url": " "})).host(), "local");
+        assert_eq!(
+            call("fetch_page", json!({"url": "https://docs.example.org/x"})).host(),
+            "docs.example.org",
+            "the scheme's own port is not named"
+        );
+    }
+
+    /// S069: the host is read as the request reads the address, so one that seems to name a listed host
+    /// but goes elsewhere is never taken for it; an address with no host that can be read reaches no
+    /// entry's host, never this computer or the call's `host`.
+    #[test]
+    fn an_address_that_goes_elsewhere_is_read_as_where_it_goes() {
+        let host = |url: &str| call("fetch_page", json!({"url": url})).host();
+        // A backslash starts the path of a web address, so the request goes to evil.example.
+        assert_eq!(
+            host("https://evil.example\\@docs.example.org/x"),
+            "evil.example"
+        );
+        assert_eq!(host("https:///evil.example/x"), "evil.example");
+        assert_eq!(
+            host("https://docs.example.org@evil.example/"),
+            "evil.example"
+        );
+        assert_eq!(host("HTTPS://[::1]:8080/"), "[::1]:8080");
+        for unread in [
+            " ",
+            "docs.example.org/x",
+            "mailto:someone@example.org",
+            "file:///etc/hosts",
+        ] {
+            assert_eq!(host(unread), cc_approvals::UNREAD_HOST, "{unread:?}");
+        }
+        assert_eq!(
+            call(
+                "fetch_page",
+                json!({"url": "not an address", "host": "docs.example.org"})
+            )
+            .host(),
+            cc_approvals::UNREAD_HOST
+        );
+        assert_eq!(
+            call("fetch_page", json!({"url": 7})).host(),
+            cc_approvals::UNREAD_HOST
+        );
     }
 
     #[test]

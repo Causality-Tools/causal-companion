@@ -30,16 +30,33 @@ fn each_entry_added_is_signed_and_the_list_reads_back_whole() {
     let kc = MockKeychain::new();
     let file = t.path().join("nightly.allowlist.json");
 
-    let added = add_to_allowlist(&file, &kc, entry("web_search", json!({"query": "{topic}"})))
-        .expect("added");
-    assert!(added.new && !added.known, "{added:?}");
-    assert_eq!(added.class, ApprovalClass::B);
-    let again = add_to_allowlist(&file, &kc, entry("web_search", json!({"query": "{topic}"})))
-        .expect("again");
+    // The entry is kept trimmed, its host lower-cased, as a call's host is read.
+    let added = add_to_allowlist(
+        &file,
+        &kc,
+        AllowEntry {
+            tool: " resolve ".into(),
+            host: " Search.Example.ORG ".into(),
+            args: json!({"name": "{who}"}),
+        },
+    )
+    .expect("added");
+    assert!(added.new, "{added:?}");
+    assert_eq!(added.entry.tool, "resolve");
+    assert_eq!(added.entry.host, "search.example.org");
+    let again = add_to_allowlist(
+        &file,
+        &kc,
+        AllowEntry {
+            tool: "resolve".into(),
+            host: "search.example.org".into(),
+            args: json!({"name": "{who}"}),
+        },
+    )
+    .expect("again");
     assert!(!again.new);
     let read = add_to_allowlist(&file, &kc, entry("search_project", json!({"query": "{q}"})))
         .expect("a read tool");
-    assert!(read.known);
     assert_eq!(read.class, ApprovalClass::A);
     assert_eq!(read.entries, 2);
 
@@ -120,8 +137,7 @@ fn no_class_c_entry_can_be_added() {
         &file,
         &kc,
         entry("delete_file", json!({"path": "{p}"})),
-        ApprovalClass::C,
-        true,
+        Some(ApprovalClass::C),
     )
     .unwrap_err() else {
         panic!("refused in words");
@@ -130,6 +146,22 @@ fn no_class_c_entry_can_be_added() {
     assert_eq!(
         refused.message,
         "delete_file was not added: a step that cannot be undone is never agreed in advance, so no allowlist covers it."
+    );
+    assert!(!file.exists());
+
+    // Through the way a list is made: a tool that is not one of the app's own, whose class cannot be
+    // checked, is refused too, so one that cannot be undone is never signed as another class.
+    assert_eq!(crate::tool_class("delete_file"), None);
+    assert_eq!(crate::tool_class("resolve"), Some(ApprovalClass::A));
+    let AppError::Work(unknown) =
+        add_to_allowlist(&file, &kc, entry("delete_file", json!({"path": "{p}"}))).unwrap_err()
+    else {
+        panic!("refused in words");
+    };
+    assert_eq!(unknown.problem, "allowlist/unknown-tool");
+    assert_eq!(
+        unknown.message,
+        "delete_file was not added: it is not one of the app's own tools, so whether it can be undone cannot be checked, and no allowlist covers it."
     );
     assert!(!file.exists());
     let AppError::Work(missing) = open_allowlist(&file, &kc).unwrap_err() else {
@@ -410,4 +442,144 @@ async fn a_class_c_call_is_never_allowed_from_the_list() {
         why.contains("only you can allow it, in the app's own dialog"),
         "{why}"
     );
+}
+
+/// What the app's own ask did on a list: its outcome, its frames and its approval nodes.
+struct AppRan {
+    outcome: Outcome,
+    frames: Vec<cc_core::Frame>,
+    approvals: Vec<WorkNode>,
+}
+
+/// The app's own ask, as `harness ask --allowlist` makes it: an app given `list`, its project Shared (a
+/// Confidential turn) or Private, mapped from the demo folder, with `resolve` offered as class (b). The
+/// model plans, then asks for `resolve` with `{"name": "Helen Okafor"}`, then answers.
+async fn ask_on(t: &TempDir, list: cc_approvals::Allowlist, private: bool) -> AppRan {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.add_host(&stub.url(), true, |_| {}).await.expect("host");
+    app.new_project("Demo", &demo_folder()).expect("made");
+    let made = app.projects().expect("list").remove(0);
+    app.map(&made, |_| {}).expect("mapped");
+    if private {
+        app.set_sharing(&made.id, crate::Sharing::Private)
+            .expect("private");
+    }
+    let project = app.projects().expect("list").remove(0);
+    let app = app.with_allowlist(list).offering_as(TOOL, ToolClass::B);
+    let routes = app.routes(app.ask_level(&project)).await.expect("routes");
+    for reply in [
+        r#"{"approach":"Find who decided.","look_for":["the decision"],"tools":["resolve"]}"#,
+        r#"{"step":"call_tools","calls":[{"name":"resolve","args":{"name":"Helen Okafor"},"why":"find her"}]}"#,
+        r#"{"step":"final_answer","claims":[],"caveats":["Nothing in the folder says who decided."]}"#,
+    ] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let from = crate::now_millis() / 1000;
+    let mut frames = Vec::new();
+    let asked = app
+        .ask(
+            &project,
+            "Who decided?",
+            &routes,
+            |f| frames.push(f),
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("asked");
+    let to = crate::now_millis() / 1000;
+    let store = app.open_project(&project.id).expect("open");
+    let graph = WorkGraph::new(&store).expect("graph");
+    let approvals = (from..=to)
+        .flat_map(|s| graph.of_run(&format!("ask-{s}")).expect("nodes"))
+        .filter(|n| n.kind == WorkKind::Approval)
+        .collect();
+    AppRan {
+        outcome: asked.outcome,
+        frames,
+        approvals,
+    }
+}
+
+/// S069: the app's own ask reaches the list it was given, at the level the project's sharing gives: from
+/// a Shared project (a Confidential turn) a call the list fixes in full runs, kept as the allowlist's yes.
+#[tokio::test(flavor = "current_thread")]
+async fn the_apps_own_ask_runs_a_call_its_list_fixes_in_full() {
+    let t = TempDir::new("app-allowlist-ask-yes").expect("temp");
+    let mut list = cc_approvals::Allowlist::new();
+    list.add(
+        entry(TOOL, json!({"name": "Helen Okafor"})),
+        ApprovalClass::B,
+    )
+    .expect("added");
+    let ran = ask_on(&t, list, false).await;
+    assert!(
+        !matches!(ran.outcome, Outcome::NeedsApproval { .. }),
+        "{:?}",
+        ran.outcome
+    );
+    assert!(
+        ran.frames
+            .iter()
+            .any(|f| matches!(f, cc_core::Frame::ToolCalled { name, .. } if name == TOOL)),
+        "resolve ran"
+    );
+    assert_eq!(ran.approvals.len(), 1, "{:?}", ran.approvals);
+    assert_eq!(ran.approvals[0].props["answer"], "allowed");
+    assert_eq!(ran.approvals[0].props["by"], "the allowlist");
+}
+
+/// S069: through the app's own ask, a call that fills its entry's open slot from a Shared project, whose
+/// turns are Confidential, pauses the run: it ends needing approval, saying why, and nothing ran.
+#[tokio::test(flavor = "current_thread")]
+async fn the_apps_own_ask_pauses_on_a_slot_filled_from_a_shared_project() {
+    let t = TempDir::new("app-allowlist-ask-pause").expect("temp");
+    let ran = ask_on(&t, resolving(), false).await;
+    let Outcome::NeedsApproval {
+        ref tool,
+        paused: Some(ref why),
+        ..
+    } = ran.outcome
+    else {
+        panic!("paused: {:?}", ran.outcome);
+    };
+    assert_eq!(tool, TOOL);
+    assert!(why.contains("from Confidential material"), "{why}");
+    assert!(matches!(
+        ran.frames.last(),
+        Some(cc_core::Frame::Ended { words, .. }) if words.starts_with("Paused for you: resolve(")
+    ));
+    assert!(
+        !ran.frames
+            .iter()
+            .any(|f| matches!(f, cc_core::Frame::ToolCalled { name, .. } if name == TOOL)),
+        "nothing ran"
+    );
+    assert_eq!(ran.approvals[0].props["answer"], "paused");
+}
+
+/// S069: through the app's own ask, from a Private project the same call is blocked: it does not run, the
+/// block is said on the step list and kept on its step, and the run goes on to answer another way.
+#[tokio::test(flavor = "current_thread")]
+async fn the_apps_own_ask_blocks_a_slot_filled_from_a_private_project() {
+    let t = TempDir::new("app-allowlist-ask-private").expect("temp");
+    let ran = ask_on(&t, resolving(), true).await;
+    assert!(
+        !matches!(ran.outcome, Outcome::NeedsApproval { .. }),
+        "{:?}",
+        ran.outcome
+    );
+    assert!(ran.frames.iter().any(|f| matches!(
+        f,
+        cc_core::Frame::Noted { words } if words.starts_with("Blocked: resolve(") && words.contains("Private material")
+    )));
+    assert_eq!(ran.approvals[0].props["answer"], "blocked");
+    assert_eq!(ran.approvals[0].props["by"], "the allowlist");
 }

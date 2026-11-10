@@ -15,8 +15,8 @@ use std::collections::BTreeSet;
 
 mod allowlist;
 pub use allowlist::{
-    AllowEntry, Allowlist, AllowlistError, Judged, LOCAL_HOST, SignedAllowlist, Unattended,
-    Verdict, place,
+    AllowEntry, Allowlist, AllowlistError, Judged, LOCAL_HOST, SignedAllowlist, UNREAD_HOST,
+    Unattended, Verdict, place,
 };
 
 use cc_catalogue::{Catalogued, Entry};

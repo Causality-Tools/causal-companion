@@ -4255,17 +4255,53 @@ fn allowlist_add_signs_each_entry_and_show_lists_them() {
     let kc = MockKeychain::new();
     let file = t.0.join("nightly.json").display().to_string();
 
+    // Only the app's own tools are added: one whose class cannot be checked is refused, and no list made.
     let r = harness(
         &[
             "allowlist",
             "add",
             &file,
             "--tool",
-            "web_search",
+            "delete_file",
+            "--args",
+            r#"{"path": "{p}"}"#,
+        ],
+        &kc,
+        None,
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert_eq!(
+        r.err,
+        "delete_file was not added: it is not one of the app's own tools, so whether it can be undone cannot be checked, and no allowlist covers it.\nName one of the app's own tools, such as search_project. A tool the app gains can be listed once the app knows its class.\n"
+    );
+    assert!(!std::path::Path::new(&file).exists());
+    // A host that is an address is refused; one in capitals is kept as a call's host is read.
+    let r = harness(
+        &[
+            "allowlist",
+            "add",
+            &file,
+            "--tool",
+            "resolve",
+            "--host",
+            "https://search.example.org/",
+        ],
+        &kc,
+        None,
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(r.err.contains("which is not one"), "{}", r.err);
+    let r = harness(
+        &[
+            "allowlist",
+            "add",
+            &file,
+            "--tool",
+            "resolve",
             "--host",
             "Search.Example.org",
             "--args",
-            r#"{"query": "{topic}", "site": "example.org"}"#,
+            r#"{"name": "{topic}", "kind": "person"}"#,
         ],
         &kc,
         None,
@@ -4274,7 +4310,7 @@ fn allowlist_add_signs_each_entry_and_show_lists_them() {
     assert_eq!(
         r.out,
         format!(
-            "Added to {file}: web_search on search.example.org with {{\"query\":\"{{topic}}\",\"site\":\"example.org\"}}. Signed on this computer; it holds 1 entry.\nweb_search is not one of the app's own tools, so it was added as class (b); its class is checked again on every call.\n"
+            "Added to {file}: resolve on search.example.org with {{\"kind\":\"person\",\"name\":\"{{topic}}\"}}. Signed on this computer; it holds 1 entry.\n"
         )
     );
     let r = harness(
@@ -4317,7 +4353,7 @@ fn allowlist_add_signs_each_entry_and_show_lists_them() {
     assert_eq!(
         r.out,
         format!(
-            "  web_search on search.example.org with {{\"query\":\"{{topic}}\",\"site\":\"example.org\"}}  (the run fills topic)\n  search_project on this computer with {{\"query\":\"{{q}}\"}}  (the run fills q)\n{file}: 2 entries, signed on this computer. A run with nobody present may make these calls; any other pauses it.\n"
+            "  resolve on search.example.org with {{\"kind\":\"person\",\"name\":\"{{topic}}\"}}  (the run fills topic)\n  search_project on this computer with {{\"query\":\"{{q}}\"}}  (the run fills q)\n{file}: 2 entries, signed on this computer. A run with nobody present may make these calls; any other pauses it.\n"
         )
     );
     let r = harness(&["allowlist", "show", &file, "--json"], &kc, None);

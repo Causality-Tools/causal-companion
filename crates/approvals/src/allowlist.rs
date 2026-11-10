@@ -23,6 +23,14 @@ use cc_catalogue::{Catalogued, Entry};
 /// The host of a call that reaches no other computer.
 pub const LOCAL_HOST: &str = "local";
 
+/// The host of a call whose address names none that can be read: no entry names it, since an entry's host
+/// holds no space, so such a call is never on a list.
+pub const UNREAD_HOST: &str = "an address whose host cannot be read";
+
+/// What an entry's host never holds: an address's other parts, or a space. A host is a name such as
+/// `docs.example.org`, with its port when it is not the scheme's own, or [`LOCAL_HOST`].
+const NOT_IN_A_HOST: &[char] = &['/', '\\', '@', '?', '#'];
+
 /// The longest name an open slot may have.
 const SLOT_NAME_MAX: usize = 40;
 
@@ -37,6 +45,14 @@ pub struct AllowEntry {
 }
 
 impl AllowEntry {
+    /// The entry as a list keeps it: its tool's name trimmed, and its host trimmed and lower-cased, as a
+    /// call's host is read, so the same host given in capitals still matches.
+    pub fn normalised(mut self) -> Self {
+        self.tool = self.tool.trim().to_string();
+        self.host = self.host.trim().to_lowercase();
+        self
+    }
+
     /// The open slots its template holds, by name, in the order they are met.
     pub fn slots(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -143,8 +159,10 @@ impl Allowlist {
     }
 
     /// Adds an entry for a tool of `class`: never a class (c) one, and only a template of fixed values and
-    /// open slots. Gives whether it was new; the same entry twice is kept once.
+    /// open slots, on a host that is a host. The entry is kept [`AllowEntry::normalised`]. Gives whether it
+    /// was new; the same entry twice is kept once.
     pub fn add(&mut self, entry: AllowEntry, class: ApprovalClass) -> Result<bool, AllowlistError> {
+        let entry = entry.normalised();
         if !class.may_be_allowlisted() {
             return Err(AllowlistError::NeverListed { tool: entry.tool });
         }
@@ -155,9 +173,19 @@ impl Allowlist {
         if entry.tool.trim().is_empty() {
             return Err(bad("belong to no tool: the tool needs a name"));
         }
-        if entry.host.trim().is_empty() {
+        if entry.host.is_empty() {
             return Err(bad(&format!(
                 "name no host: give the host it reaches, or {LOCAL_HOST}"
+            )));
+        }
+        if entry
+            .host
+            .chars()
+            .any(|c| c.is_whitespace() || NOT_IN_A_HOST.contains(&c))
+        {
+            return Err(bad(&format!(
+                "name {:?} as their host, which is not one: give the host alone, such as docs.example.org, or {LOCAL_HOST}",
+                entry.host
             )));
         }
         if !entry.args.is_object() {
@@ -536,6 +564,72 @@ mod tests {
         assert_eq!(l.add(ok.clone(), ApprovalClass::A), Ok(false));
         assert_eq!(l.entries(), std::slice::from_ref(&ok));
         assert_eq!(ok.slots(), ["q"]);
+    }
+
+    /// S069: an entry's host is kept as a call's is read, trimmed and lower-cased, so one given in capitals
+    /// still matches; a host holding an address's other parts is refused, so the host a call with an
+    /// address that cannot be read is said to reach is never on a list.
+    #[test]
+    fn an_entrys_host_is_kept_as_a_calls_is_read_and_is_a_host() {
+        let mut l = Allowlist::new();
+        let added = l.add(
+            entry(
+                " web_search ",
+                " Search.Example.ORG ",
+                json!({"query": "{q}"}),
+            ),
+            ApprovalClass::B,
+        );
+        assert_eq!(added, Ok(true));
+        assert_eq!(
+            l.entries(),
+            [entry(
+                "web_search",
+                "search.example.org",
+                json!({"query": "{q}"})
+            )]
+        );
+        let args = json!({"query": "river levels"});
+        assert_eq!(
+            l.judge(&call(
+                "web_search",
+                &args,
+                "search.example.org",
+                TurnLevel::Public
+            )),
+            Judged::Allowed
+        );
+
+        for bad in [
+            "https://docs.example.org/",
+            "evil.example\\@docs.example.org",
+            "someone@docs.example.org",
+            "docs.example.org/x",
+            "docs.example.org?a",
+            "docs.example.org#a",
+            "docs example org",
+            UNREAD_HOST,
+        ] {
+            let e = l
+                .add(entry("web_search", bad, json!({})), ApprovalClass::B)
+                .unwrap_err();
+            assert_eq!(e.entry().problem, "allowlist/bad-template", "{bad:?}");
+            assert!(e.entry().message.contains("which is not one"), "{bad:?}");
+        }
+        assert!(
+            l.add(
+                entry("web_search", "[::1]:8080", json!({})),
+                ApprovalClass::B
+            )
+            .is_ok()
+        );
+        let unread = call("web_search", &args, UNREAD_HOST, TurnLevel::Public);
+        assert_eq!(
+            l.judge(&unread),
+            Judged::Paused(format!(
+                r#"web_search({{"query":"river levels"}}), reaching {UNREAD_HOST}, is not on this run's allowlist."#
+            ))
+        );
     }
 
     #[test]

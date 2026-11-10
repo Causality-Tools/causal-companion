@@ -838,6 +838,9 @@ pub struct App {
     confirm: Option<std::sync::Arc<dyn Confirm>>,
     /// The signed allowlist a run with nobody present answers its asks from, when it has one (S069).
     allowlist: Option<std::sync::Arc<cc_approvals::Allowlist>>,
+    /// The class a test offers one of the app's own tools at in its runs (S069): none unless a test offers
+    /// one that asks, as no tool the app has yet does.
+    offered_as: std::collections::BTreeMap<String, cc_core::ToolClass>,
 }
 
 /// Marks a project Shared or Private over `person`, and moves its saved replies with `cache`: into its
@@ -935,6 +938,7 @@ impl App {
             pull_registry: None,
             confirm: None,
             allowlist: None,
+            offered_as: Default::default(),
         })
     }
 
@@ -963,6 +967,14 @@ impl App {
     /// The allowlist the app's runs answer from, if it runs unattended.
     pub(crate) fn allowlist(&self) -> Option<std::sync::Arc<cc_approvals::Allowlist>> {
         self.allowlist.clone()
+    }
+
+    /// The app offering `tool`, one of its own, at `class` in its runs: for tests, so a run asks as one
+    /// with a tool that acts would, while no tool the app has yet asks (S069).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn offering_as(mut self, tool: &str, class: cc_core::ToolClass) -> Self {
+        self.offered_as.insert(tool.to_string(), class);
+        self
     }
 
     /// The app reading a pull's offer from `registry`, a configured model host that serves the registry's
@@ -1014,6 +1026,7 @@ impl App {
             pull_registry: self.pull_registry.clone(),
             confirm: self.confirm.clone(),
             allowlist: self.allowlist.clone(),
+            offered_as: self.offered_as.clone(),
         })
     }
 

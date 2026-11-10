@@ -15,6 +15,8 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+# An address's host read as the request reads it (S069), by the same parser as the egress crate's.
+url.workspace = true
 cc-approvals = { path = "../approvals" }
 cc-catalogue = { path = "../catalogue" }
 cc-core = { path = "../core" }

@@ -29,26 +29,24 @@ pub struct KeptAllowlist {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddedEntry {
     pub entry: AllowEntry,
-    /// The class it was added as.
+    /// The class it was added as: its tool's, fixed in code.
     pub class: ApprovalClass,
-    /// Whether the tool is one of the app's own, whose class is fixed in code; any other was taken as
-    /// class (b), and its class is checked again on every call.
-    pub known: bool,
     /// False when the list already held it.
     pub new: bool,
     /// The entries the list now holds.
     pub entries: usize,
 }
 
-/// The class of `tool` as an entry for it is added, and whether it is one of the app's own tools, whose
-/// class is fixed in code. Any other is taken as class (b), as every tool from outside the app is at least;
-/// a call is judged on the class it is asked as, so one raised to (c) later is never allowed from a list.
-pub fn tool_class(tool: &str) -> (ApprovalClass, bool) {
+/// The class of `tool`, one of the app's own tools, whose class is fixed in code; none for any other,
+/// whose class cannot be checked, so no entry for it is added. A call is judged again on the class it is
+/// asked as, so one raised to (c) at its turn's level is never allowed from a list. A tool set the app
+/// gains (E11, E13) is looked up here too, so its class (c) tools are refused as they come.
+pub fn tool_class(tool: &str) -> Option<ApprovalClass> {
     cc_tools::read_tool_set()
         .specs()
         .iter()
-        .find(|s| s.name == tool)
-        .map_or((ApprovalClass::B, false), |s| (s.class, true))
+        .find(|s| s.name == tool.trim())
+        .map(|s| s.class)
 }
 
 /// The key lists are signed under: the keychain's approval key, made on first use. A new key only voids
@@ -77,29 +75,31 @@ pub fn open_allowlist(path: &Path, keychain: &dyn Keychain) -> Result<Allowlist>
 }
 
 /// Adds `entry` to the list in `path`, making the file if there is none, and signs it again: refused for
-/// a class (c) tool, a template that is not one, or a list whose signature no longer holds.
+/// a list whose signature no longer holds, a tool that is not one of the app's own ([`tool_class`]), a
+/// class (c) tool, or a template or host that is not one.
 pub fn add_to_allowlist(
     path: &Path,
     keychain: &dyn Keychain,
     entry: AllowEntry,
 ) -> Result<AddedEntry> {
-    let (class, known) = tool_class(&entry.tool);
-    add_as(path, keychain, entry, class, known)
+    let class = tool_class(&entry.tool);
+    add_as(path, keychain, entry, class)
 }
 
-/// [`add_to_allowlist`] for a tool of `class`.
+/// [`add_to_allowlist`] for a tool of `class`, none when its class is not known.
 pub(crate) fn add_as(
     path: &Path,
     keychain: &dyn Keychain,
     entry: AllowEntry,
-    class: ApprovalClass,
-    known: bool,
+    class: Option<ApprovalClass>,
 ) -> Result<AddedEntry> {
     let key = key(keychain)?;
     let mut list = match read_file(path)? {
         Some(signed) => Allowlist::open(&signed, &key).map_err(listed)?,
         None => Allowlist::new(),
     };
+    let entry = entry.normalised();
+    let class = class.ok_or_else(|| unknown_tool(&entry.tool))?;
     let new = list.add(entry.clone(), class).map_err(listed)?;
     if new {
         write_file(path, &list.sign(&key))?;
@@ -107,7 +107,6 @@ pub(crate) fn add_as(
     Ok(AddedEntry {
         entry,
         class,
-        known,
         new,
         entries: list.entries().len(),
     })
@@ -151,6 +150,16 @@ pub(crate) fn answer(
 
 fn listed(e: AllowlistError) -> AppError {
     AppError::Work(e.entry())
+}
+
+fn unknown_tool(tool: &str) -> AppError {
+    AppError::Work(Entry::new(
+        "allowlist/unknown-tool",
+        format!(
+            "{tool} was not added: it is not one of the app's own tools, so whether it can be undone cannot be checked, and no allowlist covers it."
+        ),
+        "Name one of the app's own tools, such as search_project. A tool the app gains can be listed once the app knows its class.",
+    ))
 }
 
 fn missing(path: &Path) -> AppError {

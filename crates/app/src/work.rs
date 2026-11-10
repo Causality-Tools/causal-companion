@@ -1182,6 +1182,12 @@ impl App {
         let offered = cc_tools::offers_at(&cc_tools::read_tool_set(), level);
         let blocked = offered.blocked_words();
         input.tools = offered.offers;
+        // A test's tool offered at another class (S069); none in the person's runs.
+        for offer in &mut input.tools {
+            if let Some(class) = self.offered_as.get(&offer.name) {
+                offer.class = *class;
+            }
+        }
         // Every prompt within the answering model's measured context; a reading is half of it, so
         // the summaries of a folder of this size are read at once.
         if let Some(planner) = routes.get(Role::Planner) {
