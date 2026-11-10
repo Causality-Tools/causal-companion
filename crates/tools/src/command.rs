@@ -4,12 +4,13 @@
 //! read: nothing in it is expanded, joined or redirected.
 //!
 //! This crate starts no process. It says what a call is ([`plan_command`]): the program it names, found
-//! among the system's own tools or inside the project's folder; whether it is a command known only to
-//! read ([`read_only_commands`]), which runs without asking, as class (a), where every other call asks,
-//! as class (b), the tool's own; and whether its approval lets it write the project's folder. Whoever
-//! runs it does so in the sandbox, a command known only to read under the policy that writes nothing,
-//! and hands back what it left ([`CommandRan`]) to be laid out for the model ([`PlannedCommand::output`])
-//! and, when it did not end well, for the step ([`PlannedCommand::note`]).
+//! among the system's own tools, in `/usr/local/bin` or inside the project's folder; whether it is a
+//! command known only to read ([`read_only_commands`]), which runs without asking, as class (a), where
+//! every other call asks, as class (b), the tool's own; and whether its approval lets it write the
+//! project's folder. Whoever runs it does so in the sandbox, a command known only to read under the
+//! policy that writes nothing, and hands back what it left ([`CommandRan`]) to be laid out for the
+//! model ([`PlannedCommand::output`]) and, when it did not end well, for the step
+//! ([`PlannedCommand::note`]).
 
 use crate::files::confined;
 use crate::{ApprovalClass, ToolCall, ToolError, ToolResult, ToolSet, ToolSpec};
@@ -39,13 +40,29 @@ pub const TAIL_LINES: usize = 10;
 /// How long a command is given, in seconds, before it is stopped.
 pub const COMMAND_SECONDS: u64 = 300;
 
+/// How long a command known only to read is given, in seconds: it runs unasked, so one that never
+/// ends (`tail -f`) holds its run no longer than this.
+pub const READ_ONLY_SECONDS: u64 = 60;
+
 /// How much a command may write to its output and error output together, in bytes, before it is
 /// stopped.
 pub const COMMAND_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
-/// Where a program named without a path is looked for, in this order: the system's own tools, the
-/// path every sandboxed child is given.
-pub const PROGRAM_FOLDERS: &[&str] = &["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+/// Where a program named without a path is looked for, in this order: the system's own tools, then
+/// `/usr/local/bin`, where an official package (Node.js) puts the tools the person installed. The
+/// system's come first, so nothing there stands in for one of them. It is the path every sandboxed
+/// child is given (cc-sandbox's `TOOL_FOLDERS`; a test in the app crate holds the two equal), so a
+/// program found here finds the others it starts. A tool kept anywhere else (the home folder, as
+/// `cargo` is, or a package manager's own folder) is not found, and the sandbox would not read it.
+pub const PROGRAM_FOLDERS: &[&str] = &["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin"];
+
+/// Where the Command Line Tools keep the developer tools (`git`, `make`, `python3`) that the
+/// system's stand-ins in `/usr/bin` start. A stand-in keeps a lookup of what it stands for in a
+/// temporary folder, and a command known only to read is given nowhere to write: there it complains
+/// on its error output, in the words of a refusal, of a command that then ends well. So a command
+/// known only to read is looked for here first (`git status` runs the tool itself); every other
+/// command runs the stand-in, which gives a compiler the settings it needs.
+pub const DEVELOPER_TOOLS: &str = "/Library/Developer/CommandLineTools/usr/bin";
 
 const COMMAND: &str = "command";
 const WRITE_PROJECT: &str = "write_project";
@@ -70,9 +87,9 @@ pub fn run_command_tool() -> ToolSpec {
                 "command": {
                     "type": "array", "minItems": 1, "maxItems": COMMAND_WORDS_MAX,
                     "items": { "type": "string", "maxLength": COMMAND_WORD_MAX },
-                    "description": "The program, by its name (a tool of the system's own) or by its \
-                                    path inside the project's folder, then each of its arguments as \
-                                    its own word."
+                    "description": "The program, by its name (a tool of the system's own, or one \
+                                    installed in /usr/local/bin) or by its path inside the project's \
+                                    folder, then each of its arguments as its own word."
                 },
                 "write_project": {
                     "type": "boolean",
@@ -163,8 +180,8 @@ pub struct PlannedCommand {
 
 /// What `call` would run in the project's folder `root`. Refused, each in a line the model can act
 /// on: a command that is no list of words, a word holding a NUL, a program that is not among the
-/// system's own tools nor a file inside the project's folder, and a call that asks for the network,
-/// which no command is given yet.
+/// system's own tools, in `/usr/local/bin` nor a file inside the project's folder, and a call that
+/// asks for the network, which no command is given yet.
 pub fn plan_command(root: &Path, call: &ToolCall) -> Result<PlannedCommand, ToolError> {
     ToolSet::new(command_tools()).check(call)?;
     let words: Vec<&str> = call.args[COMMAND]
@@ -190,6 +207,7 @@ pub fn plan_command(root: &Path, call: &ToolCall) -> Result<PlannedCommand, Tool
             ),
         });
     }
+    let read_only = read_only_command(call);
     let file = if program.contains('/') {
         let at = confined(root, program, RUN_COMMAND).map_err(|e| match e {
             ToolError::BadArguments { why, .. } => {
@@ -205,24 +223,38 @@ pub fn plan_command(root: &Path, call: &ToolCall) -> Result<PlannedCommand, Tool
         }
         at.file
     } else {
-        PROGRAM_FOLDERS
-            .iter()
-            .map(|folder| Path::new(folder).join(program))
-            .find(|file| file.is_file())
-            .ok_or_else(|| {
-                bad(format!(
-                    "there is no program named {program} among the system's own tools; name one \
-                     of those, or a program by its path inside the project's folder"
-                ))
-            })?
+        // A command known only to read runs the developer tool itself, not its stand-in.
+        let first = read_only.then_some(DEVELOPER_TOOLS);
+        program_in(
+            program,
+            first.into_iter().chain(PROGRAM_FOLDERS.iter().copied()),
+        )
+        .ok_or_else(|| {
+            bad(format!(
+                "there is no program named {program} among the system's own tools or in \
+                 /usr/local/bin; name one of those, or a program by its path inside the project's \
+                 folder"
+            ))
+        })?
     };
     Ok(PlannedCommand {
         program: file,
         args: rest.iter().map(|w| w.to_string()).collect(),
         shown: shown(&words),
-        read_only: read_only_command(call),
+        read_only,
         writes_project: call.args[WRITE_PROJECT].as_bool() == Some(true),
     })
+}
+
+/// The file of the program named `name` in the first of `folders` that holds one.
+pub(crate) fn program_in<'a>(
+    name: &str,
+    folders: impl IntoIterator<Item = &'a str>,
+) -> Option<PathBuf> {
+    folders
+        .into_iter()
+        .map(|folder| Path::new(folder).join(name))
+        .find(|file| file.is_file())
 }
 
 /// A command as the person reads it: its words in a line, a word with anything but plain characters

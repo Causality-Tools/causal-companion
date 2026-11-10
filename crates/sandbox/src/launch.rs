@@ -55,6 +55,11 @@ const NOT_EXECUTED_CODE: u8 = 127;
 const INSIDE: &str = "inside its folder";
 const OUTSIDE: &str = "outside its folder";
 
+/// The folders a child's tools are looked for in, in this order, as its `PATH`: the system's own, then
+/// `/usr/local/bin`, where an official package (Node.js) puts the tools the person installed. The
+/// system's come first, so nothing there stands in for one of them. Every profile already reads `/usr`.
+pub const TOOL_FOLDERS: &[&str] = &["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin"];
+
 /// How long a child is given, and how much it may write to its output and error output together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -80,6 +85,9 @@ pub enum Refusal {
     Time(Duration),
     /// It wrote more than its output cap and was stopped.
     Output(usize),
+    /// Whoever ran it stopped it before it ended ([`Sandbox::run_until`]), as a run that is stopped
+    /// stops its command.
+    Stopped,
     /// The system ended it with its own signal, as the sandbox ends a child whose policy
     /// [ends it on the network](Policy::ends_on_network) the moment it reaches for one (S042). No limit of
     /// the launcher's stopped it; the launcher cannot tell the sandbox's signal from the same signal sent by
@@ -100,6 +108,7 @@ impl Refusal {
                 secs => format!("stopped at its limit of {secs} seconds"),
             },
             Self::Output(cap) => format!("stopped at its limit of {cap} bytes of output"),
+            Self::Stopped => "stopped when the app stopped waiting for it".into(),
             Self::Ended => {
                 "was ended by the system, as the sandbox ends it when it reaches for the network"
                     .into()
@@ -108,9 +117,12 @@ impl Refusal {
     }
 
     /// Whether the refusal is the child's own report, read from its error output, rather than what the
-    /// launcher saw itself: one of its limits, or the system's ending the child.
+    /// launcher saw itself: one of its limits, its being stopped, or the system's ending the child.
     pub fn reported_by_child(&self) -> bool {
-        !matches!(self, Self::Time(_) | Self::Output(_) | Self::Ended)
+        !matches!(
+            self,
+            Self::Time(_) | Self::Output(_) | Self::Stopped | Self::Ended
+        )
     }
 }
 
@@ -205,6 +217,13 @@ struct Supervised {
     stopped: Option<Refusal>,
 }
 
+/// How a child is held: inside the sandbox or, a worker where the sandbox is off, as a plain child; and
+/// the switch that stops it once set.
+struct Held<'a> {
+    confine: bool,
+    stop: &'a AtomicBool,
+}
+
 /// Where the trampoline is, the folders no child may read, and who is told each refusal.
 pub struct Sandbox {
     trampoline: Launch,
@@ -266,12 +285,38 @@ impl Sandbox {
         scratch: &Path,
         limits: Limits,
     ) -> Result<Ran, LaunchError> {
+        self.run_until(
+            policy,
+            program,
+            args,
+            scratch,
+            limits,
+            &AtomicBool::new(false),
+        )
+    }
+
+    /// [`Sandbox::run`], stopped as at a limit once `stop` is set: the child and everything it started
+    /// are ended, and what it wrote until then comes back with [`Refusal::Stopped`]. For a child run on
+    /// a thread of its own for someone who may stop waiting for it (S071's commands).
+    pub fn run_until(
+        &self,
+        policy: &Policy,
+        program: &Path,
+        args: &[OsString],
+        scratch: &Path,
+        limits: Limits,
+        stop: &AtomicBool,
+    ) -> Result<Ran, LaunchError> {
         let unconfined = match self.self_check() {
             Ok(()) => None,
             Err(why) if policy.needs_sandbox() => return Err(LaunchError::Off(why)),
             Err(why) => Some(why),
         };
-        let mut ran = self.launch(policy, program, args, scratch, limits, unconfined.is_none())?;
+        let how = Held {
+            confine: unconfined.is_none(),
+            stop,
+        };
+        let mut ran = self.launch(policy, program, args, scratch, limits, how)?;
         ran.unconfined = unconfined;
         if let Some(sink) = &self.sink {
             let program = program.display().to_string();
@@ -293,7 +338,7 @@ impl Sandbox {
         args: &[OsString],
         scratch: &Path,
         limits: Limits,
-        confine: bool,
+        Held { confine, stop }: Held<'_>,
     ) -> Result<Ran, LaunchError> {
         if policy.has_scratch() {
             std::fs::create_dir_all(scratch).map_err(|e| {
@@ -320,7 +365,7 @@ impl Sandbox {
         // Nothing of the app's own environment reaches the child: only a plain path, and its scratch
         // folder as its home and temporary folder.
         c.env_clear()
-            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("PATH", TOOL_FOLDERS.join(":"))
             .env("LANG", "en_US.UTF-8");
         if policy.has_scratch() {
             c.env("HOME", &scratch).env("TMPDIR", &scratch);
@@ -353,7 +398,7 @@ impl Sandbox {
             stdout,
             stderr,
             stopped,
-        } = supervise(c, limits, confine)
+        } = supervise(c, limits, confine, stop)
             .map_err(|e| LaunchError::NotStarted(format!("{}: {e}", started.display())))?;
         let said = String::from_utf8_lossy(&stderr);
         // Only the trampoline's own line, first and with its own code: a child that ran wrote after it.
@@ -413,7 +458,10 @@ impl Sandbox {
                 time: Duration::from_secs(10),
                 output: 64 * 1024,
             },
-            true,
+            Held {
+                confine: true,
+                stop: &AtomicBool::new(false),
+            },
         );
         let _ = std::fs::remove_dir_all(&root);
         let ran = match ran {
@@ -436,10 +484,15 @@ impl Sandbox {
     }
 }
 
-/// Runs `c` with its output piped, stopping it (and everything it started) at its time limit or once its
-/// output passes the cap. A `confined` child is the trampoline, whose input is held for the run: at its end
-/// the trampoline's sweeper is told there what to end.
-fn supervise(mut c: Command, limits: Limits, confined: bool) -> std::io::Result<Supervised> {
+/// Runs `c` with its output piped, stopping it (and everything it started) at its time limit, once its
+/// output passes the cap, or once `stop` is set. A `confined` child is the trampoline, whose input is held
+/// for the run: at its end the trampoline's sweeper is told there what to end.
+fn supervise(
+    mut c: Command,
+    limits: Limits,
+    confined: bool,
+    stop: &AtomicBool,
+) -> std::io::Result<Supervised> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -491,6 +544,8 @@ fn supervise(mut c: Command, limits: Limits, confined: bool) -> std::io::Result<
             stopped = Some(Refusal::Output(limits.output));
         } else if started.elapsed() >= limits.time {
             stopped = Some(Refusal::Time(limits.time));
+        } else if stop.load(Ordering::SeqCst) {
+            stopped = Some(Refusal::Stopped);
         }
         if stopped.is_some() {
             // The sweeper ends everything in its sandbox, the child too; then its group is ended, while the

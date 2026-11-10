@@ -117,12 +117,16 @@ fn a_command_is_a_list_of_words_whose_program_is_the_systems_or_the_projects() {
     std::fs::write(root.join("scripts/check.sh"), "#!/bin/sh\necho ok\n").expect("script");
 
     let planned = plan_command(root, &command(&["ls", "-la", "my notes"])).expect("planned");
-    // Found in the first of the system's folders that holds it.
+    // Found in the first of the system's folders that holds it; /usr/local/bin comes after them all.
     let systems = |program: &Path, name: &str| {
-        PROGRAM_FOLDERS
+        PROGRAM_FOLDERS[..4]
             .iter()
             .any(|folder| program == Path::new(folder).join(name))
     };
+    assert_eq!(
+        PROGRAM_FOLDERS,
+        ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin"]
+    );
     assert!(systems(&planned.program, "ls"), "{:?}", planned.program);
     assert_eq!(planned.args, ["-la", "my notes"]);
     assert_eq!(planned.shown, "ls -la 'my notes'");
@@ -176,7 +180,8 @@ fn a_command_is_a_list_of_words_whose_program_is_the_systems_or_the_projects() {
         (
             json!({"command": ["no-such-program-here"]}),
             "run_command: there is no program named no-such-program-here among the system's own \
-             tools; name one of those, or a program by its path inside the project's folder.",
+             tools or in /usr/local/bin; name one of those, or a program by its path inside the \
+             project's folder.",
         ),
         (
             json!({"command": ["/bin/ls"]}),
@@ -194,8 +199,9 @@ fn a_command_is_a_list_of_words_whose_program_is_the_systems_or_the_projects() {
         ),
         (
             json!({"command": ["scripts"]}),
-            "run_command: there is no program named scripts among the system's own tools; name \
-             one of those, or a program by its path inside the project's folder.",
+            "run_command: there is no program named scripts among the system's own tools or in \
+             /usr/local/bin; name one of those, or a program by its path inside the project's \
+             folder.",
         ),
         (
             json!({"command": ["scripts/"]}),
@@ -204,6 +210,57 @@ fn a_command_is_a_list_of_words_whose_program_is_the_systems_or_the_projects() {
     ] {
         let e = plan_command(root, &call(args.clone())).expect_err("refused");
         assert_eq!(why(e), told, "{args}");
+    }
+}
+
+/// A program named without a path is the one in the first folder that holds it, so the system's own
+/// comes before one of the same name the person installed; and a command known only to read is looked
+/// for among the developer tools first, so `git status` runs the tool itself and not the system's
+/// stand-in for it, which the policy that writes nothing leaves nowhere to keep its lookup.
+#[test]
+fn a_program_is_found_in_the_first_folder_that_holds_it_and_a_read_only_one_among_the_tools_first()
+{
+    let t = TempDir::new("command-folders").expect("a temp folder");
+    let at = |folder: &str| t.path().join(folder).display().to_string();
+    for (folder, name) in [
+        ("system", "git"),
+        ("system", "ls"),
+        ("local", "git"),
+        ("local", "node"),
+        ("tools", "git"),
+    ] {
+        std::fs::create_dir_all(t.path().join(folder)).expect("folder");
+        std::fs::write(t.path().join(folder).join(name), "").expect("program");
+    }
+    std::fs::create_dir_all(t.path().join("local/make")).expect("a folder, no program");
+    let (system, local, tools) = (at("system"), at("local"), at("tools"));
+    let found = |name: &str, folders: &[&str]| program_in(name, folders.iter().copied());
+    let file = |folder: &str, name: &str| Some(Path::new(folder).join(name));
+    assert_eq!(found("git", &[&system, &local]), file(&system, "git"));
+    assert_eq!(found("node", &[&system, &local]), file(&local, "node"));
+    assert_eq!(
+        found("git", &[&tools, &system, &local]),
+        file(&tools, "git")
+    );
+    assert_eq!(found("ls", &[&tools, &system, &local]), file(&system, "ls"));
+    assert_eq!(
+        found("make", &[&system, &local]),
+        None,
+        "a folder is no program"
+    );
+    assert_eq!(found("cargo", &[&system, &local]), None);
+
+    // On this computer: a known read-only git is the developer tools' own where they are installed,
+    // and any other git command the system's stand-in.
+    let read = plan_command(t.path(), &command(&["git", "status"])).expect("planned");
+    let other = plan_command(t.path(), &command(&["git", "commit", "-m", "x"])).expect("planned");
+    assert!(read.read_only && !other.read_only);
+    if cfg!(target_os = "macos") {
+        assert_eq!(other.program, Path::new("/usr/bin/git"));
+        match Path::new(DEVELOPER_TOOLS).join("git").is_file() {
+            true => assert_eq!(read.program, Path::new(DEVELOPER_TOOLS).join("git")),
+            false => assert_eq!(read.program, Path::new("/usr/bin/git")),
+        }
     }
 }
 

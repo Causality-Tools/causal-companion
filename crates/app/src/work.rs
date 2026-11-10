@@ -3845,11 +3845,12 @@ impl AppPerformer {
 
     /// One command (S071), run in the Working Folder inside the sandbox: under the read-only policy
     /// when it is a command known only to read, else under the project command policy, on the yes
-    /// [`Performer::tool`] checked. What it wrote comes back capped, with its exit code.
-    fn run_command(&self, call: &ToolCall) -> std::result::Result<ToolResult, Failure> {
+    /// [`Performer::tool`] checked. What it wrote comes back capped, with its exit code. It runs on
+    /// a thread of its own while this waits, and is stopped when the run is.
+    async fn run_command(&self, call: &ToolCall) -> std::result::Result<ToolResult, Failure> {
         let (planned, root) = self.planned_command(call)?;
         match &self.commands {
-            Some(commands) => commands.run(call.id, &planned, &root),
+            Some(commands) => commands.run(call.id, &planned, &root).await,
             None => Err(corrected(cc_tools::ToolError::UnknownTool {
                 name: call.name.clone(),
             })),
@@ -4350,7 +4351,7 @@ impl Performer for AppPerformer {
             self.write_file(&call, write.map(|(planned, _)| planned))
         } else if call.name == cc_tools::RUN_COMMAND {
             // A command runs in the Working Folder, inside the sandbox (S071).
-            self.run_command(&call)
+            self.run_command(&call).await
         } else if call.name == cc_tools::WEB_SEARCH {
             // A web search goes out through the gateway, never over the store (S079).
             self.web_search(&call).await
@@ -4393,7 +4394,8 @@ impl Performer for AppPerformer {
             request.receiver = web.receiver();
         }
         // A write that would overwrite or delete a file of the person's is asked as class (c), in the
-        // dialog, which says so (S070): the tool's class is only ever raised.
+        // dialog, which says so (S070): an ask only ever raises a call above its tool's class. The one
+        // call read below it, a command known only to read, is class (a) and never asked (S071).
         if request.tool == cc_tools::WRITE_FILE {
             let call = ToolCall {
                 id: request.id,

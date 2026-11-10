@@ -11,7 +11,7 @@ mod worker;
 
 pub use confine::{confine_model_worker, model_worker_profile};
 pub use launch::{
-    LaunchError, Limits, MODE, Ran, Refusal, Refused, Sandbox, Sink, sandboxed,
+    LaunchError, Limits, MODE, Ran, Refusal, Refused, Sandbox, Sink, TOOL_FOLDERS, sandboxed,
     serve_sandboxed_if_asked,
 };
 pub use policy::{Policy, profile};

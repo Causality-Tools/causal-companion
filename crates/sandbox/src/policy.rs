@@ -349,15 +349,17 @@ pub fn profile(policy: &Policy, program: &Path, scratch: &Path, never_read: &[Pa
             quoted(write)
         ));
     }
-    // The folders above each one granted may be looked at, so their paths resolve, but not listed or read.
+    // The folders above each one granted, the system's among them, may be looked at, so their paths
+    // resolve, but not listed or read: a developer tool finds its own folder by resolving its path
+    // (`python3` ends at once where `/Library/Developer` cannot be looked at).
     let mut above: Vec<&Path> = reads
         .iter()
         .chain(&writes)
         .map(PathBuf::as_path)
         .chain([program])
+        .chain(SYSTEM_READS.iter().map(Path::new))
         .flat_map(|p| p.ancestors().skip(1))
         .collect();
-
     above.sort();
     above.dedup();
     for a in above {

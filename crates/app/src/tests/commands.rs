@@ -171,6 +171,201 @@ fn a_command_runs_under_the_read_only_or_the_project_command_policy_with_no_netw
     // The network cannot be asked for: such a call has no plan, so nothing runs.
     let asked = command(2, json!({"command": ["ls"], "network": true}));
     assert!(cc_tools::plan_command(&project, &asked).is_err());
+    // A program is looked for where the child that runs it looks for the tools it starts.
+    assert_eq!(cc_tools::PROGRAM_FOLDERS, cc_sandbox::TOOL_FOLDERS);
+}
+
+/// Where the Command Line Tools keep the developer tools; false on a Mac without them, where the
+/// tests that run one have nothing to run.
+#[cfg(target_os = "macos")]
+fn developer_tools() -> bool {
+    let tools = std::path::Path::new(cc_tools::DEVELOPER_TOOLS);
+    tools.join("git").is_file() && tools.join("python3").is_file()
+}
+
+/// The developer tools run as commands. The four git commands known only to read run unasked, end
+/// well, write nothing to their error output and leave no note: the tool itself runs, not the
+/// system's stand-in for it, whose complaint under the policy that writes nothing would read as a
+/// refusal. A project's tests run on a yes, through the stand-in, not approved to write the folder.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "current_thread")]
+async fn git_known_only_to_read_ends_well_unasked_and_a_projects_tests_run_on_a_yes() {
+    if !developer_tools() {
+        println!("no Command Line Tools here: nothing to run");
+        return;
+    }
+    let t = TempDir::new("app-commands-tools").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    let p = performer(&app, &project);
+
+    // A repository with one commit, made by commands the person allowed to write the folder.
+    let setting = ["git", "-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+    let who = ["-c", "user.name=A", "-c", "user.email=a@example.invalid"];
+    for (id, words) in [
+        &["init"][..],
+        &["add", "theirs.md"],
+        &["commit", "-m", "first"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let words = [&setting[..], &who[..], words].concat();
+        let call = command(
+            10 + id as u32,
+            json!({"command": words, "write_project": true}),
+        );
+        assert!(!cc_tools::read_only_command(&call), "{words:?}");
+        let out = run(&p, &call, Some(&yes_to(&app, &call)))
+            .await
+            .expect("ran");
+        assert!(
+            out.text.contains(" ended with exit code 0."),
+            "{}",
+            out.text
+        );
+    }
+    std::fs::write(folder.join("theirs.md"), format!("{THEIRS}Lit at dusk.\n")).expect("changed");
+
+    for (id, (words, shows)) in [
+        (&["git", "status"][..], "modified:   theirs.md"),
+        (&["git", "diff"], "+Lit at dusk."),
+        (&["git", "log", "--oneline"], "first"),
+        (&["git", "show", "--stat"], "theirs.md | 2 ++"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let call = command(20 + id as u32, json!({"command": words}));
+        let out = run(&p, &call, None).await.expect("ran unasked");
+        let shown = words.join(" ");
+        assert!(
+            out.text
+                .starts_with(&format!("`{shown}` ended with exit code 0.\nOutput (")),
+            "{}",
+            out.text
+        );
+        assert!(out.text.contains(shows), "{}", out.text);
+        assert!(!out.text.contains("Error output"), "{}", out.text);
+        assert!(!out.text.contains("sandbox refused"), "{}", out.text);
+        assert_eq!(p.noted(call.id), None, "{shown} ended well");
+    }
+
+    // The project's own tests, as its README would name them.
+    std::fs::write(
+        folder.join("tally.py"),
+        "def tally(text):\n    return len(text.split())\n",
+    )
+    .expect("code");
+    std::fs::write(
+        folder.join("test_tally.py"),
+        "import unittest\nfrom tally import tally\n\n\nclass TallyTest(unittest.TestCase):\n    \
+         def test_two(self):\n        self.assertEqual(tally('the lamp'), 2)\n",
+    )
+    .expect("test");
+    let tests = command(30, json!({"command": ["python3", "-m", "unittest"]}));
+    let refused = run(&p, &tests, None).await.expect_err("it asks");
+    assert_eq!(refused.problem, "approvals/check-failed");
+    let out = run(&p, &tests, Some(&yes_to(&app, &tests)))
+        .await
+        .expect("ran");
+    assert!(
+        out.text
+            .starts_with("`python3 -m unittest` ended with exit code 0.\n"),
+        "{}",
+        out.text
+    );
+    assert!(
+        out.text.contains("Ran 1 test") && out.text.contains("\nOK"),
+        "{}",
+        out.text
+    );
+    assert_eq!(p.noted(tests.id), None);
+    assert!(
+        !folder.join("__pycache__").exists(),
+        "the folder is not written"
+    );
+}
+
+/// A run that is stopped stops its command: the call that waits on it is dropped, and the command
+/// and what it started are ended there, long before its limit. A command known only to read, which
+/// runs unasked, is given a shorter time than one the person allowed.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "current_thread")]
+async fn a_stopped_run_stops_its_command_and_an_unasked_command_is_given_less_time() {
+    let t = TempDir::new("app-commands-stopped").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    let mut p = performer(&app, &project);
+    // Given two minutes here, so a command this test failed to stop would not run on for five.
+    let given = Duration::from_secs(120);
+    if let Some(commands) = p.commands.as_mut() {
+        commands.limits.time = given;
+    }
+
+    // A command that never ends by itself, writing a line every tenth of a second.
+    let ticks = folder.join("ticks.md");
+    let ticking = command(
+        1,
+        json!({
+            "command": ["sh", "-c", "while :; do echo tick >> ticks.md; sleep 0.1; done"],
+            "write_project": true,
+        }),
+    );
+    let yes = yes_to(&app, &ticking);
+    let cancel = cc_host::Cancel::new();
+    // The run is stopped once the command has begun, or after twenty seconds if it never does.
+    let stops = {
+        let (cancel, ticks) = (cancel.clone(), ticks.clone());
+        std::thread::spawn(move || {
+            let waited = std::time::Instant::now();
+            while !ticks.exists() && waited.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            cancel.cancel();
+        })
+    };
+    let stopped = cancel.until(run(&p, &ticking, Some(&yes))).await;
+    stops.join().expect("joined");
+    assert!(
+        stopped.is_none(),
+        "the run was stopped while its command ran"
+    );
+    assert!(ticks.exists(), "the command had begun");
+    // It was ended: what it wrote stops growing, long before the time it was given.
+    let size = || std::fs::metadata(&ticks).map(|m| m.len()).unwrap_or(0);
+    let waited = std::time::Instant::now();
+    let mut last = size();
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let now = size();
+        if now == last {
+            break;
+        }
+        last = now;
+        assert!(
+            waited.elapsed() < Duration::from_secs(20),
+            "the command ran on"
+        );
+    }
+    assert_eq!(p.noted(ticking.id), None, "nobody waits for its note");
+
+    // Unasked, a command is given a minute; allowed, what the app gives a command.
+    let commands = p.commands.as_ref().expect("offered");
+    let planned =
+        |args: Value| cc_tools::plan_command(&folder, &command(2, args)).expect("planned");
+    let unasked = Duration::from_secs(cc_tools::READ_ONLY_SECONDS);
+    assert!(unasked < given && unasked < Duration::from_secs(cc_tools::COMMAND_SECONDS));
+    assert_eq!(
+        commands
+            .limits_of(&planned(json!({"command": ["tail", "-f", "theirs.md"]})))
+            .time,
+        unasked
+    );
+    assert_eq!(
+        commands
+            .limits_of(&planned(json!({"command": ["sh", "check.sh"]})))
+            .time,
+        given
+    );
 }
 
 /// A known read-only command runs with no approval, in the project's folder; any other command is
@@ -361,7 +556,7 @@ async fn a_command_that_cannot_run_says_why_and_is_never_asked_about() {
     for (args, why) in [
         (
             json!({"command": ["no-such-program-here"]}),
-            "run_command: there is no program named no-such-program-here among the system's own tools; name one of those, or a program by its path inside the project's folder",
+            "run_command: there is no program named no-such-program-here among the system's own tools or in /usr/local/bin; name one of those, or a program by its path inside the project's folder",
         ),
         (
             json!({"command": ["ls"], "network": true}),

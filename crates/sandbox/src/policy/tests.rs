@@ -197,6 +197,19 @@ fn the_folders_above_a_granted_one_are_looked_at_never_listed() {
         "{p}"
     );
     assert!(!p.contains(r#"(allow file-read* (subpath "/h"))"#), "{p}");
+    // The folders above the system's own too: a developer tool resolves its own path through them.
+    for above in ["/Library", "/Library/Developer", "/private/var"] {
+        assert!(
+            p.contains(&format!(
+                r#"(allow file-read-metadata (literal "{above}"))"#
+            )),
+            "{above}: {p}"
+        );
+        assert!(
+            !p.contains(&format!(r#"(subpath "{above}")"#)),
+            "{above}: {p}"
+        );
+    }
 }
 
 #[test]

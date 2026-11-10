@@ -592,6 +592,8 @@ fn a_child_gets_none_of_the_apps_environment() {
         ]
     );
     assert!(text(&ran.stdout).contains("HTTP_PROXY=http://127.0.0.1:4711\n"));
+    // Its tools are looked for in the system's folders, then where an official package puts the person's.
+    assert!(text(&ran.stdout).contains("PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin\n"));
 }
 
 #[cfg(target_os = "macos")]
@@ -1073,4 +1075,145 @@ fn the_time_a_process_has_run_is_read_as_ps_gives_it() {
     assert_eq!(seconds("01:02:03"), Some(3723));
     assert_eq!(seconds("2-01:00:00"), Some(2 * 86_400 + 3600));
     assert_eq!(seconds("soon"), None);
+}
+
+/// Where the Command Line Tools keep the developer tools the system's stand-ins in `/usr/bin` start;
+/// none on a Mac without them, where the tests that run one have nothing to run.
+#[cfg(target_os = "macos")]
+fn developer_tools() -> Option<PathBuf> {
+    let tools = PathBuf::from("/Library/Developer/CommandLineTools/usr/bin");
+    (tools.join("git").is_file() && tools.join("python3").is_file()).then_some(tools)
+}
+
+/// S071: the developer tools run under a command's policies. `git` and `python3` in `/usr/bin` are the
+/// system's stand-ins, which start the tool in the Command Line Tools' folder: under the project command
+/// policy the stand-in runs, `python3` finding its own folder by looking at the folders above it; under
+/// the read-only policy, which gives it nowhere to keep its lookup, the tool itself runs, and no line it
+/// writes is taken for a refusal.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_developer_tools_run_under_a_commands_policies() {
+    let Some(tools) = developer_tools() else {
+        println!("no Command Line Tools here: nothing to run");
+        return;
+    };
+    let f = Fixture::new();
+    let sandbox = f.sandbox();
+    let read_only = Policy::ReadOnlyCommand {
+        project: f.at("project"),
+    };
+    let command = |writes_project| Policy::ProjectCommand {
+        project: f.at("project"),
+        writes_project,
+        proxy: None,
+    };
+    let run = |policy: &Policy, program: &Path, a: &[&str]| {
+        let a: Vec<OsString> = a.iter().map(OsString::from).collect();
+        sandbox
+            .run(policy, program, &a, &f.scratch(), QUICK)
+            .expect("ran")
+    };
+    // The stand-in, allowed to write the project folder, makes a repository with one commit.
+    let git = Path::new("/usr/bin/git");
+    let quiet = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+    let who = ["-c", "user.name=A", "-c", "user.email=a@example.invalid"];
+    for words in [
+        &["init"][..],
+        &["add", "doc.txt"],
+        &["commit", "-m", "first"],
+    ] {
+        let ran = run(&command(true), git, &[&quiet[..], &who[..], words].concat());
+        assert_eq!(ran.code, Some(0), "{words:?}: {}", text(&ran.stderr));
+        assert_eq!(ran.refusals, [], "{words:?}");
+    }
+    // The tool itself, under the policy that writes nothing: it ends well, says nothing on its error
+    // output and is refused nothing.
+    for (words, shows) in [
+        (&["status"][..], "nothing to commit"),
+        (&["diff"], ""),
+        (&["log", "--oneline"], "first"),
+        (&["show", "--stat"], "doc.txt"),
+    ] {
+        let ran = run(&read_only, &tools.join("git"), words);
+        assert_eq!(
+            (ran.code, text(&ran.stderr).as_str(), &ran.refusals[..]),
+            (Some(0), "", &[][..]),
+            "{words:?}"
+        );
+        assert!(said(&ran.stdout).contains(shows), "{words:?}");
+    }
+    // A test run, as a project's own tests are: the stand-in starts the tools' `python3`, not approved to
+    // write the project folder.
+    std::fs::write(
+        f.at("project/tally.py"),
+        "def tally(text):\n    return len(text.split())\n",
+    )
+    .expect("code");
+    std::fs::write(
+        f.at("project/test_tally.py"),
+        "import unittest\nfrom tally import tally\n\n\n\
+         class TallyTest(unittest.TestCase):\n    def test_two(self):\n        \
+         self.assertEqual(tally('the lamp'), 2)\n",
+    )
+    .expect("test");
+    let ran = run(
+        &command(false),
+        Path::new("/usr/bin/python3"),
+        &["-m", "unittest"],
+    );
+    let wrote = text(&ran.stderr);
+    assert_eq!(ran.code, Some(0), "{wrote}");
+    assert!(
+        wrote.contains("Ran 1 test") && wrote.contains("OK"),
+        "{wrote}"
+    );
+    assert_eq!(ran.refusals, []);
+}
+
+/// A child whose stop is set is ended there, with everything it started, long before its limit; what it
+/// wrote until then comes back, and the sink is told it was stopped, as a fact.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_child_is_stopped_once_its_stop_is_set() {
+    let f = Fixture::new();
+    let sandbox = f.sandbox();
+    let stop = AtomicBool::new(false);
+    let started = Instant::now();
+    let ran = std::thread::scope(|s| {
+        let running = s.spawn(|| {
+            sandbox.run_until(
+                &f.policies(None)[3],
+                Path::new("/bin/sh"),
+                &args(&[&"-c", &"echo begun; /bin/sleep 30 & wait"]),
+                &f.scratch(),
+                Limits {
+                    time: Duration::from_secs(60),
+                    output: 4096,
+                },
+                &stop,
+            )
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        stop.store(true, Ordering::SeqCst);
+        running.join().expect("joined").expect("ran")
+    });
+    assert!(started.elapsed() < Duration::from_secs(20), "stopped late");
+    assert_eq!(ran.code, None);
+    assert_eq!(ran.refusals, [Refusal::Stopped]);
+    assert!(said(&ran.stdout).contains("begun"), "{:?}", ran.stdout);
+    assert_eq!(
+        f.seen.lock().expect("seen")[0].words(),
+        "The project command /bin/sh stopped when the app stopped waiting for it."
+    );
+    // A run nobody stops is not: the switch is read, never set, by the launcher.
+    let ran = sandbox
+        .run(
+            &f.policies(None)[3],
+            Path::new("/usr/bin/true"),
+            &[],
+            &f.scratch(),
+            QUICK,
+        )
+        .expect("ran");
+    assert_eq!((ran.code, ran.refusals), (Some(0), vec![]));
 }

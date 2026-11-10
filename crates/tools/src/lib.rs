@@ -22,9 +22,9 @@ pub use read::{
 
 pub use command::{
     COMMAND_OUTPUT_BYTES, COMMAND_SECONDS, COMMAND_WORD_MAX, COMMAND_WORDS_MAX, CommandRan,
-    OUTPUT_LINE_MAX, OUTPUT_LINES, PROGRAM_FOLDERS, PlannedCommand, RUN_COMMAND, TAIL_LINES,
-    cap_output, command_tools, plan_command, read_only_command, read_only_commands,
-    run_command_tool,
+    DEVELOPER_TOOLS, OUTPUT_LINE_MAX, OUTPUT_LINES, PROGRAM_FOLDERS, PlannedCommand,
+    READ_ONLY_SECONDS, RUN_COMMAND, TAIL_LINES, cap_output, command_tools, plan_command,
+    read_only_command, read_only_commands, run_command_tool,
 };
 
 pub use files::{
