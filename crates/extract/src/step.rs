@@ -759,27 +759,38 @@ fn already_done(
         .is_empty())
 }
 
-/// How many parts of one document are not yet read as the project is read in `passes` (S047): none
-/// for a document every part of which is done, so reading it again would ask no model.
-pub fn unread_parts(
+/// What reading one document as the project is read in `passes` would still ask a model (S047):
+/// nothing once every part of it is done; a part no map has tried; or only parts tried before that
+/// failed, with why each did.
+pub fn parts_owed(
     store: &ProjectStore,
     doc_id: &str,
     ontology: &Ontology,
     passes: Passes,
-) -> Result<usize, ExtractError> {
+) -> Result<crate::Owed, ExtractError> {
     store.migrate(MIGRATIONS)?;
     let Some(parsed) = cc_ingest::parsed(store, doc_id)? else {
-        return Ok(0);
+        return Ok(crate::Owed::Nothing);
     };
     let version = version_of(ontology, passes);
     let chunks = cc_ingest::chunks(store, doc_id)?;
-    let mut unread = 0;
+    let mut failed = Vec::new();
     for p in parts_of(&parsed.text, &chunks, passes) {
-        if !already_done(store, doc_id, &text_hash(&p.text), &version)? {
-            unread += 1;
+        let rows = store.db().rows(
+            "SELECT outcome, problem FROM extract_part WHERE doc_id = ? AND text_hash = ? AND version = ?",
+            &[doc_id.into(), text_hash(&p.text).into(), version.as_str().into()],
+        )?;
+        match rows.first() {
+            None => return Ok(crate::Owed::Untried),
+            Some(r) if r.text(0)? == "done" => {}
+            Some(r) => failed.push(r.opt_text(1)?.unwrap_or_default().to_string()),
         }
     }
-    Ok(unread)
+    Ok(if failed.is_empty() {
+        crate::Owed::Nothing
+    } else {
+        crate::Owed::FailedBefore(failed)
+    })
 }
 
 /// Estimates what extracting every document of the project's folders not yet extracted would take, as

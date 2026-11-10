@@ -707,10 +707,13 @@ impl App {
     }
 
     /// [`App::extract_until`] for a map the app starts on its own (S047), held to the project's budget
-    /// in tokens a month: once what such maps spent this month reaches it, a document with anything
-    /// left to read or summarise is not started and waits, named in `waiting`, and no folder is
-    /// summarised and no events joined. A document being read as the budget is reached is finished,
-    /// summary and all. A reply taken from the response cache costs nothing.
+    /// in tokens a month: once what such maps spent this month reaches it, the chat model is asked
+    /// nothing more (the System One gate on new chunks is no part of the budget).
+    /// A document with a part or a summary no map has yet tried is not started and waits, named in
+    /// `waiting`; one with only what a map tried before and could not do is left as it is, not
+    /// waiting, as mapping it now may fail the same way; and no folder is summarised and no events
+    /// are joined, whether or not a document waits. A document being read as the budget is reached is
+    /// finished, summary and all. A reply taken from the response cache costs nothing.
     pub async fn extract_on_its_own(
         &self,
         project: &ProjectEntry,
@@ -752,14 +755,17 @@ impl App {
         let ontology = crate::modules::ontology_of(&store)?;
         let month = crate::budget::month_now();
         let own = started == cc_extract::Started::OnItsOwn;
-        // What a call that was made read and wrote goes on the month's count (S047); a reply from the
-        // response cache cost nothing.
-        let count = |usage: &cc_models::Usage| -> std::result::Result<(), Entry> {
-            if usage.cached {
-                return Ok(());
+        // What a call that was made read and wrote goes on the month's count (S047).
+        let count = |usage: &cc_models::Usage, chars: usize| -> std::result::Result<(), Entry> {
+            match tokens_counted(usage, chars) {
+                0 => Ok(()),
+                used => cc_extract::spend(&store, &month, started, used).map_err(|e| e.entry()),
             }
-            let used = u64::from(usage.tokens_in) + u64::from(usage.tokens_out);
-            cc_extract::spend(&store, &month, started, used).map_err(|e| e.entry())
+        };
+        // Whether a map started on its own has reached the month's budget: it then asks the chat
+        // model nothing more.
+        let past_budget = || -> Result<bool> {
+            Ok(own && cc_extract::budget_reached(&store, &month).map_err(extract_error)?)
         };
         let passes = match reads {
             Some(passes) => passes,
@@ -827,7 +833,9 @@ impl App {
                 }
                 entry
             })?;
-            count(&answer.reply.usage)?;
+            let chars =
+                system.chars().count() + user.chars().count() + answer.reply.text.chars().count();
+            count(&answer.reply.usage, chars)?;
             Ok(answer.reply.text)
         };
         // The System One gate on each chunk (S127), its line drawn from the person's labels (S021):
@@ -910,42 +918,56 @@ impl App {
                 .unwrap_or_else(|p| p.into_inner())
                 .contains_key(id)
         };
-        // Whether this document waits: only in a map started on its own, only with something left to
-        // ask a model about (`due`), and only once the month's budget is reached.
-        let waits = |doc: &cc_ingest::Document,
-                     due: &dyn Fn() -> std::result::Result<bool, cc_extract::ExtractError>|
-         -> bool {
-            let turn = || -> std::result::Result<bool, cc_extract::ExtractError> {
-                if own && due()? {
-                    if cc_extract::budget_reached(&store, &month)? {
-                        cc_extract::hold(&store, &doc.id, &month)?;
-                        return Ok(true);
+        // What becomes of a document at its turn. Only a map started on its own, with something left
+        // to ask a model about (`owed`), once the month's budget is reached, does not take it up. It
+        // then waits for what no map has tried, or a stop kept from its call: that is what the budget
+        // alone holds back, and a map the person starts ends the wait. With only what a map tried
+        // and could not do, it is left as it is, asked nothing and not called waiting.
+        let stop_words = stopped_entry().message;
+        let turn =
+            |doc: &cc_ingest::Document,
+             owed: &dyn Fn() -> std::result::Result<cc_extract::Owed, cc_extract::ExtractError>|
+             -> Turn {
+                let decide = || -> std::result::Result<Turn, cc_extract::ExtractError> {
+                    let owed = if own {
+                        owed()?
+                    } else {
+                        cc_extract::Owed::Nothing
+                    };
+                    if owed != cc_extract::Owed::Nothing {
+                        if cc_extract::budget_reached(&store, &month)? {
+                            if kept_by_the_budget(&owed, &stop_words) {
+                                cc_extract::hold(&store, &doc.id, &month)?;
+                                return Ok(Turn::Wait);
+                            }
+                            cc_extract::release(&store, &doc.id)?;
+                            return Ok(Turn::Leave);
+                        }
+                        taken
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .insert(doc.id.clone());
                     }
-                    taken
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .insert(doc.id.clone());
+                    cc_extract::release(&store, &doc.id)?;
+                    Ok(Turn::Take)
+                };
+                match decide() {
+                    Ok(Turn::Wait) => {
+                        held.lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .insert(doc.id.clone(), doc.path.clone());
+                        Turn::Wait
+                    }
+                    Ok(turn) => turn,
+                    Err(e) => {
+                        budget_failed
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .get_or_insert(e);
+                        Turn::Leave
+                    }
                 }
-                cc_extract::release(&store, &doc.id)?;
-                Ok(false)
             };
-            match turn() {
-                Ok(true) => {
-                    held.lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .insert(doc.id.clone(), doc.path.clone());
-                    true
-                }
-                Ok(false) => false,
-                Err(e) => {
-                    budget_failed
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .get_or_insert(e);
-                    true
-                }
-            }
-        };
         let budget_broke = || {
             budget_failed
                 .lock()
@@ -963,9 +985,10 @@ impl App {
                 let Some(doc) = queue.lock().unwrap_or_else(|p| p.into_inner()).pop_front() else {
                     break;
                 };
-                if waits(&doc, &|| {
-                    Ok(cc_extract::unread_parts(&store, &doc.id, &ontology, passes)? > 0)
-                }) {
+                if turn(&doc, &|| {
+                    cc_extract::parts_owed(&store, &doc.id, &ontology, passes)
+                }) != Turn::Take
+                {
                     if budget_broke() {
                         break;
                     }
@@ -1039,7 +1062,8 @@ impl App {
                         break;
                     };
                     // One the budget held back is not summarised either; one read before whose summary
-                    // is still owed waits too once the budget is reached (S047).
+                    // no map has tried waits too once the budget is reached, and one whose summary
+                    // failed before is left as it is (S047).
                     let read_now = taken
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
@@ -1047,7 +1071,8 @@ impl App {
                     if is_held(&doc.id)
                         || (own
                             && !read_now
-                            && waits(&doc, &|| Ok(cc_extract::summary_due(&store, &doc.id)?)))
+                            && turn(&doc, &|| Ok(cc_extract::summary_owed(&store, &doc.id)?))
+                                != Turn::Take)
                     {
                         if budget_broke() {
                             break;
@@ -1084,8 +1109,11 @@ impl App {
             .collect();
         waiting.sort();
         // Then each folder's summary from what is in it, bottom up (S128), once every document's is:
-        // not while the budget holds any back.
-        let folders = if !stop() && !left_by_extraction && !is_lost(0) && waiting.is_empty() {
+        // not while the budget holds any back, nor once a map started on its own has reached it,
+        // whether or not a document waits (S047). What they are kept as stays until a map with room
+        // in the budget, or one the person starts, writes them again.
+        let held_back = !waiting.is_empty() || past_budget()?;
+        let folders = if !stop() && !left_by_extraction && !is_lost(0) && !held_back {
             let call = async |system: &str, user: &str, schema: &Value| {
                 call_on(0, system, user, schema).await
             };
@@ -1098,7 +1126,6 @@ impl App {
             None
         };
         let mut summarised = SummaryReport::default();
-        let stop_words = stopped_entry().message;
         for (doc, summary) in summaries_done
             .into_inner()
             .unwrap_or_else(|p| p.into_inner())
@@ -1139,7 +1166,6 @@ impl App {
         // Finished in any order; the Codex's extraction pages are written in the documents' order.
         rows.sort_by(|a, b| a.path.cmp(&b.path));
         // A part a stop kept from its model call is not a failure: it is tried next time.
-        let stop_words = stopped_entry().message;
         let before = report.failures.len();
         report.failures.retain(|f| f.why != stop_words);
         stopped |= report.failures.len() < before;
@@ -1162,7 +1188,8 @@ impl App {
             })
         } else if stopped {
             Joining::Skipped("the extraction was stopped first".into())
-        } else if !waiting.is_empty() {
+        } else if held_back || past_budget()? {
+            // The folders' summaries may have carried it past the budget since.
             Joining::Skipped("the month's extraction budget was reached first".into())
         } else {
             self.join_events(&store, &project.id, routes, &count)
@@ -1228,13 +1255,14 @@ impl App {
 
     /// Joins the same events across documents: System One judges each candidate pair first, and the
     /// chat model the pairs it is unsure of. With no System One model it is skipped, and says so.
-    /// What each chat-model call cost is handed to `count` (S047).
+    /// What each chat-model call cost is handed to `count`, with the characters it sent and received
+    /// (S047).
     pub(crate) async fn join_events(
         &self,
         store: &ProjectStore,
         project: &str,
         routes: &Routes,
-        count: &dyn Fn(&cc_models::Usage) -> std::result::Result<(), Entry>,
+        count: &dyn Fn(&cc_models::Usage, usize) -> std::result::Result<(), Entry>,
     ) -> Result<Joining> {
         // System One answers through Ollama's `/v1/systemone`, so its route is always an Ollama host.
         let Some((s1r, s1c)) = routes
@@ -1290,10 +1318,13 @@ impl App {
                     "Add a host with a chat model, then map again.",
                 ));
             };
+            let system = "You answer one yes-or-no question about two descriptions, in JSON: `same`, and `confidence` from 0 to 1 that your answer is right.";
+            let user = format!("{q}\n\nA: {a}\n\nB: {b}");
+            let asked = system.chars().count() + user.chars().count();
             let req = ChatRequest {
                 model: model.clone(),
-                system: Some("You answer one yes-or-no question about two descriptions, in JSON: `same`, and `confidence` from 0 to 1 that your answer is right.".into()),
-                messages: vec![ChatMessage::user(format!("{q}\n\nA: {a}\n\nB: {b}"))],
+                system: Some(system.into()),
+                messages: vec![ChatMessage::user(user)],
                 format: None,
                 think: false,
                 num_ctx: 8_192,
@@ -1302,7 +1333,10 @@ impl App {
                 .chat_json(&req, &schema)
                 .await
                 .map_err(|e| e.entry())?;
-            count(&answer.reply.usage)?;
+            count(
+                &answer.reply.usage,
+                asked + answer.reply.text.chars().count(),
+            )?;
             let v = answer.value;
             Ok(Judgement {
                 same: v["same"].as_bool().unwrap_or(false),
@@ -2007,6 +2041,44 @@ const HOST_UNREACHABLE: &str = "models/host-unreachable";
 const HOST_NOT_FOUND: &str = "models/host-not-found";
 
 /// Why a part was not sent to its model: the person stopped the job.
+/// What becomes of a document at its turn in a map (S047).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    /// The map takes it up: reads it, or summarises it.
+    Take,
+    /// The month's budget holds it back: it is marked and listed as waiting.
+    Wait,
+    /// Past the budget with nothing but what a map tried before and could not do: no model is asked
+    /// about it, and it is not called waiting.
+    Leave,
+}
+
+/// Whether the budget alone is what keeps a document from what it is `owed`: something no map has
+/// tried, or something a stop (whose words are `stop_words`) kept from its model call. What a map
+/// asked and could not do is not: mapping the document now may fail the same way, so it would wait
+/// without end.
+fn kept_by_the_budget(owed: &cc_extract::Owed, stop_words: &str) -> bool {
+    match owed {
+        cc_extract::Owed::Nothing => false,
+        cc_extract::Owed::Untried => true,
+        cc_extract::Owed::FailedBefore(whys) => whys.iter().any(|why| why == stop_words),
+    }
+}
+
+/// What one model call counts for in a month's spend (S047): the tokens its host says it read and
+/// wrote; nothing for a reply taken from the response cache; and where a host reports none, the
+/// `chars` sent and received at three characters a token, as prompts are sized, so that a budget is
+/// reached there too.
+pub(crate) fn tokens_counted(usage: &cc_models::Usage, chars: usize) -> u64 {
+    if usage.cached {
+        return 0;
+    }
+    match u64::from(usage.tokens_in) + u64::from(usage.tokens_out) {
+        0 => u64::try_from(chars.div_ceil(3)).unwrap_or(u64::MAX),
+        reported => reported,
+    }
+}
+
 fn stopped_entry() -> Entry {
     Entry::new(
         "app/stopped",

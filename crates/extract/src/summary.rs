@@ -2,7 +2,7 @@
 //! document and found in its text, written when the document is mapped and again only when its text
 //! changes. A question across the whole folder reads them all at once (ADR 0061).
 
-use crate::{MIGRATIONS, find_quote};
+use crate::{MIGRATIONS, Owed, find_quote};
 use cc_catalogue::Entry;
 use cc_store::{ProjectStore, Val};
 use serde_json::{Value, json};
@@ -115,18 +115,32 @@ fn parts(text: &str) -> Vec<(usize, String)> {
     out
 }
 
-/// Whether [`summarise_document`] would ask a model about this document (S047): its text or the prompt
-/// changed since its summary was written, or it has none that was.
-pub fn summary_due(store: &ProjectStore, doc_id: &str) -> Result<bool, cc_store::StoreError> {
+/// What [`summarise_document`] would still ask a model about this document (S047): nothing when its
+/// summary is written from its text and the prompt as they are, or when it has no text to summarise;
+/// a first summary; or one tried on this text before that failed, with why.
+pub fn summary_owed(store: &ProjectStore, doc_id: &str) -> Result<Owed, cc_store::StoreError> {
     store.migrate(MIGRATIONS)?;
     let Some(parsed) = cc_ingest::parsed(store, doc_id).ok().flatten() else {
-        return Ok(false);
+        return Ok(Owed::Nothing);
     };
+    if parts(&parsed.text).is_empty() {
+        return Ok(Owed::Nothing);
+    }
     let kept = store.db().rows(
-        "SELECT 1 FROM doc_summary WHERE doc_id = ?1 AND text_hash = ?2 AND version = ?3 AND problem IS NULL",
-        &[Val::from(doc_id), Val::from(&hash(&parsed.text)), Val::from(&version())],
+        "SELECT problem FROM doc_summary WHERE doc_id = ?1 AND text_hash = ?2 AND version = ?3",
+        &[
+            Val::from(doc_id),
+            Val::from(&hash(&parsed.text)),
+            Val::from(&version()),
+        ],
     )?;
-    Ok(kept.is_empty())
+    Ok(match kept.first() {
+        None => Owed::Untried,
+        Some(r) => match r.opt_text(0)? {
+            None => Owed::Nothing,
+            Some(why) => Owed::FailedBefore(vec![why.to_string()]),
+        },
+    })
 }
 
 /// Summarises one document through `call`, unless its text and the prompt are unchanged since its

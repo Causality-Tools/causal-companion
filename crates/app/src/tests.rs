@@ -1715,7 +1715,7 @@ async fn the_same_events_are_joined_by_system_one_first_and_said_in_words() {
         .expect("routes");
     let store = app.open_project(&p.id).expect("open");
     let joined = app
-        .join_events(&store, &p.id, &routes, &|_| Ok(()))
+        .join_events(&store, &p.id, &routes, &|_, _| Ok(()))
         .await
         .expect("joined");
     let Joining::Ran(j) = &joined else {
@@ -1753,7 +1753,7 @@ async fn with_no_system_one_model_joining_is_skipped_and_says_so() {
     two_tellings(&app, &p.id);
     let store = app.open_project(&p.id).expect("open");
     let joined = app
-        .join_events(&store, &p.id, &Routes::default(), &|_| Ok(()))
+        .join_events(&store, &p.id, &Routes::default(), &|_, _| Ok(()))
         .await
         .expect("skipped, not failed");
     assert_eq!(

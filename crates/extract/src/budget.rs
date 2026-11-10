@@ -44,6 +44,20 @@ pub enum Started {
     OnItsOwn,
 }
 
+/// What a map would still ask a model about one document, its text and the prompt being as they are:
+/// what the budget may hold back, and what it may not call waiting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Owed {
+    /// Nothing: it is read, or summarised, or holds nothing to ask about.
+    Nothing,
+    /// Something no map has asked a model yet.
+    Untried,
+    /// Only what a map asked before and could not do, with why each time. Any map that may ask a
+    /// model asks again; a document does not wait on a budget for it, as mapping it now may fail the
+    /// same way.
+    FailedBefore(Vec<String>),
+}
+
 /// What a month's maps have spent, in tokens read and written by calls that were made: a reply taken
 /// from the response cache costs nothing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

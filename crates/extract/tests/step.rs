@@ -2,7 +2,7 @@
 //! failures counted in plain words, drops counted by reason.
 
 use cc_catalogue::Entry;
-use cc_extract::{Passes, estimate, extract_all, extract_document};
+use cc_extract::{Owed, Passes, estimate, extract_all, extract_document, parts_owed};
 use cc_graph::{Graph, NodeId, Ontology};
 use cc_store::testing::{TempDir, temp_project};
 use serde_json::Value;
@@ -88,9 +88,21 @@ async fn a_part_the_model_fails_on_is_counted_in_plain_words_and_tried_again() {
             "Try again, or choose another model.",
         ))
     };
+    let doc = cc_ingest::document_by_path(&store, "memo.md")
+        .expect("ok")
+        .expect("doc");
+    let owed = || parts_owed(&store, &doc.id, &o, Passes::One).expect("owed");
+    assert_eq!(owed(), Owed::Untried, "no map has asked about it yet");
     let r = extract_all(&store, &o, &failing, |_| {})
         .await
         .expect("extract");
+    assert_eq!(
+        owed(),
+        Owed::FailedBefore(vec![
+            "The model's answer did not fit the shape asked for, twice.".to_string()
+        ]),
+        "asked and failed is not the same as never asked"
+    );
     assert_eq!(r.parts_done, 0);
     assert_eq!(r.failures.len(), 1);
     assert_eq!(
@@ -109,6 +121,7 @@ async fn a_part_the_model_fails_on_is_counted_in_plain_words_and_tried_again() {
         .await
         .expect("retry");
     assert_eq!((r.parts_done, r.edges_added), (1, 2));
+    assert_eq!(owed(), Owed::Nothing);
 }
 
 #[test]

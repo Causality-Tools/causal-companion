@@ -31,9 +31,11 @@ async fn sentences_rest_on_passages_found_and_an_unchanged_document_is_not_asked
         assert!(user.contains("postponed from March to May"));
         Ok::<_, Entry>(ANSWER.to_string())
     };
+    assert_eq!(summary_owed(&store, &doc).unwrap(), Owed::Untried);
     let Summarised::Written(s) = summarise_document(&store, &doc, &call).await.unwrap() else {
         panic!("written");
     };
+    assert_eq!(summary_owed(&store, &doc).unwrap(), Owed::Nothing);
     assert_eq!(s.sentences.len(), 2);
     assert_eq!(s.dropped, 1, "its passage is not in the text");
     let quoted: String = DOC
@@ -56,6 +58,11 @@ async fn sentences_rest_on_passages_found_and_an_unchanged_document_is_not_asked
     )
     .unwrap();
     map_folder(folder.path(), &store, |_| {}).unwrap();
+    assert_eq!(
+        summary_owed(&store, &doc).unwrap(),
+        Owed::Untried,
+        "no summary of the text as it now is was tried"
+    );
     assert!(matches!(
         summarise_document(&store, &doc, &call).await.unwrap(),
         Summarised::Written(_)
@@ -84,6 +91,11 @@ async fn a_failed_summary_keeps_why_and_is_tried_again() {
         summaries(&store).unwrap()[0].problem.as_deref(),
         Some("The answer did not fit its form.")
     );
+    assert_eq!(
+        summary_owed(&store, &doc).unwrap(),
+        Owed::FailedBefore(vec!["The answer did not fit its form.".to_string()]),
+        "tried and failed is not the same as never tried"
+    );
     let ok = async |_s: &str, _u: &str, _schema: &Value| Ok::<_, Entry>(ANSWER.to_string());
     assert!(
         matches!(
@@ -92,6 +104,27 @@ async fn a_failed_summary_keeps_why_and_is_tried_again() {
         ),
         "tried again"
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_document_with_no_text_owes_no_summary_and_no_model_is_asked_about_it() {
+    let (_folder, _data, store, doc) = project("");
+    assert_eq!(
+        cc_ingest::parsed(&store, &doc).unwrap().map(|p| p.text),
+        Some(String::new()),
+        "it is parsed, to nothing"
+    );
+    assert_eq!(summary_owed(&store, &doc).unwrap(), Owed::Nothing);
+    let never = async |_s: &str, _u: &str, _schema: &Value| -> Result<String, Entry> {
+        panic!("there is nothing to ask about")
+    };
+    for _ in 0..2 {
+        assert!(matches!(
+            summarise_document(&store, &doc, &never).await.unwrap(),
+            Summarised::Failed(_)
+        ));
+        assert_eq!(summary_owed(&store, &doc).unwrap(), Owed::Nothing);
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
