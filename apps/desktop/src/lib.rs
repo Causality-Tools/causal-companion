@@ -1169,6 +1169,16 @@ async fn undo_change(
     commands::undo_change(&core, project, id).await
 }
 
+/// A project's writes beyond the newest Memory lists first (S103), each with whether it can be undone.
+#[tauri::command]
+#[specta::specta]
+async fn earlier_changes(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::ChangeView>, Failure> {
+    commands::earlier_changes(&core, project).await
+}
+
 /// What each saved host is doing now: answering, busy or idle, and whether it can be stopped (S141).
 #[tauri::command]
 #[specta::specta]
@@ -1688,6 +1698,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             pin_lesson,
             start_fresh,
             undo_change,
+            earlier_changes,
             list_hosts,
             models_offered,
             download_model,

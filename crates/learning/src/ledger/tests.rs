@@ -509,20 +509,195 @@ fn start_fresh_archives_every_lesson_and_sets_the_adopted_harness_aside_in_one_w
     assert_eq!(adopted.layer().expect("layer").tree, second.layer);
     assert_eq!(undo.after_sha256, fresh.before_sha256, "exactly as it was");
 
-    // Started fresh again, then something learned since: the undo would lose it, and is refused.
+    // Started fresh again, then a lesson learned since: it is no part of what Start fresh changed, so
+    // the undo is not held to it, and leaves it as it is.
     let again = ledger.start_fresh().expect("started fresh");
+    let since = lesson(5, "count the sources first, because a gap shows early");
+    lessons.add(&since, false).expect("written");
+    assert!(
+        ledger.listed().expect("listed")[1].can_undo,
+        "Start fresh can still be undone"
+    );
+    ledger.undo(&again.id).expect("undone");
+    let mut for_run = for_run_before.clone();
+    for_run.push(since.clone());
+    assert_eq!(lessons.for_run().expect("for run"), for_run);
+    assert_eq!(adopted.versions().expect("versions"), versions_before);
+    assert_eq!(
+        lessons.archived().expect("archived"),
+        std::slice::from_ref(&discarded)
+    );
+}
+
+#[test]
+fn start_fresh_stays_undoable_when_a_lesson_written_since_is_itself_undone() {
+    let (_t, store) = temp_project("learning-fresh-since").expect("project");
+    let lessons = Lessons::new(&store).expect("lessons");
+    let adopted = Adopted::new(&store).expect("adopted");
+    let ledger = Ledger::new(&store).expect("ledger");
+    let (a, b) = (lesson(1, RULE), lesson(2, OTHER));
+    // One the curator archived before, which the person pins after: Start fresh never changed it.
+    let old = lesson(3, "ask for the date first, because the rest hangs on it");
+    lessons.add(&old, false).expect("written");
     lessons
-        .add(
-            &lesson(5, "count the sources first, because a gap shows early"),
-            false,
-        )
-        .expect("written");
+        .curate(now() + 61 * DAY, &Curator::default())
+        .expect("curated");
+    lessons.add(&a, false).expect("written");
+    lessons.add(&b, false).expect("written");
+    let first = new_version(
+        &Tree::default(),
+        "approach.md",
+        "Look a name up first.",
+        "ask-1",
+    );
+    adopted.adopt(&first).expect("adopted");
+    let fresh = ledger.start_fresh().expect("started fresh");
+
+    // The very next review writes a lesson, and the person undoes its writing: it is archived, never
+    // deleted, so the project's lessons are not what Start fresh left. Its undo is held to what it
+    // changed alone, and still stands.
+    let since = lesson(5, "count the sources first, because a gap shows early");
+    lessons.add(&since, false).expect("written");
+    let written = ledger.entries().expect("entries")[0].clone();
+    assert_eq!(written.action, Action::Written);
+    ledger.undo(&written.id).expect("its writing undone");
+    lessons
+        .pin(&old.id, true)
+        .expect("pinned")
+        .expect("a write");
+    let start = |l: &Ledger<'_>| {
+        l.listed()
+            .expect("listed")
+            .into_iter()
+            .find(|c| c.entry.id == fresh.id)
+            .expect("Start fresh")
+    };
+    assert!(start(&ledger).can_undo);
+
+    ledger.undo(&fresh.id).expect("Start fresh undone");
+    // What it changed is back; what it never changed is as the person left it since.
+    let read: Vec<String> = lessons
+        .for_run()
+        .expect("for run")
+        .into_iter()
+        .map(|l| l.id)
+        .collect();
+    assert_eq!(read, [old.id.clone(), a.id.clone(), b.id.clone()]);
+    assert!(lessons.held().expect("held")[0].pinned, "the pin stands");
+    assert_eq!(
+        lessons.archived().expect("archived"),
+        std::slice::from_ref(&since)
+    );
+    assert_eq!(versions(&adopted), [(1, VersionState::Current)]);
+    assert_eq!(adopted.layer().expect("layer").tree, first.layer);
+    assert!(!start(&ledger).can_undo, "it was undone");
+}
+
+#[test]
+fn start_fresh_is_not_undone_over_a_later_write_to_what_it_changed_until_that_is_undone() {
+    let (_t, store) = temp_project("learning-fresh-later").expect("project");
+    let lessons = Lessons::new(&store).expect("lessons");
+    let adopted = Adopted::new(&store).expect("adopted");
+    let ledger = Ledger::new(&store).expect("ledger");
+    let (a, b) = (lesson(1, RULE), lesson(2, OTHER));
+    lessons.add(&a, false).expect("written");
+    lessons.add(&b, false).expect("written");
+    let first = new_version(
+        &Tree::default(),
+        "approach.md",
+        "Look a name up first.",
+        "ask-1",
+    );
+    adopted.adopt(&first).expect("adopted");
+    let fresh = ledger.start_fresh().expect("started fresh");
+
+    // The person pins a lesson it archived, which brings it back: the undo would lose the pin.
+    let pin = lessons.pin(&a.id, true).expect("pinned").expect("a write");
+    let refused = ledger.undo(&fresh.id).expect_err("changed since");
+    assert!(matches!(refused, LearningError::ChangedSince(_)));
+    assert_eq!(
+        cc_catalogue::Catalogued::entry(&refused).next_step,
+        "Nothing was changed. Undo the later change to it first, under Changes in Memory."
+    );
+    // The words hold: the later write undone, Start fresh can be undone again.
+    ledger.undo(&pin.id).expect("the pin undone");
+
+    // A win adopted since: the undo would set it aside unsaid.
+    let second = new_version(
+        &Tree::default(),
+        "tools.md",
+        "resolve finds a name.",
+        "ask-2",
+    );
+    adopted.adopt(&second).expect("adopted");
+    let adoption = ledger.entries().expect("entries")[0].clone();
+    assert_eq!(adoption.action, Action::Adopted);
     assert!(matches!(
-        ledger.undo(&again.id),
+        ledger.undo(&fresh.id),
         Err(LearningError::ChangedSince(_))
     ));
-    assert_eq!(lessons.for_run().expect("for run").len(), 1);
-    assert_eq!(adopted.current().expect("current"), None);
+    assert_eq!(lessons.for_run().expect("for run"), []);
+    assert_eq!(
+        adopted.current().expect("current").map(|v| v.number),
+        Some(2)
+    );
+    ledger.undo(&adoption.id).expect("the adoption undone");
+
+    ledger.undo(&fresh.id).expect("Start fresh undone");
+    assert_eq!(lessons.for_run().expect("for run"), [a.clone(), b.clone()]);
+    assert!(lessons.held().expect("held").iter().all(|h| !h.pinned));
+    assert_eq!(
+        versions(&adopted),
+        [(2, VersionState::SetAside), (1, VersionState::Current)]
+    );
+    assert_eq!(adopted.layer().expect("layer").tree, first.layer);
+}
+
+#[test]
+fn a_lesson_start_freshs_undo_puts_back_past_the_cap_waits_and_nothing_is_cut_for_it() {
+    let (_t, store) = temp_project("learning-fresh-cap").expect("project");
+    let lessons = Lessons::new(&store).expect("lessons");
+    let ledger = Ledger::new(&store).expect("ledger");
+    let (a, b) = (lesson(1, RULE), lesson(2, &"y".repeat(400)));
+    lessons.add(&a, false).expect("written");
+    lessons.add(&b, false).expect("written");
+    let fresh = ledger.start_fresh().expect("started fresh");
+
+    // The project's lessons fill up again after it.
+    let long = lesson(3, &"x".repeat(LESSONS_CAP - 300));
+    lessons.add(&long, false).expect("written");
+
+    // The undo is not refused: the earliest written takes the room there is, and the one that no
+    // longer fits waits past the cap.
+    let undo = ledger.undo(&fresh.id).expect("undone");
+    let ids = |list: Vec<crate::Lesson>| list.into_iter().map(|l| l.id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(lessons.kept().expect("kept")),
+        [a.id.clone(), long.id.clone()]
+    );
+    assert_eq!(
+        ids(lessons.waiting().expect("waiting")),
+        std::slice::from_ref(&b.id)
+    );
+    assert!(crate::used(&lessons.kept().expect("kept")) <= LESSONS_CAP);
+    assert_eq!(lessons.archived().expect("archived"), []);
+
+    // Undone in turn, all of it is as Start fresh left it, and that can be undone once more.
+    ledger.undo(&undo.id).expect("the undo undone");
+    assert_eq!(
+        ids(lessons.kept().expect("kept")),
+        std::slice::from_ref(&long.id)
+    );
+    assert_eq!(lessons.archived().expect("archived").len(), 2);
+    assert!(
+        ledger
+            .listed()
+            .expect("listed")
+            .iter()
+            .find(|c| c.entry.id == fresh.id)
+            .expect("Start fresh")
+            .can_undo
+    );
 }
 
 #[test]

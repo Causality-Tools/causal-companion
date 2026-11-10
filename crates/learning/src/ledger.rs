@@ -15,7 +15,8 @@
 //! is undone by archiving it, and an adoption by setting its version aside.
 //!
 //! **Start fresh** ([`Ledger::start_fresh`]) archives every lesson and sets the adopted harness aside
-//! in one write, undone in one step.
+//! in one write, undone in one step. Its undo is held to what it changed alone, so a lesson written
+//! since never stands in its way.
 
 use crate::lesson::{LESSONS_CAP, line_of};
 use crate::{LearningError, Result};
@@ -630,23 +631,115 @@ fn put_adopted_back(tx: &Tx<'_>, before: &[StandingVersion]) -> Result<()> {
     Ok(())
 }
 
-/// Puts a target back as a write found it.
-fn put_back(tx: &Tx<'_>, target: &Target, before: &str) -> Result<()> {
-    match target {
-        Target::Lesson(id) => {
-            put_lesson_back(tx, id, &serde_json::from_str(before).map_err(unreadable)?)
+/// The ids of the lessons a write over everything changed: those it left other than it found them.
+fn changed_lessons<'a>(
+    before: &'a Learned,
+    after: &'a Learned,
+) -> impl Iterator<Item = &'a String> {
+    after
+        .lessons
+        .iter()
+        .filter(|(id, left)| before.lessons.get(*id) != Some(*left))
+        .map(|(id, _)| id)
+}
+
+/// Puts back what a write over everything changed, and nothing else: each lesson it changed as it
+/// found it, and the adopted harness when it changed that. A lesson written since is left as it is.
+///
+/// A lesson put back among those the cap counts must fit beside what was learned since. One that
+/// does not comes back waiting past the cap, the earliest written first to the room there is: nothing
+/// is cut for it, and the undo is never refused for want of room.
+fn put_learned_back(tx: &Tx<'_>, before: &Learned, after: &Learned) -> Result<()> {
+    let changed: Vec<&String> = changed_lessons(before, after).collect();
+    let written = tx.rows("SELECT id FROM lesson ORDER BY rowid", &[])?;
+    for r in &written {
+        let id = r.text(0)?;
+        let Some(found) = before.lessons.get(id) else {
+            continue;
+        };
+        if !changed.iter().any(|c| c.as_str() == id) {
+            continue;
         }
+        let now =
+            lesson_state(tx, id)?.ok_or_else(|| LearningError::NoSuchLesson(id.to_string()))?;
+        let mut back = found.clone();
+        if back.counted() && !now.counted() && past_cap_with(tx, &back)? {
+            back.waiting = true;
+        }
+        set_standing(tx, id, &back)?;
+    }
+    if before.adopted != after.adopted {
+        put_adopted_back(tx, &before.adopted)?;
+    }
+    Ok(())
+}
+
+/// Puts back what a write changed, as the write found it.
+fn put_back(tx: &Tx<'_>, entry: &LedgerEntry) -> Result<()> {
+    match &entry.target {
+        Target::Lesson(id) => put_lesson_back(
+            tx,
+            id,
+            &serde_json::from_str(&entry.before).map_err(unreadable)?,
+        ),
         Target::Adopted => {
-            let before: Vec<StandingVersion> = serde_json::from_str(before).map_err(unreadable)?;
+            let before: Vec<StandingVersion> =
+                serde_json::from_str(&entry.before).map_err(unreadable)?;
             put_adopted_back(tx, &before)
         }
         Target::Learning => {
-            let before: Learned = serde_json::from_str(before).map_err(unreadable)?;
-            for (id, state) in &before.lessons {
-                set_standing(tx, id, state)?;
-            }
-            put_adopted_back(tx, &before.adopted)
+            let before: Learned = serde_json::from_str(&entry.before).map_err(unreadable)?;
+            let after: Learned = serde_json::from_str(&entry.after).map_err(unreadable)?;
+            put_learned_back(tx, &before, &after)
         }
+    }
+}
+
+/// What the project has learned now, read once however many writes are held to it.
+struct Now<'t, 'c> {
+    tx: &'t Tx<'c>,
+    hashes: BTreeMap<String, String>,
+    learned: Option<Learned>,
+}
+
+impl<'t, 'c> Now<'t, 'c> {
+    fn of(tx: &'t Tx<'c>) -> Self {
+        Now {
+            tx,
+            hashes: BTreeMap::new(),
+            learned: None,
+        }
+    }
+
+    /// Whether what a write changed still stands as the write left it, so that undoing it loses no
+    /// later write.
+    ///
+    /// - A write to one lesson, or to the adopted harness, is held to all of its target.
+    /// - A write over everything (Start fresh, or its undo) is held to what it changed alone: each
+    ///   lesson it changed, and the adopted harness when it changed that. A lesson written since, or
+    ///   one it found archived and left so, is no part of it, and its undo touches neither.
+    fn stands(&mut self, entry: &LedgerEntry) -> Result<bool> {
+        if entry.target != Target::Learning {
+            let key = entry.target.key();
+            if !self.hashes.contains_key(&key) {
+                let hash = sha256_of(&state_text(self.tx, &entry.target)?);
+                self.hashes.insert(key.clone(), hash);
+            }
+            return Ok(self.hashes.get(&key) == Some(&entry.after_sha256));
+        }
+        let before: Learned = serde_json::from_str(&entry.before).map_err(unreadable)?;
+        let after: Learned = serde_json::from_str(&entry.after).map_err(unreadable)?;
+        let now = match &mut self.learned {
+            Some(now) => now,
+            none => none.insert(Learned {
+                lessons: lessons_state(self.tx)?,
+                adopted: adopted_state(self.tx)?,
+            }),
+        };
+        Ok(
+            changed_lessons(&before, &after).all(|id| now.lessons.get(id) == after.lessons.get(id))
+                && (before.adopted == after.adopted || now.adopted == after.adopted),
+        )
     }
 }
 
@@ -679,19 +772,14 @@ impl<'s> Ledger<'s> {
     /// Every write, the newest first, each in a sentence and saying whether it can be undone now.
     pub fn listed(&self) -> Result<Vec<Listed>> {
         let entries = self.entries()?;
-        let now: BTreeMap<String, String> = self.store.db().tx(|tx| -> Result<_> {
-            let mut now = BTreeMap::new();
-            for e in &entries {
-                if let std::collections::btree_map::Entry::Vacant(slot) = now.entry(e.target.key())
-                {
-                    slot.insert(sha256_of(&state_text(tx, &e.target)?));
-                }
-            }
-            Ok(now)
+        let stands: Vec<bool> = self.store.db().tx(|tx| -> Result<_> {
+            let mut now = Now::of(tx);
+            entries.iter().map(|e| now.stands(e)).collect()
         })?;
         Ok(entries
             .iter()
-            .map(|e| {
+            .zip(stands)
+            .map(|(e, can_undo)| {
                 let undid = e
                     .undoes
                     .as_ref()
@@ -704,7 +792,7 @@ impl<'s> Ledger<'s> {
                         Some(undid) => format!("You undid this: {}", undid.words()),
                         None => e.words(),
                     },
-                    can_undo: now.get(&e.target.key()) == Some(&e.after_sha256),
+                    can_undo,
                     entry: e.clone(),
                 }
             })
@@ -715,20 +803,23 @@ impl<'s> Ledger<'s> {
     /// is kept as a write by the person, which can be undone in turn.
     ///
     /// - Refused when what it changed no longer stands as the write left it: a later write would be
-    ///   lost. Nothing changes.
+    ///   lost. Nothing changes, and the later write, undone first, makes way. Start fresh is held to
+    ///   the lessons and the adopted harness it changed, never to a lesson written since.
     /// - Nothing is deleted. A lesson's writing is undone by archiving it; an adoption by setting its
     ///   version aside, the one before it the project's again.
-    /// - A lesson put back among those the cap counts must fit: refused when it would not.
+    /// - A lesson put back among those the cap counts must fit: refused when it would not. Start
+    ///   fresh's undo is not refused for it: a lesson that no longer fits comes back waiting past the
+    ///   cap.
     /// - A lesson put back starts its count again, so the curator does not archive it at once.
     pub fn undo(&self, id: &str) -> Result<LedgerEntry> {
         self.store.db().tx(|tx| {
             let entry =
                 entry_in(tx, id)?.ok_or_else(|| LearningError::NoSuchWrite(id.to_string()))?;
-            let now = state_text(tx, &entry.target)?;
-            if sha256_of(&now) != entry.after_sha256 {
+            if !Now::of(tx).stands(&entry)? {
                 return Err(LearningError::ChangedSince(entry.words()));
             }
-            put_back(tx, &entry.target, &entry.before)?;
+            let now = state_text(tx, &entry.target)?;
+            put_back(tx, &entry)?;
             let after = state_text(tx, &entry.target)?;
             record(
                 tx,
@@ -743,8 +834,8 @@ impl<'s> Ledger<'s> {
     }
 
     /// Start fresh: every lesson is archived, a pinned one too, and the adopted harness set aside, in
-    /// one write by the person. Nothing is deleted, and one undo puts all of it back. Refused when the
-    /// project has learned nothing that stands.
+    /// one write by the person. Nothing is deleted, and one undo puts all of it back, whatever was
+    /// learned since. Refused when the project has learned nothing that stands.
     pub fn start_fresh(&self) -> Result<LedgerEntry> {
         let (_, entry) = write(
             self.store,

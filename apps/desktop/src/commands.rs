@@ -2206,7 +2206,8 @@ fn lesson_view(held: cc_app::HeldLesson, archived: bool) -> cc_ipc::LessonView {
     }
 }
 
-/// How many of a project's newest writes Memory lists; the rest are counted.
+/// How many of a project's newest writes Memory lists first; the rest are counted, and listed when the
+/// person asks ([`earlier_changes`]).
 const CHANGES_LISTED: usize = 20;
 
 fn change_view(change: cc_app::LedgerChange) -> cc_ipc::ChangeView {
@@ -2484,6 +2485,24 @@ pub async fn undo_change(
         memory_view(app.person(), app.projects().map_err(fail)?, |id| {
             app.person().open_project(id, app.holder())
         })
+    })
+    .await
+}
+
+/// A project's writes beyond the newest that Memory lists first (S103), the newest first, each saying
+/// whether it can be undone now: no write of the ledger is out of the person's reach.
+pub async fn earlier_changes(
+    core: &Core,
+    project: String,
+) -> Result<Vec<cc_ipc::ChangeView>, Failure> {
+    core.read(move |reader| {
+        let store = open(reader, &project)?;
+        Ok(cc_app::changes_in(&store)
+            .map_err(fail)?
+            .into_iter()
+            .skip(CHANGES_LISTED)
+            .map(change_view)
+            .collect())
     })
     .await
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { commands, type Failure, type LessonView, type MemoryView } from "../bindings";
+import { commands, type ChangeView, type Failure, type LessonView, type MemoryView } from "../bindings";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 
@@ -13,18 +13,27 @@ import { notAnswering } from "./failures";
  * The person's control over what a project remembers (S103): Pin exempts a lesson from the curator and
  * brings an archived one back; Start fresh archives every lesson and sets the adopted harness aside in one
  * change; and each change the project's ledger holds is listed with Undo where it can be undone on its
- * own. The core gives the order and every word; view state only.
+ * own: the newest first, and the earlier ones when asked for, so none is out of reach. The core gives the
+ * order and every word; view state only.
  */
 export function Memory() {
-  const [memory, setMemory] = useState<MemoryView | null>(null);
+  const [memory, setListed] = useState<MemoryView | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
+  // The earlier changes the person asked to see, by project, as the core listed them.
+  const [earlier, setEarlier] = useState<Record<string, ChangeView[]>>({});
+
+  // Memory as the core hands it back after a change: the earlier changes shown were listed before it.
+  const setMemory = (m: MemoryView) => {
+    setEarlier({});
+    setListed(m);
+  };
 
   useEffect(() => {
     commands
       .lessons()
-      .then((r) => (r.status === "ok" ? setMemory(r.data) : setFailure(r.error)))
+      .then((r) => (r.status === "ok" ? setListed(r.data) : setFailure(r.error)))
       .catch((e: unknown) => setFailure(notAnswering("The lessons could not be listed", e)));
   }, []);
 
@@ -100,6 +109,17 @@ export function Memory() {
         setSaid("Undone. What it changed is as it was before.");
       })
       .catch((e: unknown) => setFailure(notAnswering("The change could not be undone; nothing changed", e)))
+      .finally(() => setBusy(false));
+  };
+
+  const showEarlier = (project: string) => {
+    setBusy(true);
+    setSaid(null);
+    setFailure(null);
+    commands
+      .earlierChanges(project)
+      .then((r) => (r.status === "ok" ? setEarlier((e) => ({ ...e, [project]: r.data })) : setFailure(r.error)))
+      .catch((e: unknown) => setFailure(notAnswering("The earlier changes could not be listed", e)))
       .finally(() => setBusy(false));
   };
 
@@ -194,7 +214,7 @@ export function Memory() {
                   <>
                     <p className="muted small">Changes, the newest first. Each can be undone on its own while what it changed still stands.</p>
                     <ul className="change-list" aria-label="Changes">
-                      {p.changes.map((c) => (
+                      {[...p.changes, ...(earlier[p.project] ?? [])].map((c) => (
                         <li key={c.id} className="change">
                           <span>
                             {c.day}: {c.words}
@@ -207,10 +227,15 @@ export function Memory() {
                         </li>
                       ))}
                     </ul>
-                    {p.earlierChanges > 0 ? (
-                      <p className="muted small">
-                        {p.earlierChanges === 1 ? "And 1 earlier change." : `And ${p.earlierChanges} earlier changes.`}
-                      </p>
+                    {p.earlierChanges > 0 && !earlier[p.project] ? (
+                      <div className="earlier-changes">
+                        <p className="muted small">
+                          {p.earlierChanges === 1 ? "And 1 earlier change." : `And ${p.earlierChanges} earlier changes.`}
+                        </p>
+                        <button type="button" disabled={busy} onClick={() => showEarlier(p.project)}>
+                          Show earlier changes
+                        </button>
+                      </div>
                     ) : null}
                   </>
                 ) : null}

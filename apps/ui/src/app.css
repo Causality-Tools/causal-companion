@@ -220,6 +220,7 @@ button { font: inherit; color: inherit; }
 .start-fresh { margin: 6px 0; }
 .change-list { list-style: none; margin: 6px 0; padding: 0; }
 .change-list .change { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; padding: 4px 0; border-top: 1px solid var(--line); }
+.earlier-changes { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; }
 .job-notes { margin: 0; padding-left: 18px; font-size: 13px; color: var(--muted); }
 .side-views { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .side-views[hidden] { display: none; }

@@ -157,6 +157,8 @@ export const commands = {
 	startFresh: (project: string) => typedError<MemoryView_Serialize, Failure>(__TAURI_INVOKE("start_fresh", { project })),
 	/**  Undoes one write of a project's ledger on its own (S103), and lists Memory again. */
 	undoChange: (project: string, id: string) => typedError<MemoryView_Serialize, Failure>(__TAURI_INVOKE("undo_change", { project, id })),
+	/**  A project's writes beyond the newest Memory lists first (S103), each with whether it can be undone. */
+	earlierChanges: (project: string) => typedError<ChangeView[], Failure>(__TAURI_INVOKE("earlier_changes", { project })),
 	/**  Every saved model host, with its models and what each was measured to do. */
 	listHosts: () => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("list_hosts")),
 	/**  Each in-app model on offer, with its name, purpose, size and licence (S018). */

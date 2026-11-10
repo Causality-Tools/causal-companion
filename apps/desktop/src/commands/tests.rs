@@ -3161,6 +3161,27 @@ async fn memory_pins_a_lesson_starts_a_project_fresh_and_undoes_one_change() {
     assert_eq!(many.changes.len(), 20);
     assert_eq!(many.earlier_changes as usize, held);
 
+    // The earlier ones are listed when asked for, the newest of them first, and one of them is undone
+    // on its own like any other: no write is out of the person's reach.
+    let earlier = earlier_changes(&core, p.id.clone()).await.expect("earlier");
+    assert_eq!(earlier.len(), held);
+    assert_eq!(earlier[0], project.changes[0]);
+    assert!(many.changes.iter().all(|c| !earlier.contains(c)));
+    // The undo of Start fresh is among them, and still stands: undone, the project is fresh again.
+    assert!(earlier[0].can_undo);
+    let again = undo_change(&core, p.id.clone(), earlier[0].id.clone())
+        .await
+        .expect("an earlier write undone");
+    assert_eq!(
+        (demo(&again).lessons.len(), demo(&again).archived.len()),
+        (0, 2)
+    );
+    assert_eq!(demo(&again).changes[0].words, "You undid an undo.");
+    let none = earlier_changes(&core, "no-such-project".into())
+        .await
+        .unwrap_err();
+    assert_eq!(none.message, "That project is not in your list any more.");
+
     let nowhere = start_fresh(&core, "no-such-project".into())
         .await
         .unwrap_err();

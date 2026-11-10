@@ -11,6 +11,9 @@
 //! - **A lesson no run can read is not counted**: in quarantine or waiting past the cap, it has had no
 //!   chance to be used.
 //! - **Every change is a write in the ledger** by the curator, undone on its own.
+//! - **What the count runs from is no part of a lesson's state**: a use, and where the count starts,
+//!   are the record the curator reads, not a write to the lesson. A fresh lesson's use keeps no row
+//!   in the ledger and no undo takes it back; a lesson an undo puts back starts its count again.
 
 use crate::ledger::{self, Action, Author, CLOCK, LedgerEntry, Target};
 use crate::lesson::Lessons;

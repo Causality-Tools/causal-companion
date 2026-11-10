@@ -130,7 +130,7 @@ impl Catalogued for LearningError {
             LearningError::ChangedSince(_) => Entry::new(
                 "learning/changed-since",
                 "That change cannot be undone on its own: what it changed has been changed again since.",
-                "Nothing was changed. Undo the later change first, in Memory.",
+                "Nothing was changed. Undo the later change to it first, under Changes in Memory.",
             ),
             LearningError::NothingLearned => Entry::new(
                 "learning/nothing-learned",

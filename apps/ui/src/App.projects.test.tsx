@@ -91,6 +91,7 @@ vi.mock("./bindings", () => ({
     pinLesson: vi.fn(),
     startFresh: vi.fn(),
     undoChange: vi.fn(),
+    earlierChanges: vi.fn(),
     improveEstimate: vi.fn(() => Promise.resolve({ status: "ok", data: { words: "", over: false } })),
     improve: vi.fn(),
     cancelImprove: vi.fn(),

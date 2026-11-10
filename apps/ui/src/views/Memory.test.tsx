@@ -10,6 +10,7 @@ vi.mock("../bindings", () => ({
     pinLesson: vi.fn(),
     startFresh: vi.fn(),
     undoChange: vi.fn(),
+    earlierChanges: vi.fn(),
   },
 }));
 
@@ -331,7 +332,7 @@ describe("Memory: pin, Start fresh and the ledger's changes (S103)", () => {
       error: {
         problem: "learning/changed-since",
         message: "That change cannot be undone on its own: what it changed has been changed again since.",
-        nextStep: "Nothing was changed. Undo the later change first, in Memory.",
+        nextStep: "Nothing was changed. Undo the later change to it first, under Changes in Memory.",
       },
     });
     render(<Memory />);
@@ -348,6 +349,49 @@ describe("Memory: pin, Start fresh and the ledger's changes (S103)", () => {
     expect(within(screen.getByRole("list", { name: "Lessons" })).getAllByRole("listitem")).toHaveLength(2);
     expect(screen.getByRole("button", { name: "Go back" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Start fresh" })).toBeTruthy();
+  });
+
+  it("lists the earlier changes when asked, each with its Undo, so none is out of reach", async () => {
+    const EARLIER: ChangeView[] = [
+      { id: "1".repeat(64), words: "You pinned a lesson: when a question about a date: plan the lookups before reading, because it saves a round", day: "2026-11-08", canUndo: true },
+      { id: "2".repeat(64), words: "The curator marked a lesson stale: when a question about a date: plan the lookups before reading, because it saves a round", day: "2026-11-07", canUndo: false },
+      { id: "3".repeat(64), words: "An improve pass's win was adopted as version 1 of this project's harness.", day: "2026-11-06", canUndo: false },
+    ];
+    vi.mocked(commands.lessons).mockResolvedValue({ status: "ok", data: started });
+    vi.mocked(commands.earlierChanges).mockResolvedValueOnce({ status: "ok", data: EARLIER });
+    render(<Memory />);
+    expect(await screen.findByText("And 3 earlier changes.")).toBeTruthy();
+    expect(within(screen.getByRole("list", { name: "Changes" })).getAllByRole("listitem")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Show earlier changes" }));
+    await waitFor(() => expect(commands.earlierChanges).toHaveBeenCalledWith("p1"));
+    await waitFor(() => expect(within(screen.getByRole("list", { name: "Changes" })).getAllByRole("listitem")).toHaveLength(5));
+    // They follow the newest, in the core's order, and the count and its button go.
+    const changes = within(screen.getByRole("list", { name: "Changes" })).getAllByRole("listitem");
+    expect(within(changes[2]).getByText(`2026-11-08: ${EARLIER[0].words}`)).toBeTruthy();
+    expect(within(changes[3]).queryByRole("button")).toBeNull();
+    expect(screen.queryByText("And 3 earlier changes.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show earlier changes" })).toBeNull();
+
+    // An earlier change is undone like any other; the list the core hands back takes their place.
+    vi.mocked(commands.undoChange).mockResolvedValueOnce({ status: "ok", data: started });
+    fireEvent.click(within(changes[2]).getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(commands.undoChange).toHaveBeenCalledWith("p1", "1".repeat(64)));
+    expect(await screen.findByText("Undone. What it changed is as it was before.")).toBeTruthy();
+    expect(within(screen.getByRole("list", { name: "Changes" })).getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Show earlier changes" })).toBeTruthy();
+  });
+
+  it("says why when the earlier changes cannot be listed, and keeps what is shown", async () => {
+    vi.mocked(commands.lessons).mockResolvedValue({ status: "ok", data: started });
+    vi.mocked(commands.earlierChanges).mockResolvedValueOnce({
+      status: "error",
+      error: { problem: "desktop/no-such-project", message: "That project is not in your list any more.", nextStep: "Open Memory again." },
+    });
+    render(<Memory />);
+    fireEvent.click(await screen.findByRole("button", { name: "Show earlier changes" }));
+    expect(await screen.findByText("That project is not in your list any more.")).toBeTruthy();
+    expect(within(screen.getByRole("list", { name: "Changes" })).getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Show earlier changes" })).toBeTruthy();
   });
 
   it("offers no Start fresh and lists no change for a project that has neither", async () => {
