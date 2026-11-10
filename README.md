@@ -209,8 +209,10 @@ Results from `qwen3.8:27b` on a network GPU machine:
   `--lessons on` (`harness ask` and `harness eval`), or `--arm-b lessons=on` to pair them, each delivered answer's
   run is reviewed once the answer is said: one call that may write one lesson for the project, in the form
   `cue · lesson · evidence · confidence`, or none, the default. A lesson that cites no step of the run, a step it
-  did not take, or a name or number no cited step shows is refused, and what the review came to is said and kept
-  as a step of the run. A kept lesson reaches no prompt yet, so it does not change an answer.
+  did not take, or a name or number no cited step shows is refused. What the review came to is said in a line
+  after the answer (with `--json`, a `reviewed` line whose `state` says it in a word; an eval's log keeps it) and
+  kept as the review's own step, after the run's outcome: it is no step of the run. A kept lesson reaches no
+  prompt yet, so it does not change an answer.
 
 ## Scratch data folders, for development
 

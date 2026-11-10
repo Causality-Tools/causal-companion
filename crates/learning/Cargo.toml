@@ -12,7 +12,6 @@ workspace = true
 
 [dependencies]
 cc-catalogue = { path = "../catalogue" }
-cc-core = { path = "../core" }
 cc-store = { path = "../store" }
 hex.workspace = true
 serde.workspace = true

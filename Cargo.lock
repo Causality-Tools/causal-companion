@@ -781,7 +781,6 @@ name = "cc-learning"
 version = "0.1.0"
 dependencies = [
  "cc-catalogue",
- "cc-core",
  "cc-store",
  "hex",
  "serde",

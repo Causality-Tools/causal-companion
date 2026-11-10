@@ -336,6 +336,128 @@ async fn a_refused_lesson_is_kept_as_a_step_and_nothing_else() {
     assert_eq!(app.lessons(&entry).expect("lessons"), vec![]);
 }
 
+/// S099: a run's id is the second it started, so two delivered runs can share one, as when both are
+/// answered from the saved replies. Each is known by the row it ended in and has a lesson of its own:
+/// the second's is not refused as a second lesson for the first.
+#[tokio::test(flavor = "current_thread")]
+async fn two_runs_recorded_under_one_id_each_have_their_lesson() {
+    let t = TempDir::new("app-lessons-same-second").expect("temp");
+    let (stub, app, entry, routes) = demo(&t).await;
+    app.set_lessons(true);
+    let run = "ask-1700000000";
+    // One delivered run under the id: a plan, a lookup and its outcome.
+    let record = |find: &str| {
+        let store = app.open_project(&entry.id).expect("store");
+        let w = WorkGraph::new(&store).expect("work graph");
+        let why = |words: &str| cc_graph::Reason::or_none(words);
+        w.add(
+            run,
+            WorkKind::Step,
+            "Planning (step 2)",
+            &why("plan the lookups"),
+            &json!({"step": 2, "operation": "plan"}),
+        )
+        .expect("plan");
+        w.add(
+            run,
+            WorkKind::Step,
+            "Reading (step 4)",
+            &why(find),
+            &json!({"step": 4, "operation": "investigate", "tool": "resolve",
+                "args": {"name": "Helen Okafor"}, "ran": true}),
+        )
+        .expect("lookup");
+        w.add(
+            run,
+            WorkKind::Outcome,
+            "Done.",
+            &why("the answer was delivered"),
+            &json!({"ending": "delivered", "kind": "answer", "verified": true, "supported": 1}),
+        )
+        .expect("outcome")
+        .to_string()
+    };
+    let answer = AnswerReport {
+        harness: None,
+        run: run.into(),
+        question: "Who decided the opening date?".into(),
+        claims: Vec::new(),
+        caveats: Vec::new(),
+        verified: true,
+        supported: 1,
+        unsupported: 0,
+        verdict: String::new(),
+        warnings: Vec::new(),
+        reading: String::new(),
+        routing: None,
+        support: None,
+    };
+
+    let first_outcome = record("find her");
+    let first_trail = trail_of(&app, &entry, &answer);
+    assert_eq!(first_trail.outcome, first_outcome);
+    let cited = step_showing(&first_trail, "resolve");
+    stub.script_chat(ChatScript::answer(&lesson_reply(RULE, &[&cited])));
+    let reviewed = app
+        .review(&entry, &answer, &routes, &cc_host::Cancel::new())
+        .await
+        .expect("reviewed");
+    let Reviewed::Kept(first) = reviewed else {
+        panic!("{reviewed:?}");
+    };
+    assert_eq!((first.run.as_str(), &first.outcome), (run, &first_outcome));
+
+    // The second run under the same id: its review reads its own steps, and its lesson is kept.
+    let second_outcome = record("find her again");
+    assert_ne!(second_outcome, first_outcome);
+    let second_trail = trail_of(&app, &entry, &answer);
+    assert_eq!(second_trail.outcome, second_outcome);
+    assert_eq!(
+        second_trail.steps.len(),
+        2,
+        "the first run's review is no step of it"
+    );
+    assert!(
+        second_trail
+            .steps
+            .iter()
+            .all(|s| first_trail.steps.iter().all(|f| f.id != s.id)),
+        "nor is any step of the first run"
+    );
+    let cited = step_showing(&second_trail, "find her again");
+    let another = "plan the lookups before reading, because it saves a round";
+    stub.script_chat(ChatScript::answer(&lesson_reply(another, &[&cited])));
+    let reviewed = app
+        .review(&entry, &answer, &routes, &cc_host::Cancel::new())
+        .await
+        .expect("reviewed");
+    let Reviewed::Kept(second) = reviewed else {
+        panic!("{reviewed:?}");
+    };
+    assert_eq!(
+        (second.run.as_str(), &second.outcome),
+        (run, &second_outcome)
+    );
+    assert_eq!(
+        app.lessons(&entry).expect("lessons"),
+        vec![first, second.clone()]
+    );
+
+    // A second lesson for the second run is still refused.
+    stub.script_chat(ChatScript::answer(&lesson_reply(
+        "resolve the person before planning, because the map holds the link",
+        &[&cited],
+    )));
+    assert_eq!(
+        app.review(&entry, &answer, &routes, &cc_host::Cancel::new())
+            .await
+            .expect("reviewed"),
+        Reviewed::Refused("this run already has its lesson; a run writes at most one".into())
+    );
+    assert_eq!(app.lessons(&entry).expect("lessons").len(), 2);
+    assert_eq!(review_steps(&app, &entry, run).len(), 3);
+}
+
 /// S099: the review stops on its switch, as when the person asks again: cancelled before it starts it
 /// asks nothing, cancelled while the model answers it ends at once, and either way nothing is written.
 #[tokio::test(flavor = "current_thread")]
@@ -423,6 +545,7 @@ async fn past_the_cap_a_lesson_waits_and_the_kept_are_untouched() {
             evidence: vec!["w1".into()],
             confidence: Confidence::Low,
             run: format!("ask-old-{i}"),
+            outcome: format!("w{}", 9_000 + i),
         })
         .collect();
     {

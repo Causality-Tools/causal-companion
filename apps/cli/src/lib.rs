@@ -1558,8 +1558,11 @@ enum Line {
     },
     /// An eval asked with the follow-up off (S035).
     FollowUpOff,
-    /// What the review after an answer came to, with lesson writing on (S099).
+    /// What the review after an answer came to, with lesson writing on (S099): in a word (`kept`,
+    /// `none`, `waiting`, `refused`, `stopped` or `failed`), which a private eval's log keeps, and in
+    /// a sentence.
     Reviewed {
+        state: &'static str,
         words: String,
     },
     /// What a model is, before it is pulled (S015).
@@ -2591,7 +2594,7 @@ impl Line {
             Line::FollowUpOff => {
                 "Each run answers without following up what it finds missing (--follow-up off).".into()
             }
-            Line::Reviewed { words } => words.clone(),
+            Line::Reviewed { words, .. } => words.clone(),
             Line::ChatTurn { turn, after } => match after {
                 Some(a) => format!("Kept as turn {turn} of the chat, after turn {a}."),
                 None => format!("Kept as turn {turn} of the chat, the first of its line."),
@@ -5174,12 +5177,15 @@ fn review_said(
     cancel: &cc_host::Cancel,
     say: &mut dyn FnMut(Line),
 ) {
-    let words = match rt.block_on(app.review(p, answer, routes, cancel)) {
-        Ok(reviewed) => reviewed.words(),
-        Err(e) => Some(format!("The review did not run. {}", e.entry().message)),
+    let (state, words) = match rt.block_on(app.review(p, answer, routes, cancel)) {
+        Ok(reviewed) => (reviewed.key(), reviewed.words()),
+        Err(e) => (
+            "failed",
+            Some(format!("The review did not run. {}", e.entry().message)),
+        ),
     };
     if let Some(words) = words {
-        say(Line::Reviewed { words });
+        say(Line::Reviewed { state, words });
     }
 }
 
@@ -6068,17 +6074,14 @@ fn eval_runs(
         };
         let seconds = started.elapsed().as_secs();
         // With lessons on for this arm, a delivered answer's run is reviewed once the answer is in hand
-        // (S099), outside the run's own time and spend; what the review came to is said. A document
-        // task's slots, each an ask of its own, are not reviewed.
+        // (S099), outside the run's own time and spend; what the review came to is said, and kept in
+        // the eval's log, in JSON as in words. A document task's slots, each an ask of its own, are not
+        // reviewed.
         if levers.lessons
             && fill.is_none()
             && let Some(answer) = &asked.answer
         {
-            review_said(&rt, app, p, answer, &routes, &cancel, &mut |line| {
-                if !json {
-                    say(line);
-                }
-            });
+            review_said(&rt, app, p, answer, &routes, &cancel, say);
         }
         let dropped: &[cc_core::Dropped] = match &asked.outcome {
             Outcome::Delivered { dropped, .. } => dropped,

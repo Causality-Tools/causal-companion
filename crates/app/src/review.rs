@@ -58,8 +58,8 @@ impl Reviewed {
         })
     }
 
-    /// The review's outcome in a word, as its step keeps it.
-    fn key(&self) -> &'static str {
+    /// What the review came to in a word, as its step keeps it and a command's log counts it.
+    pub fn key(&self) -> &'static str {
         match self {
             Reviewed::Off => "off",
             Reviewed::None => "none",

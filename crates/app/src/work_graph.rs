@@ -598,7 +598,8 @@ fn is_review(n: &WorkNode) -> bool {
 /// what it was and why, and for a lookup its tool, its arguments, how many things it showed (`USED`)
 /// and how many of those a claim that stood cites, which the run's last check records as what it
 /// `USED`. None when the run kept no steps or did not end in a delivery. Runs recorded under one id
-/// are told apart by their outcomes, and the last is read.
+/// are told apart by their outcomes, and the last is read: the trail carries its outcome's id, by which
+/// its one lesson is known.
 pub(crate) fn review_trail(
     store: &ProjectStore,
     run: &str,
@@ -658,6 +659,7 @@ pub(crate) fn review_trail(
         .collect();
     Ok(Some(cc_learning::Trail {
         run: run.to_string(),
+        outcome: outcome.id.to_string(),
         question: question.to_string(),
         went: went_words(outcome),
         steps,

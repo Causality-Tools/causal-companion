@@ -24,6 +24,7 @@ fn trail() -> Trail {
     };
     Trail {
         run: "ask-1".into(),
+        outcome: "w5".into(),
         question: "Who decided the opening date?".into(),
         went: "delivered and verified, with 2 claims that stood".into(),
         steps: vec![
@@ -210,6 +211,249 @@ fn a_name_no_cited_step_shows_is_refused() {
 }
 
 #[test]
+fn a_name_that_opens_a_sentence_is_refused_as_any_other() {
+    let t = trail();
+    // The plan's step shows no one's name. A rule that opens with its subject, as a model's does.
+    for (rule, name) in [
+        (
+            "Brandt signs off every date, so resolve him first",
+            "Brandt",
+        ),
+        // A name the run nowhere shows, in lower case or with a capital.
+        (
+            "Northwind moved the date, so start from the dates",
+            "Northwind",
+        ),
+        // Past a break inside the rule.
+        (
+            "start from the plan; Northwind holds the dates",
+            "Northwind",
+        ),
+        ("start from the plan: Okafor holds the dates", "Okafor"),
+        // Initials, and a capital past the word's first letter, are no sentence's doing.
+        ("NDA questions come first, so find the date", "NDA"),
+        ("McAllister signs, so find the date first", "McAllister"),
+    ] {
+        assert_eq!(
+            why(judge(&lesson(CUE, rule, &["w1"]), &t, &[], &[])),
+            format!(r#"it uses "{name}", which no cited step shows"#),
+            "{rule}"
+        );
+    }
+    // The cue is checked as the rule is.
+    assert_eq!(
+        why(judge(
+            &lesson("Okafor questions", RULE, &["w1"]),
+            &t,
+            &[],
+            &[]
+        )),
+        r#"it uses "Okafor", which no cited step shows"#
+    );
+    // A run of names that opens the rule is named whole.
+    assert_eq!(
+        why(judge(
+            &lesson(CUE, "Tomas Brandt signs, so find him first", &["w1"]),
+            &t,
+            &[],
+            &[]
+        )),
+        r#"it uses "Tomas Brandt", "Tomas", "Brandt", which no cited step shows"#
+    );
+    // Cited, the step shows the name, wherever in the sentence it stands.
+    assert!(matches!(
+        judge(
+            &lesson(
+                "Brandt questions",
+                "Brandt was not in the map, so read before looking him up",
+                &["w3"]
+            ),
+            &t,
+            &[],
+            &[]
+        ),
+        Verdict::Kept(_)
+    ));
+}
+
+#[test]
+fn a_word_that_opens_a_sentence_is_no_name_when_it_is_written_in_lower_case() {
+    let t = trail();
+    // The run writes "find" in lower case (w2's reason), and with a capital only where it opens the
+    // plan's reason; the rule writes "the". Neither is shown by the step cited, and neither needs to be.
+    match judge(
+        &lesson(
+            "The kind of question that asks who decided",
+            "Find the person in the map first, because the link carries the decision",
+            &["w4"],
+        ),
+        &t,
+        &[],
+        &[],
+    ) {
+        Verdict::Kept(l) => assert_eq!(l.cue, "The kind of question that asks who decided"),
+        other => panic!("{other:?}"),
+    }
+    // The lesson's own lower case is enough.
+    assert!(matches!(
+        judge(
+            &lesson(
+                CUE,
+                "Start from the map, then start reading, because the link carries the decision",
+                &["w4"]
+            ),
+            &t,
+            &[],
+            &[]
+        ),
+        Verdict::Kept(_)
+    ));
+    // A word nothing writes in lower case cannot be told from a name, and is refused as one: a cue
+    // and a rule open in lower case, as the reviewer is told.
+    assert_eq!(
+        why(judge(
+            &lesson(
+                CUE,
+                "Prefer the map, because the link carries the decision",
+                &["w4"]
+            ),
+            &t,
+            &[],
+            &[]
+        )),
+        r#"it uses "Prefer", which no cited step shows"#
+    );
+    assert!(REVIEW.contains("opening in lower case"), "{REVIEW}");
+    // Written in lower case by one step's reason and with a capital by another's lookup, it is a name.
+    let mut both = trail();
+    both.steps[3].why = "check what brandt signed".into();
+    assert_eq!(
+        why(judge(
+            &lesson(
+                CUE,
+                "Brandt signs off every date, so resolve him first",
+                &["w1"]
+            ),
+            &both,
+            &[],
+            &[]
+        )),
+        r#"it uses "Brandt", which no cited step shows"#
+    );
+    // A person, or a search, may write a name without its capital: the question and a lookup's
+    // arguments make no word an ordinary one.
+    let mut searched = trail();
+    searched.question = "what did northwind decide?".into();
+    searched.steps[2].lookup.as_mut().expect("lookup").args =
+        r#"{"query":"northwind dates"}"#.into();
+    assert_eq!(
+        why(judge(
+            &lesson(
+                CUE,
+                "Northwind moved the date, so start from the dates",
+                &["w1"]
+            ),
+            &searched,
+            &[],
+            &[]
+        )),
+        r#"it uses "Northwind", which no cited step shows"#
+    );
+    // So is a word the question or a step's reason writes with a capital past its sentence's first,
+    // though a step writes it in lower case.
+    for (question, reason) in [
+        ("What did Rose decide?", "no reason given"),
+        ("Who decided the opening date?", "Check what Rose signed"),
+    ] {
+        let mut named = trail();
+        named.question = question.into();
+        named.steps[2].why = reason.into();
+        named.steps[3].why = "what rose from the minutes".into();
+        assert_eq!(
+            why(judge(
+                &lesson(CUE, "Rose decides, so find her first", &["w1"]),
+                &named,
+                &[],
+                &[]
+            )),
+            r#"it uses "Rose", which no cited step shows"#,
+            "{question} {reason}"
+        );
+    }
+    // The names of the steps are the product's own: "Planning" is no one's name.
+    assert!(matches!(
+        judge(
+            &lesson(
+                CUE,
+                "Planning the lookups first saves a round; planning comes before reading",
+                &["w2"]
+            ),
+            &t,
+            &[],
+            &[]
+        ),
+        Verdict::Kept(_)
+    ));
+}
+
+#[test]
+fn a_name_is_shown_only_whole() {
+    let t = trail();
+    // "Planning" holds "ann", and every lookup's line holds "ed": neither shows a name.
+    assert_eq!(
+        why(judge(
+            &lesson(CUE, "ask Ann first, because she plans the dates", &["w1"]),
+            &t,
+            &[],
+            &[]
+        )),
+        r#"it uses "Ann", which no cited step shows"#
+    );
+    assert_eq!(
+        why(judge(
+            &lesson(CUE, "ask Ed first, because he signs", &["w2"]),
+            &t,
+            &[],
+            &[]
+        )),
+        r#"it uses "Ed", which no cited step shows"#
+    );
+    // Part of a name is not the name, and two names' words are not a third's.
+    assert_eq!(
+        why(judge(
+            &lesson(CUE, "ask Oka first, then \"ind hi\"", &["w2", "w3"]),
+            &t,
+            &[],
+            &[]
+        )),
+        r#"it uses "ind hi", "Oka", which no cited step shows"#
+    );
+    assert_eq!(
+        why(judge(
+            &lesson(CUE, "look up Helen Brandt before reading", &["w2", "w3"]),
+            &t,
+            &[],
+            &[]
+        )),
+        r#"it uses "Helen Brandt", which no cited step shows"#
+    );
+    // Whole, it is shown: whatever its case, with its possessive, or as a quoted phrase.
+    assert!(matches!(
+        judge(
+            &lesson(
+                CUE,
+                "follow Okafor's link after \"find her\", as HELEN OKAFOR was found by name",
+                &["w2"]
+            ),
+            &t,
+            &[],
+            &[]
+        ),
+        Verdict::Kept(_)
+    ));
+}
+
+#[test]
 fn a_number_no_cited_step_shows_is_refused() {
     let t = trail();
     assert_eq!(
@@ -342,9 +586,18 @@ fn the_same_lesson_twice_and_a_second_for_its_run_are_refused() {
             "this run already has its lesson; a run writes at most one"
         );
     }
+    // A run is known by the row it ended in: a run's id is the second it started, and another run
+    // recorded under the same id has a lesson of its own.
+    let mut same_second = trail();
+    same_second.outcome = "w9".into();
+    match judge(&another, &same_second, std::slice::from_ref(&first), &[]) {
+        Verdict::Kept(l) => assert_eq!((l.run.as_str(), l.outcome.as_str()), ("ask-1", "w9")),
+        other => panic!("{other:?}"),
+    }
     // The same cue and rule from a later run.
     let mut later = trail();
     later.run = "ask-2".into();
+    later.outcome = "w12".into();
     assert_eq!(
         why(judge(
             &lesson(CUE, RULE, &["w2"]),
@@ -370,6 +623,7 @@ fn past_the_cap_a_lesson_waits_and_nothing_is_cut() {
         evidence: vec!["w1".into()],
         confidence: Confidence::Low,
         run: format!("ask-old-{i}"),
+        outcome: format!("w{}", 100 + i),
     };
     let full: Vec<Lesson> = (0..10).map(filler).collect();
     let before = used(&full);
@@ -444,12 +698,13 @@ fn a_projects_lessons_are_kept_in_its_own_file_one_a_run() {
     assert_eq!(lessons.kept().expect("kept"), vec![first.clone()]);
     assert_eq!(
         lessons.of_run("ask-1").expect("of run"),
-        Some(first.clone())
+        vec![first.clone()]
     );
-    assert_eq!(lessons.of_run("ask-2").expect("of run"), None);
+    assert_eq!(lessons.of_run("ask-2").expect("of run"), vec![]);
     assert!(lessons.holds(&first.id).expect("holds"));
 
-    // The table holds at most one lesson for a run, and never the same lesson twice.
+    // The table holds at most one lesson for a run, known by the row it ended in, and never the same
+    // lesson twice.
     let mut second = first.clone();
     second.id = lesson_id(CUE, "another rule");
     second.lesson = "another rule".into();
@@ -459,6 +714,7 @@ fn a_projects_lessons_are_kept_in_its_own_file_one_a_run() {
     ));
     let mut same = first.clone();
     same.run = "ask-2".into();
+    same.outcome = "w12".into();
     assert!(matches!(
         lessons.add(&same, false),
         Err(LearningError::Store(cc_store::StoreError::Refused(_)))
@@ -466,6 +722,7 @@ fn a_projects_lessons_are_kept_in_its_own_file_one_a_run() {
     // Nor one that cites no step.
     let mut uncited = second.clone();
     uncited.run = "ask-3".into();
+    uncited.outcome = "w20".into();
     uncited.evidence.clear();
     assert!(matches!(
         lessons.add(&uncited, false),
@@ -474,9 +731,23 @@ fn a_projects_lessons_are_kept_in_its_own_file_one_a_run() {
 
     // One past the cap waits apart from the kept.
     second.run = "ask-4".into();
+    second.outcome = "w30".into();
     lessons.add(&second, true).expect("waiting");
-    assert_eq!(lessons.kept().expect("kept"), vec![first]);
+    assert_eq!(lessons.kept().expect("kept"), vec![first.clone()]);
     assert_eq!(lessons.waiting().expect("waiting"), vec![second]);
+
+    // Two runs that started in the same second share an id, and each has its lesson.
+    let mut shared = first.clone();
+    shared.id = lesson_id(CUE, "a third rule");
+    shared.lesson = "a third rule".into();
+    shared.outcome = "w40".into();
+    lessons
+        .add(&shared, false)
+        .expect("the second run's lesson");
+    assert_eq!(
+        lessons.of_run("ask-1").expect("of run"),
+        vec![first, shared]
+    );
 
     // Another connection's `Lessons` over the same file runs no step twice.
     Lessons::new(&store).expect("again");

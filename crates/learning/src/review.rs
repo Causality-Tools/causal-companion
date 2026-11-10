@@ -4,8 +4,12 @@
 //!
 //! - a lesson citing no step, or a step the run did not take, is refused, as an uncited claim is;
 //! - so is one using a name or a number no cited step shows: a lesson steers how a question is gone
-//!   about, and never carries a finding in;
-//! - the same lesson twice, and a second lesson for one run, are refused;
+//!   about, and never carries a finding in. A name is shown only whole, as a number is: its words
+//!   together among a cited step's words, never as part of a longer word. A word that opens a sentence
+//!   with a capital is a name too, unless the lesson, a step's reason or the product's own words of a
+//!   step write it in lower case and the run nowhere gives it a capital of its own ([`names_in`]);
+//! - the same lesson twice, and a second lesson for one run, are refused. A run is known by the row it
+//!   ended in, so two runs recorded under one id each have their own;
 //! - one that would pass the cap is not kept by cutting another: it waits.
 //!
 //! It does no I/O: the caller makes the call and writes what [`judge`] gives.
@@ -24,8 +28,6 @@ pub const LESSON_CHARS: usize = 400;
 
 /// Words a lesson may use though no step shows them: the product's own.
 const OWN_WORDS: [&str; 5] = ["i", "codex", "harness", "system", "one"];
-/// Names a lesson may use though no step shows them.
-const OWN_NAMES: [&str; 1] = ["system one"];
 
 /// A lookup a step made: a tool call from the run's set.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +90,9 @@ impl Step {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trail {
     pub run: String,
+    /// The id of the row the run ended in, its outcome's, such as `w57`: what tells this run from
+    /// another recorded under the same id.
+    pub outcome: String,
     /// The person's question.
     pub question: String,
     /// How the run went, in a sentence: its ending and what its check found.
@@ -205,10 +210,11 @@ pub fn judge(reply: &Value, trail: &Trail, kept: &[Lesson], waiting: &[Lesson]) 
     }
     let steps: Vec<&Step> = cited.iter().filter_map(|id| step_of(id)).collect();
 
-    // A name or a number is the run's finding unless a cited step shows it. The ids of the steps cited
-    // are the lesson's to write, and no step's id counts as a number it shows.
+    // A name or a number is the run's finding unless a cited step shows it, whole: a name's words
+    // together among the step's words, a number as written. The ids of the steps cited are the lesson's
+    // to write, and no step's id counts as a number it shows.
     let shown: Vec<String> = steps.iter().map(|s| s.shows()).collect();
-    let shown_lower = shown.join("\n").to_lowercase();
+    let shown_words: Vec<Vec<String>> = shown.iter().map(|s| lower_words(s)).collect();
     let shown_numbers: BTreeSet<String> = shown.iter().flat_map(|s| numbers_in(s)).collect();
     let own_id = |word: &str| {
         let word = word.trim_matches(|c: char| !c.is_alphanumeric());
@@ -219,9 +225,10 @@ pub fn judge(reply: &Value, trail: &Trail, kept: &[Lesson], waiting: &[Lesson]) 
         .map(|w| if own_id(w) { "it" } else { w })
         .collect::<Vec<_>>()
         .join(" ");
-    let mut unshown: Vec<String> = names_in(&said)
+    let written = Written::of(trail, &said);
+    let mut unshown: Vec<String> = names_in(&said, |word| written.ordinary(word))
         .into_iter()
-        .filter(|n| !shown_lower.contains(&n.to_lowercase()))
+        .filter(|n| !shown_words.iter().any(|step| holds(step, n)))
         .collect();
     unshown.extend(
         numbers_in(&said)
@@ -247,9 +254,10 @@ pub fn judge(reply: &Value, trail: &Trail, kept: &[Lesson], waiting: &[Lesson]) 
             .and_then(Confidence::of)
             .unwrap_or_default(),
         run: trail.run.clone(),
+        outcome: trail.outcome.clone(),
     };
     let held = || kept.iter().chain(waiting);
-    if held().any(|l| l.run == lesson.run) {
+    if held().any(|l| l.outcome == lesson.outcome) {
         return refused("this run already has its lesson; a run writes at most one".into());
     }
     if held().any(|l| l.id == lesson.id) {
@@ -266,9 +274,122 @@ pub fn judge(reply: &Value, trail: &Trail, kept: &[Lesson], waiting: &[Lesson]) 
     Verdict::Kept(lesson)
 }
 
-/// The names a text carries: quoted phrases, runs of capitalised words, and any word with a capital
-/// past its sentence's first. The product's own words are not names.
-pub fn names_in(text: &str) -> Vec<String> {
+/// A text's words: its runs of letters and digits, as written.
+fn words_of(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+}
+
+fn lower_words(text: &str) -> Vec<String> {
+    words_of(text).map(str::to_lowercase).collect()
+}
+
+/// Whether `words`, a step's in lower case, hold `name` whole: its words together and in order, none
+/// of them part of a longer word.
+fn holds(words: &[String], name: &str) -> bool {
+    let name = lower_words(name);
+    name.is_empty() || words.windows(name.len()).any(|w| w == name.as_slice())
+}
+
+/// A text's words between its spaces, in turn: each as written, then without the marks around it or
+/// its possessive, and whether it opens a sentence (the text's first word, or the first after `.`,
+/// `!`, `?`, `;` or `:`).
+fn sentence_words(text: &str) -> Vec<(&str, &str, bool)> {
+    let mut opens = true;
+    text.split_whitespace()
+        .map(|raw| {
+            let word = raw
+                .trim_matches(|c: char| !c.is_alphanumeric())
+                .trim_end_matches("'s")
+                .trim_end_matches("\u{2019}s");
+            let opened = opens;
+            opens = raw.ends_with(['.', '!', '?', ';', ':']) || (opens && word.is_empty());
+            (raw, word, opened)
+        })
+        .collect()
+}
+
+fn has_capital(word: &str) -> bool {
+    word.chars().any(char::is_uppercase)
+}
+
+/// How a run and a lesson write their words: what tells a word that has its capital only for opening
+/// a sentence from a name that opens one.
+struct Written {
+    /// The words written wholly in lower case by the lesson itself, by the steps' reasons, or in what
+    /// the product says of the run and its steps. The question and the lookups' arguments are not
+    /// read for them: a person, or a search, may write a name without its capital.
+    lower: BTreeSet<String>,
+    /// The words the run writes with a capital that no sentence's opening gave them, in lower case:
+    /// any in a lookup's arguments, and in the question and the steps' reasons any past a sentence's
+    /// first. The names of the steps themselves ("Planning") are the product's, and are not among
+    /// them.
+    capital: BTreeSet<String>,
+}
+
+impl Written {
+    /// What `trail`, every step of it, and the lesson's own words `said` write.
+    fn of(trail: &Trail, said: &str) -> Self {
+        let mut lower: BTreeSet<String> = BTreeSet::new();
+        let mut capital: BTreeSet<String> = BTreeSet::new();
+        let mut plain = |text: &str| {
+            lower.extend(
+                words_of(text)
+                    .filter(|w| !has_capital(w))
+                    .map(str::to_string),
+            );
+        };
+        plain(said);
+        plain(&trail.went);
+        for step in &trail.steps {
+            // What the step shows, its lookup's arguments apart.
+            let mut step = step.clone();
+            if let Some(lookup) = &mut step.lookup {
+                capital.extend(
+                    words_of(&lookup.args)
+                        .filter(|w| has_capital(w))
+                        .map(str::to_lowercase),
+                );
+                lookup.args.clear();
+            }
+            plain(&step.shows());
+        }
+        for text in std::iter::once(trail.question.as_str())
+            .chain(trail.steps.iter().map(|s| s.why.as_str()))
+        {
+            for (_, word, opens) in sentence_words(text) {
+                capital.extend(
+                    words_of(word)
+                        .skip(usize::from(opens))
+                        .filter(|w| has_capital(w))
+                        .map(str::to_lowercase),
+                );
+            }
+        }
+        Self { lower, capital }
+    }
+
+    /// Whether `word`, which opens a sentence with a capital, is an ordinary word there: only its
+    /// first letter is a capital, it is written in lower case too (by the lesson, a step's reason or
+    /// the product's own words of a step), and the run nowhere gives it a capital of its own. Any
+    /// other is taken as a name.
+    fn ordinary(&self, word: &str) -> bool {
+        let mut parts = words_of(word);
+        let Some(first) = parts.next() else {
+            return true;
+        };
+        let lower = first.to_lowercase();
+        !first.chars().skip(1).any(char::is_uppercase)
+            && self.lower.contains(&lower)
+            && !self.capital.contains(&lower)
+            && parts.all(|p| !has_capital(p))
+    }
+}
+
+/// The names a text carries: quoted phrases, runs of words with a capital, and any word with a
+/// capital. A word that opens a sentence may have its capital for that alone: it is a name unless
+/// `ordinary` says it is such a word. The product's own words are not names.
+pub fn names_in(text: &str, ordinary: impl Fn(&str) -> bool) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut push = |name: String| {
         if !name.is_empty() && !out.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
@@ -291,24 +412,36 @@ pub fn names_in(text: &str) -> Vec<String> {
             (None, _) => {}
         }
     }
-    for name in cc_core::names_in(text) {
-        if !OWN_NAMES.contains(&name.to_lowercase().as_str()) {
-            push(name);
+    // Words with a capital, and the runs of them: a run ends where a phrase does.
+    let mut runs: Vec<String> = Vec::new();
+    let mut singles: Vec<&str> = Vec::new();
+    let mut run: Vec<&str> = Vec::new();
+    let mut end_run = |run: &mut Vec<&str>| {
+        if run.len() > 1 {
+            runs.push(run.join(" "));
+        }
+        run.clear();
+    };
+    for (raw, word, opens) in sentence_words(text) {
+        if has_capital(word)
+            && !OWN_WORDS.contains(&word.to_lowercase().as_str())
+            && !(opens && ordinary(word))
+        {
+            singles.push(word);
+            run.push(word);
+        } else {
+            end_run(&mut run);
+        }
+        if raw.ends_with([',', '.', ';', ':', '!', '?', ')']) {
+            end_run(&mut run);
         }
     }
-    let mut first = true;
-    for raw in text.split_whitespace() {
-        let word = raw
-            .trim_matches(|c: char| !c.is_alphanumeric())
-            .trim_end_matches("'s")
-            .trim_end_matches("\u{2019}s");
-        if !first
-            && word.chars().any(char::is_uppercase)
-            && !OWN_WORDS.contains(&word.to_lowercase().as_str())
-        {
-            push(word.to_string());
-        }
-        first = raw.ends_with(['.', '!', '?', ';', ':']);
+    end_run(&mut run);
+    for name in runs {
+        push(name);
+    }
+    for name in singles {
+        push(name.to_string());
     }
     out
 }

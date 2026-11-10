@@ -3,7 +3,8 @@
 //! A lesson is a procedure, never a fact: a cue (when it applies), the rule with one clause of why, the
 //! steps of the run that showed it, and a confidence. It lives in its project's own file, in this
 //! crate's `lesson` table, so deleting the project erases it with everything else. The table holds at
-//! most one lesson for a run, and the same cue and rule are the same lesson.
+//! most one lesson for a run, and the same cue and rule are the same lesson. A run is known by the row
+//! it ended in, its outcome's: a run's id is the second it started, which two runs can share.
 
 use crate::{LearningError, Result};
 use cc_store::{Migrations, ProjectStore, Row};
@@ -19,7 +20,8 @@ pub const MIGRATIONS: Migrations = (
             lesson TEXT NOT NULL CHECK (length(trim(lesson)) > 0),
             evidence TEXT NOT NULL CHECK (json_valid(evidence) AND json_array_length(evidence) > 0),
             confidence TEXT NOT NULL CHECK (confidence IN ('low', 'medium', 'high')),
-            run TEXT NOT NULL UNIQUE CHECK (length(trim(run)) > 0),
+            run TEXT NOT NULL CHECK (length(trim(run)) > 0),
+            outcome TEXT NOT NULL UNIQUE CHECK (length(trim(outcome)) > 0),
             waiting INTEGER NOT NULL DEFAULT 0 CHECK (waiting IN (0, 1)),
             at TEXT NOT NULL DEFAULT (datetime('now'))
         );"],
@@ -67,8 +69,11 @@ pub struct Lesson {
     /// The steps behind it, by the ids their rows carry, such as `w12`. Never empty.
     pub evidence: Vec<String>,
     pub confidence: Confidence,
-    /// The run whose review wrote it.
+    /// The run whose review wrote it, by its id.
     pub run: String,
+    /// The id of the row that run ended in, its outcome's, such as `w57`: what tells the run from
+    /// another recorded under the same id. A run has at most one lesson.
+    pub outcome: String,
 }
 
 impl Lesson {
@@ -136,7 +141,7 @@ pub struct Lessons<'s> {
     store: &'s ProjectStore,
 }
 
-const COLS: &str = "id, cue, lesson, evidence, confidence, run";
+const COLS: &str = "id, cue, lesson, evidence, confidence, run, outcome";
 
 impl<'s> Lessons<'s> {
     /// The lessons of a project's store. Runs this crate's migrations, so the store must be open to
@@ -177,27 +182,28 @@ impl<'s> Lessons<'s> {
             .is_empty())
     }
 
-    /// The lesson a run's review wrote, kept or waiting, if it wrote one.
-    pub fn of_run(&self, run: &str) -> Result<Option<Lesson>> {
+    /// The lessons written by the reviews of the runs recorded under this id, kept or waiting, in the
+    /// order written: at most one, unless two runs share the id.
+    pub fn of_run(&self, run: &str) -> Result<Vec<Lesson>> {
         self.store
             .db()
             .rows(
-                &format!("SELECT {COLS} FROM lesson WHERE run = ?"),
+                &format!("SELECT {COLS} FROM lesson WHERE run = ? ORDER BY rowid"),
                 &[run.into()],
             )?
-            .first()
+            .iter()
             .map(lesson_from)
-            .transpose()
+            .collect()
     }
 
-    /// Writes a lesson, kept or waiting past the cap. The table refuses a second lesson for its run,
-    /// the same lesson twice, and one that cites no step.
+    /// Writes a lesson, kept or waiting past the cap. The table refuses a second lesson for its run
+    /// (the row the run ended in), the same lesson twice, and one that cites no step.
     pub fn add(&self, lesson: &Lesson, waiting: bool) -> Result<()> {
         let evidence = serde_json::to_string(&lesson.evidence)
             .map_err(|e| LearningError::Unreadable(e.to_string()))?;
         self.store.db().exec(
-            "INSERT INTO lesson (id, cue, lesson, evidence, confidence, run, waiting)
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO lesson (id, cue, lesson, evidence, confidence, run, outcome, waiting)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             &[
                 lesson.id.as_str().into(),
                 lesson.cue.as_str().into(),
@@ -205,6 +211,7 @@ impl<'s> Lessons<'s> {
                 evidence.into(),
                 lesson.confidence.key().into(),
                 lesson.run.as_str().into(),
+                lesson.outcome.as_str().into(),
                 waiting.into(),
             ],
         )?;
@@ -224,5 +231,6 @@ fn lesson_from(r: &Row) -> Result<Lesson> {
             LearningError::Unreadable(format!("the confidence {confidence} is none it knows"))
         })?,
         run: r.text(5)?.to_string(),
+        outcome: r.text(6)?.to_string(),
     })
 }

@@ -3062,6 +3062,7 @@ fn ask_reviews_the_run_only_with_lessons_on_and_says_what_the_review_came_to() {
     let lines = json_lines(&r.out);
     let said: Vec<&serde_json::Value> = lines.iter().filter(|l| l["kind"] == "reviewed").collect();
     assert_eq!(said.len(), 1, "{}", r.out);
+    assert_eq!(said[0]["state"], "none");
     assert_eq!(said[0]["words"], "The review kept no lesson.");
     let asked = stub.requests().last().expect("the review's call").json();
     assert!(
@@ -3166,6 +3167,95 @@ fn eval_pairs_lessons_on_against_off_and_reviews_only_the_arm_with_them_on() {
         chats.iter().rposition(|review| *review),
         Some(chats.len() - 1)
     );
+    // The eval's log keeps what the review came to, in a word and in its sentence, after arm B's run.
+    let reviewed_in = |lines: &[serde_json::Value]| -> Vec<serde_json::Value> {
+        lines
+            .iter()
+            .filter(|l| l["kind"] == "reviewed")
+            .cloned()
+            .collect()
+    };
+    let kept = r
+        .out
+        .lines()
+        .find_map(|l| l.strip_prefix("The results are kept in "))
+        .and_then(|l| l.split_once(".json"))
+        .map(|(path, _)| format!("{path}.json"))
+        .unwrap_or_else(|| panic!("the log's place:\n{}", r.out));
+    let log: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(kept).expect("the log")).expect("JSON");
+    let said = reviewed_in(log["lines"].as_array().expect("lines"));
+    assert_eq!(
+        said,
+        [serde_json::json!({"kind": "reviewed", "state": "none",
+            "words": "The review kept no lesson."})]
+    );
+    // A private eval's log keeps the word and not the sentence, which may carry a lesson's words.
+    let mut scores = said[0].clone();
+    crate::eval::scores_only(&mut scores, 1);
+    assert_eq!(
+        scores,
+        serde_json::json!({"kind": "reviewed", "state": "none"})
+    );
+
+    // With --json the review's line is printed and kept as in words: both arms' runs are asked again,
+    // arm B's is reviewed, and this review's lesson is refused.
+    script_eval_run(&stub);
+    script_eval_run(&stub);
+    stub.script_chat(ChatScript::answer(
+        &serde_json::json!({"entry": "lesson", "cue": LESSON_CUE, "lesson": LESSON_RULE,
+            "evidence": [], "confidence": "low"})
+        .to_string(),
+    ));
+    let r = harness(
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            &key,
+            "--pairs",
+            "1",
+            "--arm-b",
+            "lessons=on",
+            "--json",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    assert_eq!(
+        reviews(&stub),
+        2,
+        "arm B's run alone is reviewed: {}",
+        r.out
+    );
+    let lines = json_lines(&r.out);
+    let said = reviewed_in(&lines);
+    assert_eq!(said.len(), 1, "{}", r.out);
+    assert_eq!(said[0]["state"], "refused");
+    assert_eq!(
+        said[0]["words"],
+        "The review's lesson was refused: it cites no step; a lesson that cites no step is not kept."
+    );
+    let kept = lines
+        .iter()
+        .find(|l| l["kind"] == "eval_log")
+        .and_then(|l| l["path"].as_str())
+        .expect("the log's place");
+    let log: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(kept).expect("the log")).expect("JSON");
+    assert_eq!(reviewed_in(log["lines"].as_array().expect("lines")), said);
+    // The line is said once arm B's answer is in hand: after arm A's run, and before arm B's scores.
+    let kinds: Vec<&str> = lines.iter().filter_map(|l| l["kind"].as_str()).collect();
+    let runs: Vec<usize> = kinds
+        .iter()
+        .enumerate()
+        .filter(|(_, k)| **k == "eval_run")
+        .map(|(i, _)| i)
+        .collect();
+    let at = kinds.iter().position(|k| *k == "reviewed").expect("said");
+    assert_eq!(runs.len(), 2, "{kinds:?}");
+    assert!(runs[0] < at && at < runs[1], "{kinds:?}");
 
     // `--lessons on` sets arm A's lever: arm B then sets nothing apart from it.
     let r = harness(
@@ -3192,7 +3282,7 @@ fn eval_pairs_lessons_on_against_off_and_reviews_only_the_arm_with_them_on() {
         "{}",
         r.err
     );
-    assert_eq!(reviews(&stub), 1, "nothing more was asked");
+    assert_eq!(reviews(&stub), 2, "nothing more was asked");
 }
 
 /// S093: arm B must set something apart from arm A; a lever not known, paired runs without arm B, and noise
