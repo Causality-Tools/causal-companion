@@ -140,6 +140,11 @@ export const commands = {
 	lessons: () => typedError<MemoryView_Serialize, Failure>(__TAURI_INVOKE("lessons")),
 	/**  Keeps or discards a lesson waiting for the person's review, and lists Memory again (S100). */
 	reviewLesson: (project: string, id: string, keep: boolean) => typedError<MemoryView_Serialize, Failure>(__TAURI_INVOKE("review_lesson", { project, id, keep })),
+	/**
+	 *  Go back: a project's adopted harness returns to the version before (S102), and Memory is listed
+	 *  again.
+	 */
+	goBack: (project: string) => typedError<MemoryView_Serialize, Failure>(__TAURI_INVOKE("go_back", { project })),
 	/**  Every saved model host, with its models and what each was measured to do. */
 	listHosts: () => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("list_hosts")),
 	/**  Each in-app model on offer, with its name, purpose, size and licence (S018). */
@@ -300,6 +305,17 @@ export const events = {
 export type AddedFolders = {
 	folders: FolderView[],
 	refused: Failure[],
+};
+
+/**
+ *  The harness a project adopted, as Memory says it (S102): the version its runs work by, and what
+ *  Go back restores.
+ */
+export type AdoptedView = {
+	/**  The version, when it was adopted and on what evidence, in a sentence. */
+	words: string,
+	/**  What Go back restores, in a sentence. */
+	back: string,
 };
 
 /**
@@ -1254,27 +1270,31 @@ export type MadeView = {
 };
 
 /**
- *  What Memory shows of the person's projects (S100): each project that holds a lesson, and what is
- *  true of every lesson now.
+ *  What Memory shows of the person's projects (S100, S102): each project that holds a lesson or works
+ *  by an adopted harness, what is true of every lesson now, and the wins shared across projects.
  */
 export type MemoryView = MemoryView_Serialize | MemoryView_Deserialize;
 
 /**
- *  What Memory shows of the person's projects (S100): each project that holds a lesson, and what is
- *  true of every lesson now.
+ *  What Memory shows of the person's projects (S100, S102): each project that holds a lesson or works
+ *  by an adopted harness, what is true of every lesson now, and the wins shared across projects.
  */
 export type MemoryView_Deserialize = {
 	note: string,
 	projects: ProjectLessonsView_Deserialize[],
+	/**  The wins shared with every project, the newest first, those taken back among them. */
+	shared: SharedWinView_Deserialize[],
 };
 
 /**
- *  What Memory shows of the person's projects (S100): each project that holds a lesson, and what is
- *  true of every lesson now.
+ *  What Memory shows of the person's projects (S100, S102): each project that holds a lesson or works
+ *  by an adopted harness, what is true of every lesson now, and the wins shared across projects.
  */
 export type MemoryView_Serialize = {
 	note: string,
 	projects: ProjectLessonsView_Serialize[],
+	/**  The wins shared with every project, the newest first, those taken back among them. */
+	shared: SharedWinView_Serialize[],
 };
 
 /**  An in-app model on offer, as Settings › On this computer shows it before it downloads (S018). */
@@ -1505,6 +1525,8 @@ export type ProjectLessonsView_Deserialize = {
 	usage: string,
 	/**  Why the project's lessons could not be read just now, if they could not. */
 	unavailable?: string | null,
+	/**  The harness the project adopted from a win, when it works by one (S102). */
+	adopted?: AdoptedView | null,
 };
 
 /**  One project's lessons, as Memory lists them (S100): those waiting for review first. */
@@ -1516,6 +1538,8 @@ export type ProjectLessonsView_Serialize = {
 	usage: string,
 	/**  Why the project's lessons could not be read just now, if they could not. */
 	unavailable: string | null,
+	/**  The harness the project adopted from a win, when it works by one (S102). */
+	adopted?: AdoptedView,
 };
 
 /**  A project in the list. */
@@ -1729,6 +1753,31 @@ export type SearchEnginesView_Serialize = {
 	searxng: string | null,
 	/**  Why Brave's key could not be looked for, when the keychain would not say. */
 	keyNote: string | null,
+};
+
+/**  A win shared with the person's projects in closed form, or one that was and is no longer (S102). */
+export type SharedWinView = SharedWinView_Serialize | SharedWinView_Deserialize;
+
+/**  A win shared with the person's projects in closed form, or one that was and is no longer (S102). */
+export type SharedWinView_Deserialize = {
+	id: string,
+	/**  `promoted`, `reverted`, `withdrawn` or `replaced`. */
+	state: string,
+	/**  What it is and what it rests on, in a sentence: which wins, across which projects. */
+	words: string,
+	/**  Why it is no longer shared, and the run that showed harm when one did; none while it is. */
+	why?: string | null,
+};
+
+/**  A win shared with the person's projects in closed form, or one that was and is no longer (S102). */
+export type SharedWinView_Serialize = {
+	id: string,
+	/**  `promoted`, `reverted`, `withdrawn` or `replaced`. */
+	state: string,
+	/**  What it is and what it rests on, in a sentence: which wins, across which projects. */
+	words: string,
+	/**  Why it is no longer shared, and the run that showed harm when one did; none while it is. */
+	why?: string,
 };
 
 /**  A picture on a slide: the file in [`DeckSlides::media`] that holds it, or why it is not shown. */

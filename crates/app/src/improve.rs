@@ -20,7 +20,8 @@
 //!    the first answer, and with no candidate left no call is made.
 //!
 //! What the pass came to is kept by the run it started from, with each candidate's edit, so the chosen
-//! output is shown beside the first and never in its place. Nothing is adopted here (S102). A pass
+//! output is shown beside the first and never in its place. A chosen candidate is adopted for the
+//! project at once (S102, `crate::adopt`), and the pass says what came of that. A pass
 //! that cannot go on ends as failed, saying why. A pass lives in this process alone: one still kept as
 //! running after a restart reads back as failed, and nothing starts it again.
 
@@ -204,6 +205,11 @@ pub struct Improved {
     /// The editor whose candidate was chosen, when one was.
     #[serde(default)]
     pub chosen: Option<Editor>,
+    /// What came of adopting the chosen candidate for the project (S102), in a sentence or two: the
+    /// version it now is and what Go back restores, or why it was not adopted. None when no candidate
+    /// was chosen.
+    #[serde(default)]
+    pub adoption: Option<String>,
 }
 
 impl Improved {
@@ -421,7 +427,8 @@ impl App {
     /// Runs the improve pass on the delivered answer of `run` within `budget`: the two editors propose,
     /// each candidate runs the task once, and a blind selector chooses with the first answer in the
     /// pool. `progress` is told each stage in words, and `cancel` is the pass's own Stop. What it came
-    /// to is kept by `run` and returned; the first answer is never changed, and nothing is adopted.
+    /// to is kept by `run` and returned; the first answer is never changed. A chosen candidate is
+    /// adopted for the project at once (S102).
     pub async fn improve_within(
         &self,
         project: &ProjectEntry,
@@ -468,6 +475,7 @@ impl App {
             pool: None,
             reasons: Vec::new(),
             chosen: None,
+            adoption: None,
         };
         let end = |mut pass: Improved, ending: ImproveEnding, words: String| -> Result<Improved> {
             pass.ending = ending;
@@ -502,7 +510,7 @@ impl App {
         };
         // The first answer is the current harness's entry in the pool, so it must be the current
         // harness's answer.
-        let base = crate::modules::harness_of(&store)?;
+        let base = self.harness_of(&store)?;
         if first.harness.as_deref().is_some_and(|h| h != base.hash) {
             return end(
                 pass,
@@ -550,6 +558,11 @@ impl App {
                 ),
             ),
         };
+        // A win is adopted for its project at once (S102). The pass ends as it ended either way: a
+        // candidate that cannot be adopted is still the one chosen, shown beside the first.
+        if ending == ImproveEnding::Chosen {
+            pass.adoption = Some(self.adopt_chosen(&store, &pass, &first, &base));
+        }
         end(pass, ending, words)
     }
 

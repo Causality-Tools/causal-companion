@@ -576,9 +576,10 @@ async fn an_improve_pass_streams_its_stages_and_hands_back_the_chosen_output_bes
     }
     assert_eq!(pass.run, first.run);
     assert_eq!(pass.ending, "chosen");
+    // With what the pass came to, what came of adopting the chosen candidate (S102).
     assert_eq!(
         pass.words,
-        "The answer made on the procedure editor's candidate was chosen, blind, with the first answer in the pool. It is shown beside the first, which stands as it was given."
+        "The answer made on the procedure editor's candidate was chosen, blind, with the first answer in the pool. It is shown beside the first, which stands as it was given. It was adopted for this project as version 1 of its harness, which its next question runs on. Go back, in Memory, restores the harness this project inherits."
     );
     assert_eq!(
         pass.lanes

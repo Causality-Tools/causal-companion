@@ -465,7 +465,11 @@ fn improved_view(
             .ok()
             .and_then(|v| v.as_str().map(str::to_string))
             .unwrap_or_default(),
-        words: pass.words,
+        // What came of adopting the chosen candidate is said with what the pass came to (S102).
+        words: match &pass.adoption {
+            Some(adoption) => format!("{} {adoption}", pass.words),
+            None => pass.words,
+        },
         estimate: cc_app::improve_pass_words(&pass.estimate, &pass.budget),
         spent: cc_app::improve_cost_words(&pass.spent),
         lanes: pass

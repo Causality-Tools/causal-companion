@@ -915,6 +915,11 @@ pub fn apply_sharing(
         .ok_or_else(|| cc_store::StoreError::NoSuchProject(id.to_string()))?
         .private;
     person.set_private(id, sharing.is_private())?;
+    // A project marked Private contributes nothing from here on: what was shared on its wins rests
+    // on the wins left, or is withdrawn (S102).
+    if !was && sharing.is_private() {
+        adopt::stop_contributing(person, id)?;
+    }
     Ok(match (was, sharing.is_private()) {
         (false, true) => cache.make_private(id)?,
         (true, false) => cache.make_shared(id)?,
@@ -1779,6 +1784,12 @@ pub use cc_egress::tailnet::Library as TailnetLibrary;
 pub use tailnet::TailnetReport;
 mod sources;
 pub use sources::{Source, draw_on_in, draw_on_warning_in, mapped_on, private_warning, sources_of};
+mod adopt;
+pub use adopt::{Promoting, harness_versions_in, projects_of, promotions_in, stop_contributing};
+pub use cc_learning::{
+    ClosedForm, Contribution, Promotion, PromotionState, Version as HarnessVersion,
+    VersionState as HarnessVersionState, WentBack, Win,
+};
 mod improve;
 pub use cc_learning::cost_words as improve_cost_words;
 pub use cc_learning::pass_words as improve_pass_words;

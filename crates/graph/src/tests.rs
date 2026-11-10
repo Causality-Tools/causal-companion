@@ -1232,3 +1232,36 @@ fn the_things_a_text_names_are_found_by_their_names_and_other_names_as_whole_wor
     assert!(g.named_in("Delayed launches", 5).expect("named").is_empty());
     assert_eq!(g.named_in("the delay", 1).expect("named").len(), 1);
 }
+
+// ---- S102 the names a text carries, however short ----
+
+#[test]
+fn a_text_carries_a_things_name_however_short_and_its_id_with_it() {
+    let (_t, store) = project("carried-by");
+    let g = Graph::new(&store).expect("graph");
+    let (ada, ..) = story(&g);
+    let short = g
+        .add_node(NewNode::new("PERSON", "Ox"))
+        .expect("a short name");
+    // A name under four letters is no name a question is read for, and is one a text carries.
+    assert!(g.named_in("start from ox", 5).expect("named").is_empty());
+    assert_eq!(
+        g.carried_by("- resolve(name: {ox})", 5)
+            .expect("carried")
+            .iter()
+            .map(|n| &n.id)
+            .collect::<Vec<_>>(),
+        [&short]
+    );
+    // An id is its type and its name, so a text that carries an id carries the name.
+    let carried = g
+        .carried_by(&format!("- neighbourhood(node: {})", ada.as_str()), 5)
+        .expect("carried");
+    assert_eq!(carried.iter().map(|n| &n.id).collect::<Vec<_>>(), [&ada]);
+    // Whole words only, and nothing where no name is.
+    assert!(
+        g.carried_by("- resolve(name: {oxen})", 5)
+            .expect("carried")
+            .is_empty()
+    );
+}

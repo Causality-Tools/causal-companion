@@ -136,27 +136,41 @@ pub(crate) fn base_of(modules: &[Loaded], active: &[String]) -> Result<Tree> {
 }
 
 /// The harness a run works by with these modules switched on (S030): the pinned core and their base,
-/// H0. The person's learned layer and the project's adopted one stay empty until the learning loops
-/// write them. A base the harness's validator refuses is refused in its words.
+/// H0, with nothing learned or adopted over it. A base the harness's validator refuses is refused in
+/// its words.
 pub(crate) fn harness_from(modules: &[Loaded], active: &[String]) -> Result<Assembled> {
-    let h0 = base_of(modules, active)?;
-    cc_core::assemble(&Tree::pinned(), &h0, &Layer::default(), &Layer::default()).map_err(
-        |refusals| {
-            let words: Vec<&str> = refusals.iter().map(|r| r.words.as_str()).collect();
-            AppError::Work(Entry::new(
-                "app/module-harness-refused",
-                format!(
-                    "The harness of the modules switched on here was refused: {}",
-                    words.join(" ")
-                ),
-                "Switch the module off for this project, and report it.",
-            ))
-        },
+    assembled(
+        &base_of(modules, active)?,
+        &Layer::default(),
+        &Layer::default(),
     )
 }
 
-/// The harness a run in this project works by: the pinned core and its switched-on modules' base.
-pub fn harness_of(store: &ProjectStore) -> Result<Assembled> {
+/// The harness of the pinned core, the module base `h0`, the person's `learned` layer and the
+/// project's `adopted` one (S030, S102). A base the validator refuses is refused in its words; a
+/// learned or adopted layer it refuses, or one built on another base, is left out and said to be.
+pub(crate) fn assembled(h0: &Tree, learned: &Layer, adopted: &Layer) -> Result<Assembled> {
+    cc_core::assemble(&Tree::pinned(), h0, learned, adopted).map_err(|refusals| {
+        let words: Vec<&str> = refusals.iter().map(|r| r.words.as_str()).collect();
+        AppError::Work(Entry::new(
+            "app/module-harness-refused",
+            format!(
+                "The harness of the modules switched on here was refused: {}",
+                words.join(" ")
+            ),
+            "Switch the module off for this project, and report it.",
+        ))
+    })
+}
+
+/// The module base, H0, of the modules this project has switched on.
+pub(crate) fn base_in(store: &ProjectStore) -> Result<Tree> {
+    base_of(&loaded()?, &active(store)?)
+}
+
+/// The harness of this project's switched-on modules alone: the pinned core and their base, with
+/// nothing learned or adopted over it. A run's harness is [`crate::App::harness_of`].
+pub fn base_harness_of(store: &ProjectStore) -> Result<Assembled> {
     harness_from(&loaded()?, &active(store)?)
 }
 

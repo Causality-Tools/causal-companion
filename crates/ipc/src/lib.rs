@@ -713,6 +713,17 @@ pub struct LessonView {
     pub standing: String,
 }
 
+/// The harness a project adopted, as Memory says it (S102): the version its runs work by, and what
+/// Go back restores.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AdoptedView {
+    /// The version, when it was adopted and on what evidence, in a sentence.
+    pub words: String,
+    /// What Go back restores, in a sentence.
+    pub back: String,
+}
+
 /// One project's lessons, as Memory lists them (S100): those waiting for review first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -724,15 +735,36 @@ pub struct ProjectLessonsView {
     pub usage: String,
     /// Why the project's lessons could not be read just now, if they could not.
     pub unavailable: Option<String>,
+    /// The harness the project adopted from a win, when it works by one (S102).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub adopted: Option<AdoptedView>,
 }
 
-/// What Memory shows of the person's projects (S100): each project that holds a lesson, and what is
-/// true of every lesson now.
+/// A win shared with the person's projects in closed form, or one that was and is no longer (S102).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedWinView {
+    pub id: String,
+    /// `promoted`, `reverted`, `withdrawn` or `replaced`.
+    pub state: String,
+    /// What it is and what it rests on, in a sentence: which wins, across which projects.
+    pub words: String,
+    /// Why it is no longer shared, and the run that showed harm when one did; none while it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub why: Option<String>,
+}
+
+/// What Memory shows of the person's projects (S100, S102): each project that holds a lesson or works
+/// by an adopted harness, what is true of every lesson now, and the wins shared across projects.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryView {
     pub note: String,
     pub projects: Vec<ProjectLessonsView>,
+    /// The wins shared with every project, the newest first, those taken back among them.
+    pub shared: Vec<SharedWinView>,
 }
 
 /// What a host is doing now (S141): answering or not, busy or idle, in words, and whether the app can

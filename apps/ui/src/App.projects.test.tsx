@@ -85,8 +85,9 @@ vi.mock("./bindings", () => ({
     leaveTailnet: vi.fn(),
     projectModules: vi.fn().mockResolvedValue({ status: "ok", data: [] }),
     setProjectModule: vi.fn(),
-    lessons: vi.fn().mockResolvedValue({ status: "ok", data: { note: "", projects: [] } }),
+    lessons: vi.fn().mockResolvedValue({ status: "ok", data: { note: "", projects: [], shared: [] } }),
     reviewLesson: vi.fn(),
+    goBack: vi.fn(),
     improveEstimate: vi.fn(() => Promise.resolve({ status: "ok", data: { words: "", over: false } })),
     improve: vi.fn(),
     cancelImprove: vi.fn(),
@@ -283,6 +284,7 @@ describe("projects in the window", () => {
             ],
           },
         ],
+        shared: [],
       },
     });
     render(<App />);

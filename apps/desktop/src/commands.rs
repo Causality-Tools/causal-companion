@@ -13,7 +13,7 @@ use cc_ipc::{
     JobFrame, ModelView, ModuleView, PinChoice, ProjectSummary,
 };
 use cc_models::{Effort, Role};
-use cc_store::{ProjectEntry, ProjectStore, StoreError};
+use cc_store::{PersonStore, ProjectEntry, ProjectStore, StoreError};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -2184,28 +2184,120 @@ fn lesson_view(held: cc_app::HeldLesson) -> cc_ipc::LessonView {
     }
 }
 
-/// Memory's list (S100): each project that holds a lesson, those waiting for review first in each. A
-/// project that cannot be opened just now, or whose lessons cannot be read, is listed saying why,
-/// since it may hold some: one project's fault never hides the others' lessons.
+/// The harness a project works by, when it adopted one (S102): the version, when and on what
+/// evidence, and what Go back restores.
+fn adopted_view(versions: &[cc_app::HarnessVersion]) -> Option<cc_ipc::AdoptedView> {
+    let v = versions
+        .iter()
+        .find(|v| v.state == cc_app::HarnessVersionState::Current)?;
+    let paths: Vec<&str> = v.edit.changes.keys().map(String::as_str).collect();
+    let day = v.at.split(' ').next().unwrap_or(&v.at);
+    Some(cc_ipc::AdoptedView {
+        words: format!(
+            "This project works by version {} of its harness, adopted on {day}: {}'s change to {}, chosen blind among {} answers with the first answer in the pool.",
+            v.number,
+            v.evidence.editor.words(),
+            paths.join(", "),
+            v.evidence.pool
+        ),
+        back: match v.previous {
+            Some(n) => format!("Go back restores version {n}."),
+            None => "Go back returns this project to the harness it inherits.".to_string(),
+        },
+    })
+}
+
+/// A win shared across the person's projects, or one that was (S102): what it is, the wins it rests
+/// on and in which projects, and, once it is no longer shared, why and the run that showed harm.
+fn shared_view(p: cc_app::Promotion, projects: &[ProjectEntry]) -> cc_ipc::SharedWinView {
+    let name_of = |id: &str| {
+        projects
+            .iter()
+            .find(|e| e.id == id)
+            .map_or_else(|| "a project since deleted".to_string(), |e| e.name.clone())
+    };
+    let mut names: Vec<String> = Vec::new();
+    for w in &p.wins {
+        let name = name_of(&w.project);
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let count = |n: usize, one: &str, many: &str| match n {
+        1 => format!("1 {one}"),
+        n => format!("{n} {many}"),
+    };
+    let measured = format!(
+        "measured in {} across {} ({})",
+        count(p.wins.len(), "win", "wins"),
+        count(cc_app::projects_of(&p.wins), "project", "projects"),
+        names.join(", ")
+    );
+    let day = p.at.split(' ').next().unwrap_or(&p.at);
+    let promoted = p.state == cc_app::PromotionState::Promoted;
+    let words = match promoted {
+        true => format!(
+            "Shared with every project since {day}: how {}, {measured}.",
+            p.form.words()
+        ),
+        false => format!("No longer shared: how {}, {measured}.", p.form.words()),
+    };
+    let why = (!promoted).then(|| {
+        let why = p.why.clone().unwrap_or_default();
+        match &p.harm {
+            Some(harm) => format!(
+                "{why} The run that showed it: {} in {}.",
+                harm.run,
+                name_of(&harm.project)
+            ),
+            None => why,
+        }
+    });
+    cc_ipc::SharedWinView {
+        id: p.id.to_string(),
+        state: p.state.key().to_string(),
+        words,
+        why,
+    }
+}
+
+/// Memory's list (S100, S102): each project that holds a lesson or works by an adopted harness, the
+/// lessons waiting for review first in each, then the wins shared across projects. A project that
+/// cannot be opened just now, or whose lessons cannot be read, is listed saying why, since it may hold
+/// some: one project's fault never hides the others'.
 fn memory_view(
+    person: &PersonStore,
     projects: Vec<ProjectEntry>,
     open: impl Fn(&str) -> std::result::Result<ProjectStore, StoreError>,
 ) -> Result<cc_ipc::MemoryView, Failure> {
+    let shared = cc_app::promotions_in(person)
+        .map_err(fail)?
+        .into_iter()
+        .map(|p| shared_view(p, &projects))
+        .collect();
     let mut listed = Vec::new();
     for p in projects {
         let read = match open(&p.id) {
-            Ok(store) => cc_app::lessons_in(&store).map_err(|e| fail(e).message),
+            Ok(store) => cc_app::lessons_in(&store)
+                .and_then(|lessons| Ok((lessons, cc_app::harness_versions_in(&store)?)))
+                .map_err(|e| fail(e).message),
             Err(StoreError::ProjectInUse { holder }) => Err(format!("Open in {holder}.")),
             Err(other) => Err(other.entry().message),
         };
-        let (lessons, usage, unavailable) = match read {
-            Ok(lessons) if lessons.held.is_empty() => continue,
-            Ok(lessons) => (
-                lessons.held.into_iter().map(lesson_view).collect(),
-                lessons.usage,
-                None,
-            ),
-            Err(why) => (Vec::new(), String::new(), Some(why)),
+        let (lessons, usage, adopted, unavailable) = match read {
+            Ok((lessons, versions)) => {
+                let adopted = adopted_view(&versions);
+                if lessons.held.is_empty() && adopted.is_none() {
+                    continue;
+                }
+                (
+                    lessons.held.into_iter().map(lesson_view).collect(),
+                    lessons.usage,
+                    adopted,
+                    None,
+                )
+            }
+            Err(why) => (Vec::new(), String::new(), None, Some(why)),
         };
         listed.push(cc_ipc::ProjectLessonsView {
             project: p.id,
@@ -2213,19 +2305,26 @@ fn memory_view(
             lessons,
             usage,
             unavailable,
+            adopted,
         });
     }
     Ok(cc_ipc::MemoryView {
         note: MEMORY_NOTE.to_string(),
         projects: listed,
+        shared,
     })
 }
 
 /// The lessons the person's projects hold, for Memory's "From your projects" (S100): those learned
-/// beside untrusted text first, waiting for review.
+/// beside untrusted text first, waiting for review. With them, the harness each project adopted and
+/// the wins shared across projects (S102).
 pub async fn lessons(core: &Core) -> Result<cc_ipc::MemoryView, Failure> {
-    core.read(|reader| memory_view(reader.projects()?, |id| reader.open_project(id)))
-        .await
+    core.read(|reader| {
+        memory_view(reader.person(), reader.projects()?, |id| {
+            reader.open_project(id)
+        })
+    })
+    .await
 }
 
 /// The person's review of a quarantined lesson (S100): kept, the project's runs may read it; discarded,
@@ -2244,7 +2343,21 @@ pub async fn review_lesson(
             .map_err(fail)?;
         cc_app::review_lesson(&store, &id, keep).map_err(fail)?;
         drop(store);
-        memory_view(app.projects().map_err(fail)?, |id| {
+        memory_view(app.person(), app.projects().map_err(fail)?, |id| {
+            app.person().open_project(id, app.holder())
+        })
+    })
+    .await
+}
+
+/// Go back (S102): the project's adopted harness returns to the version before, or to what the project
+/// inherits when there is none, and its next question runs on that. Gives Memory's list as it now
+/// stands.
+pub async fn go_back(core: &Core, project: String) -> Result<cc_ipc::MemoryView, Failure> {
+    core.call(move |app, _| {
+        let entry = entry_of(app, &project)?;
+        app.go_back(&entry).map_err(fail)?;
+        memory_view(app.person(), app.projects().map_err(fail)?, |id| {
             app.person().open_project(id, app.holder())
         })
     })

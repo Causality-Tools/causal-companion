@@ -3648,7 +3648,7 @@ fn a_modules_harness_base_renders_from_its_manifest() {
         crate::modules::set(&store, &m.name, true).expect("on");
     }
     assert_eq!(
-        crate::modules::harness_of(&store).expect("assembled"),
+        crate::modules::base_harness_of(&store).expect("assembled"),
         cc_core::Assembled::default(),
         "no module the app carries declares a harness yet"
     );
@@ -4684,6 +4684,7 @@ async fn a_model_is_pulled_onto_an_ollama_host_and_measured_after() {
 
 // ---- The work graph (S029) ----
 
+mod adopt;
 mod allowlist;
 mod budget;
 mod dialog;

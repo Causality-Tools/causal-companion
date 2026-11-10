@@ -13,11 +13,28 @@
 //! proposals checked ([`judge_proposal`]), the blind pool ([`blind_pool`]) and the selector's choice
 //! checked ([`judge_choice`]). The composition root makes the calls and runs each candidate.
 //!
+//! Where a win goes (S102): a chosen candidate is adopted for its project as a version of the project's
+//! adopted harness, with its evidence, and Go back restores the one before ([`Adopted`]). Above the
+//! project only a closed form travels ([`ClosedForm`]), promoted to the person's learned layer once it
+//! is measured across projects ([`judge_wins`], [`Promotions`]), refused when it carries a project's
+//! node id or label ([`leaked`]), and reverted on the first unsupported claim in a later run.
+//!
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Harness/Learning.md.
 
+mod adopt;
 mod improve;
 mod lesson;
+mod promote;
 mod review;
+
+pub use adopt::{
+    Adopted, NewVersion, Version, VersionState, WentBack, Win, edit_sha256, layer_with,
+    lost_sources, unsupported_in,
+};
+pub use promote::{
+    Arg, Bound, Call, ClosedForm, Contribution, Harm, PERSON_MIGRATIONS, Promotion, PromotionState,
+    Promotions, Rule, STEPS_CAP, Standing, closed_forms, judge_wins, leaked,
+};
 
 pub use improve::{
     BUDGET_TIMES, Because, CANDIDATES, Candidate, Chosen, Claim, EDITOR, EDITS_CAP, Editor,
@@ -47,6 +64,10 @@ pub enum LearningError {
     NoSuchLesson(String),
     #[error("the lesson is not in quarantine: {0}")]
     NotQuarantined(String),
+    #[error("the project has adopted no harness to go back from")]
+    NothingAdopted,
+    #[error("the promotion {0} is not promoted")]
+    NotPromoted(i64),
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -70,6 +91,16 @@ impl Catalogued for LearningError {
                 "learning/not-in-quarantine",
                 "That lesson is not waiting for your review.",
                 "Nothing was changed. Open Memory again to see the lessons that wait.",
+            ),
+            LearningError::NothingAdopted => Entry::new(
+                "learning/nothing-adopted",
+                "This project has adopted no harness to go back from.",
+                "Nothing was changed. It runs on what it inherits.",
+            ),
+            LearningError::NotPromoted(_) => Entry::new(
+                "learning/not-promoted",
+                "That win is not among those shared with your projects now.",
+                "Nothing was changed. Open Memory again to see how it stands.",
             ),
             LearningError::Store(e) => e.entry(),
         }

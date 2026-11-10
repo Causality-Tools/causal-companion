@@ -1582,8 +1582,10 @@ impl App {
                 input.budget = p.budget;
                 p.harness.clone()
             }
-            None => crate::modules::harness_of(&store)?,
+            None => self.harness_of(&store)?,
         };
+        // What the run works by, kept to tell afterwards whether it worked by a promoted win (S102).
+        let worked_by = input.harness.clone();
         // The tools at the turn's level: an outward one asks with its exact text from a Confidential
         // turn and is not offered to a Private one, saying so (S068).
         let level = turn_level(self.ask_level(project));
@@ -1889,6 +1891,18 @@ impl App {
                 )
                 .await?;
                 place_citations(&store, &drawn, &mut report.claims);
+                // The first unsupported claim in a run that worked by a promoted win reverts it
+                // (S102). A candidate's run is its candidate's to answer for, not the win's, and a
+                // run asked as another kind of task (S082) is not one a win was measured on.
+                if probe.is_none()
+                    && as_kind == crate::adopt::ASKED
+                    && let Err(e) = self.revert_on_harm(project, &worked_by, &report)
+                {
+                    report.caveats.push(format!(
+                        "A claim here is not supported by its sources, and whether a win shared with your projects should be taken back for it could not be recorded. {}",
+                        e.entry().message
+                    ));
+                }
                 // A research run's page (S082), from its log and this checked answer. It is a record of
                 // rows already kept, so one that could not be written never costs the person their
                 // answer: it is said beside it.

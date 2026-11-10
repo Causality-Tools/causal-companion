@@ -36,6 +36,8 @@ pub const MIGRATIONS: Migrations = (
         "ALTER TABLE lesson ADD COLUMN beside TEXT CHECK (beside IS NULL OR json_valid(beside));
         ALTER TABLE lesson ADD COLUMN quarantined INTEGER NOT NULL DEFAULT 1 CHECK (quarantined IN (0, 1));
         ALTER TABLE lesson ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1));",
+        // The project's adopted harness, version by version (S102).
+        crate::adopt::STEP,
     ],
 );
 

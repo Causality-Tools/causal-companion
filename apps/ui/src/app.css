@@ -214,6 +214,9 @@ button { font: inherit; color: inherit; }
 .lesson-list .lesson { padding: 8px 10px; margin: 0 0 6px; border: 1px solid var(--line); border-radius: 6px; }
 .lesson-list .lesson.quarantined { border-color: var(--accent); }
 .lesson-list .lesson p { margin: 0 0 4px; }
+.lesson-list .lesson.taken-back { border-style: dashed; }
+.adopted-harness { margin: 6px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; }
+.adopted-harness p { margin: 0 0 4px; }
 .job-notes { margin: 0; padding-left: 18px; font-size: 13px; color: var(--muted); }
 .side-views { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .side-views[hidden] { display: none; }

@@ -1038,6 +1038,18 @@ impl<'s> Graph<'s> {
     /// The things a text names (S171): each whose name, or another name recorded for it, appears in the text
     /// as whole words, of four letters or more, longest names first, at most `limit`. Only reads.
     pub fn named_in(&self, text: &str, limit: usize) -> Result<Vec<Node>> {
+        self.named(text, 4, limit)
+    }
+
+    /// The things a text carries the name of (S102): each whose name, or another name recorded for it,
+    /// appears in the text as whole words, however short the name, longest names first, at most `limit`.
+    /// A thing's id is its type and its name as compared here, so a text carrying an id carries the name
+    /// too. What a lint against a project's ids and labels asks. Only reads.
+    pub fn carried_by(&self, text: &str, limit: usize) -> Result<Vec<Node>> {
+        self.named(text, 1, limit)
+    }
+
+    fn named(&self, text: &str, least: i64, limit: usize) -> Result<Vec<Node>> {
         let padded = format!(" {} ", normalise(text));
         let rows = self.store.db().rows(
             &format!(
@@ -1045,10 +1057,10 @@ impl<'s> Graph<'s> {
                      SELECT id AS node_id, norm_name AS norm FROM graph_node
                      UNION SELECT node_id, norm_alias FROM graph_alias
                  ) m JOIN graph_node n ON n.id = m.node_id
-                 WHERE length(m.norm) >= 4 AND instr(?1, ' ' || m.norm || ' ') > 0
+                 WHERE length(m.norm) >= ?2 AND instr(?1, ' ' || m.norm || ' ') > 0
                  ORDER BY l DESC, n.id"
             ),
-            &[padded.into()],
+            &[padded.into(), least.into()],
         )?;
         let mut seen = BTreeSet::new();
         let mut out = Vec::new();

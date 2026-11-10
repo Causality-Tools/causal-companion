@@ -1,0 +1,736 @@
+//! Story S102: adoption, Go back, and promotion in closed form (E15-Learning.md). A chosen candidate
+//! is adopted at once and the next run works by it; Go back restores the version before; a win travels
+//! above its project only as a closed form, once measured, never from a Private project, and reverts
+//! itself on the first unsupported claim.
+
+use super::harness_page::{ANSWER, PLAN, ROUND_1, ROUND_2, demo};
+use super::*;
+use crate::improve::{ImproveEnding, Improved};
+use cc_learning::{
+    Adopted, ClosedForm, Editor, NewVersion, PromotionState, Reason, VersionState, Who, Win,
+};
+use serde_json::json;
+
+const QUESTION: &str = "What led to the delay, and who decided it?";
+const WALK: &str = "- resolve(name: {name})\n- neighbourhood(node: {found})\n";
+/// An answer whose every claim cites what the run was shown.
+const CLEAN: &str = r#"{"step":"final_answer","claims":[
+  {"text":"Helen Okafor set the opening date herself.","cites":["E1"]}],"caveats":[]}"#;
+
+async fn asked(
+    stub: &StubServer,
+    app: &App,
+    entry: &ProjectEntry,
+    routes: &Routes,
+) -> AnswerReport {
+    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    app.ask(entry, QUESTION, routes, |_| {}, &cc_host::Cancel::new())
+        .await
+        .expect("asked")
+        .answer
+        .expect("a delivery")
+}
+
+/// A pass on `first` in which the procedure editor proposes `text` for `path`, the practice editor
+/// nothing, the candidate's run answers cleanly and the selector chooses it.
+async fn chosen_pass(
+    stub: &StubServer,
+    app: &App,
+    entry: &ProjectEntry,
+    routes: &Routes,
+    first: &AnswerReport,
+    path: &str,
+    text: &str,
+) -> Improved {
+    stub.script_chat(ChatScript::answer(
+        &json!({
+            "edits": [{"path": path, "text": text}],
+            "because": [{"path": path, "step": "S1", "note": "the plan chose where to start"}]
+        })
+        .to_string(),
+    ));
+    stub.script_chat(ChatScript::answer(r#"{"edits":[],"because":[]}"#));
+    for reply in [PLAN, ROUND_1, ROUND_2, CLEAN] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    // The check after the candidate's delivery is left unanswered.
+    stub.script_chat(ChatScript::error(
+        500,
+        "the stub has no scripted answer left",
+    ));
+    let label = cc_learning::shuffled(
+        vec![Who::Base, Who::Candidate(Editor::Procedure)],
+        &first.run,
+    )
+    .iter()
+    .position(|w| *w == Who::Candidate(Editor::Procedure))
+    .map(|i| ["A", "B"][i])
+    .expect("in the pool");
+    stub.script_chat(ChatScript::answer(
+        &json!({"choice": label, "reasons": [{"text": "Its lookup found the link its claims cite.", "steps": [format!("{label}:1")]}]})
+            .to_string(),
+    ));
+    let pass = app
+        .improve(entry, &first.run, routes, |_| {}, &cc_host::Cancel::new())
+        .await
+        .expect("a pass");
+    assert_eq!(pass.ending, ImproveEnding::Chosen, "{pass:#?}");
+    pass
+}
+
+fn harness_hash(app: &App, entry: &ProjectEntry) -> String {
+    let store = app.open_project(&entry.id).expect("store");
+    app.harness_of(&store).expect("assembled").hash
+}
+
+/// S102, criterion 1: a chosen candidate is adopted for its project at once, with its evidence and the
+/// hash of the base it extends, and the next run works by it. Go back restores the previous version,
+/// then what the project inherits, and is refused when nothing is adopted.
+#[tokio::test(flavor = "current_thread")]
+async fn a_win_is_adopted_at_once_and_go_back_restores_the_previous_version() {
+    let t = TempDir::new("app-adopt").expect("temp");
+    let (stub, app, entry, routes) = demo(&t).await;
+    let routes = routes.uncached();
+    let first = asked(&stub, &app, &entry, &routes).await;
+    let inherited = first.harness.clone().expect("the first run's harness");
+    assert_eq!(harness_hash(&app, &entry), inherited);
+    assert_eq!(app.harness_versions(&entry).expect("versions"), []);
+
+    // The first win: adopted as version 1, and the pass says so.
+    let approach = "Look a person up in the map before reading.";
+    let pass = chosen_pass(
+        &stub,
+        &app,
+        &entry,
+        &routes,
+        &first,
+        "approach.md",
+        approach,
+    )
+    .await;
+    assert_eq!(
+        pass.adoption.as_deref(),
+        Some(
+            "It was adopted for this project as version 1 of its harness, which its next question runs on. Go back, in Memory, restores the harness this project inherits."
+        )
+    );
+    let lane = &pass.lanes[0];
+    let versions = app.harness_versions(&entry).expect("versions");
+    assert_eq!(versions.len(), 1);
+    let v1 = versions[0].clone();
+    assert_eq!(
+        (v1.number, v1.previous, v1.state),
+        (1, None, VersionState::Current)
+    );
+    assert_eq!(v1.edit, lane.edit);
+    assert_eq!(v1.sha256, cc_learning::edit_sha256(&lane.edit));
+    assert_eq!(v1.layer.get("approach.md"), Some(approach));
+    assert_eq!(v1.extends, inherited, "the hash of the base it extends");
+    assert_eq!(Some(v1.harness.clone()), lane.harness, "adopted as it won");
+    assert_ne!(v1.harness, inherited);
+    // Its evidence: the runs, the blind selection, and what the chosen output stood on.
+    let pool = pass.pool.clone().expect("a pool");
+    let evidence = v1.evidence.clone();
+    assert_eq!(
+        evidence,
+        Win {
+            run: first.run.clone(),
+            chosen_run: format!("{}-improve-procedure", first.run),
+            editor: Editor::Procedure,
+            kind: "answer".into(),
+            seed: first.run.clone(),
+            label: pool
+                .labelled
+                .iter()
+                .find(|l| l.who == Who::Candidate(Editor::Procedure))
+                .expect("in the pool")
+                .label
+                .clone(),
+            pool: 2,
+            reasons: pass.reasons.clone(),
+            because: lane.because.clone(),
+            unsupported: 0,
+            lost: Vec::new(),
+            within_ceiling: true,
+        }
+    );
+    assert_eq!(evidence.reasons.len(), 1);
+    assert_eq!(evidence.because[0].step, "S1");
+    // The pass reads back with what came of adopting it.
+    assert_eq!(
+        app.improved(&entry, &first.run).expect("read"),
+        Some(pass.clone())
+    );
+
+    // The next run works by it: its answer records the adopted harness's hash.
+    let second = asked(&stub, &app, &entry, &routes).await;
+    assert_eq!(second.harness, Some(v1.harness.clone()));
+
+    // A second win extends the first: version 2, with version 1 the one before it.
+    let pass = chosen_pass(
+        &stub,
+        &app,
+        &entry,
+        &routes,
+        &second,
+        "recipes/answer.md",
+        WALK,
+    )
+    .await;
+    let adoption = pass.adoption.clone().expect("adopted");
+    assert!(
+        adoption.starts_with(
+            "It was adopted for this project as version 2 of its harness, which its next question runs on. Go back, in Memory, restores version 1."
+        ),
+        "{adoption}"
+    );
+    let v2 = app.harness_versions(&entry).expect("versions")[0].clone();
+    assert_eq!(
+        (v2.number, v2.previous, v2.state),
+        (2, Some(1), VersionState::Current)
+    );
+    assert_eq!(v2.extends, v1.harness);
+    assert_eq!(v2.layer.get("approach.md"), Some(approach));
+    assert_eq!(v2.layer.get("recipes/answer.md"), Some(WALK));
+    assert_eq!(harness_hash(&app, &entry), v2.harness);
+
+    // Go back: version 1 is the project's again, and the next run works by it.
+    let back = app.go_back(&entry).expect("went back");
+    assert_eq!(
+        (back.from.number, back.from.state),
+        (2, VersionState::SetAside)
+    );
+    assert_eq!(back.to.as_ref().map(|v| v.number), Some(1));
+    assert_eq!(harness_hash(&app, &entry), v1.harness);
+    let third = asked(&stub, &app, &entry, &routes).await;
+    assert_eq!(third.harness, Some(v1.harness.clone()));
+    assert_eq!(
+        app.harness_versions(&entry)
+            .expect("versions")
+            .iter()
+            .map(|v| (v.number, v.state))
+            .collect::<Vec<_>>(),
+        [(2, VersionState::SetAside), (1, VersionState::Current)],
+        "nothing is deleted"
+    );
+
+    // Back again: the project runs on what it inherits, and there is nothing left to go back from.
+    assert_eq!(app.go_back(&entry).expect("went back").to, None);
+    assert_eq!(harness_hash(&app, &entry), inherited);
+    let refused = app.go_back(&entry).expect_err("nothing adopted");
+    assert_eq!(refused.entry().problem, "learning/nothing-adopted");
+}
+
+/// S102, criteria 1 and 2: a win a pass adopts is counted at once. With two clean wins of the same
+/// walk in another project, the pass's own makes three across two projects: its closed form is
+/// promoted as the pass ends, the pass says so, and a project that won nothing works by it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_win_a_pass_adopts_is_counted_at_once_and_promoted_when_it_makes_three() {
+    let t = TempDir::new("app-adopt-promote").expect("temp");
+    let (stub, app, entry, routes) = demo(&t).await;
+    let routes = routes.uncached();
+    let (elsewhere, other) = (bare_project(&app, "Elsewhere"), bare_project(&app, "Other"));
+    seed_win(&app, &elsewhere.id, win("ask-1", "answer"), WALK);
+    seed_win(&app, &elsewhere.id, win("ask-2", "answer"), WALK);
+    assert_eq!(app.promote_wins().expect("counted"), Promoting::default());
+
+    let first = asked(&stub, &app, &entry, &routes).await;
+    let pass = chosen_pass(
+        &stub,
+        &app,
+        &entry,
+        &routes,
+        &first,
+        "recipes/answer.md",
+        WALK,
+    )
+    .await;
+    assert_eq!(
+        pass.adoption.as_deref(),
+        Some(
+            "It was adopted for this project as version 1 of its harness, which its next question runs on. Go back, in Memory, restores the harness this project inherits. How an answer task starts from resolve, then neighbourhood is now shared with your other projects, measured in 3 wins across 2 projects."
+        )
+    );
+    let promotions = app.promotions().expect("read");
+    assert_eq!(promotions.len(), 1);
+    assert_eq!(promotions[0].state, PromotionState::Promoted);
+    assert!(
+        promotions[0]
+            .wins
+            .iter()
+            .any(|w| w.project == entry.id && w.run == first.run && w.version == 1),
+        "the pass's own win is among those it rests on: {:?}",
+        promotions[0].wins
+    );
+    assert_eq!(learned(&app, &other.id).as_deref(), Some(WALK));
+}
+
+/// S102, criterion 1: a candidate is adopted only as it won. One whose change the project's adopted
+/// layer cannot hold, here because the harness the project inherits changed while the pass ran, is
+/// not adopted: the pass says why, and the project's harness is as it was.
+#[tokio::test(flavor = "current_thread")]
+async fn a_candidate_is_adopted_only_as_it_won() {
+    let t = TempDir::new("app-adopt-as-won").expect("temp");
+    let (stub, app, entry, routes) = demo(&t).await;
+    let routes = routes.uncached();
+    let first = asked(&stub, &app, &entry, &routes).await;
+    let pass = chosen_pass(
+        &stub,
+        &app,
+        &entry,
+        &routes,
+        &first,
+        "approach.md",
+        "Plan first.",
+    )
+    .await;
+    let store = app.open_project(&entry.id).expect("store");
+    assert_eq!(app.harness_versions(&entry).expect("versions").len(), 1);
+
+    // The same pass again, once a form is shared with the person's projects: the project inherits
+    // more than the candidate was built over, so what won is not what adopting it would give.
+    seed_promotion(&app, "answer", WALK);
+    let before = app.harness_of(&store).expect("assembled").hash;
+    let base = cc_core::Assembled::default();
+    let said = app.adopt_chosen(&store, &pass, &first, &base);
+    assert_eq!(
+        said,
+        "It was not adopted for this project: The project's adopted harness cannot hold this change as it won: it takes away something the project inherits, or what the project inherits changed while the pass ran. The project's harness is as it was."
+    );
+    assert_eq!(app.harness_versions(&entry).expect("versions").len(), 1);
+    assert_eq!(app.harness_of(&store).expect("assembled").hash, before);
+}
+
+fn digest(of: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(of.as_bytes()))
+}
+
+fn win(run: &str, kind: &str) -> Win {
+    Win {
+        run: run.to_string(),
+        chosen_run: format!("{run}-improve-procedure"),
+        editor: Editor::Procedure,
+        kind: kind.to_string(),
+        seed: run.to_string(),
+        label: "B".into(),
+        pool: 2,
+        reasons: vec![Reason {
+            text: "Its lookup found the link its claims cite.".into(),
+            steps: vec!["B:1".into()],
+        }],
+        because: Vec::new(),
+        unsupported: 0,
+        lost: Vec::new(),
+        within_ceiling: true,
+    }
+}
+
+/// A win adopted in a project, as an improve pass would have adopted it: the walk for a kind of task.
+fn seed_win(app: &App, project: &str, evidence: Win, walk: &str) {
+    let store = app.open_project(project).expect("store");
+    let adopted = Adopted::new(&store).expect("adopted");
+    let edit = cc_core::Edit::new()
+        .set(&format!("recipes/{}.md", evidence.kind), walk)
+        .set(
+            "approach.md",
+            "Look up who the question names before reading.",
+        );
+    let layer = cc_learning::layer_with(&adopted.layer().expect("layer").tree, &edit);
+    adopted
+        .adopt(&NewVersion {
+            harness: digest(&format!("after {}", evidence.run)),
+            extends: digest(&format!("before {}", evidence.run)),
+            h0: crate::modules::base_in(&store).expect("base").hash(),
+            evidence,
+            edit,
+            layer,
+        })
+        .expect("adopted");
+}
+
+fn bare_project(app: &App, name: &str) -> ProjectEntry {
+    app.person().create_project(name).expect("project")
+}
+
+/// Three clean wins of one walk across two projects made for it, promoted.
+fn seed_promotion(app: &App, kind: &str, walk: &str) -> cc_learning::Promotion {
+    let (one, two) = (
+        bare_project(app, &format!("One for {kind}")),
+        bare_project(app, &format!("Two for {kind}")),
+    );
+    seed_win(app, &one.id, win("ask-1", kind), walk);
+    seed_win(app, &one.id, win("ask-2", kind), walk);
+    seed_win(app, &two.id, win("ask-3", kind), walk);
+    let mut promoting = app.promote_wins().expect("counted");
+    assert_eq!(promoting.refused, Vec::<String>::new());
+    assert_eq!(promoting.promoted.len(), 1, "{promoting:#?}");
+    promoting.promoted.remove(0)
+}
+
+fn open_app(t: &TempDir) -> App {
+    App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open")
+}
+
+fn learned(app: &App, project: &str) -> Option<String> {
+    let store = app.open_project(project).expect("store");
+    app.harness_of(&store)
+        .expect("assembled")
+        .tree
+        .get("recipes/answer.md")
+        .map(str::to_string)
+}
+
+/// S102, criterion 2: after at least three blind wins across at least two projects, with no
+/// unsupported claim and no lost recall, a win's closed form is promoted to the person's layer, which
+/// every project's next run assembles. Only the closed form travels: nothing else of the edit.
+#[test]
+fn a_closed_form_is_promoted_after_three_clean_wins_across_two_projects() {
+    let t = TempDir::new("app-promote").expect("temp");
+    let app = open_app(&t);
+    let (one, two, other) = (
+        bare_project(&app, "One"),
+        bare_project(&app, "Two"),
+        bare_project(&app, "Other"),
+    );
+    let form = ClosedForm::parse("answer", WALK, &cc_tools::READ_TOOLS).expect("form");
+
+    // Two wins in one project: not yet. A third there: three wins, one project, not yet.
+    seed_win(&app, &one.id, win("ask-1", "answer"), WALK);
+    seed_win(&app, &one.id, win("ask-2", "answer"), WALK);
+    assert_eq!(app.promote_wins().expect("counted"), Promoting::default());
+    seed_win(&app, &one.id, win("ask-3", "answer"), WALK);
+    assert_eq!(app.promote_wins().expect("counted").promoted, []);
+    assert_eq!(app.promotions().expect("read"), []);
+    assert_eq!(learned(&app, &other.id), None);
+
+    // A win in a second project with an unsupported claim, and one that lost recall: they count for
+    // nothing. A clean one: promoted, on the wins that count.
+    seed_win(
+        &app,
+        &two.id,
+        Win {
+            unsupported: 1,
+            ..win("ask-4", "answer")
+        },
+        WALK,
+    );
+    seed_win(
+        &app,
+        &two.id,
+        Win {
+            lost: vec!["notes/fit-out.md".into()],
+            ..win("ask-5", "answer")
+        },
+        WALK,
+    );
+    assert_eq!(app.promote_wins().expect("counted").promoted, []);
+    seed_win(&app, &two.id, win("ask-6", "answer"), WALK);
+    let promoting = app.promote_wins().expect("counted");
+    assert_eq!(promoting.promoted.len(), 1, "{promoting:#?}");
+    let promoted = &promoting.promoted[0];
+    assert_eq!(promoted.form, form);
+    assert_eq!(promoted.state, PromotionState::Promoted);
+    let mut rests_on: Vec<(&str, &str)> = promoted
+        .wins
+        .iter()
+        .map(|w| (w.project.as_str(), w.run.as_str()))
+        .collect();
+    rests_on.sort_by_key(|(_, run)| *run);
+    assert_eq!(
+        rests_on,
+        [
+            (one.id.as_str(), "ask-1"),
+            (one.id.as_str(), "ask-2"),
+            (one.id.as_str(), "ask-3"),
+            (two.id.as_str(), "ask-6")
+        ],
+        "which projects contributed is kept in the record"
+    );
+    assert_eq!(crate::projects_of(&promoted.wins), 2);
+    assert_eq!(app.promotions().expect("read"), promoting.promoted);
+
+    // A project that won nothing now works by it, in its closed form: the walk as rendered, and
+    // nothing else of the edits it came from.
+    let store = app.open_project(&other.id).expect("store");
+    let harness = app.harness_of(&store).expect("assembled");
+    assert_eq!(harness.tree.get("recipes/answer.md"), Some(WALK));
+    assert_eq!(
+        harness.tree.get("approach.md"),
+        None,
+        "prose stays in its project"
+    );
+    assert_eq!(harness.suspended, []);
+    assert_ne!(harness.hash, cc_core::Assembled::default().hash);
+    // Counted again, nothing is promoted twice.
+    assert_eq!(app.promote_wins().expect("counted"), Promoting::default());
+
+    // A walk measured on another kind of task than its recipe is for does not travel, and neither
+    // does a win gone back from.
+    let (three, four) = (bare_project(&app, "Three"), bare_project(&app, "Four"));
+    for (project, run) in [(&three, "ask-7"), (&three, "ask-8"), (&four, "ask-9")] {
+        let edit_for_draft = Win {
+            kind: "answer".into(),
+            ..win(run, "draft")
+        };
+        let store = app.open_project(&project.id).expect("store");
+        Adopted::new(&store)
+            .expect("adopted")
+            .adopt(&NewVersion {
+                edit: cc_core::Edit::new().set("recipes/draft.md", WALK),
+                layer: cc_core::Tree::default(),
+                harness: digest("after"),
+                extends: digest("before"),
+                h0: cc_core::Tree::default().hash(),
+                evidence: edit_for_draft,
+            })
+            .expect("adopted");
+    }
+    assert_eq!(app.promote_wins().expect("counted"), Promoting::default());
+    let timeline = "- timeline(from: {start})\n";
+    seed_win(&app, &three.id, win("ask-10", "research"), timeline);
+    seed_win(&app, &three.id, win("ask-11", "research"), timeline);
+    seed_win(&app, &four.id, win("ask-12", "research"), timeline);
+    app.go_back(&four).expect("went back");
+    assert_eq!(app.promote_wins().expect("counted"), Promoting::default());
+}
+
+/// S102, criterion 2: a candidate naming a contributing project's ids or labels is refused, in words
+/// that carry nothing of the project, and nothing is written to the person's file.
+#[test]
+fn a_closed_form_naming_a_contributing_projects_label_is_refused() {
+    let t = TempDir::new("app-promote-lint").expect("temp");
+    let app = open_app(&t);
+    let (one, two) = (bare_project(&app, "One"), bare_project(&app, "Two"));
+    {
+        let store = app.open_project(&two.id).expect("store");
+        Graph::new(&store)
+            .expect("graph")
+            .add_node(NewNode::new("PERSON", "Helen Okafor"))
+            .expect("node");
+    }
+    let naming = "- resolve(name: {helen_okafor})\n";
+    seed_win(&app, &one.id, win("ask-1", "answer"), naming);
+    seed_win(&app, &one.id, win("ask-2", "answer"), naming);
+    seed_win(&app, &two.id, win("ask-3", "answer"), naming);
+    let promoting = app.promote_wins().expect("counted");
+    assert_eq!(promoting.promoted, []);
+    assert_eq!(
+        promoting.refused,
+        [
+            "A win was not shared with your other projects: how an answer task starts from resolve carries the name of something in a project it was measured in, or a project could not be read to check."
+        ]
+    );
+    assert_eq!(app.promotions().expect("read"), []);
+    assert_eq!(
+        learned(&app, &one.id).as_deref(),
+        Some(naming),
+        "its own project keeps it"
+    );
+    let other = bare_project(&app, "Other");
+    assert_eq!(learned(&app, &other.id), None);
+}
+
+/// S102, criterion 4: a project marked Private contributes nothing to promotion, closed form
+/// included. Its wins are not counted; marked Private later, what rested on them is withdrawn at
+/// once; and it still works by what the person's other projects shared.
+#[test]
+fn a_private_project_contributes_nothing_to_promotion() {
+    let t = TempDir::new("app-promote-private").expect("temp");
+    let app = open_app(&t);
+    let (one, other) = (bare_project(&app, "One"), bare_project(&app, "Other"));
+    let private = app
+        .person()
+        .create_project_as("Kept apart", true)
+        .expect("project");
+    assert!(private.private);
+    seed_win(&app, &one.id, win("ask-1", "answer"), WALK);
+    seed_win(&app, &one.id, win("ask-2", "answer"), WALK);
+    seed_win(&app, &private.id, win("ask-3", "answer"), WALK);
+    seed_win(&app, &private.id, win("ask-4", "answer"), WALK);
+
+    // Four clean wins across two projects, two of them a Private project's: nothing is promoted, and
+    // nothing of it is in the person's file.
+    assert_eq!(app.promote_wins().expect("counted"), Promoting::default());
+    assert_eq!(app.promotions().expect("read"), []);
+    assert_eq!(learned(&app, &other.id), None);
+
+    // Marked Shared, its wins count; marked Private again, the promotion that rested on them is
+    // withdrawn at once, saying why, and no run works by it.
+    app.set_sharing(&private.id, Sharing::Shared)
+        .expect("shared");
+    let promoting = app.promote_wins().expect("counted");
+    assert_eq!(promoting.promoted.len(), 1, "{promoting:#?}");
+    assert_eq!(learned(&app, &other.id).as_deref(), Some(WALK));
+    app.set_sharing(&private.id, Sharing::Private)
+        .expect("private");
+    let all = app.promotions().expect("read");
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].state, PromotionState::Withdrawn);
+    assert_eq!(
+        all[0].why.as_deref(),
+        Some(
+            "A project it was measured in is now marked Private, which contributes nothing, and the wins left are too few to share it."
+        )
+    );
+    assert_eq!(learned(&app, &other.id), None);
+    assert_eq!(app.promote_wins().expect("counted"), Promoting::default());
+
+    // With enough wins elsewhere, a promotion rests on those alone once a contributor is Private.
+    let two = bare_project(&app, "Two");
+    seed_win(&app, &two.id, win("ask-5", "answer"), WALK);
+    app.set_sharing(&private.id, Sharing::Shared)
+        .expect("shared");
+    let promoted = app.promote_wins().expect("counted").promoted;
+    assert_eq!(promoted[0].wins.len(), 5);
+    app.set_sharing(&private.id, Sharing::Private)
+        .expect("private");
+    let standing = app.promotions().expect("read").remove(0);
+    assert_eq!(standing.state, PromotionState::Promoted);
+    assert!(
+        standing.wins.iter().all(|w| w.project != private.id),
+        "{:?}",
+        standing.wins
+    );
+    assert_eq!(standing.wins.len(), 3);
+    // A Private project reads what the others shared: it contributes nothing, and learns from them.
+    assert_eq!(learned(&app, &private.id).as_deref(), Some(WALK));
+}
+
+/// S102, criterion 3: the first unsupported claim in a later run that worked by a promoted win
+/// reverts it, with why and the run; the next run no longer works by it, and it is not promoted again.
+#[tokio::test(flavor = "current_thread")]
+async fn the_first_unsupported_claim_in_a_later_run_reverts_a_promoted_win() {
+    let t = TempDir::new("app-revert").expect("temp");
+    let (stub, app, entry, routes) = demo(&t).await;
+    let routes = routes.uncached();
+    let inherited = harness_hash(&app, &entry);
+    let promoted = seed_promotion(&app, "answer", WALK);
+    let with = harness_hash(&app, &entry);
+    assert_ne!(with, inherited);
+
+    // A run that works by it and whose claims stand: it stays promoted.
+    let clean = asked(&stub, &app, &entry, &routes).await;
+    assert_eq!(clean.harness, Some(with.clone()));
+    assert!(clean.claims.iter().all(|c| c.support.is_none()));
+    assert_eq!(
+        app.promotions().expect("read")[0].state,
+        PromotionState::Promoted
+    );
+
+    // A later run: the check after its delivery finds a figure its sources do not state, and the
+    // correction is not made, so the claim is marked.
+    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":1,"facts":["The date was set 99 days late."]},{"n":2,"facts":[]}]}"#,
+    ));
+    let harmed = app
+        .ask(&entry, QUESTION, &routes, |_| {}, &cc_host::Cancel::new())
+        .await
+        .expect("asked")
+        .answer
+        .expect("a delivery");
+    assert_eq!(harmed.harness, Some(with));
+    assert!(
+        harmed.claims[0].support.is_some(),
+        "the claim is marked: {harmed:#?}"
+    );
+    let all = app.promotions().expect("read");
+    assert_eq!(all.len(), 1);
+    let reverted = &all[0];
+    assert_eq!(reverted.id, promoted.id);
+    assert_eq!(reverted.state, PromotionState::Reverted);
+    assert_eq!(
+        reverted.why.as_deref(),
+        Some("A later answer that worked by it had 1 claim its sources do not support.")
+    );
+    assert_eq!(
+        reverted
+            .harm
+            .as_ref()
+            .map(|h| (h.project.clone(), h.run.clone())),
+        Some((entry.id.clone(), harmed.run.clone())),
+        "the run that showed harm"
+    );
+
+    // The next run no longer works by it, and counting the wins again does not promote it again.
+    assert_eq!(harness_hash(&app, &entry), inherited);
+    assert_eq!(app.promote_wins().expect("counted"), Promoting::default());
+    assert_eq!(
+        app.promotions().expect("read")[0].state,
+        PromotionState::Reverted
+    );
+}
+
+/// S102, criterion 3: a run reverts only what it worked by. An answer whose claims stand reverts
+/// nothing; a harness that does not carry the promoted form, as a candidate's own, reverts nothing.
+#[test]
+fn a_run_reverts_only_a_win_it_worked_by() {
+    let t = TempDir::new("app-revert-only").expect("temp");
+    let app = open_app(&t);
+    let promoted = seed_promotion(&app, "answer", WALK);
+    let draft = seed_promotion(&app, "draft", WALK);
+    let entry = bare_project(&app, "Asked");
+    let store = app.open_project(&entry.id).expect("store");
+    let worked_by = app.harness_of(&store).expect("assembled");
+    let answer = |unsupported: usize| AnswerReport {
+        harness: Some(worked_by.hash.clone()),
+        run: "ask-20".into(),
+        question: QUESTION.into(),
+        claims: Vec::new(),
+        caveats: Vec::new(),
+        verified: true,
+        supported: 1,
+        unsupported,
+        verdict: String::new(),
+        warnings: Vec::new(),
+        reading: String::new(),
+        routing: None,
+        support: None,
+    };
+    assert_eq!(
+        app.revert_on_harm(&entry, &worked_by, &answer(0))
+            .expect("checked"),
+        []
+    );
+    assert_eq!(
+        app.revert_on_harm(&entry, &cc_core::Assembled::default(), &answer(2))
+            .expect("checked"),
+        [],
+        "a harness without the form did not work by it"
+    );
+    // An answer task that worked by both: the answer form is reverted, the draft form is not its.
+    let reverted = app
+        .revert_on_harm(&entry, &worked_by, &answer(2))
+        .expect("checked");
+    assert_eq!(reverted.len(), 1);
+    assert_eq!(reverted[0].id, promoted.id);
+    assert_eq!(
+        reverted[0].why.as_deref(),
+        Some("A later answer that worked by it had 2 claims its sources do not support.")
+    );
+    let states: Vec<_> = app
+        .promotions()
+        .expect("read")
+        .iter()
+        .map(|p| (p.id, p.state))
+        .collect();
+    assert!(
+        states.contains(&(draft.id, PromotionState::Promoted)),
+        "{states:?}"
+    );
+    assert!(
+        states.contains(&(promoted.id, PromotionState::Reverted)),
+        "{states:?}"
+    );
+}

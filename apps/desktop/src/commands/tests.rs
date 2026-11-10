@@ -2707,6 +2707,196 @@ async fn memory_lists_the_lessons_waiting_for_review_and_the_person_keeps_or_dis
     drop(empty);
 }
 
+// ---- S102 Memory says the harness a project adopted, Go back, and a shared win taken back ----
+
+/// A win adopted in a project, as an improve pass would have adopted it: a walk for answer tasks.
+async fn win_in(core: &Core, project: &str, run: &str) {
+    let (project, run) = (project.to_string(), run.to_string());
+    core.call(move |app, _| {
+        let store = app.open_project(&project).map_err(fail)?;
+        let adopted = cc_learning::Adopted::new(&store).map_err(fail)?;
+        let edit = cc_core::Edit::new()
+            .set(
+                "approach.md",
+                "Look up who the question names before reading.",
+            )
+            .set(
+                "recipes/answer.md",
+                "- resolve(name: {name})\n- neighbourhood(node: {found})\n",
+            );
+        let layer = cc_learning::layer_with(&adopted.layer().map_err(fail)?.tree, &edit);
+        adopted
+            .adopt(&cc_learning::NewVersion {
+                edit,
+                layer,
+                harness: "c".repeat(64),
+                extends: "d".repeat(64),
+                h0: cc_core::Tree::default().hash(),
+                evidence: cc_app::Win {
+                    run: run.clone(),
+                    chosen_run: format!("{run}-improve-procedure"),
+                    editor: cc_app::Editor::Procedure,
+                    kind: "answer".into(),
+                    seed: run,
+                    label: "B".into(),
+                    pool: 2,
+                    reasons: Vec::new(),
+                    because: Vec::new(),
+                    unsupported: 0,
+                    lost: Vec::new(),
+                    within_ceiling: true,
+                },
+            })
+            .map_err(fail)?;
+        Ok(())
+    })
+    .await
+    .expect("adopted")
+}
+
+/// S102: Memory says the version of its harness each project works by and what Go back restores; Go
+/// back restores it, down to what the project inherits, and is refused with nothing adopted. A win
+/// shared across projects is listed with what it rests on, and one that reverted itself says which,
+/// why, and the run that showed harm.
+#[tokio::test(flavor = "multi_thread")]
+async fn memory_says_the_adopted_harness_goes_back_and_says_why_a_shared_win_was_reverted() {
+    let (t, core) = core("cmd-memory-adopted");
+    let p = new_project(&core, "Demo".into(), demo_folder())
+        .await
+        .expect("made");
+    let other = new_project(&core, "Other".into(), demo_in(&t, "other"))
+        .await
+        .expect("made");
+    win_in(&core, &p.id, "ask-1").await;
+    win_in(&core, &p.id, "ask-2").await;
+    win_in(&core, &other.id, "ask-3").await;
+    let promoted = core
+        .call(|app, _| app.promote_wins().map_err(fail))
+        .await
+        .expect("counted")
+        .promoted;
+    assert_eq!(promoted.len(), 1);
+
+    let listed = lessons(&core).await.expect("listed");
+    let named = |view: &cc_ipc::MemoryView, name: &str| {
+        view.projects
+            .iter()
+            .find(|p| p.name == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("{name} is not listed: {view:#?}"))
+    };
+    assert_eq!(listed.projects.len(), 2);
+    assert_eq!(
+        (
+            named(&listed, "Demo").lessons,
+            named(&listed, "Other").lessons
+        ),
+        (vec![], vec![]),
+        "a project that works by an adopted harness is listed, lessons or none"
+    );
+    let day = |words: &str| {
+        words
+            .split("adopted on ")
+            .nth(1)
+            .and_then(|rest| rest.split(':').next())
+            .map(str::to_string)
+            .expect("a day")
+    };
+    let demo = named(&listed, "Demo").adopted.expect("adopted");
+    assert_eq!(
+        demo.words,
+        format!(
+            "This project works by version 2 of its harness, adopted on {}: the procedure editor's change to approach.md, recipes/answer.md, chosen blind among 2 answers with the first answer in the pool.",
+            day(&demo.words)
+        )
+    );
+    assert_eq!(day(&demo.words).len(), 10, "a date: {}", demo.words);
+    assert_eq!(demo.back, "Go back restores version 1.");
+    assert_eq!(
+        named(&listed, "Other").adopted.map(|a| a.back),
+        Some("Go back returns this project to the harness it inherits.".to_string())
+    );
+    assert_eq!(listed.shared.len(), 1);
+    let shared = &listed.shared[0];
+    assert_eq!(
+        (shared.state.as_str(), shared.why.as_deref()),
+        ("promoted", None)
+    );
+    assert!(
+        shared.words.starts_with("Shared with every project since ")
+            && shared.words.ends_with(
+                ": how an answer task starts from resolve, then neighbourhood, measured in 3 wins across 2 projects (Demo, Other)."
+            ) | shared.words.ends_with("across 2 projects (Other, Demo)."),
+        "{}",
+        shared.words
+    );
+
+    // Go back: version 1 is Demo's again; again, and it runs on what it inherits and is listed no
+    // more; with nothing adopted, Go back is refused.
+    let back = go_back(&core, p.id.clone()).await.expect("went back");
+    assert_eq!(back, lessons(&core).await.expect("listed"));
+    let demo = named(&back, "Demo").adopted.expect("adopted");
+    assert!(
+        demo.words
+            .starts_with("This project works by version 1 of its harness, adopted on "),
+        "{}",
+        demo.words
+    );
+    assert_eq!(
+        demo.back,
+        "Go back returns this project to the harness it inherits."
+    );
+    let back = go_back(&core, p.id.clone()).await.expect("went back");
+    assert_eq!(
+        back.projects
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Other"]
+    );
+    let refused = go_back(&core, p.id.clone()).await.unwrap_err();
+    assert_eq!(refused.problem, "learning/nothing-adopted");
+    assert_eq!(
+        refused.message,
+        "This project has adopted no harness to go back from."
+    );
+
+    // The shared win reverts itself on harm: Memory says which, why, and the run that showed it.
+    let (id, project) = (promoted[0].id, p.id.clone());
+    core.call(move |app, _| {
+        cc_learning::Promotions::new(app.person())
+            .and_then(|promotions| {
+                promotions.revert(
+                    id,
+                    "A later answer that worked by it had 1 claim its sources do not support.",
+                    &cc_learning::Harm {
+                        project,
+                        run: "ask-9".into(),
+                    },
+                )
+            })
+            .map_err(fail)
+    })
+    .await
+    .expect("reverted");
+    let listed = lessons(&core).await.expect("listed");
+    let shared = &listed.shared[0];
+    assert_eq!(shared.state, "reverted");
+    assert!(
+        shared.words.starts_with(
+            "No longer shared: how an answer task starts from resolve, then neighbourhood, measured in 3 wins across 2 projects"
+        ),
+        "{}",
+        shared.words
+    );
+    assert_eq!(
+        shared.why.as_deref(),
+        Some(
+            "A later answer that worked by it had 1 claim its sources do not support. The run that showed it: ask-9 in Demo."
+        )
+    );
+}
+
 /// S100: a project whose lessons cannot be read is listed saying why, and the other projects'
 /// lessons are still listed and reviewed. A lesson written before its run's context was kept says
 /// so, waiting and once kept: nothing shows it was drawn from the person's own words.

@@ -1123,6 +1123,17 @@ async fn review_lesson(
     commands::review_lesson(&core, project, id, keep).await
 }
 
+/// Go back: a project's adopted harness returns to the version before (S102), and Memory is listed
+/// again.
+#[tauri::command]
+#[specta::specta]
+async fn go_back(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::MemoryView, Failure> {
+    commands::go_back(&core, project).await
+}
+
 /// What each saved host is doing now: answering, busy or idle, and whether it can be stopped (S141).
 #[tauri::command]
 #[specta::specta]
@@ -1638,6 +1649,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             set_project_module,
             lessons,
             review_lesson,
+            go_back,
             list_hosts,
             models_offered,
             download_model,
