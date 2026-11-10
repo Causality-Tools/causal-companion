@@ -433,6 +433,10 @@ pub struct StepRecord {
     /// For a decision step, the System One answer with its probabilities.
     #[serde(default)]
     pub decision: Option<Decision>,
+    /// For a route step, whether the decision set the run's kind. It did not when routing only
+    /// records what it would have picked, was short of its line, or the task was in the sample.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub routed: bool,
     /// The tool effect this step asked for, when it is one call of a round: the host ties what the tool
     /// did to this step by it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -460,6 +464,7 @@ impl StepRecord {
             reason,
             used: Vec::new(),
             decision: None,
+            routed: false,
             call: None,
             harness: None,
         }

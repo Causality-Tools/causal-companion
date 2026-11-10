@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 use std::sync::OnceLock;
 
 use cc_catalogue::Catalogued;
-use cc_codex::{Codex, INDEX_PATH, Writer};
+use cc_codex::{Codex, INDEX_PATH, shown_to_runs};
 use cc_core::{Handle, HandleBook, HandleKind, Meter, Shown, ToolOutput};
 use cc_graph::{Direction, Edge, EvidenceOf, Graph, GraphError, Node, NodeId, TimelineQuery};
 use cc_ingest::{DocState, Document};
@@ -29,9 +29,12 @@ mod spans;
 
 use spans::{Layout, first_match, is_marker, parse_span_key, span_key};
 
+/// The tool that looks a name up in the project's map.
+const RESOLVE: &str = "resolve";
+
 /// The read tools' names, in the order [`read_tools`] lists them.
 pub const READ_TOOLS: [&str; 8] = [
-    "resolve",
+    RESOLVE,
     "neighbourhood",
     "causal_paths",
     "timeline",
@@ -40,6 +43,19 @@ pub const READ_TOOLS: [&str; 8] = [
     "read_document",
     "search_project",
 ];
+
+/// The name a call asked the project's map for, when the call is a `resolve`: the one read tool that
+/// takes a name as it is written, where the others take handles. A `resolve` that ran and showed
+/// nothing is a name that did not resolve, which the project's harness page counts (S098).
+pub fn name_asked<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
+    if tool != RESOLVE {
+        return None;
+    }
+    args.get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+}
 
 /// The most a walk or search gathers before it stops and says so: ten pages.
 const GATHER: usize = 10 * PAGE_LINES;
@@ -1124,8 +1140,9 @@ impl<'a> Cx<'a> {
             }
             "search" => {
                 let query = query.ok_or_else(|| self.bad("op search needs a query"))?;
-                let mut hits = codex.search(query, GATHER).map_err(|e| self.fail(&e))?;
-                hits.retain(|h| shown_to_runs(&h.path));
+                let hits = codex
+                    .search_for_runs(query, GATHER)
+                    .map_err(|e| self.fail(&e))?;
                 if hits.is_empty() {
                     return self.say(
                         refs,
@@ -1428,13 +1445,6 @@ fn quote_line(refs: &mut Refs, docs: &mut Docs<'_>, ev: &cc_graph::Evidence) -> 
             docs.place(&ev.doc_id, ev.start, ev.end),
             flat(&ev.snippet, QUOTE)
         ))
-}
-
-/// Whether a run may be shown a Codex page: every page but the harness's own record (`harness/`), which
-/// is the person's to read. What a run dropped, or a lesson waiting for the person's review, never comes
-/// back to a model as orientation (S098).
-fn shown_to_runs(path: &str) -> bool {
-    !Writer::Harness.owns(path)
 }
 
 /// A page's staleness, after its header: `" (stale: why)"`, or nothing when it is current.

@@ -33,6 +33,9 @@ pub enum Writer {
     Harness,
 }
 
+/// The folder of the harness's own pages, which no run is shown.
+pub(crate) const HARNESS_DIR: &str = "harness/";
+
 impl Writer {
     /// Whether this writer owns a path.
     pub fn owns(self, path: &str) -> bool {
@@ -60,7 +63,7 @@ impl Writer {
             Writer::Outputs => under("outputs/"),
             Writer::Research => under("research/"),
             Writer::Chapters => under("chapters/"),
-            Writer::Harness => under("harness/"),
+            Writer::Harness => under(HARNESS_DIR),
         }
     }
 

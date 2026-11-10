@@ -279,6 +279,21 @@ fn resolve_names_every_best_match_by_handle() {
         "No node matches \"Grace Hopper\"; try a shorter or different name, or search_project for the words."
     );
     assert!(out.shown.is_empty());
+    // S098: a resolve that ran and showed nothing is a name that did not resolve, and the name asked
+    // is read from the call; no other tool takes a name as written.
+    assert_eq!(
+        crate::name_asked("resolve", &json!({"name": " Grace Hopper "})),
+        Some("Grace Hopper")
+    );
+    assert_eq!(crate::name_asked("resolve", &json!({"name": " "})), None);
+    assert_eq!(crate::name_asked("resolve", &json!({"page": 2})), None);
+    for other in READ_TOOLS.iter().filter(|t| **t != "resolve") {
+        assert_eq!(
+            crate::name_asked(other, &json!({"name": "Grace Hopper"})),
+            None,
+            "{other}"
+        );
+    }
 }
 
 #[test]

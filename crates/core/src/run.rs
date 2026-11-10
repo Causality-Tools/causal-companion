@@ -1401,6 +1401,7 @@ impl Run {
         } else {
             format!("the kind given stands ({})", kind_key(given))
         };
+        let mut routed = false;
         let reason = match (self.input.route, chosen) {
             (RouteMode::Act { line }, Some((kind, confidence))) => {
                 let doubt = 1000u16.saturating_sub(confidence);
@@ -1408,6 +1409,7 @@ impl Run {
                 match way(Some(&line), &route_item(&self.input.task.text), doubt) {
                     Way::SetAside => {
                         self.kind = kind;
+                        routed = true;
                         format!("{what}: routed as {}", kind_key(kind))
                     }
                     Way::Sampled => {
@@ -1435,6 +1437,7 @@ impl Run {
         };
         let mut record = StepRecord::new(self.step, Operation::Route, None, &reason);
         record.decision = Some(decision);
+        record.routed = routed;
         self.records.push(record);
     }
 

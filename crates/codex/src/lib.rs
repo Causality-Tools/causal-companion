@@ -3,7 +3,8 @@
 //! Pages are rows in the project's file, each with `description`, `as_of`, `written_by_run` and
 //! `written_at` from its write. The written-at time comes from the caller ([`Codex::at`]): the Codex
 //! reads no clock. Agents pull through `index`, `list`, `page` and `search`; nothing here composes a prompt.
-//! A Codex page orients and is never evidence.
+//! A Codex page orients and is never evidence. The harness's own pages (`harness/`) are the person's
+//! alone: whatever puts a page in front of a run asks [`shown_to_runs`] or [`Codex::search_for_runs`].
 //!
 //! Specified on the Causal Companion wiki: Product/Knowledge/Codex.md.
 
@@ -382,8 +383,21 @@ impl<'s> Codex<'s> {
     }
 
     /// Full-text search over titles, descriptions and bodies, best first. Each word of the query is
-    /// matched as written (any of them), so no query syntax reaches FTS5.
+    /// matched as written (any of them), so no query syntax reaches FTS5. Every page is searched, the
+    /// harness's own among them: this is the person's search. What a run is handed comes from
+    /// [`Codex::search_for_runs`].
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<Hit>> {
+        self.search_among(query, limit, "")
+    }
+
+    /// [`Codex::search`] for what is put in front of a run: the harness's own pages are passed over,
+    /// and take none of the limit, so what a run dropped never comes back to a model as a hit (S098).
+    pub fn search_for_runs(&self, query: &str, limit: usize) -> Result<Vec<Hit>> {
+        self.search_among(query, limit, writer::HARNESS_DIR)
+    }
+
+    /// The search, passing over every page under `without` (a folder's prefix; none when empty).
+    fn search_among(&self, query: &str, limit: usize, without: &str) -> Result<Vec<Hit>> {
         let terms: Vec<String> = query
             .split(|c: char| !c.is_alphanumeric())
             .filter(|t| !t.is_empty())
@@ -396,8 +410,10 @@ impl<'s> Codex<'s> {
             .db()
             .rows(
                 "SELECT path, title, snippet(codex_fts, 3, '[', ']', '…', 12), bm25(codex_fts)
-                 FROM codex_fts WHERE codex_fts MATCH ? ORDER BY bm25(codex_fts), path LIMIT ?",
-                &[terms.join(" OR ").into(), Val::from(limit)],
+                 FROM codex_fts
+                 WHERE codex_fts MATCH ?1 AND (?2 = '' OR substr(path, 1, length(?2)) <> ?2)
+                 ORDER BY bm25(codex_fts), path LIMIT ?3",
+                &[terms.join(" OR ").into(), without.into(), Val::from(limit)],
             )?
             .iter()
             .map(|r| {
@@ -546,7 +562,14 @@ impl<'s> Codex<'s> {
 
 /// Whether the case index lists a page: every page but itself and the harness's own.
 fn in_index(path: &str) -> bool {
-    path != INDEX_PATH && !Writer::Harness.owns(path)
+    path != INDEX_PATH && shown_to_runs(path)
+}
+
+/// Whether a run may be shown a Codex page: every page but the harness's own record (`harness/`), which
+/// is the person's to read. What a run dropped, or a lesson waiting for the person's review, never comes
+/// back to a model as orientation, in the project it was written in or in one that draws on it (S098).
+pub fn shown_to_runs(path: &str) -> bool {
+    !Writer::Harness.owns(path)
 }
 
 fn section(out: &mut String, heading: &str, lines: &[String], none: &str) {

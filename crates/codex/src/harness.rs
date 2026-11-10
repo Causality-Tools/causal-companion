@@ -4,8 +4,9 @@
 //! same rows give the same bytes.
 //!
 //! It is the harness's own record, for the person: the case index does not list it and no run is
-//! shown it (the `codex` tool passes over `harness/`), so what a run dropped never comes back to a
-//! model as orientation.
+//! shown it (the `codex` tool, and what a run starts from out of a project it draws on, pass over
+//! `harness/`: [`crate::shown_to_runs`]), so what a run dropped never comes back to a model as
+//! orientation.
 
 use std::collections::BTreeMap;
 
@@ -19,24 +20,28 @@ pub const HARNESS_PATH: &str = "harness/index.md";
 const TEXT_BUDGET: usize = 240;
 
 /// The rows the harness page is written from: the project's runs by kind and ending, what chose how
-/// to work, each tool's lookups and how many ended behind a supported claim, the names no cited source
-/// mentions, and the claims the verifier dropped.
+/// to work, each tool's lookups and how many ended behind a supported claim, the names that did not
+/// resolve, the names no cited source mentions, and the claims the verifier dropped.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HarnessRows {
     /// Runs by the kind of task given, each with its runs by how they ended.
     pub tasks: BTreeMap<String, BTreeMap<String, usize>>,
     /// Runs whose ending was never recorded: stopped with the app, or still running.
     pub unfinished: usize,
-    /// What chose how to work, in a sentence, with how many runs it did so for.
+    /// What read the task or chose how to work, in a sentence, with how many runs it did so for.
     pub routed: BTreeMap<String, usize>,
     /// Each tool's lookups.
     pub reads: BTreeMap<String, ToolReads>,
     /// Things supported claims cite that no lookup showed: the run was shown them at its start.
     pub cited_from_start: usize,
+    /// Runs whose steps do not say which lookup showed what, so none of their reads is counted.
+    pub reads_not_kept: usize,
     /// The lookups that showed something a supported claim cites, in the order they ran.
     pub behind: Vec<ReadBehind>,
-    /// Names a claim used that none of the sources it cites mentions, with the runs each was used in.
+    /// Names a run looked up in the map that matched nothing, with the runs each was looked up in.
     pub unresolved: BTreeMap<String, usize>,
+    /// Names a claim used that none of the sources it cites mentions, with the runs each was used in.
+    pub unmentioned: BTreeMap<String, usize>,
     /// The claims the verifier dropped, in the order they were dropped.
     pub dropped: Vec<DroppedClaim>,
 }
@@ -110,6 +115,18 @@ fn listed(out: &mut String, lines: &[String]) {
     }
 }
 
+/// Names by how many runs each was in, or that there are none.
+fn names(out: &mut String, by_runs: &BTreeMap<String, usize>) {
+    if by_runs.is_empty() {
+        out.push_str("None.\n");
+    }
+    let lines: Vec<String> = by_runs
+        .iter()
+        .map(|(name, n)| format!("{}: {}.", flat(name), runs(*n)))
+        .collect();
+    listed(out, &lines);
+}
+
 /// The harness page's body, from its rows alone.
 pub fn harness_body(rows: &HarnessRows) -> String {
     let mut out = String::from(
@@ -181,6 +198,12 @@ pub fn harness_body(rows: &HarnessRows) -> String {
         "- Cited from what a run was shown at its start, by no lookup: {}.\n",
         count(rows.cited_from_start, "thing", "things")
     ));
+    if rows.reads_not_kept > 0 {
+        out.push_str(&format!(
+            "- Not counted here: {}, whose steps do not say which lookup showed what.\n",
+            runs(rows.reads_not_kept)
+        ));
+    }
     out.push_str("\n### The lookups behind them, newest first\n\n");
     if rows.behind.is_empty() {
         out.push_str("No lookup has shown something a supported claim cites.\n");
@@ -206,17 +229,14 @@ pub fn harness_body(rows: &HarnessRows) -> String {
     listed(&mut out, &behind);
 
     out.push_str(
-        "\n## Unresolved names\n\nNames a claim used that none of the sources it cites mentions.\n\n",
+        "\n## Unresolved names\n\nNames a run looked up in the map that matched nothing there.\n\n",
     );
-    if rows.unresolved.is_empty() {
-        out.push_str("None.\n");
-    }
-    let names: Vec<String> = rows
-        .unresolved
-        .iter()
-        .map(|(name, n)| format!("{}: {}.", flat(name), runs(*n)))
-        .collect();
-    listed(&mut out, &names);
+    names(&mut out, &rows.unresolved);
+    out.push_str(
+        "\n## Names no cited source mentions\n\nNames a claim that stood used, though none of the sources \
+         it cites mentions them.\n\n",
+    );
+    names(&mut out, &rows.unmentioned);
 
     out.push_str(
         "\n## Dropped claims\n\nClaims the verifier left out because nothing the run read backs them, newest \

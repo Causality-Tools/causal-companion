@@ -1324,8 +1324,16 @@ impl App {
             .outcome(&store, &run_id, kind, &outcome)
             .map_err(graph_error)?;
         // The project's harness page, rebuilt from its work graph after every run, however it ended
-        // (S098). A page that could not be written is said once the answer is kept.
-        let harness_page = write_harness_page(&store, &run_id);
+        // (S098). It is a view of rows already kept, so a page that could not be written never costs the
+        // person their answer: it is said beside the answer, and the next run rebuilds it from the rows.
+        if let Err(e) = write_harness_page(&store, &run_id) {
+            passed_over.push(format!(
+                "This project's harness page could not be rebuilt after this run ({}); the next run rebuilds it.",
+                cc_catalogue::Catalogued::entry(&e)
+                    .message
+                    .trim_end_matches('.')
+            ));
+        }
         let drawn_files = performer
             .drawn
             .into_inner()
@@ -1412,7 +1420,6 @@ impl App {
             }
             _ => None,
         };
-        harness_page?;
         let spent = log.spent();
         Ok((
             Asked {
@@ -2563,8 +2570,9 @@ pub(crate) struct FromDrawn {
 }
 
 /// What a project drawn on knows about the question (S171): the things the question names, resolved in its
-/// own graph, each with links quoted from their evidence; and its Codex pages searched for the question. Only
-/// what its own map holds is read: nothing is mapped, extracted or summarised for it, and no model is called.
+/// own graph, each with links quoted from their evidence; and its Codex pages searched for the question, the
+/// harness's own record of its work never among them (S098). Only what its own map holds is read: nothing is
+/// mapped, extracted or summarised for it, and no model is called.
 /// At most `room` items; a part that cannot be read is passed over and said.
 fn drawn_knows(
     d: &cc_ingest::Drawn<'_>,
@@ -2593,7 +2601,8 @@ fn drawn_knows(
         }
         Err(_) => from.passed_over.push("its graph"),
     }
-    match cc_codex::Codex::new(d.store).and_then(|c| c.search(question, DRAWN_PAGES)) {
+    // Never its harness's own pages: what one project's run dropped is not another's orientation (S098).
+    match cc_codex::Codex::new(d.store).and_then(|c| c.search_for_runs(question, DRAWN_PAGES)) {
         Ok(hits) => {
             for h in hits.into_iter().take(room.saturating_sub(out.len())) {
                 from.pages += 1;

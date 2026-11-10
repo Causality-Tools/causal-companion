@@ -12,8 +12,9 @@
 //! recorded yet.
 //!
 //! What the project's harness page is written from is kept here too (S098): each lookup's tool and
-//! arguments on its step with `USED` to what it showed, and on the outcome the kind of task given, the
-//! claims the verifier dropped and the names no cited source mentions. [`harness_rows`] reads them back.
+//! arguments on its step with `USED` to what it showed, whether System One's reading of the task set
+//! its kind, and on the outcome the kind of task given, the claims the verifier dropped and the names
+//! no cited source mentions. [`harness_rows`] reads them back.
 
 use cc_approvals::{Approval, ApprovalClass};
 use cc_codex::{DroppedClaim, HarnessRows, ReadBehind};
@@ -132,9 +133,10 @@ impl Recorder {
             }
         }
         let decided = match &step.decision {
+            // With whether the decision set the run's kind, or was only recorded (S098).
             Some(d) => Some((
                 decision_words(d),
-                json!({"by": "System One", "decision": d}),
+                json!({"by": "System One", "decision": d, "routed": step.routed}),
             )),
             // The planner's own choice of the task's kind.
             None if step.operation == Operation::Route && step.role.is_some() => {
@@ -415,7 +417,7 @@ impl Recorder {
                 .iter()
                 .filter_map(|w| w.name.as_deref())
                 .collect();
-            props["unresolved"] = json!(names);
+            props["unmentioned"] = json!(names);
         }
         let reason = Reason::or_none(&format!("the run ended: {}", ending.replace('_', " ")));
         let id = w.add(run, WorkKind::Outcome, &outcome.words(), &reason, &props)?;
@@ -442,12 +444,15 @@ fn target(kind: HandleKind, key: &str) -> WorkTarget {
 }
 
 /// The rows the project's harness page is written from (S098), read from its own work graph in one
-/// snapshot, in the order its nodes were written, so the same rows always gather the same.
+/// snapshot, in the order its nodes were written, so the same rows always gather the same. Every run
+/// the project has recorded is read each time.
 ///
 /// A run is the steps recorded under its id up to its outcome; steps with no outcome after them are a
 /// run with no recorded ending. A lookup is a step that carries a tool. It is behind a supported claim
-/// when something it showed (`USED`) is cited by a claim that stood, which the run's last Verify step
-/// records as what it `USED`. What stood is the verifier's word: every source cited was shown to the run.
+/// when something it showed (`USED`) is cited by a claim of the answer the run delivered, which the
+/// run's last Verify step records as what it `USED`. What stood is the verifier's word: every source
+/// cited was shown to the run. A name did not resolve when a lookup of it in the map ran and showed
+/// nothing.
 pub(crate) fn harness_rows(store: &ProjectStore) -> cc_graph::Result<HarnessRows> {
     let (nodes, edges) = WorkGraph::new(store)?.snapshot(&[WorkLink::Used])?;
     let mut used: BTreeMap<WorkId, BTreeSet<&WorkTarget>> = BTreeMap::new();
@@ -462,7 +467,7 @@ pub(crate) fn harness_rows(store: &ProjectStore) -> cc_graph::Result<HarnessRows
             WorkKind::Decision => *rows.routed.entry(chooser_words(n)).or_default() += 1,
             WorkKind::Outcome => {
                 let steps = open.remove(n.run.as_str()).unwrap_or_default();
-                reads_of(&mut rows, &steps, &used);
+                reads_of(&mut rows, &steps, &used, Some(n));
                 ended(&mut rows, n);
             }
             WorkKind::Action | WorkKind::Approval => {}
@@ -470,30 +475,52 @@ pub(crate) fn harness_rows(store: &ProjectStore) -> cc_graph::Result<HarnessRows
     }
     for steps in open.values() {
         rows.unfinished += 1;
-        reads_of(&mut rows, steps, &used);
+        reads_of(&mut rows, steps, &used, None);
     }
     Ok(rows)
 }
 
-/// One run's lookups, counted by tool, and what its supported claims cite.
+/// One run's lookups, counted by tool; what the claims of its delivered answer cite; and the names it
+/// looked up in the map that matched nothing. `outcome` is how the run ended, when it did.
 fn reads_of(
     rows: &mut HarnessRows,
     steps: &[&WorkNode],
     used: &BTreeMap<WorkId, BTreeSet<&WorkTarget>>,
+    outcome: Option<&WorkNode>,
 ) {
+    // A run whose outcome keeps no kind was recorded before its lookups were kept on their steps: which
+    // lookup showed what is not known, so its reads are said to be uncounted, never counted as shown at
+    // its start.
+    if outcome.is_some_and(|o| o.props["kind"].is_null()) {
+        rows.reads_not_kept += 1;
+        return;
+    }
     let none = BTreeSet::new();
+    // Only a delivered answer has claims that stood. A check that sent the run to repair, in a run that
+    // then stopped, failed or ran out, backs nothing anyone was given.
+    let delivered =
+        outcome.is_some_and(|o| o.props["ending"] == key_of(&cc_core::Ending::Delivered).as_str());
     let cited = steps
         .iter()
         .rev()
         .find(|s| s.props["operation"] == "verify")
+        .filter(|_| delivered)
         .and_then(|s| used.get(&s.id))
         .unwrap_or(&none);
     let mut by_a_lookup: BTreeSet<&WorkTarget> = BTreeSet::new();
+    let mut unresolved: BTreeSet<&str> = BTreeSet::new();
     for s in steps {
         let Some(tool) = s.props["tool"].as_str() else {
             continue;
         };
         let showed = used.get(&s.id).unwrap_or(&none);
+        // A name looked up in the map that matched nothing: the lookup ran, and showed nothing.
+        if showed.is_empty()
+            && s.props["ran"] == true
+            && let Some(name) = cc_tools::name_asked(tool, &s.props["args"])
+        {
+            unresolved.insert(name);
+        }
         let hit = showed.intersection(cited).count();
         let row = rows.reads.entry(tool.to_string()).or_default();
         row.lookups += 1;
@@ -516,6 +543,10 @@ fn reads_of(
         by_a_lookup.extend(showed);
     }
     rows.cited_from_start += cited.difference(&by_a_lookup).count();
+    // A name is counted once a run, however often the run looked it up.
+    for name in unresolved {
+        *rows.unresolved.entry(name.to_string()).or_default() += 1;
+    }
 }
 
 /// A run's ending: its kind of task and how it ended, the names no cited source mentions, and the
@@ -534,12 +565,12 @@ fn ended(rows: &mut HarnessRows, outcome: &WorkNode) {
         .entry(word("ending"))
         .or_default() += 1;
     let list = |key: &str| outcome.props[key].as_array().cloned().unwrap_or_default();
-    let names: BTreeSet<String> = list("unresolved")
+    let names: BTreeSet<String> = list("unmentioned")
         .iter()
         .filter_map(|n| n.as_str().map(str::to_string))
         .collect();
     for name in names {
-        *rows.unresolved.entry(name).or_default() += 1;
+        *rows.unmentioned.entry(name).or_default() += 1;
     }
     for d in list("dropped_claims") {
         rows.dropped.push(DroppedClaim {
@@ -550,16 +581,20 @@ fn ended(rows: &mut HarnessRows, outcome: &WorkNode) {
     }
 }
 
-/// What chose how a run worked, in a sentence the page counts by: System One's reading of the task,
-/// that there was no decision model or that it gave no choice, or the planner's choice in the words it
-/// was recorded with.
+/// What read the task or chose how a run worked, in a sentence the page counts by: System One's
+/// reading of the task, and whether it set the run's kind (it does not while routing only records what
+/// it would have picked, when it is short of its line, or for a sampled task); that there was no
+/// decision model or that it gave no choice; or the planner's choice in the words it was recorded with.
 fn chooser_words(decision: &WorkNode) -> String {
     if decision.props["by"] != "System One" {
         return decision.words.clone();
     }
     let d = &decision.props["decision"];
     match (d["choice"].as_str(), d["decision"].as_str()) {
-        (Some(choice), _) => format!("System One read the task as {choice}"),
+        (Some(choice), _) if decision.props["routed"] == true => {
+            format!("System One read the task as {choice} and chose it")
+        }
+        (Some(choice), _) => format!("System One read the task as {choice}, without choosing"),
         (None, Some("absent")) => "No System One model was there to read the task".to_string(),
         (None, _) => "System One gave no choice".to_string(),
     }

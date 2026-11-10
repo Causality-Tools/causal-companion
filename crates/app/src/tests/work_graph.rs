@@ -235,6 +235,8 @@ async fn a_scripted_run_writes_every_kind_of_node_and_edge_with_its_reason() {
         "{}",
         decision.words
     );
+    // Routing only records what it would have picked here, and the decision says so (S098).
+    assert_eq!(decision.props["routed"], false);
     let action = nodes
         .iter()
         .find(|n| n.kind == WorkKind::Action)

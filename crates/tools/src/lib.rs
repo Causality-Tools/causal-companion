@@ -13,8 +13,8 @@ mod read;
 mod schema;
 
 pub use read::{
-    Meaning, READ_TOOLS, dispatch, dispatch_across, dispatch_ordered, dispatch_with, ordered,
-    read_tool_set, read_tools,
+    Meaning, READ_TOOLS, dispatch, dispatch_across, dispatch_ordered, dispatch_with, name_asked,
+    ordered, read_tool_set, read_tools,
 };
 
 use cc_catalogue::{Catalogued, Entry};

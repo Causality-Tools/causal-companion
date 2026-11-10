@@ -694,8 +694,8 @@ fn a_diagram_in_a_page_is_a_block_of_its_own() {
 
 // ---- S098: the project's harness page, from rows ----
 
-/// Two runs' rows: one delivered with a lookup behind a supported claim, a name no source mentions and
-/// a dropped claim; one stopped.
+/// Several runs' rows: lookups behind supported claims, names that did not resolve, a name no cited
+/// source mentions and dropped claims.
 fn harness_rows() -> HarnessRows {
     let mut rows = HarnessRows::default();
     let answer = rows.tasks.entry("answer".into()).or_default();
@@ -706,10 +706,12 @@ fn harness_rows() -> HarnessRows {
         .or_default()
         .insert("over_budget".into(), 1);
     rows.unfinished = 1;
+    rows.routed.insert(
+        "System One read the task as research, without choosing".into(),
+        1,
+    );
     rows.routed
-        .insert("System One read the task as research".into(), 1);
-    rows.routed
-        .insert("System One read the task as answer".into(), 2);
+        .insert("System One read the task as answer and chose it".into(), 2);
     rows.reads.insert(
         "search_passages".into(),
         ToolReads {
@@ -749,6 +751,7 @@ fn harness_rows() -> HarnessRows {
     ];
     rows.unresolved.insert("Mina Okoro".into(), 2);
     rows.unresolved.insert("Ada Byron".into(), 1);
+    rows.unmentioned.insert("Tomas Brandt".into(), 1);
     rows.dropped = vec![
         DroppedClaim {
             run: "ask-1".into(),
@@ -765,7 +768,8 @@ fn harness_rows() -> HarnessRows {
 }
 
 /// S098: the harness page lists the tasks by kind, the reads behind supported claims, the unresolved
-/// names and the dropped claims, each from its rows, sorted or newest first.
+/// names and the dropped claims, each from its rows, sorted or newest first; and, apart from the names
+/// that did not resolve, the names no cited source mentions.
 #[test]
 fn the_harness_page_lists_tasks_reads_unresolved_names_and_dropped_claims() {
     let body = harness_body(&harness_rows());
@@ -773,8 +777,8 @@ fn the_harness_page_lists_tasks_reads_unresolved_names_and_dropped_claims() {
         "# How the harness has worked here\n",
         "\n## Tasks by kind\n\n- answer: 3 runs (2 delivered, 1 stopped).\n- research: 1 run (1 over budget).\n\
          - No ending was recorded for 1 run: stopped with the app, or still running.\n",
-        "\n### What chose how to work\n\n- System One read the task as answer: 2 runs.\n\
-         - System One read the task as research: 1 run.\n",
+        "\n### What chose how to work\n\n- System One read the task as answer and chose it: 2 runs.\n\
+         - System One read the task as research, without choosing: 1 run.\n",
         "\n## Reads behind supported claims\n",
         "- find_name: 0 of 1 lookup behind a supported claim.\n\
          - search_passages: 2 of 3 lookups behind a supported claim; 4 things shown are cited.\n\
@@ -782,14 +786,29 @@ fn the_harness_page_lists_tasks_reads_unresolved_names_and_dropped_claims() {
         "\n### The lookups behind them, newest first\n\n\
          - `ask-2` step 4, search_passages {\"query\":\"who signed\"}: 3 of the 3 things it showed are cited. Why: find who signed it.\n\
          - `ask-1` step 3, search_passages {\"query\":\"the launch\\ndate\"}: 1 of the 5 things it showed is cited. Why: find when it launched.\n",
-        "\n## Unresolved names\n\nNames a claim used that none of the sources it cites mentions.\n\n\
+        "\n## Unresolved names\n\nNames a run looked up in the map that matched nothing there.\n\n\
          - Ada Byron: 1 run.\n- Mina Okoro: 2 runs.\n",
+        "\n## Names no cited source mentions\n\nNames a claim that stood used, though none of the sources it \
+         cites mentions them.\n\n- Tomas Brandt: 1 run.\n",
         "\n## Dropped claims\n",
         "- `ask-2`: The board signed it. (it cited a source the run was never shown).\n\
          - `ask-1`: The launch slipped to March. (it cited nothing).\n",
     ] {
         assert!(body.contains(words), "missing {words:?} in:\n{body}");
     }
+    // Runs whose steps do not say which lookup showed what are said, only when there are any.
+    assert!(!body.contains("Not counted here"), "{body}");
+    let older = harness_body(&HarnessRows {
+        reads_not_kept: 2,
+        ..harness_rows()
+    });
+    assert!(
+        older.contains(
+            "- Cited from what a run was shown at its start, by no lookup: 5 things.\n\
+             - Not counted here: 2 runs, whose steps do not say which lookup showed what.\n"
+        ),
+        "{older}"
+    );
 
     // With no rows, every section says so and none is left out.
     let empty = harness_body(&HarnessRows::default());
@@ -799,7 +818,8 @@ fn the_harness_page_lists_tasks_reads_unresolved_names_and_dropped_claims() {
         "## Reads behind supported claims\n",
         "No run has looked anything up yet.\n",
         "No lookup has shown something a supported claim cites.\n",
-        "## Unresolved names\n\nNames a claim used that none of the sources it cites mentions.\n\nNone.\n",
+        "## Unresolved names\n\nNames a run looked up in the map that matched nothing there.\n\nNone.\n",
+        "cites mentions them.\n\nNone.\n",
         "first.\n\nNone.\n",
     ] {
         assert!(empty.contains(words), "missing {words:?} in:\n{empty}");
@@ -838,6 +858,9 @@ fn the_same_harness_rows_give_the_same_bytes() {
     }
     for (k, n) in rows.unresolved.iter().rev() {
         other.unresolved.insert(k.clone(), *n);
+    }
+    for (k, n) in rows.unmentioned.iter().rev() {
+        other.unmentioned.insert(k.clone(), *n);
     }
     assert_eq!(body, harness_body(&other));
 
@@ -946,5 +969,101 @@ fn the_case_index_leaves_the_harness_pages_out() {
             .expect("list")
             .iter()
             .any(|p| p.path == HARNESS_PATH)
+    );
+}
+
+/// S098: what is put in front of a run never holds the harness's own pages. The search for runs passes
+/// over them, and they take none of its limit; the person's search finds them like any page.
+#[test]
+fn the_search_for_runs_passes_over_the_harness_pages() {
+    assert!(!shown_to_runs(HARNESS_PATH));
+    assert!(!shown_to_runs("harness/lessons.md"));
+    for path in [
+        INDEX_PATH,
+        "entities/ada-byron.md",
+        "harness.md",
+        "themes/harness/index.md",
+    ] {
+        assert!(shown_to_runs(path), "{path}");
+    }
+    let (_t, store) = temp_project("codex-harness-search").expect("project");
+    let codex = Codex::new(&store).expect("codex").at(WHEN);
+    let long = "The board met in the spring to hear how the season had gone and what came next.";
+    for (path, title) in [
+        ("entities/ada-byron.md", "Ada Byron"),
+        ("themes/the-season.md", "The season"),
+    ] {
+        codex
+            .write(
+                Writer::Wiki,
+                &page(
+                    path,
+                    title,
+                    &format!("{long} The launch was mentioned once."),
+                ),
+            )
+            .expect("write");
+    }
+    // The harness's pages say the word far more densely than either: a dropped claim does.
+    let rows = HarnessRows {
+        dropped: vec![DroppedClaim {
+            run: "ask-3".into(),
+            claim: "The launch slipped.".into(),
+            why: "it cited nothing".into(),
+        }],
+        ..HarnessRows::default()
+    };
+    codex.write_harness(&rows, "ask-3").expect("harness page");
+    for name in ["adopted", "lessons"] {
+        codex
+            .write(
+                Writer::Harness,
+                &page(
+                    &format!("harness/{name}.md"),
+                    "Launch",
+                    "launch launch launch launch",
+                ),
+            )
+            .expect("write");
+    }
+
+    let paths = |hits: Vec<Hit>| {
+        let mut paths: Vec<String> = hits.into_iter().map(|h| h.path).collect();
+        paths.sort();
+        paths
+    };
+    assert_eq!(
+        paths(codex.search("launch", 10).expect("search")),
+        [
+            "entities/ada-byron.md",
+            "harness/adopted.md",
+            "harness/index.md",
+            "harness/lessons.md",
+            "themes/the-season.md"
+        ],
+        "the person's search finds every page"
+    );
+    let wiki = ["entities/ada-byron.md", "themes/the-season.md"];
+    assert_eq!(
+        paths(codex.search_for_runs("launch", 10).expect("search")),
+        wiki
+    );
+    // The pages passed over take none of the limit: the person's best two are the harness's, and a
+    // run asking for two is still handed two it may see.
+    assert_eq!(
+        paths(codex.search("launch", 2).expect("search")),
+        ["harness/adopted.md", "harness/lessons.md"]
+    );
+    assert_eq!(
+        paths(codex.search_for_runs("launch", 2).expect("search")),
+        wiki
+    );
+    // Words only a harness page holds find nothing for a run.
+    assert_eq!(codex.search("slipped", 10).expect("search").len(), 1);
+    assert!(
+        codex
+            .search_for_runs("slipped", 10)
+            .expect("search")
+            .is_empty()
     );
 }

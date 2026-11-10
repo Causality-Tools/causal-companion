@@ -126,6 +126,10 @@ fn a_confident_choice_routes_the_run_and_is_kept_with_its_probabilities() {
             ..
         })
     ));
+    assert!(
+        r.routed,
+        "the choice set the run's kind, and its step says so"
+    );
     assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
 }
 
@@ -149,6 +153,10 @@ fn short_of_the_line_the_kind_given_stands_and_with_a_plan_the_planner_chooses()
         route_record(&log)
             .reason
             .ends_with(": not sure enough for its line, so the kind given stands (answer)")
+    );
+    assert!(
+        !route_record(&log).routed,
+        "a choice not taken is not kept as one"
     );
 
     let mut i = input(RouteMode::Act {
@@ -197,6 +205,10 @@ fn in_shadow_or_with_no_model_the_decision_is_recorded_and_the_kind_given_stands
         route_record(&log).reason.starts_with(
             "learning from your decisions: System One chose draft with confidence 0.990"
         )
+    );
+    assert!(
+        !route_record(&log).routed,
+        "in shadow it only records what it would have picked"
     );
 
     let log = drive(
@@ -253,6 +265,7 @@ fn below_the_line_one_task_in_twenty_still_goes_the_slow_way() {
         ),
         "{reason}"
     );
+    assert!(!route_record(&log).routed);
     // The same task is always the sample, and with a plan step the planner chooses.
     assert_eq!(
         route_record(&drive(i.clone(), chose("draft", 0.82), &[ANSWERED])).reason,
