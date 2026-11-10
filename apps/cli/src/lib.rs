@@ -175,14 +175,19 @@ enum Action {
         #[arg(long)]
         into_original: bool,
     },
-    /// Ask an answer key's question several times and score each answer against the key.
+    /// Ask an answer key's question several times and score each answer against the key; or every key
+    /// of a set.
     #[command(after_help = KEY_HELP)]
     Eval {
-        /// The project's name or id, already mapped.
-        project: String,
+        /// The project's name or id, already mapped; left out, the key's '## Project' names it.
+        project: Option<String>,
         /// The answer key, a Markdown file (format below).
-        #[arg(long, value_name = "FILE")]
-        key: PathBuf,
+        #[arg(long, value_name = "FILE", required_unless_present = "set")]
+        key: Option<PathBuf>,
+        /// A set of tasks: a folder of answer keys (`*.key.md`), each naming its mapped project in a
+        /// '## Project' section. Every task is run, with a summary for each and one for the set.
+        #[arg(long, value_name = "FOLDER", conflicts_with_all = ["key", "project", "response"])]
+        set: Option<PathBuf>,
         /// How many times to ask.
         #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..=50))]
         runs: u32,
@@ -191,7 +196,7 @@ enum Action {
         answers: Option<PathBuf>,
         /// Score this Word file against the key instead of asking: a response written elsewhere, or the
         /// one that was sent (S095). Nothing is asked.
-        #[arg(long, value_name = "FILE")]
+        #[arg(long, value_name = "FILE", requires = "key")]
         response: Option<PathBuf>,
         /// The roles asked again from the second run on, their saved replies passed over (default:
         /// planner,part-reader,checker); every other call is answered from the cache (S153).
@@ -316,7 +321,17 @@ the buyer set ('300 words'). A key may have requirements instead of supporting q
 answered (System One finds a claim that answers it, at 0.3; fully at 0.7), cited (a claim that answers it cites a \
 source), supported (such a claim passed the support check) and within its word limit. With --response <file.docx>, \
 nothing is asked: that Word file is scored, its anchored claims cited and supported while their anchors stand, its \
-other paragraphs cited by nothing.";
+other paragraphs cited by nothing.\n\n\
+A key item counts only when a supported claim carries it: one that cites a source and that the support check did \
+not mark as not stated by its sources. A row whose file no folder of the project holds, or whose read file does not \
+hold its quote, is refused when the key is loaded, naming each such row; a row whose file the folder holds but the \
+project could not read is said and not scored. Each run also counts the claims left unsupported and the evidence \
+invented (figures found nowhere, sources cited that the run was never shown), and what it spent: model calls, \
+tokens, those answered from the saved replies, time, and the models and hosts each role went to.\n\n\
+A key may name its mapped project in a '## Project' section, whose first line is the project's name or id. With \
+--set <folder>, every '*.key.md' in the folder is a task, each naming its project so; the folder's name is the set's. \
+The results are kept as JSON in the data folder's eval-log folder, <date>-<set or key>.json, whose place is said; \
+never in a repository.";
 
 #[derive(Debug, Subcommand)]
 enum HostAction {
@@ -632,6 +647,18 @@ pub enum HarnessError {
     KeyUnread { path: PathBuf, why: String },
     #[error("the answer key {path} has no {what}")]
     KeyFormat { path: PathBuf, what: &'static str },
+    #[error("the answer key {0} names no project")]
+    NoProjectForKey(PathBuf),
+    #[error("the set {path} could not be read: {why}")]
+    SetUnread { path: PathBuf, why: String },
+    #[error("the set {0} holds no answer keys")]
+    EmptySet(PathBuf),
+    #[error("{path} has key rows nothing in the project's folders holds: {}", rows.join("; "))]
+    KeyRowsUnheld {
+        path: PathBuf,
+        set: bool,
+        rows: Vec<String>,
+    },
     #[error("the template {path} could not be read: {why}")]
     TemplateUnread { path: PathBuf, why: String },
     #[error("the response {path} could not be read as a Word file: {why}")]
@@ -686,6 +713,37 @@ impl Catalogued for HarnessError {
                 "harness/key-format",
                 format!("The answer key {} has no {what}.", path.display()),
                 "See `harness eval --help` for the key's format.",
+            ),
+            HarnessError::NoProjectForKey(path) => Entry::new(
+                "harness/key-no-project",
+                format!("The answer key {} names no project.", path.display()),
+                "Name the project before --key, or add a '## Project' section to the key naming it.",
+            ),
+            HarnessError::SetUnread { path, why } => Entry::new(
+                "harness/set-unread",
+                format!("The set {} could not be read ({why}).", path.display()),
+                "Check the folder's path, then try again.",
+            ),
+            HarnessError::EmptySet(path) => Entry::new(
+                "harness/set-empty",
+                format!("The set {} holds no answer keys.", path.display()),
+                "Put each task's key in the folder, in a file whose name ends .key.md.",
+            ),
+            HarnessError::KeyRowsUnheld { path, set, rows } => Entry::new(
+                "harness/key-rows-unheld",
+                format!(
+                    "{} {} {} {} that nothing in the project's folders holds: {}.",
+                    if *set {
+                        "The keys of the set"
+                    } else {
+                        "The answer key"
+                    },
+                    path.display(),
+                    if *set { "have" } else { "has" },
+                    if rows.len() == 1 { "a row" } else { "rows" },
+                    rows.join("; ")
+                ),
+                "Correct each row's file or quote to one the folder holds, then run the eval again.",
             ),
             HarnessError::NothingToDraft => Entry::new(
                 "harness/nothing-to-draft",
@@ -1168,6 +1226,10 @@ enum Line {
         answer: AnswerReport,
     },
     EvalStart {
+        /// The set the key is a task of, with its place there (S092).
+        set: Option<String>,
+        task: usize,
+        tasks: usize,
         project: String,
         key: String,
         question: String,
@@ -1208,8 +1270,24 @@ enum Line {
         names_missing: Vec<String>,
         outcome: String,
         delivered: bool,
+        /// Claims left unsupported: left out by the verifier, withdrawn when checked against their
+        /// sources, or marked as not stated by them (S092).
+        unsupported: usize,
+        withdrawn: usize,
+        not_stated: usize,
+        /// Evidence the answer invented, which must be none (S092).
+        invented: eval::Invented,
+        /// What the run spent on its own model calls (S092).
+        spent: cc_core::Meter,
+        /// Every model call of the run and its checks: asked of a host, or answered from the saved replies.
+        all_calls: CallCounts,
+        /// The models and hosts each role went to.
+        models: Vec<eval::Route>,
     },
     EvalSummary {
+        /// The task's key, and its project (S092).
+        key: String,
+        project: String,
         runs: u32,
         scoreable: usize,
         sentences: usize,
@@ -1235,6 +1313,31 @@ enum Line {
         /// Requirements a cited claim answers and commits to, when that was checked on every run (S154).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         requirements_committed: Option<eval::Spread>,
+        /// Unsupported claims, those marked not stated, and invented evidence, a run (S092).
+        unsupported: eval::Spread,
+        not_stated: eval::Spread,
+        invented: eval::Spread,
+        /// What a run spent on its own model calls: calls, tokens, and those answered from the saved
+        /// replies (S092).
+        calls: eval::Spread,
+        tokens: eval::Spread,
+        cached_calls: eval::Spread,
+        cached_tokens: eval::Spread,
+        models: Vec<eval::Route>,
+    },
+    /// A set's result (S092): each task's means, and the set's.
+    EvalSetSummary {
+        set: String,
+        tasks: Vec<eval::TaskScore>,
+        totals: eval::SetTotals,
+    },
+    /// Where an eval's results were kept (S092).
+    EvalLog {
+        path: String,
+    },
+    /// Why an eval's results were not kept.
+    EvalLogNotKept {
+        words: String,
     },
     /// A response document's slots (S147).
     Slots {
@@ -1886,6 +1989,9 @@ impl Line {
             Line::Frame { frame, model } => frame_words(frame, model.as_deref()),
             Line::Answer { answer } => answer_words(answer),
             Line::EvalStart {
+                set,
+                task,
+                tasks,
                 project,
                 key,
                 question,
@@ -1895,7 +2001,11 @@ impl Line {
                 requirements,
                 requirements_unplaced,
             } => {
-                let mut s = format!("Evaluating {project} against {key}: {question}");
+                let mut s = match set {
+                    Some(set) => format!("Task {task} of {tasks} in the set {set}. "),
+                    None => String::new(),
+                };
+                s.push_str(&format!("Evaluating {project} against {key}: {question}"));
                 if *rows > 0 || *requirements == 0 {
                     s.push_str(&format!(
                         "\nThe key has {}; {scoreable} can be scored.",
@@ -1944,10 +2054,18 @@ impl Line {
                 names_missing,
                 outcome,
                 delivered,
+                unsupported,
+                withdrawn,
+                not_stated,
+                invented,
+                spent,
+                all_calls,
+                models: _,
             } => {
                 if !delivered {
                     return format!(
-                        "Run {run} of {of}: no answer ({outcome}); 0 of {scoreable} rows covered, {seconds} s."
+                        "Run {run} of {of}: no answer ({outcome}); 0 of {scoreable} rows covered, {seconds} s.{}",
+                        spent_words(spent, all_calls)
                     );
                 }
                 let mut s = format!(
@@ -1978,9 +2096,16 @@ impl Line {
                 if let Some(sup) = support {
                     s.push_str(&format!("\n  Support: {}", sup.words()));
                 }
+                s.push_str(&format!(
+                    "\n  Unsupported claims: {unsupported} ({left_out} left out by the verifier, {withdrawn} withdrawn when checked, {not_stated} marked not stated by their sources); invented evidence: {}",
+                    invented_words(invented)
+                ));
+                s.push_str(&spent_words(spent, all_calls));
                 s
             }
             Line::EvalSummary {
+                key: _,
+                project: _,
                 runs,
                 scoreable,
                 sentences,
@@ -2001,6 +2126,14 @@ impl Line {
                 requirements_cited,
                 requirements_supported,
                 requirements_committed,
+                unsupported,
+                not_stated,
+                invented,
+                calls,
+                tokens,
+                cached_calls,
+                cached_tokens,
+                models,
             } => {
                 let mut s = format!(
                 "Across {}: sentences covered {:.1} of {sentences} on average (least {}, most {}, deviation {:.1}); rows {:.1} of {scoreable} (least {}, most {}, deviation {:.1}); claims {:.1} ({} to {}); {:.0} s a run ({} to {} s).",
@@ -2061,8 +2194,85 @@ impl Line {
                     }
                     s.push('.');
                 }
+                s.push_str(&format!(
+                    "\nUnsupported claims {:.1} a run on average ({} to {}), {:.1} of them marked not stated; invented evidence {:.1} ({} to {}).",
+                    unsupported.mean,
+                    unsupported.min,
+                    unsupported.max,
+                    not_stated.mean,
+                    invented.mean,
+                    invented.min,
+                    invented.max
+                ));
+                s.push_str(&format!(
+                    "\nSpent a run: {:.1} model calls ({} to {}), {:.1} of them from the saved replies; {:.0} tokens ({} to {}), {:.0} of them on saved replies.",
+                    calls.mean,
+                    calls.min,
+                    calls.max,
+                    cached_calls.mean,
+                    tokens.mean,
+                    tokens.min,
+                    tokens.max,
+                    cached_tokens.mean
+                ));
+                if !models.is_empty() {
+                    s.push_str(&format!("\nModels: {}.", eval::routes_words(models)));
+                }
                 s
             }
+            Line::EvalSetSummary { set, tasks, totals } => {
+                let t = totals;
+                let mut s = format!(
+                    "The set {set}, {} over {}: sentences covered {:.1} of {} on average",
+                    plural(t.tasks, "task", "tasks"),
+                    plural(t.runs as usize, "run", "runs"),
+                    t.sentences_covered,
+                    t.sentences
+                );
+                if let Some(m) = t.made {
+                    s.push_str(&format!("; key lines made {m:.1} of {}", t.lines));
+                }
+                if let Some(a) = t.answered {
+                    s.push_str(&format!("; requirements answered {a:.1} of {}", t.requirements));
+                }
+                s.push_str(&format!(
+                    "; unsupported claims {:.1} and invented evidence {:.1} a run, added over the tasks.",
+                    t.unsupported, t.invented
+                ));
+                s.push_str(&format!(
+                    "\nSpent in all: {}, {} from the saved replies; {} tokens, {} on saved replies; {} s.",
+                    plural(t.spent.calls as usize, "model call", "model calls"),
+                    t.spent.cached,
+                    t.spent.tokens,
+                    t.spent.cached_tokens,
+                    t.seconds
+                ));
+                for task in tasks {
+                    s.push_str(&format!(
+                        "\n  {} ({}): sentences covered {:.1} of {}",
+                        task.key, task.project, task.sentences_covered, task.sentences
+                    ));
+                    if let Some(m) = task.made {
+                        s.push_str(&format!(", key lines made {m:.1} of {}", task.lines));
+                    }
+                    if let Some(a) = task.answered {
+                        s.push_str(&format!(
+                            ", requirements answered {a:.1} of {}",
+                            task.requirements
+                        ));
+                    }
+                    s.push_str(&format!(
+                        ", unsupported {:.1}, invented {:.1}, {} calls, {} tokens",
+                        task.unsupported, task.invented, task.spent.calls, task.spent.tokens
+                    ));
+                }
+                if !t.models.is_empty() {
+                    s.push_str(&format!("\nModels: {}.", eval::routes_words(&t.models)));
+                }
+                s
+            }
+            Line::EvalLog { path } => format!("The results are kept in {path}."),
+            Line::EvalLogNotKept { words } => format!("The results were not kept: {words}."),
             Line::Slots {
                 file,
                 reading,
@@ -2330,6 +2540,43 @@ fn requirements_words(r: &Option<Result<eval::Requirements, String>>) -> String 
     }
 }
 
+/// The evidence a run invented, in words: "none", or what it was (S092).
+fn invented_words(invented: &eval::Invented) -> String {
+    if invented.count() == 0 {
+        return "none".into();
+    }
+    let mut parts = Vec::new();
+    if !invented.figures.is_empty() {
+        parts.push(format!(
+            "{} found nowhere ({})",
+            plural(invented.figures.len(), "figure", "figures"),
+            invented.figures.join(", ")
+        ));
+    }
+    if !invented.sources.is_empty() {
+        parts.push(format!(
+            "{} the run was never shown or that is no source ({})",
+            plural(invented.sources.len(), "citation", "citations"),
+            invented.sources.join(", ")
+        ));
+    }
+    format!("{}: {}", invented.count(), parts.join("; "))
+}
+
+/// What a run spent, in words (S092).
+fn spent_words(spent: &cc_core::Meter, all: &CallCounts) -> String {
+    format!(
+        "\n  Spent: {} in the run, {} from the saved replies; {} tokens, {} on saved replies; {} s of model time. With its checks, {} asked of a host and {} answered from the saved replies.",
+        plural(spent.calls as usize, "model call", "model calls"),
+        spent.cached,
+        spent.tokens,
+        spent.cached_tokens,
+        spent.millis / 1000,
+        plural(all.asked as usize, "call", "calls"),
+        all.answered
+    )
+}
+
 /// The meaning check, the figure check and the traps of one run, in words (S135).
 fn eval_measures_words(
     meaning: &Result<eval::Meaning, String>,
@@ -2376,6 +2623,13 @@ fn eval_measures_words(
         }
     }
     s
+}
+
+/// Model calls asked of a host, and answered from the saved replies (S092).
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+struct CallCounts {
+    asked: u64,
+    answered: u64,
 }
 
 /// One key row's result in a run.
@@ -3438,13 +3692,22 @@ fn perform(
         Action::Eval {
             project,
             key,
+            set,
             runs,
             answers,
             response,
             fresh,
             follow_up,
         } => {
-            let p = find(&app, project)?;
+            let of = match (set, key) {
+                (Some(dir), _) => EvalOf::Set(dir),
+                (None, Some(key)) => EvalOf::Key {
+                    project: project.as_deref(),
+                    key,
+                },
+                // clap asks for one of them.
+                (None, None) => return Ok(EXIT_USAGE),
+            };
             app.set_follow_up(follow_up == "on");
             if follow_up == "off" {
                 say(Line::FollowUpOff);
@@ -3455,7 +3718,7 @@ fn perform(
                 response: response.as_deref(),
                 fresh,
             };
-            let code = run_eval(&app, &p, key, opts, args.json, say)?;
+            let code = run_eval(&app, of, opts, args.json, say)?;
             said_cache(&app, say);
             return Ok(code);
         }
@@ -3590,7 +3853,15 @@ fn ask(
     })
 }
 
-/// Asks the key's question `runs` times over the project as mapped, and scores each answer.
+/// What `harness eval` scores: one key over a project, or every key of a set (S092).
+enum EvalOf<'a> {
+    Key {
+        project: Option<&'a str>,
+        key: &'a std::path::Path,
+    },
+    Set(&'a std::path::Path),
+}
+
 /// How `harness eval` runs: asked several times, or scoring one Word file (S095).
 struct EvalOpts<'a> {
     runs: u32,
@@ -3600,31 +3871,31 @@ struct EvalOpts<'a> {
     fresh: &'a [String],
 }
 
-fn run_eval(
+/// One task of an eval: a key read, its project found, and its rows placed in what the project read.
+struct EvalTask {
+    path: PathBuf,
+    name: String,
+    key: eval::Key,
+    project: ProjectEntry,
+    placed: Vec<eval::Placed>,
+    req_placed: Vec<eval::Placed>,
+    /// Every document's parsed text by id, for the figure check (S135).
+    texts: std::collections::BTreeMap<String, String>,
+}
+
+/// Reads a key and places its rows in its project, the one named or else the key's own; with the rows
+/// refused, each with why (S092).
+fn load_task(
     app: &App,
-    p: &ProjectEntry,
-    key_path: &std::path::Path,
-    opts: EvalOpts<'_>,
-    json: bool,
-    say: &mut dyn FnMut(Line),
-) -> Result<u8, HarnessError> {
-    let EvalOpts {
-        runs,
-        answers,
-        response,
-        fresh,
-    } = opts;
-    let fresh: Vec<String> = if fresh.is_empty() {
-        FRESH_ROLES.iter().map(|r| r.to_string()).collect()
-    } else {
-        fresh.to_vec()
-    };
-    let md = std::fs::read_to_string(key_path).map_err(|e| HarnessError::KeyUnread {
-        path: key_path.to_path_buf(),
+    path: &std::path::Path,
+    project: Option<&str>,
+) -> Result<(EvalTask, Vec<String>), HarnessError> {
+    let md = std::fs::read_to_string(path).map_err(|e| HarnessError::KeyUnread {
+        path: path.to_path_buf(),
         why: e.to_string(),
     })?;
     let key = eval::parse_key(&md).map_err(|e| HarnessError::KeyFormat {
-        path: key_path.to_path_buf(),
+        path: path.to_path_buf(),
         what: match e {
             eval::KeyProblem::NoQuestion => "'## Question' section with a question",
             eval::KeyProblem::NoRows => {
@@ -3632,39 +3903,226 @@ fn run_eval(
             }
         },
     })?;
-    // Every document's parsed text by id, for the figure check (S135).
-    let (placed, texts, req_placed) = {
-        let store = app.open_project(&p.id)?;
-        let mut texts = std::collections::BTreeMap::new();
-        for d in cc_ingest::documents(&store).map_err(AppError::from)? {
-            if let Some(parsed) = cc_ingest::parsed(&store, &d.id).map_err(AppError::from)? {
-                texts.insert(d.id, parsed.text);
+    let Some(wanted) = project.or(key.project.as_deref()) else {
+        return Err(HarnessError::NoProjectForKey(path.to_path_buf()));
+    };
+    let p = find(app, wanted)?;
+    let folders: Vec<(PathBuf, String)> = app
+        .folders(&p.id)?
+        .into_iter()
+        .map(|f| (f.path, f.prefix))
+        .collect();
+    let held = |file: &str| eval::held_by(&folders, file);
+    let store = app.open_project(&p.id)?;
+    let mut texts = std::collections::BTreeMap::new();
+    for d in cc_ingest::documents(&store).map_err(AppError::from)? {
+        if let Some(parsed) = cc_ingest::parsed(&store, &d.id).map_err(AppError::from)? {
+            texts.insert(d.id, parsed.text);
+        }
+    }
+    let placed = eval::place_rows(&store, &key, &held)?;
+    let req_placed = eval::place_requirements(&store, &key, &held)?;
+    drop(store);
+    let refused = eval::refused_rows(&key, &placed);
+    Ok((
+        EvalTask {
+            path: path.to_path_buf(),
+            name: eval::task_name(path),
+            key,
+            project: p,
+            placed,
+            req_placed,
+            texts,
+        },
+        refused,
+    ))
+}
+
+/// Every model and host a project's roles route to, each role's spread included, then System One.
+fn routes_used(routes: &Routes) -> Vec<eval::Route> {
+    let mut out: Vec<eval::Route> = Vec::new();
+    for role in Role::ALL {
+        for r in routes.spread(role) {
+            out.push(eval::Route {
+                role: role.words().to_string(),
+                model: r.model.clone(),
+                host: r.address.clone(),
+            });
+        }
+    }
+    if let Some(r) = routes.system_one() {
+        out.push(eval::Route {
+            role: "System One".into(),
+            model: r.model.clone(),
+            host: r.address.clone(),
+        });
+    }
+    out
+}
+
+/// Loads every key first, refusing any row nothing in its project's folders holds, then runs each task
+/// with its summary, the set's summary after a set's, and keeps the results as JSON in the data folder
+/// (S092).
+fn run_eval(
+    app: &App,
+    of: EvalOf<'_>,
+    opts: EvalOpts<'_>,
+    json: bool,
+    say: &mut dyn FnMut(Line),
+) -> Result<u8, HarnessError> {
+    let (target, set, paths, given) = match of {
+        EvalOf::Key { project, key } => {
+            (key.to_path_buf(), false, vec![key.to_path_buf()], project)
+        }
+        EvalOf::Set(dir) => {
+            let keys = eval::set_keys(dir).map_err(|e| HarnessError::SetUnread {
+                path: dir.to_path_buf(),
+                why: e.to_string(),
+            })?;
+            if keys.is_empty() {
+                return Err(HarnessError::EmptySet(dir.to_path_buf()));
+            }
+            (dir.to_path_buf(), true, keys, None)
+        }
+    };
+    let mut tasks = Vec::new();
+    let mut refused = Vec::new();
+    for path in &paths {
+        let (task, rows) = load_task(app, path, given)?;
+        for r in rows {
+            refused.push(if set {
+                format!("{} row {r}", file_name(&task.path))
+            } else {
+                format!("row {r}")
+            });
+        }
+        tasks.push(task);
+    }
+    if !refused.is_empty() {
+        return Err(HarnessError::KeyRowsUnheld {
+            path: target,
+            set,
+            rows: refused,
+        });
+    }
+    let name = eval::task_name(&target);
+    let mut log: Vec<serde_json::Value> = Vec::new();
+    let mut scores = Vec::new();
+    {
+        let mut kept = |line: Line| {
+            if !matches!(line, Line::EvalAsking { .. })
+                && let Ok(v) = serde_json::to_value(&line)
+            {
+                log.push(v);
+            }
+            say(line);
+        };
+        let of_n = tasks.len();
+        for (i, task) in tasks.iter().enumerate() {
+            let place = set.then(|| (name.as_str(), i + 1, of_n));
+            if let Some(score) = eval_task(app, task, &opts, place, json, &mut kept)? {
+                scores.push(score);
             }
         }
-        (
-            eval::place_rows(&store, &key)?,
-            texts,
-            eval::place_requirements(&store, &key)?,
-        )
+        if set {
+            kept(Line::EvalSetSummary {
+                set: name.clone(),
+                totals: eval::set_totals(&scores),
+                tasks: scores,
+            });
+        }
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let date = eval::utc_date(now);
+    match eval::log_path(app.data_dir().root(), &date, &name) {
+        Ok(path) => {
+            let body = serde_json::json!({
+                "set": set.then(|| name.clone()),
+                "key": (!set).then(|| target.display().to_string()),
+                "date": date,
+                "lines": log,
+            });
+            let written = path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| {
+                    std::fs::write(
+                        &path,
+                        serde_json::to_string_pretty(&body).unwrap_or_default(),
+                    )
+                });
+            written.map_err(|e| HarnessError::NotWritten {
+                path: path.clone(),
+                why: e.to_string(),
+            })?;
+            say(Line::EvalLog {
+                path: path.display().to_string(),
+            });
+        }
+        Err(words) => say(Line::EvalLogNotKept { words }),
+    }
+    Ok(EXIT_OK)
+}
+
+fn file_name(path: &std::path::Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// Asks one task's question `runs` times over its project as mapped and scores each answer, or scores a
+/// Word file with nothing asked; the task's score for a set, none for a Word file.
+fn eval_task(
+    app: &App,
+    task: &EvalTask,
+    opts: &EvalOpts<'_>,
+    place: Option<(&str, usize, usize)>,
+    json: bool,
+    say: &mut dyn FnMut(Line),
+) -> Result<Option<eval::TaskScore>, HarnessError> {
+    let EvalOpts {
+        runs,
+        answers,
+        response,
+        fresh,
+    } = *opts;
+    let fresh: Vec<String> = if fresh.is_empty() {
+        FRESH_ROLES.iter().map(|r| r.to_string()).collect()
+    } else {
+        fresh.to_vec()
+    };
+    let EvalTask {
+        path: key_path,
+        key,
+        project: p,
+        placed,
+        req_placed,
+        texts,
+        ..
+    } = task;
+    let unplaced = |file: &str, x: &eval::Placed| match x {
+        eval::Placed::At { .. } => None,
+        eval::Placed::FileNotRead => Some(format!("{file}: the project did not read it")),
+        eval::Placed::FileAbsent => Some(format!("{file}: no folder of the project holds it")),
+        eval::Placed::QuoteNotFound => Some(format!("{file}: its text does not hold the quote")),
     };
     let requirements_unplaced: Vec<String> = key
         .requirements
         .iter()
-        .zip(&req_placed)
-        .filter_map(|(r, x)| match x {
-            eval::Placed::At { .. } => None,
-            eval::Placed::FileNotRead => {
-                Some(format!("{} ({}: the project did not read it)", r.n, r.file))
-            }
-            eval::Placed::QuoteNotFound => Some(format!(
-                "{} ({}: its text does not hold the quote)",
-                r.n, r.file
-            )),
-        })
+        .zip(req_placed)
+        .filter_map(|(r, x)| unplaced(&r.file, x).map(|why| format!("{} ({why})", r.n)))
         .collect();
-    if let Some(dir) = answers {
+    // In a set, each task's answers go to a folder of its own.
+    let answers: Option<PathBuf> = answers.map(|dir| match place {
+        Some(_) => dir.join(&task.name),
+        None => dir.to_path_buf(),
+    });
+    if let Some(dir) = &answers {
         std::fs::create_dir_all(dir).map_err(|e| HarnessError::NotWritten {
-            path: dir.to_path_buf(),
+            path: dir.clone(),
             why: e.to_string(),
         })?;
     }
@@ -3675,21 +4133,14 @@ fn run_eval(
     let not_scoreable: Vec<String> = key
         .rows
         .iter()
-        .zip(&placed)
-        .filter_map(|(r, x)| match x {
-            eval::Placed::At { .. } => None,
-            eval::Placed::FileNotRead => Some(format!(
-                "{} ({}: the project did not read it)",
-                r.sentence, r.file
-            )),
-            eval::Placed::QuoteNotFound => Some(format!(
-                "{} ({}: its text does not hold the quote)",
-                r.sentence, r.file
-            )),
-        })
+        .zip(placed)
+        .filter_map(|(r, x)| unplaced(&r.file, x).map(|why| format!("{} ({why})", r.sentence)))
         .collect();
     let not_scoreable = eval::grouped(&not_scoreable);
     say(Line::EvalStart {
+        set: place.map(|(set, _, _)| set.to_string()),
+        task: place.map_or(1, |(_, n, _)| n),
+        tasks: place.map_or(1, |(_, _, of)| of),
         project: p.name.clone(),
         key: key_path.display().to_string(),
         question: key.question.clone(),
@@ -3704,27 +4155,13 @@ fn run_eval(
         .build()
         .map_err(|e| HarnessError::Runtime(e.to_string()))?;
     let routes: Routes = rt.block_on(app.routes(app.ask_level(p)))?;
+    let models = routes_used(&routes);
     // The meaning check's decision model: the app's System One model (ADR 0069).
     let judge: Result<(cc_models::OllamaSystemOne, String), String> =
         if key.lines.is_empty() && key.requirements.is_empty() {
             Err("the key's expected answer has no numbered lines".into())
         } else {
-            match routes.system_one() {
-                Some(r) => match r.client.ollama() {
-                    Some(c) => Ok((
-                        cc_models::OllamaSystemOne::new(
-                            c.clone().for_project(Some(p.id.clone())),
-                            r.model.clone(),
-                        ),
-                        format!("System One {} at {}", r.model, r.address),
-                    )),
-                    None => Err(format!("{} is not on an Ollama host", r.model)),
-                },
-                None => Err(format!(
-                    "no host trusted with Private projects serves {}, the app's System One model",
-                    cc_app::SYSTEM_ONE_MODEL
-                )),
-            }
+            system_one(&routes, Some(p.id.clone()))
         };
     if let Some(path) = response {
         let started = std::time::Instant::now();
@@ -3735,8 +4172,8 @@ fn run_eval(
         let bytes = std::fs::read(path).map_err(|e| unread(e.to_string()))?;
         let candidates = eval::candidates_of_docx(&bytes).map_err(|e| unread(e.to_string()))?;
         let texts: Vec<String> = candidates.iter().map(|c| c.text.clone()).collect();
-        let meaning = lines_by_meaning(&rt, &judge, &key, &texts);
-        let requirements = check_requirements(&rt, &judge, &key, &candidates);
+        let meaning = lines_by_meaning(&rt, &judge, key, &texts);
+        let requirements = check_requirements(&rt, &judge, key, &candidates);
         say(Line::EvalResponse {
             file: path.display().to_string(),
             passages: candidates.len(),
@@ -3745,7 +4182,7 @@ fn run_eval(
             requirements,
             seconds: started.elapsed().as_secs(),
         });
-        return Ok(EXIT_OK);
+        return Ok(None);
     }
     let cancel = cc_host::Cancel::new();
     let (mut covered_n, mut claims_n, mut secs_n) = (Vec::new(), Vec::new(), Vec::new());
@@ -3757,12 +4194,18 @@ fn run_eval(
     let (mut answered_n, mut fully_n) = (Vec::new(), Vec::new());
     let (mut req_cited_n, mut req_supported_n) = (Vec::new(), Vec::new());
     let mut req_committed_n: Vec<f64> = Vec::new();
+    let (mut unsupported_n, mut not_stated_n, mut invented_n) =
+        (Vec::new(), Vec::new(), Vec::new());
+    let (mut calls_n, mut tokens_n) = (Vec::new(), Vec::new());
+    let (mut cached_calls_n, mut cached_tokens_n) = (Vec::new(), Vec::new());
+    let mut spent_all = cc_core::Meter::default();
+    let mut seconds_all = 0;
     let traps_total = {
         let mut t: Vec<&str> = key.traps.iter().map(|t| t.trap.as_str()).collect();
         t.dedup();
         t.len()
     };
-    if runs > 1 && response.is_none() {
+    if runs > 1 {
         let named: Vec<String> = fresh.iter().map(|r| role_words(r)).collect();
         say(Line::EvalFresh {
             roles: fresh.clone(),
@@ -3780,13 +4223,15 @@ fn run_eval(
         if run > 1 {
             app.cache().refresh(fresh.iter().cloned());
         }
+        let before = app.cache().counts();
         let started = std::time::Instant::now();
         let asked = rt.block_on(app.ask(p, &key.question, &routes, |_| {}, &cancel))?;
         let seconds = started.elapsed().as_secs();
-        let left_out = match &asked.outcome {
-            Outcome::Delivered { dropped, .. } => dropped.len(),
-            _ => 0,
+        let dropped: &[cc_core::Dropped] = match &asked.outcome {
+            Outcome::Delivered { dropped, .. } => dropped,
+            _ => &[],
         };
+        let left_out = dropped.len();
         let empty = AnswerReport {
             run: String::new(),
             question: key.question.clone(),
@@ -3802,12 +4247,12 @@ fn run_eval(
             support: None,
         };
         let delivered = asked.answer.is_some();
-        let answer = asked.answer.unwrap_or(empty);
-        let hits = eval::covered(&answer, &placed);
+        let answer = asked.answer.clone().unwrap_or(empty);
+        let hits = eval::covered(&answer, placed);
         let rows: Vec<EvalRow> = key
             .rows
             .iter()
-            .zip(&placed)
+            .zip(placed)
             .zip(&hits)
             .map(|((r, x), hit)| EvalRow {
                 sentence: r.sentence.clone(),
@@ -3816,21 +4261,22 @@ fn run_eval(
                     (eval::Placed::At { .. }, true) => "covered",
                     (eval::Placed::At { .. }, false) => "not_covered",
                     (eval::Placed::FileNotRead, _) => "file_not_read",
+                    (eval::Placed::FileAbsent, _) => "file_absent",
                     (eval::Placed::QuoteNotFound, _) => "quote_not_found",
                 },
             })
             .collect();
         let covered = hits.iter().filter(|h| **h).count();
-        let (sentences_covered, sentences) = eval::sentences(&key, &placed, &hits);
+        let (sentences_covered, sentences) = eval::sentences(key, placed, &hits);
         sentences_total = sentences;
         sentences_n.push(sentences_covered as f64);
         let found = eval::names_found(&answer, &key.names);
         covered_n.push(covered as f64);
         claims_n.push(answer.claims.len() as f64);
         secs_n.push(seconds as f64);
-        let claim_texts: Vec<String> = answer.claims.iter().map(|c| c.text.clone()).collect();
-        let meaning = lines_by_meaning(&rt, &judge, &key, &claim_texts);
-        let requirements = check_requirements(&rt, &judge, &key, &eval::candidates_of(&answer));
+        // A key line is made only by a supported claim (S092).
+        let meaning = lines_by_meaning(&rt, &judge, key, &eval::supported_texts(&answer));
+        let requirements = check_requirements(&rt, &judge, key, &eval::candidates_of(&answer));
         if let Some(Ok(r)) = &requirements {
             answered_n.push(r.answered as f64);
             fully_n.push(r.fully as f64);
@@ -3849,14 +4295,33 @@ fn run_eval(
             }
             Err(_) => meaning_every_run = false,
         }
-        let figures = eval::figure_check(&answer, &texts);
+        let figures = eval::figure_check(&answer, texts);
         if figures.figures > 0 {
             cited_n.push(figures.in_cited as f64 / figures.figures as f64);
             folder_n.push(figures.in_folder as f64 / figures.figures as f64);
         }
         let traps_hit = eval::traps_hit(&answer, &key.traps);
         traps_n.push(traps_hit.len() as f64);
-        if let (Some(dir), true) = (answers, delivered) {
+        let invented = eval::invented(&figures, dropped);
+        let not_stated = eval::not_stated(&answer);
+        let withdrawn = answer.support.as_ref().map_or(0, |s| s.withdrawn);
+        let unsupported = left_out + withdrawn + not_stated;
+        unsupported_n.push(unsupported as f64);
+        not_stated_n.push(not_stated as f64);
+        invented_n.push(invented.count() as f64);
+        let spent = asked.spent;
+        calls_n.push(f64::from(spent.calls));
+        tokens_n.push(spent.tokens as f64);
+        cached_calls_n.push(f64::from(spent.cached));
+        cached_tokens_n.push(spent.cached_tokens as f64);
+        spent_all.add(spent);
+        seconds_all += seconds;
+        let after = app.cache().counts();
+        let all_calls = CallCounts {
+            asked: after.asked.saturating_sub(before.asked),
+            answered: after.answered.saturating_sub(before.answered),
+        };
+        if let (Some(dir), true) = (&answers, delivered) {
             let file = dir.join(format!("run-{run}.txt"));
             std::fs::write(&file, answer_words(&answer)).map_err(|e| HarnessError::NotWritten {
                 path: file.clone(),
@@ -3891,39 +4356,70 @@ fn run_eval(
             names_found: found,
             outcome: asked.outcome.words(),
             delivered,
+            unsupported,
+            withdrawn,
+            not_stated,
+            invented,
+            spent,
+            all_calls,
+            models: models.clone(),
         });
     }
     app.cache().end_refresh();
+    let every_run = |n: &[f64]| !key.requirements.is_empty() && n.len() == runs as usize;
+    let made = meaning_every_run.then(|| eval::spread(&made_n));
+    let answered = every_run(&answered_n).then(|| eval::spread(&answered_n));
+    let sentences_covered = eval::spread(&sentences_n);
+    let unsupported = eval::spread(&unsupported_n);
+    let invented = eval::spread(&invented_n);
     say(Line::EvalSummary {
+        key: task.name.clone(),
+        project: p.name.clone(),
         runs,
         scoreable,
         sentences: sentences_total,
         covered: eval::spread(&covered_n),
-        sentences_covered: eval::spread(&sentences_n),
+        sentences_covered,
         claims: eval::spread(&claims_n),
         seconds: eval::spread(&secs_n),
         lines: key.lines.len(),
-        made: meaning_every_run.then(|| eval::spread(&made_n)),
+        made,
         stated: meaning_every_run.then(|| eval::spread(&stated_n)),
         figures_cited: (!cited_n.is_empty()).then(|| eval::spread(&cited_n)),
         figures_folder: (!folder_n.is_empty()).then(|| eval::spread(&folder_n)),
         traps_hit: eval::spread(&traps_n),
         traps: traps_total,
         requirements: key.requirements.len(),
-        answered: (!key.requirements.is_empty() && answered_n.len() == runs as usize)
-            .then(|| eval::spread(&answered_n)),
-        fully: (!key.requirements.is_empty() && fully_n.len() == runs as usize)
-            .then(|| eval::spread(&fully_n)),
-        requirements_cited: (!key.requirements.is_empty() && req_cited_n.len() == runs as usize)
-            .then(|| eval::spread(&req_cited_n)),
-        requirements_supported: (!key.requirements.is_empty()
-            && req_supported_n.len() == runs as usize)
-            .then(|| eval::spread(&req_supported_n)),
-        requirements_committed: (!key.requirements.is_empty()
-            && req_committed_n.len() == runs as usize)
-            .then(|| eval::spread(&req_committed_n)),
+        answered,
+        fully: every_run(&fully_n).then(|| eval::spread(&fully_n)),
+        requirements_cited: every_run(&req_cited_n).then(|| eval::spread(&req_cited_n)),
+        requirements_supported: every_run(&req_supported_n).then(|| eval::spread(&req_supported_n)),
+        requirements_committed: every_run(&req_committed_n).then(|| eval::spread(&req_committed_n)),
+        unsupported,
+        not_stated: eval::spread(&not_stated_n),
+        invented,
+        calls: eval::spread(&calls_n),
+        tokens: eval::spread(&tokens_n),
+        cached_calls: eval::spread(&cached_calls_n),
+        cached_tokens: eval::spread(&cached_tokens_n),
+        models: models.clone(),
     });
-    Ok(EXIT_OK)
+    Ok(Some(eval::TaskScore {
+        key: task.name.clone(),
+        project: p.name.clone(),
+        runs,
+        sentences: sentences_total,
+        sentences_covered: sentences_covered.mean,
+        lines: key.lines.len(),
+        made: made.filter(|_| !key.lines.is_empty()).map(|m| m.mean),
+        requirements: key.requirements.len(),
+        answered: answered.map(|a| a.mean),
+        unsupported: unsupported.mean,
+        invented: invented.mean,
+        spent: spent_all,
+        seconds: seconds_all,
+        models,
+    }))
 }
 
 /// The meaning check over one answer (S135): for each key line, the highest probability System One

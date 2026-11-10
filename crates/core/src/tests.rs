@@ -47,6 +47,7 @@ fn reply(id: EffectId, text: &str) -> EffectResult {
                 tokens: 500,
                 millis: 1200,
                 cached: 0,
+                cached_tokens: 0,
             },
         },
     }
@@ -146,6 +147,47 @@ fn an_answer_run_delivers_verified_and_its_log_replays_from_json() {
     let back: RunLog = serde_json::from_str(&json).expect("the log reads back");
     assert_eq!(back, log);
     assert_eq!(replay(&back), Ok(log.outcome.clone().expect("an outcome")));
+}
+
+/// What a run spent is read back from its log as the run counted it, the tokens of calls answered from
+/// the response cache kept apart (S092).
+#[test]
+fn a_runs_log_says_what_it_spent_its_cached_tokens_apart() {
+    let mut log = drive(input(TaskKind::Answer), &[GOOD]);
+    let models = log
+        .turns
+        .iter()
+        .flat_map(|t| &t.results)
+        .filter(|r| matches!(r, EffectResult::Model { .. }))
+        .count() as u32;
+    assert!(models > 0);
+    let spent = log.spent();
+    assert_eq!(
+        (spent.calls, spent.tokens, spent.cached, spent.cached_tokens),
+        (models, 500 * u64::from(models), 0, 0)
+    );
+    let mut run = Run::start(log.input.clone());
+    for t in &log.turns {
+        let _ = run.next();
+        run.feed(t.results.clone());
+    }
+    assert_eq!(run.spent(), spent, "as the run counted it");
+    // One call answered from the cache: its tokens count among the tokens and among the cached tokens.
+    if let Some(EffectResult::Model { reply, .. }) = log.turns[0].results.first_mut() {
+        reply.meter.cached = 1;
+        reply.meter.cached_tokens = reply.meter.tokens;
+    }
+    let again = log.spent();
+    assert_eq!(
+        (again.tokens, again.cached, again.cached_tokens),
+        (spent.tokens, 1, 500)
+    );
+    let old: Meter =
+        serde_json::from_str(r#"{"calls":1,"tokens":9,"millis":0}"#).expect("an old meter");
+    assert_eq!(
+        old.cached_tokens, 0,
+        "a meter logged before S092 reads back"
+    );
 }
 
 #[test]

@@ -75,6 +75,7 @@ impl Performer for Scripted {
                 tokens: 300,
                 millis: 0,
                 cached: 0,
+                cached_tokens: 0,
             },
         })
     }

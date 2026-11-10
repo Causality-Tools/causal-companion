@@ -384,6 +384,9 @@ pub struct AnswerReport {
 pub struct Asked {
     pub outcome: Outcome,
     pub answer: Option<AnswerReport>,
+    /// What the run spent on its own model calls, as the core counted it: calls, tokens, time, and those
+    /// answered from the response cache (S092). The checks after the run are not in it.
+    pub spent: Meter,
 }
 
 fn now_secs() -> u64 {
@@ -1367,7 +1370,15 @@ impl App {
             }
             _ => None,
         };
-        Ok((Asked { outcome, answer }, turn))
+        let spent = log.spent();
+        Ok((
+            Asked {
+                outcome,
+                answer,
+                spent,
+            },
+            turn,
+        ))
     }
 
     /// A delivered answer of the project, by its run.
@@ -2794,11 +2805,13 @@ impl AppPerformer {
                 ChatFrame::Thinking(_) => {}
                 ChatFrame::Done { text: t, usage } => {
                     text = t;
+                    let spent = u64::from(usage.tokens_in) + u64::from(usage.tokens_out);
                     meter = Meter {
                         calls: 1,
-                        tokens: u64::from(usage.tokens_in) + u64::from(usage.tokens_out),
+                        tokens: spent,
                         millis: usage.total_ms,
                         cached: u32::from(usage.cached),
+                        cached_tokens: if usage.cached { spent } else { 0 },
                     };
                 }
             }

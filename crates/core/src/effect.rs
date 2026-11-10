@@ -227,6 +227,9 @@ pub struct Meter {
     /// call spent when it was made (S153).
     #[serde(default)]
     pub cached: u32,
+    /// Of `tokens`, those of the calls answered from the response cache (S092).
+    #[serde(default)]
+    pub cached_tokens: u64,
 }
 
 impl Meter {
@@ -235,6 +238,7 @@ impl Meter {
         self.tokens = self.tokens.saturating_add(other.tokens);
         self.millis = self.millis.saturating_add(other.millis);
         self.cached = self.cached.saturating_add(other.cached);
+        self.cached_tokens = self.cached_tokens.saturating_add(other.cached_tokens);
     }
 }
 

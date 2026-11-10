@@ -2400,6 +2400,15 @@ impl RunLog {
             outcome: None,
         }
     }
+
+    /// What the run spent, from the meters of every result fed back, as [`Run::spent`] counts it (S092).
+    pub fn spent(&self) -> Meter {
+        let mut spent = Meter::default();
+        for r in self.turns.iter().flat_map(|t| &t.results) {
+            spent.add(r.meter());
+        }
+        spent
+    }
 }
 
 /// Replays a logged run through a fresh core: every turn must ask exactly the logged effects, and the

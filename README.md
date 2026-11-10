@@ -168,6 +168,11 @@ Results from `qwen3.8:27b` on a network GPU machine:
 - **Each run is also scored by meaning, figures and traps:** System One (`pplx-decider-flash`) judges whether each
   line of the expected answer is made; each figure is looked for in the passages its claim cites; the key's trap
   phrases are counted. `--answers <folder>` keeps each run's answer. See `harness eval --help`.
+- **A key line counts only when a supported claim carries it**, one the support check did not mark as not stated.
+  Each run also reports its unsupported claims, any invented evidence, its model calls and tokens (those answered
+  from the saved replies apart), its time, and the models and hosts it went to. A key row that nothing in the
+  folder holds is refused when the key is loaded. `--set <folder>` runs every `*.key.md` in a folder, each naming
+  its project in a `## Project` section. The results are kept as JSON in the data folder's `eval-log/`.
 
 ## Scratch data folders, for development
 

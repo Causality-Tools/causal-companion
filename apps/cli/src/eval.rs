@@ -9,15 +9,20 @@
 //!   quote |`, the file in backticks or not. Rows that share a sentence number are alternatives: the
 //!   sentence, which is the headline score, is covered when any one of its rows is.
 //!
-//! A row is covered when some citation in the answer is in the row's file and overlaps the quote's
-//! span there. The span is found in the project's parsed text with extraction's own matching rules
-//! (exact, then ignoring spacing, case and curly quotes). A row whose file the project did not read, or
-//! whose quote its text does not hold, cannot be scored, and the report says so.
+//! A key may name its mapped project in a `## Project` section, and must when it is one of a set: a
+//! folder of `*.key.md` files, the folder's name the set's (S092).
+//!
+//! A row is covered when some citation of a supported claim, one that cites a source and that the
+//! support check did not mark as not stated, is in the row's file and overlaps the quote's span there.
+//! The span is found in the project's parsed text with extraction's own matching rules (exact, then
+//! ignoring spacing, case and curly quotes). A row whose file none of the project's folders holds, or
+//! whose read file does not hold its quote, is refused when the key is loaded; one whose file the
+//! folder holds but the project could not read cannot be scored, and the report says so.
 //!
 //! **Four more measures** (S135), because overlap credits a line whose claim distorts its source and
 //! misses a line said from another page (it agreed with a reading by hand on 62% of line judgements):
-//! - **by meaning:** System One asks of each numbered line of the expected answer whether some claim
-//!   makes it, and takes the best claim; made at [`MEANING_LINE`], stated at [`MEANING_STATED`];
+//! - **by meaning:** System One asks of each numbered line of the expected answer whether some supported
+//!   claim makes it, and takes the best claim; made at [`MEANING_LINE`], stated at [`MEANING_STATED`];
 //! - **figures in a cited passage:** each figure a claim states, found by value in its citations;
 //! - **figures in the folder:** found anywhere, so one found nowhere was invented or computed;
 //! - **traps hit:** a key's optional `## Trap phrases` table, `| trap | phrase |` or `| trap | phrase | page |`.
@@ -29,8 +34,8 @@
 //! passed the support check) and within its limit (the words of the claims that answer it). A key may have
 //! requirements, supporting quotes or both.
 
-use cc_app::AnswerReport;
 use cc_app::figures::{Figure, claim_figures, figures, holds};
+use cc_app::{AnswerReport, CitedClaim};
 use cc_store::ProjectStore;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -55,6 +60,8 @@ pub struct Key {
     pub traps: Vec<TrapPhrase>,
     /// A document key's requirements, in the buyer's words (S095).
     pub requirements: Vec<Requirement>,
+    /// The mapped project the key is asked of, from its `## Project` section (S092).
+    pub project: Option<String>,
 }
 
 /// One requirement of a document key (S095): the buyer's words, the quote that places them in the
@@ -221,6 +228,12 @@ pub fn parse_key(md: &str) -> Result<Key, KeyProblem> {
         lines: numbered_lines(expected),
         traps: trap_phrases(section(md, "Trap phrases").unwrap_or("")),
         requirements,
+        project: section(md, "Project").and_then(|s| {
+            s.lines()
+                .map(|l| l.trim().trim_matches('`').trim())
+                .find(|l| !l.is_empty())
+                .map(str::to_string)
+        }),
     })
 }
 
@@ -447,15 +460,34 @@ pub enum Placed {
         start: usize,
         end: usize,
     },
+    /// A project's folder holds the file, but the project could not read it.
     FileNotRead,
+    /// None of the project's folders holds the file (S092).
+    FileAbsent,
     QuoteNotFound,
 }
 
-/// Places each row's quote in the project's parsed text.
-pub fn place_rows(store: &ProjectStore, key: &Key) -> Result<Vec<Placed>, cc_app::AppError> {
+/// Whether one of a project's folders holds a file, by its path in the project: each folder's
+/// documents' paths begin with its prefix, the first folder's with nothing (S092).
+pub fn held_by(folders: &[(std::path::PathBuf, String)], file: &str) -> bool {
+    folders.iter().any(|(path, prefix)| {
+        file.strip_prefix(prefix.as_str())
+            .filter(|rest| !rest.is_empty())
+            .is_some_and(|rest| path.join(rest).is_file())
+    })
+}
+
+/// Places each row's quote in the project's parsed text; `held` says whether a project's folder holds a
+/// file the project has no document for.
+pub fn place_rows(
+    store: &ProjectStore,
+    key: &Key,
+    held: &dyn Fn(&str) -> bool,
+) -> Result<Vec<Placed>, cc_app::AppError> {
     place_quotes(
         store,
         key.rows.iter().map(|r| (r.file.as_str(), r.quote.as_str())),
+        held,
     )
 }
 
@@ -463,19 +495,23 @@ pub fn place_rows(store: &ProjectStore, key: &Key) -> Result<Vec<Placed>, cc_app
 pub fn place_requirements(
     store: &ProjectStore,
     key: &Key,
+    held: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<Placed>, cc_app::AppError> {
     place_quotes(
         store,
         key.requirements
             .iter()
             .map(|r| (r.file.as_str(), r.quote.as_str())),
+        held,
     )
 }
 
-/// Places each quote in its file's parsed text, by the file's path in the project.
+/// Places each quote in its file's parsed text, by the file's path in the project. A file the project
+/// has a document for is in its folder; one it has none for is when `held` says so.
 pub fn place_quotes<'a>(
     store: &ProjectStore,
     quotes: impl Iterator<Item = (&'a str, &'a str)>,
+    held: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<Placed>, cc_app::AppError> {
     let docs: BTreeMap<String, String> = cc_ingest::documents(store)?
         .into_iter()
@@ -484,7 +520,11 @@ pub fn place_quotes<'a>(
     let mut out = Vec::new();
     for (file, quote) in quotes {
         let Some(id) = docs.get(file) else {
-            out.push(Placed::FileNotRead);
+            out.push(if held(file) {
+                Placed::FileNotRead
+            } else {
+                Placed::FileAbsent
+            });
             continue;
         };
         let Some(parsed) = cc_ingest::parsed(store, id)? else {
@@ -503,7 +543,44 @@ pub fn place_quotes<'a>(
     Ok(out)
 }
 
-/// Which rows an answer covers: some citation in the row's file overlapping its quote's span.
+/// The rows a key may not be scored by, each with why (S092): its file is in none of the project's
+/// folders, or the file was read and does not hold its quote. A key holding one is refused.
+pub fn refused_rows(key: &Key, placed: &[Placed]) -> Vec<String> {
+    key.rows
+        .iter()
+        .zip(placed)
+        .filter_map(|(r, p)| match p {
+            Placed::FileAbsent => Some(format!(
+                "{} ({}: no folder of the project holds it)",
+                r.sentence, r.file
+            )),
+            Placed::QuoteNotFound => Some(format!(
+                "{} ({}: its text does not hold the quote)",
+                r.sentence, r.file
+            )),
+            Placed::At { .. } | Placed::FileNotRead => None,
+        })
+        .collect()
+}
+
+/// A claim a key item may be credited to (S092): it cites a source, and the support check did not mark
+/// it as not stated by its sources, as an answer's claims are kept to write into a document.
+pub fn supported(claim: &CitedClaim) -> bool {
+    !claim.citations.is_empty() && claim.support.is_none()
+}
+
+/// The words of an answer's supported claims, for the meaning check.
+pub fn supported_texts(answer: &AnswerReport) -> Vec<String> {
+    answer
+        .claims
+        .iter()
+        .filter(|c| supported(c))
+        .map(|c| c.text.clone())
+        .collect()
+}
+
+/// Which rows an answer covers: some citation of a supported claim in the row's file overlapping its
+/// quote's span.
 pub fn covered(answer: &AnswerReport, placed: &[Placed]) -> Vec<bool> {
     placed
         .iter()
@@ -511,11 +588,235 @@ pub fn covered(answer: &AnswerReport, placed: &[Placed]) -> Vec<bool> {
             Placed::At { doc_id, start, end } => answer
                 .claims
                 .iter()
+                .filter(|c| supported(c))
                 .flat_map(|c| c.citations.iter())
                 .any(|c| &c.doc_id == doc_id && c.start < *end && *start < c.end),
-            Placed::FileNotRead | Placed::QuoteNotFound => false,
+            Placed::FileNotRead | Placed::FileAbsent | Placed::QuoteNotFound => false,
         })
         .collect()
+}
+
+/// Evidence an answer invented (S092), which must be none: figures its claims state that no passage of
+/// the folder holds, and sources its claims cited that the run was never shown or that are not sources.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Invented {
+    pub figures: Vec<String>,
+    pub sources: Vec<String>,
+}
+
+impl Invented {
+    pub fn count(&self) -> usize {
+        self.figures.len() + self.sources.len()
+    }
+}
+
+/// The evidence an answer invented: its figures found nowhere, and each citation of a claim the
+/// verifier left out for citing what the run was never shown or what is no source (a raw key, a page
+/// path, not a handle). A Codex page was shown, so citing one is not invention.
+pub fn invented(figures: &FigureCheck, dropped: &[cc_core::Dropped]) -> Invented {
+    use cc_core::Unsupported as U;
+    let mut sources: Vec<String> = Vec::new();
+    for p in dropped.iter().flat_map(|d| &d.problems) {
+        if matches!(p.why, U::NotShown | U::RawKey | U::PagePath | U::NotAHandle)
+            && let Some(cite) = &p.cite
+        {
+            let cite = cite.to_string();
+            if !sources.contains(&cite) {
+                sources.push(cite);
+            }
+        }
+    }
+    Invented {
+        figures: figures.nowhere.clone(),
+        sources,
+    }
+}
+
+/// The claims an answer holds that the support check marked as not stated by their sources (S038).
+pub fn not_stated(answer: &AnswerReport) -> usize {
+    answer.claims.iter().filter(|c| c.support.is_some()).count()
+}
+
+/// A model a role went to, and its host's address (S092).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Route {
+    pub role: String,
+    pub model: String,
+    pub host: String,
+}
+
+/// The models and hosts in the person's words, each role once: "Planner: m at h; Part reader: m at h,
+/// n at g".
+pub fn routes_words(routes: &[Route]) -> String {
+    let mut by_role: Vec<(&str, Vec<String>)> = Vec::new();
+    for r in routes {
+        let at = format!("{} at {}", r.model, r.host);
+        match by_role.iter_mut().find(|(role, _)| *role == r.role) {
+            Some((_, ats)) if !ats.contains(&at) => ats.push(at),
+            Some(_) => {}
+            None => by_role.push((&r.role, vec![at])),
+        }
+    }
+    by_role
+        .into_iter()
+        .map(|(role, ats)| format!("{role}: {}", ats.join(", ")))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// One task's result in a set (S092): its means over its runs, and what its runs spent in all.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TaskScore {
+    pub key: String,
+    pub project: String,
+    pub runs: u32,
+    pub sentences: usize,
+    pub sentences_covered: f64,
+    pub lines: usize,
+    /// Key lines made by meaning, when the check ran on every run.
+    pub made: Option<f64>,
+    pub requirements: usize,
+    /// Requirements answered, when the check ran on every run.
+    pub answered: Option<f64>,
+    pub unsupported: f64,
+    pub invented: f64,
+    /// What every run of the task spent on its own model calls.
+    pub spent: cc_core::Meter,
+    pub seconds: u64,
+    pub models: Vec<Route>,
+}
+
+/// A set's result (S092): its tasks' means added up, against what they could make, and what all their
+/// runs spent.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SetTotals {
+    pub tasks: usize,
+    pub runs: u32,
+    pub sentences: usize,
+    pub sentences_covered: f64,
+    pub lines: usize,
+    /// Key lines made, when the meaning check ran on every run of every task with lines.
+    pub made: Option<f64>,
+    pub requirements: usize,
+    pub answered: Option<f64>,
+    /// Unsupported claims and invented evidence, each task's mean a run added up.
+    pub unsupported: f64,
+    pub invented: f64,
+    pub spent: cc_core::Meter,
+    pub seconds: u64,
+    pub models: Vec<Route>,
+}
+
+/// Adds up a set's tasks.
+pub fn set_totals(tasks: &[TaskScore]) -> SetTotals {
+    let sum_of = |f: &dyn Fn(&TaskScore) -> Option<f64>, has: &dyn Fn(&TaskScore) -> bool| {
+        let with: Vec<&TaskScore> = tasks.iter().filter(|t| has(t)).collect();
+        if with.is_empty() {
+            return None;
+        }
+        with.iter().map(|t| f(t)).sum::<Option<f64>>()
+    };
+    let mut spent = cc_core::Meter::default();
+    let mut models: Vec<Route> = Vec::new();
+    for t in tasks {
+        spent.add(t.spent);
+        for r in &t.models {
+            if !models.contains(r) {
+                models.push(r.clone());
+            }
+        }
+    }
+    SetTotals {
+        tasks: tasks.len(),
+        runs: tasks.iter().map(|t| t.runs).sum(),
+        sentences: tasks.iter().map(|t| t.sentences).sum(),
+        sentences_covered: tasks.iter().map(|t| t.sentences_covered).sum(),
+        lines: tasks.iter().map(|t| t.lines).sum(),
+        made: sum_of(&|t| t.made, &|t| t.lines > 0),
+        requirements: tasks.iter().map(|t| t.requirements).sum(),
+        answered: sum_of(&|t| t.answered, &|t| t.requirements > 0),
+        unsupported: tasks.iter().map(|t| t.unsupported).sum(),
+        invented: tasks.iter().map(|t| t.invented).sum(),
+        spent,
+        seconds: tasks.iter().map(|t| t.seconds).sum(),
+        models,
+    }
+}
+
+/// The answer keys of a set: the `*.key.md` files of its folder, by name (S092).
+pub fn set_keys(dir: &std::path::Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+    let mut keys: Vec<std::path::PathBuf> = std::fs::read_dir(dir)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.is_file()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(".key.md"))
+        })
+        .collect();
+    keys.sort();
+    Ok(keys)
+}
+
+/// A name a set or key is known by: its folder's name, or its file's name before `.key.md` or `.md`.
+pub fn task_name(path: &std::path::Path) -> String {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    name.strip_suffix(".key.md")
+        .or_else(|| name.strip_suffix(".md"))
+        .unwrap_or(&name)
+        .to_string()
+}
+
+/// The day, `YYYY-MM-DD`, in UTC, of a time in seconds since 1970.
+pub fn utc_date(secs: u64) -> String {
+    // Howard Hinnant's days-to-civil.
+    let z = i64::try_from(secs / 86_400).unwrap_or(0) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Where an eval's results are kept (S092): `<data>/eval-log/<date>-<name>.json`, numbered after the
+/// first of the day; or why not, when the data folder is inside a repository, since results are never
+/// committed.
+pub fn log_path(
+    data: &std::path::Path,
+    date: &str,
+    name: &str,
+) -> Result<std::path::PathBuf, String> {
+    if let Some(repo) = data.ancestors().find(|a| a.join(".git").exists()) {
+        return Err(format!(
+            "the data folder is inside the repository {}, and results are never committed",
+            repo.display()
+        ));
+    }
+    let name: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let dir = data.join("eval-log");
+    let mut path = dir.join(format!("{date}-{name}.json"));
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{date}-{name}-{n}.json"));
+        n += 1;
+    }
+    Ok(path)
 }
 
 /// The same words once each, in order, with how many times each came: "x" or "x, 3 rows".
@@ -831,18 +1132,47 @@ mod tests {
         let entry = app.projects().expect("projects").remove(0);
         app.map(&entry, |_| {}).expect("mapped");
         let store = app.open_project(&entry.id).expect("store");
-        let placed = place_rows(&store, &key).expect("placed");
+        let folders = [(folder.clone(), String::new())];
+        let held = |file: &str| held_by(&folders, file);
+        let placed = place_rows(&store, &key, &held).expect("placed");
         let mut unread = Vec::new();
         for (row, p) in key.rows.iter().zip(&placed) {
             match p {
                 Placed::At { .. } => {}
-                Placed::FileNotRead => unread.push(row.file.as_str()),
+                Placed::FileNotRead | Placed::FileAbsent => unread.push(row.file.as_str()),
                 Placed::QuoteNotFound => panic!("not in {}: {:?}", row.file, row.quote),
             }
         }
         assert!(unread.is_empty(), "{unread:?}");
+        assert!(refused_rows(&key, &placed).is_empty());
         let all = vec![true; key.rows.len()];
         assert_eq!(sentences(&key, &placed, &all), (5, 5));
+        // A row whose file no folder holds, and one whose read file does not hold its quote, are
+        // refused, each named; a file the folder holds but the project has not read is not (S092).
+        let mut bad = key.clone();
+        bad.rows[0].file = "99-not-in-the-folder.md".into();
+        bad.rows[1].quote = "A sentence no document of the folder holds.".into();
+        let placed = place_rows(&store, &bad, &held).expect("placed");
+        assert_eq!(placed[0], Placed::FileAbsent);
+        assert_eq!(placed[1], Placed::QuoteNotFound);
+        assert_eq!(
+            refused_rows(&bad, &placed),
+            [
+                format!(
+                    "{} (99-not-in-the-folder.md: no folder of the project holds it)",
+                    bad.rows[0].sentence
+                ),
+                format!(
+                    "{} ({}: its text does not hold the quote)",
+                    bad.rows[1].sentence, bad.rows[1].file
+                ),
+            ]
+        );
+        let unmapped = |_: &str| true;
+        bad.rows[0].file = "15-new-since-the-map.md".into();
+        let placed = place_rows(&store, &bad, &unmapped).expect("placed");
+        assert_eq!(placed[0], Placed::FileNotRead, "held, not yet read");
+        assert_eq!(refused_rows(&bad, &placed).len(), 1);
         drop(store);
         drop(app);
         let _ = std::fs::remove_dir_all(&root);
@@ -1050,6 +1380,189 @@ mod tests {
         assert_eq!(
             grouped(&["a".into(), "b".into(), "a".into()]),
             ["a (2 rows)", "b"]
+        );
+    }
+
+    #[test]
+    fn a_claim_marked_not_stated_covers_no_row_and_makes_no_line() {
+        let mut answer = report(&[
+            ("Helen Okafor decided it.", &[("d", 0, 10)]),
+            ("The cases were late.", &[("e", 0, 10)]),
+            ("Nothing backs this.", &[]),
+        ]);
+        let placed = [
+            Placed::At {
+                doc_id: "d".into(),
+                start: 2,
+                end: 8,
+            },
+            Placed::At {
+                doc_id: "e".into(),
+                start: 2,
+                end: 8,
+            },
+        ];
+        assert_eq!(covered(&answer, &placed), [true, true]);
+        answer.claims[0].support = Some("Not stated by its sources.".into());
+        assert_eq!(
+            covered(&answer, &placed),
+            [false, true],
+            "the claim the check marked carries no row"
+        );
+        assert_eq!(supported_texts(&answer), ["The cases were late."]);
+        assert_eq!(not_stated(&answer), 1);
+    }
+
+    #[test]
+    fn invented_evidence_is_figures_found_nowhere_and_sources_never_shown() {
+        use cc_core::{Claim, Dropped, Handle, Problem, Unsupported};
+        let figures = FigureCheck {
+            figures: 3,
+            in_cited: 1,
+            in_folder: 2,
+            nowhere: vec!["£7,500".into()],
+        };
+        let dropped = |cite: &str, why| Dropped {
+            claim: Claim {
+                text: "x".into(),
+                cites: vec![Handle::parse(cite)],
+            },
+            problems: vec![Problem {
+                cite: Some(Handle::parse(cite)),
+                why,
+            }],
+        };
+        let got = invented(
+            &figures,
+            &[
+                dropped("ev_999", Unsupported::NotShown),
+                dropped("ev_999", Unsupported::NotShown),
+                dropped("P1", Unsupported::CodexPage),
+                dropped("a|CAUSED|b", Unsupported::RawKey),
+            ],
+        );
+        assert_eq!(got.figures, ["£7,500"]);
+        assert_eq!(
+            got.sources,
+            ["ev_999", "a|CAUSED|b"],
+            "a Codex page was shown"
+        );
+        assert_eq!(got.count(), 3);
+        assert_eq!(invented(&FigureCheck::default(), &[]).count(), 0);
+    }
+
+    #[test]
+    fn a_key_names_its_project_and_a_set_is_its_folders_keys() {
+        let key = parse_key(
+            "## Project\n\n`Demo`\n\n## Question\n\nWhy?\n\n## Supporting quotes\n\n| Sentence | File | Verbatim quote |\n| --- | --- | --- |\n| 1 | a.md | b |\n",
+        )
+        .expect("key");
+        assert_eq!(key.project.as_deref(), Some("Demo"));
+        assert_eq!(demo_key().project, None);
+        let dir = std::env::temp_dir().join(format!("cc-eval-set-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("inner.key.md")).expect("a folder named like a key");
+        for f in ["b.key.md", "a.key.md", "notes.md"] {
+            std::fs::write(dir.join(f), "").expect("file");
+        }
+        let keys = set_keys(&dir).expect("keys");
+        let names: Vec<String> = keys.iter().map(|k| task_name(k)).collect();
+        assert_eq!(names, ["a", "b"]);
+        assert_eq!(task_name(&dir.join("my-set")), "my-set");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_holds_a_file_by_its_path_after_the_folders_prefix() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+        let folders = [
+            (root.join("demo-folder"), String::new()),
+            (root.join("docx"), "Word › ".to_string()),
+        ];
+        assert!(held_by(&folders, "01-exhibition-plan.md"));
+        assert!(!held_by(&folders, "14-press-cuttings.pdf"));
+        assert!(held_by(&folders, "Word › structured.docx"));
+        assert!(!held_by(&folders, "Word › "));
+        assert!(!held_by(&[], "01-exhibition-plan.md"));
+    }
+
+    #[test]
+    fn the_log_is_kept_by_date_and_name_never_in_a_repository() {
+        assert_eq!(utc_date(0), "1970-01-01");
+        assert_eq!(utc_date(1_793_404_800), "2026-10-31");
+        assert_eq!(utc_date(951_782_400), "2000-02-29");
+        let data = std::env::temp_dir().join(format!("cc-eval-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let first = log_path(&data, "2026-11-10", "my set").expect("a place");
+        assert_eq!(first, data.join("eval-log").join("2026-11-10-my-set.json"));
+        std::fs::create_dir_all(first.parent().unwrap()).expect("dir");
+        std::fs::write(&first, "{}").expect("write");
+        assert_eq!(
+            log_path(&data, "2026-11-10", "my set").expect("a place"),
+            data.join("eval-log").join("2026-11-10-my-set-2.json"),
+            "an earlier log of the day is kept"
+        );
+        std::fs::create_dir_all(data.join("repo").join(".git")).expect("a repository");
+        let refused = log_path(&data.join("repo").join("data"), "2026-11-10", "k")
+            .expect_err("inside a repository");
+        assert!(refused.contains("never committed"), "{refused}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_sets_totals_add_up_its_tasks() {
+        let route = |role: &str, model: &str| Route {
+            role: role.into(),
+            model: model.into(),
+            host: "h:1".into(),
+        };
+        let task = |sentences, covered, lines, made: Option<f64>, calls| TaskScore {
+            key: "k".into(),
+            project: "p".into(),
+            runs: 2,
+            sentences,
+            sentences_covered: covered,
+            lines,
+            made,
+            requirements: 0,
+            answered: None,
+            unsupported: 0.5,
+            invented: 0.0,
+            spent: cc_core::Meter {
+                calls,
+                tokens: 100,
+                millis: 0,
+                cached: 1,
+                cached_tokens: 10,
+            },
+            seconds: 4,
+            models: vec![route("Planner", "m")],
+        };
+        let t = set_totals(&[task(3, 2.0, 5, Some(4.0), 6), task(4, 1.5, 0, None, 4)]);
+        assert_eq!((t.tasks, t.runs, t.sentences), (2, 4, 7));
+        assert_eq!(t.sentences_covered, 3.5);
+        assert_eq!(
+            (t.lines, t.made),
+            (5, Some(4.0)),
+            "a task without lines adds none"
+        );
+        assert_eq!(t.answered, None);
+        assert_eq!(t.unsupported, 1.0);
+        assert_eq!(
+            (t.spent.calls, t.spent.tokens, t.spent.cached_tokens),
+            (10, 200, 20)
+        );
+        assert_eq!(t.models, [route("Planner", "m")]);
+        let unmeasured = set_totals(&[task(3, 2.0, 5, None, 1)]);
+        assert_eq!(unmeasured.made, None, "not measured on every task");
+        assert_eq!(
+            routes_words(&[
+                route("Planner", "m"),
+                route("Part reader", "m"),
+                route("Part reader", "n"),
+                route("Part reader", "n"),
+            ]),
+            "Planner: m at h:1; Part reader: m at h:1, n at h:1"
         );
     }
 

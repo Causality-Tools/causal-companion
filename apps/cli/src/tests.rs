@@ -1154,28 +1154,35 @@ const EVAL_KEY: &str = "# A key\n\n## Question\n\nWho set the opening date?\n\n#
 | 1 | `01-exhibition-plan.md` | holds delegated authority to set and change the opening date |\n\
 | 2 | `01-exhibition-plan.md` | The exhibition opens to the public on Saturday 14 March 2026. |\n\
 | 3 | `09-steering-group-minutes.docx` | Helen Okafor decided to postpone the opening of Lanterns of the Estuary from Saturday 14 March 2026 to Saturday 16 May 2026. |\n\
-| 4 | `14-press-cuttings.pdf` | The museum reopened in May. |\n";
+| 4 | `locked.pdf` | The museum reopened in May. |\n";
 
 const EVAL_ANSWER: &str = r#"{"step":"final_answer","claims":[
   {"text":"Helen Okafor decided the opening date.","cites":["E1"]},
   {"text":"The exhibition was to open on 14 March.","cites":["N2"]}],"caveats":[]}"#;
 
-#[test]
-fn eval_scores_each_run_against_the_key_and_gives_the_spread() {
-    let (_rt, stub) = stub_host("qwen3.8:27b");
-    script_probe(&stub);
-    let t = TempDir::new("eval");
-    let kc = MockKeychain::new();
+/// The support check's split of [`EVAL_ANSWER`]'s two claims: they state no fact to check.
+const EVAL_SPLIT: &str = r#"{"claims":[{"n":1,"facts":[]},{"n":2,"facts":[]}]}"#;
+
+/// A host, and the demo folder with a locked PDF beside its files, mapped as the project "Demo": the
+/// folder holds the PDF, but the project cannot read it.
+fn mapped_demo(stub: &StubServer, t: &TempDir, kc: &MockKeychain) {
+    script_probe(stub);
     assert_eq!(
-        harness(&["host", "add", &stub.url()], &kc, Some(&t)).code,
+        harness(&["host", "add", &stub.url()], kc, Some(t)).code,
         EXIT_OK
     );
-    let folder = demo_folder();
+    let folder = demo_in(t, "demo");
+    let samples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/pdf");
+    std::fs::copy(
+        samples.join("locked.pdf"),
+        std::path::Path::new(&folder).join("locked.pdf"),
+    )
+    .expect("copy");
     assert_eq!(
         harness(
             &["project", "new", "Demo", "--folder", &folder],
-            &kc,
-            Some(&t)
+            kc,
+            Some(t)
         )
         .code,
         EXIT_OK
@@ -1184,15 +1191,22 @@ fn eval_scores_each_run_against_the_key_and_gives_the_spread() {
     for _ in 0..10 {
         stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
     }
-    assert_eq!(harness(&["map", "Demo"], &kc, Some(&t)).code, EXIT_OK);
+    assert_eq!(harness(&["map", "Demo"], kc, Some(t)).code, EXIT_OK);
+}
+
+#[test]
+fn eval_scores_each_run_against_the_key_and_gives_the_spread() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("eval");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
     let key = t.0.join("key.md");
     std::fs::write(&key, EVAL_KEY).expect("key");
     let key = key.display().to_string();
 
     for _ in 0..2 {
         // Each run's answer is then checked fact by fact (S038): its claims state no figure here.
-        let split = r#"{"claims":[{"n":1,"facts":[]},{"n":2,"facts":[]}]}"#;
-        for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, split] {
+        for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
             stub.script_chat(ChatScript::answer(reply));
         }
     }
@@ -1205,19 +1219,25 @@ fn eval_scores_each_run_against_the_key_and_gives_the_spread() {
     let out = &r.out;
     for words in [
         format!("Evaluating Demo against {key}: Who set the opening date?\n"),
-        "The key has 4 rows; 3 can be scored. Not scored: 4 (14-press-cuttings.pdf: the project did not read it).\n".into(),
+        "The key has 4 rows; 3 can be scored. Not scored: 4 (locked.pdf: the project did not read it).\n".into(),
         "Run 1 of 2: asking...\n".into(),
         "Run 1 of 2: 2 of 3 sentences covered (2 of 3 rows), 2 claims, verified, 0 left out, 1 warning, ".into(),
         "  Not covered: 3 (09-steering-group-minutes.docx)\n  Names in the answer: 1 of 2; missing: Fen Whitlock\n".into(),
+        "  Unsupported claims: 0 (0 left out by the verifier, 0 withdrawn when checked, 0 marked not stated by their sources); invented evidence: none\n".into(),
+        "  Spent: 4 model calls in the run, 0 from the saved replies; ".into(),
         "Run 2 of 2: 2 of 3 sentences covered".into(),
         "Across 2 runs: sentences covered 2.0 of 3 on average (least 2, most 2, deviation 0.0); rows 2.0 of 3 (least 2, most 2, deviation 0.0); claims 2.0 (2 to 2); ".into(),
+        "\nUnsupported claims 0.0 a run on average (0 to 0), 0.0 of them marked not stated; invented evidence 0.0 (0 to 0).\n".into(),
+        format!(
+            "\nModels: {}: qwen3.8:27b at {}; ",
+            Role::Planner.words(),
+            stub.url().trim_start_matches("http://")
+        ),
+        format!("The results are kept in {}", t.0.join("eval-log").display()),
     ] {
         assert!(out.contains(&words), "missing {words:?} in:\n{out}");
     }
 
-    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER] {
-        stub.script_chat(ChatScript::answer(reply));
-    }
     let r = harness(
         &["eval", "Demo", "--key", &key, "--runs", "1", "--json"],
         &kc,
@@ -1228,7 +1248,13 @@ fn eval_scores_each_run_against_the_key_and_gives_the_spread() {
     let kinds: Vec<&str> = lines.iter().filter_map(|l| l["kind"].as_str()).collect();
     assert_eq!(
         kinds,
-        ["eval_start", "eval_run", "eval_summary", "cache_calls"]
+        [
+            "eval_start",
+            "eval_run",
+            "eval_summary",
+            "eval_log",
+            "cache_calls"
+        ]
     );
     assert_eq!(lines[1]["covered"], 2);
     assert_eq!(lines[1]["scoreable"], 3);
@@ -1236,6 +1262,295 @@ fn eval_scores_each_run_against_the_key_and_gives_the_spread() {
     assert_eq!(lines[1]["rows"][3]["state"], "file_not_read");
     assert_eq!(lines[2]["covered"]["mean"], 2.0);
     assert_eq!(lines[1]["sentences_covered"], 2);
+    // What the run spent, and where its roles went (S092).
+    // Asked again unchanged, every call is answered from the saved replies, their tokens counted as
+    // cached: those the calls spent when they were made.
+    let spent = &lines[1]["spent"];
+    assert!(spent["calls"].as_u64().unwrap_or(0) >= 4, "{spent}");
+    assert!(spent["tokens"].as_u64().unwrap_or(0) >= 4 * 42, "{spent}");
+    assert_eq!(spent["cached"], spent["calls"], "{spent}");
+    assert_eq!(spent["cached_tokens"], spent["tokens"], "{spent}");
+    assert_eq!(lines[1]["all_calls"]["asked"], 0);
+    assert_eq!(lines[1]["all_calls"]["answered"], 5, "the split's call too");
+    assert_eq!(lines[1]["unsupported"], 0);
+    assert_eq!(lines[1]["invented"]["sources"], serde_json::json!([]));
+    let planner = lines[1]["models"]
+        .as_array()
+        .and_then(|m| m.iter().find(|r| r["role"] == Role::Planner.words()))
+        .expect("the planner's route");
+    assert_eq!(planner["model"], "qwen3.8:27b");
+    assert_eq!(
+        planner["host"],
+        stub.url().trim_start_matches("http://"),
+        "{planner}"
+    );
+    for k in [
+        "calls",
+        "tokens",
+        "cached_calls",
+        "cached_tokens",
+        "unsupported",
+        "invented",
+    ] {
+        assert!(lines[2][k]["mean"].is_number(), "{k}: {}", lines[2]);
+    }
+    assert_eq!(lines[2]["models"], lines[1]["models"]);
+    // The results kept as JSON in the data folder, each line as --json prints it (S092).
+    let kept = lines[3]["path"].as_str().expect("the log's place");
+    assert!(kept.starts_with(&t.0.join("eval-log").display().to_string()));
+    assert!(
+        kept.ends_with("-key-2.json"),
+        "the day's first kept too: {kept}"
+    );
+    let log: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(kept).expect("the log")).expect("JSON");
+    assert_eq!(log["key"], key.as_str());
+    assert_eq!(log["set"], serde_json::Value::Null);
+    let logged: Vec<&str> = log["lines"]
+        .as_array()
+        .expect("lines")
+        .iter()
+        .filter_map(|l| l["kind"].as_str())
+        .collect();
+    assert_eq!(logged, ["eval_start", "eval_run", "eval_summary"]);
+    assert_eq!(log["lines"][1]["spent"], lines[1]["spent"]);
+}
+
+/// S092: a key row whose file no folder of the project holds, or whose read file does not hold its quote,
+/// is refused when the key is loaded, each named, before anything is asked.
+#[test]
+fn eval_refuses_a_key_row_nothing_in_the_folder_holds_naming_each() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("eval-refused");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
+    let key = t.0.join("refused.key.md");
+    let md = EVAL_KEY
+        .replace(
+            "`09-steering-group-minutes.docx`",
+            "`14-press-cuttings.pdf`",
+        )
+        .replace(
+            "The exhibition opens to the public on Saturday 14 March 2026.",
+            "The exhibition opens on a date nobody wrote.",
+        );
+    std::fs::write(&key, md).expect("key");
+    let r = harness(
+        &["eval", "Demo", "--key", &key.display().to_string()],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED, "{}", r.out);
+    assert_eq!(
+        r.err,
+        format!(
+            "The answer key {} has rows that nothing in the project's folders holds: row 2 (01-exhibition-plan.md: its text does not hold the quote); row 3 (14-press-cuttings.pdf: no folder of the project holds it).\nCorrect each row's file or quote to one the folder holds, then run the eval again.\n",
+            key.display()
+        )
+    );
+    assert!(r.out.is_empty(), "nothing asked: {}", r.out);
+    assert!(!t.0.join("eval-log").exists(), "no result kept");
+}
+
+/// S092: a set is a folder of keys, each naming its project; every task runs, each with its summary, then
+/// the set's, and the results are kept under the set's name.
+#[test]
+fn eval_runs_every_task_of_a_set_with_a_summary_for_each_and_the_set() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("eval-set");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
+    let set = t.0.join("opening-set");
+    std::fs::create_dir_all(&set).expect("set");
+    std::fs::write(
+        set.join("a-who.key.md"),
+        format!("## Project\n\nDemo\n\n{EVAL_KEY}"),
+    )
+    .expect("key");
+    let second = "## Project\n\n`Demo`\n\n## Question\n\nWhen was the exhibition to open?\n\n\
+## Supporting quotes\n\n| Sentence | File | Verbatim quote |\n| --- | --- | --- |\n\
+| 1 | `01-exhibition-plan.md` | The exhibition opens to the public on Saturday 14 March 2026. |\n";
+    std::fs::write(set.join("b-when.key.md"), second).expect("key");
+    std::fs::write(set.join("notes.md"), "Not a key.").expect("notes");
+    let when = r#"{"step":"final_answer","claims":[
+  {"text":"The exhibition was to open on 14 March.","cites":["N2"]}],"caveats":[]}"#;
+    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    for reply in [
+        PLAN,
+        ROUND_1,
+        ROUND_2,
+        when,
+        r#"{"claims":[{"n":1,"facts":[]}]}"#,
+    ] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let r = harness(
+        &["eval", "--set", &set.display().to_string(), "--runs", "1"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    let out = &r.out;
+    for words in [
+        format!(
+            "Task 1 of 2 in the set opening-set. Evaluating Demo against {}: Who set the opening date?\n",
+            set.join("a-who.key.md").display()
+        ),
+        format!(
+            "Task 2 of 2 in the set opening-set. Evaluating Demo against {}: When was the exhibition to open?\n",
+            set.join("b-when.key.md").display()
+        ),
+        "The set opening-set, 2 tasks over 2 runs: sentences covered 3.0 of 4 on average; unsupported claims 0.0 and invented evidence 0.0 a run, added over the tasks.\n".into(),
+        "\n  a-who (Demo): sentences covered 2.0 of 3, unsupported 0.0, invented 0.0, ".into(),
+        "\n  b-when (Demo): sentences covered 1.0 of 1, unsupported 0.0, invented 0.0, ".into(),
+        format!("The results are kept in {}", t.0.join("eval-log").display()),
+    ] {
+        assert!(out.contains(&words), "missing {words:?} in:\n{out}");
+    }
+    assert_eq!(
+        out.matches("\nAcross 1 run: ").count(),
+        2,
+        "a summary per task:\n{out}"
+    );
+    let kept = out
+        .lines()
+        .find_map(|l| l.strip_prefix("The results are kept in "))
+        .and_then(|l| l.strip_suffix('.'))
+        .expect("the log's place");
+    assert!(kept.ends_with("-opening-set.json"), "{kept}");
+    let log: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(kept).expect("the log")).expect("JSON");
+    assert_eq!(log["set"], "opening-set");
+    let summary = log["lines"]
+        .as_array()
+        .and_then(|l| l.iter().find(|l| l["kind"] == "eval_set_summary"))
+        .expect("the set's summary");
+    assert_eq!(summary["totals"]["tasks"], 2);
+    assert_eq!(summary["totals"]["sentences"], 4);
+    assert_eq!(summary["tasks"][1]["key"], "b-when");
+
+    // A set's key must name its project; a set and a key cannot be asked at once.
+    std::fs::write(
+        set.join("c-none.key.md"),
+        &second["## Project\n\n`Demo`\n\n".len()..],
+    )
+    .expect("key");
+    let r = harness(
+        &["eval", "--set", &set.display().to_string()],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert_eq!(
+        r.err,
+        format!(
+            "The answer key {} names no project.\nName the project before --key, or add a '## Project' section to the key naming it.\n",
+            set.join("c-none.key.md").display()
+        )
+    );
+    // A set's rows nothing holds are refused, each named by its key, before any task is asked.
+    std::fs::write(
+        set.join("c-none.key.md"),
+        second.replace("01-exhibition-plan.md", "16-missing.md"),
+    )
+    .expect("key");
+    let r = harness(
+        &["eval", "--set", &set.display().to_string()],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(
+        r.err,
+        format!(
+            "The keys of the set {} have a row that nothing in the project's folders holds: c-none.key.md row 1 (16-missing.md: no folder of the project holds it).\nCorrect each row's file or quote to one the folder holds, then run the eval again.\n",
+            set.display()
+        )
+    );
+    assert!(r.out.is_empty(), "{}", r.out);
+    let r = harness(&["eval", "--set", "x", "--key", "y.md"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_USAGE, "{}", r.err);
+    let empty = t.0.join("empty-set");
+    std::fs::create_dir_all(&empty).expect("dir");
+    let r = harness(
+        &["eval", "--set", &empty.display().to_string()],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(
+        r.err,
+        format!(
+            "The set {} holds no answer keys.\nPut each task's key in the folder, in a file whose name ends .key.md.\n",
+            empty.display()
+        )
+    );
+}
+
+/// S092: a key row counts only when a supported claim carries it. A claim the support check marks as not
+/// stated by its sources carries none, and a claim citing what the run was never shown is invented
+/// evidence.
+#[test]
+fn eval_credits_no_row_to_a_claim_marked_not_stated_and_counts_a_source_never_shown() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("eval-unsupported");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
+    let key = t.0.join("key.md");
+    std::fs::write(&key, EVAL_KEY).expect("key");
+    let invented = r#"{"step":"final_answer","claims":[
+  {"text":"Helen Okafor decided the opening date.","cites":["E1"]},
+  {"text":"The exhibition was to open on 14 March.","cites":["N2"]},
+  {"text":"The lens was damaged.","cites":["ev_999"]}],"caveats":[]}"#;
+    // The claim citing a passage never shown is left out after the repair round; the first claim's fact
+    // states a figure its passage does not hold, and its correction fails, so it is marked.
+    let split = r#"{"claims":[{"n":1,"facts":["Helen Okafor decided the opening date for £7,500."]},{"n":2,"facts":[]}]}"#;
+    for reply in [
+        PLAN,
+        ROUND_1,
+        ROUND_2,
+        invented,
+        invented,
+        split,
+        "not a correction",
+    ] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let r = harness(
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            &key.display().to_string(),
+            "--runs",
+            "1",
+            "--json",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    let lines = json_lines(&r.out);
+    let run = lines
+        .iter()
+        .find(|l| l["kind"] == "eval_run")
+        .expect("the run");
+    assert_eq!(run["left_out"], 1, "{run}");
+    assert_eq!(run["invented"]["sources"], serde_json::json!(["ev_999"]));
+    assert_eq!(run["not_stated"], 1, "{run}");
+    assert_eq!(run["unsupported"], 2);
+    assert_eq!(
+        run["rows"][0]["state"], "not_covered",
+        "the marked claim carries no row"
+    );
+    assert_eq!(run["rows"][1]["state"], "covered");
+    assert_eq!(run["covered"], 1);
+    let summary = lines
+        .iter()
+        .find(|l| l["kind"] == "eval_summary")
+        .expect("the summary");
+    assert_eq!(summary["invented"]["mean"], 1.0);
+    assert_eq!(summary["unsupported"]["mean"], 2.0);
 }
 
 #[test]
@@ -2212,6 +2527,7 @@ fn cut() -> Result<cc_app::Asked, AppError> {
             },
         },
         answer: None,
+        spent: cc_core::Meter::default(),
     })
 }
 
@@ -2228,6 +2544,7 @@ fn a_slot_cut_at_the_cap_is_written_from_its_parts_in_order_and_left_empty_only_
                 },
             },
             answer: Some(answer_of(run, claims)),
+            spent: cc_core::Meter::default(),
         })
     };
     assert!(!cut_at_cap(&delivered("r", &["A."])));
