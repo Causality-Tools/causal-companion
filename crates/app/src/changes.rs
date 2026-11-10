@@ -2,9 +2,12 @@
 //! project's own file with the file's hashes before and after, its diff and the bytes it replaced, so
 //! the change can be shown and undone. Undo restores a file only while it is still exactly what the
 //! agent's write left; once it has changed since, nothing is touched and the person is told why.
+//! What is put back is the file's bytes and its permissions.
 //!
-//! A file is the agent's own while it holds exactly what the newest change kept for it left; any
-//! other file that is there is the person's, and overwriting or deleting it is asked as class (c).
+//! A file is the agent's own only when the agent created it and nothing but the agent's writes has
+//! touched it since ([`is_own`]); any other file that is there is the person's, and overwriting or
+//! deleting it is asked as class (c). A file of the person's stays theirs after a write the person
+//! allowed: each later write over it is asked as class (c) again.
 //!
 //! Specified on the Causal Companion wiki: Product/Tools/Built-in-Tools.md (Files, the shell and code).
 
@@ -16,7 +19,8 @@ use cc_tools::PlannedWrite;
 use std::path::{Path, PathBuf};
 
 /// The table this module owns in a project's file. `file` is the file as the work graph names it;
-/// `before` holds the bytes the change replaced, none for a file it created.
+/// `before` holds the bytes the change replaced, none for a file it created, and `before_mode` the
+/// permissions that file had, where the system keeps them.
 pub(crate) const STEP: &str = "CREATE TABLE file_change (
     id INTEGER PRIMARY KEY,
     run TEXT NOT NULL CHECK (length(trim(run)) > 0),
@@ -25,11 +29,13 @@ pub(crate) const STEP: &str = "CREATE TABLE file_change (
     before_hash TEXT,
     after_hash TEXT,
     before BLOB,
+    before_mode INTEGER,
     diff TEXT NOT NULL,
     made_at INTEGER NOT NULL,
     undone_at INTEGER,
     CHECK (before_hash IS NOT NULL OR after_hash IS NOT NULL),
-    CHECK ((before IS NULL) = (before_hash IS NULL))
+    CHECK ((before IS NULL) = (before_hash IS NULL)),
+    CHECK (before_mode IS NULL OR before IS NOT NULL)
 );
 CREATE INDEX file_change_file ON file_change (file, id);";
 
@@ -89,15 +95,16 @@ fn kept(r: &cc_store::Row) -> Result<KeptChange> {
     })
 }
 
-/// Keeps what `planned` is about to do for `run`, before it is written: its hashes, its diff and the
-/// bytes it replaces.
+/// Keeps what `planned` is about to do for `run`, before it is written: its hashes, its diff, and the
+/// bytes it replaces with the permissions their file has.
 pub(crate) fn keep(store: &ProjectStore, run: &str, planned: &PlannedWrite) -> Result<KeptChange> {
     store.migrate(crate::MIGRATIONS)?;
     let db = store.db();
     let (before, after, diff) = (planned.before_hash(), planned.after_hash(), planned.diff());
     db.exec(
-        "INSERT INTO file_change (run, file, shown, before_hash, after_hash, before, diff, made_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO file_change
+             (run, file, shown, before_hash, after_hash, before, diff, made_at, before_mode)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         &[
             Val::from(run.to_string()),
             Val::from(file_key(&planned.file)),
@@ -107,6 +114,10 @@ pub(crate) fn keep(store: &ProjectStore, run: &str, planned: &PlannedWrite) -> R
             planned.before.clone().map_or(Val::Null, Val::Blob),
             Val::from(diff.clone()),
             Val::Int(i64::try_from(crate::now_millis()).unwrap_or(i64::MAX)),
+            match (&planned.before, planned.mode) {
+                (Some(_), Some(mode)) => Val::Int(i64::from(mode)),
+                _ => Val::Null,
+            },
         ],
     )?;
     let id = db
@@ -134,26 +145,39 @@ pub(crate) fn forget(store: &ProjectStore, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// Whether `file`, as it is now, is the agent's own: it holds exactly what the newest change kept for
-/// it, and not undone, left. A file never written by the agent, one changed since, and one that
-/// cannot be read are not.
+/// Whether `file`, as it is now, is the agent's own: the agent created it, and it holds exactly what
+/// the agent's writes since left. The changes kept for it and not undone are walked back from the
+/// newest: the file must hold what the newest left, each change must start from what the one before
+/// it left, and the walk must end at a change that created the file. So a file the person supplied
+/// is never the agent's own, however often the agent has written over it with the person's yes; nor
+/// is one the person has edited between two of the agent's writes, or since the last. A file never
+/// written by the agent and one that cannot be read are not either.
 pub(crate) fn is_own(store: &ProjectStore, file: &Path) -> bool {
-    let Some(now) = hash_of(file) else {
+    let Some(mut holds) = hash_of(file) else {
         return false;
     };
-    store
-        .db()
-        .rows(
-            "SELECT after_hash FROM file_change WHERE file = ?1 AND undone_at IS NULL
-             ORDER BY id DESC LIMIT 1",
-            &[Val::from(file_key(file))],
-        )
-        .ok()
-        .and_then(|rows| {
-            rows.first()
-                .and_then(|r| r.opt_text(0).ok().flatten().map(str::to_string))
-        })
-        .is_some_and(|after| after == now)
+    let Ok(rows) = store.db().rows(
+        "SELECT before_hash, after_hash FROM file_change WHERE file = ?1 AND undone_at IS NULL
+         ORDER BY id DESC",
+        &[Val::from(file_key(file))],
+    ) else {
+        return false;
+    };
+    for row in &rows {
+        let (Ok(before), Ok(after)) = (row.opt_text(0), row.opt_text(1)) else {
+            return false;
+        };
+        if after != Some(holds.as_str()) {
+            // Something other than the agent's own writes put the file as this change found it.
+            return false;
+        }
+        match before {
+            // The agent created the file here, and every change since is its own.
+            None => return true,
+            Some(before) => holds = before.to_string(),
+        }
+    }
+    false
 }
 
 /// The changes kept in a project, oldest first: those of `run`, or all of them.
@@ -188,29 +212,15 @@ fn not_restored(shown: &str, why: &str) -> AppError {
     ))
 }
 
-/// Puts `bytes` at `file`, written beside it and moved into place.
-fn restore(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(folder) = file.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    let mut beside = file.as_os_str().to_owned();
-    beside.push(".restoring");
-    let beside = PathBuf::from(beside);
-    std::fs::write(&beside, bytes)?;
-    std::fs::rename(&beside, file).inspect_err(|_| {
-        let _ = std::fs::remove_file(&beside);
-    })
-}
-
-/// Undoes the change `id` in a project: the file is put back as it was before the change, only while
-/// it is still exactly what the change left. A file that has changed since, is gone, or (for a
+/// Undoes the change `id` in a project: the file is put back as it was before the change, its bytes
+/// and its permissions, only while it is still exactly what the change left. A file that has changed since, is gone, or (for a
 /// deletion) is there again is not touched, and the words say why. The undo is an action in the work
 /// graph that changed the file, under the run that made the change.
 pub fn undo_in(store: &ProjectStore, id: i64) -> Result<Undone> {
     store.migrate(crate::MIGRATIONS)?;
     let db = store.db();
     let rows = db.rows(
-        &format!("SELECT {COLUMNS}, file, before FROM file_change WHERE id = ?1"),
+        &format!("SELECT {COLUMNS}, file, before, before_mode FROM file_change WHERE id = ?1"),
         &[Val::Int(id)],
     )?;
     let Some(row) = rows.first() else {
@@ -222,6 +232,7 @@ pub fn undo_in(store: &ProjectStore, id: i64) -> Result<Undone> {
         Some(Val::Blob(b)) => Some(b.clone()),
         _ => None,
     };
+    let mode = row.opt_int(9)?.and_then(|m| u32::try_from(m).ok());
     let shown = change.path.clone();
     let refused = |words: String, change: KeptChange| {
         Ok(Undone {
@@ -253,7 +264,8 @@ pub fn undo_in(store: &ProjectStore, id: i64) -> Result<Undone> {
     }
     let words = match &before {
         Some(bytes) => {
-            restore(&file, bytes).map_err(|e| not_restored(&shown, &e.to_string()))?;
+            cc_tools::put_file(&file, bytes, mode, "restoring")
+                .map_err(|e| not_restored(&shown, &e.to_string()))?;
             match change.after {
                 Some(_) => format!("Undone: {shown} is as it was before the agent changed it."),
                 None => format!("Undone: {shown} is back as it was before the agent deleted it."),

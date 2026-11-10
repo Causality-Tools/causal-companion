@@ -289,7 +289,7 @@ impl Recorder {
                 _ => json!({}),
             };
             props["tool"] = json!(call.name);
-            props["args"] = call.args.clone();
+            props["args"] = kept_args(&call.name, &call.args);
             props["ran"] = json!(result.is_ok());
             w.set_props(node.id, &props)?;
             for Shown { kind, key } in result.iter().flat_map(|r| &r.shown) {
@@ -315,7 +315,15 @@ impl Recorder {
         let written = (|| {
             let w = WorkGraph::new(store)?;
             let mut st = self.lock();
-            let call = format!("{}({})", request.tool, request.args);
+            // A write's text is not kept again here: the ask is kept with the text's length and hash.
+            let args = kept_args(&request.tool, &request.args);
+            let allowed = match args == request.args {
+                true => request.words.clone(),
+                false => request
+                    .words
+                    .replace(&request.args.to_string(), &args.to_string()),
+            };
+            let call = format!("{}({args})", request.tool);
             let (words, said, by) = match answer {
                 Asked::Allowed(_) => (
                     format!("The person allowed {call}"),
@@ -355,13 +363,13 @@ impl Recorder {
             let props = json!({
                 "class": class_key(request.class),
                 "tool": request.tool,
-                "args": request.args,
+                "args": args,
                 "answer": said,
                 "by": by,
-                "allowed": request.words,
+                "allowed": allowed,
                 "call": request.call.as_str(),
             });
-            let reason = Reason::or_none(&request.words);
+            let reason = Reason::or_none(&allowed);
             let id = w.add(run, WorkKind::Approval, &words, &reason, &props)?;
             if let Some(last) = st.last {
                 w.link(last, WorkLink::LedTo, &WorkTarget::Work(id), &reason)?;
@@ -413,16 +421,14 @@ impl Recorder {
             .unwrap_or_else(|| Reason::or_none(""));
             let after = before.path.as_deref().and_then(hash_of);
             let file = before.path.as_deref().map(file_key);
+            let args = kept_args(&call.name, &call.args);
             let words = match result {
-                Ok(_) => format!("Ran {}({})", call.name, call.args),
-                Err(f) => format!(
-                    "Ran {}({}), which failed: {}",
-                    call.name, call.args, f.message
-                ),
+                Ok(_) => format!("Ran {}({args})", call.name),
+                Err(f) => format!("Ran {}({args}), which failed: {}", call.name, f.message),
             };
             let props = json!({
                 "tool": call.name,
-                "args": call.args,
+                "args": args,
                 "path": file,
                 "before": before.hash,
                 "after": after,
@@ -928,6 +934,27 @@ impl crate::App {
             changes: Vec::new(),
         }))
     }
+}
+
+/// A call's arguments as the work graph keeps them. A `write_file` call's text is not kept again in
+/// each node that names the call: the change holds its diff and the bytes it replaced, so here the
+/// text is kept as its length and its SHA-256, which still say exactly what was asked and allowed.
+/// Every other call's arguments are kept as they are.
+fn kept_args(tool: &str, args: &Value) -> Value {
+    let text = match tool == cc_tools::WRITE_FILE {
+        true => args.get("content").and_then(Value::as_str),
+        false => None,
+    };
+    let Some(text) = text else {
+        return args.clone();
+    };
+    let mut kept = args.clone();
+    kept["content"] = json!(format!(
+        "({} characters, SHA-256 {})",
+        text.chars().count(),
+        cc_tools::content_hash(text.as_bytes())
+    ));
+    kept
 }
 
 /// A file's content hash, when it can be read.

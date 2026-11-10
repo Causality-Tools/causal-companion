@@ -9,12 +9,15 @@
 //!
 //! A write is planned before it is made ([`plan_write`]): the plan holds the file's bytes before and
 //! after, their SHA-256 hashes and a unified line diff, so the caller can ask, keep what undoing it
-//! needs, and only then write ([`PlannedWrite::apply`]).
+//! needs, and only then write ([`PlannedWrite::apply`]). A file is written beside itself and moved
+//! into place ([`put_file`]): under a name nothing holds, so no other file is replaced and no link is
+//! followed, and with the permissions the file it replaces had.
 
 use crate::{ApprovalClass, Meter, PAGE_LINES, ToolCall, ToolError, ToolResult, ToolSet, ToolSpec};
 use cc_catalogue::Entry;
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 
 /// The file reading tool's name.
@@ -349,6 +352,81 @@ pub struct PlannedWrite {
     pub before: Option<Vec<u8>>,
     /// The file's bytes after the write; none when it deletes the file.
     pub after: Option<Vec<u8>>,
+    /// The permissions of the file as it is now ([`file_mode`]), which a write over it keeps and
+    /// undoing the write puts back; none when no file is there.
+    pub mode: Option<u32>,
+}
+
+/// A file's permissions, as Unix keeps them (who may read, write and run it); none where the system
+/// keeps none of that kind.
+pub fn file_mode(meta: &std::fs::Metadata) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        Some(meta.permissions().mode() & 0o7777)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
+}
+
+/// How many names beside a file are tried for the copy written there before giving up.
+const BESIDE_TRIES: u32 = 100;
+
+/// A new, empty file beside `file` for its next bytes: `<file>.<marker>`, or `<file>.<n>.<marker>`
+/// when that name is taken. It is only ever made new: a file already at the name is left as it is,
+/// and a link there is not followed.
+fn new_beside(file: &Path, marker: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+    for n in 0..BESIDE_TRIES {
+        let mut name = file.as_os_str().to_owned();
+        if n > 0 {
+            name.push(format!(".{n}"));
+        }
+        name.push(format!(".{marker}"));
+        let beside = PathBuf::from(name);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&beside)
+        {
+            Ok(made) => return Ok((beside, made)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "no free name beside the file to write it under",
+    ))
+}
+
+/// Puts `bytes` at `file`, with the permissions `mode` when given ([`file_mode`]): the folders it
+/// needs are made, the bytes are written to a new file beside it (named with `marker`) and moved
+/// into place, so a write that fails leaves the file as it was. The file beside it is one this call
+/// made: nothing already in the folder is written over on the way, and no link is followed.
+pub fn put_file(file: &Path, bytes: &[u8], mode: Option<u32>, marker: &str) -> std::io::Result<()> {
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let (beside, mut made) = new_beside(file, marker)?;
+    let put = (|| {
+        made.write_all(bytes)?;
+        #[cfg(unix)]
+        if let Some(mode) = mode {
+            use std::os::unix::fs::PermissionsExt;
+            made.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+        drop(made);
+        std::fs::rename(&beside, file)
+    })();
+    if put.is_err() {
+        let _ = std::fs::remove_file(&beside);
+    }
+    put
 }
 
 /// A file's content hash: SHA-256, as hex.
@@ -382,6 +460,7 @@ pub fn plan_write(root: &Path, call: &ToolCall) -> Result<PlannedWrite, ToolErro
         (Some(text), false) => Some(text.as_bytes().to_vec()),
         (None, true) => None,
     };
+    let mut mode = None;
     let before = match std::fs::metadata(&at.file) {
         Ok(meta) if meta.is_dir() => {
             return Err(bad(tool, format!("{} is a folder, not a file", at.shown)));
@@ -396,7 +475,10 @@ pub fn plan_write(root: &Path, call: &ToolCall) -> Result<PlannedWrite, ToolErro
                 ),
             ));
         }
-        Ok(_) => Some(std::fs::read(&at.file).map_err(|e| not_read(tool, &at.shown, &e))?),
+        Ok(meta) => {
+            mode = file_mode(&meta);
+            Some(std::fs::read(&at.file).map_err(|e| not_read(tool, &at.shown, &e))?)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(not_read(tool, &at.shown, &e)),
     };
@@ -411,14 +493,17 @@ pub fn plan_write(root: &Path, call: &ToolCall) -> Result<PlannedWrite, ToolErro
         file: at.file,
         before,
         after,
+        mode,
     })
 }
 
 impl PlannedWrite {
-    /// The class the call is asked as. `own` says the file as it is now is the agent's own: exactly
-    /// what its last write left. Class (b), `write_file`'s own, to create a file or change one of the
-    /// agent's own; raised to class (c) to overwrite or delete any other file that is there, which is
-    /// the person's. Never lower than the tool's class.
+    /// The class the call is asked as. `own` says the file as it is now is the agent's own: one the
+    /// agent created, holding exactly what the agent's writes since left, with no hand of the
+    /// person's in it. Class (b), `write_file`'s own, to create a file or change one of the agent's
+    /// own; raised to class (c) to overwrite or delete any other file that is there, which is the
+    /// person's, and stays theirs after a write of the agent's they allowed. Never lower than the
+    /// tool's class.
     pub fn class(&self, own: bool) -> ApprovalClass {
         let raised = if self.before.is_some() && !own {
             ApprovalClass::C
@@ -475,7 +560,8 @@ impl PlannedWrite {
     }
 
     /// Makes the write: the file's folders are made as needed, its text is written beside it and
-    /// moved into place, so a write that fails leaves the file as it was; a delete removes it.
+    /// moved into place ([`put_file`]), so a write that fails leaves the file as it was, and a file
+    /// written over keeps its permissions; a delete removes it.
     pub fn apply(&self) -> Result<(), ToolError> {
         let not_written = |e: std::io::Error| {
             failed(
@@ -491,17 +577,7 @@ impl PlannedWrite {
         let Some(after) = &self.after else {
             return std::fs::remove_file(&self.file).map_err(not_written);
         };
-        if let Some(folder) = self.file.parent() {
-            std::fs::create_dir_all(folder).map_err(not_written)?;
-        }
-        let mut beside = self.file.as_os_str().to_owned();
-        beside.push(".writing");
-        let beside = PathBuf::from(beside);
-        std::fs::write(&beside, after).map_err(not_written)?;
-        std::fs::rename(&beside, &self.file).map_err(|e| {
-            let _ = std::fs::remove_file(&beside);
-            not_written(e)
-        })
+        put_file(&self.file, after, self.mode, "writing").map_err(not_written)
     }
 
     /// What the model is told once the write is made.

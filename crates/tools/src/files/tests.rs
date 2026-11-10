@@ -183,7 +183,7 @@ fn write_file_is_raised_to_class_c_for_a_file_of_the_persons() {
     assert_eq!(delete.does(), "deletes");
     assert_eq!(delete.after_hash(), None);
 
-    // The same file, when it is exactly what the agent's last write left, is the agent's own.
+    // A file the caller says is the agent's own (one it created, as its writes left it) is class (b).
     assert_eq!(overwrite.class(true), ApprovalClass::B);
     assert_eq!(delete.class(true), ApprovalClass::B);
     // Planning wrote nothing.
@@ -333,9 +333,135 @@ fn the_diff_is_unified_with_three_lines_around_each_change() {
         file: PathBuf::from("blob.bin"),
         before: Some(vec![0xff, 0xfe]),
         after: Some(b"text".to_vec()),
+        mode: None,
     };
     assert_eq!(
         binary.diff(),
         "blob.bin is not text: 2 bytes before, 4 after.\n"
+    );
+}
+
+/// A write over a file keeps the file's permissions: a script that could be run still can be. A new
+/// file gets the folder's usual ones.
+#[cfg(unix)]
+#[test]
+fn a_write_over_a_file_keeps_its_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = TempDir::new("files-mode").expect("temp");
+    let root = t.path();
+    write(root, "run.sh", "#!/bin/sh\necho one\n");
+    write(root, "locked.md", "read only\n");
+    let mode = |rel: &str| {
+        std::fs::metadata(root.join(rel))
+            .expect("there")
+            .permissions()
+            .mode()
+            & 0o7777
+    };
+    let set = |rel: &str, bits: u32| {
+        std::fs::set_permissions(root.join(rel), std::fs::Permissions::from_mode(bits))
+            .expect("set");
+    };
+    set("run.sh", 0o755);
+    set("locked.md", 0o440);
+    let plan = |args: Value| plan_write(root, &call(WRITE_FILE, args)).expect("planned");
+
+    let change = plan(json!({"path": "run.sh", "content": "#!/bin/sh\necho two\n"}));
+    assert_eq!(change.mode, Some(0o755));
+    change.apply().expect("written");
+    assert_eq!(
+        std::fs::read_to_string(root.join("run.sh")).expect("script"),
+        "#!/bin/sh\necho two\n"
+    );
+    assert_eq!(mode("run.sh"), 0o755, "still a script that can be run");
+
+    let change = plan(json!({"path": "locked.md", "content": "changed\n"}));
+    change.apply().expect("written");
+    assert_eq!(mode("locked.md"), 0o440);
+
+    let create = plan(json!({"path": "new.md", "content": "new\n"}));
+    assert_eq!(create.mode, None, "no file is there");
+    create.apply().expect("created");
+    assert_eq!(mode("new.md") & 0o111, 0, "a new file is not one to run");
+
+    // Put back with the permissions asked for, as undoing a change does.
+    put_file(
+        &root.join("run.sh"),
+        b"#!/bin/sh\necho one\n",
+        Some(0o700),
+        "restoring",
+    )
+    .expect("put");
+    assert_eq!(mode("run.sh"), 0o700);
+}
+
+/// The copy written beside a file takes a name nothing holds: a file of the person's that has the
+/// name it would use is left exactly as it is, and a link there is not followed out of the folder.
+#[test]
+fn the_copy_written_beside_a_file_replaces_nothing_and_follows_no_link() {
+    let t = TempDir::new("files-beside").expect("temp");
+    let root = t.path().join("project");
+    let outside = t.path().join("outside");
+    write(&root, "plan.md", "one\n");
+    write(&root, "plan.md.writing", "the person's own file\n");
+    write(&outside, "target.txt", "outside\n");
+    let plan = |args: Value| plan_write(&root, &call(WRITE_FILE, args)).expect("planned");
+
+    plan(json!({"path": "plan.md", "content": "two\n"}))
+        .apply()
+        .expect("written");
+    assert_eq!(
+        std::fs::read_to_string(root.join("plan.md")).expect("plan"),
+        "two\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("plan.md.writing")).expect("theirs"),
+        "the person's own file\n",
+        "the file that had the name is as it was"
+    );
+    assert!(
+        !root.join("plan.md.1.writing").exists(),
+        "nothing left over"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(outside.join("target.txt"), root.join("note.md.writing")).expect("link out");
+        symlink(outside.join("made.txt"), root.join("note.md.1.writing")).expect("dangling");
+        plan(json!({"path": "note.md", "content": "a note\n"}))
+            .apply()
+            .expect("written");
+        assert_eq!(
+            std::fs::read_to_string(root.join("note.md")).expect("note"),
+            "a note\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(outside.join("target.txt")).expect("target"),
+            "outside\n",
+            "nothing was written through the link"
+        );
+        assert!(!outside.join("made.txt").exists(), "nor made through one");
+        for link in ["note.md.writing", "note.md.1.writing"] {
+            assert!(
+                std::fs::symlink_metadata(root.join(link))
+                    .expect("the link")
+                    .file_type()
+                    .is_symlink(),
+                "{link} is still the link it was"
+            );
+        }
+    }
+
+    // The same holds for a file put back: its own name beside the file, never one that is taken.
+    write(&root, "plan.md.restoring", "also the person's\n");
+    put_file(&root.join("plan.md"), b"one\n", None, "restoring").expect("put back");
+    assert_eq!(
+        std::fs::read_to_string(root.join("plan.md")).expect("plan"),
+        "one\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("plan.md.restoring")).expect("theirs"),
+        "also the person's\n"
     );
 }

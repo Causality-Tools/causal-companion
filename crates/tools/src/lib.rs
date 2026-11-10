@@ -21,8 +21,8 @@ pub use read::{
 
 pub use files::{
     Confined, DIFF_LINES_MAX, FILE_BYTES_MAX, FILE_CONTENT_MAX, FILE_PATH_MAX, PlannedWrite,
-    READ_FILE, WRITE_FILE, confined, content_hash, file_tools, plan_write, read_file,
-    read_file_tool, unified_diff, write_file_tool,
+    READ_FILE, WRITE_FILE, confined, content_hash, file_mode, file_tools, plan_write, put_file,
+    read_file, read_file_tool, unified_diff, write_file_tool,
 };
 
 pub use web::{

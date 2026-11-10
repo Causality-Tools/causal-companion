@@ -4551,6 +4551,122 @@ fn ask_takes_files_and_undo_takes_a_change_by_its_number() {
     );
 }
 
+/// S070, end to end through the command: `harness ask --files` on a signed allowlist writes the file
+/// the list fixes in full, printing the change with its number and its diff; `harness undo` with that
+/// number takes the file away again, and a second undo is said to be none and is no success. The same
+/// run asked to write over a file of the person's pauses, and the file is as it was.
+#[test]
+fn ask_with_files_writes_a_listed_file_prints_the_change_and_undo_takes_it_back() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("ask-files");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
+    let folder = t.0.join("folders/demo");
+    let list = t.0.join("list.json").display().to_string();
+    let create = r#"{"path":"notes/storm.md","content":"The roof leaked.\nThe hall is closed.\n"}"#;
+    let overwrite = r#"{"path":"04-harbour-cafe-notice.txt","content":"Closed for repairs.\n"}"#;
+    for args in [create, overwrite] {
+        let r = harness(
+            &[
+                "allowlist",
+                "add",
+                &list,
+                "--tool",
+                "write_file",
+                "--args",
+                args,
+            ],
+            &kc,
+            Some(&t),
+        );
+        assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    }
+    let script = |args: &str| {
+        for reply in [
+            r#"{"approach":"Write the note.","look_for":["the note"],"tools":["write_file"]}"#
+                .to_string(),
+            format!(
+                r#"{{"step":"call_tools","calls":[{{"name":"write_file","args":{args},"why":"keep the note the person asked for"}}]}}"#
+            ),
+            r#"{"step":"final_answer","claims":[],"caveats":["The note is written."]}"#.to_string(),
+        ] {
+            stub.script_chat(ChatScript::answer(&reply));
+        }
+    };
+
+    script(create);
+    let r = harness(
+        &[
+            "ask",
+            "Demo",
+            "Write a note of the storm damage.",
+            "--files",
+            "--allowlist",
+            &list,
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    assert!(
+        r.out.contains(
+            "  created notes/storm.md (change 1)\n    --- /dev/null\n    +++ b/notes/storm.md\n    @@ -0,0 +1,2 @@\n    +The roof leaked.\n    +The hall is closed.\n"
+        ),
+        "{}",
+        r.out
+    );
+    let note = folder.join("notes/storm.md");
+    assert_eq!(
+        std::fs::read_to_string(&note).expect("written"),
+        "The roof leaked.\nThe hall is closed.\n"
+    );
+
+    let r = harness(&["undo", "Demo", "1"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        "Undone: notes/storm.md, which the agent created, was removed.\n"
+    );
+    assert!(!note.exists());
+    let r = harness(&["undo", "Demo", "1"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_FAILED);
+    assert_eq!(r.out, "The change to notes/storm.md was already undone.\n");
+
+    // A file of the person's: no list allows writing over it, so the run pauses and nothing changes.
+    let notice = folder.join("04-harbour-cafe-notice.txt");
+    let theirs = std::fs::read(&notice).expect("the person's");
+    script(overwrite);
+    let r = harness(
+        &[
+            "ask",
+            "Demo",
+            "Put up a notice of the repairs.",
+            "--files",
+            "--allowlist",
+            &list,
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert!(
+        r.out
+            .contains("only you can allow it, in the app's own dialog"),
+        "{}\n{}",
+        r.out,
+        r.err
+    );
+    assert!(!r.out.contains("(change 2)"), "{}", r.out);
+    assert_eq!(std::fs::read(&notice).expect("the person's"), theirs);
+    let r = harness(&["undo", "Demo", "2"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.err
+            .starts_with("This project keeps no change numbered 2."),
+        "{}",
+        r.err
+    );
+}
+
 /// S087: `harness revise` writes the agent's tracked change beside the Word file, saying where.
 #[test]
 fn revise_writes_a_tracked_change_beside_the_file() {
