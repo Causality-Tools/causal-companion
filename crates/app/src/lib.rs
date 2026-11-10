@@ -206,6 +206,8 @@ pub enum AppError {
     Store(#[from] StoreError),
     #[error(transparent)]
     Egress(#[from] EgressError),
+    #[error(transparent)]
+    Tailnet(#[from] cc_egress::TailnetError),
     #[error("{0}")]
     Models(#[from] ModelsError),
     #[error(transparent)]
@@ -517,6 +519,7 @@ impl Catalogued for AppError {
             AppError::Keychain(e) => e.entry(),
             AppError::Store(e) => e.entry(),
             AppError::Egress(e) => e.entry(),
+            AppError::Tailnet(e) => e.entry(),
             AppError::Models(e) => e.entry(),
             AppError::Ingest(e) => e.entry(),
             AppError::Work(e) => e.clone(),
@@ -815,6 +818,9 @@ pub struct App {
     dir: DataDir,
     person: PersonStore,
     gateway: Gateway,
+    /// The app's own connection to a tailnet (S130), held by the gateway too: this build's library,
+    /// if it has one, with the node's keys in the person's file.
+    tailnet: cc_egress::Tailnet,
     holder: &'static str,
     /// Approvals the person gives, signed under a key made fresh at each launch: an approval from an
     /// earlier launch never checks, so none can be replayed after a restart.
@@ -916,6 +922,7 @@ impl App {
             })?;
         let log = OutboundLog::new(sink, log_key(keys.data_key.as_bytes()));
         let gateway = Gateway::new(EgressConfig::default(), log)?;
+        let tailnet = tailnet::attach(&gateway, &person, cc_egress::tailnet::library())?;
         let approval_key = cc_approvals::SigningKey::new(*Key::generate().as_bytes());
         let cache = cc_models::ResponseCache::open(person.reopen()?, holder)?;
         // The model worker is this program started again in model mode (S017), and the sandbox's
@@ -936,6 +943,7 @@ impl App {
             dir,
             person,
             gateway,
+            tailnet,
             holder,
             approvals: std::sync::Arc::new(std::sync::Mutex::new(cc_approvals::Approvals::new(
                 approval_key,
@@ -1055,6 +1063,7 @@ impl App {
             dir: self.dir.clone(),
             person: self.person.reopen()?,
             gateway: self.gateway.clone(),
+            tailnet: self.tailnet.clone(),
             holder: self.holder,
             approvals: self.approvals.clone(),
             embedder: self.embedder.clone(),
@@ -1669,6 +1678,10 @@ pub mod working;
 pub use working::{Backup, Keep, WorkingDocument};
 mod sharing;
 pub use sharing::Sharing;
+pub mod tailnet;
+pub use cc_egress::Tailnet;
+pub use cc_egress::tailnet::Library as TailnetLibrary;
+pub use tailnet::TailnetReport;
 mod sources;
 pub use sources::{Source, draw_on_in, draw_on_warning_in, mapped_on, private_warning, sources_of};
 mod support;

@@ -6,6 +6,9 @@
 //!   one per call. [`StubServer::ollama`] also answers `/api/version`, `/api/tags`, `/api/show`
 //!   and `/api/ps` for one model.
 //! - Every request is recorded ([`StubServer::requests`]) so a test can check what was sent.
+//! - A stand-in for the tailnet library ([`StandInTailnet`]) with somewhere to keep a node's keys
+//!   ([`MemoryKeys`]): nodes that are signed in when the test says the person did, peers that are
+//!   stub servers here, and the ways the real library fails.
 //!
 //! It is reached through the [`crate::Gateway`] like any host: add [`StubServer::host_port`] as a
 //! configured model host, or the SSRF guard refuses 127.0.0.1.
@@ -187,6 +190,8 @@ pub struct Recorded {
     pub path: String,
     /// What followed the path's `?`, as it was sent; empty when nothing did.
     pub query: String,
+    /// The path with its query, as it was sent.
+    pub target: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
@@ -435,6 +440,7 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
             method: method.clone(),
             path: path.clone(),
             query,
+            target: target.to_string(),
             headers,
             body,
         });
@@ -646,4 +652,344 @@ pub fn unused_local_url() -> std::io::Result<String> {
         .local_addr()?
         .port();
     Ok(format!("http://127.0.0.1:{port}"))
+}
+
+// ---------------------------------------------------------------------------------------------
+// A stand-in for the tailnet library (S130)
+// ---------------------------------------------------------------------------------------------
+
+use crate::tailnet::{Auth, Fut, Io, KeyStore, Library, Node, Own};
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Somewhere to keep a node's keys in a test: memory. Clones share it.
+#[derive(Clone, Default)]
+pub struct MemoryKeys {
+    kept: Arc<Mutex<Option<Vec<u8>>>>,
+    failing: Arc<AtomicBool>,
+}
+
+impl MemoryKeys {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The keys kept now.
+    pub fn kept(&self) -> Option<Vec<u8>> {
+        self.kept.lock().ok().and_then(|k| k.clone())
+    }
+
+    /// Makes every later save fail (or succeed again).
+    pub fn fail_saves(&self, failing: bool) {
+        self.failing.store(failing, Ordering::SeqCst);
+    }
+}
+
+impl KeyStore for MemoryKeys {
+    fn load(&self) -> Result<Option<Vec<u8>>, String> {
+        Ok(self.kept())
+    }
+
+    fn save(&self, keys: &[u8]) -> Result<(), String> {
+        if self.failing.load(Ordering::SeqCst) {
+            return Err("saves are failing".into());
+        }
+        *self.kept.lock().map_err(|e| e.to_string())? = Some(keys.to_vec());
+        Ok(())
+    }
+
+    fn forget(&self) -> Result<(), String> {
+        *self.kept.lock().map_err(|e| e.to_string())? = None;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct StandIn {
+    made: u32,
+    starts: Vec<(Vec<u8>, Option<String>)>,
+    stops: u32,
+    connects: u32,
+    /// The keys the tailnet knows as its nodes.
+    signed_in: Vec<Vec<u8>>,
+    peers: Vec<StandInPeer>,
+    start_fails: Option<String>,
+    start_hangs: bool,
+    connect_hangs: bool,
+    nodes: Vec<Arc<StandInNode>>,
+}
+
+/// A peer of the invented tailnet: its name, its tailnet address, and where each of its ports
+/// really listens.
+struct StandInPeer {
+    name: String,
+    ip: IpAddr,
+    ports: Vec<(u16, SocketAddr)>,
+}
+
+/// A stand-in for the tailnet library. Clones share one invented tailnet.
+#[derive(Clone, Default)]
+pub struct StandInTailnet {
+    state: Arc<Mutex<StandIn>>,
+}
+
+struct StandInNode {
+    tailnet: StandInTailnet,
+    keys: Vec<u8>,
+    /// Running on with no control connection: asks for its own node fail.
+    lost: AtomicBool,
+    stopped: AtomicBool,
+    /// Its asks never answer, as the library's do while the network is down.
+    silent: AtomicBool,
+}
+
+impl StandInTailnet {
+    /// The name every stand-in node has on its tailnet.
+    pub const NODE_NAME: &'static str = "causal-companion";
+    /// The address every stand-in node has on its tailnet.
+    pub const NODE_ADDRESS: &'static str = "100.64.0.1";
+    /// The control server the stand-in names in the log.
+    pub const CONTROL: &'static str = "control.tailnet.example:443";
+    /// The link a node not yet signed in is given.
+    pub const LINK: &'static str = "https://login.tailnet.example/a/1a2b3c4d";
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&mut StandIn) -> T) -> T {
+        f(&mut self.state.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    /// The person signed in on a device of theirs: every node started so far is now the tailnet's.
+    pub fn approve(&self) {
+        self.with(|s| {
+            let keys: Vec<Vec<u8>> = s.starts.iter().map(|(k, _)| k.clone()).collect();
+            s.signed_in.extend(keys);
+        });
+    }
+
+    /// A peer of the tailnet by its name, one of its ports really listening at `at` (a stub server).
+    pub fn peer(&self, name: &str, port: u16, at: &HostPort) {
+        let at = SocketAddr::new(at.ip().unwrap_or(IpAddr::from([127, 0, 0, 1])), at.port);
+        self.with(|s| {
+            let name = name.to_ascii_lowercase();
+            match s.peers.iter_mut().find(|p| p.name == name) {
+                Some(peer) => peer.ports.push((port, at)),
+                None => {
+                    let ip = IpAddr::from([100, 64, 0, 2 + s.peers.len() as u8]);
+                    s.peers.push(StandInPeer {
+                        name,
+                        ip,
+                        ports: vec![(port, at)],
+                    });
+                }
+            }
+        });
+    }
+
+    /// Every start so far: the keys the node was started on and the auth key it was given.
+    pub fn starts(&self) -> Vec<(Vec<u8>, Option<String>)> {
+        self.with(|s| s.starts.clone())
+    }
+
+    /// How many nodes were stopped.
+    pub fn stops(&self) -> u32 {
+        self.with(|s| s.stops)
+    }
+
+    /// How many streams were asked for.
+    pub fn connects(&self) -> u32 {
+        self.with(|s| s.connects)
+    }
+
+    /// Makes every later start fail with these words (or succeed again).
+    pub fn fail_starts(&self, why: Option<&str>) {
+        self.with(|s| s.start_fails = why.map(str::to_string));
+    }
+
+    /// Makes every later start wait without end, as the library does with no network.
+    pub fn hang_starts(&self, hanging: bool) {
+        self.with(|s| s.start_hangs = hanging);
+    }
+
+    /// Makes every later stream wait without end to open.
+    pub fn hang_connects(&self, hanging: bool) {
+        self.with(|s| s.connect_hangs = hanging);
+    }
+
+    fn newest(&self) -> Option<Arc<StandInNode>> {
+        self.with(|s| s.nodes.last().cloned())
+    }
+
+    /// The running node loses its control connection and runs on: asks for its own node fail.
+    pub fn lose_control(&self) {
+        if let Some(n) = self.newest() {
+            n.lost.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// The running node stops by itself, as the library's does after its control task fails.
+    pub fn stop_newest(&self) {
+        if let Some(n) = self.newest() {
+            n.stopped.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// The running node's asks never answer from now on.
+    pub fn silence_newest(&self) {
+        if let Some(n) = self.newest() {
+            n.silent.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Library for StandInTailnet {
+    fn new_keys(&self) -> Result<Vec<u8>, String> {
+        Ok(self.with(|s| {
+            s.made += 1;
+            format!("stand-in node keys {}", s.made).into_bytes()
+        }))
+    }
+
+    fn start(
+        &self,
+        keys: Vec<u8>,
+        auth_key: Option<String>,
+    ) -> Fut<'static, Result<Arc<dyn Node>, String>> {
+        let tailnet = self.clone();
+        Box::pin(async move {
+            let (hangs, fails) = tailnet.with(|s| {
+                s.starts.push((keys.clone(), auth_key.clone()));
+                (s.start_hangs, s.start_fails.clone())
+            });
+            if hangs {
+                std::future::pending::<()>().await;
+            }
+            if let Some(why) = fails {
+                return Err(why);
+            }
+            let node = Arc::new(StandInNode {
+                tailnet: tailnet.clone(),
+                keys: keys.clone(),
+                lost: AtomicBool::new(false),
+                stopped: AtomicBool::new(false),
+                silent: AtomicBool::new(false),
+            });
+            tailnet.with(|s| {
+                // An auth key signs the node in at once.
+                if auth_key.is_some() {
+                    s.signed_in.push(keys);
+                }
+                s.nodes.push(node.clone());
+            });
+            Ok(node as Arc<dyn Node>)
+        })
+    }
+
+    fn control(&self) -> String {
+        Self::CONTROL.to_string()
+    }
+
+    fn code(&self, link: &str) -> Option<Vec<String>> {
+        // No QR code: a square of the same shape, different for each link.
+        let seed = link
+            .bytes()
+            .fold(0usize, |a, b| a.wrapping_mul(31) + b as usize);
+        Some(
+            (0..21)
+                .map(|r| {
+                    (0..21)
+                        .map(|c| {
+                            if (seed >> ((r * 21 + c) % 60)) & 1 == 1 {
+                                '#'
+                            } else {
+                                '.'
+                            }
+                        })
+                        .collect()
+                })
+                .collect(),
+        )
+    }
+}
+
+impl StandInNode {
+    async fn answering(&self) -> Result<(), String> {
+        if self.silent.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        if self.stopped.load(Ordering::SeqCst) {
+            return Err("the node has stopped".into());
+        }
+        Ok(())
+    }
+}
+
+impl Node for StandInNode {
+    fn auth(&self) -> Fut<'_, Result<Auth, String>> {
+        Box::pin(async move {
+            self.answering().await?;
+            let signed_in = self.tailnet.with(|s| s.signed_in.contains(&self.keys));
+            Ok(if signed_in {
+                Auth::SignedIn
+            } else {
+                Auth::SignInAt(StandInTailnet::LINK.to_string())
+            })
+        })
+    }
+
+    fn own(&self) -> Fut<'_, Result<Own, String>> {
+        Box::pin(async move {
+            self.answering().await?;
+            if self.lost.load(Ordering::SeqCst) {
+                return Err("no control connection".into());
+            }
+            Ok(Own {
+                name: StandInTailnet::NODE_NAME.to_string(),
+                address: StandInTailnet::NODE_ADDRESS
+                    .parse()
+                    .map_err(|_| "no address".to_string())?,
+            })
+        })
+    }
+
+    fn peer<'a>(&'a self, name: &'a str) -> Fut<'a, Result<Option<IpAddr>, String>> {
+        Box::pin(async move {
+            self.answering().await?;
+            let name = name.to_ascii_lowercase();
+            Ok(self
+                .tailnet
+                .with(|s| s.peers.iter().find(|p| p.name == name).map(|p| p.ip)))
+        })
+    }
+
+    fn connect(&self, to: SocketAddr) -> Fut<'_, Result<Box<dyn Io>, String>> {
+        Box::pin(async move {
+            self.answering().await?;
+            let (hangs, real) = self.tailnet.with(|s| {
+                s.connects += 1;
+                let real = s
+                    .peers
+                    .iter()
+                    .find(|p| p.ip == to.ip())
+                    .and_then(|p| p.ports.iter().find(|(port, _)| *port == to.port()))
+                    .map(|(_, at)| *at);
+                (s.connect_hangs, real)
+            });
+            if hangs {
+                std::future::pending::<()>().await;
+            }
+            let real = real.ok_or_else(|| format!("the tailnet has no peer at {to}"))?;
+            let stream = TcpStream::connect(real).await.map_err(|e| e.to_string())?;
+            Ok(Box::new(stream) as Box<dyn Io>)
+        })
+    }
+
+    fn stop(&self) -> Fut<'_, ()> {
+        Box::pin(async move {
+            self.stopped.store(true, Ordering::SeqCst);
+            self.tailnet.with(|s| s.stops += 1);
+        })
+    }
 }

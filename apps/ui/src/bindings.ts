@@ -184,6 +184,18 @@ export const commands = {
 	/**  Stops everything a host runs, where its server can, and says how many requests were running. */
 	stopAllOnHost: (id: string) => typedError<string, Failure>(__TAURI_INVOKE("stop_all_on_host", { id })),
 	/**
+	 *  The app's own tailnet connection now (S130): off, signing in with its link and code, on with its
+	 *  name and address, or unreachable.
+	 */
+	tailnetStatus: () => typedError<TailnetView_Serialize, Failure>(__TAURI_INVOKE("tailnet_status")),
+	/**
+	 *  Joins a tailnet from the app: a link and its QR code to sign in on another device, or an auth key
+	 *  pasted, used once and kept nowhere.
+	 */
+	joinTailnet: (authKey: string | null) => typedError<TailnetView_Serialize, Failure>(__TAURI_INVOKE("join_tailnet", { authKey })),
+	/**  Leaves the tailnet: stops the app's own connection and deletes its keys. */
+	leaveTailnet: () => typedError<TailnetView_Serialize, Failure>(__TAURI_INVOKE("leave_tailnet")),
+	/**
 	 *  Marks whether a host is trusted with Private projects (only a trusted host reads them); returns the
 	 *  hosts again.
 	 */
@@ -1452,6 +1464,51 @@ export type StepView_Deserialize = {
 export type StepView_Serialize = {
 	complete: boolean,
 	missing?: string,
+};
+
+/**  The app's own connection to a tailnet (S130), as the Model hosts tab shows it. */
+export type TailnetView = TailnetView_Serialize | TailnetView_Deserialize;
+
+/**  The app's own connection to a tailnet (S130), as the Model hosts tab shows it. */
+export type TailnetView_Deserialize = {
+	/**  Whether this build can join a tailnet itself. Where it cannot, the tab shows nothing of it. */
+	available: boolean,
+	/**  Whether the app has joined a tailnet and not left it. */
+	joined: boolean,
+	/**  `off`, `signing-in`, `on` or `unreachable`. */
+	state: string,
+	/**  The state in plain words: "On, as causal-companion at 100.64.0.1." */
+	words: string,
+	/**  On: the app's name on the tailnet and its address there. */
+	name?: string | null,
+	address?: string | null,
+	/**  Signing in: the link to open on a device already signed in to Tailscale. */
+	link?: string | null,
+	/**  The link as a QR code: its rows from the top, `#` a dark module and `.` a light one. */
+	code?: string[] | null,
+	/**  What the act just asked for did, when it has more to say than the state: leaving. */
+	said?: string | null,
+};
+
+/**  The app's own connection to a tailnet (S130), as the Model hosts tab shows it. */
+export type TailnetView_Serialize = {
+	/**  Whether this build can join a tailnet itself. Where it cannot, the tab shows nothing of it. */
+	available: boolean,
+	/**  Whether the app has joined a tailnet and not left it. */
+	joined: boolean,
+	/**  `off`, `signing-in`, `on` or `unreachable`. */
+	state: string,
+	/**  The state in plain words: "On, as causal-companion at 100.64.0.1." */
+	words: string,
+	/**  On: the app's name on the tailnet and its address there. */
+	name?: string,
+	address?: string,
+	/**  Signing in: the link to open on a device already signed in to Tailscale. */
+	link?: string,
+	/**  The link as a QR code: its rows from the top, `#` a dark module and `.` a light one. */
+	code?: string[],
+	/**  What the act just asked for did, when it has more to say than the state: leaving. */
+	said?: string,
 };
 
 /**  The person chose the light or the dark theme, in Settings: every window follows (S167). */

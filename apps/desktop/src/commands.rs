@@ -1555,6 +1555,63 @@ pub async fn stop_all_on_host(core: &Core, id: String) -> Result<String, Failure
     .await
 }
 
+// ---- S130 the app's own tailnet connection ----
+
+/// The app's own tailnet connection. It is taken on the core's thread and asked from here, off that
+/// thread: it has a thread of its own, so a tailnet slow to answer never holds the core.
+async fn tailnet_of(core: &Core) -> Result<cc_app::Tailnet, Failure> {
+    core.call(|app, _| Ok(app.tailnet())).await
+}
+
+fn tailnet_view(report: cc_app::TailnetReport, said: Option<&str>) -> cc_ipc::TailnetView {
+    cc_ipc::TailnetView {
+        available: report.available,
+        joined: report.joined,
+        state: report.state.to_string(),
+        words: report.words,
+        name: report.name,
+        address: report.address,
+        link: report.link,
+        code: report.code,
+        said: said.map(str::to_string),
+    }
+}
+
+/// The connection's state now (S130): a joined one is started, a sign-in looked at again, and a node
+/// that stopped or lost its control connection made again from its kept keys.
+pub async fn tailnet_status(core: &Core) -> Result<cc_ipc::TailnetView, Failure> {
+    let tailnet = tailnet_of(core).await?;
+    Ok(tailnet_view(tailnet.refresh().await.into(), None))
+}
+
+/// Joins a tailnet (S130): with no auth key the answer carries the link and its QR code, to open on a
+/// device already signed in; with one pasted, the app is signed in by it. The key goes to the core
+/// once and is kept nowhere.
+pub async fn join_tailnet(
+    core: &Core,
+    auth_key: Option<String>,
+) -> Result<cc_ipc::TailnetView, Failure> {
+    let key = auth_key
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty());
+    let tailnet = tailnet_of(core).await?;
+    let view = tailnet
+        .join(key)
+        .await
+        .map_err(|e| fail(cc_app::AppError::from(e)))?;
+    Ok(tailnet_view(view.into(), None))
+}
+
+/// Leaves the tailnet (S130): stops the connection and deletes its keys.
+pub async fn leave_tailnet(core: &Core) -> Result<cc_ipc::TailnetView, Failure> {
+    let tailnet = tailnet_of(core).await?;
+    let view = tailnet
+        .leave()
+        .await
+        .map_err(|e| fail(cc_app::AppError::from(e)))?;
+    Ok(tailnet_view(view.into(), Some(cc_app::tailnet::LEFT)))
+}
+
 /// Every saved host with its models and what each was measured to do.
 pub async fn list_hosts(core: &Core) -> Result<Vec<HostView>, Failure> {
     core.call(|app, rt| {

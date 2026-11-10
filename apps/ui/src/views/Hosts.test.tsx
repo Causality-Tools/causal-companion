@@ -6,7 +6,7 @@ vi.mock("../bindings", () => ({
   Channel: class {
     onmessage: ((f: unknown) => void) | null = null;
   },
-  commands: { hostStates: vi.fn(), stopAllOnHost: vi.fn(), listHosts: vi.fn(), addHost: vi.fn(), setHostTrust: vi.fn(), remeasureHost: vi.fn(), setHostKey: vi.fn(), setRolePin: vi.fn(), clearRolePin: vi.fn(), setModelEffort: vi.fn(), cacheSettings: vi.fn(), setCacheLife: vi.fn(), clearCache: vi.fn(), pullOffer: vi.fn(), pullModel: vi.fn(), cancelJob: vi.fn() },
+  commands: { tailnetStatus: vi.fn(), joinTailnet: vi.fn(), leaveTailnet: vi.fn(), hostStates: vi.fn(), stopAllOnHost: vi.fn(), listHosts: vi.fn(), addHost: vi.fn(), setHostTrust: vi.fn(), remeasureHost: vi.fn(), setHostKey: vi.fn(), setRolePin: vi.fn(), clearRolePin: vi.fn(), setModelEffort: vi.fn(), cacheSettings: vi.fn(), setCacheLife: vi.fn(), clearCache: vi.fn(), pullOffer: vi.fn(), pullModel: vi.fn(), cancelJob: vi.fn() },
 }));
 
 import { commands } from "../bindings";
@@ -27,6 +27,7 @@ beforeEach(() => {
   vi.mocked(commands.cacheSettings).mockResolvedValue({ status: "ok", data: { lifeDays: 60, replies: 0, words: "0 replies · 0.0 MB" } });
   vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [] });
   vi.mocked(commands.hostStates).mockResolvedValue({ status: "ok", data: [] });
+  vi.mocked(commands.tailnetStatus).mockResolvedValue({ status: "ok", data: { available: false, joined: false, state: "off", words: "" } });
 });
 
 describe("the model hosts", () => {

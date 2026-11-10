@@ -2290,3 +2290,105 @@ async fn the_search_engines_are_listed_and_set_and_braves_key_is_never_handed_ba
         None
     );
 }
+
+// ---- S130 the app's own tailnet connection ----
+
+/// A core whose app has the stand-in tailnet library in place of the build's own.
+fn core_on_a_tailnet(name: &str) -> (TempDir, Core, cc_egress::testing::StandInTailnet) {
+    let t = TempDir::new(name).expect("temp");
+    let root = t.path().join("data");
+    let lib = cc_egress::testing::StandInTailnet::new();
+    let library = lib.clone();
+    let core = Core::start(move || {
+        App::open(root, &MockKeychain::new(), IfMissing::Create, HOLDER)
+            .and_then(|app| app.with_tailnet_library(Arc::new(library)))
+            .map_err(open_failure)
+    });
+    (t, core, lib)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tab_is_handed_the_connections_state_and_joins_by_link_or_key_and_leaves() {
+    use cc_egress::testing::StandInTailnet;
+    let (_t, core, lib) = core_on_a_tailnet("cmd-tailnet");
+    let off = tailnet_status(&core).await.expect("status");
+    assert!(off.available && !off.joined);
+    assert_eq!(off.state, "off");
+    assert!(off.words.starts_with("Not joined."));
+
+    // Join: a link and its code, and nothing more asked of the person here.
+    let signing = join_tailnet(&core, None).await.expect("join");
+    assert_eq!(signing.state, "signing-in");
+    assert_eq!(signing.link.as_deref(), Some(StandInTailnet::LINK));
+    let code = signing.code.expect("the link as a code");
+    assert!(code.len() == 21 && code.iter().all(|row| row.len() == 21));
+    assert!(signing.words.contains("never asks for your password"));
+
+    // Signed in on another device: the tab's next read shows it on, by name and address.
+    lib.approve();
+    let on = tailnet_status(&core).await.expect("status");
+    assert_eq!(on.state, "on");
+    assert!(on.joined);
+    assert_eq!(on.name.as_deref(), Some(StandInTailnet::NODE_NAME));
+    assert_eq!(on.address.as_deref(), Some(StandInTailnet::NODE_ADDRESS));
+    assert!(on.link.is_none() && on.code.is_none());
+
+    let left = leave_tailnet(&core).await.expect("leave");
+    assert_eq!(left.state, "off");
+    assert!(!left.joined);
+    assert_eq!(
+        left.said.as_deref(),
+        Some(
+            "Left the tailnet: the app's own connection is stopped and its keys are deleted. This \
+             computer stays in your tailnet's list of machines until you remove it there."
+        )
+    );
+    assert_eq!(lib.stops(), 1);
+
+    // A pasted auth key joins at once; the spaces around a paste are not part of it, and a blank
+    // field is no key.
+    let on = join_tailnet(&core, Some("  tskey-auth-invented-0001\n".into()))
+        .await
+        .expect("join by key");
+    assert_eq!(on.state, "on");
+    assert_eq!(
+        lib.starts().last().expect("started").1.as_deref(),
+        Some("tskey-auth-invented-0001")
+    );
+    leave_tailnet(&core).await.expect("leave");
+    let signing = join_tailnet(&core, Some("   ".into())).await.expect("join");
+    assert_eq!(signing.state, "signing-in");
+    assert_eq!(lib.starts().last().expect("started").1, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn joining_is_refused_offline_in_the_cores_words() {
+    let (_t, core, lib) = core_on_a_tailnet("cmd-tailnet-offline");
+    core.call(|app, _| {
+        app.gateway().set_mode(cc_egress::Mode::Offline);
+        Ok(())
+    })
+    .await
+    .expect("offline");
+    let refused = join_tailnet(&core, None).await.expect_err("refused");
+    assert_eq!(refused.problem, "egress/tailnet-offline");
+    assert_eq!(
+        refused.message,
+        "Blocked: the app's own Tailscale connection never starts while the app is set to Offline."
+    );
+    assert!(lib.starts().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_without_the_feature_offers_nothing_of_the_connection() {
+    // A build with the feature has the real library, which a test never starts.
+    if cfg!(feature = "tailnet") {
+        return;
+    }
+    let (_t, core) = core("cmd-tailnet-none");
+    let view = tailnet_status(&core).await.expect("status");
+    assert!(!view.available && !view.joined);
+    assert_eq!(view.state, "off");
+    let refused = join_tailnet(&core, None).await.expect_err("refused");
+    assert_eq!(refused.problem, "egress/tailnet-not-built");
+}

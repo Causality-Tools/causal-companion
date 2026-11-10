@@ -257,6 +257,16 @@ impl PersonStore {
         Ok(())
     }
 
+    /// Forgets a setting, and says whether there was one. What it held is overwritten in the file,
+    /// not left in a freed page: a secret kept as a setting is deleted when the person says so.
+    pub fn remove_setting(&self, key: &str) -> Result<bool> {
+        self.conn.pragma_update(None, "secure_delete", "ON")?;
+        let removed = self
+            .conn
+            .execute("DELETE FROM setting WHERE key = ?", params![key])?;
+        Ok(removed > 0)
+    }
+
     pub fn projects(&self) -> Result<Vec<ProjectEntry>> {
         let mut s = self
             .conn

@@ -23,6 +23,11 @@ url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/
 version = "0.11.4"
 criteria = "safe-to-deploy"
 
+[[exemptions.aead]]
+version = "0.5.2"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.aes]]
 version = "0.8.4"
 criteria = "safe-to-deploy"
@@ -46,6 +51,11 @@ criteria = "safe-to-deploy"
 [[exemptions.alloc-stdlib]]
 version = "0.3.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.allocator-api2]]
+version = "0.2.21"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.android_system_properties]]
 version = "0.1.6"
@@ -75,6 +85,16 @@ criteria = "safe-to-deploy"
 version = "1.0.104"
 criteria = "safe-to-deploy"
 
+[[exemptions.ar_archive_writer]]
+version = "0.5.3"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.arrayvec]]
+version = "0.7.8"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.atk]]
 version = "0.18.2"
 criteria = "safe-to-deploy"
@@ -91,6 +111,21 @@ criteria = "safe-to-deploy"
 version = "1.5.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.aws-lc-rs]]
+version = "1.19.0"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.aws-lc-sys]]
+version = "0.47.0"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.base64]]
+version = "0.22.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.base64]]
 version = "0.23.1"
 criteria = "safe-to-deploy"
@@ -99,9 +134,34 @@ criteria = "safe-to-deploy"
 version = "2.13.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.bitrs]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.bitrs-macro]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.blake2]]
+version = "0.10.6"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.block-padding]]
 version = "0.3.3"
 criteria = "safe-to-deploy"
+
+[[exemptions.borsh]]
+version = "1.8.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.bounded-integer]]
+version = "0.5.8"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.brotli]]
 version = "9.1.1"
@@ -180,8 +240,18 @@ version = "0.1.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.chacha20]]
+version = "0.9.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.chacha20]]
 version = "0.10.2"
 criteria = "safe-to-deploy"
+
+[[exemptions.chacha20poly1305]]
+version = "0.10.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.chrono]]
 version = "0.4.45"
@@ -206,6 +276,11 @@ criteria = "safe-to-deploy"
 [[exemptions.clap_lex]]
 version = "1.1.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.cmake]]
+version = "0.1.58"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.codepage]]
 version = "0.1.3"
@@ -251,6 +326,16 @@ criteria = "safe-to-deploy"
 version = "0.3.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.crc]]
+version = "3.4.0"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.crc-catalog]]
+version = "2.5.0"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.crc32fast]]
 version = "1.5.4"
 criteria = "safe-to-deploy"
@@ -275,9 +360,34 @@ criteria = "safe-to-deploy"
 version = "0.1.7"
 criteria = "safe-to-deploy"
 
+[[exemptions.crypto_box]]
+version = "0.9.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.crypto_secretbox]]
+version = "0.1.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.ctor]]
 version = "1.0.13"
 criteria = "safe-to-deploy"
+
+[[exemptions.curve25519-dalek]]
+version = "4.1.3"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.curve25519-dalek]]
+version = "5.0.0"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.curve25519-dalek-derive]]
+version = "0.1.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.darling]]
 version = "0.20.11"
@@ -307,9 +417,19 @@ criteria = "safe-to-deploy"
 version = "0.3.9"
 criteria = "safe-to-deploy"
 
+[[exemptions.dashmap]]
+version = "6.2.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.debug_unsafe]]
 version = "0.1.4"
 criteria = "safe-to-deploy"
+
+[[exemptions.defmt]]
+version = "0.3.101"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.defmt]]
 version = "1.2.0"
@@ -379,6 +499,11 @@ criteria = "safe-to-deploy"
 version = "0.28.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.downcast-rs]]
+version = "2.0.2"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.dpi]]
 version = "0.1.2"
 criteria = "safe-to-deploy"
@@ -394,6 +519,16 @@ criteria = "safe-to-deploy"
 [[exemptions.dyn-clone]]
 version = "1.0.20"
 criteria = "safe-to-deploy"
+
+[[exemptions.dyn-eq]]
+version = "0.1.3"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.dyn-hash]]
+version = "1.0.0"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.either]]
 version = "1.19.0"
@@ -415,6 +550,16 @@ criteria = "safe-to-deploy"
 version = "0.8.44"
 criteria = "safe-to-deploy"
 
+[[exemptions.enumflags2]]
+version = "0.7.12"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.enumflags2_derive]]
+version = "0.7.12"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.equivalent]]
 version = "1.0.3"
 criteria = "safe-to-deploy"
@@ -431,6 +576,11 @@ criteria = "safe-to-deploy"
 version = "0.1.10"
 criteria = "safe-to-deploy"
 
+[[exemptions.etherparse]]
+version = "0.19.0"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.fancy-regex]]
 version = "0.14.0"
 criteria = "safe-to-deploy"
@@ -442,6 +592,16 @@ criteria = "safe-to-deploy"
 [[exemptions.fastrand]]
 version = "2.5.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.fiat-crypto]]
+version = "0.2.9"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.fiat-crypto]]
+version = "0.3.0"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.field-offset]]
 version = "0.3.6"
@@ -455,9 +615,24 @@ criteria = "safe-to-deploy"
 version = "1.1.10"
 criteria = "safe-to-deploy"
 
+[[exemptions.flume]]
+version = "0.12.0"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.foreign-types-macros]]
 version = "0.2.4"
 criteria = "safe-to-deploy"
+
+[[exemptions.fs_extra]]
+version = "1.3.0"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.futures]]
+version = "0.3.34"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.futures-channel]]
 version = "0.3.34"
@@ -519,6 +694,11 @@ criteria = "safe-to-deploy"
 version = "0.14.7"
 criteria = "safe-to-deploy"
 
+[[exemptions.gethostname]]
+version = "1.1.0"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.getrandom]]
 version = "0.2.17"
 criteria = "safe-to-deploy"
@@ -567,9 +747,24 @@ criteria = "safe-to-deploy"
 version = "0.18.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.h2]]
+version = "0.4.20"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.half]]
 version = "2.7.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.hash32]]
+version = "0.3.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.hashbrown]]
+version = "0.14.5"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.hashbrown]]
 version = "0.17.1"
@@ -583,6 +778,11 @@ criteria = "safe-to-deploy"
 version = "0.12.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.heapless]]
+version = "0.9.3"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.hermit-abi]]
 version = "0.5.3"
 criteria = "safe-to-deploy"
@@ -591,9 +791,19 @@ criteria = "safe-to-deploy"
 version = "0.12.4"
 criteria = "safe-to-deploy"
 
+[[exemptions.hmac-sha1]]
+version = "0.2.2"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.hmac-sha256]]
 version = "1.1.15"
 criteria = "safe-to-deploy"
+
+[[exemptions.hostname-validator]]
+version = "1.1.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.html5ever]]
 version = "0.39.0"
@@ -759,6 +969,11 @@ criteria = "safe-to-deploy"
 version = "0.4.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.jobserver]]
+version = "0.1.35"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.js-sys]]
 version = "0.3.107"
 criteria = "safe-to-deploy"
@@ -770,6 +985,21 @@ criteria = "safe-to-deploy"
 [[exemptions.jsonptr]]
 version = "0.7.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.kameo]]
+version = "0.21.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.kameo_actors]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.kameo_macros]]
+version = "0.21.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.keyboard-types]]
 version = "0.8.3"
@@ -831,6 +1061,11 @@ criteria = "safe-to-deploy"
 version = "1.0.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.managed]]
+version = "0.8.0"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.markup5ever]]
 version = "0.39.0"
 criteria = "safe-to-deploy"
@@ -838,6 +1073,11 @@ criteria = "safe-to-deploy"
 [[exemptions.matrixmultiply]]
 version = "0.3.11"
 criteria = "safe-to-deploy"
+
+[[exemptions.md5]]
+version = "0.7.0"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.md5]]
 version = "0.8.1"
@@ -899,17 +1139,52 @@ criteria = "safe-to-deploy"
 version = "0.6.0+11769913"
 criteria = "safe-to-deploy"
 
+[[exemptions.netlink-packet-core]]
+version = "0.8.2"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.netlink-packet-route]]
+version = "0.30.0"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.netlink-proto]]
+version = "0.12.2"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.netlink-sys]]
+version = "0.8.8"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.new_debug_unreachable]]
 version = "1.0.6"
 criteria = "safe-to-deploy"
 
 [[exemptions.nix]]
+version = "0.30.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.nix]]
 version = "0.31.3"
 criteria = "safe-to-deploy"
+
+[[exemptions.nom]]
+version = "8.0.0"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.num-complex]]
 version = "0.4.6"
 criteria = "safe-to-deploy"
+
+[[exemptions.num-derive]]
+version = "0.4.2"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.num-integer]]
 version = "0.1.47"
@@ -967,6 +1242,11 @@ criteria = "safe-to-deploy"
 version = "0.3.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.object]]
+version = "0.39.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.once_cell]]
 version = "1.21.4"
 criteria = "safe-to-deploy"
@@ -974,6 +1254,11 @@ criteria = "safe-to-deploy"
 [[exemptions.once_cell_polyfill]]
 version = "1.70.2"
 criteria = "safe-to-deploy"
+
+[[exemptions.opaque-debug]]
+version = "0.3.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.openssl-probe]]
 version = "0.2.2"
@@ -1011,6 +1296,31 @@ criteria = "safe-to-deploy"
 version = "1.0.15"
 criteria = "safe-to-deploy"
 
+[[exemptions.pest]]
+version = "2.9.5"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.pest_derive]]
+version = "2.9.5"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.pest_generator]]
+version = "2.9.5"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.pest_meta]]
+version = "2.9.5"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.pest_stack_guard]]
+version = "1.0.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.phf]]
 version = "0.13.1"
 criteria = "safe-to-deploy"
@@ -1043,6 +1353,11 @@ criteria = "safe-to-deploy"
 version = "0.18.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.poly1305]]
+version = "0.8.0"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.portable-atomic]]
 version = "1.15.0"
 criteria = "safe-to-deploy"
@@ -1063,6 +1378,21 @@ criteria = "safe-to-deploy"
 version = "0.2.21"
 criteria = "safe-to-deploy"
 
+[[exemptions.precis-core]]
+version = "0.1.11"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.precis-profiles]]
+version = "0.1.13"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.precis-tools]]
+version = "0.1.10"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.proc-macro-crate]]
 version = "1.3.1"
 criteria = "safe-to-deploy"
@@ -1079,9 +1409,19 @@ criteria = "safe-to-deploy"
 version = "1.0.107"
 criteria = "safe-to-deploy"
 
+[[exemptions.psm]]
+version = "0.1.32"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.pulldown-cmark]]
 version = "0.13.6"
 criteria = "safe-to-deploy"
+
+[[exemptions.qrcode]]
+version = "0.14.1"
+criteria = "safe-to-deploy"
+notes = "S130: draws the tailnet sign-in link as a QR code, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.quick-xml]]
 version = "0.41.0"
@@ -1090,6 +1430,11 @@ criteria = "safe-to-deploy"
 [[exemptions.quick-xml]]
 version = "0.42.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.quoted-string-parser]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.r-efi]]
 version = "5.3.0"
@@ -1147,6 +1492,11 @@ criteria = "safe-to-deploy"
 version = "0.4.18"
 criteria = "safe-to-deploy"
 
+[[exemptions.regex-lite]]
+version = "0.1.9"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.regex-syntax]]
 version = "0.8.11"
 criteria = "safe-to-deploy"
@@ -1174,6 +1524,11 @@ criteria = "safe-to-deploy"
 [[exemptions.rsqlite-vfs]]
 version = "0.2.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.rtnetlink]]
+version = "0.21.0"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.rusqlite]]
 version = "0.41.1"
@@ -1218,6 +1573,11 @@ criteria = "safe-to-deploy"
 [[exemptions.ryu]]
 version = "1.0.23"
 criteria = "safe-to-deploy"
+
+[[exemptions.salsa20]]
+version = "0.10.2"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.same-file]]
 version = "1.0.6"
@@ -1315,6 +1675,11 @@ criteria = "safe-to-deploy"
 version = "0.4.3"
 criteria = "safe-to-deploy"
 
+[[exemptions.sha1]]
+version = "0.10.7"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.simd-adler32]]
 version = "0.3.10"
 criteria = "safe-to-deploy"
@@ -1331,9 +1696,24 @@ criteria = "safe-to-deploy"
 version = "0.4.12"
 criteria = "safe-to-deploy"
 
+[[exemptions.smallbox]]
+version = "0.8.9"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.smallvec]]
 version = "1.16.4"
 criteria = "safe-to-deploy"
+
+[[exemptions.smol_str]]
+version = "0.3.7"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.smoltcp]]
+version = "0.13.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.socket2]]
 version = "0.6.5"
@@ -1371,6 +1751,11 @@ criteria = "safe-to-deploy"
 version = "0.0.13"
 criteria = "safe-to-deploy"
 
+[[exemptions.spin]]
+version = "0.9.9"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.spm_precompiled]]
 version = "0.1.4"
 criteria = "safe-to-deploy"
@@ -1391,6 +1776,11 @@ criteria = "safe-to-deploy"
 version = "1.2.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.stacker]]
+version = "0.1.25"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.static_vcruntime]]
 version = "3.0.0"
 criteria = "safe-to-deploy"
@@ -1402,6 +1792,11 @@ criteria = "safe-to-deploy"
 [[exemptions.string_cache_codegen]]
 version = "0.6.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.stun-rs]]
+version = "0.1.11"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.swift-rs]]
 version = "1.0.9"
@@ -1426,6 +1821,11 @@ criteria = "safe-to-deploy"
 [[exemptions.system-deps]]
 version = "6.2.2"
 criteria = "safe-to-deploy"
+
+[[exemptions.tailscale]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.tao]]
 version = "0.37.2"
@@ -1543,6 +1943,11 @@ criteria = "safe-to-deploy"
 version = "0.26.6"
 criteria = "safe-to-deploy"
 
+[[exemptions.tokio-stream]]
+version = "0.1.19"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.tokio-util]]
 version = "0.7.20"
 criteria = "safe-to-deploy"
@@ -1615,6 +2020,181 @@ criteria = "safe-to-deploy"
 version = "0.25.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.ts_array256]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_bart]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_bart_packetfilter]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_bitset]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_capabilityversion]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_control]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_control_noise]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_control_serde]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_dataplane]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_derp]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_disco_protocol]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_dynbitset]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_future_util]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_hexdump]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_http_util]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_keys]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_netcheck]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_netmon]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_netstack_smoltcp]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_netstack_smoltcp_core]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_netstack_smoltcp_socket]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_nodecapability]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_noise]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_overlay_router]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_packet]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_packetfilter]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_packetfilter_serde]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_packetfilter_state]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_peercapability]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_runtime]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_time]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_tls_util]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_transport]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_tunnel]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ts_underlay_router]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
 [[exemptions.typed-path]]
 version = "0.13.0"
 criteria = "safe-to-deploy"
@@ -1626,6 +2206,16 @@ criteria = "safe-to-deploy"
 [[exemptions.typenum]]
 version = "1.20.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.ucd-parse]]
+version = "0.1.13"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
+
+[[exemptions.ucd-trie]]
+version = "0.1.7"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.unicase]]
 version = "2.10.0"
@@ -1646,6 +2236,11 @@ criteria = "safe-to-deploy"
 [[exemptions.unicode_categories]]
 version = "0.1.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.universal-hash]]
+version = "0.5.1"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.ureq]]
 version = "3.5.1"
@@ -1922,6 +2517,11 @@ criteria = "safe-to-deploy"
 [[exemptions.x11-dl]]
 version = "2.21.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.x25519-dalek]]
+version = "3.0.0"
+criteria = "safe-to-deploy"
+notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.yoke]]
 version = "0.8.4"

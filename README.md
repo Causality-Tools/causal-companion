@@ -80,6 +80,11 @@ the keychain; choose **Always Allow**.
    - A host on your private network (a home or office network, or a tailnet) may use plain HTTP.
    - A host on your tailnet can be added by its name and port, such as `spark-1:31434`, while the Tailscale app
      runs on this computer; the app keeps the name and looks it up again on every connection.
+   - A build made with the `tailnet` feature (off by default; Tailscale's Rust library is a preview) can join
+     your tailnet itself, with no Tailscale app on this computer: **Tailscale in the app** in the Model hosts
+     tab, or `cargo run -q -p cc-cli --features tailnet -- tailnet join`. You sign in by a link or its QR code on
+     a device already signed in, or paste an auth key. A saved host whose name this computer does not find is
+     then reached through the app's own connection.
    - For a host anywhere else, the window asks you to say yes to plain HTTP first.
 3. **Make a project.** Choose **New project** in the left rail. Give it a name, type the folder's full path, and
    choose **Make the project**. There is no folder dialog yet.

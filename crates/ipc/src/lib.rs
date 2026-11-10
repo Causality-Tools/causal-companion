@@ -618,6 +618,39 @@ pub struct HostStateView {
     pub stop_all_why_not: Option<String>,
 }
 
+/// The app's own connection to a tailnet (S130), as the Model hosts tab shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TailnetView {
+    /// Whether this build can join a tailnet itself. Where it cannot, the tab shows nothing of it.
+    pub available: bool,
+    /// Whether the app has joined a tailnet and not left it.
+    pub joined: bool,
+    /// `off`, `signing-in`, `on` or `unreachable`.
+    pub state: String,
+    /// The state in plain words: "On, as causal-companion at 100.64.0.1."
+    pub words: String,
+    /// On: the app's name on the tailnet and its address there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub address: Option<String>,
+    /// Signing in: the link to open on a device already signed in to Tailscale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub link: Option<String>,
+    /// The link as a QR code: its rows from the top, `#` a dark module and `.` a light one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub code: Option<Vec<String>>,
+    /// What the act just asked for did, when it has more to say than the state: leaving.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub said: Option<String>,
+}
+
 /// One model on a host, with its measured abilities in words.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

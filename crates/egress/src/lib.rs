@@ -12,6 +12,10 @@
 //!    the scheme, host and port the call was sent to it carries no credential header: a host's API key
 //!    or a search engine's goes only where the caller sent it.
 //!
+//! A model host whose name this computer's own lookup does not find is reached through the app's own
+//! tailnet connection ([`tailnet`], S130), when the app has joined one: the same five steps, the log
+//! entry saying which way the call went.
+//!
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Security/Sensitivity-and-Egress.md.
 
 mod error;
@@ -19,6 +23,9 @@ mod error;
 mod gateway_tests;
 pub mod guard;
 mod log;
+pub mod tailnet;
+#[cfg(test)]
+mod tailnet_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 
@@ -28,11 +35,13 @@ pub use log::{
     BreakKind, Decision, GENESIS, JsonlFileSink, LogBreak, LogEntry, LogHistory, LogSink,
     MemorySink, OutboundLog, verify_chain, verify_chain_keyed,
 };
+pub use tailnet::{Tailnet, TailnetError, TailnetState, TailnetView};
 
 use futures_util::{Stream, StreamExt};
 use guard::Admission;
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::future::Future;
 use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -87,6 +96,9 @@ pub enum Purpose {
     PageRead,
     Download,
     UpdateCheck,
+    /// The app's own tailnet connection starting, signing in or stopping ([`tailnet`]): entries in
+    /// the log, never a call through the gateway.
+    Tailnet,
 }
 
 impl Purpose {
@@ -95,7 +107,7 @@ impl Purpose {
     pub fn timeout(self) -> Duration {
         Duration::from_secs(match self {
             Purpose::ModelCall => 600,
-            Purpose::Search | Purpose::UpdateCheck => 30,
+            Purpose::Search | Purpose::UpdateCheck | Purpose::Tailnet => 30,
             Purpose::PageRead => 60,
             Purpose::Download => 3600,
         })
@@ -109,6 +121,7 @@ impl Purpose {
             Purpose::PageRead => "reading a web page",
             Purpose::Download => "a download",
             Purpose::UpdateCheck => "the update check",
+            Purpose::Tailnet => "the app's own Tailscale connection",
         }
     }
 }
@@ -368,11 +381,71 @@ impl Stream for StreamingResponse {
     }
 }
 
+/// A response as the gateway reads it, whichever way the call went out.
+struct Answer {
+    status: u16,
+    headers: Vec<(String, String)>,
+    /// The body's length, where the host said it.
+    length: Option<u64>,
+    body: ByteStream,
+}
+
+impl Answer {
+    fn of(host: &HostPort, resp: reqwest::Response) -> Self {
+        let status = resp.status().as_u16();
+        let headers = headers_of(resp.headers());
+        let length = resp.content_length();
+        let host_words = host.to_string();
+        let body = resp
+            .bytes_stream()
+            .map(move |r| r.map_err(|e| transfer(&host_words, &e)));
+        Self {
+            status,
+            headers,
+            length,
+            body: Box::pin(body),
+        }
+    }
+
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// The way a call goes out.
+#[derive(Debug)]
+enum Route {
+    /// This computer's own network.
+    Direct,
+    /// The app's own tailnet connection, to a peer it found by the host's name.
+    Tailnet(tailnet::Via),
+}
+
+/// What every call says it is.
+const USER_AGENT: &str = concat!("causal-companion/", env!("CARGO_PKG_VERSION"));
+
+/// Waits for `what` within `limit`, and no later than `deadline`; nothing when neither let it end.
+async fn within<T>(
+    limit: Duration,
+    deadline: Option<tokio::time::Instant>,
+    what: impl Future<Output = T>,
+) -> Option<T> {
+    let until = tokio::time::Instant::now() + limit;
+    let until = deadline.map_or(until, |d| d.min(until));
+    tokio::time::timeout_at(until, what).await.ok()
+}
+
 struct Inner {
     cfg: Arc<RwLock<Settings>>,
     log: OutboundLog,
     client: reqwest::Client,
     body_limit: AtomicU64,
+    /// The app's own tailnet connection, when the composition root gave one; shared with every
+    /// gateway over the same settings.
+    tailnet: Arc<RwLock<Option<Tailnet>>>,
 }
 
 /// The HTTP client every call goes out on, its lookups checked by the guard against `cfg`.
@@ -384,7 +457,7 @@ fn client_for(cfg: &Arc<RwLock<Settings>>) -> Result<reqwest::Client, EgressErro
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(READ_TIMEOUT)
         .pool_idle_timeout(POOL_IDLE)
-        .user_agent(concat!("causal-companion/", env!("CARGO_PKG_VERSION")))
+        .user_agent(USER_AGENT)
         .build()
         .map_err(|e| EgressError::Setup {
             detail: e.to_string(),
@@ -412,6 +485,7 @@ impl Gateway {
                 log,
                 client,
                 body_limit: AtomicU64::new(DEFAULT_BODY_LIMIT),
+                tailnet: Arc::default(),
             }),
         })
     }
@@ -426,6 +500,7 @@ impl Gateway {
                 log: self.inner.log.clone(),
                 client: client_for(&self.inner.cfg)?,
                 body_limit: AtomicU64::new(self.inner.body_limit.load(Ordering::Relaxed)),
+                tailnet: self.inner.tailnet.clone(),
             }),
         })
     }
@@ -439,10 +514,52 @@ impl Gateway {
         self.inner.cfg.read().map(|c| c.clone()).unwrap_or_default()
     }
 
+    /// Sets the egress mode. Offline stops the app's own tailnet connection, which never runs there.
     pub fn set_mode(&self, mode: Mode) {
         if let Ok(mut c) = self.inner.cfg.write() {
             c.cfg.mode = mode;
         }
+        if mode == Mode::Offline
+            && let Some(tailnet) = self.tailnet()
+        {
+            tailnet.stop_soon();
+        }
+    }
+
+    /// Gives the gateway the app's own tailnet connection (S130), not yet started: `library` is what
+    /// this build has ([`tailnet::library`]), `keys` where a node's keys are kept. A model host this
+    /// computer's own lookup does not find is then reached through it, once the app has joined.
+    pub fn attach_tailnet(
+        &self,
+        library: Option<Arc<dyn tailnet::Library>>,
+        keys: Arc<dyn tailnet::KeyStore>,
+    ) -> Tailnet {
+        self.attach_tailnet_with(library, keys, tailnet::Limits::default())
+    }
+
+    /// [`Gateway::attach_tailnet`] with time limits of the caller's own, for tests.
+    pub fn attach_tailnet_with(
+        &self,
+        library: Option<Arc<dyn tailnet::Library>>,
+        keys: Arc<dyn tailnet::KeyStore>,
+        limits: tailnet::Limits,
+    ) -> Tailnet {
+        let tailnet = Tailnet::new(
+            library,
+            keys,
+            self.inner.cfg.clone(),
+            self.inner.log.clone(),
+            limits,
+        );
+        if let Ok(mut slot) = self.inner.tailnet.write() {
+            *slot = Some(tailnet.clone());
+        }
+        tailnet
+    }
+
+    /// The app's own tailnet connection, when the gateway was given one.
+    pub fn tailnet(&self) -> Option<Tailnet> {
+        self.inner.tailnet.read().ok().and_then(|t| t.clone())
     }
 
     /// Allows a model host by its exact host and port.
@@ -485,44 +602,37 @@ impl Gateway {
 
     /// Makes a call and reads the whole response, within [`Purpose::timeout`] and the body limit.
     pub async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, EgressError> {
-        let (host, mut resp) = self.execute(&req, false).await?;
-        let status = resp.status().as_u16();
-        let headers = headers_of(&resp);
+        let (host, mut answer) = self.execute(&req, false).await?;
         let limit = self.inner.body_limit.load(Ordering::Relaxed);
         let too_large = || EgressError::TooLarge {
             host: host.to_string(),
             limit_mb: limit.div_ceil(1024 * 1024),
         };
-        if resp.content_length().is_some_and(|n| n > limit) {
+        if answer.length.is_some_and(|n| n > limit) {
             return Err(too_large());
         }
         let mut body = Vec::new();
-        while let Some(chunk) = resp.chunk().await.map_err(|e| transfer(&host, &e))? {
+        while let Some(chunk) = answer.body.next().await {
+            let chunk = chunk?;
             if (body.len() + chunk.len()) as u64 > limit {
                 return Err(too_large());
             }
             body.extend_from_slice(&chunk);
         }
         Ok(OutboundResponse {
-            status,
-            headers,
+            status: answer.status,
+            headers: answer.headers,
             body: Bytes::from(body),
         })
     }
 
     /// Makes a call and streams the response body.
     pub async fn stream(&self, req: OutboundRequest) -> Result<StreamingResponse, EgressError> {
-        let (host, resp) = self.execute(&req, true).await?;
-        let status = resp.status().as_u16();
-        let headers = headers_of(&resp);
-        let host_words = host.to_string();
-        let body = resp
-            .bytes_stream()
-            .map(move |r| r.map_err(|e| transfer(&host_words, &e)));
+        let (_, answer) = self.execute(&req, true).await?;
         Ok(StreamingResponse {
-            status,
-            headers,
-            body: Box::pin(body),
+            status: answer.status,
+            headers: answer.headers,
+            body: answer.body,
         })
     }
 
@@ -531,7 +641,7 @@ impl Gateway {
         &self,
         req: &OutboundRequest,
         streaming: bool,
-    ) -> Result<(HostPort, reqwest::Response), EgressError> {
+    ) -> Result<(HostPort, Answer), EgressError> {
         let mut url = parse_url(&req.url)?;
         // A credential header goes to the scheme, host and port the call was sent to and no other: once
         // a redirect leaves them it is left off, and stays off even if a later hop comes back.
@@ -541,17 +651,21 @@ impl Gateway {
         loop {
             let target = HostPort::of(&url)?;
             credentials = credentials && url.origin() == sent_to;
-            self.admit_and_log(req, &target).await?;
-            let resp = self
-                .perform(req, &url, &target, streaming, credentials)
-                .await?;
-            let follows =
-                resp.status().is_redirection() && matches!(req.method, Method::Get | Method::Head);
-            let location = resp
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_string);
+            let resp = match self.admit_and_log(req, &target).await? {
+                Route::Direct => {
+                    let resp = self
+                        .perform(req, &url, &target, streaming, credentials)
+                        .await?;
+                    Answer::of(&target, resp)
+                }
+                Route::Tailnet(via) => {
+                    self.perform_through(&via, req, &url, &target, streaming, credentials)
+                        .await?
+                }
+            };
+            let follows = (300..400).contains(&resp.status)
+                && matches!(req.method, Method::Get | Method::Head);
+            let location = resp.header("location").map(str::to_string);
             match location {
                 Some(loc) if follows => {
                     hops += 1;
@@ -574,17 +688,41 @@ impl Gateway {
         }
     }
 
+    /// The way a model call goes out to a configured host. This computer's own lookup comes first:
+    /// where it finds the host's name (the Tailscale app's MagicDNS here, or the network's), that
+    /// way is used. A name it answers has no address is asked of the app's own tailnet connection,
+    /// when the app has joined one.
+    async fn route(&self, target: &HostPort) -> Route {
+        let Some(tailnet) = self.tailnet() else {
+            return Route::Direct;
+        };
+        if !tailnet.joined() || target.ip().is_some() || target.is_loopback() {
+            return Route::Direct;
+        }
+        if !guard::no_such_name(target).await {
+            return Route::Direct;
+        }
+        match tailnet.via(&target.host, target.port).await {
+            Some(via) => Route::Tailnet(via),
+            None => Route::Direct,
+        }
+    }
+
     async fn admit_and_log(
         &self,
         req: &OutboundRequest,
         target: &HostPort,
-    ) -> Result<(), EgressError> {
+    ) -> Result<Route, EgressError> {
         let Settings { cfg, search_hosts } = self.settings();
         let decided = match guard::admit_among(&cfg, &search_hosts, req.purpose, target) {
             Ok(Admission::NeedsPublic) => guard::check_public(target)
                 .await
                 .map(|_| Admission::NeedsPublic),
             other => other,
+        };
+        let route = match &decided {
+            Ok(Admission::ModelHost) => self.route(target).await,
+            _ => Route::Direct,
         };
         let draft = |decision, reason: String| log::Draft {
             project: req.project.clone(),
@@ -597,10 +735,14 @@ impl Gateway {
         };
         match decided {
             Ok(admission) => {
+                let reason = match &route {
+                    Route::Direct => admission.reason(),
+                    Route::Tailnet(_) => tailnet::THROUGH,
+                };
                 self.inner
                     .log
-                    .record(draft(Decision::Allowed, admission.reason().into()))?;
-                Ok(())
+                    .record(draft(Decision::Allowed, reason.into()))?;
+                Ok(route)
             }
             Err(refusal) => {
                 // A refusal that cannot be logged is reported as the log failure: the person
@@ -630,12 +772,7 @@ impl Gateway {
             .iter()
             .filter(|(k, _)| credentials || !is_secret_header(k))
         {
-            let mut value =
-                reqwest::header::HeaderValue::from_str(v).map_err(|_| EgressError::Setup {
-                    detail: format!("the `{k}` header holds a character a header cannot"),
-                })?;
-            value.set_sensitive(is_secret_header(k));
-            builder = builder.header(k.as_str(), value);
+            builder = builder.header(k.as_str(), header_value(k, v)?);
         }
         if !req.body.is_empty() {
             builder = builder.body(req.body.clone());
@@ -661,6 +798,134 @@ impl Gateway {
     }
 }
 
+impl Gateway {
+    /// Makes a call through the app's own tailnet connection: HTTP over the connection's stream to
+    /// the peer, under the app's own time limits, which the library's streams lack. Opening the
+    /// stream has the connection's limit, each read its read limit, and a call that is not streamed
+    /// its purpose's limit for the whole of it, as on the other way out.
+    async fn perform_through(
+        &self,
+        via: &tailnet::Via,
+        req: &OutboundRequest,
+        url: &url::Url,
+        target: &HostPort,
+        streaming: bool,
+        credentials: bool,
+    ) -> Result<Answer, EgressError> {
+        use http_body_util::BodyExt;
+        let host = target.to_string();
+        let Some(tailnet) = self.tailnet() else {
+            return Err(EgressError::Setup {
+                detail: "the app's own Tailscale connection is gone".into(),
+            });
+        };
+        let limits = tailnet.limits();
+        let deadline = (!(streaming && req.purpose == Purpose::ModelCall))
+            .then(|| tokio::time::Instant::now() + req.purpose.timeout());
+        let timed_out = || EgressError::TimedOut { host: host.clone() };
+        let io = tailnet.open(via).await.map_err(|(late, detail)| {
+            if late {
+                timed_out()
+            } else {
+                EgressError::Unreachable {
+                    host: host.clone(),
+                    detail,
+                }
+            }
+        })?;
+        let (mut sender, connection) =
+            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(io))
+                .await
+                .map_err(|e| EgressError::Unreachable {
+                    host: host.clone(),
+                    detail: chain(&e),
+                })?;
+        // The stream was opened on the connection's own thread, and is driven there.
+        tailnet.spawn(async move {
+            let _ = connection.await;
+        });
+        let mut path = url.path().to_string();
+        if let Some(query) = url.query() {
+            path.push('?');
+            path.push_str(query);
+        }
+        let mut builder = hyper::Request::builder()
+            .method(req.method.to_reqwest())
+            .uri(path)
+            .header("host", host.as_str())
+            .header("user-agent", USER_AGENT)
+            .header("accept", "*/*");
+        for (k, v) in req
+            .headers
+            .iter()
+            .filter(|(k, _)| credentials || !is_secret_header(k))
+        {
+            builder = builder.header(k.as_str(), header_value(k, v)?);
+        }
+        let request = builder
+            .body(http_body_util::Full::new(Bytes::from(req.body.clone())))
+            .map_err(|e| EgressError::Setup {
+                detail: e.to_string(),
+            })?;
+        let transfer = |e: &hyper::Error| EgressError::Transfer {
+            host: host.clone(),
+            detail: chain(e),
+        };
+        let head = within(limits.read, deadline, sender.send_request(request))
+            .await
+            .ok_or_else(timed_out)?
+            .map_err(|e| transfer(&e))?;
+        let (parts, body) = head.into_parts();
+        let length = parts
+            .headers
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse().ok());
+        let host_words = host.clone();
+        // The sender is kept until the body ends: the stream closes with it.
+        let body = futures_util::stream::unfold(Some((body, sender)), move |state| {
+            let host = host_words.clone();
+            async move {
+                let (mut body, sender) = state?;
+                loop {
+                    match within(limits.read, deadline, body.frame()).await {
+                        None => return Some((Err(EgressError::TimedOut { host }), None)),
+                        Some(None) => return None,
+                        Some(Some(Err(e))) => {
+                            let broke = EgressError::Transfer {
+                                host,
+                                detail: chain(&e),
+                            };
+                            return Some((Err(broke), None));
+                        }
+                        Some(Some(Ok(frame))) => {
+                            if let Ok(data) = frame.into_data() {
+                                return Some((Ok(data), Some((body, sender))));
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        Ok(Answer {
+            status: parts.status.as_u16(),
+            headers: headers_of(&parts.headers),
+            length,
+            body: Box::pin(body),
+        })
+    }
+}
+
+/// A header's value as it goes on the wire, a credential marked so it is never printed.
+fn header_value(name: &str, value: &str) -> Result<reqwest::header::HeaderValue, EgressError> {
+    let mut value =
+        reqwest::header::HeaderValue::from_str(value).map_err(|_| EgressError::Setup {
+            detail: format!("the `{name}` header holds a character a header cannot"),
+        })?;
+    value.set_sensitive(is_secret_header(name));
+    Ok(value)
+}
+
 impl EgressError {
     fn entry_problem(&self) -> &'static str {
         use cc_catalogue::Catalogued;
@@ -668,8 +933,8 @@ impl EgressError {
     }
 }
 
-fn headers_of(resp: &reqwest::Response) -> Vec<(String, String)> {
-    resp.headers()
+fn headers_of(headers: &reqwest::header::HeaderMap) -> Vec<(String, String)> {
+    headers
         .iter()
         .map(|(k, v)| {
             (

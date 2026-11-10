@@ -77,6 +77,7 @@ fn harness_given(args: &[&str], kc: &dyn Keychain, data: Option<&TempDir>, secre
         default_data_dir: data.map(|t| t.0.clone()),
         read_secret: &read,
         parse_in_worker: false,
+        tailnet: None,
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let argv = std::iter::once("harness").chain(args.iter().copied());
@@ -4592,4 +4593,178 @@ fn a_map_whose_files_were_read_outside_the_sandbox_says_so_after_what_it_mapped(
     });
     assert_eq!(lines.len(), 1);
     assert!(!matches!(lines[0], Line::ReadUnconfined { .. }));
+}
+
+// ---- S130 the app's own tailnet connection: `harness tailnet status|join|leave` ----
+
+use cc_egress::testing::StandInTailnet;
+
+/// What the command writes, kept, with the person signing in on another device once the link has
+/// been printed.
+struct SignsInOnSeeingTheLink {
+    lib: StandInTailnet,
+    seen: Vec<u8>,
+}
+
+impl std::io::Write for SignsInOnSeeingTheLink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.seen.extend_from_slice(buf);
+        if String::from_utf8_lossy(&self.seen).contains(StandInTailnet::LINK) {
+            self.lib.approve();
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// [`harness_given`] over the stand-in tailnet library.
+fn harness_on_a_tailnet(
+    args: &[&str],
+    kc: &dyn Keychain,
+    data: &TempDir,
+    lib: &StandInTailnet,
+    secret: &str,
+) -> Ran {
+    let secret = secret.to_string();
+    let read = move || Ok(secret.clone());
+    let env = Env {
+        keychain: kc,
+        default_data_dir: Some(data.0.clone()),
+        read_secret: &read,
+        parse_in_worker: false,
+        tailnet: Some(TailnetEnv {
+            library: std::sync::Arc::new(lib.clone()),
+            look_every: std::time::Duration::from_millis(10),
+        }),
+    };
+    let mut out = SignsInOnSeeingTheLink {
+        lib: lib.clone(),
+        seen: Vec::new(),
+    };
+    let mut err = Vec::new();
+    let argv = std::iter::once("harness").chain(args.iter().copied());
+    let code = run(argv, &env, &mut out, &mut err);
+    Ran {
+        code,
+        out: String::from_utf8(out.seen).expect("utf-8"),
+        err: String::from_utf8(err).expect("utf-8"),
+    }
+}
+
+#[test]
+fn tailnet_join_prints_the_link_and_its_code_waits_for_the_sign_in_and_status_says_on() {
+    let (t, kc, _) = fixture("tailnet-join");
+    let lib = StandInTailnet::new();
+    let r = harness_on_a_tailnet(&["tailnet", "status"], &kc, &t, &lib, "");
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        "Not joined. Hosts on a tailnet are reached through the Tailscale app on this computer, while it runs.\n"
+    );
+
+    let r = harness_on_a_tailnet(&["tailnet", "join"], &kc, &t, &lib, "");
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(
+        r.out.starts_with(
+            "Signing in: open the link, or scan the code, on a device already signed in to Tailscale. \
+             The app never asks for your password.\n\n  https://login.tailnet.example/a/1a2b3c4d\n\n"
+        ),
+        "{}",
+        r.out
+    );
+    // The code, two rows of modules to a line inside its clear margin: 21 modules and 4 each side.
+    let code: Vec<&str> = r.out.lines().filter(|l| l.contains('█')).collect();
+    assert_eq!(code.len(), 15, "{}", r.out);
+    assert!(
+        code.iter().all(|l| l.chars().count() == 2 + 29),
+        "{}",
+        r.out
+    );
+    assert!(code[0].trim().chars().all(|c| c == '█'), "the clear margin");
+    assert!(
+        r.out
+            .trim_end()
+            .ends_with("On, as causal-companion at 100.64.0.1."),
+        "{}",
+        r.out
+    );
+    assert_eq!(lib.starts().len(), 1);
+    assert_eq!(lib.starts()[0].1, None);
+
+    // Another run goes on from the kept keys: on again, nobody signing in.
+    let r = harness_on_a_tailnet(&["tailnet", "status", "--json"], &kc, &t, &lib, "");
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let lines = json_lines(&r.out);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["kind"], "tailnet");
+    assert_eq!(lines[0]["state"], "on");
+    assert_eq!(lines[0]["available"], true);
+    assert_eq!(lines[0]["joined"], true);
+    assert_eq!(lines[0]["name"], "causal-companion");
+    assert_eq!(lines[0]["address"], "100.64.0.1");
+    assert_eq!(lines[0]["words"], "On, as causal-companion at 100.64.0.1.");
+    assert_eq!(lib.starts()[1], (lib.starts()[0].0.clone(), None));
+
+    let r = harness_on_a_tailnet(&["tailnet", "leave"], &kc, &t, &lib, "");
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        "Left the tailnet: the app's own connection is stopped and its keys are deleted. This computer \
+         stays in your tailnet's list of machines until you remove it there.\n"
+    );
+    let r = harness_on_a_tailnet(&["tailnet", "status"], &kc, &t, &lib, "");
+    assert!(r.out.starts_with("Not joined."), "{}", r.out);
+    assert_eq!(lib.starts().len(), 2, "nothing starts once left");
+}
+
+#[test]
+fn tailnet_join_takes_an_auth_key_from_standard_input_and_never_prints_or_keeps_it() {
+    let (t, kc, _) = fixture("tailnet-key");
+    let lib = StandInTailnet::new();
+    let r = harness_on_a_tailnet(
+        &["tailnet", "join", "--auth-key-stdin"],
+        &kc,
+        &t,
+        &lib,
+        "tskey-auth-invented-0001\n",
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(r.out, "On, as causal-companion at 100.64.0.1.\n");
+    assert!(!r.out.contains("tskey") && !r.err.contains("tskey"));
+    assert_eq!(
+        lib.starts()[0].1.as_deref(),
+        Some("tskey-auth-invented-0001"),
+        "the key as pasted, without its line end"
+    );
+    // The next run starts on the kept keys with no auth key: it was used once.
+    let r = harness_on_a_tailnet(&["tailnet", "status"], &kc, &t, &lib, "");
+    assert_eq!(r.out, "On, as causal-companion at 100.64.0.1.\n");
+    assert_eq!(lib.starts()[1].1, None);
+}
+
+#[test]
+fn a_build_without_the_feature_says_it_cannot_join_a_tailnet_itself() {
+    // A build with the feature has the real library, which a test never starts.
+    if cfg!(feature = "tailnet") {
+        return;
+    }
+    let (t, kc, _) = fixture("tailnet-none");
+    let r = harness(&["tailnet", "status"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        "This build of the app cannot join a tailnet itself. Hosts on a tailnet are reached through the \
+         Tailscale app on this computer.\n"
+    );
+    let r = harness(&["tailnet", "join"], &kc, Some(&t));
+    assert_ne!(r.code, EXIT_OK);
+    assert!(
+        r.err
+            .contains("This build of the app cannot join a tailnet itself."),
+        "{}",
+        r.err
+    );
 }

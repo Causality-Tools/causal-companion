@@ -1036,6 +1036,34 @@ async fn host_states(
     commands::host_states(&core).await
 }
 
+/// The app's own tailnet connection now (S130): off, signing in with its link and code, on with its
+/// name and address, or unreachable.
+#[tauri::command]
+#[specta::specta]
+async fn tailnet_status(
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::TailnetView, Failure> {
+    commands::tailnet_status(&core).await
+}
+
+/// Joins a tailnet from the app: a link and its QR code to sign in on another device, or an auth key
+/// pasted, used once and kept nowhere.
+#[tauri::command]
+#[specta::specta]
+async fn join_tailnet(
+    auth_key: Option<String>,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::TailnetView, Failure> {
+    commands::join_tailnet(&core, auth_key).await
+}
+
+/// Leaves the tailnet: stops the app's own connection and deletes its keys.
+#[tauri::command]
+#[specta::specta]
+async fn leave_tailnet(core: tauri::State<'_, core::Core>) -> Result<cc_ipc::TailnetView, Failure> {
+    commands::leave_tailnet(&core).await
+}
+
 /// Stops everything a host runs, where its server can, and says how many requests were running.
 #[tauri::command]
 #[specta::specta]
@@ -1452,6 +1480,9 @@ pub fn ipc() -> Builder<tauri::Wry> {
             remeasure_host,
             host_states,
             stop_all_on_host,
+            tailnet_status,
+            join_tailnet,
+            leave_tailnet,
             set_host_trust,
             set_host_key,
             search_engines,

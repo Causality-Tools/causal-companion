@@ -211,6 +211,15 @@ button { font: inherit; color: inherit; }
 .host-busy.failed { color: var(--fail); }
 .host-models li { padding-left: 10px; }
 .host-add { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; }
+.tailnet { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; }
+.tailnet h3 { font-size: 13px; margin: 0; }
+.tailnet p { margin: 0; }
+.tailnet-state.failed { color: var(--fail); }
+.tailnet-sign-in { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.tailnet-code { width: 168px; height: 168px; border-radius: 4px; }
+.tailnet-link { user-select: all; overflow-wrap: anywhere; font-family: ui-monospace, monospace; font-size: 12px; }
+.tailnet form { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.tailnet form label { display: flex; flex-direction: column; gap: 3px; color: var(--muted); }
 .host-add label { display: flex; flex-direction: column; gap: 3px; color: var(--muted); }
 .host-add .plain-yes { flex-direction: row; align-items: flex-start; gap: 6px; color: var(--text); }
 

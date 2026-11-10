@@ -13,6 +13,9 @@ workspace = true
 [features]
 # `testing::StubServer`: a local HTTP server with canned responses and a scripted Ollama chat.
 test-support = []
+# The app's own Tailscale connection through tailscale-rs, a preview (S130, ADR 0068), and the QR code its
+# sign-in link is shown as. Off by default: without it the app has no connection of its own to start.
+tailnet = ["dep:tailscale", "dep:qrcode"]
 
 [dependencies]
 cc-catalogue = { path = "../catalogue" }
@@ -27,6 +30,13 @@ url.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 tokio = { workspace = true, features = ["rt", "net", "io-util", "sync", "time"] }
+# A call through the app's own tailnet connection is HTTP over the connection's stream, which reqwest
+# cannot take: hyper's client on it, the versions reqwest already brings.
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util = "0.1"
+tailscale = { version = "0.6", default-features = false, optional = true }
+qrcode = { version = "0.14", default-features = false, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "sync", "time"] }

@@ -417,6 +417,20 @@ fn a_setting_is_kept_until_it_is_changed() {
     );
 }
 
+/// S130: a setting removed is gone from the person's file, for this connection and the next.
+#[test]
+fn a_setting_removed_is_gone() {
+    let (_t, dir, key, salt) = fixture("setting-removed");
+    let person = PersonStore::open(&dir, &key, &salt).expect("person");
+    person.set_setting("node.keys", "kept").expect("write");
+    assert!(person.remove_setting("node.keys").expect("remove"));
+    assert_eq!(person.setting("node.keys").expect("read"), None);
+    assert!(!person.remove_setting("node.keys").expect("remove again"));
+    drop(person);
+    let again = PersonStore::open(&dir, &key, &salt).expect("reopen");
+    assert_eq!(again.setting("node.keys").expect("read"), None);
+}
+
 #[test]
 fn a_project_is_shared_unless_marked_private_and_older_projects_become_shared() {
     let (_t, dir, key, salt) = fixture("sharing");

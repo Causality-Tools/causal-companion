@@ -44,6 +44,15 @@ pub(crate) fn name_not_found(e: &std::io::Error) -> bool {
     .any(|w| words.contains(w))
 }
 
+/// Whether this computer's own lookup answers that a name has no address ([`name_not_found`]): a
+/// lookup that could not be made just now is not that answer.
+pub(crate) async fn no_such_name(target: &HostPort) -> bool {
+    match tokio::net::lookup_host((target.host.as_str(), target.port)).await {
+        Ok(mut addrs) => addrs.next().is_none(),
+        Err(e) => name_not_found(&e),
+    }
+}
+
 /// What the mode check found: whether the target is a configured model host, a configured search host
 /// reached to search, or must be public.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +102,11 @@ pub fn admit(
         host: target.to_string(),
     };
     match (cfg.mode, purpose) {
+        // The app's own tailnet connection is no call through the gateway: it logs its own start,
+        // sign-in and stop.
+        (_, Purpose::Tailnet) => Err(EgressError::InvalidAddress {
+            detail: "the app's own Tailscale connection is not a call".into(),
+        }),
         // Offline: nothing past this machine, only a model host on it.
         (Mode::Offline, Purpose::ModelCall) if model_host && target.is_loopback() => {
             Ok(Admission::ModelHost)

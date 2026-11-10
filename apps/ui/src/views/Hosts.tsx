@@ -4,6 +4,7 @@ import { FailureNotice } from "./FailureNotice";
 import { JobProgress } from "./JobProgress";
 import { notAnswering } from "./failures";
 import { SavedReplies } from "./SavedReplies";
+import { Tailnet } from "./Tailnet";
 
 /** The catalogue's problem type for plain HTTP off a private network, which needs the person's yes. */
 const PLAIN_HTTP = "models/plain-http-risk";
@@ -484,6 +485,7 @@ export function Hosts({ seen = true }: { seen?: boolean }) {
           {busy ? "Adding and measuring it…" : "Add host"}
         </button>
       </form>
+      <Tailnet looking={looking} />
       <SavedReplies />
     </section>
   );

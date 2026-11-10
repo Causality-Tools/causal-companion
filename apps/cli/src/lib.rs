@@ -81,6 +81,11 @@ enum Action {
         #[command(subcommand)]
         action: HostAction,
     },
+    /// Join, show or leave your tailnet from the app itself, with no Tailscale app on this computer.
+    Tailnet {
+        #[command(subcommand)]
+        action: TailnetAction,
+    },
     /// Make a project.
     Project {
         #[command(subcommand)]
@@ -560,6 +565,24 @@ enum ModelAction {
 }
 
 #[derive(Debug, Subcommand)]
+enum TailnetAction {
+    /// Show the app's own Tailscale connection: off, signing in, on with its name and address, or
+    /// unreachable. A joined connection is started to see.
+    Status,
+    /// Join your tailnet: prints a link and its QR code to open on a device already signed in to
+    /// Tailscale, and waits until you have. The app never asks for your password.
+    Join {
+        /// Read a Tailscale auth key from standard input and join with it, with no link. The key
+        /// is used once and never kept. Paste it when asked, or pipe it in; never give it as an
+        /// argument.
+        #[arg(long)]
+        auth_key_stdin: bool,
+    },
+    /// Leave the tailnet: stop the app's own connection and delete its keys.
+    Leave,
+}
+
+#[derive(Debug, Subcommand)]
 enum ProjectAction {
     /// Make a project over a folder: Shared, unless marked Private.
     New {
@@ -739,7 +762,20 @@ pub struct Env<'a> {
     /// Each mapped file read in the parser worker, this program started again in the sandbox (S042): a
     /// person's run ([`run_for_person`]); a test's program is no worker, so its files are read in process.
     pub parse_in_worker: bool,
+    /// A tailnet library in place of this build's own (S130): none in the command's own run; a
+    /// test's is a stand-in.
+    pub tailnet: Option<TailnetEnv>,
 }
+
+/// A tailnet library given to the command, and how often a join looks whether the person has signed in.
+pub struct TailnetEnv {
+    pub library: std::sync::Arc<dyn cc_app::TailnetLibrary>,
+    pub look_every: std::time::Duration,
+}
+
+/// How often `harness tailnet join` looks whether the person has signed in, and how long it waits.
+const SIGN_IN_LOOK: std::time::Duration = std::time::Duration::from_secs(3);
+const SIGN_IN_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The app's own data folder, as the app finds it.
 pub fn default_data_dir() -> Option<PathBuf> {
@@ -761,6 +797,8 @@ pub enum HarnessError {
     Runtime(String),
     #[error("the key could not be read from standard input: {0}")]
     SecretNotRead(String),
+    #[error("nobody signed the app in to the tailnet in time")]
+    NotSignedIn,
     #[error("nothing named to draft from")]
     NothingToDraft,
     #[error("the answer key {path} could not be read: {why}")]
@@ -952,6 +990,11 @@ impl Catalogued for HarnessError {
                 "harness/runtime",
                 format!("The command could not start its work ({why})."),
                 "Try again; if it keeps happening, restart the computer.",
+            ),
+            HarnessError::NotSignedIn => Entry::new(
+                "harness/tailnet-not-signed-in",
+                "Nobody signed the app in to the tailnet within five minutes, so it has not joined and nothing was kept.",
+                "Run `harness tailnet join` again and open the link on a device already signed in to Tailscale.",
             ),
             HarnessError::SecretNotRead(why) => Entry::new(
                 "harness/secret-not-read",
@@ -1203,6 +1246,13 @@ enum Line {
         folder: String,
         private: bool,
     },
+    /// The app's own tailnet connection (S130): its state, and while signing in its link and code.
+    Tailnet {
+        #[serde(flatten)]
+        report: cc_app::TailnetReport,
+    },
+    /// The tailnet left, the connection's keys deleted.
+    TailnetLeft,
     /// A host's state now (S141).
     HostState {
         id: String,
@@ -1755,6 +1805,38 @@ fn yes_no(b: bool) -> &'static str {
     if b { "yes" } else { "no" }
 }
 
+/// A QR code for a terminal, from its rows (`#` a dark module): two rows of modules to a line of
+/// half blocks, inside the clear margin a scanner needs. The light modules are the ones drawn, so the
+/// code reads dark on light in a terminal with a dark background.
+fn code_for_terminal(rows: &[String]) -> String {
+    const QUIET: usize = 4;
+    let width = rows.first().map_or(0, |r| r.chars().count()) + 2 * QUIET;
+    let blank = vec![false; width];
+    let mut dark: Vec<Vec<bool>> = vec![blank.clone(); QUIET];
+    for row in rows {
+        let mut line = vec![false; QUIET];
+        line.extend(row.chars().map(|m| m == '#'));
+        line.resize(width, false);
+        dark.push(line);
+    }
+    dark.extend(vec![blank.clone(); QUIET]);
+    let mut out = String::new();
+    for pair in dark.chunks(2) {
+        let (top, bottom) = (&pair[0], pair.get(1).unwrap_or(&blank));
+        out.push_str("  ");
+        for (t, b) in top.iter().zip(bottom) {
+            out.push(match (t, b) {
+                (false, false) => '█',
+                (false, true) => '▀',
+                (true, false) => '▄',
+                (true, true) => ' ',
+            });
+        }
+        out.push('\n');
+    }
+    out
+}
+
 impl Line {
     fn plain(&self) -> String {
         match self {
@@ -2076,6 +2158,18 @@ impl Line {
                     )
                 }
             }
+            Line::Tailnet { report } => {
+                let mut s = report.words.clone();
+                if let Some(link) = &report.link {
+                    s.push_str(&format!("\n\n  {link}\n"));
+                    if let Some(code) = &report.code {
+                        s.push('\n');
+                        s.push_str(&code_for_terminal(code));
+                    }
+                }
+                s
+            }
+            Line::TailnetLeft => cc_app::tailnet::LEFT.into(),
             Line::HostState { id, address, state } => {
                 let mut s = format!("{id}  {address}  {}", state.words());
                 if state.can_stop_all {
@@ -3426,12 +3520,13 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    // A pasted or piped secret (a host's API key): one line of standard input, asked for on a terminal.
+    // A pasted or piped secret (a host's API key, a Tailscale auth key): one line of standard input, asked
+    // for on a terminal.
     let read_secret = || -> std::io::Result<String> {
         use std::io::{BufRead, IsTerminal};
         let stdin = std::io::stdin();
         if stdin.is_terminal() {
-            eprint!("Paste the API key, then press Return: ");
+            eprint!("Paste the key, then press Return: ");
             std::io::stderr().flush()?;
         }
         let mut line = String::new();
@@ -3443,6 +3538,7 @@ where
         default_data_dir: default_data_dir(),
         read_secret: &read_secret,
         parse_in_worker: true,
+        tailnet: None,
     };
     run(args, &env, out, err)
 }
@@ -3561,6 +3657,10 @@ fn perform(
         app.parsing_in_worker()
     } else {
         app
+    };
+    let app = match &env.tailnet {
+        Some(given) => app.with_tailnet_library(given.library.clone())?,
+        None => app,
     };
     match action {
         Action::Projects => {
@@ -3766,6 +3866,57 @@ fn perform(
                 id: id.clone(),
                 trusted_for_private: !off,
             });
+        }
+        Action::Tailnet {
+            action: TailnetAction::Status,
+        } => {
+            let report = block_on(app.tailnet().refresh())?.into();
+            say(Line::Tailnet { report });
+        }
+        Action::Tailnet {
+            action: TailnetAction::Join { auth_key_stdin },
+        } => {
+            let key = if *auth_key_stdin {
+                let pasted =
+                    (env.read_secret)().map_err(|e| HarnessError::SecretNotRead(e.to_string()))?;
+                Some(pasted.trim().to_string()).filter(|k| !k.is_empty())
+            } else {
+                None
+            };
+            let look_every = env.tailnet.as_ref().map_or(SIGN_IN_LOOK, |t| t.look_every);
+            let tailnet = app.tailnet();
+            // The link is shown, then the command waits here for the person to sign in on another
+            // device: a node not yet signed in keeps nothing, so it cannot be gone back to later.
+            let joined: Result<cc_app::TailnetReport, AppError> = block_on(async {
+                let mut report = cc_app::TailnetReport::from(tailnet.join(key).await?);
+                let until = std::time::Instant::now() + SIGN_IN_WAIT;
+                let mut shown = None;
+                while report.state == "signing-in" && std::time::Instant::now() < until {
+                    if report.link.is_some() && report.link != shown {
+                        shown = report.link.clone();
+                        say(Line::Tailnet {
+                            report: report.clone(),
+                        });
+                    }
+                    tokio::time::sleep(look_every).await;
+                    report = tailnet.refresh().await.into();
+                }
+                if report.state == "signing-in" {
+                    tailnet.leave().await?;
+                }
+                Ok(report)
+            })?;
+            let report = joined?;
+            if report.state == "signing-in" {
+                return Err(HarnessError::NotSignedIn);
+            }
+            say(Line::Tailnet { report });
+        }
+        Action::Tailnet {
+            action: TailnetAction::Leave,
+        } => {
+            block_on(app.tailnet().leave())?.map_err(AppError::from)?;
+            say(Line::TailnetLeft);
         }
         Action::Host {
             action: HostAction::Status,

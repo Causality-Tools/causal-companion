@@ -25,6 +25,9 @@ workspace = true
 # where a keychain prompt would block. Off by default, so a release build cannot have it; every run
 # with it says so.
 dev-keychain = ["cc-keychain/dev-keychain"]
+# The app's own Tailscale connection (S130, ADR 0068): the egress crate's switch, passed on. Off by default:
+# without it the app has no connection of its own to start, and nothing of one is offered.
+tailnet = ["cc-app/tailnet"]
 
 [dependencies]
 cc-app = { path = "../../crates/app" }

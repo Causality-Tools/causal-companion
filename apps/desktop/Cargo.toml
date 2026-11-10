@@ -33,6 +33,9 @@ workspace = true
 # unattended runs where a keychain prompt would block. Off by default, so a release build cannot have it;
 # every run with it says so, and without CC_DATA_DIR it refuses.
 dev-keychain = ["cc-keychain/dev-keychain"]
+# The app's own Tailscale connection (S130, ADR 0068): the egress crate's switch, passed on. Off by default:
+# without it the app has no connection of its own to start, and nothing of one is offered.
+tailnet = ["cc-app/tailnet"]
 # Spike S4 (S084): the `editor_spike` example, eigenpal's open core in a window like the app's, served from
 # its own built assets. Off by default, so neither the app nor the gate builds it.
 editor-spike = ["tauri/custom-protocol", "dep:zip", "dep:quick-xml"]
