@@ -637,6 +637,199 @@ fn a_scan_mapped_in_process_is_read_by_ocr_chunked_and_cited_by_its_page() {
     );
 }
 
+/// A parser that answers every PDF as a scan no page of which was read, for `why`, and counts its readings.
+struct Scans {
+    why: std::sync::Mutex<Unread>,
+    read: std::sync::atomic::AtomicUsize,
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl Scans {
+    fn new(why: Unread) -> Self {
+        Self {
+            why: std::sync::Mutex::new(why),
+            read: std::sync::atomic::AtomicUsize::new(0),
+            asked: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn says(&self, why: Unread) {
+        *self.why.lock().expect("why") = why;
+    }
+
+    fn readings(&self) -> usize {
+        self.read.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl Parser for Scans {
+    fn parse(
+        &self,
+        _kind: &str,
+        _path: &Path,
+        _bytes: Vec<u8>,
+        _caps: &Caps,
+    ) -> std::result::Result<ParseOut, FileProblem> {
+        self.read.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Err(FileProblem::NeedsOcr {
+            pages: 2,
+            why: self.why.lock().expect("why").clone(),
+        })
+    }
+
+    fn check_again(&self) {
+        self.asked
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// S043: a scan OCR had its turn on and read no words in is not read again at every map, which would
+/// take the OCR worker's time each time: unchanged, it stays listed as it is, and "Try again" reads it.
+/// One OCR was never run on is read again at the next map, and so is one whose file changed.
+#[test]
+fn a_scan_ocr_could_not_read_waits_for_try_again_and_one_it_never_ran_on_is_read_at_the_next_map() {
+    let f = TempDir::new("settled").expect("folder");
+    write(
+        f.path(),
+        "scan.pdf",
+        b"%PDF-1.7 a scan, as the stub reads it",
+    );
+    let (_t, store) = temp_project("settled").expect("project");
+    let roots = [Root {
+        path: f.path().to_path_buf(),
+        prefix: String::new(),
+    }];
+    let caps = Caps::default();
+    let map = |parser: &Scans| {
+        map_roots_with(&roots, &store, &caps, parser, |_| {}, &|| false).expect("mapped")
+    };
+    let no_words = "Couldn't read this file: none of its 2 pages has text the app can read, and OCR found no words on them (it may be a scan).";
+    let listed = || {
+        unread_pages(&store)
+            .expect("unread")
+            .into_iter()
+            .map(|u| (u.pages, u.whole, u.why))
+            .collect::<Vec<_>>()
+    };
+
+    // Never run: read again at each map.
+    let scans = Scans::new(Unread::NotRun("its reader could not be started".into()));
+    map(&scans);
+    map(&scans);
+    assert_eq!(scans.readings(), 2);
+    // Run, and no words: read once more, then left as it is, still named and still listed.
+    scans.says(Unread::NoWords);
+    let third = map(&scans);
+    assert_eq!(scans.readings(), 3);
+    for _ in 0..2 {
+        let later = map(&scans);
+        assert_eq!(later.unreadable, third.unreadable);
+        assert_eq!(later.unreadable[0].why, no_words);
+        assert_eq!((later.parsed, later.unchanged), (0, 0));
+    }
+    assert_eq!(scans.readings(), 3, "not read again by the map");
+    assert_eq!(listed(), [(vec![1, 2], true, no_words.to_string())]);
+    // "Try again" reads it, whatever the map would do, and asks for the engine to be checked again.
+    let asked = scans.asked.load(std::sync::atomic::Ordering::Relaxed);
+    let again = read_again(&roots, &store, &caps, &scans, "scan.pdf").expect("read again");
+    assert_eq!(scans.readings(), 4);
+    assert_eq!(again.unreadable[0].why, no_words);
+    assert_eq!(
+        scans.asked.load(std::sync::atomic::Ordering::Relaxed),
+        asked + 1
+    );
+    map(&scans);
+    assert_eq!(scans.readings(), 4, "left as it is again");
+    // Each of the engine's own answers is left; a changed file is read whatever it said.
+    for why in [
+        Unread::NoPicture,
+        Unread::Stored,
+        Unread::Failed,
+        Unread::NoTime,
+    ] {
+        scans.says(why);
+        let before = scans.readings();
+        read_again(&roots, &store, &caps, &scans, "scan.pdf").expect("read again");
+        map(&scans);
+        assert_eq!(scans.readings(), before + 1);
+    }
+    write(f.path(), "scan.pdf", b"%PDF-1.7 a scan, saved again");
+    map(&scans);
+    assert_eq!(scans.readings(), 9, "a changed file is read");
+}
+
+/// S043: what the person reads of pages kept in a way the app does not open, and of pages not read in a
+/// file a cap also cut short: both are said, the pages first.
+#[test]
+fn pages_not_read_are_said_beside_a_cap_and_a_way_not_read_yet_promises_no_try_again() {
+    let stored = FileProblem::NeedsOcr {
+        pages: 1,
+        why: Unread::Stored,
+    }
+    .entry();
+    assert_eq!(
+        (stored.message.as_str(), stored.next_step.as_str()),
+        (
+            "Couldn't read this file: its page has no text the app can read, and its picture is kept in a way the app does not read yet (it may be a scan).",
+            "It is kept on the list, and will be read once the app reads pictures kept this way."
+        )
+    );
+    let both = FileProblem::cut_short(
+        Some(FileProblem::PagesNeedOcr {
+            pages: vec![4, 9],
+            why: Unread::NoWords,
+            cut: None,
+        }),
+        FileProblem::TooManyPages {
+            pages: 450,
+            cap: 200,
+        },
+    );
+    let entry = both.entry();
+    assert_eq!(
+        (
+            entry.problem,
+            entry.message.as_str(),
+            entry.next_step.as_str()
+        ),
+        (
+            "ingest/pages-need-ocr",
+            "Read in part: couldn't read pages 4 and 9, which have no text the app can read, and OCR found no words on them; and the file has 450 pages and the first 200 were read.",
+            "The other pages are in the project. Try again reads it once more. The rest of it is not in the project; split the file to read it all."
+        )
+    );
+    // A later cap takes an earlier one's place beside the pages; with no pages named, the cap stands alone.
+    let later = FileProblem::cut_short(Some(both), FileProblem::TooManyChunks { cap: 4_000 });
+    assert!(
+        matches!(&later, FileProblem::PagesNeedOcr { pages, cut: Some(cut), .. }
+            if pages == &[4, 9] && **cut == FileProblem::TooManyChunks { cap: 4_000 }),
+        "{later:?}"
+    );
+    assert_eq!(
+        FileProblem::cut_short(
+            Some(FileProblem::TooLong { chars: 9, cap: 4 }),
+            FileProblem::TooManyChunks { cap: 4_000 }
+        ),
+        FileProblem::TooManyChunks { cap: 4_000 }
+    );
+    // The parser keeps both: a scanned page inside the page cap, with OCR off as in the parser worker.
+    let bytes = include_bytes!("../../../samples/pdf/part-read.pdf");
+    let caps = Caps {
+        max_pages: 2,
+        ocr_seconds: None,
+        ..Caps::default()
+    };
+    let read = parse::parse("pdf", bytes, &caps).expect("read in part");
+    assert_eq!(
+        read.in_part,
+        Some(FileProblem::PagesNeedOcr {
+            pages: vec![2],
+            why: Unread::NotRun(String::new()),
+            cut: Some(Box::new(FileProblem::TooManyPages { pages: 3, cap: 2 })),
+        })
+    );
+}
+
 /// S144: a workbook is read a sheet a page, each page named by its sheet, and a span names its place as
 /// a person cites it: a cell (`'Cost model'!C5`), cells, or a sheet; a PDF's span names its page.
 #[test]

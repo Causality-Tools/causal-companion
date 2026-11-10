@@ -8,7 +8,9 @@ use crate::FileProblem;
 use crate::ocr::{self, Unread};
 use oxidize_pdf::graphics::ImageFormat;
 use oxidize_pdf::operations::{ExtractImagesOptions, ImageExtractionLimits, ImageExtractor};
-use oxidize_pdf::parser::{ParseError, PdfDocument, PdfReader};
+use oxidize_pdf::parser::{
+    ParseError, PdfDictionary, PdfDocument, PdfObject, PdfReader, PdfStream,
+};
 use std::io::Cursor;
 use std::time::Instant;
 
@@ -23,8 +25,11 @@ pub(crate) enum Ocr {
 }
 
 /// The pictures OCR is given from one page: at most this many, each no larger than this encoded and
-/// decoded, so a file cannot make the reader hold more than it says.
+/// decoded, so a file cannot make the reader hold more than it says. A page that paints more is not
+/// read from some of them: it is named as one whose pictures the app does not read yet.
 const PICTURES_A_PAGE: usize = 16;
+/// How many forms deep a page's pictures are followed: a form painted by a form painted by the page.
+const FORM_DEPTH: usize = 4;
 const PICTURE_BYTES: usize = 64 * 1024 * 1024;
 const PICTURE_PIXELS: u64 = 120_000_000;
 /// A picture narrower or shorter than this holds no line of words: a rule, a logo's dot.
@@ -85,7 +90,7 @@ pub(crate) fn read(bytes: &[u8], max_pages: usize, ocr: Ocr) -> Result<PdfRead, 
     let (mut unread, mut by_ocr) = (Vec::new(), Vec::new());
     let mut pictures = Pictures::new(bytes);
     for number in no_text {
-        match read_by_ocr(&mut pictures, number, ocr) {
+        match read_by_ocr(&doc, &mut pictures, number, ocr) {
             Ok(text) => {
                 pages[number as usize - 1] = text;
                 by_ocr.push(number);
@@ -111,7 +116,164 @@ pub(crate) fn read(bytes: &[u8], max_pages: usize, ocr: Ocr) -> Result<PdfRead, 
     })
 }
 
-/// The pictures of a PDF's pages, the file opened for them only when a page needs them.
+/// A picture a page paints, as the engine is given it: a JPEG's or a PNG's bytes.
+struct Picture {
+    width: u32,
+    height: u32,
+    data: Vec<u8>,
+    /// Its place in the order the page paints its pictures, where that is known.
+    order: usize,
+}
+
+impl Picture {
+    fn area(&self) -> u64 {
+        u64::from(self.width) * u64::from(self.height)
+    }
+}
+
+/// What one page paints of pictures, found from the `Do` operators of its own content and of the forms
+/// it paints: never from the list of pictures its resources hold, which pages may share.
+#[derive(Default)]
+struct Painted {
+    /// The pictures kept as JPEGs, each its file's own bytes, in the order painted.
+    jpegs: Vec<Picture>,
+    /// The size of each picture kept as samples that the page's own content paints, which the PDF
+    /// library turns into a PNG.
+    samples: Vec<(u32, u32)>,
+    /// The objects painted, each once however often it is painted.
+    seen: std::collections::HashSet<(u32, u16)>,
+    /// The area of the largest picture painted that OCR cannot be given, when there is one.
+    missed: Option<u64>,
+}
+
+impl Painted {
+    fn miss(&mut self, area: u64) {
+        self.missed = Some(self.missed.map_or(area, |m| m.max(area)));
+    }
+
+    /// Follows what `content` paints, looking its names up in `resources`: the page's own content at
+    /// `depth` 0, a form's one deeper, [`FORM_DEPTH`] forms deep at most.
+    fn follow<R: std::io::Read + std::io::Seek>(
+        &mut self,
+        doc: &PdfDocument<R>,
+        content: &[u8],
+        resources: Option<&PdfDictionary>,
+        depth: usize,
+    ) {
+        use oxidize_pdf::parser::{ContentOperation as Op, ContentParser};
+        let Ok(ops) = ContentParser::parse(content) else {
+            // What it paints cannot be told.
+            return self.miss(u64::MAX);
+        };
+        let named = resources
+            .and_then(|r| r.get("XObject"))
+            .and_then(|x| doc.resolve(x).ok());
+        let named = named.as_ref().and_then(PdfObject::as_dict);
+        for op in ops {
+            match op {
+                Op::PaintXObject(name) => {
+                    let Some(at) = named
+                        .and_then(|x| x.get(&name))
+                        .and_then(PdfObject::as_reference)
+                    else {
+                        continue;
+                    };
+                    if !self.seen.insert(at) {
+                        continue;
+                    }
+                    let Ok(PdfObject::Stream(stream)) = doc.get_object(at.0, at.1) else {
+                        continue;
+                    };
+                    match stream.dict.get("Subtype").and_then(PdfObject::as_name) {
+                        Some(kind) if kind.0 == "Image" => self.picture(stream, depth == 0),
+                        Some(kind) if kind.0 == "Form" && depth < FORM_DEPTH => {
+                            let Ok(inner) = doc.decode_stream(&stream) else {
+                                self.miss(u64::MAX);
+                                continue;
+                            };
+                            // A form with no resources of its own draws on those of what paints it.
+                            let own = stream
+                                .dict
+                                .get("Resources")
+                                .and_then(|r| doc.resolve(r).ok());
+                            let own = own.as_ref().and_then(PdfObject::as_dict).or(resources);
+                            self.follow(doc, &inner, own, depth + 1);
+                        }
+                        Some(kind) if kind.0 == "Form" => self.miss(u64::MAX),
+                        _ => {}
+                    }
+                }
+                Op::InlineImage { params, .. } => {
+                    let side = |key: &str| {
+                        params
+                            .get(key)
+                            .and_then(oxidize_pdf::objects::Object::as_integer)
+                            .and_then(|n| u32::try_from(n).ok())
+                    };
+                    let (Some(w), Some(h)) = (side("Width"), side("Height")) else {
+                        continue;
+                    };
+                    if w < PICTURE_SIDE || h < PICTURE_SIDE {
+                        continue;
+                    }
+                    // The library reads a picture written into the page's own content, not a form's.
+                    if depth == 0 {
+                        self.samples.push((w, h));
+                    } else {
+                        self.miss(u64::from(w) * u64::from(h));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// One picture the content paints: a JPEG is taken as it is kept; one kept as samples is left for the
+    /// library, which finds it only among the page's own (`of_page`).
+    fn picture(&mut self, stream: PdfStream, of_page: bool) {
+        let side = |key: &str| {
+            stream
+                .dict
+                .get(key)
+                .and_then(PdfObject::as_integer)
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| *n > 0)
+        };
+        let (Some(width), Some(height)) = (side("Width"), side("Height")) else {
+            return;
+        };
+        if width < PICTURE_SIDE || height < PICTURE_SIDE {
+            return;
+        }
+        let area = u64::from(width) * u64::from(height);
+        if area > PICTURE_PIXELS {
+            return self.miss(area);
+        }
+        let filter = match stream.dict.get("Filter") {
+            Some(PdfObject::Array(filters)) => filters.0.first().and_then(PdfObject::as_name),
+            Some(other) => other.as_name(),
+            None => None,
+        };
+        match filter.map(|f| f.0.as_str()) {
+            Some("DCTDecode") if stream.data.len() <= PICTURE_BYTES => {
+                let order = self.jpegs.len();
+                self.jpegs.push(Picture {
+                    width,
+                    height,
+                    data: stream.data,
+                    order,
+                });
+            }
+            Some("DCTDecode") => self.miss(area),
+            _ if of_page => self.samples.push((width, height)),
+            _ => self.miss(area),
+        }
+    }
+}
+
+/// The pictures of a PDF's pages. A JPEG is taken from the file as it is kept. A picture kept as samples
+/// (plain, LZW or fax-coded) is turned into a PNG by the PDF library, which opens the file a second time
+/// for it, and only when a page needs one.
 struct Pictures<'a> {
     bytes: &'a [u8],
     extractor: Option<ImageExtractor<Cursor<&'a [u8]>>>,
@@ -125,10 +287,76 @@ impl<'a> Pictures<'a> {
         }
     }
 
-    /// The pictures page `number` (from 1) paints that the engine can open, a JPEG's or a PNG's bytes each,
-    /// the largest first: a page's scan before a stamp on it. A page scanned in strips comes in no
-    /// promised order.
-    fn of(&mut self, number: u32) -> Vec<Vec<u8>> {
+    /// The pictures page `number` (from 1) paints, the largest first: a page's scan before a stamp on it;
+    /// pictures of one size in the order painted, where that is known. Why none, when OCR can be given
+    /// none: the page paints none ([`Unread::NoPicture`]), or what it paints is kept in a way the app
+    /// does not open ([`Unread::Stored`]):
+    ///
+    /// - more than [`PICTURES_A_PAGE`] pictures on the page, as a page scanned in many strips has;
+    /// - a picture over the size caps, or in a format neither the engine nor the library opens;
+    /// - a picture kept as samples that is painted through a form, or on a page whose resources list
+    ///   pictures it does not paint (pages that share one list): the library reads a page's pictures
+    ///   from that list, so whose they are could not be told.
+    ///
+    /// A page is read from the pictures it can be given only when none it could not be given is as
+    /// large as the largest of them: a stamp is never read as the page.
+    fn of<R: std::io::Read + std::io::Seek>(
+        &mut self,
+        doc: &PdfDocument<R>,
+        number: u32,
+    ) -> Result<Vec<Vec<u8>>, Unread> {
+        let index = number - 1;
+        let page = doc.get_page(index).map_err(|_| Unread::Stored)?;
+        let resources = doc.get_page_resources(&page).ok().flatten();
+        let mut painted = Painted::default();
+        match doc.get_page_content_streams(&page) {
+            Ok(streams) => {
+                use oxidize_pdf::parser::ContentParser;
+                let content = ContentParser::combine_streams(&streams);
+                painted.follow(doc, &content, resources, 0);
+            }
+            Err(_) => painted.miss(u64::MAX),
+        }
+        if painted.jpegs.len() + painted.samples.len() > PICTURES_A_PAGE {
+            return Err(Unread::Stored);
+        }
+        let mut found = std::mem::take(&mut painted.jpegs);
+        if !painted.samples.is_empty() {
+            let pngs = if lists_only_what_it_paints(doc, resources, &painted.seen) {
+                self.as_pngs(index)
+            } else {
+                Vec::new()
+            };
+            // Each picture expected and not given: by its size, the only thing known of both.
+            let mut given: Vec<(u32, u32)> = pngs.iter().map(|p| (p.width, p.height)).collect();
+            for (w, h) in std::mem::take(&mut painted.samples) {
+                match given.iter().position(|g| *g == (w, h)) {
+                    Some(at) => {
+                        given.swap_remove(at);
+                    }
+                    None => painted.miss(u64::from(w) * u64::from(h)),
+                }
+            }
+            found.extend(pngs);
+        }
+        let largest = found.iter().map(Picture::area).max();
+        match (largest, painted.missed) {
+            (None, None) => return Err(Unread::NoPicture),
+            (None, Some(_)) => return Err(Unread::Stored),
+            (Some(largest), Some(missed)) if missed >= largest => return Err(Unread::Stored),
+            _ => {}
+        }
+        found.sort_by(|a, b| {
+            (b.area().cmp(&a.area()))
+                .then_with(|| a.order.cmp(&b.order))
+                .then_with(|| a.data.cmp(&b.data))
+        });
+        Ok(found.into_iter().map(|p| p.data).collect())
+    }
+
+    /// The pictures of page `index` (from 0) kept as samples, each as a PNG, as the PDF library reads them
+    /// from the page's resources and its content; none when it stops on any of them.
+    fn as_pngs(&mut self, index: u32) -> Vec<Picture> {
         if self.extractor.is_none() {
             let Ok(reader) = PdfReader::new(Cursor::new(self.bytes)) else {
                 return Vec::new();
@@ -143,28 +371,61 @@ impl<'a> Pictures<'a> {
         let Some(extractor) = self.extractor.as_mut() else {
             return Vec::new();
         };
+        // The library gives the page's JPEGs again beside its PNGs: room for both.
         let limits = ImageExtractionLimits {
-            max_images: PICTURES_A_PAGE,
+            max_images: 2 * PICTURES_A_PAGE,
             max_encoded_bytes_per_image: PICTURE_BYTES,
-            max_total_encoded_bytes: PICTURE_BYTES,
+            max_total_encoded_bytes: 2 * PICTURE_BYTES,
             max_decoded_pixels_per_image: PICTURE_PIXELS,
         };
-        let mut found = extractor
-            .extract_from_page_in_memory(number as usize - 1, limits)
-            .unwrap_or_default();
-        found.retain(|p| matches!(p.format, ImageFormat::Jpeg | ImageFormat::Png));
-        found.sort_by(|a, b| {
-            let area = |p: &oxidize_pdf::operations::ExtractedImageData| {
-                u64::from(p.width) * u64::from(p.height)
-            };
-            area(b).cmp(&area(a)).then_with(|| a.data.cmp(&b.data))
-        });
-        found.into_iter().map(|p| p.data).collect()
+        extractor
+            .extract_from_page_in_memory(index as usize, limits)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p.format == ImageFormat::Png)
+            .map(|p| Picture {
+                width: p.width,
+                height: p.height,
+                data: p.data,
+                order: usize::MAX,
+            })
+            .collect()
     }
 }
 
+/// Whether every picture the page's resources list is one it paints (`painted`): the PDF library reads a
+/// page's pictures from that list, so only then are the pictures it gives the page's own. Pages that
+/// share one list of pictures, as some scanners write them, each list every page's.
+fn lists_only_what_it_paints<R: std::io::Read + std::io::Seek>(
+    doc: &PdfDocument<R>,
+    resources: Option<&PdfDictionary>,
+    painted: &std::collections::HashSet<(u32, u16)>,
+) -> bool {
+    // The library reads the list only where it is written into the resources themselves.
+    let Some(PdfObject::Dictionary(listed)) = resources.and_then(|r| r.get("XObject")) else {
+        return true;
+    };
+    !listed
+        .0
+        .values()
+        .filter_map(PdfObject::as_reference)
+        .filter(|at| !painted.contains(at))
+        .any(|at| {
+            matches!(
+                doc.get_object(at.0, at.1),
+                Ok(PdfObject::Stream(s))
+                    if s.dict.get("Subtype").and_then(PdfObject::as_name).is_some_and(|n| n.0 == "Image")
+            )
+        })
+}
+
 /// The words OCR reads in page `number`'s pictures, or why it reads none.
-fn read_by_ocr(pictures: &mut Pictures<'_>, number: u32, ocr: Ocr) -> Result<String, Unread> {
+fn read_by_ocr<R: std::io::Read + std::io::Seek>(
+    doc: &PdfDocument<R>,
+    pictures: &mut Pictures<'_>,
+    number: u32,
+    ocr: Ocr,
+) -> Result<String, Unread> {
     let until = match ocr {
         Ocr::Off => return Err(Unread::NotRun(String::new())),
         Ocr::On { until } => until,
@@ -175,10 +436,7 @@ fn read_by_ocr(pictures: &mut Pictures<'_>, number: u32, ocr: Ocr) -> Result<Str
     if until.is_some_and(|t| Instant::now() >= t) {
         return Err(Unread::NoTime);
     }
-    let found = pictures.of(number);
-    if found.is_empty() {
-        return Err(Unread::NoPicture);
-    }
+    let found = pictures.of(doc, number)?;
     let mut texts = Vec::new();
     let mut why = Unread::NoWords;
     for picture in &found {
@@ -406,15 +664,11 @@ mod tests {
         let read = read(&sample("scanned.pdf"), 200, ON).expect("read by OCR");
         assert_eq!((read.total, read.by_ocr.as_slice()), (2, &[1, 2][..]));
         assert!(read.unread.is_empty(), "{:?}", read.unread);
-        assert!(
-            read.pages[0].contains("The roof was inspected on 4 June 2024."),
-            "{:?}",
-            read.pages[0]
-        );
-        assert_eq!(
-            read.pages[1],
-            "Findings\nTwo slates were replaced and the gutter was cleared."
-        );
+        // The engine's reading is its own, and may differ by a letter from one system to the next: the
+        // words that matter are looked for on their page, never a whole line.
+        assert!(says(&read.pages[0], &["roof", "inspected", "June 2024"]));
+        assert!(says(&read.pages[1], &["Findings", "slates", "gutter"]));
+        assert!(!says(&read.pages[0], &["slates"]) && !says(&read.pages[1], &["roof"]));
     }
 
     /// S043: a page whose picture holds no words stays unread, with why, and the pages beside it are read:
@@ -424,13 +678,11 @@ mod tests {
     fn a_picture_with_no_words_stays_unread_and_the_rest_is_read() {
         let read = read(&sample("part-read.pdf"), 200, ON).expect("read in part");
         assert_eq!(
-            read.pages,
-            [
-                "Cover note\nThe survey follows on the next page.",
-                "Survey\nThe north wall is sound and needs no repair.",
-                ""
-            ]
+            read.pages[0],
+            "Cover note\nThe survey follows on the next page."
         );
+        assert!(says(&read.pages[1], &["Survey", "north wall", "repair"]));
+        assert_eq!(read.pages[2], "");
         assert_eq!(read.by_ocr, [2]);
         assert_eq!(read.unread, [(3, Unread::NoWords)]);
     }
@@ -468,6 +720,312 @@ mod tests {
                 })
             );
         }
+    }
+
+    /// Whether `text` holds each of `words`, whatever their case.
+    #[cfg(target_os = "macos")]
+    fn says(text: &str, words: &[&str]) -> bool {
+        let text = text.to_lowercase();
+        words.iter().all(|w| text.contains(&w.to_lowercase()))
+    }
+
+    /// The first picture a sample's page lists, as the file keeps it: its filter and its bytes. Each is
+    /// 1240 by 1754, grey, eight bits a sample.
+    fn kept(name: &str, page: u32) -> (String, Vec<u8>) {
+        let bytes = sample(name);
+        let doc = PdfDocument::new(PdfReader::new(Cursor::new(&bytes[..])).expect("opens"));
+        let page = doc.get_page(page - 1).expect("page");
+        let listed = doc
+            .get_page_resources(&page)
+            .expect("resources")
+            .and_then(|r| r.get("XObject"))
+            .and_then(PdfObject::as_dict)
+            .expect("pictures");
+        let at = listed
+            .0
+            .values()
+            .find_map(PdfObject::as_reference)
+            .expect("a picture");
+        let Ok(PdfObject::Stream(stream)) = doc.get_object(at.0, at.1) else {
+            panic!("no picture at {at:?}");
+        };
+        let filter = stream
+            .dict
+            .get("Filter")
+            .and_then(PdfObject::as_name)
+            .expect("filter");
+        (filter.0.clone(), stream.data)
+    }
+
+    /// A stream object: its dictionary's entries, then its bytes.
+    fn stream(entries: &str, data: &[u8]) -> Vec<u8> {
+        let mut out = format!("<< {entries} /Length {} >>\nstream\n", data.len()).into_bytes();
+        out.extend_from_slice(data);
+        out.extend_from_slice(b"\nendstream");
+        out
+    }
+
+    /// A picture object of `width` by `height`, kept by `filter`.
+    fn picture(filter: &str, width: u32, height: u32, data: &[u8]) -> Vec<u8> {
+        stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /{filter}"
+            ),
+            data,
+        )
+    }
+
+    /// A PDF written by hand. `objects` are its objects 1 onwards; `resources` is the one resources
+    /// dictionary all its pages share, kept in the page tree as some scanners keep it; each of `pages` is
+    /// one page's content.
+    fn by_hand(objects: &[Vec<u8>], resources: &str, pages: &[&str]) -> Vec<u8> {
+        let first = objects.len() + 1;
+        let (root, tree) = (first, first + 1);
+        let page = |i: usize| tree + 1 + i;
+        let content = |i: usize| tree + 1 + pages.len() + i;
+        let mut all: Vec<Vec<u8>> = objects.to_vec();
+        all.push(format!("<< /Type /Catalog /Pages {tree} 0 R >>").into_bytes());
+        let kids: Vec<String> = (0..pages.len())
+            .map(|i| format!("{} 0 R", page(i)))
+            .collect();
+        all.push(
+            format!(
+                "<< /Type /Pages /Kids [{}] /Count {} /MediaBox [0 0 595 842] /Resources {resources} >>",
+                kids.join(" "),
+                pages.len()
+            )
+            .into_bytes(),
+        );
+        for i in 0..pages.len() {
+            all.push(
+                format!(
+                    "<< /Type /Page /Parent {tree} 0 R /Contents {} 0 R >>",
+                    content(i)
+                )
+                .into_bytes(),
+            );
+        }
+        for text in pages {
+            all.push(stream("", text.as_bytes()));
+        }
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut starts = Vec::new();
+        for (i, body) in all.iter().enumerate() {
+            starts.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", all.len() + 1).as_bytes(),
+        );
+        for start in starts {
+            out.extend_from_slice(format!("{start:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root {root} 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                all.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    /// The pictures OCR would be given from page `number` of `bytes`.
+    fn pictures_of(bytes: &[u8], number: u32) -> Result<Vec<Vec<u8>>, Unread> {
+        let doc = PdfDocument::new(PdfReader::new(Cursor::new(bytes)).expect("opens"));
+        Pictures::new(bytes).of(&doc, number)
+    }
+
+    /// Paints the picture or form named `name` over the page.
+    fn paint(name: &str) -> String {
+        format!("q 595 0 0 842 0 0 cm /{name} Do Q")
+    }
+
+    /// Pages that share one list of pictures, as some scanners write them: each page is given the picture
+    /// it paints and no other page's, so no page is cited for another's words. Kept as samples, whose they
+    /// are cannot be told, and the page is named as one the app does not read yet, never read wrongly.
+    #[test]
+    fn pages_that_share_their_pictures_are_each_given_only_what_they_paint() {
+        let (_, findings) = kept("scanned.pdf", 2);
+        let (_, survey) = kept("part-read.pdf", 2);
+        assert_ne!(findings, survey);
+        let shared = by_hand(
+            &[
+                picture("DCTDecode", 1240, 1754, &findings),
+                picture("DCTDecode", 1240, 1754, &survey),
+            ],
+            "<< /XObject << /Im1 1 0 R /Im2 2 0 R >> >>",
+            &[&paint("Im1"), &paint("Im2")],
+        );
+        assert_eq!(pictures_of(&shared, 1), Ok(vec![findings.clone()]));
+        assert_eq!(pictures_of(&shared, 2), Ok(vec![survey.clone()]));
+
+        let (filter, record) = kept("scanned.pdf", 1);
+        assert_eq!(filter, "FlateDecode");
+        let (_, blank) = kept("part-read.pdf", 3);
+        let samples = by_hand(
+            &[
+                picture("FlateDecode", 1240, 1754, &record),
+                picture("FlateDecode", 1240, 1754, &blank),
+            ],
+            "<< /XObject << /Im1 1 0 R /Im2 2 0 R >> >>",
+            &[&paint("Im1"), &paint("Im2")],
+        );
+        assert_eq!(pictures_of(&samples, 1), Err(Unread::Stored));
+        assert_eq!(pictures_of(&samples, 2), Err(Unread::Stored));
+        // A page that paints all its list holds is read: here one page, painting both.
+        let both = format!("{} {}", paint("Im1"), paint("Im2"));
+        let own = by_hand(
+            &[
+                picture("FlateDecode", 1240, 1754, &record),
+                picture("FlateDecode", 1240, 1754, &blank),
+            ],
+            "<< /XObject << /Im1 1 0 R /Im2 2 0 R >> >>",
+            &[&both],
+        );
+        let given = pictures_of(&own, 1).expect("pictures");
+        assert_eq!(given.len(), 2);
+        assert!(given.iter().all(|p| p.starts_with(b"\x89PNG")));
+
+        // And read through: each page's words are its own.
+        #[cfg(target_os = "macos")]
+        {
+            let read = read(&shared, 200, ON).expect("read by OCR");
+            assert_eq!(read.by_ocr, [1, 2]);
+            assert!(says(&read.pages[0], &["slates"]) && !says(&read.pages[0], &["north wall"]));
+            assert!(says(&read.pages[1], &["north wall"]) && !says(&read.pages[1], &["slates"]));
+            let unread = super::read(&samples, 200, ON).expect_err("not read");
+            assert_eq!(
+                unread,
+                FileProblem::NeedsOcr {
+                    pages: 2,
+                    why: Unread::Stored
+                }
+            );
+        }
+    }
+
+    /// A page of up to sixteen pictures is given them all, the largest first and pictures of one size in
+    /// the order painted; a page of more is named as one the app does not read yet, never as a page with
+    /// no picture, and never read from some of them.
+    #[test]
+    fn a_page_of_many_pictures_is_given_them_all_or_named() {
+        let (_, findings) = kept("scanned.pdf", 2);
+        let (_, survey) = kept("part-read.pdf", 2);
+        let many = |n: usize| {
+            let objects: Vec<Vec<u8>> = (0..n)
+                .map(|i| {
+                    // A strip each, the last a shorter one, as a page scanned in strips ends.
+                    let (height, data) = if i + 1 == n {
+                        (600, &survey)
+                    } else {
+                        (1754, &findings)
+                    };
+                    picture("DCTDecode", 1240, height, data)
+                })
+                .collect();
+            let listed: Vec<String> = (0..n).map(|i| format!("/Im{i} {} 0 R", i + 1)).collect();
+            // Painted last first: the order kept is the order painted, not the list's.
+            let painted: Vec<String> = (0..n).rev().map(|i| paint(&format!("Im{i}"))).collect();
+            by_hand(
+                &objects,
+                &format!("<< /XObject << {} >> >>", listed.join(" ")),
+                &[&painted.join("\n")],
+            )
+        };
+        let given = pictures_of(&many(16), 1).expect("pictures");
+        assert_eq!(given.len(), 16);
+        assert!(given[..15].iter().all(|p| p == &findings));
+        assert_eq!(given[15], survey, "the shorter strip is last");
+        assert_eq!(pictures_of(&many(17), 1), Err(Unread::Stored));
+        // One picture painted twice is one picture.
+        let twice = by_hand(
+            &[picture("DCTDecode", 1240, 1754, &findings)],
+            "<< /XObject << /Im1 1 0 R >> >>",
+            &[&format!("{} {}", paint("Im1"), paint("Im1"))],
+        );
+        assert_eq!(pictures_of(&twice, 1), Ok(vec![findings.clone()]));
+    }
+
+    /// A picture painted through a form, or listed by a dictionary kept apart from the resources, is
+    /// found from what the page paints. One kept as samples inside a form is named as not read yet.
+    #[test]
+    fn a_picture_painted_through_a_form_is_found_or_named() {
+        let (_, findings) = kept("scanned.pdf", 2);
+        let (_, record) = kept("scanned.pdf", 1);
+        let form = |picture_at: usize| {
+            stream(
+                &format!(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /Im1 {picture_at} 0 R >> >>"
+                ),
+                b"/Im1 Do",
+            )
+        };
+        let through = by_hand(
+            &[picture("DCTDecode", 1240, 1754, &findings), form(1)],
+            "<< /XObject << /Fm1 2 0 R >> >>",
+            &[&paint("Fm1")],
+        );
+        assert_eq!(pictures_of(&through, 1), Ok(vec![findings.clone()]));
+        let samples = by_hand(
+            &[picture("FlateDecode", 1240, 1754, &record), form(1)],
+            "<< /XObject << /Fm1 2 0 R >> >>",
+            &[&paint("Fm1")],
+        );
+        assert_eq!(pictures_of(&samples, 1), Err(Unread::Stored));
+        // A form that paints itself is followed once.
+        let itself = by_hand(
+            &[stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /Fm1 1 0 R >> >>",
+                b"/Fm1 Do",
+            )],
+            "<< /XObject << /Fm1 1 0 R >> >>",
+            &[&paint("Fm1")],
+        );
+        assert_eq!(pictures_of(&itself, 1), Err(Unread::NoPicture));
+        // The list of pictures kept as an object of its own.
+        let apart = by_hand(
+            &[
+                picture("DCTDecode", 1240, 1754, &findings),
+                b"<< /Im1 1 0 R >>".to_vec(),
+            ],
+            "<< /XObject 2 0 R >>",
+            &[&paint("Im1")],
+        );
+        assert_eq!(pictures_of(&apart, 1), Ok(vec![findings.clone()]));
+    }
+
+    /// A page is read from the pictures OCR can be given only when none it cannot be given is as large:
+    /// a stamp beside a scan the app does not open is not read as the page.
+    #[test]
+    fn a_page_is_not_read_from_a_stamp_beside_a_scan_the_app_does_not_open() {
+        let (_, findings) = kept("scanned.pdf", 2);
+        let beside = |width: u32, height: u32| {
+            by_hand(
+                &[
+                    picture("DCTDecode", 1240, 1754, &findings),
+                    // A format neither the engine nor the library opens.
+                    picture("JPXDecode", width, height, b"not opened"),
+                ],
+                "<< /XObject << /Im1 1 0 R /Im2 2 0 R >> >>",
+                &[&format!("{} {}", paint("Im1"), paint("Im2"))],
+            )
+        };
+        assert_eq!(
+            pictures_of(&beside(200, 100), 1),
+            Ok(vec![findings.clone()])
+        );
+        assert_eq!(pictures_of(&beside(2480, 3508), 1), Err(Unread::Stored));
+        // Too small to hold a line of words: no picture at all.
+        let dot = by_hand(
+            &[picture("DCTDecode", 8, 8, &findings)],
+            "<< /XObject << /Im1 1 0 R >> >>",
+            &[&paint("Im1")],
+        );
+        assert_eq!(pictures_of(&dot, 1), Err(Unread::NoPicture));
     }
 
     #[test]

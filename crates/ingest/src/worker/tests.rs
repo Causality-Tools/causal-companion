@@ -250,6 +250,15 @@ fn a_reading_and_every_problem_round_trip_as_the_workers_answer() {
         FileProblem::PagesNeedOcr {
             pages: vec![2, 5],
             why: Unread::NotRun("its worker was stopped".into()),
+            cut: None,
+        },
+        FileProblem::PagesNeedOcr {
+            pages: vec![7],
+            why: Unread::Stored,
+            cut: Some(Box::new(FileProblem::TooLong {
+                chars: 2_000_000,
+                cap: 1_000_000,
+            })),
         },
         FileProblem::TooManyPages {
             pages: 300,
@@ -984,6 +993,7 @@ fn a_first_reading_says_why_ocr_was_not_run() {
     part.in_part = Some(FileProblem::PagesNeedOcr {
         pages: vec![2, 3],
         why: not_run(),
+        cut: None,
     });
     assert_eq!(pages_without_ocr(&Ok(part.clone())), Some(2));
     let said = because(Ok(part), Unread::NotRun("its reader was stopped".into())).expect("kept");
@@ -992,10 +1002,11 @@ fn a_first_reading_says_why_ocr_was_not_run() {
         said.in_part,
         Some(FileProblem::PagesNeedOcr {
             pages: vec![2, 3],
-            why: Unread::NotRun("its reader was stopped".into())
+            why: Unread::NotRun("its reader was stopped".into()),
+            cut: None,
         })
     );
-    // Another problem a reading names is left as it is.
+    // A reading a cap cut short with nothing left for OCR is left as it is.
     let mut capped = reading("page one");
     capped.in_part = Some(FileProblem::TooManyPages {
         pages: 300,
@@ -1006,15 +1017,99 @@ fn a_first_reading_says_why_ocr_was_not_run() {
         Ok(capped.clone())
     );
     assert_eq!(pages_without_ocr(&Ok(capped)), None);
+    // One a cap cut short that also names pages with no text layer keeps them named beside the cap: they
+    // are read by OCR as any are, and say why when they are not.
+    let cut = || {
+        Some(Box::new(FileProblem::TooManyPages {
+            pages: 300,
+            cap: 200,
+        }))
+    };
+    let mut both = reading("page one");
+    both.in_part = Some(FileProblem::PagesNeedOcr {
+        pages: vec![4, 9, 150],
+        why: not_run(),
+        cut: cut(),
+    });
+    assert_eq!(pages_without_ocr(&Ok(both.clone())), Some(3));
+    assert_eq!(
+        because(Ok(both), Unread::NoTime).expect("kept").in_part,
+        Some(FileProblem::PagesNeedOcr {
+            pages: vec![4, 9, 150],
+            why: Unread::NoTime,
+            cut: cut(),
+        })
+    );
     // A reading OCR has been run on, or one with another problem, is not read again.
     let mut read = reading("page one");
     read.in_part = Some(FileProblem::PagesNeedOcr {
         pages: vec![2],
         why: Unread::NoWords,
+        cut: None,
     });
     assert_eq!(pages_without_ocr(&Ok(read)), None);
     assert_eq!(pages_without_ocr(&Ok(reading("all of it"))), None);
     assert_eq!(pages_without_ocr(&Err(FileProblem::NotText)), None);
+    // What the OCR worker's own answer makes of the first reading: ended at its time, the pages say
+    // there was no time, which the map leaves for "Try again"; not run, they say why, and the next map
+    // tries again; and its word that no page has words is the file's.
+    let whole = |why: Unread| Err(FileProblem::NeedsOcr { pages: 4, why });
+    assert_eq!(
+        without_ocr(whole(not_run()), FileProblem::TooSlow { seconds: 72 }),
+        whole(Unread::NoTime)
+    );
+    assert_eq!(
+        without_ocr(
+            whole(not_run()),
+            FileProblem::CouldNotOpen("its reader was stopped before it answered".into())
+        ),
+        whole(Unread::NotRun(
+            "its reader was stopped before it answered".into()
+        ))
+    );
+    assert_eq!(
+        without_ocr(whole(not_run()), FileProblem::NotText),
+        whole(Unread::NotRun(
+            "Couldn't open this file: it is not plain text (UTF-8)".into()
+        ))
+    );
+    assert_eq!(
+        without_ocr(
+            whole(not_run()),
+            FileProblem::NeedsOcr {
+                pages: 4,
+                why: Unread::NoWords
+            }
+        ),
+        whole(Unread::NoWords)
+    );
+}
+
+/// A check of the engine that failed is made again once a map begins or the person asks for a file to be
+/// read again, so "Try again" can read a page in a session whose first check failed; one that passed is
+/// kept for the session.
+#[test]
+fn a_failed_check_of_the_engine_is_made_again_when_asked_and_a_passed_one_is_kept() {
+    let f = Fixture::new();
+    let worker = f.worker();
+    let failed = || Err("its models could not be made ready".to_string());
+    assert_eq!(worker.ocr_check_by(failed), failed());
+    // Kept: the files of one map are not each made to wait for a check that fails.
+    assert_eq!(worker.ocr_check_by(|| Ok(())), failed());
+    worker.check_again();
+    assert_eq!(worker.ocr_check_by(|| Ok(())), Ok(()));
+    worker.check_again();
+    assert_eq!(worker.ocr_check_by(failed), Ok(()));
+    // The map and "Try again" both ask.
+    let (_t, store) = temp_project("check-again").expect("project");
+    let roots = [Root {
+        path: f.at("folder"),
+        prefix: String::new(),
+    }];
+    let fresh = f.worker();
+    assert_eq!(fresh.ocr_check_by(failed), failed());
+    map_roots_with(&roots, &store, &Caps::default(), &fresh, |_| {}, &|| false).expect("mapped");
+    assert_eq!(fresh.ocr_check_by(|| Ok(())), Ok(()));
 }
 
 /// S043: the app's map reads a scan through the OCR worker, a process of its own in the OCR worker's
@@ -1052,10 +1147,12 @@ fn the_map_reads_a_scan_in_the_ocr_worker_and_lists_the_pages_it_could_not_read(
     let scanned = crate::parsed(&store, &crate::doc_id("scanned.pdf"))
         .expect("read")
         .expect("parsed");
+    // The engine's words, looked for one by one: its reading may differ by a letter between systems.
+    let words = scanned.text.to_lowercase();
     assert!(
-        scanned
-            .text
-            .contains("The roof was inspected on 4 June 2024."),
+        ["roof", "inspected", "slates", "gutter"]
+            .iter()
+            .all(|w| words.contains(w)),
         "{}",
         scanned.text
     );
@@ -1168,4 +1265,108 @@ fn the_map_reads_a_scan_in_the_ocr_worker_and_lists_the_pages_it_could_not_read(
         .filter(|n| n.starts_with(&format!("cc-ocr-worker-{}-", std::process::id())))
         .collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+/// S043: a file a cap cuts short still has its pages with no text layer read by OCR, in the app as in
+/// process, and one OCR reads no words on is still listed, the cap said beside it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_file_a_cap_cuts_short_still_has_its_scanned_pages_read_by_ocr_and_listed() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/pdf");
+    let f = Fixture::new();
+    std::fs::copy(samples.join("part-read.pdf"), f.at("folder/part-read.pdf")).expect("copy");
+    let worker = f.worker();
+    let roots = [Root {
+        path: f.at("folder"),
+        prefix: String::new(),
+    }];
+    let id = crate::doc_id("part-read.pdf");
+    // The first two of its three pages: the second is a scan's, and is read by OCR.
+    let (_t, store) = temp_project("capped-pages").expect("project");
+    let two_pages = Caps {
+        max_pages: 2,
+        ..Caps::default()
+    };
+    let report =
+        map_roots_with(&roots, &store, &two_pages, &worker, |_| {}, &|| false).expect("mapped");
+    assert_eq!(worker.ocr_check(), Ok(()));
+    assert_eq!(
+        report
+            .read_in_part
+            .iter()
+            .map(|n| n.problem.clone())
+            .collect::<Vec<_>>(),
+        [FileProblem::TooManyPages { pages: 3, cap: 2 }],
+        "{report:?}"
+    );
+    let read = crate::parsed(&store, &id).expect("read").expect("parsed");
+    assert_eq!(
+        read.pages
+            .iter()
+            .map(|p| p.kind.clone())
+            .collect::<Vec<_>>(),
+        [PageKind::Page, PageKind::Scan]
+    );
+    assert!(
+        read.text.to_lowercase().contains("north wall"),
+        "{}",
+        read.text
+    );
+    assert!(unread_pages(&store).expect("unread").is_empty());
+    // All three pages, the text cut short: the third, whose picture holds no words, is still listed.
+    let (_t, store) = temp_project("capped-length").expect("project");
+    let length = Caps {
+        max_chars: 60,
+        ..Caps::default()
+    };
+    let report =
+        map_roots_with(&roots, &store, &length, &worker, |_| {}, &|| false).expect("mapped");
+    let [note] = report.read_in_part.as_slice() else {
+        panic!("{report:?}");
+    };
+    let FileProblem::PagesNeedOcr {
+        pages,
+        why: Unread::NoWords,
+        cut: Some(cut),
+    } = &note.problem
+    else {
+        panic!("{note:?}");
+    };
+    assert_eq!(pages, &[3]);
+    assert!(
+        matches!(**cut, FileProblem::TooLong { cap: 60, .. }),
+        "{cut:?}"
+    );
+    assert!(
+        note.why.starts_with(
+            "Read in part: couldn't read page 3, which has no text the app can read, and OCR found no words on it; and the file has "
+        ) && note.why.ends_with(" characters and the first 60 were read."),
+        "{}",
+        note.why
+    );
+    let listed = unread_pages(&store).expect("unread");
+    assert_eq!(
+        listed
+            .iter()
+            .map(|u| (u.path.as_str(), u.pages.clone()))
+            .collect::<Vec<_>>(),
+        [("part-read.pdf", vec![3])]
+    );
+    // In process the same file under the same caps comes to the same.
+    let bytes = std::fs::read(samples.join("part-read.pdf")).expect("sample");
+    let room = |caps: &Caps| Caps {
+        parse_seconds: 180,
+        ocr_seconds: Some(120),
+        ..caps.clone()
+    };
+    let in_process = |caps: &Caps| {
+        crate::parse::parse_with_limit("pdf", bytes.clone(), &room(caps))
+            .expect("read")
+            .in_part
+    };
+    assert_eq!(
+        in_process(&two_pages),
+        Some(FileProblem::TooManyPages { pages: 3, cap: 2 })
+    );
+    assert_eq!(in_process(&length).as_ref(), Some(&note.problem));
 }

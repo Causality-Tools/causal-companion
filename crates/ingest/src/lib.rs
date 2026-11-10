@@ -121,7 +121,8 @@ pub const MIGRATIONS: Migrations = (
             level TEXT NOT NULL DEFAULT 'public' CHECK (level = 'public')
         );
         CREATE INDEX fetched_page_doc ON fetched_page (doc_id);",
-        // The pages no OCR engine read (S043), numbered from 1, as a JSON list; none when every page was.
+        // The pages no OCR engine read (S043), as JSON: `pages`, numbered from 1, and `why`, the reason
+        // they share ([`Unread`]); none when every page was read.
         "ALTER TABLE document ADD COLUMN unread_pages TEXT CHECK (unread_pages IS NULL OR json_valid(unread_pages));",
     ],
 );
@@ -232,9 +233,13 @@ pub enum FileProblem {
         why: Unread,
     },
     /// Read, but not these pages (numbered from 1): they have no text layer, and OCR read no words on them.
+    /// Where a cap cut the reading short as well, `cut` is that cap's problem: the pages stay named beside
+    /// it, so they are still read by OCR, listed and read again when asked.
     PagesNeedOcr {
         pages: Vec<u32>,
         why: Unread,
+        #[serde(default)]
+        cut: Option<Box<FileProblem>>,
     },
     TooManyPages {
         pages: usize,
@@ -247,6 +252,21 @@ pub enum FileProblem {
     TooManyChunks {
         cap: usize,
     },
+}
+
+impl FileProblem {
+    /// What a reading cut short by `cap` says, after what it said `before`: pages OCR did not read stay
+    /// named, the cap beside them; anything else gives way to the cap, as one cap does to the next.
+    pub(crate) fn cut_short(before: Option<FileProblem>, cap: FileProblem) -> FileProblem {
+        match before {
+            Some(FileProblem::PagesNeedOcr { pages, why, .. }) => FileProblem::PagesNeedOcr {
+                pages,
+                why,
+                cut: Some(Box::new(cap)),
+            },
+            _ => cap,
+        }
+    }
 }
 
 impl Catalogued for FileProblem {
@@ -311,15 +331,29 @@ impl Catalogued for FileProblem {
                 ),
                 unread_fix(why, "It is kept on the list"),
             ),
-            FileProblem::PagesNeedOcr { pages, why } => Entry::new(
-                "ingest/pages-need-ocr",
-                format!(
-                    "Read in part: couldn't read {} no text the app can read, and {}.",
+            FileProblem::PagesNeedOcr { pages, why, cut } => {
+                let unread = format!(
+                    "Read in part: couldn't read {} no text the app can read, and {}",
                     page_list(pages),
                     why.words(pages.len())
-                ),
-                unread_fix(why, "The other pages are in the project"),
-            ),
+                );
+                let fix = unread_fix(why, "The other pages are in the project");
+                match cut.as_deref().map(Catalogued::entry) {
+                    None => Entry::new("ingest/pages-need-ocr", format!("{unread}."), fix),
+                    // Both are said, the cap after the pages: "...; and the file has 450 pages and the
+                    // first 200 were read."
+                    Some(cap) => Entry::new(
+                        "ingest/pages-need-ocr",
+                        format!(
+                            "{unread}; and {}",
+                            cap.message
+                                .strip_prefix("Read in part: ")
+                                .unwrap_or(&cap.message)
+                        ),
+                        format!("{fix} {}", cap.next_step),
+                    ),
+                }
+            }
             FileProblem::TooManyPages { pages, cap } => Entry::new(
                 "ingest/too-many-pages",
                 format!("Read in part: the file has {pages} pages and the first {cap} were read."),
@@ -348,6 +382,9 @@ fn unread_fix(why: &Unread, kept: &str) -> String {
     match why {
         Unread::NoEngine => {
             format!("{kept}, and will be read once the app reads scans on this system.")
+        }
+        Unread::Stored => {
+            format!("{kept}, and will be read once the app reads pictures kept this way.")
         }
         _ => format!("{kept}. Try again reads it once more."),
     }
@@ -709,6 +746,11 @@ pub trait Parser: Send + Sync {
         self.unconfined()
             .map(|_| "the app's parser reads outside it now".to_string())
     }
+
+    /// Forgets a check of the OCR engine that failed, so the next scan checks it again (S043): called as
+    /// a map begins and before "Try again", which could otherwise never read a page in a session whose
+    /// first check failed. A check that passed is kept.
+    fn check_again(&self) {}
 }
 
 /// The parsers in this process, each file on a thread under the time cap: for tests, and for tools that map
@@ -832,6 +874,7 @@ pub fn map_roots_with(
     stop: &dyn Fn() -> bool,
 ) -> Result<MapReport> {
     store.migrate(MIGRATIONS)?;
+    parser.check_again();
     let mut files = Vec::new();
     let mut unread: Vec<&Root> = Vec::new();
     let mut folders_unread = Vec::new();
@@ -1063,9 +1106,27 @@ fn map_file(
     };
     let sha = hex::encode(Sha256::digest(&bytes));
     let known = db.rows(
-        "SELECT sha256, state, COALESCE(reader, 1) FROM document WHERE id = ?",
+        "SELECT sha256, state, COALESCE(reader, 1), COALESCE(unread_pages, '') FROM document WHERE id = ?",
         &[id.as_str().into()],
     )?;
+    // A scan no page of which OCR read, unchanged since and read by this reader (S043): where the engine
+    // had its turn, another reading would come to the same and take the OCR worker's time again, at every
+    // map. It stays listed as it is, and "Try again" reads it ([`read_again`]). One OCR was never run on
+    // is read again here, like any file not read before.
+    if let Some(r) = known.first()
+        && r.text(0)? == sha
+        && r.text(1)? == "unreadable"
+        && r.int(2)? >= parse::reader_version(&kind)
+        && let Some(kept) = KeptUnread::of(r.text(3)?)
+        && kept.why.settled()
+    {
+        let problem = FileProblem::NeedsOcr {
+            pages: kept.pages.len(),
+            why: kept.why,
+        };
+        report.unreadable.push(FileNote::new(rel, problem));
+        return Ok(());
+    }
     // Read before, unchanged, by a reader older than its format's now (S149): read again.
     let mut again = false;
     if let Some(r) = known.first()
@@ -1112,9 +1173,12 @@ fn map_file(
     let mut in_part = out.in_part.clone();
     if chunks.len() > caps.max_chunks {
         chunks.truncate(caps.max_chunks);
-        in_part = Some(FileProblem::TooManyChunks {
-            cap: caps.max_chunks,
-        });
+        in_part = Some(FileProblem::cut_short(
+            in_part,
+            FileProblem::TooManyChunks {
+                cap: caps.max_chunks,
+            },
+        ));
     }
     let parsed = Parsed {
         doc_id: id.clone(),
@@ -1223,15 +1287,19 @@ fn write_doc(
     note: Option<&str>,
 ) -> Result<()> {
     let words = problem.map(|p| p.entry().message);
-    // The pages no OCR engine read, kept as numbers so they can be listed and read again (S043).
+    // The pages no OCR engine read, kept by number with why, so they can be listed and read again (S043).
     let unread: Option<String> = match problem {
-        Some(FileProblem::PagesNeedOcr { pages, .. }) => Some(pages.clone()),
-        Some(FileProblem::NeedsOcr { pages, .. }) => {
-            Some((1..=u32::try_from(*pages).unwrap_or(u32::MAX)).collect())
-        }
+        Some(FileProblem::PagesNeedOcr { pages, why, .. }) => Some(KeptUnread {
+            pages: pages.clone(),
+            why: why.clone(),
+        }),
+        Some(FileProblem::NeedsOcr { pages, why }) => Some(KeptUnread {
+            pages: (1..=u32::try_from(*pages).unwrap_or(u32::MAX)).collect(),
+            why: why.clone(),
+        }),
         _ => None,
     }
-    .map(|pages: Vec<u32>| serde_json::json!(pages).to_string());
+    .and_then(|kept| serde_json::to_string(&kept).ok());
     store.db().tx(|tx| {
         write_doc_in(
             tx, id, rel, kind, sha, size, state, words, parsed, chunks, date, note, "folder",
@@ -1243,7 +1311,7 @@ fn write_doc(
 
 /// A document's row, text and chunks, written inside a transaction the caller holds: `words` is why it
 /// was not read or read in part, `origin` where it came from (`folder`, or [`FETCHED`]), and `unread` the
-/// pages no OCR engine read, as a JSON list (S043), which only a folder's file keeps.
+/// pages no OCR engine read with why, as JSON (S043), which only a folder's file keeps.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_doc_in(
     tx: &cc_store::Tx<'_>,
@@ -1427,6 +1495,22 @@ pub fn folder_documents(store: &ProjectStore) -> Result<Vec<Document>> {
         .collect())
 }
 
+/// The pages of a document no OCR engine read, as its row keeps them (S043).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct KeptUnread {
+    /// Numbered from 1.
+    pages: Vec<u32>,
+    /// The reason they share.
+    why: Unread,
+}
+
+impl KeptUnread {
+    /// What a row's `unread_pages` holds; none when it holds none.
+    fn of(kept: &str) -> Option<Self> {
+        serde_json::from_str(kept).ok()
+    }
+}
+
 /// A document with pages no OCR engine read (S043): what the window lists as "couldn't read".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnreadPages {
@@ -1457,7 +1541,9 @@ pub fn unread_pages(store: &ProjectStore) -> Result<Vec<UnreadPages>> {
             Ok(UnreadPages {
                 doc_id: r.text(0)?.to_string(),
                 path: r.text(1)?.to_string(),
-                pages: serde_json::from_str(r.text(2)?).unwrap_or_default(),
+                pages: KeptUnread::of(r.text(2)?)
+                    .map(|k| k.pages)
+                    .unwrap_or_default(),
                 whole: DocState::parse(r.text(3)?) == DocState::Unreadable,
                 why: r.text(4)?.to_string(),
             })
@@ -1492,6 +1578,7 @@ pub fn read_again(
     if !file.is_file() {
         return Err(IngestError::NoSuchDocument(path.to_string()));
     }
+    parser.check_again();
     // As a file never read: the map's own steps then read it, whatever its hash.
     store.db().exec(
         "UPDATE document SET sha256 = '' WHERE id = ?",

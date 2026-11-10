@@ -17,12 +17,13 @@ Companion wiki, the `docs/` folder of the `PROD_Causal_AI_Harness` repo.
 
 ## What you need
 
-macOS for now; Linux and then Windows come later.
+macOS 13 or later for now (the scan reader, Apple Vision through its Swift bridge, is built for 13); Linux and
+then Windows come later.
 
 | What | Why | How |
 | --- | --- | --- |
 | Rust, through rustup | Everything is Rust. The repo pins its toolchain (`rust-toolchain.toml`), and rustup installs it on the first `cargo` command | [rustup.rs](https://rustup.rs) |
-| Xcode Command Line Tools | The Tauri app's native build | `xcode-select --install` |
+| Xcode Command Line Tools | The Tauri app's native build, and Swift for the scan reader's bridge | `xcode-select --install` |
 | Node.js 22.12 or newer | The window's build tools (Vite, TypeScript, Vitest), and the Word editor's build from our fork | [nodejs.org](https://nodejs.org) |
 | Tauri's command, 2.12 | Builds and runs the window | `cargo install tauri-cli --version "^2.12" --locked` |
 | cargo-deny and cargo-vet | Only for the gate's supply-chain step | `cargo install --locked cargo-deny cargo-vet` |

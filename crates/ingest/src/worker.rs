@@ -39,7 +39,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 /// The program's first argument that starts it as the parser worker.
@@ -155,7 +155,9 @@ pub struct ParserWorker {
     sandbox: Arc<Sandbox>,
     worker: Launch,
     checked: OnceLock<Result<(), String>>,
-    ocr_checked: OnceLock<Result<(), String>>,
+    /// The OCR engine's check, once made: one that passed is kept for the session, one that failed until
+    /// the next map or "Try again" ([`Parser::check_again`]).
+    ocr_checked: Mutex<Option<Result<(), String>>>,
 }
 
 impl ParserWorker {
@@ -165,15 +167,27 @@ impl ParserWorker {
             sandbox,
             worker,
             checked: OnceLock::new(),
-            ocr_checked: OnceLock::new(),
+            ocr_checked: Mutex::new(None),
         }
     }
 
-    /// Whether this system's OCR engine reads, checked once, in the app, on a picture of the app's own:
-    /// the engine compiles its models the first time an app reads with it, which the OCR worker's sandbox
-    /// does not let it do. Why not, in words, when it does not; pages with no text layer then say so.
+    /// Whether this system's OCR engine reads, checked in the app, on a picture of the app's own: the
+    /// engine compiles its models the first time an app reads with it, which the OCR worker's sandbox
+    /// does not let it do. Why not, in words, when it does not; pages with no text layer then say so. A
+    /// check that passed is not made again; one that failed is made again after the next map begins or
+    /// the person asks for a file to be read again.
     pub fn ocr_check(&self) -> Result<(), String> {
-        self.ocr_checked.get_or_init(ocr::check).clone()
+        self.ocr_check_by(ocr::check)
+    }
+
+    /// [`Self::ocr_check`], the engine checked by `check` when no check is kept.
+    fn ocr_check_by(&self, check: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        // Held while the engine is checked, so two files met together check it once.
+        let mut kept = self
+            .ocr_checked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        kept.get_or_insert_with(check).clone()
     }
 
     /// Whether the worker reads, checked once: it is given a file of its own and must read it back. Why not,
@@ -339,18 +353,27 @@ impl ParserWorker {
         }
         match self.in_ocr_worker(kind, path, sha256, caps, pages) {
             Ok(read) => Ok(read),
-            Err(unread @ FileProblem::NeedsOcr { .. }) => Err(unread),
-            // The OCR worker gave no reading: the first stands, and says why its pages were not read.
-            Err(FileProblem::TooSlow { seconds }) => because(
-                first,
-                Unread::NotRun(format!("it took longer than {seconds} seconds")),
-            ),
-            Err(FileProblem::CouldNotOpen(why)) => because(first, Unread::NotRun(why)),
-            Err(other) => because(
-                first,
-                Unread::NotRun(other.entry().message.trim_end_matches('.').to_string()),
-            ),
+            Err(problem) => without_ocr(first, problem),
         }
+    }
+}
+
+/// What a file comes to when the OCR worker answered `problem` and no reading: its own word that no page
+/// has words, or the `first` reading, which stands and says why its pages were not read. A worker ended
+/// at its time had its turn (the pages say there was no time), so the map does not give it that time
+/// again at every map; one that could not be run is tried again at the next.
+fn without_ocr(
+    first: Result<ParseOut, FileProblem>,
+    problem: FileProblem,
+) -> Result<ParseOut, FileProblem> {
+    match problem {
+        unread @ FileProblem::NeedsOcr { .. } => Err(unread),
+        FileProblem::TooSlow { .. } => because(first, Unread::NoTime),
+        FileProblem::CouldNotOpen(why) => because(first, Unread::NotRun(why)),
+        other => because(
+            first,
+            Unread::NotRun(other.entry().message.trim_end_matches('.').to_string()),
+        ),
     }
 }
 
@@ -366,6 +389,7 @@ fn pages_without_ocr(reading: &Result<ParseOut, FileProblem>) -> Option<usize> {
                 Some(FileProblem::PagesNeedOcr {
                     pages,
                     why: Unread::NotRun(_),
+                    ..
                 }),
             ..
         }) => Some(pages.len()),
@@ -378,7 +402,7 @@ fn because(reading: Result<ParseOut, FileProblem>, why: Unread) -> Result<ParseO
     match reading {
         Err(FileProblem::NeedsOcr { pages, .. }) => Err(FileProblem::NeedsOcr { pages, why }),
         Ok(mut out) => {
-            // Any other problem it names is left as it is.
+            // Any other problem it names is left as it is, a cap that cut it short among them.
             if let Some(FileProblem::PagesNeedOcr { why: said, .. }) = &mut out.in_part {
                 *said = why;
             }
@@ -404,6 +428,16 @@ impl Parser for ParserWorker {
             }
             // No worker reads: the file is read here, in the app, and every map says so (`unconfined`).
             Err(_) => parse::parse_with_limit(kind, bytes, caps),
+        }
+    }
+
+    fn check_again(&self) {
+        let mut kept = self
+            .ocr_checked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if matches!(*kept, Some(Err(_))) {
+            *kept = None;
         }
     }
 

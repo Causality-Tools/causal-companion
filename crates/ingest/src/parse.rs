@@ -199,6 +199,7 @@ pub(crate) fn parse(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, F
             let unread = (!pdf.unread.is_empty()).then(|| FileProblem::PagesNeedOcr {
                 why: crate::ocr::Unread::shared(pdf.unread.iter().map(|(_, why)| why)),
                 pages: pdf.unread.iter().map(|(n, _)| *n).collect(),
+                cut: None,
             });
             (pdf.pages, pdf.total, None, pdf.date, unread)
         }
@@ -238,11 +239,16 @@ pub(crate) fn parse(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, F
             )
         }
     };
+    // A cap that cuts the reading short is said beside the pages OCR did not read, never instead of them
+    // (S043): they are still read by OCR, listed, and read again when asked.
     let pages: Vec<String> = if total_pages > caps.max_pages {
-        in_part = Some(FileProblem::TooManyPages {
-            pages: total_pages,
-            cap: caps.max_pages,
-        });
+        in_part = Some(FileProblem::cut_short(
+            in_part,
+            FileProblem::TooManyPages {
+                pages: total_pages,
+                cap: caps.max_pages,
+            },
+        ));
         pages.into_iter().take(caps.max_pages).collect()
     } else {
         pages
@@ -273,10 +279,13 @@ pub(crate) fn parse(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, F
         if let Some(last) = spans.last_mut() {
             last.end = last.end.min(caps.max_chars);
         }
-        in_part = Some(FileProblem::TooLong {
-            chars: at,
-            cap: caps.max_chars,
-        });
+        in_part = Some(FileProblem::cut_short(
+            in_part,
+            FileProblem::TooLong {
+                chars: at,
+                cap: caps.max_chars,
+            },
+        ));
     }
     let date = date_hint.or_else(|| date_line(&text)).or(properties);
     Ok(ParseOut {
