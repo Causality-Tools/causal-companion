@@ -355,3 +355,223 @@ async fn a_private_projects_turn_teaches_the_profile_nothing() {
         [Preference::LengthShort, Preference::ToneFormal]
     );
 }
+
+/// S104, criterion 1: a sentence longer than one may be is not kept, never cut, and the turn says
+/// so; and a choice System One gives less than 0.7 of the probability is acted on for neither a
+/// typed value nor a sentence, though it was asked.
+#[tokio::test(flavor = "current_thread")]
+async fn a_sentence_too_long_is_not_kept_and_a_choice_under_the_line_writes_nothing() {
+    let t = TempDir::new("app-profile-caps").expect("temp");
+    let (stub, s1, app, entry, routes) = demo_with_system_one(
+        &t,
+        json!({"said_1": choice("other"), "said_2": choice("none")}),
+    )
+    .await;
+    let long = format!(
+        "Always {} name the page a figure is on.",
+        "carefully ".repeat(30).trim_end()
+    );
+    assert!(long.chars().count() > cc_learning::NOTE_CHARS);
+    let (asked, first, _) = turn(
+        &stub,
+        &app,
+        &entry,
+        &routes,
+        &format!("{long} Who decided the opening date?"),
+        None,
+    )
+    .await;
+    assert!(asked.answer.is_some(), "the answer is given all the same");
+    assert!(asked.taught.remembered.is_empty());
+    assert_eq!(
+        asked.taught.not_kept.as_deref(),
+        Some(
+            "Not remembered: a preference kept in your own words is at most 300 characters, and that sentence is longer. Say it more briefly to have it remembered."
+        )
+    );
+    assert!(app.profile().expect("profile").notes.is_empty());
+
+    // Under the line: a typed value at 0.69 and a sentence at 0.69 are heard as nothing.
+    let under = |key: &str| json!({"type": "choice", "probabilities": {key: 0.69, "none": 0.31}});
+    s1.respond_json(
+        "/v1/systemone",
+        200,
+        &json!({"answers": {"said_1": under("length_short"), "said_2": under("other")}}),
+    );
+    let heard = heard_states(&s1).len();
+    let (asked, second, _) = turn(
+        &stub,
+        &app,
+        &entry,
+        &routes,
+        "Keep answers short. Never use tables.",
+        Some(first),
+    )
+    .await;
+    assert_eq!(heard_states(&s1).len(), heard + 1, "System One was asked");
+    assert_eq!(asked.taught, Taught::default());
+    let state = app.profile().expect("profile");
+    assert!(state.typed.iter().all(|(_, v)| v.is_none()) && state.notes.is_empty());
+    assert!(app.remembered_in(&entry.id).expect("said").is_empty());
+
+    // At the line it is acted on (other words, so the reply is System One's and not a saved one).
+    let at = |key: &str| json!({"type": "choice", "probabilities": {key: 0.7, "none": 0.3}});
+    s1.respond_json(
+        "/v1/systemone",
+        200,
+        &json!({"answers": {"said_1": at("length_short"), "said_2": at("other")}}),
+    );
+    let (asked, _, _) = turn(
+        &stub,
+        &app,
+        &entry,
+        &routes,
+        "Keep answers brief. Never use charts.",
+        Some(second),
+    )
+    .await;
+    assert_eq!(asked.taught.remembered.len(), 2, "{:?}", asked.taught);
+}
+
+/// S104 (ADR 0090): marking a project Private takes back the sentences its turns taught the
+/// profile, as it takes back what the project gave the person's other projects, and says so before:
+/// kept word for word, one may say what the project is about. A typed value its turns set stays,
+/// and so does a sentence said in another project. The sentence's words are left nowhere in the
+/// person's file, and marking the project Shared again does not put it back.
+#[tokio::test(flavor = "current_thread")]
+async fn marking_a_project_private_takes_back_the_sentences_its_turns_taught() {
+    let t = TempDir::new("app-profile-taken-back").expect("temp");
+    let (stub, _s1, app, entry, routes) = demo_with_system_one(
+        &t,
+        json!({"said_1": choice("other"), "said_2": choice("length_short"), "said_3": choice("none")}),
+    )
+    .await;
+    let question =
+        "Always call the pool by its full name. Keep answers short. Who decided the opening date?";
+    let (asked, _, _) = turn(&stub, &app, &entry, &routes, question, None).await;
+    assert_eq!(asked.taught.remembered.len(), 2, "{:?}", asked.taught);
+    // A sentence said in another project of theirs.
+    cc_learning::Profile::new(app.person())
+        .expect("profile")
+        .remember(
+            &cc_learning::PersonWords::message("Spell it the British way"),
+            0,
+            cc_learning::Heard::Free,
+            cc_learning::Origin {
+                project: "another",
+                turn: Some(1),
+                private: false,
+            },
+        )
+        .expect("kept");
+    assert_eq!(app.profile().expect("profile").notes.len(), 2);
+    assert!(
+        Sharing::Private
+            .change_words("Demo")
+            .ends_with("Preferences in your own words that its chat taught the app about you will be removed from About you.")
+    );
+
+    app.set_sharing(&entry.id, Sharing::Private)
+        .expect("private");
+    let state = app.profile().expect("profile");
+    assert_eq!(
+        state
+            .notes
+            .iter()
+            .map(|n| n.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Spell it the British way"]
+    );
+    assert_eq!(
+        state
+            .typed
+            .iter()
+            .filter_map(|(_, v)| *v)
+            .collect::<Vec<_>>(),
+        [Preference::LengthShort]
+    );
+    // The typed value keeps its undo in the thread; the sentence's words are in no row.
+    let said = app.remembered_in(&entry.id).expect("said");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].1.words, "you like short answers");
+    let left = app
+        .person()
+        .db()
+        .rows(
+            "SELECT count(*) FROM profile_change WHERE text LIKE '%full name%'
+             UNION ALL SELECT count(*) FROM profile_note WHERE text LIKE '%full name%'",
+            &[],
+        )
+        .expect("rows");
+    assert!(left.iter().all(|r| r.int(0).expect("count") == 0));
+
+    // Shared again: nothing is put back.
+    app.set_sharing(&entry.id, Sharing::Shared).expect("shared");
+    assert_eq!(app.profile().expect("profile").notes.len(), 1);
+}
+
+/// S104: a profile that cannot be read never costs the person their answer. The turn runs without
+/// it and says so beside the answer, its question is not heard, saying why, and the project can
+/// still be deleted. A turn that was stopped is not heard either.
+#[tokio::test(flavor = "current_thread")]
+async fn a_profile_that_cannot_be_read_never_costs_the_answer() {
+    let t = TempDir::new("app-profile-unread").expect("temp");
+    let (stub, s1, app, entry, routes) = demo_with_system_one(
+        &t,
+        json!({"said_1": choice("length_short"), "said_2": choice("none")}),
+    )
+    .await;
+    // Stopped before it began: the turn ends stopped, and System One is not asked of its question.
+    let stopped = cc_host::Cancel::new();
+    stopped.cancel();
+    let (asked, _) = app
+        .ask_in_chat(
+            &entry,
+            "Keep answers short. Who decided the opening date?",
+            &routes,
+            None,
+            |_| {},
+            &stopped,
+        )
+        .await
+        .expect("asked");
+    assert!(asked.answer.is_none(), "{:?}", asked.outcome);
+    assert_eq!(asked.taught, Taught::default());
+    assert!(heard_states(&s1).is_empty(), "System One was not asked");
+
+    // A value the app does not know, as a file from a later version might hold.
+    app.set_preference("tone", Some("tone_formal"))
+        .expect("set");
+    app.person()
+        .db()
+        .exec(
+            "UPDATE profile_field SET value = 'tone_sung' WHERE field = 'tone'",
+            &[],
+        )
+        .expect("written");
+    assert!(app.profile().is_err(), "About you says it cannot be read");
+    let (asked, _, calls) = turn(
+        &stub,
+        &app,
+        &entry,
+        &routes,
+        "Keep answers short. Who decided the opening date?",
+        None,
+    )
+    .await;
+    assert!(calls.iter().all(|c| !c.contains(HEAD)), "{calls:#?}");
+    let answer = asked.answer.expect("the answer is given all the same");
+    assert!(
+        answer.caveats.iter().any(|c| c.starts_with(
+            "What the app keeps about how you like work done could not be read, so this answer was written without it."
+        )),
+        "{:#?}",
+        answer.caveats
+    );
+    // Its question was heard and what it taught written: only reading the whole profile fails.
+    assert_eq!(asked.taught.remembered.len(), 1, "{:?}", asked.taught);
+    // The project is deleted all the same, and its changes name it no more.
+    app.delete_project(&entry.id).expect("deleted");
+    assert!(app.projects().expect("list").is_empty());
+    assert!(app.remembered_in(&entry.id).expect("said").is_empty());
+}

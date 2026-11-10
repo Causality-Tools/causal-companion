@@ -1826,10 +1826,20 @@ impl App {
         // The person's profile as it stands now, when the turn begins (S104): what this turn's own
         // question teaches is written after it, so it steers the next turn and never this one. Only a
         // chat's turn reads it: an ask outside a chat, an eval's or a fill's, asks the same of the
-        // models every time, and a probe is measured against an answer, not the person's taste.
+        // models every time. One that cannot be read never costs the answer: it is said beside it.
+        // A probe of an improve pass is given what its first answer's run was given, so the pool
+        // compares answers written to the same preferences.
         let own_turn = in_chat.is_some() && probe.is_none();
-        if own_turn {
-            input.profile = self.profile_lines()?;
+        let mut given = crate::profile::Given::default();
+        match probe {
+            Some(p) => input.profile = p.profile.clone(),
+            None if own_turn => {
+                let (lines, by_reference, unread) = self.profile_for_turn();
+                input.profile = lines;
+                given = by_reference;
+                passed_over.extend(unread);
+            }
+            None => {}
         }
         // What the run begins with beside the question, kept on its outcome: all of it is made from the
         // project's documents, and a lesson learned beside it is quarantined (S100).
@@ -2082,10 +2092,17 @@ impl App {
         let spent = log.spent();
         // What the run cost, kept by its run: what an improve pass on it is estimated from (S101).
         crate::improve::keep_cost(&store, &run_id, &spent)?;
+        // The profile the turn's run was given, kept by its run and by reference alone, never in
+        // words: what an improve pass on its answer gives each candidate (S104).
+        crate::profile::keep_given(&store, &run_id, &given)?;
         // The turn's question, heard for the person's profile once the turn is kept (S104): only
-        // their own words, in their own chat, and never a Private project's.
+        // their own words, in their own chat, and never a Private project's. The turn's Stop stops
+        // the hearing too.
         let taught = match turn.filter(|_| own_turn) {
-            Some(id) => self.hear(project, id, private, question, routes).await,
+            Some(id) => {
+                self.hear(project, id, private, question, routes, cancel)
+                    .await
+            }
             None => crate::Taught::default(),
         };
         Ok((

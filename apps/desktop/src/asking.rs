@@ -581,8 +581,10 @@ pub async fn chat(
         else {
             return Ok(Vec::new());
         };
-        // What each turn's question taught the person's profile and still stands (S104).
-        let taught = app.remembered_in(&entry.id).map_err(fail)?;
+        // What each turn's question taught the person's profile and still stands (S104). A profile
+        // that cannot be read never keeps the chat from opening: its turns are shown without their
+        // "Remembered" lines, and About you says why it cannot be read.
+        let taught = app.remembered_in(&entry.id).unwrap_or_default();
         let mut out = Vec::new();
         for t in chat.line(tip) {
             let answer = match chat.run_of(t.id) {

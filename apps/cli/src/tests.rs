@@ -6744,3 +6744,90 @@ fn what_a_question_taught_the_profile_is_said_in_plain_words() {
             .is_none()
     );
 }
+
+/// S104: `harness ask --chat` says what the turn's question taught the person's profile, after the
+/// answer; for scripts it is a line of its own. An ask outside a chat is not heard and says nothing
+/// of it.
+#[test]
+fn a_chat_turn_asked_from_the_command_line_says_what_it_remembered() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("ask-remembered");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
+    let (_rt1, s1) = system_one_host(&t, &kc);
+    let choice = |key: &str| serde_json::json!({"type": "choice", "probabilities": {key: 0.95, "none": 0.05}});
+    s1.respond_json(
+        "/v1/systemone",
+        200,
+        &serde_json::json!({"answers": {
+            "said_1": choice("length_short"), "said_2": choice("other"), "said_3": choice("none")}}),
+    );
+    let script = || {
+        for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+            stub.script_chat(ChatScript::answer(reply));
+        }
+    };
+    script();
+    let r = harness(
+        &[
+            "ask",
+            "Demo",
+            "Keep answers short. Who decided the opening date?",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    assert!(!r.out.contains("Remembered"), "{}", r.out);
+
+    script();
+    let r = harness(
+        &[
+            "ask",
+            "Demo",
+            "Keep answers short. Always name the page. Who decided the opening date?",
+            "--chat",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    let answer = r.out.find("\nAnswer\n").expect("an answer");
+    let remembered = r
+        .out
+        .find(
+            "Remembered: you like short answers. Change or remove it in the app, under Memory, About you.\n\
+             Remembered: \"Always name the page.\". Change or remove it in the app, under Memory, About you.\n",
+        )
+        .unwrap_or_else(|| panic!("nothing remembered in:\n{}", r.out));
+    assert!(answer < remembered, "after the answer:\n{}", r.out);
+
+    // For scripts: one line, after the answer's. A later value for the same field is what is said.
+    s1.respond_json(
+        "/v1/systemone",
+        200,
+        &serde_json::json!({"answers": {"said_1": choice("length_detailed"), "said_2": choice("none")}}),
+    );
+    script();
+    let r = harness(
+        &[
+            "ask",
+            "Demo",
+            "Give detailed answers. Who decided the opening date?",
+            "--chat",
+            "--json",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    let lines = json_lines(&r.out);
+    let at = |kind: &str| lines.iter().position(|l| l["kind"] == kind);
+    let line = at("remembered").unwrap_or_else(|| panic!("no remembered line in:\n{}", r.out));
+    assert!(at("answer").expect("an answer") < line);
+    assert_eq!(
+        lines[line]["remembered"],
+        serde_json::json!(["you like detailed answers"])
+    );
+    assert!(lines[line].get("not_kept").is_none());
+}

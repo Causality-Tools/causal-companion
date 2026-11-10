@@ -2336,7 +2336,7 @@ async fn a_shared_project_is_read_as_confidential_and_a_private_one_only_by_trus
     );
     assert!(words.contains("stay in its own file and go when it is deleted"));
     assert!(words.ends_with(
-        "nothing it learns will leave it. What it gave your person-wide graph will be taken out, with every join that rests on it, those you made yourself too."
+        "nothing it learns will leave it. What it gave your person-wide graph will be taken out, with every join that rests on it, those you made yourself too. Preferences in your own words that its chat taught the app about you will be removed from About you."
     ));
     // Shared says when it joins the person-wide graph, and that its joins are judged afresh.
     assert!(

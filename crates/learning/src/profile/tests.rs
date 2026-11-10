@@ -403,3 +403,99 @@ fn paused_or_private_nothing_is_written() {
     assert!(profile.said_in("p1").expect("said").is_empty());
     assert_eq!(profile.notes().expect("notes").len(), 1);
 }
+
+/// How many of the profile's changes still keep a sentence's words or the project it was said in.
+fn kept_with_words(store: &PersonStore) -> i64 {
+    store
+        .db()
+        .rows(
+            "SELECT count(*) FROM profile_change
+             WHERE note IS NOT NULL AND (text IS NOT NULL OR project IS NOT NULL)",
+            &[],
+        )
+        .expect("rows")[0]
+        .int(0)
+        .expect("a count")
+}
+
+/// S104: a sentence the person removes or undoes is kept nowhere, its change holding neither its
+/// words nor where it was said. A project marked Private takes back the sentences its turns taught,
+/// and those alone: a typed value they set stays, with its undo, and so does another project's
+/// sentence.
+#[test]
+fn a_sentence_removed_or_taken_back_is_kept_nowhere() {
+    let (_t, store) = person("profile-taken-back");
+    let profile = Profile::new(&store).expect("profile");
+    let words = PersonWords::message("Keep it short. Always name the page. Never use tables.");
+    let short = remembered(
+        profile
+            .remember(&words, 0, Heard::Typed(Preference::LengthShort), here(1))
+            .expect("kept"),
+    );
+    let page = remembered(
+        profile
+            .remember(&words, 1, Heard::Free, here(1))
+            .expect("kept"),
+    );
+    let tables = remembered(
+        profile
+            .remember(&words, 2, Heard::Free, here(1))
+            .expect("kept"),
+    );
+    let elsewhere = Origin {
+        project: "p2",
+        ..here(1)
+    };
+    let other = remembered(
+        profile
+            .remember(
+                &PersonWords::message("Spell it the British way"),
+                0,
+                Heard::Free,
+                elsewhere,
+            )
+            .expect("kept"),
+    );
+    assert_eq!(kept_with_words(&store), 3);
+
+    // Removed under About you, and undone from the thread: neither's words are left in the file.
+    let removed = profile.notes().expect("notes")[0].id;
+    profile.forget(removed).expect("removed");
+    assert_eq!(kept_with_words(&store), 2);
+    let undone = profile.undo(tables.id).expect("undone");
+    assert!(undone.undone);
+    assert_eq!(
+        undone.words,
+        "a preference in your own words, since removed"
+    );
+    assert_eq!(kept_with_words(&store), 1);
+    assert!(profile.undo(page.id).expect("already gone").undone);
+
+    // The project marked Private: its sentences are taken back, the typed value stays.
+    let again = remembered(
+        profile
+            .remember(&words, 1, Heard::Free, here(2))
+            .expect("kept"),
+    );
+    assert_eq!(Profile::project_private(&store, "p1").expect("taken"), 1);
+    assert_eq!(Profile::project_private(&store, "p1").expect("again"), 0);
+    assert_eq!(kept_with_words(&store), 1, "the other project's");
+    assert_eq!(
+        profile.lines().expect("lines"),
+        [
+            "Keep answers short.",
+            "In their words: \"Spell it the British way\""
+        ]
+    );
+    assert_eq!(
+        profile.said_in("p1").expect("said"),
+        std::slice::from_ref(&short)
+    );
+    assert_eq!(
+        profile.said_in("p2").expect("said"),
+        std::slice::from_ref(&other)
+    );
+    assert!(profile.undo(again.id).expect("nothing left").undone);
+    profile.undo(short.id).expect("undone");
+    assert!(profile.typed().expect("typed").is_empty());
+}

@@ -932,4 +932,27 @@ async fn what_a_turn_taught_the_profile_reaches_the_thread_with_its_undo() {
     assert!(!paused.learning);
     assert!(paused.note.starts_with("Paused: nothing new is remembered"));
     assert!(keep_learning(&core, true).await.expect("resumed").learning);
+
+    // A profile that cannot be read, holding a value the app does not know: About you says so, and
+    // the chat still opens, its turns without their "Remembered" lines.
+    core.call(|app, _| {
+        let db = app.person().db();
+        db.exec(
+            "INSERT INTO profile_field (field, value) VALUES ('length', 'length_sung')",
+            &[],
+        )
+        .map_err(fail)?;
+        db.exec(
+            "UPDATE profile_change SET after = 'length_sung', undone = 0 WHERE field = 'length'",
+            &[],
+        )
+        .map_err(fail)?;
+        Ok(())
+    })
+    .await
+    .expect("written");
+    assert!(profile(&core).await.is_err());
+    let line = chat(&core, project.clone(), None).await.expect("chat");
+    assert_eq!(line.len(), 1);
+    assert!(line[0].remembered.is_empty());
 }

@@ -1002,3 +1002,128 @@ async fn a_pass_needs_a_delivered_answer_and_its_meter() {
     assert_eq!(chat_bodies(&stub).len(), before_second);
     assert!(before <= before_second);
 }
+
+/// S101 with S104: a pass on a chat turn that read the person's profile compares like with like.
+/// Each candidate's run is given the profile the first answer's run was given, in every prompt of
+/// its own, and nothing learned since; so the pool differs by the harness alone. Once a preference
+/// the answer was written to has been changed or removed, the pass is not started, and that
+/// preference is sent to no model again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_candidates_run_is_given_the_profile_the_first_answer_was_written_to() {
+    const HEAD: &str = "How the person asking likes work done";
+    let t = TempDir::new("app-improve-profile").expect("temp");
+    let (stub, app, entry, routes) = demo(&t).await;
+    let routes = routes.uncached();
+    app.set_preference("length", Some("length_short"))
+        .expect("set");
+    // And a sentence of the person's own, said in another project of theirs.
+    const SENTENCE: &str = "Always name the page a figure is on.";
+    cc_learning::Profile::new(app.person())
+        .expect("profile")
+        .remember(
+            &cc_learning::PersonWords::message(SENTENCE),
+            0,
+            cc_learning::Heard::Free,
+            cc_learning::Origin {
+                project: "another",
+                turn: Some(1),
+                private: false,
+            },
+        )
+        .expect("kept");
+    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let (asked, _) = app
+        .ask_in_chat(
+            &entry,
+            QUESTION,
+            &routes,
+            None,
+            |_| {},
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("asked");
+    let first = asked.answer.expect("a delivery");
+    // The run's own calls, its plan and each step of its answer.
+    let own = |bodies: &[Value]| -> Vec<String> {
+        bodies
+            .iter()
+            .map(|b| b.to_string())
+            .filter(|b| {
+                b.contains("You plan how to go about the person's task")
+                    || b.contains("You answer the person's task from what you are shown")
+            })
+            .collect()
+    };
+    let firsts = own(&chat_bodies(&stub));
+    assert!(firsts.len() >= 2, "a plan and an answer at least");
+    assert!(
+        firsts.iter().all(|c| c.contains(HEAD)
+            && c.contains("- Keep answers short.\\n")
+            && c.contains(SENTENCE)),
+        "{firsts:#?}"
+    );
+    // What the run was given is kept by reference alone: the sentence's words are in the person's
+    // file and not the project's.
+    {
+        let store = app.open_project(&entry.id).expect("store");
+        let kept = store
+            .db()
+            .rows("SELECT run, given FROM run_profile", &[])
+            .expect("rows");
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].text(0).expect("run"), first.run);
+        let given = kept[0].text(1).expect("given");
+        assert!(given.contains("length_short"), "{given}");
+        assert!(!given.contains("page"), "{given}");
+    }
+    // Learned since the answer was given: no candidate's run is given it.
+    app.set_preference("tone", Some("tone_formal"))
+        .expect("set");
+
+    let before = chat_bodies(&stub).len();
+    stub.script_chat(ChatScript::answer(&proposal("approach.md", "Plan first.")));
+    stub.script_chat(ChatScript::answer(NOTHING));
+    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    script_no_check(&stub);
+    let label = cc_learning::shuffled(
+        vec![Who::Base, Who::Candidate(Editor::Procedure)],
+        &first.run,
+    )
+    .iter()
+    .position(|w| *w == Who::Base)
+    .map(|i| ["A", "B"][i])
+    .expect("in the pool");
+    stub.script_chat(ChatScript::answer(&choice(label)));
+    let (pass, _) = improve(&app, &entry, &routes, &first.run).await;
+    assert_eq!(pass.ending, ImproveEnding::KeptFirst, "{pass:#?}");
+    assert_eq!(pass.lanes[0].state, LaneState::Answered, "{pass:#?}");
+    let probes = own(&chat_bodies(&stub)[before..]);
+    assert_eq!(probes.len(), firsts.len(), "the candidate ran as the first");
+    assert!(
+        probes.iter().all(|c| c.contains(HEAD)
+            && c.contains("- Keep answers short.\\n")
+            && c.contains(SENTENCE)
+            && !c.contains("formal tone")),
+        "{probes:#?}"
+    );
+    // A probe is no turn: nothing it was asked is heard for the profile, which stands as it was.
+    assert_eq!(app.chat(&entry).expect("chat").chat.turns.len(), 1);
+
+    // A sentence the answer was written to is removed: a pass on it is not started, so the
+    // sentence is sent to no model again.
+    let note = app.profile().expect("profile").notes[0].id;
+    app.forget_preference(note).expect("removed");
+    let before = chat_bodies(&stub).len();
+    let (pass, _) = improve(&app, &entry, &routes, &first.run).await;
+    assert_eq!(pass.ending, ImproveEnding::Refused, "{pass:#?}");
+    assert_eq!(
+        pass.words,
+        "Nothing was started: a preference this answer was written to has been changed or removed since. Ask again with the box ticked. The first result stands."
+    );
+    assert_eq!(chat_bodies(&stub).len(), before, "no model was asked");
+}

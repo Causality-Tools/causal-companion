@@ -59,15 +59,16 @@ impl Sharing {
     }
 
     /// What changes when `project` becomes this, said before it is saved: which hosts may read it,
-    /// where its saved model replies go, whether what it learns may travel, and whether what it knows
-    /// is in the person-wide graph (S048).
+    /// where its saved model replies go, whether what it learns may travel, whether what it knows
+    /// is in the person-wide graph (S048), and what becomes of what its chat taught the profile (S104).
     pub fn change_words(self, project: &str) -> String {
         match self {
             Sharing::Private => format!(
                 "{project} will be Private: only this computer and the hosts you trust with Private will read it, \
                  its saved model replies will stay in its own file and go when it is deleted, and nothing it \
                  learns will leave it. What it gave your person-wide graph will be taken out, with every \
-                 join that rests on it, those you made yourself too."
+                 join that rests on it, those you made yourself too. Preferences in your own words that \
+                 its chat taught the app about you will be removed from About you."
             ),
             Sharing::Shared => format!(
                 "{project} will be Shared: hosts on this computer, on your private network or behind HTTPS may \

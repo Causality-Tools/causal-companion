@@ -12,6 +12,10 @@
 //!   is written while the person has paused learning ([`Profile::set_learning`]).
 //! - **Undo.** Each change is kept with what it changed ([`Change`]) and undone on its own while
 //!   what it changed still stands ([`Profile::undo`]).
+//! - **Taken back whole.** A sentence the person removes, or undoes, is kept nowhere: its change
+//!   keeps neither its words nor where it was said. A project marked Private takes back the
+//!   sentences its turns taught ([`Profile::project_private`]): one may carry what the project is
+//!   about, which a typed value cannot.
 //!
 //! The decision of what a sentence states is the composition root's to ask, of a decision model
 //! ([`state`], [`instructions`], [`options`], [`Heard::from_choice`]); nothing here does I/O beyond the person's
@@ -42,7 +46,7 @@ pub(crate) const TABLES: &str = "CREATE TABLE profile_field (
         undone INTEGER NOT NULL DEFAULT 0 CHECK (undone IN (0, 1)),
         at TEXT NOT NULL DEFAULT (datetime('now')),
         CHECK ((field IS NOT NULL AND after IS NOT NULL AND note IS NULL)
-            OR (field IS NULL AND note IS NOT NULL AND text IS NOT NULL))
+            OR (field IS NULL AND note IS NOT NULL AND (text IS NOT NULL OR undone = 1)))
     );
     CREATE INDEX profile_change_project ON profile_change(project, turn);";
 
@@ -395,6 +399,13 @@ pub struct Note {
     pub text: String,
 }
 
+impl Note {
+    /// Its line in a run's prompt: the person's sentence, marked as theirs.
+    pub fn line(&self) -> String {
+        format!("In their words: \"{}\"", self.text)
+    }
+}
+
 /// One change to the profile, as the person's file keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
@@ -491,11 +502,7 @@ impl<'p> Profile<'p> {
             .typed()?
             .into_iter()
             .map(|p| p.line().to_string())
-            .chain(
-                self.notes()?
-                    .into_iter()
-                    .map(|n| format!("In their words: \"{}\"", n.text)),
-            )
+            .chain(self.notes()?.iter().map(Note::line))
             .collect())
     }
 
@@ -600,12 +607,18 @@ impl<'p> Profile<'p> {
         Ok(())
     }
 
-    /// The person's own removal of a free-text preference. One already gone is no error.
+    /// The person's own removal of a free-text preference: the sentence goes, and the change that
+    /// wrote it keeps neither its words nor where it was said. One already gone is no error.
     pub fn forget(&self, note: i64) -> Result<()> {
-        self.person
-            .db()
-            .exec("DELETE FROM profile_note WHERE id = ?", &[note.into()])?;
-        Ok(())
+        self.person.db().tx(|tx| -> Result<()> {
+            tx.exec("DELETE FROM profile_note WHERE id = ?", &[note.into()])?;
+            tx.exec(
+                "UPDATE profile_change SET text = NULL, project = NULL, turn = NULL, undone = 1
+                 WHERE note = ?",
+                &[note.into()],
+            )?;
+            Ok(())
+        })
     }
 
     /// Undoes one change on its own: a typed field goes back to what it held before, and a free-text
@@ -681,6 +694,28 @@ impl<'p> Profile<'p> {
             .collect()
     }
 
+    /// A project is marked Private: the sentences its turns taught the profile are taken back, as
+    /// what it gave the person's other projects is, and the changes that wrote them keep neither
+    /// their words nor where they were said. A typed value its turns set stays: it is one of an
+    /// enumerated few and carries nothing of the project. How many sentences were taken back; again
+    /// for the same project, none.
+    pub fn project_private(person: &PersonStore, project: &str) -> Result<usize> {
+        person.migrate(PERSON_MIGRATIONS)?;
+        person.db().tx(|tx| -> Result<usize> {
+            let taken = tx.exec(
+                "DELETE FROM profile_note WHERE id IN
+                   (SELECT note FROM profile_change WHERE project = ? AND note IS NOT NULL)",
+                &[project.into()],
+            )?;
+            tx.exec(
+                "UPDATE profile_change SET text = NULL, project = NULL, turn = NULL, undone = 1
+                 WHERE project = ? AND note IS NOT NULL",
+                &[project.into()],
+            )?;
+            Ok(taken)
+        })
+    }
+
     /// A project was deleted: the changes said in it no longer name it. What they taught the profile
     /// is the person's and stays.
     pub fn project_deleted(person: &PersonStore, project: &str) -> Result<()> {
@@ -729,7 +764,9 @@ fn change_from(r: &Row) -> Result<Change> {
             .ok_or_else(|| {
                 LearningError::Unreadable(format!("{after} is no value the profile knows"))
             })?,
-        (_, _, Some(text)) => format!("\"{text}\""),
+        (None, _, Some(text)) => format!("\"{text}\""),
+        // A sentence since removed, undone or taken back: its words are kept nowhere.
+        (None, _, None) => "a preference in your own words, since removed".to_string(),
         _ => {
             return Err(LearningError::Unreadable(
                 "a change to the profile names nothing it changed".into(),

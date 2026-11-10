@@ -11,8 +11,9 @@
 //!    proposes an edit; `cc_learning::judge_proposal` and the tree's validator check it with no model,
 //!    and a refusal's words go back once.
 //! 3. **Probe.** Each candidate harness runs the task once, on the project as it stands and from the
-//!    same line of the chat, under what the pass has left. A probe is kept in no chat and never takes
-//!    the last answer's place.
+//!    same line of the chat, under what the pass has left, and given the person's profile as the
+//!    first answer's run was given it (S104), so the pool differs by the harness alone. A probe is
+//!    kept in no chat, teaches the profile nothing and never takes the last answer's place.
 //! 4. **Select, blind.** The outputs are pooled with the first, anonymised and shuffled by the first
 //!    run's id. The first answer is always in the pool; a candidate with an unsupported claim or no
 //!    output is out, and so is one that drops a source behind the first answer's supported claims
@@ -49,13 +50,15 @@ CREATE TABLE improve_pass (
 );";
 
 /// What a probe of an improve pass runs on: its candidate's harness, what the pass has left, its own
-/// run id, and the line of the chat the first answer started from.
+/// run id, the line of the chat the first answer started from, and the profile its run was given.
 pub(crate) struct Probe {
     pub(crate) harness: Assembled,
     pub(crate) budget: Budget,
     pub(crate) run: String,
     /// None: the first answer was asked outside a chat. Some: the turn it was asked after.
     pub(crate) after: Option<Option<u32>>,
+    /// The person's profile as the first answer's run was given it (S104), a preference a line.
+    pub(crate) profile: Vec<String>,
 }
 
 fn work_error(e: impl Catalogued) -> AppError {
@@ -322,6 +325,8 @@ struct Start<'a> {
     trail: &'a cc_learning::Trail,
     base: &'a Assembled,
     after: Option<Option<u32>>,
+    /// The profile the first answer's run was given, which each candidate's run is given too.
+    profile: &'a [String],
     budget: Budget,
 }
 
@@ -518,6 +523,13 @@ impl App {
                 "Nothing was started: the project's harness has changed since this answer was given. Ask again with the box ticked. The first result stands.".into(),
             );
         }
+        // The first answer was written to the person's profile as its turn read it (S104): each
+        // candidate's run is given the same, so the pool differs by the harness alone. A preference
+        // of it changed or removed since is sent to no model again, so the pass is not started.
+        let profile = match self.profile_for_probes(&store, run)? {
+            Ok(lines) => lines,
+            Err(why) => return end(pass, ImproveEnding::Refused, why),
+        };
         // The line of the chat the first answer started from, which each candidate starts from too.
         let after = {
             let chat = crate::chat::load(&store)?;
@@ -543,6 +555,7 @@ impl App {
             trail: &trail,
             base: &base,
             after,
+            profile: &profile,
             budget,
         };
         let ended = self
@@ -583,6 +596,7 @@ impl App {
             trail,
             base,
             after,
+            profile,
             budget,
         } = *start;
         let Some(model) = routes.get(Role::Planner) else {
@@ -714,6 +728,7 @@ impl App {
                 budget: left_for_a_run(&budget, &pass.spent),
                 run: format!("{run}-improve-{}", editor.key()),
                 after,
+                profile: profile.to_vec(),
             };
             pass.lanes[i].run = Some(probe.run.clone());
             let said = format!("Running the task on {}'s candidate", editor.words());

@@ -86,6 +86,8 @@ pub const MIGRATIONS: Migrations = (
         improve::STEP,
         // Each change the agent's file tools made, with what undoing it needs (S070).
         changes::STEP,
+        // The profile each chat turn's run was given, by its run (S104).
+        profile::STEP,
     ],
 );
 
@@ -926,12 +928,17 @@ pub fn apply_sharing(
         .private;
     if sharing.is_private() {
         person_wide::leave_person_wide(person, id)?;
+        // The sentences its turns taught the person's profile are taken back too (S104): kept word
+        // for word, one may say what the project is about. Whenever it is marked Private, so a mark
+        // that failed part way takes them back when it is made again.
+        profile::project_private(person, id)?;
     }
     person.set_private(id, sharing.is_private())?;
     let moved = match (was, sharing.is_private()) {
         (false, true) => {
-            // Again, for a map that finished between the two.
+            // Again, for a map that finished between the two, and a turn heard between them.
             person_wide::leave_person_wide(person, id)?;
+            profile::project_private(person, id)?;
             cache.make_private(id)?
         }
         (true, false) => {
@@ -1559,15 +1566,16 @@ impl App {
     /// from here on: what was shared on them rests on the wins left, or is withdrawn (S102).
     pub fn delete_project(&self, id: &str) -> Result<()> {
         person_wide::leave_person_wide(&self.person, id)?;
+        // What its turns taught the profile is the person's and stays; it no longer names them
+        // (S104). Before the project goes, so a failure here is of a deletion that did not happen.
+        cc_learning::Profile::project_deleted(&self.person, id)
+            .map_err(|e| AppError::Work(cc_catalogue::Catalogued::entry(&e)))?;
         // A project another draws on keeps its row there, by name, so it shows as gone (S157).
         self.person.delete_project(id)?;
         // Again, for a map that finished between the two: nothing else would take out what it fed.
         person_wide::leave_person_wide(&self.person, id)?;
         self.cache.forget_project(id)?;
         adopt::project_deleted(&self.person, id)?;
-        // What its turns taught the profile is the person's and stays; it no longer names them (S104).
-        cc_learning::Profile::project_deleted(&self.person, id)
-            .map_err(|e| AppError::Work(cc_catalogue::Catalogued::entry(&e)))?;
         Ok(())
     }
 

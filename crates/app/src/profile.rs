@@ -1,14 +1,19 @@
 //! The user profile (S104; Learning.md, The user profile; ADR 0024): how the person likes work done,
 //! kept in their own file and read by every turn of a chat.
 //!
-//! - **A turn reads it as it stood when the turn began** ([`App::profile_lines`]), so what the turn's
-//!   own question teaches steers the next turn, never this one.
+//! - **A turn reads it as it stood when the turn began** ([`App::profile_for_turn`]), so what the
+//!   turn's own question teaches steers the next turn, never this one. A profile that cannot be read
+//!   never costs the person their answer: the turn runs without it and says so.
+//! - **What a turn read is kept by its run** ([`keep_given`]), in the project's own file and by
+//!   reference alone ([`Given`]: which typed values, which sentences, never their words), so an
+//!   improve pass on its answer gives each candidate's run the same ([`App::profile_for_probes`]) and
+//!   the pool compares like with like.
 //! - **A turn's question is heard after the turn is kept** ([`App::hear`]): System One is asked of
 //!   each of its sentences whether it states a lasting preference and which, reading the person's
 //!   sentences and nothing else, and what it hears is written by the profile's writer. Each change is
 //!   given back to show as "Remembered: …" with its undo ([`App::undo_remembered`]). Nothing is asked
-//!   or written in a Private project's turn, while the person has paused learning, or with no System
-//!   One model.
+//!   or written in a Private project's turn, while the person has paused learning, with no System
+//!   One model, or once the turn was stopped; Stop ends the wait for System One too.
 //! - **About you** ([`App::profile`]): the profile as the person reads it, with their own choice of
 //!   each typed value, the removal of a sentence of theirs, and the Keep learning switch.
 
@@ -19,8 +24,71 @@ use cc_learning::{
     Field, Heard, Kept, NOTE_CHARS, NOTES_CAP, Note, Origin, PersonWords, Preference, Profile,
 };
 use cc_models::{Answer, DecisionModel, OllamaSystemOne, Question};
-use cc_store::ProjectEntry;
+use cc_store::{ProjectEntry, ProjectStore, Val};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+/// The profile each chat turn's run was given, by its run: a step of the project's migrations.
+pub(crate) const STEP: &str = "CREATE TABLE run_profile (
+    run TEXT PRIMARY KEY CHECK (length(trim(run)) > 0),
+    given TEXT NOT NULL CHECK (json_valid(given)),
+    saved_at INTEGER NOT NULL
+);";
+
+/// What a run was given of the profile, by reference and never in words: each typed value by its
+/// key and each of the person's sentences by its id. A sentence's words stay in the person's file
+/// alone, so one removed there is kept in no project's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Given {
+    typed: Vec<String>,
+    notes: Vec<i64>,
+}
+
+impl Given {
+    fn is_empty(&self) -> bool {
+        self.typed.is_empty() && self.notes.is_empty()
+    }
+}
+
+/// Keeps what a turn's run was given of the profile, by its run. A run given none keeps nothing.
+pub(crate) fn keep_given(store: &ProjectStore, run: &str, given: &Given) -> Result<()> {
+    if given.is_empty() {
+        return Ok(());
+    }
+    let json = serde_json::to_string(given).unwrap_or_default();
+    store.db().exec(
+        "INSERT INTO run_profile (run, given, saved_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(run) DO UPDATE SET given = excluded.given, saved_at = excluded.saved_at",
+        &[
+            Val::from(run.to_string()),
+            Val::from(json),
+            Val::Int(i64::try_from(crate::work::now_secs()).unwrap_or(0)),
+        ],
+    )?;
+    Ok(())
+}
+
+/// What a run was given of the profile; nothing for a run given none.
+fn given_to(store: &ProjectStore, run: &str) -> Result<Given> {
+    let rows = store.db().rows(
+        "SELECT given FROM run_profile WHERE run = ?1",
+        &[Val::from(run.to_string())],
+    )?;
+    Ok(match rows.first() {
+        Some(r) => serde_json::from_str(r.text(0)?).unwrap_or_default(),
+        None => Given::default(),
+    })
+}
+
+/// A project is marked Private: the sentences its turns taught the person's profile are taken back
+/// ([`Profile::project_private`]).
+pub(crate) fn project_private(person: &cc_store::PersonStore, project: &str) -> Result<usize> {
+    Profile::project_private(person, project).map_err(work_error)
+}
+
+/// Why an improve pass on an answer is not started: a preference the answer was written to has been
+/// changed or removed since, so its candidates could not be asked as it was.
+pub(crate) const CHANGED_SINCE: &str = "Nothing was started: a preference this answer was written to has been changed or removed since. Ask again with the box ticked. The first result stands.";
 
 fn work_error(e: impl Catalogued) -> AppError {
     AppError::Work(e.entry())
@@ -64,9 +132,87 @@ impl App {
         Profile::new(&self.person).map_err(work_error)
     }
 
-    /// The profile as a run's prompt carries it, a preference a line.
-    pub(crate) fn profile_lines(&self) -> Result<Vec<String>> {
-        self.user_profile()?.lines().map_err(work_error)
+    /// The profile as a run's prompt carries it, a preference a line, and the same by reference.
+    fn profile_read(&self) -> Result<(Vec<String>, Given)> {
+        let profile = self.user_profile()?;
+        let typed = profile.typed().map_err(work_error)?;
+        let notes = profile.notes().map_err(work_error)?;
+        Ok((
+            typed
+                .iter()
+                .map(|p| p.line().to_string())
+                .chain(notes.iter().map(Note::line))
+                .collect(),
+            Given {
+                typed: typed.iter().map(|p| p.key().to_string()).collect(),
+                notes: notes.iter().map(|n| n.id).collect(),
+            },
+        ))
+    }
+
+    /// The profile as a chat turn's run is given it, as it stands when the turn begins, with the
+    /// same by reference to keep by its run. One that cannot be read never costs the person their
+    /// answer: the turn is given none, and the sentence says so beside the answer.
+    pub(crate) fn profile_for_turn(&self) -> (Vec<String>, Given, Option<String>) {
+        match self.profile_read() {
+            Ok((lines, given)) => (lines, given, None),
+            Err(e) => (
+                Vec::new(),
+                Given::default(),
+                Some(format!(
+                    "What the app keeps about how you like work done could not be read, so this answer was written without it. {}",
+                    e.entry().message
+                )),
+            ),
+        }
+    }
+
+    /// The profile each candidate's run of an improve pass is given: what the first answer's run
+    /// was given, so the pool compares like with like, and nothing learned since. `Err` with why the
+    /// pass is not started: the profile no longer holds one of those preferences (changed, removed,
+    /// undone or taken back by a project marked Private), which is then sent to no model again, or
+    /// it cannot be read.
+    pub(crate) fn profile_for_probes(
+        &self,
+        store: &ProjectStore,
+        run: &str,
+    ) -> Result<std::result::Result<Vec<String>, String>> {
+        let given = given_to(store, run)?;
+        if given.is_empty() {
+            return Ok(Ok(Vec::new()));
+        }
+        let held = self.user_profile().and_then(|p| {
+            Ok((
+                p.typed().map_err(work_error)?,
+                p.notes().map_err(work_error)?,
+            ))
+        });
+        let (typed, notes) = match held {
+            Ok(held) => held,
+            Err(e) => {
+                return Ok(Err(format!(
+                    "Nothing was started: this answer was written to what the app keeps about how you like work done, which could not be read. {} The first result stands.",
+                    e.entry().message.trim()
+                )));
+            }
+        };
+        let lines: Option<Vec<String>> = given
+            .typed
+            .iter()
+            .map(|key| {
+                typed
+                    .iter()
+                    .find(|p| p.key() == key)
+                    .map(|p| p.line().to_string())
+            })
+            .chain(
+                given
+                    .notes
+                    .iter()
+                    .map(|id| notes.iter().find(|n| n.id == *id).map(Note::line)),
+            )
+            .collect();
+        Ok(lines.ok_or_else(|| CHANGED_SINCE.to_string()))
     }
 
     /// The profile as About you shows it.
@@ -147,8 +293,9 @@ impl App {
 
     /// Hears a turn's question for the profile: System One is asked of each sentence of it, in one
     /// call that reads the person's sentences and nothing else, and what it hears at or above the
-    /// line is written. Nothing is asked in a Private project's turn, while learning is paused, or
-    /// with no System One model. It never costs the person their answer: a call or a write that
+    /// line is written. Nothing is asked in a Private project's turn, while learning is paused,
+    /// with no System One model, or once the turn was stopped: Stop ends the wait for System One,
+    /// and nothing is remembered. It never costs the person their answer: a call or a write that
     /// fails is said in a sentence, and nothing is remembered.
     pub(crate) async fn hear(
         &self,
@@ -157,6 +304,7 @@ impl App {
         private: bool,
         question: &str,
         routes: &Routes,
+        cancel: &cc_host::Cancel,
     ) -> Taught {
         let not_heard = |why: &str| Taught {
             remembered: Vec::new(),
@@ -164,7 +312,7 @@ impl App {
                 "What you said could not be checked for preferences to remember, so nothing was remembered from it. {why}"
             )),
         };
-        if private {
+        if private || cancel.is_cancelled() {
             return Taught::default();
         }
         let profile = match self.user_profile() {
@@ -206,13 +354,22 @@ impl App {
                 )
             })
             .collect();
-        let answers = match s1
-            .decide(&cc_learning::said_state(&words), &questions)
+        let answers = match cancel
+            .until(s1.decide(&cc_learning::said_state(&words), &questions))
             .await
         {
-            Ok(a) => a,
-            Err(e) => return not_heard(&e.entry().message),
+            Some(Ok(a)) => a,
+            Some(Err(e)) => return not_heard(&e.entry().message),
+            // Stopped while System One was asked: the person is not kept waiting, nothing is written.
+            None => return Taught::default(),
         };
+        // The project as it is marked now: one marked Private while its turn ran teaches nothing,
+        // and one whose mark cannot be read is taken as Private.
+        let private = self
+            .person
+            .projects()
+            .map(|all| all.iter().any(|p| p.id == project.id && p.private))
+            .unwrap_or(true);
         let origin = Origin {
             project: &project.id,
             turn: Some(turn),
