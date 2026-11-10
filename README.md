@@ -196,10 +196,15 @@ Results from `qwen3.8:27b` on a network GPU machine:
   tool calls) is refused, saying what it waits on.
 - **One pass against two:** a project's documents are read into its graph in one combined pass, or, switched
   with `harness project passes <project> two`, in two: each part of 12,000 characters, sharing about 800 with
-  the one before, is asked for its things and then for the links between them. `--pairs N --arm-b passes=two`
-  compares them: the project is read again as each arm reads it before that arm's run, every call made before
-  answered from the saved replies, and left as it was. An eval whose arms all read it in one pass refuses a
-  project switched to two.
+  the one before, is asked for its things and then for the links between them. An eval asks a project as it is
+  set, and says when that is two passes. `--pairs N --arm-b passes=two` (`passes=one` on a project set to two)
+  compares them: arm A's runs are asked first, over the project as it is mapped; its documents are then read
+  the other way once, for all of arm B's runs; and once the results are said they are read as set again. The
+  setting is never changed. Each reading says what it will ask, and each part as it is read. A call made
+  before is answered from the saved replies; one that was not kept (a reply cut at its cap, a cleared or
+  expired cache, another host or model) is asked again, and the eval says when the reading it put back is a
+  new one. After an eval stopped part way, documents may still be read the other way: an eval refuses the
+  project until `harness map` has read it as set.
 
 ## Scratch data folders, for development
 

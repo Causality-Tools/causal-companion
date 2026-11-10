@@ -594,6 +594,27 @@ impl App {
         cc_extract::set_passes(&store, passes).map_err(extract_error)
     }
 
+    /// What reading the project in `passes` would still ask (S046): nothing when every part of its
+    /// documents is read so already.
+    pub fn unread_as(
+        &self,
+        project: &ProjectEntry,
+        passes: cc_extract::Passes,
+    ) -> Result<Estimate> {
+        let store = self.open_project(&project.id)?;
+        let ontology = crate::modules::ontology_of(&store)?;
+        cc_extract::estimate_as(&store, &ontology, passes).map_err(extract_error)
+    }
+
+    /// The documents whose reading in the graph is not the one the project is set to (S046): a project
+    /// switched and not yet mapped again has them, and one an eval read the other way and could not
+    /// read back. Its next map reads them as set.
+    pub fn read_otherwise(&self, project: &ProjectEntry) -> Result<usize> {
+        let store = self.open_project(&project.id)?;
+        let ontology = crate::modules::ontology_of(&store)?;
+        cc_extract::read_otherwise(&store, &ontology).map_err(extract_error)
+    }
+
     /// Extracts the project's parsed documents into the graph through the extractor's model, then
     /// writes the Codex's source and extraction pages and the case index. Parts extracted before
     /// under the same prompt are skipped. With no model for the extractor it is skipped, not failed.
@@ -607,6 +628,20 @@ impl App {
             .await
     }
 
+    /// [`App::extract`] with the project read in `passes` this once, its setting left as it is (S046):
+    /// how `harness eval` reads a project for an arm that reads it the other way, and back. Until it is
+    /// read as set again its graph holds a reading it is not set to ([`App::read_otherwise`]).
+    pub async fn extract_as(
+        &self,
+        project: &ProjectEntry,
+        routes: &Routes,
+        passes: cc_extract::Passes,
+        progress: impl FnMut(ExtractStep<'_>),
+    ) -> Result<Extraction> {
+        self.extract_reading(project, routes, Some(passes), progress, &|| false)
+            .await
+    }
+
     /// [`App::extract`], asking `stop` before each document and each part: once it says yes, no
     /// further model call is made, what was extracted is kept, and `stopped` says so. The parts not
     /// reached are tried next time, as unchanged parts already done are skipped.
@@ -614,6 +649,19 @@ impl App {
         &self,
         project: &ProjectEntry,
         routes: &Routes,
+        progress: impl FnMut(ExtractStep<'_>),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Extraction> {
+        self.extract_reading(project, routes, None, progress, stop)
+            .await
+    }
+
+    /// The extraction, the project read as it is set, or in `reads` this once.
+    async fn extract_reading(
+        &self,
+        project: &ProjectEntry,
+        routes: &Routes,
+        reads: Option<cc_extract::Passes>,
         mut progress: impl FnMut(ExtractStep<'_>),
         stop: &dyn Fn() -> bool,
     ) -> Result<Extraction> {
@@ -627,7 +675,11 @@ impl App {
         };
         let store = self.open_project(&project.id)?;
         let ontology = crate::modules::ontology_of(&store)?;
-        let estimate = cc_extract::estimate(&store, &ontology).map_err(extract_error)?;
+        let passes = match reads {
+            Some(passes) => passes,
+            None => cc_extract::passes(&store).map_err(extract_error)?,
+        };
+        let estimate = cc_extract::estimate_as(&store, &ontology, passes).map_err(extract_error)?;
         // Every host the extractor's work spreads across (ADR 0064), the first pick first.
         let extractors = routes.extractors();
         let addresses: Vec<&str> = extractors.iter().map(|r| r.address.as_str()).collect();
@@ -767,14 +819,21 @@ impl App {
                 let Some(doc) = queue.lock().unwrap_or_else(|p| p.into_inner()).pop_front() else {
                     break;
                 };
-                let r = cc_extract::extract_document(&store, &doc.id, &ontology, &call, |p| {
-                    let mut say = progress.lock().unwrap_or_else(|e| e.into_inner());
-                    say(ExtractStep::Part {
-                        path: &doc.path,
-                        done: p.done,
-                        total: p.total,
-                    });
-                })
+                let r = cc_extract::extract_document_as(
+                    &store,
+                    &doc.id,
+                    &ontology,
+                    passes,
+                    &call,
+                    |p| {
+                        let mut say = progress.lock().unwrap_or_else(|e| e.into_inner());
+                        say(ExtractStep::Part {
+                            path: &doc.path,
+                            done: p.done,
+                            total: p.total,
+                        });
+                    },
+                )
                 .await;
                 let failed = r.is_err();
                 finished

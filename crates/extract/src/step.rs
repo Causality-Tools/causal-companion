@@ -124,6 +124,14 @@ impl Passes {
             .into_iter()
             .find(|p| p.key() == key)
     }
+
+    /// The other way of reading.
+    pub fn other(self) -> Passes {
+        match self {
+            Passes::One => Passes::Two,
+            Passes::Two => Passes::One,
+        }
+    }
 }
 
 /// How this project's documents are read: one combined pass unless it was switched to two.
@@ -146,6 +154,28 @@ pub fn set_passes(store: &ProjectStore, passes: Passes) -> Result<(), ExtractErr
         &[passes.key().into()],
     )?;
     Ok(())
+}
+
+/// The documents whose reading in the graph is not the one the project is set to (S046): those with a
+/// part read the other way and not yet read again as set. A project switched and not yet mapped again
+/// has them, and so has one `harness eval` read the other way for an arm and could not read back; its
+/// next map reads them as set.
+pub fn read_otherwise(store: &ProjectStore, ontology: &Ontology) -> Result<usize, ExtractError> {
+    let other = version_of(ontology, passes(store)?.other());
+    let mut n = 0;
+    for doc in cc_ingest::documents(store)? {
+        if !store
+            .db()
+            .rows(
+                "SELECT 1 FROM extract_part WHERE doc_id = ? AND version = ? AND outcome = 'done' LIMIT 1",
+                &[doc.id.as_str().into(), other.as_str().into()],
+            )?
+            .is_empty()
+        {
+            n += 1;
+        }
+    }
+    Ok(n)
 }
 
 /// A part longer than this that answers empty is asked again in halves (S046, an `assumption`): on the
@@ -732,7 +762,16 @@ fn already_done(
 /// Estimates what extracting every document not yet extracted would take, as the project is read: in
 /// two passes each part is two calls, and is read twice.
 pub fn estimate(store: &ProjectStore, ontology: &Ontology) -> Result<Estimate, ExtractError> {
-    let passes = passes(store)?;
+    estimate_as(store, ontology, passes(store)?)
+}
+
+/// [`estimate`] for the project read in `passes`, whatever it is set to (see [`extract_document_as`]).
+pub fn estimate_as(
+    store: &ProjectStore,
+    ontology: &Ontology,
+    passes: Passes,
+) -> Result<Estimate, ExtractError> {
+    store.migrate(MIGRATIONS)?;
     let version = version_of(ontology, passes);
     let nothing = Passage {
         doc_id: "",
@@ -805,9 +844,24 @@ pub async fn extract_document(
     doc_id: &str,
     ontology: &Ontology,
     call: impl AsyncFn(&str, &str, &Value) -> Result<String, Entry>,
-    mut progress: impl FnMut(&ExtractProgress<'_>),
+    progress: impl FnMut(&ExtractProgress<'_>),
 ) -> Result<ExtractReport, ExtractError> {
     let passes = passes(store)?;
+    extract_document_as(store, doc_id, ontology, passes, call, progress).await
+}
+
+/// [`extract_document`] with the document read in `passes` this once, the project's setting left as it
+/// is (S046): how `harness eval` reads a project for an arm that reads it the other way. The graph then
+/// holds a reading the project is not set to ([`read_otherwise`]) until it is read as set again.
+pub async fn extract_document_as(
+    store: &ProjectStore,
+    doc_id: &str,
+    ontology: &Ontology,
+    passes: Passes,
+    call: impl AsyncFn(&str, &str, &Value) -> Result<String, Entry>,
+    mut progress: impl FnMut(&ExtractProgress<'_>),
+) -> Result<ExtractReport, ExtractError> {
+    store.migrate(MIGRATIONS)?;
     let parsed = cc_ingest::parsed(store, doc_id)?
         .ok_or_else(|| ExtractError::NoSuchDocument(doc_id.to_string()))?;
     let chunks = cc_ingest::chunks(store, doc_id)?;

@@ -1572,7 +1572,7 @@ pub fn compare(a: &[Measures], b: &[Measures], floor: Option<&Measures>) -> Vec<
 
 /// The levers an arm of a paired eval can set (S093, S097), as `lever=value`: each lever's name, the values
 /// it takes, and what it switches. Each is on by default (routing shadowed), as the person's questions run,
-/// and a project is read in one pass (S046).
+/// and a project is read as it is set unless `passes` names a way (S046).
 pub const LEVERS: [(&str, &str, &str); 10] = [
     ("orientation", "on|off", "the case index orients the run"),
     (
@@ -1610,7 +1610,7 @@ pub const LEVERS: [(&str, &str, &str); 10] = [
     (
         "passes",
         "one|two",
-        "the project's documents read into the graph in one combined pass, or in two: the things, then the links between them",
+        "the project's documents read into the graph in one combined pass, or in two (the things, then the links between them), whatever the project is set to",
     ),
 ];
 
@@ -1708,13 +1708,12 @@ pub enum Routing {
     Shadow,
 }
 
-/// How an arm's runs read the project's documents into the graph (S046): in one combined pass, as a
-/// project is read unless switched, or in two. It acts when the project is mapped, not when a question is
-/// asked, so arms that differ in it have the project read again as each reads it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// How an arm's runs read the project's documents into the graph when its `passes` lever names a way
+/// (S046): in one combined pass, or in two. It acts when the project is mapped, not when a question is
+/// asked, so an arm that reads the project otherwise than it is set has it read again that way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Passes {
-    #[default]
     One,
     Two,
 }
@@ -1740,8 +1739,10 @@ pub struct Arm {
     pub read_whole: bool,
     #[serde(default = "on")]
     pub pre_check: bool,
-    #[serde(default)]
-    pub passes: Passes,
+    /// None reads the project as it is set, as arm A always does and a floor kept before the lever
+    /// joined did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passes: Option<Passes>,
 }
 
 impl Default for Arm {
@@ -1757,7 +1758,7 @@ impl Default for Arm {
             rerank: true,
             read_whole: true,
             pre_check: true,
-            passes: Passes::One,
+            passes: None,
         }
     }
 }
@@ -1779,8 +1780,8 @@ impl Arm {
                 "rerank" => arm.rerank = on,
                 "read-whole" => arm.read_whole = on,
                 "pre-check" => arm.pre_check = on,
-                "passes" if lever.value == "two" => arm.passes = Passes::Two,
-                "passes" => arm.passes = Passes::One,
+                "passes" if lever.value == "two" => arm.passes = Some(Passes::Two),
+                "passes" => arm.passes = Some(Passes::One),
                 // `parse_levers` gives no other.
                 _ => {}
             }
@@ -1807,16 +1808,37 @@ impl Arm {
             ("rerank", on(self.rerank)),
             ("read-whole", on(self.read_whole)),
             ("pre-check", on(self.pre_check)),
-            ("passes", self.reads().key()),
+            (
+                "passes",
+                match self.passes {
+                    None => "as set",
+                    Some(Passes::One) => "one",
+                    Some(Passes::Two) => "two",
+                },
+            ),
         ]
     }
 
-    /// How this arm's runs read the project into the graph (S046).
-    pub fn reads(&self) -> cc_extract::Passes {
+    /// How this arm's runs read a project set to `set` into the graph (S046): as its `passes` lever
+    /// names, else as the project is set.
+    pub fn reads(&self, set: cc_extract::Passes) -> cc_extract::Passes {
         match self.passes {
-            Passes::One => cc_extract::Passes::One,
-            Passes::Two => cc_extract::Passes::Two,
+            None => set,
+            Some(Passes::One) => cc_extract::Passes::One,
+            Some(Passes::Two) => cc_extract::Passes::Two,
         }
+    }
+
+    /// Whether this arm sets nothing apart from `other` on a project set to `set`: the same levers, and
+    /// the same reading of it (S046).
+    pub fn same_on(&self, other: &Arm, set: cc_extract::Passes) -> bool {
+        Arm {
+            passes: None,
+            ..*self
+        } == Arm {
+            passes: None,
+            ..*other
+        } && self.reads(set) == other.reads(set)
     }
 
     /// The arm in the person's words: the follow-up, which its own option sets, and each other lever set
@@ -1838,7 +1860,7 @@ impl Arm {
     }
 
     /// The app's levers for this arm's runs: those a question is asked with. How the project is read
-    /// ([`Arm::reads`]) is the project's own setting, kept with it.
+    /// ([`Arm::reads`]) acts when it is mapped, and an eval reads it so before the arm's runs.
     pub fn levers(&self) -> cc_app::Levers {
         cc_app::Levers {
             orientation: self.orientation,
@@ -3216,21 +3238,50 @@ mod tests {
         );
         assert_eq!(a.levers(), cc_app::Levers::default());
         assert_eq!(a.with(&parse_levers("route=shadow").expect("levers")), a);
-        // S046: a project is read in one pass unless arm B reads it in two; that is the project's own
-        // setting, no lever of a question's.
-        assert_eq!(a.reads(), cc_extract::Passes::One);
-        assert_eq!(a.with(&parse_levers("passes=one").expect("levers")), a);
+        // S046: an arm reads a project as it is set unless its `passes` lever names a way; that acts when
+        // the project is mapped, and is no lever of a question's.
+        use cc_extract::Passes as Set;
+        assert_eq!(a.reads(Set::One), Set::One);
+        assert_eq!(a.reads(Set::Two), Set::Two);
         let two = a.with(&parse_levers("passes=two").expect("levers"));
         assert_eq!(
             two,
             Arm {
-                passes: Passes::Two,
+                passes: Some(Passes::Two),
                 ..a
             }
         );
-        assert_eq!(two.reads(), cc_extract::Passes::Two);
+        assert_eq!(
+            (two.reads(Set::One), two.reads(Set::Two)),
+            (Set::Two, Set::Two)
+        );
         assert_eq!(two.words(), "follow-up on, passes two");
         assert_eq!(two.levers(), cc_app::Levers::default());
+        // Arm B set to the way the project is read already sets nothing apart, unless another lever does.
+        assert!(!two.same_on(&a, Set::One));
+        assert!(two.same_on(&a, Set::Two));
+        let one = a.with(&parse_levers("passes=one").expect("levers"));
+        assert_eq!(one.words(), "follow-up on, passes one");
+        assert_eq!(
+            (one.reads(Set::One), one.reads(Set::Two)),
+            (Set::One, Set::One)
+        );
+        assert!(one.same_on(&a, Set::One) && !one.same_on(&a, Set::Two));
+        assert!(
+            !a.with(&parse_levers("passes=two,rerank=off").expect("levers"))
+                .same_on(&a, Set::Two)
+        );
+        // An arm that names no way keeps no `passes`, as a floor kept before the lever joined has none.
+        assert!(
+            serde_json::to_value(a)
+                .expect("json")
+                .get("passes")
+                .is_none()
+        );
+        assert_eq!(
+            serde_json::from_value::<Arm>(serde_json::to_value(a).expect("json")).expect("arm"),
+            a
+        );
         assert_eq!(
             parse_levers("passes=on"),
             Err("passes is one or two, not `on`".into())

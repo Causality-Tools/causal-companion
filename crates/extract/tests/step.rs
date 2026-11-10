@@ -340,6 +340,10 @@ async fn a_project_is_read_in_one_combined_pass_unless_it_is_switched_to_two() {
         cc_extract::version_of(&o, Passes::Two),
         cc_extract::prompt_version(&o)
     );
+    // The version projects mapped before the switch was built are recorded under. A change to the one
+    // pass's prompt, schema or matcher changes it, and with it every mapped project is read again at its
+    // next map: change this line only when that is meant.
+    assert_eq!(cc_extract::prompt_version(&o), "f898dae0c0b4");
     let asked = Asked::default();
     let call = async |s: &str, u: &str, schema: &Value| answer_by_pass(&asked, s, u, schema).await;
     let r = extract_all(&store, &o, &call, |_| {}).await.expect("one");
@@ -490,6 +494,93 @@ async fn a_project_switched_is_read_again_and_switched_back_is_read_again_too() 
     );
     assert!(holds(&person) && !holds(&late));
     assert_eq!(g.stats().expect("stats").edges, 1);
+}
+
+#[tokio::test]
+async fn a_text_changed_and_changed_back_is_read_again_in_one_pass_never_skipped_as_done() {
+    const CHANGED: &str = "# Memo\n\nGrace Hopper approved the budget.";
+    let (folder, _t, store) = mapped(&[("memo.md", MEMO)]);
+    let o = Ontology::base();
+    let calls = Cell::new(0);
+    let call = async |_: &str, user: &str, _: &Value| -> Result<String, Entry> {
+        calls.set(calls.get() + 1);
+        Ok(if user.contains("Grace Hopper") {
+            r#"{"entities": [{"type": "PERSON", "name": "Grace Hopper", "quote": "Grace Hopper"}], "relations": []}"#
+        } else {
+            r#"{"entities": [{"type": "PERSON", "name": "Ada Byron", "quote": "Ada Byron"}], "relations": []}"#
+        }
+        .to_string())
+    };
+    let g = Graph::new(&store).expect("graph");
+    let holds = |name: &str| g.node(&NodeId::of("PERSON", name)).expect("node").is_some();
+    let write = |text: &str| {
+        std::fs::write(folder.path().join("memo.md"), text).expect("write");
+        cc_ingest::map_folder(folder.path(), &store, |_| {}).expect("map");
+    };
+
+    let first = extract_all(&store, &o, &call, |_| {}).await.expect("first");
+    assert_eq!((first.parts_done, calls.get()), (1, 1));
+    assert!(holds("Ada Byron"));
+
+    // Its text changes: the new text is read, and what only the old text held is taken back.
+    write(CHANGED);
+    let changed = extract_all(&store, &o, &call, |_| {})
+        .await
+        .expect("changed");
+    assert_eq!((changed.parts_done, calls.get()), (1, 2));
+    assert!(holds("Grace Hopper") && !holds("Ada Byron"));
+
+    // Changed back: the part it once read is to do again, since the graph holds nothing of it now.
+    write(MEMO);
+    assert_eq!(estimate(&store, &o).expect("estimate").calls, 1);
+    let back = extract_all(&store, &o, &call, |_| {}).await.expect("back");
+    assert_eq!(
+        (back.parts_done, back.parts_skipped, calls.get()),
+        (1, 0, 3)
+    );
+    assert!(holds("Ada Byron") && !holds("Grace Hopper"));
+    assert_eq!(cc_extract::read_otherwise(&store, &o).expect("count"), 0);
+}
+
+#[tokio::test]
+async fn a_project_read_the_other_way_this_once_keeps_its_setting_and_counts_as_read_otherwise() {
+    let (_f, _t, store) = mapped(&[("memo.md", MEMO)]);
+    let o = Ontology::base();
+    let asked = Asked::default();
+    let call = async |s: &str, u: &str, schema: &Value| answer_by_pass(&asked, s, u, schema).await;
+    let doc = cc_ingest::document_by_path(&store, "memo.md")
+        .expect("ok")
+        .expect("doc");
+    extract_all(&store, &o, &call, |_| {}).await.expect("one");
+    assert_eq!(cc_extract::read_otherwise(&store, &o).expect("count"), 0);
+
+    // Read in two passes this once: two calls are estimated and made, and the setting stays one pass.
+    assert_eq!(
+        cc_extract::estimate_as(&store, &o, Passes::Two)
+            .expect("estimate")
+            .calls,
+        2
+    );
+    let two = cc_extract::extract_document_as(&store, &doc.id, &o, Passes::Two, &call, |_| {})
+        .await
+        .expect("two");
+    assert_eq!((two.parts_done, asked.borrow().len()), (1, 3));
+    assert_eq!(cc_extract::passes(&store).expect("passes"), Passes::One);
+    // The graph holds a reading the project is not set to, which the estimate as set shows too.
+    assert_eq!(cc_extract::read_otherwise(&store, &o).expect("count"), 1);
+    assert_eq!(estimate(&store, &o).expect("estimate").calls, 1);
+    assert_eq!(
+        cc_extract::estimate_as(&store, &o, Passes::Two)
+            .expect("estimate")
+            .calls,
+        0
+    );
+
+    // Read as set again: nothing is read otherwise, and a project switched and not yet mapped is.
+    extract_all(&store, &o, &call, |_| {}).await.expect("back");
+    assert_eq!(cc_extract::read_otherwise(&store, &o).expect("count"), 0);
+    cc_extract::set_passes(&store, Passes::Two).expect("switched");
+    assert_eq!(cc_extract::read_otherwise(&store, &o).expect("count"), 1);
 }
 
 #[tokio::test]

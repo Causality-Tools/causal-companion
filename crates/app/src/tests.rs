@@ -701,6 +701,29 @@ async fn a_project_switched_to_two_passes_asks_its_host_twice_a_part_each_held_t
     assert_eq!(calls_estimated.get(), 1);
     assert_eq!((back.report.parts_done, back.report.parts_skipped), (1, 0));
     assert_eq!(asked(before), [], "the same call is never made twice");
+
+    // Read in two passes this once, as an eval's arm reads it: the setting stays one pass, the
+    // document counts as read otherwise, and reading it as set again leaves none that is.
+    assert_eq!(app.unread_as(&entry, Passes::One).expect("unread").calls, 0);
+    assert_eq!(app.unread_as(&entry, Passes::Two).expect("unread").calls, 2);
+    let once = app
+        .extract_as(&entry, &routes, Passes::Two, |s| {
+            if let ExtractStep::Estimated { estimate, .. } = s {
+                calls_estimated.set(estimate.calls);
+            }
+        })
+        .await
+        .expect("read in two");
+    let Extraction::Ran(once) = once else {
+        panic!("a chat model routes to the extractor");
+    };
+    assert_eq!((calls_estimated.get(), once.report.parts_done), (2, 1));
+    assert_eq!(app.passes(&entry).expect("passes"), Passes::One);
+    assert_eq!(app.read_otherwise(&entry).expect("count"), 1);
+    assert_eq!(app.unread_as(&entry, Passes::One).expect("unread").calls, 1);
+    extract().await;
+    assert_eq!(app.read_otherwise(&entry).expect("count"), 0);
+    assert_eq!(asked(before), [], "each call was made before");
 }
 
 /// Extracts the demo with the extractor's host measured for `slots` calls at once, each answer
