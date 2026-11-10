@@ -158,52 +158,192 @@ fn a_reference_written_out_is_found_with_all_it_gives() {
     );
     let given = one("Kit Voss and Jo Tarn (2020) \"Night tides revisited\"");
     assert_eq!(given.authors, ["Voss", "Tarn"]);
+
+    // A reference written out may close its authors with `et al.`: its title is still read.
+    let cut = one("Tarn, J., Voss, K., et al. (2019). Tides at night in small harbours. Journal.");
+    assert_eq!(cut.authors, ["Tarn", "Voss"]);
+    assert!(cut.initials);
+    assert_eq!(cut.title.as_deref(), Some(TITLE));
 }
 
-/// A citation in passing is found where its authors are unmistakable: `et al.`, or two joined by
-/// `and` or `&`, before the year's brackets or inside them. A word that opens the sentence is no author.
+/// A citation in passing is a reference where its authors are unmistakable: closed by `et al.`, before
+/// the year's brackets or inside them. A word that opens the sentence is no author.
 #[test]
-fn citations_in_passing_are_found_by_their_authors_and_year() {
-    let found = references_in(
+fn citations_in_passing_are_found_by_et_al_and_a_year() {
+    let found = find(
         "However, Tarn et al. (2019a) measured it, as others did (Voss & Marl, 2021; see Tarn et al., 2020, p. 4). \
-         Tarn and Voss's (2018) survey came first.",
+         Tarn and Voss's (2018) survey came first, after Marl (2017).",
     );
-    let seen: Vec<(Vec<String>, Option<u16>)> =
-        found.iter().map(|r| (r.authors.clone(), r.year)).collect();
+    let seen = |all: &[Reference]| -> Vec<(Vec<String>, Option<u16>)> {
+        all.iter().map(|r| (r.authors.clone(), r.year)).collect()
+    };
     assert_eq!(
-        seen,
+        seen(&found.references),
         [
             (vec!["Tarn".to_string()], Some(2019)),
-            (vec!["Voss".to_string(), "Marl".to_string()], Some(2021)),
             (vec!["Tarn".to_string()], Some(2020)),
-            (vec!["Tarn".to_string(), "Voss".to_string()], Some(2018)),
         ]
     );
-    assert_eq!(found[0].written, "Tarn et al. (2019a)");
-    assert_eq!(found[1].written, "Voss & Marl, 2021");
-    for r in &found {
+    assert_eq!(found.references[0].written, "Tarn et al. (2019a)");
+    // Names joined, or one name, and a year: possible citations, the joined ones first.
+    assert_eq!(
+        seen(&found.possible),
+        [
+            (vec!["Voss".to_string(), "Marl".to_string()], Some(2021)),
+            (vec!["Tarn".to_string(), "Voss".to_string()], Some(2018)),
+            (vec!["Marl".to_string()], Some(2017)),
+        ]
+    );
+    assert_eq!(found.possible[0].written, "Voss & Marl, 2021");
+    assert_eq!(found.possible[2].written, "Marl (2017)");
+    for r in found.references.iter().chain(&found.possible) {
         assert_eq!(r.title, None);
+        assert!(!r.initials);
         assert!(!r.can_be_looked_up());
         assert_eq!(r.sent(), None);
     }
     // The sentence after a citation in passing is not its title: only a reference whose authors are
-    // given with initials is followed by one unquoted.
+    // written out with initials is followed by one unquoted.
     let passing = one("This was shown by Tarn et al. (2019). The second survey found less.");
     assert_eq!(passing.title, None);
+    // The commonest form in brackets, one name or several works: possible citations, no more.
+    let bracketed = find("It is known (Tarn, 2019), and widely (Tarn 2019; Voss 2020).");
+    assert_eq!(bracketed.references, []);
+    assert_eq!(
+        seen(&bracketed.possible),
+        [
+            (vec!["Tarn".to_string()], Some(2019)),
+            (vec!["Tarn".to_string()], Some(2019)),
+            (vec!["Voss".to_string()], Some(2020)),
+        ]
+    );
 }
 
-/// A year in brackets is not a reference by itself: a lone capitalised word before it, a month, a
-/// figure. Nor is a number that only looks like a DOI.
+/// A year in brackets is not a reference by itself, whatever capitalised words stand before it: one
+/// word, a month, a figure, or two joined by `and` or `&`, which are as often months, places, people
+/// or a report's name as authors. Nor is a number that only looks like a DOI.
 #[test]
-fn a_year_in_brackets_alone_is_no_reference() {
+fn names_and_a_year_alone_are_no_reference() {
     for text in [
         "Revenue (2019) rose by a tenth.",
         "In March (2020) the harbour closed, and the Budget (2024) did not reopen it.",
         "The lamp was lit 2019 times (2019 in all).",
         "Version 10.2 of the table, and a ratio of 10.5/2, are not references.",
         "",
+        "Sales rose in the spring (March and April 2024).",
+        "The Budget and Forecast (2024) shows a rise.",
+        "Revenue grew in Europe and Asia (2023).",
+        "The plan (Sales and Marketing, 2023) sets it out.",
+        "Helen Okafor and Tom Reed (2024) signed the lease.",
+        "The Health and Safety Act (1974) applies.",
+        "It was agreed between January and June (2023).",
+        "The lease was signed by H. Okafor and T. Reed (2024). The harbour opened in May.",
+        "The Budget (2024) \"sets out the plan\" for the harbour.",
+        "Tarn and Voss (2019) measured the night tides.",
     ] {
         assert_eq!(references_in(text), [], "{text}");
+    }
+    // What a possible citation is good for: it cites a reference written out with its year and its
+    // first surnames in order, and no other.
+    let full = titled();
+    for citing in [
+        "Tarn and Voss (2019)",
+        "(Tarn & Voss, 2019)",
+        "Tarn (2019)",
+        "(Tarn, 2019)",
+    ] {
+        let found = find(citing);
+        assert_eq!(found.references, [], "{citing}");
+        assert_eq!(found.possible.len(), 1, "{citing}");
+        assert!(found.possible[0].cites(&full), "{citing}");
+    }
+    assert!(one("Tarn et al. (2019)").cites(&full));
+    for other in [
+        "Tarn and Marl (2019)",
+        "Voss (2019)",
+        "Tarn and Voss (2020)",
+        "Tarn, Voss and Marl (2019)",
+    ] {
+        let found = find(other);
+        assert_eq!(found.possible.len(), 1, "{other}");
+        assert!(!found.possible[0].cites(&full), "{other}");
+    }
+    assert!(!one("Tarn et al. (2019)").cites(&one("Tarn et al. (2019)")));
+    assert!(!full.cites(&full), "a reference written out cites nothing");
+}
+
+/// An unquoted title is not ended by the full stop of an abbreviation in it, and a work whose title goes
+/// on after a question mark is the reference's, which stops there.
+#[tokio::test]
+async fn a_title_with_an_abbreviation_or_a_question_in_it_is_read_whole() {
+    let r = one(
+        "Tarn, J. (2019). Tides at night vs. day in U.S. harbours. Journal of Invented Results.",
+    );
+    assert_eq!(
+        r.title.as_deref(),
+        Some("Tides at night vs. day in U.S. harbours")
+    );
+    // A single letter that ends a title is no abbreviation.
+    let r = one("Tarn, J. (2019). Tides and vitamin D. Journal of Invented Results.");
+    assert_eq!(r.title.as_deref(), Some("Tides and vitamin D"));
+
+    let asked = one(
+        "Tarn, J. (2019). What moves the night tide? A survey of small harbours. Journal of Invented Results.",
+    );
+    assert_eq!(asked.title.as_deref(), Some("What moves the night tide?"));
+    let work = |title: &str| {
+        json!({"DOI": "10.5555/q", "title": [title], "author": [{"family": "Tarn"}],
+               "issued": {"date-parts": [[2019]]}})
+    };
+    let lookup = Scripted::new(
+        crossref_list(vec![work(
+            "What moves the night tide? A survey of small harbours",
+        )]),
+        Fetched::NotThere,
+    );
+    assert!(checked(&lookup, &asked).await.is_verified());
+    // A title that only starts the same way is another work's.
+    let lookup = Scripted::new(
+        crossref_list(vec![work("What moves the night tide in small harbours?")]),
+        openalex_list(vec![]),
+    );
+    assert!(!checked(&lookup, &asked).await.is_verified());
+}
+
+/// A DOI belongs to a citation with no title only when nothing but `doi:` or its address lies between:
+/// one in a later sentence, or after other words, stands alone, and the citation keeps no DOI.
+#[test]
+fn a_doi_in_another_sentence_is_not_a_citations() {
+    let found =
+        references_in("Tarn et al. (2019) found it. Later the set was put at 10.5555/other.9.");
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!(
+        (found[0].authors.as_slice(), found[0].doi.as_deref()),
+        (&["Tarn".to_string()][..], None)
+    );
+    assert_eq!(found[0].written, "Tarn et al. (2019)");
+    assert_eq!(
+        (
+            found[1].authors.len(),
+            found[1].year,
+            found[1].doi.as_deref()
+        ),
+        (0, None, Some("10.5555/other.9"))
+    );
+    let found = references_in("Tarn et al. (2019; see doi:10.5555/other.9) found it.");
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!(found[0].doi, None);
+
+    // Straight after it, the DOI is the citation's, and makes two names and a year a reference.
+    for text in [
+        "Tarn et al. (2019), doi:10.5555/tides.9, found it.",
+        "Tarn et al. (2019). https://doi.org/10.5555/tides.9",
+        "Tarn and Voss (2019), DOI: 10.5555/tides.9.",
+    ] {
+        let r = one(text);
+        assert_eq!(r.doi.as_deref(), Some("10.5555/tides.9"), "{text}");
+        assert_eq!(r.year, Some(2019), "{text}");
+        assert!(r.written.ends_with("10.5555/tides.9"), "{}", r.written);
     }
 }
 
@@ -351,6 +491,24 @@ async fn a_near_miss_is_not_verified() {
         "Crossref lists that title with a different first author; OpenAlex lists that title with a different first author"
     );
 
+    // Authors written out are each held against the work: one it does not list is not its author,
+    // whichever source is asked; a reference that writes fewer than the work has is still the work's.
+    let wrong_second = one(&format!(
+        "Tarn, J., & Marl, A. (2019). {TITLE}. Journal of Invented Results."
+    ));
+    assert_eq!(
+        why(&checked(&listed(), &wrong_second).await),
+        "Crossref lists that title with a different co-author; OpenAlex lists that title with a different co-author"
+    );
+    let first_only = one(&format!(
+        "Tarn, J. (2019). {TITLE}. Journal of Invented Results."
+    ));
+    assert!(checked(&listed(), &first_only).await.is_verified());
+    // A citation's names are not all written out, so only its first is held against the work.
+    let quoted = one(&format!("Tarn and Marl (2019), \"{TITLE}\""));
+    assert!(!quoted.initials);
+    assert!(checked(&listed(), &quoted).await.is_verified());
+
     // The year a work came out online is its year too, as Crossref lists both.
     let online = one(&format!(
         "Tarn, J., & Voss, K. (2018). {TITLE}. Journal of Invented Results."
@@ -414,7 +572,8 @@ async fn a_crossref_miss_falls_back_to_openalex() {
     }
     // By title too; OpenAlex gives an author's whole name, the family name last or, with a comma, first.
     let family_first = json!({"doi": null, "title": TITLE, "publication_year": 2019,
-                              "authorships": [{"author": {"display_name": "Tarn, Jo"}}]});
+                              "authorships": [{"author": {"display_name": "Tarn, Jo"}},
+                                              {"author": {"display_name": "Kit Voss"}}]});
     let lookup = Scripted::new(crossref_list(vec![]), openalex_list(vec![family_first]));
     assert_eq!(
         checked(&lookup, &titled()).await,
@@ -476,7 +635,8 @@ async fn a_reference_with_nothing_to_look_up_is_not_verified_and_not_asked() {
     );
 }
 
-/// The same reference, however it is written, has one key; another year, title or DOI has another.
+/// The same reference, however it is written, has one key; another year, title, author or DOI has
+/// another.
 #[test]
 fn a_reference_has_one_key_however_it_is_written() {
     let a = titled();
@@ -493,8 +653,14 @@ fn a_reference_has_one_key_however_it_is_written() {
         ))
         .key()
     );
-    assert_eq!(a.cited_as().as_deref(), Some("tarn 2019"));
-    assert_eq!(one("Tarn et al. (2019)").cited_as(), a.cited_as());
+    // Another co-author is another reference.
+    assert_ne!(
+        a.key(),
+        one(&format!(
+            "Tarn, J., & Marl, A. (2019). {TITLE}. Journal of Invented Results."
+        ))
+        .key()
+    );
 }
 
 /// Crossref and OpenAlex as stubs, and a gateway that may reach them to search.

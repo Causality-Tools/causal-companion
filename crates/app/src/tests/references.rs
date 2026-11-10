@@ -6,6 +6,7 @@ use super::harness_page::{PLAN, ROUND_1, ROUND_2, demo};
 use super::*;
 use crate::confirm::{Confirm, Confirmation, Confirmed};
 use cc_egress::Mode;
+use cc_host::Cancel;
 use cc_research::ReferenceEndpoints;
 use futures_util::future::BoxFuture;
 use serde_json::json;
@@ -164,8 +165,11 @@ fn searches(t: &TempDir) -> Vec<(String, String)> {
 
 /// Under "Web search on", on the person's yes: the dialog shows exactly what is sent and who receives
 /// it, once; a reference Crossref lists is left unmarked, one with a wrong year is marked beside its
-/// claim and among the warnings, a reference written twice is looked up once, and a citation in passing
-/// of a reference given in full follows it. Each lookup is a search in the outbound log, for the project.
+/// claim and among the warnings, and a reference written twice is looked up once. A citation in passing
+/// follows the reference in full it cites, in whatever claim: clean beside the one verified, and
+/// carrying the mark of the one that is not. One that cites neither is marked itself where it is closed
+/// by `et al.`; two names and a year that cite neither are no reference. Each lookup is a search in the
+/// outbound log, for the project.
 #[tokio::test]
 async fn each_reference_is_looked_up_on_the_persons_yes_and_one_not_borne_out_is_marked() {
     let t = TempDir::new("app-references").expect("temp");
@@ -177,10 +181,14 @@ async fn each_reference_is_looked_up_on_the_persons_yes_and_one_not_borne_out_is
             &format!("The tide turns later at night. {}", listed()),
             &format!("A later paper says the same. {}", wrong_year()),
             &format!("Tarn et al. (2019) measured it twice. {}", listed()),
+            "Tarn et al. (2019) measured it at night, and (Tarn & Voss, 2019) by day.",
+            "Tarn et al. (2021) found the same, as Tarn and Voss (2021) say, and Tarn (2021) again.",
+            "Tarn and Marl (2019) is another work, as Marl et al. (2019) is.",
         ],
-        &[],
+        &["Tarn et al. (2021) was not among the files."],
     );
-    app.check_references("p-1", false, true, &mut report).await;
+    app.check_references("p-1", false, true, &Cancel::new(), &mut report)
+        .await;
 
     let shown = dialog.shown();
     assert_eq!(shown.len(), 1, "one ask an answer");
@@ -214,8 +222,36 @@ async fn each_reference_is_looked_up_on_the_persons_yes_and_one_not_borne_out_is
         Vec::<String>::new(),
         "the reference again, and its citation in passing, follow the one verified"
     );
-    assert_eq!(report.warnings, [format!("Claim 2: {mark}")]);
-    assert_eq!(report.caveats, Vec::<String>::new());
+    assert_eq!(
+        report.claims[3].references,
+        Vec::<String>::new(),
+        "citations in passing of the reference verified, in a claim of their own"
+    );
+    assert_eq!(
+        report.claims[4].references,
+        std::slice::from_ref(&mark),
+        "citations in passing of the reference not verified carry its mark, once"
+    );
+    let no_title =
+        "Reference not verified: \"Marl et al. (2019)\": it gives no title or DOI to look up.";
+    assert_eq!(
+        report.claims[5].references,
+        [no_title],
+        "another work's citation follows neither reference"
+    );
+    assert_eq!(
+        report.warnings,
+        [
+            format!("Claim 2: {mark}"),
+            format!("Claim 5: {mark}"),
+            format!("Claim 6: {no_title}")
+        ]
+    );
+    assert_eq!(
+        report.caveats,
+        ["Tarn et al. (2021) was not among the files.", mark.as_str()],
+        "a caveat's citation carries the mark as a caveat of its own"
+    );
 
     // The DOI was asked for once though written twice; the title once of each source.
     let asked: Vec<String> = crossref.requests().into_iter().map(|r| r.path).collect();
@@ -292,7 +328,7 @@ async fn a_reference_that_may_not_be_looked_up_is_marked_never_clean() {
         let dialog = dialog.map(Stand::answering);
         let app = app_in(&t, &crossref, &openalex, mode, dialog.clone());
         let mut report = answer(&[&text], &[]);
-        app.check_references("p-1", private, present, &mut report)
+        app.check_references("p-1", private, present, &Cancel::new(), &mut report)
             .await;
         let mark = format!("Reference not verified: \"{written}\": {why}.");
         assert_eq!(
@@ -315,9 +351,9 @@ async fn a_reference_that_may_not_be_looked_up_is_marked_never_clean() {
     }
 }
 
-/// A citation in passing has nothing to look up: it is marked without the dialog or a call. A reference
-/// a caveat gives is marked as a caveat of its own. An answer that gives no reference is left as it was,
-/// and nobody is asked.
+/// A citation in passing closed by `et al.` has nothing to look up: it is marked without the dialog or
+/// a call. A reference a caveat gives is marked as a caveat of its own. An answer that gives no
+/// reference, whatever names and years in brackets it writes, is left as it was, and nobody is asked.
 #[tokio::test]
 async fn a_citation_in_passing_and_a_caveats_reference_are_marked_and_no_reference_asks_nothing() {
     let t = TempDir::new("app-references-passing").expect("temp");
@@ -326,9 +362,10 @@ async fn a_citation_in_passing_and_a_caveats_reference_are_marked_and_no_referen
     let app = app_in(&t, &crossref, &openalex, Mode::WebOn, Some(dialog.clone()));
     let mut report = answer(
         &["The tide turns later at night, as Tarn et al. (2019) measured."],
-        &["Voss and Marl (2021) could not be read."],
+        &["Voss et al. (2021) could not be read."],
     );
-    app.check_references("p-1", false, true, &mut report).await;
+    app.check_references("p-1", false, true, &Cancel::new(), &mut report)
+        .await;
     assert_eq!(
         report.claims[0].references,
         ["Reference not verified: \"Tarn et al. (2019)\": it gives no title or DOI to look up."]
@@ -336,19 +373,33 @@ async fn a_citation_in_passing_and_a_caveats_reference_are_marked_and_no_referen
     assert_eq!(
         report.caveats,
         [
-            "Voss and Marl (2021) could not be read.",
-            "Reference not verified: \"Voss and Marl (2021)\": it gives no title or DOI to look up."
+            "Voss et al. (2021) could not be read.",
+            "Reference not verified: \"Voss et al. (2021)\": it gives no title or DOI to look up."
         ]
     );
     assert_eq!(dialog.shown().len(), 0);
     assert_eq!(crossref.requests().len() + openalex.requests().len(), 0);
 
+    // Capitalised words and a year in brackets, as any answer writes them: months, places, people, a
+    // report's or an act's name. None is a reference, so nothing is marked.
     let plain = answer(
-        &["The tide turns later at night (2019 was a calm year)."],
-        &["Nothing more was read."],
+        &[
+            "The tide turns later at night (2019 was a calm year).",
+            "Sales rose in the spring (March and April 2024).",
+            "The Budget and Forecast (2024) shows a rise.",
+            "Revenue grew in Europe and Asia (2023).",
+            "The plan (Sales and Marketing, 2023) sets it out.",
+            "Helen Okafor and Tom Reed (2024) signed the lease.",
+            "The Health and Safety Act (1974) applies.",
+        ],
+        &[
+            "Nothing more was read.",
+            "It was agreed between January and June (2023).",
+        ],
     );
     let mut report = plain.clone();
-    app.check_references("p-1", false, true, &mut report).await;
+    app.check_references("p-1", false, true, &Cancel::new(), &mut report)
+        .await;
     assert_eq!(report, plain);
     assert_eq!(dialog.shown().len(), 0);
 }
@@ -364,7 +415,8 @@ async fn references_past_the_first_twenty_are_marked_as_not_looked_up() {
         .map(|n| format!("Set {n} is at doi:10.5555/set.{n}"))
         .collect();
     let mut report = answer(&texts.iter().map(String::as_str).collect::<Vec<_>>(), &[]);
-    app.check_references("p-1", false, true, &mut report).await;
+    app.check_references("p-1", false, true, &Cancel::new(), &mut report)
+        .await;
     assert_eq!(dialog.shown()[0].text.lines().count(), crate::LOOKED_UP_MAX);
     assert_eq!(crossref.requests().len(), crate::LOOKED_UP_MAX);
     assert_eq!(
@@ -380,6 +432,156 @@ async fn references_past_the_first_twenty_are_marked_as_not_looked_up() {
         ]
     );
     assert!(report.claims.iter().all(|c| c.references.len() == 1));
+}
+
+/// With web search off, as it is until something turns it on, a reference in full is not looked up, and
+/// a citation in passing of it in another claim is marked with it: never clean beside a reference that
+/// is not verified.
+#[tokio::test]
+async fn a_citation_of_a_reference_not_looked_up_is_marked_with_it() {
+    let t = TempDir::new("app-references-cited").expect("temp");
+    let (crossref, openalex) = sources().await;
+    let app = app_in(&t, &crossref, &openalex, Mode::Standard, None);
+    let mut report = answer(
+        &[
+            "Tarn et al. (2019) found the tide turns later at night.",
+            &format!("The survey is listed. {}", listed()),
+            "The harbour opened in May (Tarn, 2019).",
+            "Voss (2019) is not cited by it.",
+        ],
+        &[],
+    );
+    app.check_references("p-1", false, true, &Cancel::new(), &mut report)
+        .await;
+    let mark = format!(
+        "Reference not verified: \"{}\": web search is off, so nothing was looked up.",
+        listed()
+    );
+    for claim in 0..3 {
+        assert_eq!(
+            report.claims[claim].references,
+            std::slice::from_ref(&mark),
+            "claim {}",
+            claim + 1
+        );
+    }
+    assert_eq!(report.claims[3].references, Vec::<String>::new());
+    assert_eq!(crossref.requests().len() + openalex.requests().len(), 0);
+}
+
+/// The lookups hold the answer back, so they end: stopping the run stops the one under way at once and
+/// starts no other, and none starts once they have taken as long as they may. Each reference not
+/// looked up says which, and the answer is left with its marks.
+#[tokio::test]
+async fn the_lookups_stop_with_the_run_and_after_their_time() {
+    let texts: Vec<String> = (1..=3)
+        .map(|n| format!("Set {n} is at doi:10.5555/set.{n}"))
+        .collect();
+    let claims: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let hold = |crossref: &StubServer| {
+        for n in 1..=3 {
+            crossref.hold(&format!("/works/10.5555%2Fset.{n}"), 20_000);
+        }
+    };
+
+    // Stopped while Crossref is silent on the first: no call is waited for, and no other is made.
+    let t = TempDir::new("app-references-stopped").expect("temp");
+    let (crossref, openalex) = sources().await;
+    hold(&crossref);
+    let dialog = Stand::answering(Confirmed::Allowed);
+    let app = app_in(&t, &crossref, &openalex, Mode::WebOn, Some(dialog.clone()));
+    let cancel = Cancel::new();
+    let stop = cancel.clone();
+    let stopper = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        stop.cancel();
+    });
+    let began = std::time::Instant::now();
+    let mut report = answer(&claims, &[]);
+    app.check_references("p-1", false, true, &cancel, &mut report)
+        .await;
+    stopper.join().expect("stopper");
+    assert!(
+        began.elapsed() < std::time::Duration::from_secs(10),
+        "the silent source was not waited for"
+    );
+    for (n, claim) in report.claims.iter().enumerate() {
+        assert_eq!(
+            claim.references,
+            [format!(
+                "Reference not verified: \"10.5555/set.{}\": the run was stopped, so this was not looked up.",
+                n + 1
+            )]
+        );
+    }
+    assert_eq!(crossref.requests().len(), 1, "only the first was under way");
+    assert_eq!(openalex.requests().len(), 0);
+
+    // Stopped while the dialog asks: nothing is looked up.
+    let mut report = answer(&claims, &[]);
+    app.check_references("p-1", false, true, &cancel, &mut report)
+        .await;
+    assert!(report.claims.iter().all(|c| c.references.len() == 1
+        && c.references[0].ends_with(": the run was stopped, so this was not looked up.")));
+    assert_eq!(crossref.requests().len(), 1);
+
+    // Out of time: the lookups may take no time at all, so none starts.
+    let t = TempDir::new("app-references-late").expect("temp");
+    let (crossref, openalex) = sources().await;
+    let app = app_in(&t, &crossref, &openalex, Mode::WebOn, Some(dialog.clone()));
+    let mut report = answer(&claims, &[]);
+    app.check_references_within(
+        "p-1",
+        false,
+        true,
+        &Cancel::new(),
+        std::time::Duration::ZERO,
+        &mut report,
+    )
+    .await;
+    for (n, claim) in report.claims.iter().enumerate() {
+        assert_eq!(
+            claim.references,
+            [format!(
+                "Reference not verified: \"10.5555/set.{}\": the answer's lookups had taken 0 seconds, so this was not looked up.",
+                n + 1
+            )]
+        );
+    }
+    assert_eq!(crossref.requests().len() + openalex.requests().len(), 0);
+
+    // A slow source: the first lookup is let finish, and the rest are not started after it.
+    let t = TempDir::new("app-references-slow").expect("temp");
+    let (crossref, openalex) = sources().await;
+    crossref.hold("/works/10.5555%2Fset.1", 1_100);
+    let app = app_in(&t, &crossref, &openalex, Mode::WebOn, Some(dialog.clone()));
+    let mut report = answer(&claims, &[]);
+    app.check_references_within(
+        "p-1",
+        false,
+        true,
+        &Cancel::new(),
+        std::time::Duration::from_secs(1),
+        &mut report,
+    )
+    .await;
+    assert!(
+        report.claims[0].references[0]
+            .ends_with(": Crossref has no work with that DOI; OpenAlex has no work with that DOI."),
+        "{:?}",
+        report.claims[0].references
+    );
+    for claim in &report.claims[1..] {
+        assert!(
+            claim.references[0].ends_with(
+                ": the answer's lookups had taken 1 seconds, so this was not looked up."
+            ),
+            "{:?}",
+            claim.references
+        );
+    }
+    assert_eq!(crossref.requests().len(), 1);
+    assert_eq!(openalex.requests().len(), 1);
 }
 
 /// A document written from the answer says an unverified reference among its caveats.
@@ -418,7 +620,7 @@ async fn an_asked_answers_references_are_marked_before_it_is_shown_and_kept() {
     let answer = r#"{"step":"final_answer","claims":[
   {"text":"Helen Okafor decided the opening date, as Tarn et al. (2019) describe.","cites":["E1","E1"]},
   {"text":"The opening date was hers to set.","cites":["E1"]},
-  {"text":"The lens was damaged.","cites":["ev_999"]}],"caveats":["Voss and Marl (2021) was not among the files."]}"#;
+  {"text":"The lens was damaged.","cites":["ev_999"]}],"caveats":["Voss et al. (2021) was not among the files."]}"#;
     for reply in [PLAN, ROUND_1, ROUND_2, answer, answer] {
         stub.script_chat(ChatScript::answer(reply));
     }
@@ -444,7 +646,7 @@ async fn an_asked_answers_references_are_marked_before_it_is_shown_and_kept() {
     );
     assert!(
         report.caveats.iter().any(|c| c
-            == "Reference not verified: \"Voss and Marl (2021)\": it gives no title or DOI to look up."),
+            == "Reference not verified: \"Voss et al. (2021)\": it gives no title or DOI to look up."),
         "{:?}",
         report.caveats
     );

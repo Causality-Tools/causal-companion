@@ -1,9 +1,12 @@
-//! Scholarly references, checked (S083). [`references_in`] finds the references a text writes out: a DOI,
-//! or authors and a year in brackets, with the title that follows where one does. [`check`] looks one up
-//! at Crossref, then OpenAlex, through a [`Lookup`], and calls it verified only when a work there agrees
-//! with everything the reference gives: its DOI, its title, its first author and its year. Anything
-//! else, a source that has no such work, lists it differently, could not be asked or could not be read,
-//! is not verified, with why; nothing here ever reads as clean by default.
+//! Scholarly references, checked (S083). [`find`] finds the references a text writes out: a DOI, or
+//! authors and a year in brackets, with the title that follows where one does. Names and a year with
+//! nothing else (`Tarn and Voss (2019)`, `(Tarn, 2019)`) read the same as a month, a place or a report's
+//! name before a year, so they are kept apart as possible citations: one counts only where the same
+//! answer gives the work in full ([`Reference::cites`]). [`check`] looks a reference up at Crossref, then
+//! OpenAlex, through a [`Lookup`], and calls it verified only when a work there agrees with everything
+//! the reference gives: its DOI, its title, its authors and its year. Anything else, a source that has no
+//! such work, lists it differently, could not be asked or could not be read, is not verified, with why;
+//! no reference found here ever reads as clean by default.
 //!
 //! Finding a reference, building a lookup and reading its answer are pure; the call itself is the
 //! [`Lookup`]'s, and [`GatewayLookup`] makes it through the egress gateway as a search.
@@ -36,6 +39,9 @@ pub struct Reference {
     pub written: String,
     /// The authors' surnames, in the order written.
     pub authors: Vec<String>,
+    /// The authors are written surname first with initials (`Tarn, J., & Voss, K.`), as a reference
+    /// written out gives them: every one of them is then held against the work, not the first alone.
+    pub initials: bool,
     pub year: Option<u16>,
     pub title: Option<String>,
     /// The DOI in lower case, with no `doi:` or address before it.
@@ -74,19 +80,41 @@ impl Reference {
                 .map(|t| words(t).join(" "))
                 .unwrap_or_default(),
             self.authors
-                .first()
+                .iter()
                 .map(|a| words(a).join(" "))
-                .unwrap_or_default(),
+                .collect::<Vec<_>>()
+                .join(","),
             self.year.map(|y| y.to_string()).unwrap_or_default()
         )
     }
 
-    /// A citation's short form, the first author and the year, as a text cites a reference it gives in
-    /// full elsewhere; none without both.
-    pub fn cited_as(&self) -> Option<String> {
-        let first = words(self.authors.first()?).join(" ");
-        Some(format!("{first} {}", self.year?))
+    /// Whether this, a citation in passing with nothing to look up, cites `full`, a reference the same
+    /// answer writes out: `full`'s year, and the surnames written here are `full`'s first ones, in
+    /// order. So `Tarn et al. (2019)`, `Tarn and Voss (2019)` and `(Tarn, 2019)` each cite
+    /// `Tarn, J., & Voss, K. (2019). Title.`, and `Tarn and Marl (2019)` does not: it is another work.
+    pub fn cites(&self, full: &Reference) -> bool {
+        !self.can_be_looked_up()
+            && full.can_be_looked_up()
+            && self.year.is_some()
+            && self.year == full.year
+            && !self.authors.is_empty()
+            && self.authors.len() <= full.authors.len()
+            && self
+                .authors
+                .iter()
+                .zip(&full.authors)
+                .all(|(ours, theirs)| words(ours) == words(theirs))
     }
+}
+
+/// What a text writes that is, or may be, a scholarly reference.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Found {
+    /// The references it unmistakably writes, in the order written.
+    pub references: Vec<Reference>,
+    /// Names and a year with nothing else, in the order written: a citation in passing only where the
+    /// same answer gives that work in full ([`Reference::cites`]), and otherwise no reference at all.
+    pub possible: Vec<Reference>,
 }
 
 /// The two sources a reference is checked against, in the order they are asked.
@@ -337,14 +365,21 @@ fn differs(reference: &Reference, work: &Work) -> Vec<&'static str> {
     }
     if let Some(title) = &reference.title {
         let title = words(title);
-        if !work.titles.iter().any(|t| words(t) == title) {
+        if !work.titles.iter().any(|t| same_title(&title, t)) {
             out.push("title");
         }
     }
-    if let Some(first) = reference.authors.first()
-        && !work.authors.first().is_some_and(|a| same_author(first, a))
-    {
-        out.push("first author");
+    if let Some(first) = reference.authors.first() {
+        if !work.authors.first().is_some_and(|a| same_author(first, a)) {
+            out.push("first author");
+        } else if reference.initials
+            && !reference.authors[1..]
+                .iter()
+                .all(|ours| work.authors.iter().any(|a| same_author(ours, a)))
+        {
+            // Authors written out in full are each the work's; a citation's are not all written.
+            out.push("co-author");
+        }
     }
     if let Some(year) = reference.year
         && !work.years.contains(&year)
@@ -352,6 +387,20 @@ fn differs(reference: &Reference, work: &Work) -> Vec<&'static str> {
         out.push("year");
     }
     out
+}
+
+/// Whether a reference's title, as its words, is the work's: the same words, or the work's up to a
+/// question or exclamation mark in it, where a reference written out stops its title and the work's
+/// goes on to a subtitle.
+fn same_title(ours: &[String], theirs: &str) -> bool {
+    if words(theirs) == ours {
+        return true;
+    }
+    let theirs = plain(theirs);
+    theirs
+        .char_indices()
+        .filter(|(_, c)| matches!(c, '?' | '!'))
+        .any(|(i, _)| words(&theirs[..i]) == ours)
 }
 
 /// Whether a surname as written is the author's: the family name's last words, so a particle before it
@@ -644,18 +693,29 @@ fn is_name(w: &str) -> bool {
         && w.chars().any(char::is_lowercase)
 }
 
+/// How an author list is written, from the surest that it is one to the least.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// Surname first, closed by initials (`Tarn, J., & Voss, K.`): a reference written out.
+    WrittenOut,
+    /// Closed by `et al.`: a citation in passing, and nothing else.
+    EtAl,
+    /// Names joined by `and` or `&`: a citation in passing, or two months, places or people.
+    Joined,
+    /// One name: a citation in passing, or any capitalised word.
+    Lone,
+}
+
 /// An author list read backwards from where it ends.
 struct Authors {
     /// Where the list starts in the text.
     start: usize,
     surnames: Vec<String>,
-    /// It gives initials, as a reference written out in full does and a citation in passing does not.
-    initials: bool,
+    form: Form,
 }
 
 /// The author list that ends at `end`, looked for no earlier than `floor`: surnames, with initials or
-/// given names, joined by commas, `and` or `&`, or closed by `et al.`. A lone surname with none of
-/// these is no author list: a capitalised word before a year in brackets is too often something else.
+/// given names, joined by commas, `and` or `&`, or closed by `et al.`, and how it is written.
 fn authors_before(text: &str, floor: usize, end: usize) -> Option<Authors> {
     let mut from = floor.max(end.saturating_sub(AUTHORS_WINDOW));
     while !text.is_char_boundary(from) {
@@ -677,7 +737,7 @@ fn authors_before(text: &str, floor: usize, end: usize) -> Option<Authors> {
         Other,
     }
     let (mut surnames, mut start) = (Vec::new(), None);
-    let (mut marked, mut initials, mut joined) = (false, false, false);
+    let (mut et_al, mut pair, mut closed_by_initials, mut joined) = (false, false, false, false);
     let mut later = Later::Nothing;
     let mut k = list.len();
     while k > 0 {
@@ -685,7 +745,7 @@ fn authors_before(text: &str, floor: usize, end: usize) -> Option<Authors> {
         let (kind, comma) = token(word);
         match kind {
             Token::Al if k >= 2 && token(list[k - 2].1).0 == Token::Et && surnames.is_empty() => {
-                marked = true;
+                et_al = true;
                 later = Later::Other;
                 k -= 2;
                 continue;
@@ -695,7 +755,9 @@ fn authors_before(text: &str, floor: usize, end: usize) -> Option<Authors> {
                 later = Later::Other;
             }
             Token::Initials => {
-                initials = true;
+                // Initials after the last surname (`Tarn, J.`, `Tarn, J., et al.`) close a list written
+                // out; those before one (`J. Tarn`) are how any person is named in passing.
+                closed_by_initials |= surnames.is_empty();
                 start = Some(off);
                 later = Later::Other;
             }
@@ -710,7 +772,7 @@ fn authors_before(text: &str, floor: usize, end: usize) -> Option<Authors> {
             Token::Name(_) if later == Later::Given && !comma => break,
             Token::Name(name) => {
                 if joined && !surnames.is_empty() {
-                    marked = true;
+                    pair = true;
                 }
                 joined = false;
                 surnames.push(name);
@@ -723,11 +785,62 @@ fn authors_before(text: &str, floor: usize, end: usize) -> Option<Authors> {
     }
     surnames.reverse();
     let start = start?;
-    (!surnames.is_empty() && (marked || initials)).then_some(Authors {
+    let form = match (closed_by_initials, et_al, pair) {
+        (true, _, _) => Form::WrittenOut,
+        (false, true, _) => Form::EtAl,
+        (false, false, true) => Form::Joined,
+        (false, false, false) => Form::Lone,
+    };
+    (!surnames.is_empty()).then_some(Authors {
         start,
         surnames,
-        initials,
+        form,
     })
+}
+
+/// Words a full stop closes without ending a sentence, in lower case with the stop left off.
+const ABBREVIATIONS: &[&str] = &[
+    "vs", "cf", "st", "dr", "mr", "mrs", "ms", "prof", "vol", "fig", "approx", "ca", "inc", "ltd",
+    "jr", "sr",
+];
+
+/// Whether the full stop after `before` closes an abbreviation, not a title: one of
+/// [`ABBREVIATIONS`], or single letters each with its stop (`U.S.`, `e.g.`).
+fn abbreviated(before: &str) -> bool {
+    let word = before
+        .rsplit(char::is_whitespace)
+        .next()
+        .unwrap_or_default()
+        .trim_start_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase();
+    let letters = word.split('.').collect::<Vec<_>>();
+    ABBREVIATIONS.contains(&word.as_str())
+        || (letters.len() >= 2
+            && letters
+                .iter()
+                .all(|l| l.chars().count() == 1 && l.chars().all(char::is_alphabetic)))
+}
+
+/// Whether what lies between a citation with no title and a DOI only leads to the DOI: punctuation,
+/// and `doi:` or its address. Any other word between them, and the DOI is not the citation's.
+fn only_leads_to_a_doi(gap: &str) -> bool {
+    let gap = gap.to_lowercase();
+    let mut rest = gap.trim_end();
+    for lead in [
+        "https://doi.org/",
+        "http://doi.org/",
+        "https://dx.doi.org/",
+        "http://dx.doi.org/",
+        "doi.org/",
+        "doi:",
+        "doi",
+    ] {
+        if let Some(before) = rest.strip_suffix(lead) {
+            rest = before;
+            break;
+        }
+    }
+    !rest.chars().any(char::is_alphanumeric)
 }
 
 /// A year as a reference gives one: four digits standing alone, a letter after them allowed (`2019a`).
@@ -762,7 +875,8 @@ fn years(text: &str) -> Vec<(usize, usize, u16)> {
 }
 
 /// The title after a year's closing bracket: one in quotation marks, or, after a full stop and an
-/// author list with initials, the sentence that follows. Its text and where it ends.
+/// author list with initials, the sentence that follows, which a full stop closing an abbreviation
+/// (`vs.`, `U.S.`) does not end. Its text and where it ends.
 fn title_after(text: &str, close: usize, initials: bool) -> Option<(String, usize)> {
     let rest = &text[close + 1..];
     let after = rest.trim_start();
@@ -790,6 +904,7 @@ fn title_after(text: &str, close: usize, initials: bool) -> Option<(String, usiz
                             .chars()
                             .next()
                             .is_none_or(char::is_whitespace)
+                        && !(*c == '.' && abbreviated(&lead[..*i]))
                 })
                 .map(|(i, c)| if c == '.' { i } else { i + c.len_utf8() })
                 .unwrap_or(lead.len());
@@ -862,21 +977,31 @@ fn written(text: &str) -> String {
     format!("{}…", cut.trim_end())
 }
 
-/// The scholarly references `text` writes out, in the order written:
+/// What `text` writes that is, or may be, a scholarly reference, each list in the order written.
 ///
-/// - authors and a year in brackets, `Tarn, J., & Voss, K. (2019). Title.`, `Tarn and Voss (2019)`,
-///   `Tarn et al. (2019), "Title"` or `(Tarn et al., 2019)`, with the title that follows where it is in
-///   quotation marks, or follows a full stop after authors given with initials;
-/// - a DOI, alone or closing such a reference.
+/// A reference, unmistakably:
 ///
-/// A year in brackets after a lone capitalised word is not taken for a reference.
-pub fn references_in(text: &str) -> Vec<Reference> {
+/// - authors and a year in brackets, where the authors are written out surname first with initials
+///   (`Tarn, J., & Voss, K. (2019). Title.`), are closed by `et al.` (`Tarn et al. (2019)`,
+///   `(Tarn et al., 2019)`), or are followed by a title in quotation marks or a DOI
+///   (`Tarn and Voss (2019), "Title"`). The title is the one in quotation marks, or the sentence after a
+///   full stop that follows authors written out;
+/// - a DOI, alone or closing such a reference: straight after one with no title, or within a few lines
+///   of one with a title, where the journal and its pages lie between.
+///
+/// A possible citation: names joined by `and` or `&`, or one name, and a year, with nothing else
+/// (`Tarn and Voss (2019)`, `(Tarn, 2019)`). Nothing in the words tells these from
+/// `Europe and Asia (2023)` or `In March (2020)`.
+pub fn find(text: &str) -> Found {
     struct Placed {
         start: usize,
         end: usize,
+        /// Its authors or its title say it is a reference, whether or not a DOI follows.
+        sure: bool,
         reference: Reference,
     }
     let mut found: Vec<Placed> = Vec::new();
+    let mut lone: Vec<Reference> = Vec::new();
     for (at, year_end, year) in years(text) {
         let Some(open) = text[..at]
             .rfind('(')
@@ -898,7 +1023,11 @@ pub fn references_in(text: &str) -> Vec<Reference> {
             let Some(authors) = authors_before(text, 0, open) else {
                 continue;
             };
-            let title = title_after(text, close, authors.initials);
+            // One name before a year is never given a title: `the Budget (2024) "sets out"` is no work.
+            let title = match authors.form {
+                Form::Lone => None,
+                form => title_after(text, close, form == Form::WrittenOut),
+            };
             (authors, title)
         } else {
             let floor = open + 1 + inside.rfind(';').map_or(0, |s| s + 1);
@@ -916,32 +1045,45 @@ pub fn references_in(text: &str) -> Vec<Reference> {
             (None, true) => close + 1,
             (None, false) => year_end,
         };
-        found.push(Placed {
-            start: authors.start,
-            end,
-            reference: Reference {
-                written: String::new(),
-                authors: authors.surnames,
-                year: Some(year),
-                title: title.map(|(t, _)| t),
-                doi: None,
-            },
-        });
+        let sure = matches!(authors.form, Form::WrittenOut | Form::EtAl) || title.is_some();
+        let reference = Reference {
+            written: written(&text[authors.start..end]),
+            authors: authors.surnames,
+            initials: authors.form == Form::WrittenOut,
+            year: Some(year),
+            title: title.map(|(t, _)| t),
+            doi: None,
+        };
+        // One name and a year stands apart: it owns no DOI and is in no other reference's way.
+        match authors.form {
+            Form::Lone => lone.push(reference),
+            _ => found.push(Placed {
+                start: authors.start,
+                end,
+                sure,
+                reference,
+            }),
+        }
     }
     for (start, end, doi) in dois(text) {
         // A DOI closes the reference written just before it; any other stands alone.
         let owner = found.iter().rposition(|f| f.start <= start).filter(|i| {
             let f = &found[*i];
-            let reach = match f.reference.title {
-                Some(_) => DOI_AFTER_TITLED,
-                None => DOI_AFTER_UNTITLED,
+            let near = match f.reference.title {
+                Some(_) => start.saturating_sub(f.end) <= DOI_AFTER_TITLED,
+                None => {
+                    start.saturating_sub(f.end) <= DOI_AFTER_UNTITLED
+                        && text.get(f.end..start).is_some_and(only_leads_to_a_doi)
+                }
             };
-            f.reference.doi.is_none() && start.saturating_sub(f.end) <= reach
+            f.reference.doi.is_none() && near
         });
         match owner {
             Some(i) => {
                 found[i].reference.doi = Some(doi);
                 found[i].end = found[i].end.max(end);
+                found[i].sure = true;
+                found[i].reference.written = written(&text[found[i].start..found[i].end]);
             }
             None => {
                 let i = found.partition_point(|f| f.start <= start);
@@ -950,9 +1092,11 @@ pub fn references_in(text: &str) -> Vec<Reference> {
                     Placed {
                         start,
                         end,
+                        sure: true,
                         reference: Reference {
-                            written: String::new(),
+                            written: written(&text[start..end]),
                             authors: Vec::new(),
+                            initials: false,
                             year: None,
                             title: None,
                             doi: Some(doi),
@@ -962,13 +1106,21 @@ pub fn references_in(text: &str) -> Vec<Reference> {
             }
         }
     }
-    found
-        .into_iter()
-        .map(|f| Reference {
-            written: written(&text[f.start..f.end]),
-            ..f.reference
-        })
-        .collect()
+    let (sure, joined): (Vec<Placed>, Vec<Placed>) = found.into_iter().partition(|f| f.sure);
+    Found {
+        references: sure.into_iter().map(|f| f.reference).collect(),
+        possible: joined
+            .into_iter()
+            .map(|f| f.reference)
+            .chain(lone)
+            .collect(),
+    }
+}
+
+/// The scholarly references `text` unmistakably writes out, in the order written: [`find`]'s, without
+/// its possible citations.
+pub fn references_in(text: &str) -> Vec<Reference> {
+    find(text).references
 }
 
 #[cfg(test)]

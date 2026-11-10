@@ -1926,8 +1926,9 @@ impl App {
                 }
                 // Each scholarly reference the answer gives, checked against Crossref, then OpenAlex,
                 // and marked beside its claim when it is not verified (S083). A probe of an improve
-                // pass has nobody to ask, so it looks nothing up.
-                self.check_references(&project.id, private, probe.is_none(), &mut report)
+                // pass has nobody to ask, so it looks nothing up. The run's Stop stops the lookups, not
+                // the answer: it is shown and kept with what was not looked up marked.
+                self.check_references(&project.id, private, probe.is_none(), cancel, &mut report)
                     .await;
                 // A research run's page (S082), from its log and this checked answer. It is a record of
                 // rows already kept, so one that could not be written never costs the person their

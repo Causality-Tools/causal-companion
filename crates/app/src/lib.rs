@@ -1795,7 +1795,7 @@ pub use inquiry::{ResearchPage, Researched};
 pub mod modules;
 mod pages;
 mod references;
-pub use references::{CHECK_REFERENCES, LOOKED_UP_MAX};
+pub use references::{CHECK_REFERENCES, LOOKED_UP_MAX, LOOKUPS_WITHIN};
 mod search;
 pub use cc_research::Engine as SearchEngine;
 pub use search::{EngineLine, SearchEngines};

@@ -6,8 +6,8 @@
 //! [`Engine::API`]; the scraped ones are listed, off and labelled, and this crate has no code that runs
 //! them (ADR 0018). [`PageRead`] fetches one page through the gateway as a page read: one request at a
 //! time to a host ([`Pace`]), after the host's `robots.txt` allows it ([`Robots`]). A scholarly reference a
-//! text writes out is found by [`references_in`] and checked against Crossref, then OpenAlex, by
-//! [`check`] (S083).
+//! text writes out is found by [`find`], which keeps names and a year alone apart as possible citations,
+//! and checked against Crossref, then OpenAlex, by [`check`] (S083).
 //!
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Experience/Research-and-Web.md.
 
@@ -28,8 +28,8 @@ pub use pages::{
     PAGE_MAX_BYTES, Pace, Page, PageRead, ROBOTS_KEPT_SECS, Unread, page_address, page_host,
 };
 pub use references::{
-    Checked, Fetched, GatewayLookup, Lookup, NOT_VERIFIED, Reference, ReferenceEndpoints, Source,
-    check, references_in,
+    Checked, Fetched, Found, GatewayLookup, Lookup, NOT_VERIFIED, Reference, ReferenceEndpoints,
+    Source, check, find, references_in,
 };
 pub use robots::Robots;
 pub use search::{Search, Searched};
