@@ -7,8 +7,9 @@
 // Accept and Reject and one for each comment with its replies. Choosing a card brings its text into view.
 // A change the editor cannot decide says so on its card, where the host may put its own way out
 // (`unresolvedAction`), and a decision the editor refuses says why and is told to the host (`onUnresolved`).
-// The host is told how many changes are pending, theirs and the person's own (`onPending`), so it can put
-// the editor in suggesting mode while another party's change is there to be edited beside.
+// The host is told how many changes are pending, theirs and the person's own, whose theirs are, and how many
+// of theirs cannot be decided here (`onPending`), so it can put the editor in suggesting mode while a change
+// by anyone else is there to be decided and edited beside, and leave it when none that can be decided is left.
 // It reserves no gutter and offers no comment draft, so it may stand inside the editor or beside it, given
 // the editor. This file is ours.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -20,6 +21,7 @@ import type {
   ReviewItemPlacement,
   ReviewRevisionPlacement,
 } from '@docx-editor.dev/core/contracts/editor';
+import { THEIR_TRACKED_TEXT_REASON } from '@docx-editor.dev/core';
 import { useDocxEditor } from '../editor/context';
 import { deferredNotifier } from '../editor/useEditorState';
 
@@ -39,6 +41,14 @@ export interface ReviewRailUnresolved {
 export interface ReviewRailPending {
   /** Tracked changes by anyone but the person, one with no author included. */
   readonly theirs: number;
+  /**
+   * How many of `theirs` cannot be decided here: one the editor cannot decide at all (one with no author),
+   * and one a content control's lock or data binding kept when the person asked. They wait for Word, so a
+   * host does not hold the person to deciding them.
+   */
+  readonly undecidable: number;
+  /** Whose `theirs` are, each name once in document order; an empty name is a change with no author. */
+  readonly authors: readonly string[];
   /** Tracked changes by the person's own authors. */
   readonly own: number;
   readonly comments: number;
@@ -52,8 +62,8 @@ export interface ReviewRailProps {
   /** What the person's own changes are called. Default "You". */
   readonly ownName?: string;
   /**
-   * Told how many items are pending, at first and each time a count changes: tracked changes by anyone but
-   * the person (`theirs`), the person's own (`own`), and comments.
+   * Told what is pending, at first and each time it changes: tracked changes by anyone but the person
+   * (`theirs`, with whose they are and how many cannot be decided here), the person's own (`own`), and comments.
    */
   readonly onPending?: (pending: ReviewRailPending) => void;
   /** Told each time a decision is refused. */
@@ -92,8 +102,17 @@ export function reviewChangeWords(placement: ReviewRevisionPlacement): string {
 /** Why a change cannot be decided here at all. */
 export const REVIEW_CANNOT_DECIDE = 'This change cannot be accepted or rejected here.';
 
+/** Why a decision that would change another author's pending change is refused, and what to do first. */
+export const REVIEW_THEIRS_FIRST =
+  "Deciding this now would change another author's tracked change that is still to decide. Accept or reject that one first.";
+
+/** Whether a refusal is a content control's lock or data binding keeping the change as it is. */
+const keptByControl = (result: Exclude<ExecResult, { ok: true }>): boolean =>
+  result.reason.startsWith('locked-content:') || result.reason.startsWith('bound-content:');
+
 /** A refused decision, in the person's words. */
 export function reviewRefusalWords(result: Exclude<ExecResult, { ok: true }>): string {
+  if (result.reason === THEIR_TRACKED_TEXT_REASON) return REVIEW_THEIRS_FIRST;
   switch (result.code) {
     case 'notFound':
       return 'That change is no longer in the document.';
@@ -124,8 +143,11 @@ export function ReviewRail(props: ReviewRailProps) {
   const [tick, setTick] = useState(0);
   // The last refusal of each card, said until the card's next decision or the next change.
   const [refused, setRefused] = useState<Readonly<Record<string, string>>>({});
+  // The changes a content control kept when the person asked, by key, for as long as this editor is given.
+  const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set());
 
   useEffect(() => {
+    setKept((was) => (was.size > 0 ? new Set() : was));
     if (!editor) return undefined;
     setTick((n) => n + 1);
     const notify = deferredNotifier(() => setTick((n) => n + 1));
@@ -167,6 +189,7 @@ export function ReviewRail(props: ReviewRailProps) {
       }
       const words = reviewRefusalWords(result);
       setRefused((was) => ({ ...was, [key]: words }));
+      if (keptByControl(result)) setKept((was) => (was.has(key) ? was : new Set(was).add(key)));
       onUnresolved?.({
         key,
         action,
@@ -180,14 +203,27 @@ export function ReviewRail(props: ReviewRailProps) {
 
   // Counted on each half of a replacement's own author: a pair is one change.
   const changes = placements.filter((placement) => placement.kind === 'revision');
-  const mine = changes.filter((placement) => own?.includes(placement.author) ?? false).length;
-  const theirs = changes.length - mine;
+  const notMine = changes.filter((placement) => !(own?.includes(placement.author) ?? false));
+  const theirs = notMine.length;
+  const mine = changes.length - theirs;
+  const undecidable = notMine.filter(
+    (placement) => (placement.kind === 'revision' && placement.readOnly) || kept.has(placement.key)
+  ).length;
+  // One string, so the host is told again only when a name comes or goes.
+  const authors = [...new Set(notMine.map((placement) => placement.author))].join('\u0000');
   const comments = placements.filter((placement) => placement.kind === 'comment').length;
   const told = useRef(onPending);
   told.current = onPending;
   useEffect(() => {
-    if (editor) told.current?.({ theirs, own: mine, comments });
-  }, [editor, theirs, mine, comments]);
+    if (editor)
+      told.current?.({
+        theirs,
+        undecidable,
+        authors: theirs > 0 ? authors.split('\u0000') : [],
+        own: mine,
+        comments,
+      });
+  }, [editor, theirs, undecidable, authors, mine, comments]);
 
   const cards = placements.filter(
     (placement) => !isReply(placement) && (placement.kind !== 'custom' || placement.item.carded)

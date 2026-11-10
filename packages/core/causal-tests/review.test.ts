@@ -11,7 +11,7 @@ import { describe, test } from 'node:test';
 import { createDocxEditor, type DocxEditorInstance } from '../src/editor/docx-editor.ts';
 import { createCausalReviewModule } from '../src/causal/review-module.ts';
 import { THEIR_TRACKED_TEXT_REASON } from '../src/editor/their-tracked-text.ts';
-import { AUTHORLESS, COMMENT, LOCKED, RETURNED, THEM, docx, trackedIn } from './review-fixture.ts';
+import { AUTHORLESS, COMMENT, LOCKED, NESTED, RETURNED, THEM, THIRD, docx, trackedIn } from './review-fixture.ts';
 
 type Opened = { editor: DocxEditorInstance; said: () => number; text: () => string };
 
@@ -110,6 +110,9 @@ describe("another party's tracked changes, reviewed", () => {
       assert.equal(editor.exec({ type: 'undo' }).ok, true);
       assert.equal(editor.exec({ type: 'undo' }).ok, true);
       assert.deepEqual(trackedIn(await editor.save()), AS_SENT);
+      // And one redo step: the first decision again.
+      assert.equal(editor.exec({ type: 'redo' }).ok, true);
+      assert.deepEqual(trackedIn(await editor.save()), [`ins|${THEM}|only after acceptance and `]);
     });
     // The other way round: the replacement rejected, the insertion accepted.
     await withReturned(async ({ editor, text }) => {
@@ -192,6 +195,93 @@ describe("another party's tracked changes, reviewed", () => {
       assert.equal(editor.acceptReviewItem(keyOf(editor, 'acceptance')).ok, true);
       assert.ok(text().includes('Payment is due only after  and on invoice.'));
     });
+  });
+
+  test("the person's own strike of their words is not accepted while their change is pending: at its start, at its end, the whole of it", async () => {
+    const whole = 'only after acceptance and ';
+    for (const [struck, saved] of [
+      ['only ', `ins|${THEM}|[del|You|only ]after acceptance and `],
+      ['and ', `ins|${THEM}|only after acceptance [del|You|and ]`],
+      [whole, `ins|${THEM}|[del|You|${whole}]`],
+    ] as const) {
+      await withReturned(async ({ editor, text }) => {
+        assert.equal(editor.setEditingMode('suggesting').ok, true);
+        select(editor, struck);
+        assert.deepEqual(editor.exec({ type: 'deleteText' }), { ok: true, changed: true });
+        const held = async () => trackedIn(await editor.save()).filter((c) => c.includes('acceptance')).join('');
+        assert.equal(await held(), saved, `"${struck}" struck is the person's strike inside their change`);
+        const strike = () => {
+          const item = editor
+            .getReviewItems({ placement: false })
+            .find((i) => i.kind === 'revision' && i.author === 'You' && i.text === struck);
+          assert.ok(item, `the person's strike of "${struck}" is listed`);
+          return item.key;
+        };
+        const early = editor.acceptReviewItem(strike());
+        assert.equal(early.ok, false, `accepting the strike of "${struck}" would take their letters`);
+        assert.equal(!early.ok && early.reason, THEIR_TRACKED_TEXT_REASON);
+        assert.equal(await held(), saved, 'nothing was written');
+        // Taking the strike back is the person's to do: their words are as they wrote them.
+        assert.deepEqual(editor.rejectReviewItem(strike()), { ok: true, changed: true });
+        assert.equal(await held(), `ins|${THEM}|${whole}`);
+        // Struck again, their change decided first, then the strike: the words go.
+        select(editor, struck);
+        assert.equal(editor.exec({ type: 'deleteText' }).ok, true);
+        const theirs = editor
+          .getReviewItems({ placement: false })
+          .filter((i) => i.kind === 'revision' && i.author === THEM && whole.includes(i.text) && i.text.length > 0);
+        assert.ok(theirs.length > 0, 'their change is listed still');
+        for (const piece of theirs) assert.equal(editor.acceptReviewItem(piece.key).ok, true);
+        assert.deepEqual(editor.acceptReviewItem(strike()), { ok: true, changed: true });
+        assert.ok(text().includes(`Payment is due ${whole.replace(struck, '')}on invoice.`));
+        assert.equal(await held(), '');
+      });
+    }
+  });
+
+  test("a decision on one author's change changes nobody else's: a third author's strike inside their insertion", async () => {
+    const asSent = [`ins|${THEM}|to be [del|${THIRD}|fully ]reviewed and `];
+    const nested = async (editor: DocxEditorInstance) => trackedIn(await editor.save()).filter((c) => /fully|reviewed/.test(c));
+    const third = (editor: DocxEditorInstance) => {
+      const item = editor.getReviewItems({ placement: false }).find((i) => i.kind === 'revision' && i.author === THIRD);
+      assert.ok(item, "the third author's strike is listed");
+      return item.key;
+    };
+    const theirs = (editor: DocxEditorInstance) =>
+      editor.getReviewItems({ placement: false }).filter((i) => i.kind === 'revision' && i.author === THEM && !i.text.includes('sixty') && !i.text.includes('only'));
+    // Accepted while their insertion is pending, the strike would take a word out of it: refused. Their
+    // insertion accepted first, the strike stands alone and is decided.
+    await withReturned(
+      async ({ editor, text }) => {
+        assert.deepEqual(await nested(editor), asSent);
+        const early = editor.acceptReviewItem(third(editor));
+        assert.equal(early.ok, false);
+        assert.equal(!early.ok && early.reason, THEIR_TRACKED_TEXT_REASON);
+        assert.deepEqual(await nested(editor), asSent, 'nothing was written');
+        for (const piece of theirs(editor)) assert.equal(editor.acceptReviewItem(piece.key).ok, true);
+        assert.deepEqual(await nested(editor), [`del|${THIRD}|fully `]);
+        assert.equal(editor.acceptReviewItem(third(editor)).ok, true);
+        assert.ok(text().includes('Each report is to be reviewed and filed.'));
+        assert.deepEqual(await nested(editor), []);
+      },
+      { body: RETURNED + NESTED }
+    );
+    // The strike rejected leaves their insertion whole; their insertion rejected takes the strike with it.
+    await withReturned(
+      async ({ editor }) => {
+        assert.equal(editor.rejectReviewItem(third(editor)).ok, true);
+        assert.deepEqual(await nested(editor), [`ins|${THEM}|to be fully reviewed and `]);
+      },
+      { body: RETURNED + NESTED }
+    );
+    await withReturned(
+      async ({ editor, text }) => {
+        for (const piece of theirs(editor)) assert.equal(editor.rejectReviewItem(piece.key).ok, true);
+        assert.ok(text().includes('Each report is filed.'));
+        assert.deepEqual(await nested(editor), []);
+      },
+      { body: RETURNED + NESTED }
+    );
   });
 
   test('a change the editor cannot decide is refused with why: one gone, one with no author, one in a locked control', async () => {

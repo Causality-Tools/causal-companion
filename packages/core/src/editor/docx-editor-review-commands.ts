@@ -60,6 +60,7 @@ import {
   isReplacementPairKey,
   replacementPairHalves,
   resolutionKeysOf,
+  reviewItemWithHalves,
 } from './review-replacement-pairs.ts';
 
 /** Why `setActiveReviewItem` refused an item that `activatable` reports false for. */
@@ -302,6 +303,9 @@ export function createReviewCommands(deps: ReviewCommandDependencies) {
       .map((key) => ({ key, reason: 'unknown-revision' }));
     const plans: { scope: StoryScope; part: OoxmlPart; ops: readonly TreeDocOp[] }[] = [];
     let remaining = 0;
+    // Changed for Causal Companion (ADR 0087, S178): whose changes the plan decides, those it
+    // does not report included, for the host's `ownTrackedAuthors` lock.
+    const authors = new Set<string>();
     for (const { scope, part, keys } of scopes) {
       // The editor reports its own queue as what remains; see `countRemaining`.
       const plan = planRevisionBatch(
@@ -313,12 +317,13 @@ export function createReviewCommands(deps: ReviewCommandDependencies) {
         // named revisions are; only an author filter keeps the stricter rule.
         { countRemaining: false, explicit: command.keys !== undefined }
       );
+      for (const entry of plan.result.resolved) authors.add(entry.author);
       for (const entry of plan.result.resolved) if (!silent.has(entry.key)) resolved.push(entry);
       for (const entry of plan.result.skipped) if (!silent.has(entry.key)) skipped.push(entry);
       remaining += plan.result.remaining;
       plans.push({ scope, part, ops: plan.ops });
     }
-    return { ...routed(plans), result: { resolved, skipped, remaining } };
+    return { ...routed(plans), result: { resolved, skipped, remaining }, authors: [...authors] };
   };
   /** The command's author, or the editor's own when the command names none. */
   const authorOf = (command: Extract<EditorCommand, { type: 'setReviewChangesAuthor' }>) =>
@@ -570,8 +575,12 @@ export function createReviewCommands(deps: ReviewCommandDependencies) {
     if (kept) return kept;
     let applied: { committed: boolean; reason?: unknown } | undefined;
     // Changed for Causal Companion (ADR 0087, S178): the person's own decision on another
-    // author's change passes the host's `ownTrackedAuthors` lock.
-    const refused = deps.surface()!.commitReviewOps((historyToken) => decidingTrackedChanges(() => {
+    // author's change passes the host's `ownTrackedAuthors` lock, which is told whose change it
+    // decides: nobody else's is changed by it.
+    const authors = reviewItemWithHalves(item).flatMap((each) =>
+      each.kind === 'revision' ? [each.author] : []
+    );
+    const refused = deps.surface()!.commitReviewOps((historyToken) => decidingTrackedChanges(authors, () => {
       const session = deps.surface()!.session;
       const part = partOfNodeId(session, revisionSiteNodeIdsOf(item)[0]);
       if (part && outsideStories(part)) {
@@ -672,10 +681,10 @@ export function createReviewCommands(deps: ReviewCommandDependencies) {
       return result;
     }
     if (command.type !== 'resolveAllReviewChanges') return null;
-    const { groups, partOps, result } = bulkPlan(command, true);
+    const { groups, partOps, result, authors } = bulkPlan(command, true);
     let applied: { committed: boolean; reason?: unknown } | undefined;
     // Changed for Causal Companion (ADR 0087, S178): as for one decision, above.
-    const refused = surface.commitReviewOps((historyToken) => decidingTrackedChanges(() => {
+    const refused = surface.commitReviewOps((historyToken) => decidingTrackedChanges(authors, () => {
       applied = surface.session.applyTreeOpsAtomic(groups, { partOps, historyToken });
       return applied;
     }), 'revision-resolve');

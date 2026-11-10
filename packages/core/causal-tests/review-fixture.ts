@@ -1,6 +1,7 @@
 // Causal Companion (ADR 0087, S178): an invented returned document for the review tests, built here so the
 // tests need no file: another party's replacement, their insertion, their comment, a change with no author
-// (which the editor cannot decide) and a change of theirs inside a locked content control. This file is ours.
+// (which the editor cannot decide), a change of theirs inside a locked content control, and one of theirs
+// holding a third author's strike. This file is ours.
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -33,6 +34,14 @@ export const AUTHORLESS = `<w:p>${plain('Notices go ')}<w:ins w:id="11" w:date="
 /** A change of theirs inside a content control whose content is locked. */
 export const LOCKED =
   `<w:sdt><w:sdtPr><w:lock w:val="sdtContentLocked"/></w:sdtPr><w:sdtContent><w:p>${plain('The fee is ')}${their('ins', 12, 'fixed and ')}${plain('final.')}</w:p></w:sdtContent></w:sdt>`;
+
+export const THIRD = 'Their Adviser (invented)';
+
+/** Their insertion with a third author's strike of a word inside it. */
+export const NESTED =
+  `<w:p>${plain('Each report is ')}<w:ins w:id="21" w:author="${THEM}" w:date="${SENT}"><w:r><w:t xml:space="preserve">to be </w:t></w:r>` +
+  `<w:del w:id="22" w:author="${THIRD}" w:date="${SENT}"><w:r><w:delText xml:space="preserve">fully </w:delText></w:r></w:del>` +
+  `<w:r><w:t xml:space="preserve">reviewed and </w:t></w:r></w:ins>${plain('filed.')}</w:p>`;
 
 export function docx(body: string): Uint8Array {
   return zipSync({

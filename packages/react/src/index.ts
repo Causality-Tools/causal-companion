@@ -704,6 +704,7 @@ export {
 export {
   ReviewRail,
   REVIEW_CANNOT_DECIDE,
+  REVIEW_THEIRS_FIRST,
   reviewChangeWords,
   reviewRefusalWords,
   type ReviewRailPending,

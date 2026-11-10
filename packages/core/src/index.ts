@@ -247,3 +247,5 @@ export type {
 
 // ─── Causal Companion (ADR 0087, S178): our own review module, from the open core alone ───
 export { CAUSAL_REVIEW_MODULE_ID, createCausalReviewModule } from './causal/review-module.ts';
+// The sentence of a write refused to keep another author's tracked change, for a host or a rail that says it its own way.
+export { THEIR_TRACKED_TEXT_REASON } from './editor/their-tracked-text.ts';

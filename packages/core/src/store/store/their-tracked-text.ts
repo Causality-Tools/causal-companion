@@ -17,8 +17,10 @@
 // still theirs: that is how an edit inside it is written in suggesting mode, as a change of the
 // person's own beside what they wrote, where editing mode would write into it. And the person's
 // own decision on a change, an accept or a reject asked through the review commands, is theirs
-// to make: it runs inside {@link decidingTrackedChanges}, where a change of theirs may go but
-// none may be changed ({@link theirTrackedTextDecided}). This file is ours.
+// to make: it runs inside {@link decidingTrackedChanges}, which names whose changes are being
+// decided. Those may go, whole or a piece; nobody else's may be changed, so a decision on a
+// change of the person's own never takes a letter out of theirs
+// ({@link theirTrackedTextDecided}). This file is ours.
 import { isContentRevisionKind, isRangeMarkerKind } from '../package/ooxml-shared.ts';
 import type { OoxmlNode, OoxmlPart } from '../package/ooxml-tree.ts';
 import { WML_NAMESPACE_URI } from '../package/ooxml-tree.ts';
@@ -39,25 +41,26 @@ const NONE: readonly Theirs[] = Object.freeze([]);
 /** Per set of own authors, each node's foreign tracked changes: trees share what an edit left alone. */
 const held = new WeakMap<readonly string[], WeakMap<object, readonly Theirs[]>>();
 
-let deciding = 0;
+/** Whose changes each review decision now being committed decides, the innermost last. */
+const deciding: (readonly string[])[] = [];
 
 /**
- * Runs `decide`, a review decision the person asked for (an accept or a reject): what it commits
- * is held to {@link theirTrackedTextDecided}, since deciding another author's change is how it
- * stops being theirs.
+ * Runs `decide`, a review decision the person asked for (an accept or a reject) on changes by
+ * `authors`: what it commits is held to {@link theirTrackedTextDecided}, since deciding another
+ * author's change is how it stops being theirs.
  */
-export function decidingTrackedChanges<T>(decide: () => T): T {
-  deciding += 1;
+export function decidingTrackedChanges<T>(authors: readonly string[], decide: () => T): T {
+  deciding.push(authors);
   try {
     return decide();
   } finally {
-    deciding -= 1;
+    deciding.pop();
   }
 }
 
-/** Whether a review decision is being committed now. */
-export function isDecidingTrackedChanges(): boolean {
-  return deciding > 0;
+/** The authors whose changes the review decision being committed now decides, or null for none. */
+export function decidingTrackedAuthors(): readonly string[] | null {
+  return deciding[deciding.length - 1] ?? null;
 }
 
 function attributeOf(node: Exclude<OoxmlNode, { kind: 'textValue' }>, name: string): string {
@@ -234,31 +237,74 @@ export function theirTrackedTextKept(
   return true;
 }
 
+const identityOf = (theirs: Theirs): string =>
+  `${theirs.kind}\u0000${theirs.author}\u0000${theirs.date}`;
+
+/** What each author's changes of each kind and date hold, change by change in document order. */
+function byIdentity(all: readonly Theirs[]): Map<string, Theirs[]> {
+  const found = new Map<string, Theirs[]>();
+  for (const theirs of all) {
+    const identity = identityOf(theirs);
+    const list = found.get(identity);
+    if (list) list.push(theirs);
+    else found.set(identity, [theirs]);
+  }
+  return found;
+}
+
+/** Whether `now` reads as `was` with none, some or all of its entries taken away whole. */
+function wholeOnesGone(was: readonly string[], now: string): boolean {
+  if (now === was.join('')) return true;
+  // How far into `now` the entries so far can have read, each kept or gone.
+  let reached = new Set<number>([0]);
+  for (const entry of was) {
+    const next = new Set(reached);
+    for (const at of reached) if (now.startsWith(entry, at)) next.add(at + entry.length);
+    reached = next;
+  }
+  return reached.has(now.length);
+}
+
 /**
- * The rule for a review decision the person asked for ({@link decidingTrackedChanges}): a change
- * of theirs may go, whole or a piece of it, since that is what deciding it does, but each one
- * `next` holds is one `previous` held or a piece of one, with its kind, author and date. So a
- * decision on a change of the person's own that would take letters out of theirs, or put some
- * in, is refused as an edit is.
+ * The rule for a review decision the person asked for ({@link decidingTrackedChanges}) on changes
+ * by `decided`. No decision puts a change under another author's name that `previous` did not
+ * hold, and beyond that:
+ *
+ * - A change by an author being decided may go, whole or a piece of it, since that is what
+ *   deciding it does: each one `next` holds is one `previous` held or a piece of one, with its
+ *   kind, author and date.
+ * - A change by any other author than the person is not this decision's to change. When the
+ *   decision is on the person's own changes alone, every such change stays, letter for letter
+ *   (its pieces may part or meet, as the person's own change between them goes or stays): the
+ *   person's own strike of their words, accepted, would take those words out of their change
+ *   and leave the rest standing under their name, at an edge as in the middle, so it is refused
+ *   until their change is decided. When the decision is on another author's change, a third
+ *   author's change may go whole with it (a strike of theirs inside an insertion that is
+ *   rejected), never in part.
  */
 export function theirTrackedTextDecided(
   previous: OoxmlPart,
   next: OoxmlPart | undefined,
-  own: readonly string[]
+  own: readonly string[],
+  decided: readonly string[]
 ): boolean {
   if (next === previous || !next) return true;
   let seen = held.get(own);
   if (!seen) held.set(own, (seen = new WeakMap()));
-  const after = theirsUnder(next.root, own, seen);
-  if (after.length === 0) return true;
-  const before = theirsUnder(previous.root, own, seen);
-  return after.every((now) =>
-    before.some(
-      (was) =>
-        was.kind === now.kind &&
-        was.author === now.author &&
-        was.date === now.date &&
-        was.content.includes(now.content)
-    )
-  );
+  const before = byIdentity(theirsUnder(previous.root, own, seen));
+  const after = byIdentity(theirsUnder(next.root, own, seen));
+  const ownAlone = decided.every((author) => own.includes(author));
+  for (const identity of after.keys()) if (!before.has(identity)) return false;
+  for (const [identity, was] of before) {
+    const now = after.get(identity) ?? [];
+    if (decided.includes(was[0]!.author)) {
+      if (!now.every((piece) => was.some((whole) => whole.content.includes(piece.content))))
+        return false;
+      continue;
+    }
+    const whole = was.map((theirs) => theirs.content);
+    const left = now.map((theirs) => theirs.content).join('');
+    if (ownAlone ? left !== whole.join('') : !wholeOnesGone(whole, left)) return false;
+  }
+  return true;
 }
