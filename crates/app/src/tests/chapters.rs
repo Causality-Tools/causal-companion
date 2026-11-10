@@ -34,7 +34,7 @@ async fn memo_project(t: &TempDir, stub: &StubServer) -> (App, ProjectEntry, Pat
     .expect("memo");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
