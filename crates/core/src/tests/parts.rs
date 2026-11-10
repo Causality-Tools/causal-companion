@@ -1,5 +1,6 @@
 //! Reading in parts: material too big for one reading is read by part readers side by side, each
-//! part's notes keep only that part's handles, and the delivery reads the notes, not the parts.
+//! part's notes keep only that part's handles, and the delivery reads the notes, not the parts. Each
+//! reader is a sub-run with its own share of the budget (S032).
 
 use super::drive;
 use crate::*;
@@ -241,5 +242,334 @@ fn the_investigation_after_parts_is_a_lever_apart_from_the_gap_follow_up() {
             .contains("Before you answer, look for what you say is missing: the decision's date.")),
         "{:?}",
         asked(&log)
+    );
+}
+
+/// S032: drives a run as [`super::drive`] does, each model effect answered by the next reply with the
+/// tokens it cost; returns the run as it ended, with its log.
+fn drive_metered(input: RunInput, replies: &[(&str, u64)]) -> (Run, RunLog) {
+    let mut run = Run::start(input.clone());
+    let mut log = RunLog::new(input);
+    let mut replies = replies.iter();
+    loop {
+        match run.next() {
+            Next::Done(outcome) => {
+                log.outcome = Some(outcome);
+                return (run, log);
+            }
+            Next::Effects(effects) => {
+                let results: Vec<EffectResult> = effects
+                    .iter()
+                    .filter_map(|e| match e {
+                        Effect::Model { id, .. } => {
+                            let (text, tokens) = replies.next().copied().unwrap_or(("{}", 500));
+                            Some(EffectResult::Model {
+                                id: *id,
+                                reply: ModelReply {
+                                    moved: None,
+                                    text: text.into(),
+                                    meter: Meter {
+                                        calls: 1,
+                                        tokens,
+                                        millis: 1200,
+                                        cached: 0,
+                                        cached_tokens: 0,
+                                    },
+                                },
+                            })
+                        }
+                        Effect::Decide { id, .. } => Some(EffectResult::Decided {
+                            id: *id,
+                            decision: Decision::Absent,
+                        }),
+                        _ => None,
+                    })
+                    .collect();
+                run.feed(results.clone());
+                log.turns.push(Turn { effects, results });
+            }
+        }
+    }
+}
+
+fn sub_runs(log: &RunLog) -> Vec<(Role, Option<SubRun>)> {
+    log.turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Model { role, sub_run, .. } => Some((*role, *sub_run)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn noted(log: &RunLog) -> Vec<String> {
+    log.turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Emit(Frame::Noted { words }) => Some(words.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A part reader cut at its share as the host cuts it: one note finished, the next not.
+const PART_2_CUT: &str = r#"{"notes":[{"text":"Work on site stopped for three weeks.","cites":["ev_2"]},{"text":"It stopped ag"#;
+const ANSWER_1: &str = r#"{"claims":[{"text":"The missed delivery led to the delay.","cites":["ev_1"]}],"caveats":[]}"#;
+
+/// S032: what is left is split evenly, a share for each part's reader and one the run keeps, what does
+/// not split evenly going to the run's own share first; every call of a reading carries its share and
+/// keeps the part reader's role, so the pool spreads them as before (S013).
+#[test]
+fn each_part_reader_is_a_sub_run_with_an_even_share_of_what_is_left() {
+    let b = Budget {
+        calls: 7,
+        tokens: 1_003,
+        millis: 60_000,
+    };
+    let spent = Meter::default();
+    let shares = b.shares(&spent, 3);
+    let got: Vec<(u32, u32, u64)> = shares.iter().map(|s| (s.part, s.calls, s.tokens)).collect();
+    // 7 calls and 1,003 tokens four ways: the run keeps 2 and 251.
+    assert_eq!(got, [(1, 2, 251), (2, 2, 251), (3, 1, 250)]);
+    // Shares are of what is left.
+    let spent = Meter {
+        calls: 3,
+        tokens: 203,
+        ..Meter::default()
+    };
+    let got: Vec<(u32, u64)> = b
+        .shares(&spent, 3)
+        .iter()
+        .map(|s| (s.calls, s.tokens))
+        .collect();
+    assert_eq!(got, [(1, 200), (1, 200), (1, 200)]);
+
+    let (_, log) = drive_metered(
+        input(),
+        &[(PART_1, 500), (PART_2, 500), (PART_3, 500), (ANSWER, 500)],
+    );
+    let calls = sub_runs(&log);
+    let share = |part| SubRun {
+        part,
+        calls: 10,
+        tokens: 100_000,
+    };
+    assert_eq!(
+        calls,
+        [
+            (Role::PartReader, Some(share(1))),
+            (Role::PartReader, Some(share(2))),
+            (Role::PartReader, Some(share(3))),
+            (Role::Planner, None),
+        ]
+    );
+    assert!(noted(&log).is_empty(), "no reader went past its share");
+}
+
+/// S032: a sub-run's notes enter the run's ledger only with the handles it was shown: a note citing a
+/// handle of another part, or one never shown, is refused, and neither handle can be cited.
+#[test]
+fn a_note_citing_another_parts_handle_or_one_never_shown_is_refused_and_kept_out_of_the_ledger() {
+    let foreign = r#"{"notes":[{"text":"Work on site stopped for three weeks.","cites":["ev_2"]},{"text":"The contract was signed in May.","cites":["ev_9"]}],"gaps":[]}"#;
+    let none = r#"{"notes":[],"gaps":[]}"#;
+    let cites_both = r#"{"claims":[{"text":"Work stopped for three weeks.","cites":["ev_2"]},{"text":"The contract was signed in May.","cites":["ev_9"]},{"text":"The board decided to wait.","cites":["ev_3"]}],"caveats":[]}"#;
+    let (run, log) = drive_metered(
+        input(),
+        &[
+            (foreign, 500),
+            (none, 500),
+            (PART_3, 500),
+            (cites_both, 500),
+            (cites_both, 500),
+        ],
+    );
+    let ledger = run.ledger();
+    assert!(ledger.contains(&Handle::parse("ev_3")));
+    for refused in ["ev_1", "ev_2", "ev_9"] {
+        assert!(
+            !ledger.contains(&Handle::parse(refused)),
+            "{refused} is not in the ledger"
+        );
+    }
+    let p = model_prompts(&log);
+    assert!(
+        p[3].1
+            .contains("Part 1 of 3: nothing that bears on the task."),
+        "{}",
+        p[3].1
+    );
+    assert!(!p[3].1.contains("The contract was signed"));
+    let Some(Outcome::Delivered {
+        delivery: Delivery::Answer { claims, .. },
+        dropped,
+        ..
+    }) = &log.outcome
+    else {
+        panic!("expected a delivery, got {:?}", log.outcome);
+    };
+    assert_eq!(claims.len(), 1, "only the claim on ev_3 stands");
+    assert_eq!(dropped.len(), 2);
+    assert!(
+        dropped
+            .iter()
+            .all(|d| d.problems[0].why == Unsupported::NotShown)
+    );
+}
+
+/// S032: a sub-run that goes past its share ends there, its finished notes kept and said to stop short,
+/// while the run goes on to deliver; the Read step and "How this answer was made" name it.
+#[test]
+fn a_sub_run_past_its_share_ends_there_and_the_run_goes_on() {
+    // Part 2's reader was cut at its share of 100,000 tokens, as the host cuts it.
+    let (run, log) = drive_metered(
+        input(),
+        &[
+            (PART_1, 500),
+            (PART_2_CUT, 100_001),
+            (PART_3, 500),
+            (ANSWER, 500),
+        ],
+    );
+    assert!(run.ledger().contains(&Handle::parse("ev_2")));
+    let p = model_prompts(&log);
+    assert!(
+        p[3].1.contains(
+            "Part 2 of 3:\n- Work on site stopped for three weeks. [ev_2]\n- Its reader went past its share of the budget, so these notes may stop short.\n"
+        ),
+        "{}",
+        p[3].1
+    );
+    let said = "The reader of part 2 went past its share of the budget, so it ended there; the notes it had are kept.";
+    // Said on the Read step: after its readers' results, before the next step starts.
+    let next = &log.turns[2].effects;
+    assert!(matches!(&next[0], Effect::Emit(Frame::Noted { words }) if words == said));
+    assert!(matches!(
+        next.iter()
+            .find(|e| matches!(e, Effect::Emit(Frame::StepStarted { .. }))),
+        Some(Effect::Emit(Frame::StepStarted {
+            operation: Operation::Deliver,
+            ..
+        }))
+    ));
+    let Some(Outcome::Delivered {
+        verification,
+        reading,
+        ..
+    }) = &log.outcome
+    else {
+        panic!("expected a delivery, got {:?}", log.outcome);
+    };
+    assert!(verification.verified);
+    assert_eq!(reading.past_share, [2]);
+    assert_eq!(reading.parts_read, 3);
+    assert_eq!(
+        reading.words(),
+        format!("Read in full, in 3 parts side by side. {said}")
+    );
+
+    // Cut before it finished a note, it hands back none: its part is not read.
+    let (_, log) = drive_metered(
+        input(),
+        &[
+            (PART_1, 500),
+            (r#"{"notes":[{"text":"Work on"#, 100_001),
+            (PART_3, 500),
+            (ANSWER, 500),
+        ],
+    );
+    let Some(Outcome::Delivered { reading, .. }) = &log.outcome else {
+        panic!("expected a delivery, got {:?}", log.outcome);
+    };
+    assert_eq!(reading.not_read, ["doc-2:0-38"]);
+    assert_eq!(
+        reading.words(),
+        format!(
+            "Read 2 of 3 parts; 1 could not be read, so the answer rests on less than everything. {said}"
+        )
+    );
+
+    // A whole reply whose meter is past the share keeps all its notes; within it, nothing is said.
+    let (_, log) = drive_metered(
+        input(),
+        &[
+            (PART_1, 100_000),
+            (PART_2, 100_007),
+            (PART_3, 500),
+            (ANSWER, 500),
+        ],
+    );
+    let p = model_prompts(&log);
+    assert!(p[3].1.contains("Part 1 of 3:\n- The supplier missed the March delivery. [ev_1]\n- Not in this part: who decided\nPart 2"));
+    let Some(Outcome::Delivered { reading, .. }) = &log.outcome else {
+        panic!("expected a delivery, got {:?}", log.outcome);
+    };
+    assert_eq!(reading.past_share, [2]);
+}
+
+/// S032: a part whose reader the budget left cannot give a share is not asked, and is named; the run keeps
+/// its own share and delivers.
+#[test]
+fn a_part_left_no_share_is_not_asked_and_is_named() {
+    let mut i = input();
+    // Three calls four ways: the run keeps one, parts 1 and 2 get one each, part 3 none.
+    i.budget.calls = 3;
+    let (_, log) = drive_metered(i, &[(PART_1, 500), (PART_2, 500), (ANSWER_1, 500)]);
+    let readers = sub_runs(&log)
+        .iter()
+        .filter(|(r, _)| *r == Role::PartReader)
+        .count();
+    assert_eq!(readers, 2);
+    let said = "Part 3 was not read: too little of the budget was left to give its reader a share.";
+    assert_eq!(noted(&log), [said]);
+    let Some(Outcome::Delivered { reading, .. }) = &log.outcome else {
+        panic!("expected a delivery, got {:?}", log.outcome);
+    };
+    assert_eq!(reading.no_share, [3]);
+    assert!(reading.past_share.is_empty());
+    assert_eq!(reading.not_read, ["doc-3:0-40"]);
+    assert_eq!(
+        reading.words(),
+        format!(
+            "Read 2 of 3 parts; 1 could not be read, so the answer rests on less than everything. {said}"
+        )
+    );
+
+    // Tokens too few for any reader's prompt: none is asked, and all three are named.
+    let mut i = input();
+    i.budget.tokens = 400;
+    let (_, log) = drive_metered(i, &[(ANSWER_1, 50)]);
+    assert!(sub_runs(&log).iter().all(|(r, _)| *r == Role::Planner));
+    assert_eq!(
+        noted(&log),
+        [
+            "Parts 1, 2 and 3 were not read: too little of the budget was left to give their readers a share."
+        ]
+    );
+}
+
+/// S032: a run whose sub-run went past its share asks byte-identical effects when run again, and its log
+/// replays from JSON to the same outcome.
+#[test]
+fn a_run_with_a_sub_run_past_its_share_replays_byte_for_byte() {
+    let replies = [
+        (PART_1, 500),
+        (PART_2_CUT, 100_001),
+        (PART_3, 500),
+        (ANSWER, 500),
+    ];
+    let (_, first) = drive_metered(input(), &replies);
+    let (_, second) = drive_metered(input(), &replies);
+    let json = serde_json::to_string(&first).expect("the log writes");
+    assert_eq!(
+        json,
+        serde_json::to_string(&second).expect("the log writes")
+    );
+    assert!(json.contains(r#""sub_run":{"part":2,"calls":10,"tokens":100000}"#));
+    let back: RunLog = serde_json::from_str(&json).expect("the log reads back");
+    assert_eq!(
+        replay(&back),
+        Ok(first.outcome.clone().expect("an outcome"))
     );
 }

@@ -469,6 +469,18 @@ pub(crate) fn parse_notes(text: &str) -> Result<PartNotes, String> {
     serde_json::from_str(text.trim()).map_err(|e| e.to_string())
 }
 
+/// The notes a reply cut short had finished (S032): the longest beginning of it that ends a whole note
+/// and reads as notes once its list is closed. None when not one note was finished.
+pub(crate) fn notes_so_far(text: &str) -> Option<PartNotes> {
+    let text = text.trim_start();
+    text.rmatch_indices('}').find_map(|(at, _)| {
+        let head = text.get(..=at)?;
+        serde_json::from_str::<PartNotes>(&format!("{head}]}}"))
+            .ok()
+            .filter(|n| !n.notes.is_empty())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -5,7 +5,8 @@
 //! 2. **Orient**: the project's case index, within its own budget, in the prompts until there is a plan.
 //! 3. **Plan**: a typed step before the tool rounds, whose words are the reason of the steps after it.
 //! 4. **Read**: the material in full when it fits one reading; otherwise in parts, each part an
-//!    independent part-reader effect whose notes keep only that part's handles.
+//!    independent part-reader effect whose notes keep only that part's handles, run as a sub-run with
+//!    its own share of the budget (S032).
 //! 5. **Investigate** and **act**: model steps that call tools or deliver; a tool whose class asks waits
 //!    for the person's answer first.
 //! 6. **Deliver**, **verify** and one **repair** round; a claim still not backed becomes a caveat.
@@ -31,7 +32,8 @@ use crate::handle::{Handle, HandleBook, HandleKind};
 use crate::ledger::Ledger;
 use crate::turn::{
     AskedCall, MAX_PARTS, Plan, PlanPart, Reply, ToolOffer, check_call, delivery_step,
-    notes_schema, parse_notes, parse_plan, parse_reply, plan_schema, turn_schema_with_parts,
+    notes_schema, notes_so_far, parse_notes, parse_plan, parse_reply, plan_schema,
+    turn_schema_with_parts,
 };
 
 // The prompts are the pinned core's text (S030), read from the harness tree's `core/`.
@@ -42,6 +44,48 @@ use crate::harness::{
 
 /// How many replies running may fail their schema before the run fails: one retry.
 const REPLY_ATTEMPTS: u8 = 2;
+
+/// The last line of the notes of a part reader that went past its share of the budget (S032).
+const STOPPED_AT_SHARE: &str =
+    "- Its reader went past its share of the budget, so these notes may stop short.";
+
+/// Numbers in words: "2", "2 and 3", "1, 2 and 3".
+fn numbers(parts: &[u32]) -> String {
+    match parts {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [rest @ .., last] => {
+            let rest: Vec<String> = rest.iter().map(u32::to_string).collect();
+            format!("{} and {last}", rest.join(", "))
+        }
+    }
+}
+
+/// The parts whose readers went past their share of the budget, in words (S032).
+fn past_share_words(parts: &[u32]) -> String {
+    match parts {
+        [one] => format!(
+            "The reader of part {one} went past its share of the budget, so it ended there; the notes it had are kept."
+        ),
+        _ => format!(
+            "The readers of parts {} went past their shares of the budget, so they ended there; the notes they had are kept.",
+            numbers(parts)
+        ),
+    }
+}
+
+/// The parts not read because too little of the budget was left to give their readers a share (S032).
+fn unstarted_words(parts: &[u32]) -> String {
+    match parts {
+        [one] => format!(
+            "Part {one} was not read: too little of the budget was left to give its reader a share."
+        ),
+        _ => format!(
+            "Parts {} were not read: too little of the budget was left to give their readers a share.",
+            numbers(parts)
+        ),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -120,7 +164,67 @@ impl Budget {
 pub const NEAR_THE_END: &str =
     "The budget is nearly spent: deliver now with what you have, and say what is left undone.";
 
-impl Budget {}
+impl Budget {
+    /// The shares of a reading in `parts` parts (S032): what the run has left after `spent` is split
+    /// evenly, `parts` + 1 ways, a share for each part's reader and one the run keeps for what comes after
+    /// them (`assumption`). What does not split evenly goes to the run's own share first, then to the
+    /// parts in order. A reader's unspent share stays the run's.
+    pub fn shares(&self, spent: &Meter, parts: u32) -> Vec<SubRun> {
+        let ways = u64::from(parts) + 1;
+        let calls = u64::from(self.calls.saturating_sub(spent.calls));
+        let tokens = self.tokens.saturating_sub(spent.tokens);
+        // The i-th share (the run's own is the 0th) of `left` split `ways` ways.
+        let share = |left: u64, i: u64| left / ways + u64::from(i < left % ways);
+        (1..=parts)
+            .map(|part| SubRun {
+                part,
+                calls: u32::try_from(share(calls, u64::from(part))).unwrap_or(u32::MAX),
+                tokens: share(tokens, u64::from(part)),
+            })
+            .collect()
+    }
+}
+
+/// A role that works alone, run as a sub-run of the run with its own share of the budget (S032): today a
+/// part reader, which makes one call. The host keeps the call to its share; its meter is kept apart from
+/// the other sub-runs' and added to the run's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubRun {
+    /// The part of the material it reads, from 1.
+    pub part: u32,
+    /// The model calls and tokens it may spend.
+    pub calls: u32,
+    pub tokens: u64,
+}
+
+impl SubRun {
+    /// The ceiling of its share `spent` has gone past, if any.
+    pub fn past(&self, spent: &Meter) -> Option<Ceiling> {
+        if spent.calls > self.calls {
+            Some(Ceiling::Calls)
+        } else if spent.tokens > self.tokens {
+            Some(Ceiling::Tokens)
+        } else {
+            None
+        }
+    }
+
+    /// The most characters of reply its share leaves after asking `system`, `prompt` and `schema`, at
+    /// three characters a token as a prompt is fitted (`assumption`). With none, the call is not made.
+    pub fn reply_room(
+        &self,
+        system: &str,
+        prompt: &str,
+        schema: Option<&serde_json::Value>,
+    ) -> usize {
+        let asked = system.chars().count()
+            + prompt.chars().count()
+            + schema.map_or(0, |s| s.to_string().chars().count());
+        usize::try_from(self.tokens.saturating_mul(3))
+            .unwrap_or(usize::MAX)
+            .saturating_sub(asked)
+    }
+}
 
 /// One piece of material the run is shown at the start, by its key. The core mints its handle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -344,12 +448,26 @@ pub struct Reading {
     /// It looked into what its first answer said was missing (S035).
     #[serde(default)]
     pub investigated: bool,
+    /// The parts, from 1, whose readers went past their share of the budget, so ended there (S032).
+    #[serde(default)]
+    pub past_share: Vec<u32>,
+    /// The parts not read because too little of the budget was left to give their readers a share.
+    #[serde(default)]
+    pub no_share: Vec<u32>,
 }
 
 impl Reading {
     /// What was read, in one line of plain words.
     pub fn words(&self) -> String {
         let mut words = self.read_words();
+        if !self.no_share.is_empty() {
+            words.push(' ');
+            words.push_str(&unstarted_words(&self.no_share));
+        }
+        if !self.past_share.is_empty() {
+            words.push(' ');
+            words.push_str(&past_share_words(&self.past_share));
+        }
         if self.investigated {
             words.push_str(" Then it looked into what its first answer said was missing.");
         }
@@ -590,6 +708,17 @@ struct Part {
     notes: Option<String>,
     /// What the part reader found missing from its part (S035).
     gaps: Vec<String>,
+    /// Its reader's sub-run: its share of the budget, what it spent, apart from the other parts', and
+    /// the ceiling of its share it went past, if it did (S032).
+    #[serde(default)]
+    share: Option<SubRun>,
+    #[serde(default)]
+    spent: Meter,
+    #[serde(default)]
+    past: Option<Ceiling>,
+    /// Too little of the budget was left to give its reader a share, so it was not asked.
+    #[serde(default)]
+    unstarted: bool,
 }
 
 /// A checked call and the ask that allowed it, if its class asks.
@@ -707,6 +836,10 @@ pub struct Run {
     /// Whether the harness's hash has been recorded on the run's first step (S030).
     #[serde(default)]
     harness_recorded: bool,
+    /// Words for the step just done, said before the next step starts: which part readers went past
+    /// their share of the budget (S032).
+    #[serde(default)]
+    noted: Vec<String>,
     phase: Phase,
 }
 
@@ -766,6 +899,7 @@ impl Run {
             budget_stated: false,
             budget_warned: false,
             harness_recorded: false,
+            noted: Vec::new(),
             texts,
             input,
             book,
@@ -834,6 +968,14 @@ impl Run {
             r.in_full = self.input.material.iter().map(|m| m.key.clone()).collect();
         } else {
             r.parts = count(self.parts.len());
+            r.past_share = self.past_share();
+            r.no_share = self
+                .parts
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.unstarted)
+                .map(|(i, _)| count(i + 1))
+                .collect();
             for p in &self.parts {
                 if p.notes.is_some() {
                     r.parts_read += 1;
@@ -844,6 +986,16 @@ impl Run {
             }
         }
         r
+    }
+
+    /// The parts, from 1, whose readers went past their share of the budget (S032).
+    fn past_share(&self) -> Vec<u32> {
+        self.parts
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.past.is_some() && !p.unstarted)
+            .map(|(i, _)| count(i + 1))
+            .collect()
     }
 
     fn next_id(&mut self) -> EffectId {
@@ -1050,7 +1202,13 @@ impl Run {
     }
 
     fn with_records(&mut self, mut effects: Vec<Effect>) -> Vec<Effect> {
-        let mut out: Vec<Effect> = self.records.drain(..).map(Effect::Record).collect();
+        // Words for the step just done come before the next starts (S032).
+        let mut out: Vec<Effect> = self
+            .noted
+            .drain(..)
+            .map(|words| Effect::Emit(Frame::Noted { words }))
+            .collect();
+        out.extend(self.records.drain(..).map(Effect::Record));
         out.append(&mut effects);
         // The run's first step records the harness's hash, and says which layers were suspended (S030).
         if !self.harness_recorded
@@ -1101,6 +1259,7 @@ impl Run {
                 system: SUMMARISER_SYSTEM.to_string(),
                 prompt: format!("The conversation so far:\n{text}\n{}", self.budget_words()),
                 schema: Some(summary_schema()),
+                sub_run: None,
             },
         ];
         let effects = self.with_records(effects);
@@ -1285,6 +1444,7 @@ impl Run {
                 system: PLAN_SYSTEM.to_string(),
                 prompt: p,
                 schema: Some(plan_schema(&self.input.tools, self.planner_routes)),
+                sub_run: None,
             },
         ];
         let effects = self.with_records(effects);
@@ -1296,7 +1456,9 @@ impl Run {
         effects
     }
 
-    /// One part-reader effect for each part, side by side.
+    /// One part-reader effect for each part, side by side, each a sub-run with its share of what the
+    /// run has left; a part whose reader cannot be given a share is not asked, and the step says so
+    /// (S032).
     fn read_parts(&mut self) -> Vec<Effect> {
         self.step += 1;
         let n = self.parts.len();
@@ -1314,23 +1476,49 @@ impl Run {
         );
         record.after = (self.model_step > 0).then_some(self.model_step);
         effects.push(Effect::Record(record));
+        // Each part's reader is a sub-run with its own share of what the run has left (S032).
+        let shares = self.input.budget.shares(&self.spent, count(n));
+        let schema = notes_schema();
         let mut asked = Vec::new();
-        for i in 0..n {
-            let id = self.next_id();
+        let mut readers = Vec::new();
+        let mut unstarted = Vec::new();
+        for (i, share) in shares.into_iter().enumerate() {
             let mut prompt = format!("Task: {}\n\nPart {} of {n}:\n", self.input.task.text, i + 1);
             for line in &self.parts[i].lines {
                 prompt.push_str(line);
                 prompt.push('\n');
             }
-            effects.push(Effect::Model {
+            self.parts[i].share = Some(share);
+            let short = if share.calls == 0 {
+                Some(Ceiling::Calls)
+            } else if share.reply_room(PART_READER_SYSTEM, &prompt, Some(&schema)) == 0 {
+                Some(Ceiling::Tokens)
+            } else {
+                None
+            };
+            if let Some(ceiling) = short {
+                self.parts[i].past = Some(ceiling);
+                self.parts[i].unstarted = true;
+                unstarted.push(share.part);
+                continue;
+            }
+            let id = self.next_id();
+            readers.push(Effect::Model {
                 id,
                 role: Role::PartReader,
                 system: PART_READER_SYSTEM.to_string(),
                 prompt,
-                schema: Some(notes_schema()),
+                schema: Some(schema.clone()),
+                sub_run: Some(share),
             });
             asked.push((id, i));
         }
+        if !unstarted.is_empty() {
+            effects.push(Effect::Emit(Frame::Noted {
+                words: unstarted_words(&unstarted),
+            }));
+        }
+        effects.extend(readers);
         let effects = self.with_records(effects);
         self.phase = Phase::AwaitingParts {
             parts: asked,
@@ -1423,6 +1611,7 @@ impl Run {
                 system: system.to_string(),
                 prompt,
                 schema: Some(schema),
+                sub_run: None,
             },
         ]);
         let effects = self.with_records(effects);
@@ -1643,14 +1832,22 @@ impl Run {
             }
             Phase::AwaitingParts { parts, .. } => {
                 for (id, i) in parts {
-                    match results.iter().find(|r| r.id() == id) {
-                        Some(EffectResult::Model { reply, .. }) => self.read_part(i, &reply.text),
-                        Some(_) => {}
-                        None => {
-                            self.phase = failed(CoreError::MissingResult { effect: id.0 });
-                            return;
-                        }
+                    let Some(result) = results.iter().find(|r| r.id() == id) else {
+                        self.phase = failed(CoreError::MissingResult { effect: id.0 });
+                        return;
+                    };
+                    // Each sub-run's meter is its own; the run's total counted them all above (S032).
+                    if let Some(part) = self.parts.get_mut(i) {
+                        part.spent.add(result.meter());
+                        part.past = part.share.and_then(|s| s.past(&part.spent));
                     }
+                    if let EffectResult::Model { reply, .. } = result {
+                        self.read_part(i, &reply.text);
+                    }
+                }
+                let past: Vec<u32> = self.past_share();
+                if !past.is_empty() {
+                    self.noted.push(past_share_words(&past));
                 }
                 self.phase = Phase::Think;
             }
@@ -1778,11 +1975,17 @@ impl Run {
 
     /// A part reader's notes: each note keeps only the handles in its own part, and those enter the
     /// ledger; nothing else from the part does. An unreadable reply leaves the part not read.
+    /// A reader past its share of the budget hands back the notes it had: those its reply finished before
+    /// the host cut it at its share (S032).
     fn read_part(&mut self, i: usize, text: &str) {
-        let Ok(notes) = parse_notes(text) else {
+        let Some(part) = self.parts.get(i) else {
             return;
         };
-        let Some(part) = self.parts.get(i) else {
+        let stopped = part.past.is_some();
+        let Some(notes) = parse_notes(text)
+            .ok()
+            .or_else(|| stopped.then(|| notes_so_far(text)).flatten())
+        else {
             return;
         };
         let own: Vec<Handle> = part.handles.clone();
@@ -1801,6 +2004,9 @@ impl Run {
         }
         for gap in notes.gaps.iter().filter(|g| !g.trim().is_empty()) {
             lines.push(format!("- Not in this part: {}", gap.trim()));
+        }
+        if stopped {
+            lines.push(STOPPED_AT_SHARE.to_string());
         }
         if let Some(part) = self.parts.get_mut(i) {
             part.notes = Some(lines.join("\n"));
@@ -2296,6 +2502,10 @@ fn cut_into_parts(items: Vec<(Handle, String, String)>, limit: usize) -> Vec<Par
                 keys: Vec::new(),
                 notes: None,
                 gaps: Vec::new(),
+                share: None,
+                spent: Meter::default(),
+                past: None,
+                unstarted: false,
             });
             size = 0;
         }

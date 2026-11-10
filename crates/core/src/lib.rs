@@ -43,7 +43,7 @@ pub use harness::{
 pub use ledger::Ledger;
 pub use run::{
     Budget, Ceiling, Limits, Material, NEAR_THE_END, Next, Outcome, Reading, RouteMode, Run,
-    RunInput, RunLog, Task, TaskKind, Turn, kind_key, render_output, replay, route_item,
+    RunInput, RunLog, SubRun, Task, TaskKind, Turn, kind_key, render_output, replay, route_item,
     route_question,
 };
 pub use turn::{

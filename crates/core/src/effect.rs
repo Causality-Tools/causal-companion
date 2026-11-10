@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::handle::{Handle, HandleKind};
+use crate::run::SubRun;
 
 /// The model roles. This mirrors `cc-models`' `Role`, which the core cannot depend on; the composition
 /// root maps one to the other.
@@ -168,12 +169,16 @@ pub struct EffectId(pub u32);
 #[serde(tag = "effect", rename_all = "snake_case")]
 pub enum Effect {
     /// A model call: a role, a system prompt, the rendered prompt and, for a typed step, its schema.
+    /// A call of a sub-run carries the sub-run and its share of the budget, which the host keeps it to
+    /// (S032); the share is not part of the request a model is sent.
     Model {
         id: EffectId,
         role: Role,
         system: String,
         prompt: String,
         schema: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sub_run: Option<SubRun>,
     },
     /// A tool call from the run's closed set, with typed arguments that use handles, never keys.
     /// `approval` names the ask that allowed it, for a tool whose class asks.

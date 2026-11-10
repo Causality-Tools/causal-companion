@@ -122,7 +122,7 @@ fn input() -> RunInput {
 const GOOD: &str = r#"{"claims": [{"text": "The supplier missed the delivery.", "cites": ["ev_1"]}], "caveats": []}"#;
 
 fn run(
-    performer: &Scripted,
+    performer: &(impl Performer + Sync),
     input: RunInput,
     cancel: &Cancel,
 ) -> (Outcome, Vec<Frame>, cc_core::RunLog) {
@@ -675,4 +675,188 @@ fn a_tool_whose_class_asks_but_names_no_ask_gets_no_approval_and_is_refused() {
         Some(None),
         "an ask that got no approval runs nothing"
     );
+}
+
+/// S032: answers each part reader by the part its prompt names, streamed word by word; part 2's reply
+/// runs long, and with `hang` its call never ends after streaming it.
+struct Readers {
+    hang: bool,
+}
+
+const LONG_NOTE: &str = "and then the work stopped again ";
+
+fn part_reply(part: u32) -> String {
+    match part {
+        1 => r#"{"notes":[{"text":"The supplier missed the March delivery.","cites":["ev_1"]}],"gaps":[]}"#.into(),
+        2 => format!(
+            r#"{{"notes":[{{"text":"Work on site stopped for three weeks.","cites":["ev_2"]}},{{"text":"{}","cites":["ev_2"]}}],"gaps":[]}}"#,
+            LONG_NOTE.repeat(150).trim_end()
+        ),
+        _ => r#"{"notes":[{"text":"The board decided to wait for the parts.","cites":["ev_3"]}],"gaps":[]}"#.into(),
+    }
+}
+
+const ALL_THREE: &str = r#"{"claims":[{"text":"The supplier missed the delivery.","cites":["ev_1"]},{"text":"Work stopped for three weeks.","cites":["ev_2"]},{"text":"The board decided to wait.","cites":["ev_3"]}],"caveats":[]}"#;
+
+fn part_of(prompt: &str) -> Option<u32> {
+    (1..=3).find(|k| prompt.contains(&format!("Part {k} of 3:")))
+}
+
+impl Performer for Readers {
+    async fn model(&self, call: ModelCall, tokens: TokenSink<'_>) -> Result<ModelReply, Failure> {
+        let part = (call.role == cc_core::Role::PartReader)
+            .then(|| part_of(&call.prompt))
+            .flatten();
+        let text = part.map_or_else(|| ALL_THREE.to_string(), part_reply);
+        for word in text.split_inclusive(' ') {
+            tokens(word);
+        }
+        if self.hang && part == Some(2) {
+            std::future::pending::<()>().await;
+        }
+        Ok(ModelReply {
+            moved: None,
+            text,
+            meter: Meter {
+                calls: 1,
+                tokens: 300,
+                millis: 0,
+                cached: 0,
+                cached_tokens: 0,
+            },
+        })
+    }
+
+    async fn tool(
+        &self,
+        call: ToolCall,
+        _book: &HandleBook,
+        _approval: Option<&Approval>,
+    ) -> Result<ToolResult, Failure> {
+        Err(Failure {
+            problem: "tools/unknown-tool".into(),
+            message: format!("No tool called {}.", call.name),
+            next_step: "Nothing to do.".into(),
+        })
+    }
+
+    fn record(&self, _step: &StepRecord, _book: &HandleBook) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
+/// Three parts, no route and no plan, and 2,400 tokens: a share of 600 tokens for each reader.
+fn three_parts() -> RunInput {
+    let mut i = input();
+    let item = |key: &str, text: &str| Material {
+        kind: HandleKind::Evidence,
+        key: key.into(),
+        text: text.into(),
+    };
+    i.material = vec![
+        item("doc-1:0-40", "The supplier missed the March delivery."),
+        item("doc-2:0-38", "Work on site stopped for three weeks."),
+        item("doc-3:0-40", "The board decided to wait for the parts."),
+    ];
+    i.limits.read_chars = 60;
+    i.budget.tokens = 2_400;
+    i
+}
+
+/// Each part reader's call, its share and the room its share leaves for a reply.
+fn readers(log: &cc_core::RunLog) -> Vec<(EffectId, cc_core::SubRun, usize)> {
+    log.turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Model {
+                id,
+                system,
+                prompt,
+                schema,
+                sub_run: Some(s),
+                ..
+            } => Some((*id, *s, s.reply_room(system, prompt, schema.as_ref()))),
+            _ => None,
+        })
+        .collect()
+}
+
+fn streamed(frames: &[Frame], effect: EffectId) -> String {
+    frames
+        .iter()
+        .filter_map(|f| match f {
+            Frame::Token { effect: e, text } if *e == effect => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// S032: each sub-run is metered against its own share, apart from the others': the reader that runs
+/// past its share is cut there alone, with the notes it finished, while the others keep their whole
+/// replies and their own meters, and the run delivers.
+#[test]
+fn each_sub_runs_meter_is_kept_apart_and_only_the_one_past_its_share_is_cut() {
+    let p = Readers { hang: false };
+    let (outcome, frames, log) = run(&p, three_parts(), &Cancel::new());
+    let asked = readers(&log);
+    assert_eq!(asked.len(), 3);
+    let results = &log.turns[0].results;
+    for (id, share, room) in &asked {
+        assert_eq!(share.tokens, 600);
+        assert!(*room > 200 && *room < 1_500, "room {room}");
+        let Some(cc_core::EffectResult::Model { reply, .. }) =
+            results.iter().find(|r| r.id() == *id)
+        else {
+            panic!("no reply for {id:?}");
+        };
+        let whole = part_reply(share.part);
+        if share.part == 2 {
+            // Cut at its share: what it said up to the room its share left, metered one token past it.
+            assert!(whole.chars().count() > *room);
+            let cut: String = whole.chars().take(*room).collect();
+            assert_eq!(reply.text, cut);
+            assert_eq!(reply.meter.tokens, 601);
+            assert_eq!(
+                streamed(&frames, *id),
+                cut,
+                "nothing past its share streams"
+            );
+        } else {
+            assert_eq!(reply.text, whole, "another's share never cuts this one");
+            assert_eq!(reply.meter.tokens, 300);
+            assert_eq!(streamed(&frames, *id), whole);
+        }
+    }
+    let Outcome::Delivered {
+        verification,
+        reading,
+        dropped,
+        ..
+    } = &outcome
+    else {
+        panic!("expected a delivery, got {outcome:?}");
+    };
+    assert!(verification.verified, "{dropped:?}");
+    assert_eq!(reading.past_share, [2]);
+    assert!(frames.iter().any(|f| matches!(f, Frame::Noted { words } if words.starts_with("The reader of part 2 went past its share of the budget"))));
+    assert_eq!(replay(&log), Ok(outcome.clone()));
+}
+
+/// S032: a sub-run's call still going past its share is abandoned there, and the run goes on.
+#[test]
+fn a_sub_runs_call_still_going_past_its_share_is_abandoned_and_the_run_goes_on() {
+    let p = Readers { hang: true };
+    let (outcome, _, log) = run(&p, three_parts(), &Cancel::new());
+    assert!(
+        matches!(outcome, Outcome::Delivered { ref reading, .. } if reading.past_share == [2]),
+        "{outcome:?}"
+    );
+    let (id, _, room) = readers(&log)[1];
+    let Some(cc_core::EffectResult::Model { reply, .. }) =
+        log.turns[0].results.iter().find(|r| r.id() == id)
+    else {
+        panic!("no reply for part 2");
+    };
+    assert_eq!(reply.text.chars().count(), room);
 }

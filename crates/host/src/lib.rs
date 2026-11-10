@@ -5,7 +5,9 @@
 //! [`Performer`], streams [`Frame`]s, meters every effect, and feeds the results back until the core
 //! gives its outcome. A turn's model and tool effects are independent, so they run side by side, at
 //! most [`Host::in_flight`] at once. Cancelling stops the run between effects, and also wakes and
-//! abandons a model or tool call still in flight.
+//! abandons a model or tool call still in flight. A sub-run's model call, such as a part reader's, is
+//! kept to its own share of the budget, metered apart from the other sub-runs': its reply is cut where
+//! its share runs out, and a call still streaming past it is abandoned there (S032).
 //!
 //! `Performer` is a generic trait whose methods return `impl Future + Send`: implementers write plain
 //! `async fn`, and the host's own future stays `Send` for the app's runtime. It is not
@@ -28,7 +30,7 @@ use cc_catalogue::Catalogued;
 use cc_core::{Answer, Decision, Question, ToolClass};
 use cc_core::{
     Ceiling, Effect, EffectId, EffectResult, Failure, Frame, HandleBook, Meter, ModelReply, Next,
-    Outcome, Role, Run, RunInput, RunLog, StepRecord, Turn,
+    Outcome, Role, Run, RunInput, RunLog, StepRecord, SubRun, Turn,
 };
 use cc_tools::{ToolCall, ToolResult};
 use serde_json::Value;
@@ -473,7 +475,10 @@ where
             system,
             prompt,
             schema,
+            sub_run,
         } => {
+            // A sub-run's call is kept to its share of the budget (S032): the most reply its share leaves.
+            let share = sub_run.map(|s| (s, s.reply_room(system, prompt, schema.as_ref())));
             let call = ModelCall {
                 id: *id,
                 role: *role,
@@ -484,17 +489,34 @@ where
             let id = *id;
             Some(Box::pin(async move {
                 let t0 = Instant::now();
+                let kept = Mutex::new(Kept::new(share));
                 let mut sink = |t: &str| {
-                    if let Ok(mut f) = frames.lock() {
-                        (*f)(Frame::Token {
-                            effect: id,
-                            text: t.to_string(),
-                        });
+                    let t = match kept.lock() {
+                        Ok(mut k) => k.take(t),
+                        Err(_) => Some(t.to_string()),
+                    };
+                    if let Some(text) = t
+                        && let Ok(mut f) = frames.lock()
+                    {
+                        (*f)(Frame::Token { effect: id, text });
                     }
                 };
-                done(match performer.model(call, &mut sink).await {
+                let asked = WithinShare {
+                    fut: std::pin::pin!(performer.model(call, &mut sink)),
+                    kept: &kept,
+                    t0,
+                }
+                .await;
+                done(match asked {
                     Ok(mut reply) => {
                         reply.meter = metered(reply.meter, 1, t0);
+                        // A whole reply past its share, as it would have been cut had it streamed.
+                        if let Some((s, room)) = share
+                            && reply.text.chars().count() > room
+                        {
+                            reply.text = reply.text.chars().take(room).collect();
+                            reply.meter.tokens = reply.meter.tokens.max(s.tokens.saturating_add(1));
+                        }
                         if reply.meter.cached > 0
                             && let Ok(mut f) = frames.lock()
                         {
@@ -602,6 +624,92 @@ where
             }))
         }
         Effect::Emit(_) | Effect::Record(_) => None,
+    }
+}
+
+/// What a sub-run's call has said within its share of the budget, as it streams (S032).
+struct Kept {
+    /// The sub-run and the most characters of reply its share leaves; none for a call of no sub-run.
+    share: Option<(SubRun, usize)>,
+    text: String,
+    chars: usize,
+    /// It went past its share: nothing more it says is kept.
+    cut: bool,
+}
+
+impl Kept {
+    fn new(share: Option<(SubRun, usize)>) -> Self {
+        Kept {
+            share,
+            text: String::new(),
+            chars: 0,
+            cut: false,
+        }
+    }
+
+    /// What of a streamed piece is within the share, to stream on; past it, the call is cut, and
+    /// nothing more streams.
+    fn take(&mut self, t: &str) -> Option<String> {
+        let Some((_, room)) = self.share else {
+            return Some(t.to_string());
+        };
+        if self.cut {
+            return None;
+        }
+        let n = t.chars().count();
+        let left = room.saturating_sub(self.chars);
+        let kept: String = if n > left {
+            self.cut = true;
+            t.chars().take(left).collect()
+        } else {
+            t.to_string()
+        };
+        self.chars += kept.chars().count();
+        self.text.push_str(&kept);
+        (!kept.is_empty()).then_some(kept)
+    }
+
+    /// Once cut, the reply: what it said up to its share, metered one token past the share, so the core
+    /// sees the share was spent.
+    fn cut_reply(&self, t0: Instant) -> Option<ModelReply> {
+        let (sub_run, _) = self.share.filter(|_| self.cut)?;
+        Some(ModelReply {
+            text: self.text.clone(),
+            meter: Meter {
+                calls: 1,
+                tokens: sub_run.tokens.saturating_add(1),
+                millis: millis_since(t0),
+                cached: 0,
+                cached_tokens: 0,
+            },
+            moved: None,
+        })
+    }
+}
+
+/// Runs a model call until it is done or, for a sub-run's, has gone past its share of the budget,
+/// whichever comes first (S032). Past it, the call is abandoned, and what it said up to its share is
+/// its reply, whether or not the model went on.
+struct WithinShare<'k, F> {
+    fut: F,
+    kept: &'k Mutex<Kept>,
+    t0: Instant,
+}
+
+impl<F> Future for WithinShare<'_, F>
+where
+    F: Future<Output = Result<ModelReply, Failure>> + Unpin,
+{
+    type Output = Result<ModelReply, Failure>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        let ready = Pin::new(&mut this.fut).poll(cx);
+        let cut = this.kept.lock().ok().and_then(|k| k.cut_reply(this.t0));
+        match (ready, cut) {
+            (_, Some(reply)) => Poll::Ready(Ok(reply)),
+            (ready, None) => ready,
+        }
     }
 }
 
