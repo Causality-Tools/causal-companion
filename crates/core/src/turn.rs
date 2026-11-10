@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::delivery::{Claim, Delivery, DraftSection, claim_schema};
-use crate::effect::ToolClass;
+use crate::effect::{Decision, Question, ToolClass};
 use crate::handle::Handle;
 use crate::run::TaskKind;
 
@@ -95,6 +95,71 @@ impl ReadOnlyCalls {
                     })
                 })
         })
+    }
+}
+
+/// The calls of one tool that System One is asked a yes-or-no question about before the person is
+/// asked (S072): could this command destroy or send data? It is data on the run's input, as
+/// [`ReadOnlyCalls`] is. Only a call at class (b) is asked about, and the answer only ever raises it,
+/// to class (c): a yes at or above the line does, and so does a call System One cannot judge, because
+/// it is absent, failed, found the command too long or answered neither yes nor no.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DoubtedCalls {
+    /// The tool the question is for.
+    pub tool: String,
+    /// The argument that holds the command: a list of words, the program first.
+    pub words: String,
+    /// The question, as System One reads it.
+    pub question: String,
+    /// What a yes means, and what a no means, as System One reads them.
+    pub yes: String,
+    pub no: String,
+    /// The line, in thousandths: a yes at or above it raises the call.
+    pub line: u16,
+}
+
+/// The doubt question's answer for a call that could do harm.
+pub const DOUBT_YES: &str = "yes";
+
+/// The doubt question's answer for any other call.
+pub const DOUBT_NO: &str = "no";
+
+impl DoubtedCalls {
+    /// What System One is asked about: the command's words in a line, as the model gave them. A
+    /// call whose command cannot be read as words is asked about as its arguments.
+    pub fn state(&self, args: &Value) -> String {
+        args.get(&self.words)
+            .and_then(Value::as_array)
+            .and_then(|w| w.iter().map(Value::as_str).collect::<Option<Vec<&str>>>())
+            .filter(|w| !w.is_empty())
+            .map(|w| w.join(" "))
+            .unwrap_or_else(|| args.to_string())
+    }
+
+    /// The question System One is asked.
+    pub fn question(&self) -> Question {
+        Question::Choice {
+            instructions: self.question.clone(),
+            criteria: [(DOUBT_YES, &self.yes), (DOUBT_NO, &self.no)]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        }
+    }
+
+    /// Whether `decision` raises the call to class (c): every decision does but a no whose share
+    /// for yes is below the line.
+    pub fn raises(&self, decision: &Decision) -> bool {
+        match decision {
+            Decision::Choice {
+                choice,
+                probabilities,
+                ..
+            } if choice == DOUBT_NO => probabilities
+                .get(DOUBT_YES)
+                .is_some_and(|yes| *yes >= self.line),
+            _ => true,
+        }
     }
 }
 

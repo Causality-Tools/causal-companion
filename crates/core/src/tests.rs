@@ -30,6 +30,7 @@ fn input(kind: TaskKind) -> RunInput {
         ],
         tools: vec![],
         read_only: vec![],
+        doubted: vec![],
         limits: Limits::default(),
         orientation: None,
         route: RouteMode::Off,
@@ -346,6 +347,7 @@ fn a_step_with_no_reason_records_no_reason_given() {
 mod approvals;
 mod chat;
 mod coverage;
+mod doubt;
 mod fit;
 mod harness;
 mod investigate;

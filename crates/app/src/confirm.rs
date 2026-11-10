@@ -91,6 +91,9 @@ pub(crate) struct Dialog {
     confirm: Option<Arc<dyn Confirm>>,
     tools: BTreeSet<String>,
     given: Mutex<BTreeSet<u64>>,
+    /// The calls this run last asked as class (c), whatever their tool's own class: one raised by
+    /// what it would do, as a command System One's answer raised is (S072).
+    raised: Mutex<BTreeSet<cc_approvals::CallHash>>,
     unattended: Option<(Arc<cc_approvals::Allowlist>, cc_approvals::TurnLevel)>,
 }
 
@@ -100,6 +103,7 @@ impl Dialog {
             confirm,
             tools,
             given: Mutex::default(),
+            raised: Mutex::default(),
             unattended: None,
         }
     }
@@ -124,6 +128,15 @@ impl Dialog {
         run: &str,
         approvals: &Mutex<Approvals>,
     ) -> Asked {
+        // A call asked as class (c) runs only on this dialog's yes (S072), until it is asked again
+        // at a lower class: what a call would do is read anew each time it is asked.
+        {
+            let mut raised = self.raised.lock().unwrap_or_else(|p| p.into_inner());
+            match request.class.needs_native_dialog() {
+                true => raised.insert(request.call.clone()),
+                false => raised.remove(&request.call),
+            };
+        }
         if let Some((list, level)) = &self.unattended {
             return crate::allowlist::answer(list, *level, request, run, approvals);
         }
@@ -155,6 +168,14 @@ impl Dialog {
     /// Whether `tool` is one of the run's class (c) tools, which run only on the dialog's yes.
     pub(crate) fn asks_for(&self, tool: &str) -> bool {
         self.tools.contains(tool)
+    }
+
+    /// Whether this run last asked `call` as class (c): it then runs only on the dialog's yes.
+    pub(crate) fn asked_as_c(&self, call: &cc_approvals::CallHash) -> bool {
+        self.raised
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(call)
     }
 
     /// Takes `approval` as one this run's dialog gave; false for any other, such as a card's.

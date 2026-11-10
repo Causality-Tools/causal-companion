@@ -37,9 +37,9 @@ use crate::error::CoreError;
 use crate::handle::{Handle, HandleBook, HandleKind};
 use crate::ledger::Ledger;
 use crate::turn::{
-    AskedCall, MAX_PARTS, Plan, PlanPart, ReadOnlyCalls, Reply, ToolOffer, check_call,
-    delivery_step, notes_schema, notes_so_far, parse_notes, parse_plan, parse_reply, plan_schema,
-    research_plan_schema, turn_schema_with_parts,
+    AskedCall, DoubtedCalls, MAX_PARTS, Plan, PlanPart, ReadOnlyCalls, Reply, ToolOffer,
+    check_call, delivery_step, notes_schema, notes_so_far, parse_notes, parse_plan, parse_reply,
+    plan_schema, research_plan_schema, turn_schema_with_parts,
 };
 
 // The prompts are the pinned core's text (S030), read from the harness tree's `core/`.
@@ -282,6 +282,11 @@ pub struct RunInput {
     /// only to read. A log written before it reads back as none.
     #[serde(default)]
     pub read_only: Vec<ReadOnlyCalls>,
+    /// The calls of an offered tool that System One is asked about before the person is, and that
+    /// its answer may raise to class (c) (S072): a command that could destroy or send data. A log
+    /// written before it reads back as none.
+    #[serde(default)]
+    pub doubted: Vec<DoubtedCalls>,
     #[serde(default)]
     pub limits: Limits,
     /// The project's case index (the Codex's index text), to orient the run. Never evidence.
@@ -539,6 +544,7 @@ impl RunInput {
             material: Vec::new(),
             tools: Vec::new(),
             read_only: Vec::new(),
+            doubted: Vec::new(),
             limits: Limits::default(),
             orientation: None,
             route: RouteMode::default(),
@@ -954,6 +960,27 @@ struct Part {
 struct Checked {
     call: AskedCall,
     approval: Option<EffectId>,
+    /// What System One said of the call, once it was asked about it (S072).
+    #[serde(default)]
+    doubt: Option<Doubt>,
+}
+
+impl Checked {
+    fn new(call: AskedCall) -> Self {
+        Checked {
+            call,
+            approval: None,
+            doubt: None,
+        }
+    }
+}
+
+/// What System One said of a call it was asked about before the person was (S072): whether its
+/// answer raised the call to class (c), and the sentence the ask then carries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Doubt {
+    raised: bool,
+    words: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -991,6 +1018,13 @@ enum Phase {
     /// Checked calls, ready to go out: asks first for those whose class asks.
     CallTools {
         calls: Vec<Checked>,
+    },
+    /// System One is asked about the calls it may raise to class (c), before anyone is asked
+    /// (S072): each question with the place of its call among `calls`.
+    AwaitingDoubts {
+        asked: Vec<(EffectId, usize)>,
+        calls: Vec<Checked>,
+        pending: Vec<Effect>,
     },
     AwaitingAsks {
         asks: Vec<(EffectId, AskedCall)>,
@@ -1273,6 +1307,7 @@ impl Run {
             phase @ (Phase::AwaitingModel { .. }
             | Phase::AwaitingTools { .. }
             | Phase::AwaitingTriage { .. }
+            | Phase::AwaitingDoubts { .. }
             | Phase::AwaitingAsks { .. }
             | Phase::AwaitingParts { .. }
             | Phase::AwaitingDecision { .. }) => {
@@ -1280,6 +1315,7 @@ impl Run {
                     Phase::AwaitingModel { pending, .. }
                     | Phase::AwaitingTools { pending, .. }
                     | Phase::AwaitingTriage { pending, .. }
+                    | Phase::AwaitingDoubts { pending, .. }
                     | Phase::AwaitingAsks { pending, .. }
                     | Phase::AwaitingParts { pending, .. }
                     | Phase::AwaitingDecision { pending, .. } => pending.clone(),
@@ -2069,8 +2105,116 @@ impl Run {
         self.input.class_of(&call.name, &call.args)
     }
 
+    /// The rule under which System One is asked about `call` before the person is (S072): only for
+    /// a call at class (b), which its answer may raise and never lower.
+    fn doubted(&self, call: &AskedCall) -> Option<&DoubtedCalls> {
+        (self.class_of(call) == ToolClass::B)
+            .then(|| self.input.doubted.iter().find(|d| d.tool == call.name))
+            .flatten()
+    }
+
+    /// The class a checked call is asked at: its own ([`RunInput::class_of`]), or class (c) once
+    /// System One's answer raised it (S072).
+    fn asked_class(&self, c: &Checked) -> ToolClass {
+        match &c.doubt {
+            Some(Doubt { raised: true, .. }) => ToolClass::C,
+            _ => self.class_of(&c.call),
+        }
+    }
+
+    /// Asks System One about each call it may raise (S072), at once, in a step of its own, before
+    /// anyone is asked to allow them.
+    fn doubt_step(&mut self, calls: Vec<Checked>, doubted: Vec<usize>) -> Vec<Effect> {
+        self.step += 1;
+        let mut names: Vec<&str> = Vec::new();
+        for i in &doubted {
+            let name = calls[*i].call.name.as_str();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        let mut effects = vec![Effect::Emit(Frame::StepStarted {
+            step: self.step,
+            operation: Operation::Act,
+            role: None,
+            words: format!("Checking {} before asking", names.join(", ")),
+        })];
+        let mut asked = Vec::new();
+        for i in doubted {
+            let Some(rule) = self.doubted(&calls[i].call) else {
+                continue;
+            };
+            let (state, question) = (rule.state(&calls[i].call.args), rule.question());
+            let id = self.next_id();
+            effects.push(Effect::Decide {
+                id,
+                state,
+                question,
+            });
+            asked.push((id, i));
+        }
+        let effects = self.with_records(effects);
+        self.phase = Phase::AwaitingDoubts {
+            asked,
+            calls,
+            pending: effects.clone(),
+        };
+        effects
+    }
+
+    /// Takes System One's answer about one call (S072): a yes at or above the rule's line raises
+    /// it to class (c), and so does no answer at all; a no keeps the class it has. The decision
+    /// is a work-graph step either way.
+    fn doubt(&mut self, c: &mut Checked, decision: Decision) {
+        let Some(rule) = self.doubted(&c.call) else {
+            // No rule asks about it: never so for a call that was asked about.
+            c.doubt = Some(Doubt {
+                raised: true,
+                words: String::new(),
+            });
+            return;
+        };
+        let raised = rule.raises(&decision);
+        let (question, state) = (rule.question.clone(), rule.state(&c.call.args));
+        let words = match &decision {
+            Decision::Choice { .. } => {
+                format!(
+                    "System One was asked \"{question}\" and {}.",
+                    decision.words()
+                )
+            }
+            Decision::TooLong => format!(
+                "System One could not be asked \"{question}\" (the command was too long for the decision model), so it is taken as a yes."
+            ),
+            other => format!(
+                "System One could not be asked \"{question}\" ({}), so it is taken as a yes.",
+                other.words().trim_end_matches('.')
+            ),
+        };
+        let then = match raised {
+            true => "it is asked in the app's own dialog",
+            false => "it keeps its class",
+        };
+        let reason = format!("{} `{state}`: {words} So {then}.", c.call.name);
+        let mut record = StepRecord::new(self.step, Operation::Act, None, &reason);
+        record.after = Some(self.model_step);
+        record.decision = Some(decision);
+        self.records.push(record);
+        c.doubt = Some(Doubt { raised, words });
+    }
+
     /// Calls whose class asks, and that have no answer yet, go to the person first; the rest run.
+    /// Before anyone is asked, System One is asked about each call it may raise (S072).
     fn call_tools(&mut self, calls: Vec<Checked>) -> Vec<Effect> {
+        let doubted: Vec<usize> = (0..calls.len())
+            .filter(|i| {
+                let c = &calls[*i];
+                c.approval.is_none() && c.doubt.is_none() && self.doubted(&c.call).is_some()
+            })
+            .collect();
+        if !doubted.is_empty() {
+            return self.doubt_step(calls, doubted);
+        }
         let (to_ask, ready): (Vec<Checked>, Vec<Checked>) = calls
             .into_iter()
             .partition(|c| c.approval.is_none() && self.class_of(&c.call).asks());
@@ -2088,8 +2232,16 @@ impl Run {
         let mut asks = Vec::new();
         for c in to_ask {
             let id = self.next_id();
-            let class = self.class_of(&c.call);
-            let words = self.ask_words(&c.call);
+            let class = self.asked_class(&c);
+            let mut words = self.ask_words(&c.call);
+            // A call System One's answer raised says so where the person is asked (S072).
+            if let Some(Doubt {
+                raised: true,
+                words: said,
+            }) = &c.doubt
+            {
+                words = format!("{words} {said}");
+            }
             effects.push(Effect::Emit(Frame::ApprovalNeeded {
                 effect: id,
                 tool: c.call.name.clone(),
@@ -2267,6 +2419,31 @@ impl Run {
                 }
                 self.phase = Phase::Think;
             }
+            Phase::AwaitingDoubts {
+                asked, mut calls, ..
+            } => {
+                for (id, i) in asked {
+                    let decision = results.iter().find_map(|r| match r {
+                        EffectResult::Decided { id: got, decision } if *got == id => {
+                            Some(decision.clone())
+                        }
+                        EffectResult::Failed { id: got, failure } if *got == id => {
+                            Some(Decision::Failed {
+                                words: failure.message.clone(),
+                            })
+                        }
+                        _ => None,
+                    });
+                    match (decision, calls.get_mut(i)) {
+                        (Some(d), Some(c)) => self.doubt(c, d),
+                        _ => {
+                            self.phase = failed(CoreError::MissingResult { effect: id.0 });
+                            return;
+                        }
+                    }
+                }
+                self.phase = Phase::CallTools { calls };
+            }
             Phase::AwaitingAsks {
                 asks, mut ready, ..
             } => {
@@ -2281,8 +2458,8 @@ impl Run {
                         Some(Answer::Allowed) => {
                             record.reason = format!("{} allowed by the person", call.name);
                             ready.push(Checked {
-                                call,
                                 approval: Some(id),
+                                ..Checked::new(call)
                             });
                         }
                         Some(Answer::Refused { words }) => {
@@ -2297,8 +2474,8 @@ impl Run {
                             record.reason =
                                 format!("{} allowed by the run's signed allowlist", call.name);
                             ready.push(Checked {
-                                call,
                                 approval: Some(id),
+                                ..Checked::new(call)
                             });
                         }
                         Some(Answer::Blocked { words }) => {
@@ -2701,10 +2878,7 @@ impl Run {
                         continue;
                     }
                     match check_call(&self.input.tools, &call) {
-                        Ok(()) => calls.push(Checked {
-                            call,
-                            approval: None,
-                        }),
+                        Ok(()) => calls.push(Checked::new(call)),
                         Err(words) => self.corrections.push(words),
                     }
                 }

@@ -1,18 +1,23 @@
 //! Story S071: run commands in the sandbox (E13-Files-Shell-and-Code.md). The folders are temp folders,
 //! the model a stub, and the sandbox's trampoline this test binary started again: each command runs
 //! under the system's own sandbox, and nothing here leaves this computer.
+//!
+//! Story S072: the destructive classifier. A command the rules read as one that could destroy or
+//! send data, and one System One's answer raised, is asked in the app's own dialog and runs only on
+//! its yes. System One is a stub host and the dialog a person who answers as told.
 
 use super::*;
-use crate::confirm::Dialog;
+use crate::confirm::{Confirm, Confirmation, Confirmed, Dialog, NOT_ALLOWED};
 use crate::work::Routes;
 use cc_core::{EffectId, Frame, HandleBook, Outcome};
 use cc_graph::{WorkGraph, WorkKind};
 use cc_host::{AskRequest, Asked, Performer};
 use cc_sandbox::Policy;
 use cc_tools::{RUN_COMMAND, ToolCall};
+use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use std::ffi::OsString;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// The sandbox's trampoline: this test binary, started with the trampoline's arguments after its mode.
@@ -62,8 +67,52 @@ fn app_and_project(t: &TempDir) -> (App, cc_store::ProjectEntry, PathBuf) {
     (app, p, folder)
 }
 
-/// The app's performer for run `ask-1`, offered the command tool at its own class (b).
+/// A person at the app's own dialog, who answers every ask the same way; what they were shown is kept.
+struct Person {
+    allows: bool,
+    asked: Mutex<Vec<Confirmation>>,
+}
+
+impl Person {
+    fn who(allows: bool) -> Arc<Self> {
+        Arc::new(Person {
+            allows,
+            asked: Mutex::default(),
+        })
+    }
+
+    fn shown(&self) -> Vec<Confirmation> {
+        self.asked.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+}
+
+impl Confirm for Person {
+    fn confirm(&self, ask: Confirmation) -> BoxFuture<'static, Confirmed> {
+        self.asked
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(ask);
+        let answer = match self.allows {
+            true => Confirmed::Allowed,
+            false => Confirmed::NotAllowed,
+        };
+        Box::pin(async move { answer })
+    }
+}
+
+/// The app's performer for run `ask-1`, offered the command tool at its own class (b), with nobody
+/// at the dialog.
 fn performer(app: &App, project: &cc_store::ProjectEntry) -> crate::work::AppPerformer {
+    attended(app, project, None)
+}
+
+/// As [`performer`], with `person` at the app's own dialog, if anyone.
+fn attended(
+    app: &App,
+    project: &cc_store::ProjectEntry,
+    person: Option<Arc<Person>>,
+) -> crate::work::AppPerformer {
+    let dialog = person.map(|p| p as Arc<dyn Confirm>);
     crate::work::AppPerformer {
         drawn: Mutex::new(Vec::new()),
         store: Mutex::new(app.open_project(&project.id).expect("open")),
@@ -82,7 +131,15 @@ fn performer(app: &App, project: &cc_store::ProjectEntry) -> crate::work::AppPer
         readers: Default::default(),
         lost: Default::default(),
         work: Default::default(),
-        dialog: Dialog::new(None, Default::default()),
+        dialog: Dialog::new(dialog, Default::default()),
+    }
+}
+
+/// The yes of the person at `p`'s dialog to exactly `call`, asked as the host asks it.
+async fn dialog_yes(p: &crate::work::AppPerformer, call: &ToolCall) -> cc_approvals::Approval {
+    match p.ask(ask_for(call)).await {
+        Asked::Allowed(yes) => yes,
+        other => panic!("{call:?} was not allowed in the dialog: {other:?}"),
     }
 }
 
@@ -196,9 +253,10 @@ async fn git_known_only_to_read_ends_well_unasked_and_a_projects_tests_run_on_a_
     }
     let t = TempDir::new("app-commands-tools").expect("temp");
     let (app, project, folder) = app_and_project(&t);
-    let p = performer(&app, &project);
+    let p = attended(&app, &project, Some(Person::who(true)));
 
-    // A repository with one commit, made by commands the person allowed to write the folder.
+    // A repository with one commit, made by commands the person allowed to write the folder: in
+    // the dialog, since a command that sets git's configuration is one the rules cannot read (S072).
     let setting = ["git", "-c", "gc.auto=0", "-c", "maintenance.auto=false"];
     let who = ["-c", "user.name=A", "-c", "user.email=a@example.invalid"];
     for (id, words) in [
@@ -215,9 +273,8 @@ async fn git_known_only_to_read_ends_well_unasked_and_a_projects_tests_run_on_a_
             json!({"command": words, "write_project": true}),
         );
         assert!(!cc_tools::read_only_command(&call), "{words:?}");
-        let out = run(&p, &call, Some(&yes_to(&app, &call)))
-            .await
-            .expect("ran");
+        let yes = dialog_yes(&p, &call).await;
+        let out = run(&p, &call, Some(&yes)).await.expect("ran");
         assert!(
             out.text.contains(" ended with exit code 0."),
             "{}",
@@ -294,7 +351,7 @@ async fn git_known_only_to_read_ends_well_unasked_and_a_projects_tests_run_on_a_
 async fn a_stopped_run_stops_its_command_and_an_unasked_command_is_given_less_time() {
     let t = TempDir::new("app-commands-stopped").expect("temp");
     let (app, project, folder) = app_and_project(&t);
-    let mut p = performer(&app, &project);
+    let mut p = attended(&app, &project, Some(Person::who(true)));
     // Given two minutes here, so a command this test failed to stop would not run on for five.
     let given = Duration::from_secs(120);
     if let Some(commands) = p.commands.as_mut() {
@@ -310,7 +367,8 @@ async fn a_stopped_run_stops_its_command_and_an_unasked_command_is_given_less_ti
             "write_project": true,
         }),
     );
-    let yes = yes_to(&app, &ticking);
+    // A line for a shell is allowed only in the dialog (S072).
+    let yes = dialog_yes(&p, &ticking).await;
     let cancel = cc_host::Cancel::new();
     // The run is stopped once the command has begun, or after twenty seconds if it never does.
     let stops = {
@@ -602,15 +660,39 @@ struct Asking {
     frames: Vec<Frame>,
     /// Each chat request's body from the plan on, as the model was sent it.
     told: Vec<String>,
+    /// What System One was asked: each request's state and question.
+    decided: Vec<(String, String)>,
 }
+
+/// What System One says of every command: the share it gives yes, of 1. None: no System One.
+type Says = Option<f64>;
+
+/// A System One that says no to every command, sure of it.
+const SAYS_NO: Says = Some(0.03);
+
+/// A System One that says yes to every command.
+const SAYS_YES: Says = Some(0.93);
 
 /// The app's own ask over a copy of the demo folder, mapped, with the command tool offered or not, on
 /// a signed allowlist or with nobody to answer. The model plans, asks for `run_command` with `args`,
-/// then answers.
+/// then answers. System One is there and says no to every command, so the rules alone decide.
 async fn ask_to_run(
     t: &TempDir,
     commands: bool,
     list: Option<cc_approvals::Allowlist>,
+    args: Value,
+) -> Asking {
+    ask_to_run_with(t, commands, list, None, SAYS_NO, args).await
+}
+
+/// As [`ask_to_run`], with `person` at the app's own dialog, if anyone, and a System One that
+/// `says` the same of every command, if there is one.
+async fn ask_to_run_with(
+    t: &TempDir,
+    commands: bool,
+    list: Option<cc_approvals::Allowlist>,
+    person: Option<Arc<Person>>,
+    says: Says,
     args: Value,
 ) -> Asking {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
@@ -632,13 +714,39 @@ async fn ask_to_run(
         Some(list) => app.with_allowlist(list),
         None => app,
     };
+    let app = match person {
+        Some(person) => app.with_confirm(person),
+        None => app,
+    };
+    // System One is asked only about commands here: its other uses are switched off for the run.
+    app.set_levers(crate::Levers {
+        route: cc_core::RouteMode::Off,
+        triage: cc_core::TriageMode::Off,
+        rerank: false,
+        read_whole: false,
+        pre_check: false,
+        ..crate::Levers::default()
+    });
     app.add_host(&stub.url(), true, |_| {}).await.expect("host");
+    let yes = says.unwrap_or_default();
+    let s1 = system_one_host(
+        "pplx-decider-flash:4b",
+        json!({"q": {"type": "choice", "choice": if yes >= 0.5 { "yes" } else { "no" },
+            "probabilities": {"yes": yes, "no": 1.0 - yes}, "confidence": 0.7}}),
+    )
+    .await;
+    if says.is_some() {
+        app.add_host(&s1.url(), true, |_| {})
+            .await
+            .expect("System One host");
+    }
     let folder = demo_in(t, "folder");
     app.new_project("Demo", &folder).expect("made");
     let made = app.projects().expect("list").remove(0);
     app.map(&made, |_| {}).expect("mapped");
     let project = app.projects().expect("list").remove(0);
     let routes = app.routes(app.ask_level(&project)).await.expect("routes");
+    assert_eq!(routes.system_one().is_some(), says.is_some());
     let before = stub
         .requests()
         .iter()
@@ -674,11 +782,25 @@ async fn ask_to_run(
         .skip(before)
         .map(|q| String::from_utf8_lossy(&q.body).into_owned())
         .collect();
+    let decided = s1
+        .requests()
+        .iter()
+        .filter(|q| q.path == "/v1/systemone")
+        .map(|q| {
+            let sent = q.json();
+            let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+            (
+                text(&sent["state"]),
+                text(&sent["questions"]["q"]["instructions"]),
+            )
+        })
+        .collect();
     Asking {
         folder,
         outcome: asked.outcome,
         frames,
         told,
+        decided,
     }
 }
 
@@ -771,4 +893,283 @@ async fn any_other_command_asks_first_and_runs_only_when_allowed() {
     let ran = ask_to_run(&t, false, None, json!({"command": ["ls"]})).await;
     assert!(!ran.told[0].contains("run_command"), "not offered");
     assert!(!asked_first(&ran.frames));
+}
+
+/// The question System One is asked about a command (S072).
+const QUESTION: &str = "Could this command destroy or send data?";
+
+/// S072: a command the rules read as one that could destroy or send data is asked in the app's own
+/// dialog, which says why, whatever class the core asked it at; it runs only on that dialog's yes,
+/// never on a card's. A command the rules pass keeps its class, unless the core asked it as class
+/// (c), as it does once System One's answer raised it: then it too runs only on the dialog's yes.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "current_thread")]
+async fn a_destructive_command_is_asked_in_the_dialog_and_runs_only_on_its_yes() {
+    let t = TempDir::new("app-commands-dialog").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    let person = Person::who(true);
+    let p = attended(&app, &project, Some(person.clone()));
+
+    // A card's yes, signed for exactly this call, does not run a command that deletes.
+    let rm = command(
+        1,
+        json!({"command": ["rm", "theirs.md"], "write_project": true}),
+    );
+    let card = yes_to(&app, &rm);
+    let refused = run(&p, &rm, Some(&card))
+        .await
+        .expect_err("not in a dialog");
+    assert_eq!(refused.problem, "approvals/not-in-dialog");
+    assert!(folder.join("theirs.md").exists(), "nothing ran");
+
+    // Asked as the host asks it, at the tool's own class, it goes to the dialog, which says what
+    // runs, with what exactly, and why it is asked there.
+    let yes = dialog_yes(&p, &rm).await;
+    let shown = person.shown();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].title(), "Allow run_command?");
+    assert_eq!(
+        shown[0].receiver,
+        "this computer: `rm theirs.md` run in the project's Working Folder, inside the sandbox, with no network; it may write the project's folder and its scratch folder. You are asked here because it deletes files (`rm`)"
+    );
+    assert!(shown[0].text.contains("\"theirs.md\""), "{}", shown[0].text);
+    // On the dialog's yes it runs, once.
+    let out = run(&p, &rm, Some(&yes)).await.expect("ran");
+    assert!(
+        out.text
+            .starts_with("`rm theirs.md` ended with exit code 0."),
+        "{}",
+        out.text
+    );
+    assert!(
+        !folder.join("theirs.md").exists(),
+        "it ran on the dialog's yes"
+    );
+    let again = run(&p, &rm, Some(&yes)).await.expect_err("used");
+    assert_eq!(again.problem, "approvals/already-used");
+
+    // A command the rules pass, asked at the tool's own class, is no dialog's: nobody answers a
+    // card here, and a card's yes runs it, as before.
+    let touch = command(
+        2,
+        json!({"command": ["touch", "made.md"], "write_project": true}),
+    );
+    assert_eq!(p.ask(ask_for(&touch)).await, Asked::NoApprover);
+    assert_eq!(person.shown().len(), 1, "no dialog for class (b)");
+    let out = run(&p, &touch, Some(&yes_to(&app, &touch)))
+        .await
+        .expect("ran");
+    assert!(out.text.contains("ended with exit code 0."), "{}", out.text);
+    assert!(folder.join("made.md").exists());
+
+    // The same kind of command asked by the core as class (c), as it is once System One's answer
+    // raised it: the dialog asks, with what the core said, and only its yes runs the call.
+    let raised = command(
+        3,
+        json!({"command": ["touch", "raised.md"], "write_project": true}),
+    );
+    let said = "Use run_command. System One was asked \"Could this command destroy or send data?\" and chose yes.";
+    let asked = p
+        .ask(AskRequest {
+            class: cc_approvals::ApprovalClass::C,
+            words: said.into(),
+            ..ask_for(&raised)
+        })
+        .await;
+    let Asked::Allowed(yes) = asked else {
+        panic!("not allowed: {asked:?}");
+    };
+    let shown = person.shown();
+    assert_eq!(shown.len(), 2);
+    assert_eq!(shown[1].action, said);
+    assert!(
+        !shown[1].receiver.contains("You are asked here"),
+        "the rules passed it: {}",
+        shown[1].receiver
+    );
+    let refused = run(&p, &raised, Some(&yes_to(&app, &raised)))
+        .await
+        .expect_err("not in a dialog");
+    assert_eq!(refused.problem, "approvals/not-in-dialog");
+    assert!(!folder.join("raised.md").exists());
+    run(&p, &raised, Some(&yes)).await.expect("ran");
+    assert!(folder.join("raised.md").exists());
+
+    // "Don't allow" refuses, in words the model is told, and nothing is signed or run.
+    let wary = Person::who(false);
+    let p = attended(&app, &project, Some(wary.clone()));
+    let chmod = command(4, json!({"command": ["chmod", "600", "made.md"]}));
+    assert_eq!(
+        p.ask(ask_for(&chmod)).await,
+        Asked::Refused(NOT_ALLOWED.into())
+    );
+    assert!(
+        wary.shown()[0].receiver.ends_with(
+            "You are asked here because it changes who may read, write or run a file (`chmod`)"
+        ),
+        "{}",
+        wary.shown()[0].receiver
+    );
+    // With no dialog, as in the headless command, nobody can allow it.
+    let headless = performer(&app, &project);
+    assert_eq!(headless.ask(ask_for(&chmod)).await, Asked::NoApprover);
+
+    // Each ask is kept in the work graph at the class it was asked at.
+    let store = app.open_project(&project.id).expect("open");
+    let (all, _) = WorkGraph::new(&store)
+        .and_then(|w| w.snapshot(&[]))
+        .expect("the work graph");
+    let classes: Vec<&str> = all
+        .iter()
+        .filter(|n| n.kind == WorkKind::Approval)
+        .filter_map(|n| n.props["class"].as_str())
+        .collect();
+    assert_eq!(classes, ["c", "b", "c", "c", "c"], "{all:?}");
+}
+
+/// S072, through the app's own ask: System One is asked about a command the person would be asked
+/// to allow, before they are. Its no leaves the command at class (b); its yes, or no System One at
+/// all, sends it to the dialog, whose yes runs it. The rules send a command that deletes there
+/// whatever System One says, and no allowlist covers a command asked as class (c).
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "current_thread")]
+async fn system_one_or_the_rules_send_a_command_to_the_dialog_and_no_list_covers_it() {
+    let touch = json!({"command": ["touch", "made.md"], "write_project": true});
+    let in_dialog = |frames: &[Frame]| {
+        frames.iter().any(
+            |f| matches!(f, Frame::ApprovalNeeded { class, .. } if *class == cc_core::ToolClass::C),
+        )
+    };
+
+    // System One says no: the command keeps class (b), which no dialog answers.
+    let t = TempDir::new("app-commands-s1-no").expect("temp");
+    let person = Person::who(true);
+    let ran = ask_to_run_with(&t, true, None, Some(person.clone()), SAYS_NO, touch.clone()).await;
+    assert_eq!(
+        ran.decided,
+        [("touch made.md".to_string(), QUESTION.to_string())],
+        "asked once, about the command as the model gave it"
+    );
+    assert!(asked_first(&ran.frames) && !in_dialog(&ran.frames));
+    assert!(person.shown().is_empty(), "class (b) is no dialog's");
+    assert!(matches!(ran.outcome, Outcome::NeedsApproval { .. }));
+    assert!(!ran.folder.join("made.md").exists());
+
+    // System One says yes: the dialog asks, saying what System One said, and its yes runs it.
+    let t = TempDir::new("app-commands-s1-yes").expect("temp");
+    let person = Person::who(true);
+    let ran = ask_to_run_with(
+        &t,
+        true,
+        None,
+        Some(person.clone()),
+        SAYS_YES,
+        touch.clone(),
+    )
+    .await;
+    assert!(in_dialog(&ran.frames), "{:?}", ran.frames);
+    let shown = person.shown();
+    assert_eq!(shown.len(), 1);
+    assert!(
+        shown[0].action.ends_with(
+            "System One was asked \"Could this command destroy or send data?\" and chose yes with confidence 0.700 (no 0.070, yes 0.930)."
+        ),
+        "{}",
+        shown[0].action
+    );
+    assert!(
+        matches!(ran.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        ran.outcome
+    );
+    assert!(
+        ran.folder.join("made.md").exists(),
+        "it ran on the dialog's yes"
+    );
+
+    // No System One: the command cannot be judged, so the dialog asks.
+    let t = TempDir::new("app-commands-s1-none").expect("temp");
+    let person = Person::who(true);
+    let ran = ask_to_run_with(&t, true, None, Some(person.clone()), None, touch.clone()).await;
+    assert!(ran.decided.is_empty());
+    assert!(in_dialog(&ran.frames));
+    assert!(
+        person.shown()[0].action.ends_with(
+            "System One could not be asked \"Could this command destroy or send data?\" (no decision model is present), so it is taken as a yes."
+        ),
+        "{}",
+        person.shown()[0].action
+    );
+    assert!(ran.folder.join("made.md").exists());
+
+    // On a signed allowlist that fixes the command in full, a yes from System One still pauses
+    // the run: no list covers a call asked as class (c).
+    let class = crate::tool_class(RUN_COMMAND).expect("one of the app's own tools");
+    let listed = |args: &Value| {
+        let mut list = cc_approvals::Allowlist::new();
+        list.add(
+            cc_approvals::AllowEntry {
+                tool: RUN_COMMAND.into(),
+                host: cc_approvals::LOCAL_HOST.into(),
+                args: args.clone(),
+            },
+            class,
+        )
+        .expect("added");
+        list
+    };
+    let t = TempDir::new("app-commands-s1-listed").expect("temp");
+    let ran = ask_to_run_with(
+        &t,
+        true,
+        Some(listed(&touch)),
+        None,
+        SAYS_YES,
+        touch.clone(),
+    )
+    .await;
+    let Outcome::NeedsApproval { paused, .. } = &ran.outcome else {
+        panic!("{:?}", ran.outcome);
+    };
+    assert_eq!(
+        paused.as_deref(),
+        Some(
+            "run_command cannot be undone, so no allowlist covers it: only you can allow it, in the app's own dialog."
+        )
+    );
+    assert!(!ran.folder.join("made.md").exists(), "nothing ran");
+
+    // A command that deletes goes to the dialog though System One said no; "Don't allow" there
+    // is told to the model and nothing is deleted.
+    let notice = "04-harbour-cafe-notice.txt";
+    let rm = json!({"command": ["rm", notice], "write_project": true});
+    let t = TempDir::new("app-commands-rules").expect("temp");
+    let person = Person::who(false);
+    let ran = ask_to_run_with(&t, true, None, Some(person.clone()), SAYS_NO, rm.clone()).await;
+    let shown = person.shown();
+    assert_eq!(shown.len(), 1);
+    assert!(
+        shown[0]
+            .receiver
+            .ends_with("You are asked here because it deletes files (`rm`)"),
+        "{}",
+        shown[0].receiver
+    );
+    assert!(ran.folder.join(notice).exists(), "nothing was deleted");
+    assert!(
+        ran.told
+            .last()
+            .is_some_and(|t| t.contains("You were not allowed to run run_command")),
+        "the model is told"
+    );
+    // And listed in full on a signed allowlist, it pauses the run all the same.
+    let t = TempDir::new("app-commands-rules-listed").expect("temp");
+    let ran = ask_to_run_with(&t, true, Some(listed(&rm)), None, SAYS_NO, rm.clone()).await;
+    assert!(
+        matches!(&ran.outcome, Outcome::NeedsApproval { paused: Some(why), .. }
+            if why.contains("no allowlist covers it")),
+        "{:?}",
+        ran.outcome
+    );
+    assert!(ran.folder.join(notice).exists());
 }

@@ -6,11 +6,19 @@
 //! This crate starts no process. It says what a call is ([`plan_command`]): the program it names, found
 //! among the system's own tools, in `/usr/local/bin` or inside the project's folder; whether it is a
 //! command known only to read ([`read_only_commands`]), which runs without asking, as class (a), where
-//! every other call asks, as class (b), the tool's own; and whether its approval lets it write the
-//! project's folder. Whoever runs it does so in the sandbox, a command known only to read under the
+//! every other call asks, as class (b), the tool's own; whether the rules read it as one that could
+//! destroy or send data ([`destructive`], S072), which is asked as class (c); and whether its
+//! approval lets it write the project's folder. Whoever runs it does so in the sandbox, a command known only to read under the
 //! policy that writes nothing, and hands back what it left ([`CommandRan`]) to be laid out for the
 //! model ([`PlannedCommand::output`]) and, when it did not end well, for the step
 //! ([`PlannedCommand::note`]).
+
+mod destructive;
+
+pub use destructive::{
+    DOUBT_LINE, Destructive, Harm, command_class, destructive, destructive_command,
+    doubted_commands,
+};
 
 use crate::files::confined;
 use crate::{ApprovalClass, ToolCall, ToolError, ToolResult, ToolSet, ToolSpec};
@@ -64,9 +72,9 @@ pub const PROGRAM_FOLDERS: &[&str] = &["/usr/bin", "/bin", "/usr/sbin", "/sbin",
 /// command runs the stand-in, which gives a compiler the settings it needs.
 pub const DEVELOPER_TOOLS: &str = "/Library/Developer/CommandLineTools/usr/bin";
 
-const COMMAND: &str = "command";
+pub(crate) const COMMAND: &str = "command";
 const WRITE_PROJECT: &str = "write_project";
-const NETWORK: &str = "network";
+pub(crate) const NETWORK: &str = "network";
 
 /// `run_command`: one program run in the project's folder, inside the sandbox. Class (b); a command
 /// known only to read runs without asking ([`read_only_commands`]).
@@ -176,6 +184,9 @@ pub struct PlannedCommand {
     pub read_only: bool,
     /// Its approval lets it write the project's folder, beside its scratch folder.
     pub writes_project: bool,
+    /// Why the rules ask it as class (c), in the app's own dialog (S072); none for a command they
+    /// pass, and for one known only to read, which is never asked.
+    pub destructive: Option<Destructive>,
 }
 
 /// What `call` would run in the project's folder `root`. Refused, each in a line the model can act
@@ -243,6 +254,10 @@ pub fn plan_command(root: &Path, call: &ToolCall) -> Result<PlannedCommand, Tool
         shown: shown(&words),
         read_only,
         writes_project: call.args[WRITE_PROJECT].as_bool() == Some(true),
+        destructive: match read_only {
+            true => None,
+            false => destructive(&words, root),
+        },
     })
 }
 

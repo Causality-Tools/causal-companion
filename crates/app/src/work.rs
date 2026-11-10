@@ -1790,6 +1790,9 @@ impl App {
             research.extend(cc_tools::command_tools());
             // Which of its calls never ask is data the core and the host read too.
             input.read_only = vec![cc_tools::read_only_commands()];
+            // Before the person is asked about any other, System One is: its answer may raise the
+            // call to class (c), never lower it (S072).
+            input.doubted = vec![cc_tools::doubted_commands()];
         }
         let tools = cc_tools::with_tools(&cc_tools::read_tool_set(), research);
         let offered = cc_tools::offers_at(&tools, level);
@@ -3884,6 +3887,18 @@ impl AppPerformer {
             .map(|(planned, _)| planned)
     }
 
+    /// Why the rules ask a `run_command` call as class (c), in the dialog (S072): it could destroy or
+    /// send data, as the project's folder is now. None for any other call, and for a command that
+    /// cannot be run as it is asked, which is never put to the person.
+    fn raised_command(&self, call: &ToolCall) -> Option<cc_tools::Destructive> {
+        if call.name != cc_tools::RUN_COMMAND {
+            return None;
+        }
+        self.planned_command(call)
+            .ok()
+            .and_then(|(planned, _)| planned.destructive)
+    }
+
     /// Whether `call` runs only on the person's signed yes: a tool the run was offered at a class
     /// that asks, but for a command known only to read, which is class (a) and never asked (S071).
     fn asks(&self, call: &ToolCall) -> bool {
@@ -4364,11 +4379,15 @@ impl Performer for AppPerformer {
                 .check(approval, &self.run, &call.hash(), crate::now_millis())
                 .map_err(refused)?;
             // A class (c) call runs only on the yes its dialog gave, never on a card's or a list's
-            // (S067): a tool offered at class (c), and a write raised to it because it overwrites or
-            // deletes a file of the person's (S070).
+            // (S067): a tool offered at class (c), a write raised to it because it overwrites or
+            // deletes a file of the person's (S070), a command the rules read as destructive as
+            // the folder is now, and any call this run asked as class (c), as a command System
+            // One's answer raised is (S072).
             let raised = write
                 .as_ref()
-                .is_some_and(|(planned, own)| planned.class(*own).needs_native_dialog());
+                .is_some_and(|(planned, own)| planned.class(*own).needs_native_dialog())
+                || self.raised_command(&call).is_some()
+                || self.dialog.asked_as_c(&call.hash());
             if (self.dialog.asks_for(&call.name) || raised) && !self.dialog.took(approval) {
                 return Err(refused(cc_approvals::ApprovalError::NotInDialog));
             }
@@ -4501,6 +4520,17 @@ impl Performer for AppPerformer {
                             false => "only its scratch folder",
                         }
                     );
+                    // A command the rules read as one that could destroy or send data is asked as
+                    // class (c), in the dialog, which says why (S072). The rules only raise: a
+                    // command System One's answer raised comes here at class (c) already.
+                    if let Some(found) = &planned.destructive {
+                        request.class = request.class.at_least(cc_approvals::ApprovalClass::C);
+                        request.receiver = format!(
+                            "{}. You are asked here because it {}",
+                            request.receiver,
+                            found.words()
+                        );
+                    }
                 }
                 Err(why) => {
                     let answer =
