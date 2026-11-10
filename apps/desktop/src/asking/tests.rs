@@ -276,10 +276,10 @@ async fn system_one_s_shadow_route_shows_in_how_the_answer_was_made() {
         .iter()
         .find(|c| c.name == "Task type (System One)")
         .expect("the task type check");
-    assert!(routing.passed, "watching never fails an answer");
+    assert!(routing.passed, "learning never fails an answer");
     assert_eq!(
         routing.words,
-        "System One read this as a question to answer (0.93); it is watching, not yet choosing."
+        "System One read this as a question to answer (0.93); it is learning from your decisions, not yet choosing."
     );
     // The task's kind is asked as question `q`, beside the other uses of the same model.
     let sent = tev1

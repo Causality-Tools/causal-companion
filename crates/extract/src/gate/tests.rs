@@ -2,7 +2,7 @@
 //! labels draw its line, what it would set aside and sample, a failed answer counted as yes, and a stop.
 
 use super::*;
-use cc_core::{Label, Way};
+use cc_core::{Label, Uncalibrated, Way};
 use cc_ingest::map_folder;
 use cc_store::testing::{TempDir, temp_project};
 use std::cell::Cell;
@@ -165,6 +165,84 @@ async fn a_label_on_a_passage_kept_lowest_holds_the_line_below_it() {
     assert!(s.calibration.line.is_err());
     assert!(s.passages.iter().all(|p| p.way == Way::Shadow));
     assert!(s.words().contains("learning from your decisions"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_text_repeated_in_many_chunks_is_one_decision_at_its_lowest_score_kept() {
+    // Forty notes, and one footer repeated in five documents, answered 0.10 to 0.50 as asked.
+    let folder = TempDir::new("gate-repeats").unwrap();
+    for i in 20..60 {
+        std::fs::write(
+            folder.path().join(format!("note-{i:02}.md")),
+            format!("Note {i} of the invented minutes."),
+        )
+        .unwrap();
+    }
+    for k in 0..5 {
+        std::fs::write(
+            folder.path().join(format!("footer-{k}.md")),
+            "Footer printed on every invented page.",
+        )
+        .unwrap();
+    }
+    let (_d, store) = temp_project("gate-repeats").unwrap();
+    map_folder(folder.path(), &store, |_| {}).unwrap();
+    let footers = Cell::new(0);
+    let judge = async |text: &str| {
+        Ok::<_, Entry>(if text.starts_with("Footer") {
+            footers.set(footers.get() + 1);
+            f64::from(footers.get()) / 10.0
+        } else {
+            note_yes(text)
+        })
+    };
+    let r = gate_chunks(&store, "m", &judge, &|| false).await.unwrap();
+    assert_eq!(r.total, 45);
+    // The footer is listed for review once.
+    assert_eq!(r.state.to_review(100).len(), 41);
+    let footer = r
+        .state
+        .passages
+        .iter()
+        .find(|p| p.text.starts_with("Footer"))
+        .map(|p| p.item.clone())
+        .unwrap();
+    // Thirty-five notes kept, and the footer once: thirty-six decisions, not forty, so it is learning.
+    assert!(label_passage(&store, &footer, Label::Kept).unwrap());
+    for p in &r.state.passages {
+        if p.text.starts_with("Note") && p.yes < 550 {
+            assert!(label_passage(&store, &p.item, Label::Kept).unwrap());
+        }
+    }
+    let s = gate_state(&store, "m").unwrap();
+    assert_eq!(s.calibration.kept, 36);
+    assert_eq!(s.calibration.line, Err(Uncalibrated::FewKept { kept: 36 }));
+    assert_eq!(
+        s.passages
+            .iter()
+            .filter(|p| p.label == Some(Label::Kept))
+            .count(),
+        40,
+        "the footer's label holds on all five"
+    );
+    // With every note kept the line is drawn below the footer's lowest score, so no copy is set aside.
+    for p in &r.state.passages {
+        if p.text.starts_with("Note") {
+            label_passage(&store, &p.item, Label::Kept).unwrap();
+        }
+    }
+    let s = gate_state(&store, "m").unwrap();
+    let line = s.calibration.line.expect("calibrated");
+    assert_eq!(
+        (line.kept(), line.lowest_kept(), line.line()),
+        (41, 100, 50)
+    );
+    assert!(
+        s.passages
+            .iter()
+            .filter(|p| p.text.starts_with("Footer"))
+            .all(|p| p.way == Way::Slow)
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

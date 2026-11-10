@@ -37,8 +37,11 @@ pub enum Label {
     SetAside,
 }
 
-/// A line drawn from the person's labels. Only [`calibrate`] makes one, and one read back from a
-/// recorded run must hold together as calibrate draws it, so no use can act without one.
+/// A line drawn from the person's labels. Only [`calibrate`] makes one, so no use can act without
+/// one. One read back from a recorded run is refused unless it holds together as calibrate draws a
+/// line (at least [`MIN_KEPT`] kept, the line [`MARGIN`] below the lowest kept); the line alone cannot
+/// prove which labels drew it. A use applies it only through [`way`], so whatever it sets aside below
+/// the line, the 1 in [`SAMPLE_EVERY`] sample still goes the slow way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Line", into = "Line")]
 pub struct Calibrated {
@@ -98,8 +101,9 @@ impl Calibrated {
         usize::try_from(self.kept).unwrap_or(usize::MAX)
     }
 
-    /// Whether an item with this score is below the line.
-    pub fn below(&self, score: u16) -> bool {
+    /// Whether an item with this score is below the line. Private: a use asks [`way`], which keeps
+    /// the sample, never this.
+    fn below(&self, score: u16) -> bool {
         score < self.line
     }
 }

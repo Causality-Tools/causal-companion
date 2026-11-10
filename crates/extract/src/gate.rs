@@ -87,12 +87,14 @@ impl GateState {
             .count()
     }
 
-    /// The passages to label next, at most `limit`: unlabelled, what it would set aside first, then the
-    /// lowest scored, whose labels draw the line.
+    /// The passages to label next, at most `limit`: unlabelled, each text once, what it would set aside
+    /// first, then the lowest scored, whose labels draw the line.
     pub fn to_review(&self, limit: usize) -> Vec<&GatePassage> {
         let mut todo: Vec<&GatePassage> =
             self.passages.iter().filter(|p| p.label.is_none()).collect();
         todo.sort_by_key(|p| (p.way != Way::SetAside, p.yes));
+        let mut seen = std::collections::BTreeSet::new();
+        todo.retain(|p| seen.insert(p.item.as_str()));
         todo.truncate(limit);
         todo
     }
@@ -155,7 +157,24 @@ pub fn gate_state(store: &ProjectStore, model: &str) -> Result<GateState, cc_sto
             way: Way::Shadow,
         });
     }
-    let calibration = calibrate(passages.iter().filter_map(|p| p.label.map(|l| (p.yes, l))));
+    // One label is one decision, however many chunks repeat its text: each labelled text counts once,
+    // a kept one at its lowest score and a set-aside one at its highest, so a repeat never flatters
+    // the line.
+    let mut labelled: std::collections::BTreeMap<&str, (u16, Label)> =
+        std::collections::BTreeMap::new();
+    for p in &passages {
+        let Some(label) = p.label else { continue };
+        labelled
+            .entry(p.item.as_str())
+            .and_modify(|(yes, _)| {
+                *yes = match label {
+                    Label::Kept => (*yes).min(p.yes),
+                    Label::SetAside => (*yes).max(p.yes),
+                }
+            })
+            .or_insert((p.yes, label));
+    }
+    let calibration = calibrate(labelled.into_values());
     let line = calibration.line.as_ref().ok();
     for p in &mut passages {
         p.way = way(line, &format!("chunk gate {}", p.item), p.yes);

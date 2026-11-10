@@ -1,5 +1,6 @@
-//! Routing the task kind with a System One choice (S031): confident routing, a fallback below the
-//! line, shadow mode, no decision model, and no acting without a calibrated line (S021).
+//! Routing the task kind with a System One choice (S031): confident routing, a fallback short of the
+//! line, the 1 in 20 sample, shadow mode, no decision model, and no acting without a calibrated line
+//! (S021).
 
 use std::collections::BTreeMap;
 
@@ -10,12 +11,17 @@ const DRAFTED: &str =
 const ANSWERED: &str = r#"{"claims":[],"caveats":[]}"#;
 
 fn input(route: RouteMode) -> RunInput {
-    let mut i = RunInput::new(
-        TaskKind::Answer,
-        "Write up what led to the delay as a short report.",
-    );
+    let mut i = RunInput::new(TaskKind::Answer, &task(false));
     i.route = route;
     i
+}
+
+/// An invented task that is, or is not, in routing's 1 in 20 sample (S021).
+fn task(sampled: bool) -> String {
+    (0..)
+        .map(|n| format!("Write up what led to delay {n} as a short report."))
+        .find(|t| crate::sampled(&route_item(t)) == sampled)
+        .expect("a task")
 }
 
 /// A line calibrated on invented labels that routes once the confidence passes `confidence`: forty
@@ -124,7 +130,7 @@ fn a_confident_choice_routes_the_run_and_is_kept_with_its_probabilities() {
 }
 
 #[test]
-fn below_the_line_the_kind_given_stands_and_with_a_plan_the_planner_chooses() {
+fn short_of_the_line_the_kind_given_stands_and_with_a_plan_the_planner_chooses() {
     let log = drive(
         input(RouteMode::Act {
             line: acting_above(900),
@@ -142,7 +148,7 @@ fn below_the_line_the_kind_given_stands_and_with_a_plan_the_planner_chooses() {
     assert!(
         route_record(&log)
             .reason
-            .ends_with("below the line, so the kind given stands (answer)")
+            .ends_with(": not sure enough for its line, so the kind given stands (answer)")
     );
 
     let mut i = input(RouteMode::Act {
@@ -188,9 +194,9 @@ fn in_shadow_or_with_no_model_the_decision_is_recorded_and_the_kind_given_stands
         })
     ));
     assert!(
-        route_record(&log)
-            .reason
-            .starts_with("shadow: System One chose draft with confidence 0.990")
+        route_record(&log).reason.starts_with(
+            "learning from your decisions: System One chose draft with confidence 0.990"
+        )
     );
 
     let log = drive(
@@ -226,7 +232,66 @@ fn probabilities_become_exact_thousandths() {
 }
 
 #[test]
-fn routing_cannot_act_on_a_line_no_labels_drew() {
+fn below_the_line_one_task_in_twenty_still_goes_the_slow_way() {
+    let sampled = task(true);
+    let mut i = input(RouteMode::Act {
+        line: acting_above(700),
+    });
+    i.task.text = sampled.clone();
+    let log = drive(i.clone(), chose("draft", 0.82), &[ANSWERED]);
+    assert!(matches!(
+        log.outcome,
+        Some(Outcome::Delivered {
+            delivery: Delivery::Answer { .. },
+            ..
+        })
+    ));
+    let reason = route_record(&log).reason;
+    assert!(
+        reason.ends_with(
+            ": sure enough to route as draft, but this task is in the 1 in 20 sample, so the kind given stands (answer)"
+        ),
+        "{reason}"
+    );
+    // The same task is always the sample, and with a plan step the planner chooses.
+    assert_eq!(
+        route_record(&drive(i.clone(), chose("draft", 0.82), &[ANSWERED])).reason,
+        reason
+    );
+    i.tools = vec![ToolOffer {
+        name: "resolve".into(),
+        description: "Finds a name.".into(),
+        schema: serde_json::json!({"type": "object", "properties": {"name": {"type": "string"}}}),
+        class: ToolClass::A,
+    }];
+    let plan = r#"{"approach":"Draft it from the graph.","look_for":["the delay"],"tools":["resolve"],"kind":"draft"}"#;
+    let log = drive(i, chose("draft", 0.82), &[plan, DRAFTED]);
+    assert!(
+        route_record(&log)
+            .reason
+            .ends_with("1 in 20 sample, so the planner chooses")
+    );
+    // A task not in the sample routes on the same choice.
+    assert!(
+        route_record(&drive(
+            input(RouteMode::Act {
+                line: acting_above(700),
+            }),
+            chose("draft", 0.82),
+            &[DRAFTED],
+        ))
+        .reason
+        .ends_with(": routed as draft")
+    );
+    // About 1 in 20 tasks is the sample.
+    let n = (0..2000)
+        .filter(|k| crate::sampled(&route_item(&format!("Task {k}."))))
+        .count();
+    assert!((70..=130).contains(&n), "{n} of 2000 sampled");
+}
+
+#[test]
+fn routing_reads_back_only_a_line_that_holds_together_as_calibration_draws_one() {
     let mut i = input(RouteMode::Act {
         line: acting_above(700),
     });
@@ -235,13 +300,24 @@ fn routing_cannot_act_on_a_line_no_labels_drew() {
         serde_json::from_value::<RunInput>(json.clone()).ok(),
         Some(i.clone())
     );
-    let mut forged = json;
-    forged["route"]["line"] = serde_json::json!({"line": 300, "lowest_kept": 350, "kept": 1});
-    assert!(serde_json::from_value::<RunInput>(forged).is_err());
+    // Too few kept, the line not 0.050 below the lowest kept, or a lowest kept at 0.050 or less.
+    for line in [
+        serde_json::json!({"line": 300, "lowest_kept": 350, "kept": 1}),
+        serde_json::json!({"line": 300, "lowest_kept": 350, "kept": 39}),
+        serde_json::json!({"line": 300, "lowest_kept": 400, "kept": 40}),
+        serde_json::json!({"line": 0, "lowest_kept": 50, "kept": 40}),
+    ] {
+        let mut forged = json.clone();
+        forged["route"]["line"] = line.clone();
+        assert!(
+            serde_json::from_value::<RunInput>(forged).is_err(),
+            "{line}"
+        );
+    }
     i.route = RouteMode::Shadow;
     assert!(
         route_record(&drive(i, chose("draft", 0.99), &[ANSWERED]))
             .reason
-            .starts_with("shadow: ")
+            .starts_with("learning from your decisions: ")
     );
 }

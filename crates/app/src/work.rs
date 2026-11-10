@@ -1511,15 +1511,17 @@ impl App {
 }
 
 /// What System One read the task as, in a sentence; nothing when no decision model was asked.
-/// Routing runs in shadow, so the words say System One is watching and the kind given stands.
+/// Routing runs in shadow, so the words say it is learning from the person's decisions (S021) and the
+/// kind given stands.
 pub(crate) fn routing_words(d: &Decision) -> Option<String> {
     match d {
         Decision::Choice {
             choice, confidence, ..
         } => Some(format!(
-            "System One read this as {} ({:.2}); it is watching, not yet choosing.",
+            "System One read this as {} ({:.2}); it is {}, not yet choosing.",
             task_type_words(choice),
-            f64::from(*confidence) / 1000.0
+            f64::from(*confidence) / 1000.0,
+            cc_core::LEARNING
         )),
         Decision::TooLong => Some(
             "System One could not read the task type: the task is longer than it can read.".into(),

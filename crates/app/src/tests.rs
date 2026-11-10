@@ -2075,13 +2075,13 @@ fn system_one_s_reading_of_the_task_type_is_in_plain_words() {
     assert_eq!(
         read("answer").as_deref(),
         Some(
-            "System One read this as a question to answer (0.93); it is watching, not yet choosing."
+            "System One read this as a question to answer (0.93); it is learning from your decisions, not yet choosing."
         )
     );
     assert_eq!(
         read("draft").as_deref(),
         Some(
-            "System One read this as a document to draft (0.93); it is watching, not yet choosing."
+            "System One read this as a document to draft (0.93); it is learning from your decisions, not yet choosing."
         )
     );
     assert_eq!(

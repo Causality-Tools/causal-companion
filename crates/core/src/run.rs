@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use cc_catalogue::Catalogued;
 
-use crate::calibration::Calibrated;
+use crate::calibration::{Calibrated, LEARNING, Way, way};
 use crate::chat::History;
 use crate::delivery::{
     Delivery, Dropped, Verification, Warning, drop_unsupported, name_warnings, strip_handles,
@@ -161,14 +161,22 @@ pub enum RouteMode {
     /// The kind given stands.
     Off,
     /// Ask the decision model and record what it would choose, but keep the kind given: a use runs
-    /// like this until its line is calibrated on the person's own corrections.
+    /// like this, learning from the person's decisions, until its line is calibrated on their own
+    /// corrections (S021).
     #[default]
     Shadow,
     /// Route on the decision when its doubt, 1000 less its confidence, is below a line calibrated on
-    /// the person's labels (S021): a kept label is a task whose kind the person corrected. Above the
-    /// line the planner chooses; with no plan step, the kind given stands. Only calibration makes a
-    /// line, so routing cannot act on an uncalibrated one.
+    /// the person's labels (S021): a kept label is a task whose kind the person corrected. At or above
+    /// the line, and for the 1 in 20 tasks sampled below it, the planner chooses; with no plan step,
+    /// the kind given stands. Only calibration makes a line, so routing cannot act on an uncalibrated
+    /// one.
     Act { line: Calibrated },
+}
+
+/// What routing's 1 in 20 sample is chosen by: the task's text, so the same task is always sampled
+/// or always not (S021).
+pub fn route_item(task: &str) -> String {
+    format!("route {task}")
 }
 
 /// A task kind's key in a decision or a plan.
@@ -667,7 +675,7 @@ pub struct Run {
     repair: Option<Repair>,
     /// The task kind the run works as, after routing.
     kind: TaskKind,
-    /// Routing fell below the line: the plan step chooses the kind.
+    /// Routing did not act (short of its line, sampled, or no answer): the plan step chooses the kind.
     planner_routes: bool,
     /// The summary this run wrote of its chat's earlier turns, if it compacted them.
     summary: Option<String>,
@@ -1147,9 +1155,10 @@ impl Run {
         effects
     }
 
-    /// Routes on a decision: past the line it picks the kind; in shadow it only records what it would
-    /// have picked; below the line, or with no answer, the planner or the kind given decides. The
-    /// decision and its probabilities are a work-graph step either way.
+    /// Routes on a decision: with its doubt below the line it picks the kind, but for the 1 in 20 tasks
+    /// sampled by a hash of the task's text; in shadow it only records what it would have picked; short
+    /// of the line, sampled, or with no answer, the planner or the kind given decides. The decision and
+    /// its probabilities are a work-graph step either way.
     fn routed(&mut self, decision: Decision) {
         let given = self.input.task.kind;
         let chosen = match &decision {
@@ -1169,22 +1178,33 @@ impl Run {
             format!("the kind given stands ({})", kind_key(given))
         };
         let reason = match (self.input.route, chosen) {
-            (RouteMode::Act { line }, Some((kind, confidence)))
-                if line.below(1000u16.saturating_sub(confidence)) =>
-            {
-                self.kind = kind;
-                format!("{what}: routed as {}", kind_key(kind))
-            }
-            (RouteMode::Act { .. }, chosen) => {
-                self.planner_routes = plan_step;
-                if chosen.is_some() {
-                    format!("{what}: below the line, so {fallback}")
-                } else {
-                    format!("{what}, so {fallback}")
+            (RouteMode::Act { line }, Some((kind, confidence))) => {
+                let doubt = 1000u16.saturating_sub(confidence);
+                // Below the line routing takes its fast way, setting the slow choice aside.
+                match way(Some(&line), &route_item(&self.input.task.text), doubt) {
+                    Way::SetAside => {
+                        self.kind = kind;
+                        format!("{what}: routed as {}", kind_key(kind))
+                    }
+                    Way::Sampled => {
+                        self.planner_routes = plan_step;
+                        format!(
+                            "{what}: sure enough to route as {}, but this task is in the 1 in 20 sample, so {fallback}",
+                            kind_key(kind)
+                        )
+                    }
+                    Way::Slow | Way::Shadow => {
+                        self.planner_routes = plan_step;
+                        format!("{what}: not sure enough for its line, so {fallback}")
+                    }
                 }
             }
+            (RouteMode::Act { .. }, None) => {
+                self.planner_routes = plan_step;
+                format!("{what}, so {fallback}")
+            }
             (RouteMode::Shadow, _) => format!(
-                "shadow: {what}; the kind given stands ({})",
+                "{LEARNING}: {what}; the kind given stands ({})",
                 kind_key(given)
             ),
             (RouteMode::Off, _) => format!("the kind given stands ({})", kind_key(given)),
