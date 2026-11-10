@@ -195,6 +195,33 @@ fn a_map_reads_each_file_through_the_apps_parser_and_its_twins_share_it() {
     assert_eq!(again.report.unconfined, None);
 }
 
+/// S044, S015: a twin with connections of its own, as the window's asker and a model's pull take, still
+/// shares what a twin shares: the approvals, the in-app models, the sandbox, and the gateway's settings.
+#[test]
+fn a_twin_with_its_own_connections_shares_the_approvals_the_models_and_the_settings() {
+    let t = TempDir::new("app-twin-own").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let twin = app.twin_with_own_connections().expect("twin");
+    assert!(std::sync::Arc::ptr_eq(&app.approvals(), &twin.approvals()));
+    assert!(std::sync::Arc::ptr_eq(
+        &app.in_app_models(),
+        &twin.in_app_models()
+    ));
+    assert!(std::sync::Arc::ptr_eq(&app.sandbox(), &twin.sandbox()));
+    // One set of settings: a host allowed, or the mode set, on either is so on both.
+    let host = cc_egress::HostPort::new("127.0.0.1", 9);
+    twin.gateway().allow_model_host(host.clone());
+    app.gateway().set_mode(cc_egress::Mode::Offline);
+    assert_eq!(app.gateway().config().model_hosts, [host]);
+    assert_eq!(twin.gateway().config(), app.gateway().config());
+}
+
 #[test]
 fn a_new_project_refuses_a_bad_name_or_folder_in_plain_words() {
     let t = TempDir::new("app-bad").expect("temp");

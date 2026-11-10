@@ -66,4 +66,4 @@ cc-app = { path = "../../crates/app", features = ["test-support"] }
 cc-egress = { path = "../../crates/egress", features = ["test-support"] }
 cc-keychain = { path = "../../crates/keychain", features = ["mock"] }
 cc-store = { path = "../../crates/store", features = ["test-support"] }
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "io-util"] }

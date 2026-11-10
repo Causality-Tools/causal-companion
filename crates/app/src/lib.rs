@@ -1033,10 +1033,11 @@ impl App {
         self.sandbox.clone()
     }
 
-    /// A second app over the same data folder, for another thread (S044): questions asked while a long
-    /// job maps on this one. It has its own connection to the person's file and shares the gateway and
-    /// its log, the approvals, the response cache and the embedding model, so a model is loaded once and
-    /// an approval given to one is checked by both. Projects' locks are this process's either way.
+    /// A second app over the same data folder (S044). It has its own connection to the person's file and
+    /// shares the gateway and its log, the approvals, the response cache and the embedding model, so a
+    /// model is loaded once and an approval given to one is checked by both. Projects' locks are this
+    /// process's either way. It shares the gateway's connections too, so it is for work this app's own
+    /// runtime drives: a thread with a runtime of its own takes [`App::twin_with_own_connections`].
     pub fn twin(&self) -> Result<App> {
         Ok(App {
             dir: self.dir.clone(),
@@ -1058,8 +1059,9 @@ impl App {
     }
 
     /// A twin ([`App::twin`]) whose calls go out on connections of its own, its gateway's settings and log
-    /// still shared: for a long job on a thread and runtime of its own, as a model's pull is (S015), since a
-    /// pooled connection is driven by the runtime that opened it and would wait while that one is idle.
+    /// still shared: for work on a thread and runtime of its own, as the window's questions (S044) and a
+    /// model's pull (S015) are, since a pooled connection is driven by the runtime that opened it and would
+    /// wait while that one is idle.
     pub fn twin_with_own_connections(&self) -> Result<App> {
         let mut twin = self.twin()?;
         twin.gateway = self.gateway.with_own_pool()?;

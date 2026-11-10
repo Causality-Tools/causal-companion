@@ -3,8 +3,11 @@
 //! answer. A second thread, the reader, holds its own connection to the person's file and answers the
 //! views' reads (projects, graph, Codex, documents), so a long job on the core's thread never makes them
 //! wait: a project the job holds is shared with the reader (the store's same-holder lock). A third, the
-//! asker, holds a twin of the app ([`cc_app::App::twin`]) and runs the person's questions, so a question
-//! is answered over what is read so far while a map goes on (S044).
+//! asker, holds a twin of the app with connections of its own ([`cc_app::App::twin_with_own_connections`])
+//! and runs the person's questions, so a question is answered over what is read so far while a map goes
+//! on (S044). Its connections are its own because a kept connection is driven by the runtime that opened
+//! it, and each of these runtimes runs only while its thread waits on it: a call that took up a
+//! connection the other thread had kept would wait until that thread's next call.
 //! Tauri-free, so it can move to the shared wiring in Phase 2.
 
 use cc_app::App;
@@ -128,7 +131,10 @@ impl Core {
             };
             let _ = person_tx.send(reader);
             let twin = match &opened {
-                Ok(o) => o.app.twin().map_err(|e| Failure::from(e.entry())),
+                Ok(o) => o
+                    .app
+                    .twin_with_own_connections()
+                    .map_err(|e| Failure::from(e.entry())),
                 Err(f) => Err(f.clone()),
             };
             let _ = twin_tx.send(twin);
@@ -166,8 +172,8 @@ impl Core {
         }
     }
 
-    /// Runs `f` on the asker's thread with the app's twin and its own runtime, beside any long job on the
-    /// core's: the person's questions (S044).
+    /// Runs `f` on the asker's thread with the app's twin, its own runtime and its own connections, beside
+    /// any long job on the core's: the person's questions (S044).
     pub async fn ask_call<T: Send + 'static>(
         &self,
         f: impl FnOnce(&App, &Runtime) -> Result<T, Failure> + Send + 'static,
