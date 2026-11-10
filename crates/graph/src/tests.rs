@@ -1265,3 +1265,443 @@ fn a_text_carries_a_things_name_however_short_and_its_id_with_it() {
             .is_empty()
     );
 }
+
+// ---- S142 a join is judged again when the joining rule changes ----
+
+type Answer = std::result::Result<Judgement, cc_catalogue::Entry>;
+
+fn same(confidence: f64) -> Judgement {
+    Judgement {
+        same: true,
+        confidence,
+    }
+}
+
+fn different(confidence: f64) -> Judgement {
+    Judgement {
+        same: false,
+        confidence,
+    }
+}
+
+/// Events one person decided, so that every pair of them is put to the judge.
+fn decided_events(g: &Graph<'_>, names: &[&str]) -> Vec<NodeId> {
+    let helen = g
+        .add_node(NewNode::new("PERSON", "Helen Okafor"))
+        .expect("helen");
+    names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let id = g
+                .add_node(NewNode::new("EVENT", *name).with_evidence(ev(&format!("d{i}"), 0, name)))
+                .expect("event");
+            g.add_edge(edge(
+                &helen,
+                "DECIDED",
+                &id,
+                "she decided",
+                vec![ev(&format!("d{i}"), 60, "decided")],
+            ))
+            .expect("decided");
+            id
+        })
+        .collect()
+}
+
+/// The version of the rule and whether the judging holds the link, as kept with a pair.
+fn kept(s: &ProjectStore, a: &NodeId, b: &NodeId) -> Option<(Option<String>, bool)> {
+    let (x, y) = if a.as_str() <= b.as_str() {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    s.db()
+        .rows(
+            "SELECT rule, joined FROM graph_identity_judged WHERE a = ? AND b = ?",
+            &[x.as_str().into(), y.as_str().into()],
+        )
+        .expect("rows")
+        .first()
+        .map(|r| {
+            (
+                r.opt_text(0).expect("rule").map(str::to_string),
+                r.int(1).expect("joined") == 1,
+            )
+        })
+}
+
+#[test]
+fn the_rule_s_version_changes_with_its_lines_its_model_and_its_instructions() {
+    let rule = joining_rule(DEFAULT_LINE, "decider:4b", "Answer in JSON.");
+    assert_eq!(
+        rule,
+        joining_rule(DEFAULT_LINE, "decider:4b", "Answer in JSON.")
+    );
+    assert!(
+        rule.starts_with(&format!(
+            "same at {DEFAULT_LINE}, different at {DIFFERENT_LINE}, System One decider:4b, question "
+        )),
+        "{rule}"
+    );
+    for other in [
+        joining_rule(0.9, "decider:4b", "Answer in JSON."),
+        joining_rule(DEFAULT_LINE, "decider:8b", "Answer in JSON."),
+        joining_rule(DEFAULT_LINE, "decider:4b", "Answer in JSON, briefly."),
+    ] {
+        assert_ne!(rule, other);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_new_rule_judges_every_pair_again_undoes_a_join_and_makes_others() {
+    let (_t, s) = project("rule-change");
+    let g = Graph::new(&s).expect("graph");
+    let e = decided_events(
+        &g,
+        &[
+            "postponement of the opening of the exhibition",
+            "postponement of the exhibition",
+            "postponed opening to 16 May",
+            "reopening of the harbour cafe put back",
+        ],
+    );
+    let (first, second, third, cafe) = (&e[0], &e[1], &e[2], &e[3]);
+    // The older rule joins the café's reopening to the postponed opening, wrongly, and nothing else.
+    let older = async |_: &str, a: &str, b: &str| -> Answer {
+        let both =
+            |x: &str, y: &str| (a.contains(x) && b.contains(y)) || (a.contains(y) && b.contains(x));
+        Ok(if both("16 May", "cafe") {
+            same(0.9)
+        } else {
+            different(0.9)
+        })
+    };
+    let v1 = g.under_rule("the older rule");
+    let r1 = v1
+        .join_events(&older, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    assert_eq!(
+        (
+            r1.judged,
+            r1.linked.len(),
+            r1.judged_again,
+            r1.undone,
+            r1.made
+        ),
+        (6, 1, 0, 0, 0),
+        "{r1:?}"
+    );
+    assert!(g.identity(third).expect("identity").contains(cafe));
+    // Each pair keeps the version that judged it, joined or kept apart.
+    assert_eq!(
+        kept(&s, third, cafe),
+        Some((Some("the older rule".into()), true))
+    );
+    assert_eq!(
+        kept(&s, first, second),
+        Some((Some("the older rule".into()), false))
+    );
+    // Under the same rule nothing is asked again.
+    let again = v1
+        .join_events(&older, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("again");
+    assert_eq!((again.judged, again.judged_again), (0, 0));
+
+    // The newer rule: the postponements are one event, and the café's reopening is another.
+    let asked = std::cell::RefCell::new(Vec::new());
+    let newer = async |_: &str, a: &str, b: &str| -> Answer {
+        asked.borrow_mut().push((a.to_string(), b.to_string()));
+        Ok(if a.contains("postpone") && b.contains("postpone") {
+            same(0.95)
+        } else {
+            different(0.9)
+        })
+    };
+    let v2 = g.under_rule("the newer rule");
+    let r2 = v2
+        .join_events(&newer, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    // The wrong join is judged first, each side as it stands without it, and taken out.
+    let (a, b) = asked.borrow()[0].clone();
+    assert!(
+        a.starts_with("\"postponed opening to 16 May\"")
+            && b.starts_with("\"reopening of the harbour cafe"),
+        "{a} / {b}"
+    );
+    assert_eq!(
+        (
+            r2.judged,
+            r2.judged_again,
+            r2.undone,
+            r2.made,
+            r2.linked.len()
+        ),
+        (5, 5, 1, 2, 2),
+        "{r2:?}"
+    );
+    let class = g.identity(first).expect("identity");
+    assert_eq!(class, {
+        let mut c = vec![first.clone(), second.clone(), third.clone()];
+        c.sort();
+        c
+    });
+    assert_eq!(g.identity(cafe).expect("identity"), vec![cafe.clone()]);
+    assert_eq!(
+        kept(&s, third, cafe),
+        Some((Some("the newer rule".into()), false))
+    );
+    assert_eq!(
+        kept(&s, first, second),
+        Some((Some("the newer rule".into()), true))
+    );
+    // Taken out by the rule, not by the person: nothing was undone by hand, so a later rule may join it.
+    assert!(
+        s.db()
+            .rows("SELECT 1 FROM graph_identity_undone", &[])
+            .expect("rows")
+            .is_empty()
+    );
+    let before = asked.borrow().len();
+    let r3 = v2
+        .join_events(&newer, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("again");
+    assert_eq!((r3.judged, asked.borrow().len()), (0, before));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn what_the_person_decided_by_hand_is_never_judged_again() {
+    let (_t, s) = project("rule-change-by-hand");
+    let g = Graph::new(&s).expect("graph");
+    // Three pairs with nothing in common across them: only each pair's own two are put to the judge.
+    let add = |name: &str, doc: &str| {
+        g.add_node(NewNode::new("EVENT", name).with_evidence(ev(doc, 0, name)))
+            .expect("event")
+    };
+    let (board, board2) = (
+        add("board meeting in March", "b0"),
+        add("March board meeting", "b1"),
+    );
+    let (visit, visit2) = (
+        add("audit site visit", "v0"),
+        add("site visit for the audit", "v1"),
+    );
+    let (flood, flood2) = (add("flood at the depot", "f0"), add("depot flood", "f1"));
+    let older = async |_: &str, a: &str, _: &str| -> Answer {
+        Ok(if a.contains("board") {
+            same(0.95)
+        } else {
+            different(0.9)
+        })
+    };
+    let r1 = g
+        .under_rule("the older rule")
+        .join_events(&older, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    assert_eq!((r1.judged, r1.linked.len()), (3, 1), "{r1:?}");
+    // The person parts the two the rule joined, and joins two it kept apart.
+    assert!(
+        g.undo_same_as(&board, &board2, "two different meetings")
+            .expect("undone")
+    );
+    g.add_edge(edge(
+        &visit,
+        "SAME_AS",
+        &visit2,
+        "the person joined them",
+        vec![ev("v0", 0, "audit site visit")],
+    ))
+    .expect("joined by hand");
+
+    // A newer rule that would join everything is asked only about the pair nobody decided.
+    let asked = std::cell::RefCell::new(Vec::new());
+    let newer = async |_: &str, a: &str, _: &str| -> Answer {
+        asked.borrow_mut().push(a.to_string());
+        Ok(same(0.95))
+    };
+    let r2 = g
+        .under_rule("the newer rule")
+        .join_events(&newer, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    assert_eq!(asked.borrow().len(), 1, "{:?}", asked.borrow());
+    assert!(asked.borrow()[0].contains("depot"), "{:?}", asked.borrow());
+    assert_eq!(
+        (r2.judged, r2.judged_again, r2.undone, r2.made),
+        (1, 1, 0, 1),
+        "{r2:?}"
+    );
+    assert!(g.identity(&flood).expect("identity").contains(&flood2));
+    assert!(
+        !g.identity(&board).expect("identity").contains(&board2),
+        "a separation by hand stands"
+    );
+    // A rule that would part everything leaves the join made by hand, and judges again the one it made.
+    let asked_parting = std::cell::RefCell::new(Vec::new());
+    let parting = async |_: &str, a: &str, _: &str| -> Answer {
+        asked_parting.borrow_mut().push(a.to_string());
+        Ok(different(0.95))
+    };
+    let r3 = g
+        .under_rule("a rule that parts")
+        .join_events(&parting, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    assert_eq!(
+        asked_parting.borrow().len(),
+        1,
+        "{:?}",
+        asked_parting.borrow()
+    );
+    assert_eq!((r3.judged_again, r3.undone, r3.made), (1, 1, 0), "{r3:?}");
+    assert!(!g.identity(&flood).expect("identity").contains(&flood2));
+    assert!(
+        g.identity(&visit).expect("identity").contains(&visit2),
+        "a join by hand stands"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_join_stands_until_the_new_rule_answers_and_an_unsure_answer_undoes_and_lists_it() {
+    let (_t, s) = project("rule-change-waits");
+    let g = Graph::new(&s).expect("graph");
+    let e = decided_events(&g, &["depot flood", "flood at the depot"]);
+    let yes = async |_: &str, _: &str, _: &str| -> Answer { Ok(same(0.95)) };
+    g.under_rule("the older rule")
+        .join_events(&yes, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    assert!(g.identity(&e[0]).expect("identity").contains(&e[1]));
+    // The judge cannot answer: the join stands, and the pair is asked again next time.
+    let down = async |_: &str, _: &str, _: &str| -> Answer {
+        Err(cc_catalogue::Entry::new(
+            "models/x",
+            "The model could not be reached.",
+            "Try again.",
+        ))
+    };
+    let v2 = g.under_rule("the newer rule");
+    let r = v2
+        .join_events(&down, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    assert_eq!((r.failures.len(), r.judged_again, r.undone), (1, 0, 0));
+    assert!(g.identity(&e[0]).expect("identity").contains(&e[1]));
+    assert_eq!(
+        kept(&s, &e[0], &e[1]),
+        Some((Some("the older rule".into()), true))
+    );
+    // Still the same under the newer rule: the join stands, and its reason is the newer judgement.
+    let surer = async |_: &str, _: &str, _: &str| -> Answer { Ok(same(0.99)) };
+    let r = v2
+        .join_events(&surer, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    assert_eq!(
+        (r.judged_again, r.undone, r.made, r.linked.len()),
+        (1, 0, 0, 0),
+        "{r:?}"
+    );
+    let link = g
+        .edge(&e[0], "SAME_AS", &e[1])
+        .expect("edge")
+        .or(g.edge(&e[1], "SAME_AS", &e[0]).expect("edge"))
+        .expect("the join stands");
+    assert!(
+        link.reason.as_str().contains("(confidence 0.99; "),
+        "{}",
+        link.reason.as_str()
+    );
+    assert_eq!(link.evidence_ids.len(), 2, "its sources are kept");
+    // Not sure enough under a third rule: the join is taken out and the pair listed for the person.
+    let unsure = async |_: &str, _: &str, _: &str| -> Answer { Ok(same(0.6)) };
+    let r = g
+        .under_rule("a third rule")
+        .join_events(&unsure, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    assert_eq!(
+        (r.judged_again, r.undone, r.unsure.len()),
+        (1, 1, 1),
+        "{r:?}"
+    );
+    assert!(!g.identity(&e[0]).expect("identity").contains(&e[1]));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_pair_judged_before_versions_were_kept_is_judged_again() {
+    let (_t, s) = project("rule-change-before");
+    // The file as it was before versions were kept: every migration but the last.
+    let (owner, steps) = MIGRATIONS;
+    s.migrate((owner, &steps[..steps.len() - 1]))
+        .expect("the older schema");
+    let old = Graph {
+        store: &s,
+        ontology: Ontology::base(),
+        part: None,
+        rule: None,
+    };
+    let e = decided_events(
+        &old,
+        &["depot flood", "flood at the depot", "flooded depot"],
+    );
+    // One join the judging made, known by its reason, and one made another way.
+    old.add_edge(edge(
+        &e[0],
+        "SAME_AS",
+        &e[1],
+        "judged the same event by System One: \"depot flood\" and \"flood at the depot\" (confidence 0.90; 100% of the shorter name's words in common)",
+        vec![ev("d0", 0, "depot flood")],
+    ))
+    .expect("judged join");
+    old.add_edge(edge(
+        &e[1],
+        "SAME_AS",
+        &e[2],
+        "the source calls flood at the depot \"flooded depot\" too",
+        vec![ev("d1", 0, "flood at the depot")],
+    ))
+    .expect("another join");
+    for (a, b) in [(&e[0], &e[1]), (&e[1], &e[2])] {
+        let (x, y) = if a.as_str() <= b.as_str() {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        s.db()
+            .exec(
+                "INSERT INTO graph_identity_judged (a, b, same, confidence, judged_by) VALUES (?, ?, 1, 0.9, 'System One')",
+                &[x.as_str().into(), y.as_str().into()],
+            )
+            .expect("judged");
+    }
+    let g = Graph::new(&s).expect("the graph, with versions kept");
+    assert_eq!(kept(&s, &e[0], &e[1]), Some((None, true)));
+    assert_eq!(kept(&s, &e[1], &e[2]), Some((None, false)));
+    let asked = std::cell::Cell::new(0);
+    let no = async |_: &str, _: &str, _: &str| -> Answer {
+        asked.set(asked.get() + 1);
+        Ok(different(0.9))
+    };
+    let r = g
+        .under_rule(joining_rule(DEFAULT_LINE, "decider:4b", "Answer in JSON."))
+        .join_events(&no, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    assert_eq!((r.judged_again, r.undone, r.made), (1, 1, 0), "{r:?}");
+    assert_eq!(
+        g.identity(&e[1]).expect("identity"),
+        {
+            let mut c = vec![e[1].clone(), e[2].clone()];
+            c.sort();
+            c
+        },
+        "the join the judging did not make stands"
+    );
+    assert_eq!(asked.get(), 1, "only the join the judging made");
+}

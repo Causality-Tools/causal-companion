@@ -189,17 +189,40 @@ pub struct JoinedEvents {
     pub by_chat: usize,
     /// Pairs that could not be judged, each with why; they are asked again next time.
     pub failures: Vec<String>,
+    /// Of those judged, the pairs an older version of the joining rule had judged (S142); of them,
+    /// the joins taken out because the rule no longer makes them, and the joins it newly made.
+    pub judged_again: usize,
+    pub undone: usize,
+    pub made: usize,
 }
+
+/// What the chat model is told when it judges a pair of events System One was unsure of. Part of the
+/// joining rule's version: changing it has every pair judged again (S142).
+pub(crate) const CHAT_JUDGE: &str = "You answer one yes-or-no question about two descriptions, in JSON: `same`, and `confidence` from 0 to 1 that your answer is right.";
 
 impl Joining {
     /// The joining in a sentence.
     pub fn words(&self) -> String {
         match self {
             Joining::Skipped(why) => format!("Same events not joined: {why}."),
-            Joining::Ran(j) => format!(
-                "Same events joined: {} linked and {} left for you to decide, of {} pairs judged; {} decided by System One ({} at {}), {} by the chat model.",
-                j.linked, j.unsure, j.judged, j.by_system_one, j.model, j.host, j.by_chat
-            ),
+            Joining::Ran(j) => {
+                let mut words = format!(
+                    "Same events joined: {} linked and {} left for you to decide, of {} pairs judged; {} decided by System One ({} at {}), {} by the chat model.",
+                    j.linked, j.unsure, j.judged, j.by_system_one, j.model, j.host, j.by_chat
+                );
+                if j.judged_again > 0 {
+                    let s = |n: usize| if n == 1 { "" } else { "s" };
+                    words.push_str(&format!(
+                        " {} pair{} judged again under the new joining rule: {} join{} undone and {} made.",
+                        j.judged_again,
+                        s(j.judged_again),
+                        j.undone,
+                        s(j.undone),
+                        j.made
+                    ));
+                }
+                words
+            }
         }
     }
 }
@@ -1336,44 +1359,45 @@ impl App {
         };
         let schema = serde_json::json!({"type": "object", "required": ["same", "confidence"],
             "properties": {"same": {"type": "boolean"}, "confidence": {"type": "number"}}});
-        let chat_judge = async |q: &str,
-                                a: &str,
-                                b: &str|
-               -> std::result::Result<Judgement, Entry> {
-            let Some((client, model)) = &chat else {
-                return Err(Entry::new(
-                    "app/no-chat-judge",
-                    "No chat model is set up to judge what System One was unsure of.",
-                    "Add a host with a chat model, then map again.",
-                ));
+        let chat_judge =
+            async |q: &str, a: &str, b: &str| -> std::result::Result<Judgement, Entry> {
+                let Some((client, model)) = &chat else {
+                    return Err(Entry::new(
+                        "app/no-chat-judge",
+                        "No chat model is set up to judge what System One was unsure of.",
+                        "Add a host with a chat model, then map again.",
+                    ));
+                };
+                let system = CHAT_JUDGE;
+                let user = format!("{q}\n\nA: {a}\n\nB: {b}");
+                let asked = system.chars().count() + user.chars().count();
+                let req = ChatRequest {
+                    model: model.clone(),
+                    system: Some(system.into()),
+                    messages: vec![ChatMessage::user(user)],
+                    format: None,
+                    think: false,
+                    num_ctx: 8_192,
+                };
+                let answer = client
+                    .chat_json(&req, &schema)
+                    .await
+                    .map_err(|e| e.entry())?;
+                count(
+                    &answer.reply.usage,
+                    asked + answer.reply.text.chars().count(),
+                )?;
+                let v = answer.value;
+                Ok(Judgement {
+                    same: v["same"].as_bool().unwrap_or(false),
+                    confidence: v["confidence"].as_f64().unwrap_or(0.0),
+                })
             };
-            let system = "You answer one yes-or-no question about two descriptions, in JSON: `same`, and `confidence` from 0 to 1 that your answer is right.";
-            let user = format!("{q}\n\nA: {a}\n\nB: {b}");
-            let asked = system.chars().count() + user.chars().count();
-            let req = ChatRequest {
-                model: model.clone(),
-                system: Some(system.into()),
-                messages: vec![ChatMessage::user(user)],
-                format: None,
-                think: false,
-                num_ctx: 8_192,
-            };
-            let answer = client
-                .chat_json(&req, &schema)
-                .await
-                .map_err(|e| e.entry())?;
-            count(
-                &answer.reply.usage,
-                asked + answer.reply.text.chars().count(),
-            )?;
-            let v = answer.value;
-            Ok(Judgement {
-                same: v["same"].as_bool().unwrap_or(false),
-                confidence: v["confidence"].as_f64().unwrap_or(0.0),
-            })
-        };
+        // The rule's version is kept with each pair: when its lines, the System One model or the chat
+        // model's instructions change, every pair is judged again and a join it no longer makes goes.
         let r = Graph::new(store)
             .map_err(graph_error)?
+            .under_rule(cc_graph::joining_rule(DEFAULT_LINE, &s1r.model, CHAT_JUDGE))
             .join_events_mixed(&s1_judge, &chat_judge, DEFAULT_LINE, DEFAULT_PAIR_CAP)
             .await
             .map_err(graph_error)?;
@@ -1386,6 +1410,9 @@ impl App {
             by_system_one: r.by_system_one,
             by_chat: r.by_chat,
             failures: r.failures,
+            judged_again: r.judged_again,
+            undone: r.undone,
+            made: r.made,
         }))
     }
 

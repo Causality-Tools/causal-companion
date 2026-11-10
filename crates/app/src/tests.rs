@@ -1762,6 +1762,130 @@ async fn with_no_system_one_model_joining_is_skipped_and_says_so() {
     );
 }
 
+// ---- S142 a join is judged again when the joining rule changes ----
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_join_an_older_rule_made_is_judged_again_and_the_map_says_what_changed() {
+    use crate::work::CHAT_JUDGE;
+    use cc_graph::{DEFAULT_LINE, DEFAULT_PAIR_CAP, Judgement, joining_rule};
+    let t = TempDir::new("app-join-again").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    // System One now finds the two tellings different.
+    let s1 = system_one_host(
+        "pplx-decider-flash:4b",
+        serde_json::json!({"same": {"type": "noul", "noul": 0.03}}),
+    )
+    .await;
+    app.add_host(&s1.url(), false, |_| {})
+        .await
+        .expect("System One host");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    let asked = || {
+        s1.requests()
+            .into_iter()
+            .filter(|q| q.path == "/v1/systemone")
+            .count()
+    };
+    let yes = async |_: &str, _: &str, _: &str| -> std::result::Result<Judgement, Entry> {
+        Ok(Judgement {
+            same: true,
+            confidence: 0.95,
+        })
+    };
+
+    // An earlier map joined them, under a rule whose System One was another model.
+    let p = app.person().create_project("Demo").expect("made");
+    two_tellings(&app, &p.id);
+    let store = app.open_project(&p.id).expect("open");
+    let joined_before = Graph::new(&store)
+        .expect("graph")
+        .under_rule(joining_rule(
+            DEFAULT_LINE,
+            "an-older-decider:1b",
+            CHAT_JUDGE,
+        ))
+        .join_events(&yes, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("joined");
+    assert_eq!(joined_before.linked.len(), 1);
+    let first = joined_before.linked[0].from.clone();
+    let both = |store: &cc_store::ProjectStore| {
+        Graph::new(store)
+            .expect("graph")
+            .identity(&first)
+            .expect("identity")
+            .len()
+    };
+    assert_eq!(both(&store), 2);
+    let joined = app
+        .join_events(&store, &p.id, &routes, &|_, _| Ok(()))
+        .await
+        .expect("joined");
+    let Joining::Ran(j) = &joined else {
+        panic!("a System One model is there: {joined:?}");
+    };
+    assert_eq!((j.judged, j.judged_again, j.undone, j.made), (1, 1, 1, 0));
+    assert_eq!(
+        both(&store),
+        1,
+        "the join the rule no longer makes is undone"
+    );
+    assert!(
+        joined.words().ends_with(
+            " 0 by the chat model. 1 pair judged again under the new joining rule: 1 join undone and 0 made."
+        ),
+        "{}",
+        joined.words()
+    );
+    // The same rule again asks nothing, and says nothing of judging again.
+    let before = asked();
+    let again = app
+        .join_events(&store, &p.id, &routes, &|_, _| Ok(()))
+        .await
+        .expect("again");
+    assert_eq!(asked(), before);
+    assert!(
+        again.words().ends_with(" 0 by the chat model."),
+        "{}",
+        again.words()
+    );
+
+    // A map joined under this very rule (its lines, this System One model, the chat model's
+    // instructions) is left as it is: nothing is asked.
+    let q = app.person().create_project("Other").expect("made");
+    two_tellings(&app, &q.id);
+    let store = app.open_project(&q.id).expect("open");
+    Graph::new(&store)
+        .expect("graph")
+        .under_rule(joining_rule(
+            DEFAULT_LINE,
+            "pplx-decider-flash:4b",
+            CHAT_JUDGE,
+        ))
+        .join_events(&yes, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("joined");
+    let same_rule = app
+        .join_events(&store, &q.id, &routes, &|_, _| Ok(()))
+        .await
+        .expect("joined");
+    assert_eq!(asked(), before);
+    assert!(
+        matches!(&same_rule, Joining::Ran(j) if (j.judged, j.judged_again) == (0, 0)),
+        "{same_rule:?}"
+    );
+    assert_eq!(both(&store), 2);
+}
+
 // ---- Approvals: an asking tool runs only with the person's signed yes, once ----
 
 #[tokio::test(flavor = "current_thread")]

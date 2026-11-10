@@ -2,8 +2,10 @@
 //! shared neighbours such as the same decider or cause), each put to a yes-or-no judge the caller passes
 //! in — a local System One decision model first (ADR 0054), or a chat model. Above the confidence line
 //! the pair is joined by `SAME_AS` with both sources as evidence; below it the pair is listed as unsure
-//! for the person. Every judgement is remembered, so a second pass asks nothing again, and an undone
-//! link is never made again. Never across kinds: only events are paired.
+//! for the person. Every judgement is remembered with the version of the rule that made it, so a
+//! second pass under the same rule asks nothing again, and an undone link is never made again. Under
+//! another version every pair is judged again, and a join the judging made that the new rule no longer
+//! makes is taken out (S142). Never across kinds: only events are paired.
 
 use crate::identity::{canonical_in, class_in, undone_reason};
 use crate::{
@@ -11,6 +13,8 @@ use crate::{
     normalise,
 };
 use cc_catalogue::Entry;
+use cc_store::{Tx, Val};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The question each pair is put, worded for a System One yes-or-no (`noul`) and readable by a chat
@@ -26,6 +30,23 @@ pub const DEFAULT_LINE: f64 = 0.8;
 /// At or above this, System One's "different" stands and the chat model is not asked (S138, an
 /// `assumption`, not yet calibrated on pplx-decider-flash).
 pub const DIFFERENT_LINE: f64 = 0.6;
+
+/// The version of the joining rule, in words kept with each pair it judges (S142): the confidence a
+/// "same" needs, the line System One's "different" stands at, the System One model, and digests of
+/// the question and of the chat model's instructions. A change to any of them is another version.
+pub fn joining_rule(line: f64, system_one: &str, chat_instructions: &str) -> String {
+    let digest = |text: &str| {
+        let mut d = hex::encode(Sha256::digest(text.as_bytes()));
+        d.truncate(12);
+        d
+    };
+    format!(
+        "same at {line}, different at {DIFFERENT_LINE}, System One {system_one}, question {}, chat instructions {}",
+        digest(EVENT_QUESTION),
+        digest(chat_instructions)
+    )
+}
+
 /// The most pairs one pass puts to the judge.
 pub const DEFAULT_PAIR_CAP: usize = 30;
 /// The most pairs one run judges, over all its passes: passes go on until no unjudged candidate is
@@ -80,6 +101,9 @@ pub struct EventPair {
     /// Why the pair was put forward, in plain words.
     pub signals: String,
     pub score: f64,
+    /// The two were joined by a judgement under another version of the rule, and are judged again
+    /// (S142): each summary is of its own side of that join.
+    pub joined: bool,
 }
 
 /// A pair the judge was not sure enough about, listed for the person to decide.
@@ -108,6 +132,11 @@ pub struct EventIdentityReport {
     pub by_chat: usize,
     /// The run stopped at [`MAX_JUDGED_PER_RUN`] with candidates still waiting.
     pub stopped_at_cap: bool,
+    /// Of those judged, the pairs judged before under another version of the rule (S142); of them, the
+    /// joins taken out because the rule in force no longer makes them, and the joins it newly made.
+    pub judged_again: usize,
+    pub undone: usize,
+    pub made: usize,
 }
 
 const STOP: &[&str] = &[
@@ -192,19 +221,120 @@ struct EventInfo {
     summary: String,
 }
 
+/// How alike two events look by rule: what candidates are ranked by, and why in plain words.
+struct Likeness {
+    overlap: f64,
+    shared: usize,
+    score: f64,
+    signals: String,
+}
+
+fn likeness(a: &EventInfo, b: &EventInfo) -> Likeness {
+    let overlap = name_overlap(&a.words, &b.words);
+    let shared = a.neighbours.intersection(&b.neighbours).count();
+    let close = match (
+        a.node.occurred_at.as_deref().and_then(day),
+        b.node.occurred_at.as_deref().and_then(day),
+    ) {
+        (Some(x), Some(y)) => (x - y).abs() <= 7,
+        _ => false,
+    };
+    let mut signals = Vec::new();
+    if overlap > 0.0 {
+        signals.push(format!(
+            "{:.0}% of the shorter name's words in common",
+            overlap * 100.0
+        ));
+    }
+    if shared > 0 {
+        signals.push(format!("{shared} linked thing(s) in common"));
+    }
+    if close {
+        signals.push("dates within a week".to_string());
+    }
+    Likeness {
+        overlap,
+        shared,
+        score: overlap + 0.5 * shared.min(2) as f64 + if close { 0.3 } else { 0.0 },
+        signals: signals.join(", "),
+    }
+}
+
+/// What is joined to `id` through `SAME_AS` once the link between `a` and `b` is set aside: its side
+/// of that join, in id order.
+fn side_in(tx: &Tx<'_>, id: &NodeId, a: &NodeId, b: &NodeId) -> Result<Vec<NodeId>> {
+    Ok(tx
+        .rows(
+            "WITH RECURSIVE ident(id) AS (
+                 SELECT ?1
+                 UNION
+                 SELECT CASE WHEN e.from_id = ident.id THEN e.to_id ELSE e.from_id END
+                 FROM graph_edge e JOIN ident ON e.from_id = ident.id OR e.to_id = ident.id
+                 WHERE e.type = 'SAME_AS'
+                   AND NOT ((e.from_id = ?2 AND e.to_id = ?3) OR (e.from_id = ?3 AND e.to_id = ?2))
+             )
+             SELECT id FROM ident ORDER BY id",
+            &[id.as_str().into(), a.as_str().into(), b.as_str().into()],
+        )?
+        .iter()
+        .map(|r| r.text(0).map(NodeId::from_stored))
+        .collect::<std::result::Result<_, _>>()?)
+}
+
+/// Keeps a pair's judgement with the version of the rule that made it, and whether it holds the
+/// pair's `SAME_AS` link.
+fn record(
+    tx: &Tx<'_>,
+    p: &EventPair,
+    j: Judgement,
+    by: &DecidedBy,
+    rule: &str,
+    joined: bool,
+) -> Result<()> {
+    let (x, y) = ordered(&p.a, &p.b);
+    tx.exec(
+        "INSERT INTO graph_identity_judged (a, b, same, confidence, judged_by, rule, joined)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (a, b) DO UPDATE SET same = excluded.same, confidence = excluded.confidence,
+             judged_by = excluded.judged_by, rule = excluded.rule, joined = excluded.joined,
+             judged_at = datetime('now')",
+        &[
+            x.into(),
+            y.into(),
+            j.same.into(),
+            j.confidence.into(),
+            by.words().into(),
+            rule.into(),
+            joined.into(),
+        ],
+    )?;
+    Ok(())
+}
+
 impl Graph<'_> {
-    /// Pairs of events that may be one, best first, at most `cap`: not already joined, not undone,
-    /// not judged before.
+    /// The version of the joining rule this graph judges under; unnamed when none was given.
+    fn rule(&self) -> &str {
+        self.rule.as_deref().unwrap_or_default()
+    }
+
+    /// Pairs of events to put to the judge, at most `cap`. First the pairs a judgement joined under
+    /// another version of the rule, each side as it stands without that join (S142). Then the pairs
+    /// that may be one, best first: not already joined, not undone by the person, and not judged
+    /// under this version of the rule.
     pub fn event_pairs(&self, cap: usize) -> Result<Vec<EventPair>> {
+        let mut pairs = self.joins_to_judge_again()?;
         let events = self.event_infos()?;
         let judged: BTreeSet<(String, String)> = self
             .store
             .db()
-            .rows("SELECT a, b FROM graph_identity_judged", &[])?
+            .rows(
+                "SELECT a, b FROM graph_identity_judged WHERE rule = ?",
+                &[self.rule().into()],
+            )?
             .iter()
             .map(|r| Ok((r.text(0)?.to_string(), r.text(1)?.to_string())))
             .collect::<Result<_>>()?;
-        let mut pairs = Vec::new();
+        let mut candidates = Vec::new();
         for (i, a) in events.iter().enumerate() {
             for b in &events[i + 1..] {
                 let key = ordered(&a.node.id, &b.node.id);
@@ -218,53 +348,82 @@ impl Graph<'_> {
                 if undone {
                     continue;
                 }
-                let overlap = name_overlap(&a.words, &b.words);
-                let shared = a.neighbours.intersection(&b.neighbours).count();
-                let close = match (
-                    a.node.occurred_at.as_deref().and_then(day),
-                    b.node.occurred_at.as_deref().and_then(day),
-                ) {
-                    (Some(x), Some(y)) => (x - y).abs() <= 7,
-                    _ => false,
-                };
-                if overlap == 0.0 && shared == 0 {
+                let like = likeness(a, b);
+                if (like.overlap == 0.0 && like.shared == 0) || like.score < 0.5 {
                     continue;
                 }
-                let score = overlap + 0.5 * shared.min(2) as f64 + if close { 0.3 } else { 0.0 };
-                if score < 0.5 {
-                    continue;
-                }
-                let mut signals = Vec::new();
-                if overlap > 0.0 {
-                    signals.push(format!(
-                        "{:.0}% of the shorter name's words in common",
-                        overlap * 100.0
-                    ));
-                }
-                if shared > 0 {
-                    signals.push(format!("{shared} linked thing(s) in common"));
-                }
-                if close {
-                    signals.push("dates within a week".to_string());
-                }
-                pairs.push(EventPair {
+                candidates.push(EventPair {
                     a: a.node.id.clone(),
                     b: b.node.id.clone(),
                     a_summary: a.summary.clone(),
                     b_summary: b.summary.clone(),
-                    signals: signals.join(", "),
-                    score,
+                    signals: like.signals,
+                    score: like.score,
+                    joined: false,
                 });
             }
         }
-        pairs.sort_by(|x, y| {
+        candidates.sort_by(|x, y| {
             y.score
                 .total_cmp(&x.score)
                 .then_with(|| x.a.cmp(&y.a))
                 .then_with(|| x.b.cmp(&y.b))
         });
+        pairs.extend(candidates);
         pairs.truncate(cap);
         Ok(pairs)
+    }
+
+    /// The joins a judgement made under another version of the rule, or before versions were kept,
+    /// whose link still stands: each to be judged again, with what stands on either side of it. A link
+    /// the judging did not write (a rule's, or one made by hand) is never among them.
+    fn joins_to_judge_again(&self) -> Result<Vec<EventPair>> {
+        let rows = self.store.db().rows(
+            "SELECT j.a, j.b FROM graph_identity_judged j
+             WHERE j.joined = 1 AND (j.rule IS NULL OR j.rule <> ?1)
+               AND EXISTS (SELECT 1 FROM graph_edge e WHERE e.type = 'SAME_AS'
+                   AND ((e.from_id = j.a AND e.to_id = j.b) OR (e.from_id = j.b AND e.to_id = j.a)))
+             ORDER BY j.a, j.b",
+            &[self.rule().into()],
+        )?;
+        let mut out = Vec::new();
+        for r in &rows {
+            let (a, b) = (
+                NodeId::from_stored(r.text(0)?),
+                NodeId::from_stored(r.text(1)?),
+            );
+            let sides = self.store.db().tx(|tx| -> Result<_> {
+                let (sa, sb) = (side_in(tx, &a, &a, &b)?, side_in(tx, &b, &a, &b)?);
+                // One through other links too: taking this one out would part nothing.
+                if sa.contains(&b) {
+                    return Ok(None);
+                }
+                let (ca, cb) = (canonical_in(tx, &sa)?, canonical_in(tx, &sb)?);
+                Ok(Some((sa, ca, sb, cb)))
+            })?;
+            let Some((sa, ca, sb, cb)) = sides else {
+                continue;
+            };
+            let (Some(na), Some(nb)) = (self.node(&ca)?, self.node(&cb)?) else {
+                continue;
+            };
+            let (ia, ib) = (self.event_info(na, &sa)?, self.event_info(nb, &sb)?);
+            let like = likeness(&ia, &ib);
+            out.push(EventPair {
+                a,
+                b,
+                a_summary: ia.summary,
+                b_summary: ib.summary,
+                signals: if like.signals.is_empty() {
+                    "nothing in common by rule".to_string()
+                } else {
+                    like.signals
+                },
+                score: like.score,
+                joined: true,
+            });
+        }
+        Ok(out)
     }
 
     /// Puts each candidate pair to `judge` and joins those judged the same above `line`, pass after
@@ -355,9 +514,11 @@ impl Graph<'_> {
         line: f64,
         report: &mut EventIdentityReport,
     ) -> Result<()> {
-        let skip = self.store.db().tx(|tx| -> Result<bool> {
-            Ok(class_in(tx, &p.a)?.contains(&p.b) || rejoins_undone(tx, &p.a, &p.b)?)
-        })?;
+        let skip =
+            self.store.db().tx(|tx| -> Result<bool> {
+                Ok(!p.joined
+                    && (class_in(tx, &p.a)?.contains(&p.b) || rejoins_undone(tx, &p.a, &p.b)?))
+            })?;
         if skip {
             return Ok(());
         }
@@ -376,38 +537,30 @@ impl Graph<'_> {
             DecidedBy::ChatModel { .. } => report.by_chat += 1,
             DecidedBy::Judge => {}
         }
+        let rule = self.rule();
+        // A pair is put forward only when it has no judgement under this version of the rule, so one
+        // it already has was made under another.
         let (x, y) = ordered(&p.a, &p.b);
-        self.store.db().exec(
-            "INSERT INTO graph_identity_judged (a, b, same, confidence, judged_by) VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT (a, b) DO UPDATE SET same = excluded.same, confidence = excluded.confidence,
-                 judged_by = excluded.judged_by, judged_at = datetime('now')",
-            &[
-                x.into(),
-                y.into(),
-                j.same.into(),
-                j.confidence.into(),
-                by.words().into(),
-            ],
-        )?;
+        let again = !self
+            .store
+            .db()
+            .rows(
+                "SELECT 1 FROM graph_identity_judged WHERE a = ? AND b = ?",
+                &[x.into(), y.into()],
+            )?
+            .is_empty();
+        if again {
+            report.judged_again += 1;
+        }
+        let keep = |joined: bool| -> Result<()> {
+            self.store.db().tx(|tx| record(tx, p, j, &by, rule, joined))
+        };
         let unsure = || UnsurePair {
             a: p.a.clone(),
             b: p.b.clone(),
             same: j.same,
             confidence: j.confidence,
         };
-        if j.confidence < line {
-            report.unsure.push(unsure());
-            return Ok(());
-        }
-        if !j.same {
-            return Ok(());
-        }
-        let mut evidence = self.quotes_for(&p.a)?;
-        evidence.extend(self.quotes_for(&p.b)?);
-        if evidence.is_empty() {
-            report.unsure.push(unsure());
-            return Ok(());
-        }
         let (na, nb) = (
             self.node(&p.a)?.map(|n| n.name).unwrap_or_default(),
             self.node(&p.b)?.map(|n| n.name).unwrap_or_default(),
@@ -418,6 +571,51 @@ impl Graph<'_> {
             j.confidence,
             p.signals
         );
+        let same = j.same && j.confidence >= line;
+        if p.joined {
+            // Joined under another version of the rule: the join stands only if this one makes it too.
+            let ends: [Val; 2] = [p.a.as_str().into(), p.b.as_str().into()];
+            self.store.db().tx(|tx| -> Result<()> {
+                if same {
+                    tx.exec(
+                        "UPDATE graph_edge SET reason = ?3 WHERE type = 'SAME_AS'
+                         AND ((from_id = ?1 AND to_id = ?2) OR (from_id = ?2 AND to_id = ?1))",
+                        &[ends[0].clone(), ends[1].clone(), reason.as_str().into()],
+                    )?;
+                } else {
+                    // Taken out, not undone by the person: nothing keeps a later rule from joining it.
+                    tx.exec(
+                        "DELETE FROM graph_edge WHERE type = 'SAME_AS'
+                         AND ((from_id = ?1 AND to_id = ?2) OR (from_id = ?2 AND to_id = ?1))",
+                        &ends,
+                    )?;
+                }
+                record(tx, p, j, &by, rule, same)
+            })?;
+            if !same {
+                report.undone += 1;
+                if j.confidence < line {
+                    report.unsure.push(unsure());
+                }
+            }
+            return Ok(());
+        }
+        if j.confidence < line {
+            keep(false)?;
+            report.unsure.push(unsure());
+            return Ok(());
+        }
+        if !j.same {
+            return keep(false);
+        }
+        let mut evidence = self.quotes_for(&p.a)?;
+        evidence.extend(self.quotes_for(&p.b)?);
+        if evidence.is_empty() {
+            keep(false)?;
+            report.unsure.push(unsure());
+            return Ok(());
+        }
+        keep(true)?;
         self.add_edge(NewEdge {
             from: p.a.clone(),
             kind: "SAME_AS".into(),
@@ -426,6 +624,9 @@ impl Graph<'_> {
             deterministic: false,
             evidence,
         })?;
+        if again {
+            report.made += 1;
+        }
         report.linked.push(SameAs {
             from: p.a.clone(),
             to: p.b.clone(),
@@ -479,49 +680,59 @@ impl Graph<'_> {
             if canon != node.id || !seen.insert(canon.clone()) {
                 continue;
             }
-            let walk = self.neighbourhood(&node.id, &[], 12)?;
-            let mut neighbours = BTreeSet::new();
-            let mut links: BTreeMap<String, Vec<String>> = BTreeMap::new();
-            for nb in &walk.items {
-                let c = self
-                    .store
-                    .db()
-                    .tx(|tx| canonical_in(tx, &class_in(tx, &nb.node.id)?))?;
-                neighbours.insert(c);
-                let label = match (nb.direction, nb.edge.kind.as_str()) {
-                    (crate::Direction::In, "DECIDED") => "decided by",
-                    (crate::Direction::In, "CAUSED" | "CONTRIBUTED_TO") => "caused by",
-                    (crate::Direction::Out, "CAUSED" | "CONTRIBUTED_TO") => "led to",
-                    _ => "linked to",
-                };
-                links
-                    .entry(label.to_string())
-                    .or_default()
-                    .push(nb.node.name.clone());
-            }
-            let quote = self
-                .evidence(&EvidenceOf::Node(node.id.clone()))?
-                .into_iter()
-                .next()
-                .map(|e| format!(" Source says: \"{}\".", e.snippet))
-                .unwrap_or_default();
-            let date = match (&node.occurred_at, node.date_inferred) {
-                (Some(d), false) => format!(" Date: {d}."),
-                (Some(d), true) => format!(" Date: {d} (the document's date)."),
-                (None, _) => String::new(),
-            };
-            let links = links
-                .iter()
-                .map(|(k, v)| format!(" {k}: {}.", v.join("; ")))
-                .collect::<String>();
-            let summary = format!("\"{}\".{date}{links}{quote}", node.name);
-            out.push(EventInfo {
-                words: tokens(&node.name),
-                node,
-                neighbours,
-                summary,
-            });
+            let class = self.identity(&node.id)?;
+            out.push(self.event_info(node, &class)?);
         }
         Ok(out)
+    }
+
+    /// What a judge reads of an event that stands for `members`: its words, what its members are
+    /// linked to, and its summary.
+    fn event_info(&self, node: Node, members: &[NodeId]) -> Result<EventInfo> {
+        let walk = self
+            .store
+            .db()
+            .tx(|tx| crate::touching(tx, members, &[], 12))?;
+        let mut neighbours = BTreeSet::new();
+        let mut links: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for nb in &walk.items {
+            let c = self
+                .store
+                .db()
+                .tx(|tx| canonical_in(tx, &class_in(tx, &nb.node.id)?))?;
+            neighbours.insert(c);
+            let label = match (nb.direction, nb.edge.kind.as_str()) {
+                (crate::Direction::In, "DECIDED") => "decided by",
+                (crate::Direction::In, "CAUSED" | "CONTRIBUTED_TO") => "caused by",
+                (crate::Direction::Out, "CAUSED" | "CONTRIBUTED_TO") => "led to",
+                _ => "linked to",
+            };
+            links
+                .entry(label.to_string())
+                .or_default()
+                .push(nb.node.name.clone());
+        }
+        let quote = self
+            .evidence(&EvidenceOf::Node(node.id.clone()))?
+            .into_iter()
+            .next()
+            .map(|e| format!(" Source says: \"{}\".", e.snippet))
+            .unwrap_or_default();
+        let date = match (&node.occurred_at, node.date_inferred) {
+            (Some(d), false) => format!(" Date: {d}."),
+            (Some(d), true) => format!(" Date: {d} (the document's date)."),
+            (None, _) => String::new(),
+        };
+        let links = links
+            .iter()
+            .map(|(k, v)| format!(" {k}: {}.", v.join("; ")))
+            .collect::<String>();
+        let summary = format!("\"{}\".{date}{links}{quote}", node.name);
+        Ok(EventInfo {
+            words: tokens(&node.name),
+            node,
+            neighbours,
+            summary,
+        })
     }
 }

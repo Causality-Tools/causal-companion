@@ -22,7 +22,7 @@ mod work;
 
 pub use events::{
     DEFAULT_LINE, DEFAULT_PAIR_CAP, DIFFERENT_LINE, DecidedBy, EVENT_QUESTION, EventIdentityReport,
-    EventPair, Judgement, MAX_JUDGED_PER_RUN, UnsurePair,
+    EventPair, Judgement, MAX_JUDGED_PER_RUN, UnsurePair, joining_rule,
 };
 pub use identity::{IdentityReport, SameAs, Unsure, is_web_address};
 pub use ontology::{BASE_EDGES, BASE_TYPES, Ontology, OverlayError};
@@ -124,8 +124,60 @@ pub const MIGRATIONS: Migrations = (
             PRIMARY KEY (kind, item, evidence_id, part)
         );
         CREATE INDEX graph_link_part_doc ON graph_link_part (doc_id);",
+        // The version of the joining rule that judged each pair of events, and whether that judgement
+        // wrote the pair's SAME_AS link (S142). A pair judged before versions were kept has none, so the
+        // first rule named judges it again; its link is known as the judging's by its reason.
+        "ALTER TABLE graph_identity_judged ADD COLUMN rule TEXT;
+        ALTER TABLE graph_identity_judged ADD COLUMN joined INTEGER NOT NULL DEFAULT 0
+            CHECK (joined IN (0, 1));
+        UPDATE graph_identity_judged SET joined = 1 WHERE EXISTS (
+            SELECT 1 FROM graph_edge e WHERE e.type = 'SAME_AS'
+              AND ((e.from_id = a AND e.to_id = b) OR (e.from_id = b AND e.to_id = a))
+              AND e.reason LIKE 'judged the same event by %');",
     ],
 );
+
+/// What touches any of `members`, out and in, optionally only by the given edge types. `SAME_AS` links
+/// are not listed: for a whole identity they all lie inside it, and for a part of one (S142) they are
+/// what joins it to the rest.
+pub(crate) fn touching(
+    tx: &Tx<'_>,
+    members: &[NodeId],
+    edge_types: &[&str],
+    budget: usize,
+) -> Result<Walked<Neighbour>> {
+    let rows = tx.rows(
+        &format!(
+            "SELECT {EDGE_COLS}, {NODE_COLS}, 0 FROM graph_edge e JOIN graph_node n ON n.id = e.to_id
+             WHERE e.from_id IN (SELECT value FROM json_each(?1))
+             UNION ALL
+             SELECT {EDGE_COLS}, {NODE_COLS}, 1 FROM graph_edge e JOIN graph_node n ON n.id = e.from_id
+             WHERE e.to_id IN (SELECT value FROM json_each(?1))
+             ORDER BY 2, 7"
+        ),
+        &[identity::class_json(members)],
+    )?;
+    let wanted: Vec<&Row> = rows
+        .iter()
+        .filter(|r| !r.text(1).is_ok_and(|t| t == "SAME_AS"))
+        .filter(|r| edge_types.is_empty() || r.text(1).is_ok_and(|t| edge_types.contains(&t)))
+        .collect();
+    budgeted(
+        wanted.len(),
+        budget,
+        wanted.into_iter().map(|r| {
+            Ok(Neighbour {
+                direction: if r.int(13)? == 0 {
+                    Direction::Out
+                } else {
+                    Direction::In
+                },
+                edge: edge_from(r, 0)?,
+                node: node_from_at(r, 6)?,
+            })
+        }),
+    )
+}
 
 /// Why the graph refused a write or could not walk.
 #[derive(Debug, thiserror::Error)]
@@ -521,6 +573,8 @@ pub struct Graph<'s> {
     ontology: Ontology,
     /// The extraction part what is added comes from, recorded with each link to evidence (S137).
     part: Option<String>,
+    /// The version of the rule that joins the same events, kept with each pair it judges (S142).
+    rule: Option<String>,
 }
 
 /// What retracting a document's stale readings took back (S137).
@@ -559,6 +613,7 @@ impl<'s> Graph<'s> {
             store,
             ontology,
             part: None,
+            rule: None,
         })
     }
 
@@ -568,6 +623,19 @@ impl<'s> Graph<'s> {
             store: self.store,
             ontology: self.ontology.clone(),
             part: Some(part.into()),
+            rule: self.rule.clone(),
+        }
+    }
+
+    /// The same graph, joining the same events under `rule`: the version of the joining rule in force
+    /// (see [`joining_rule`]), kept with every pair it judges. A pair judged under another version, or
+    /// before versions were kept, is judged again (S142).
+    pub fn under_rule(&self, rule: impl Into<String>) -> Graph<'s> {
+        Graph {
+            store: self.store,
+            ontology: self.ontology.clone(),
+            part: self.part.clone(),
+            rule: Some(rule.into()),
         }
     }
 
@@ -1102,47 +1170,16 @@ impl<'s> Graph<'s> {
     ) -> Result<Walked<Neighbour>> {
         self.store.db().tx(|tx| {
             if tx
-                .rows("SELECT 1 FROM graph_node WHERE id = ?", &[id.as_str().into()])?
+                .rows(
+                    "SELECT 1 FROM graph_node WHERE id = ?",
+                    &[id.as_str().into()],
+                )?
                 .is_empty()
             {
                 return Err(GraphError::NoSuchNode(id.to_string()));
             }
             let class = identity::class_in(tx, id)?;
-            let rows = tx.rows(
-                &format!(
-                    "SELECT {EDGE_COLS}, {NODE_COLS}, 0 FROM graph_edge e JOIN graph_node n ON n.id = e.to_id
-                     WHERE e.from_id IN (SELECT value FROM json_each(?1))
-                     UNION ALL
-                     SELECT {EDGE_COLS}, {NODE_COLS}, 1 FROM graph_edge e JOIN graph_node n ON n.id = e.from_id
-                     WHERE e.to_id IN (SELECT value FROM json_each(?1))
-                     ORDER BY 2, 7"
-                ),
-                &[identity::class_json(&class)],
-            )?;
-            let inside = |r: &&Row| {
-                r.text(1).is_ok_and(|t| t == "SAME_AS")
-                    && r.text(0).is_ok_and(|f| class.iter().any(|c| c.as_str() == f))
-                    && r.text(2).is_ok_and(|t| class.iter().any(|c| c.as_str() == t))
-            };
-            let wanted: Vec<&Row> = rows
-                .iter()
-                .filter(|r| !inside(r))
-                .filter(|r| {
-                    edge_types.is_empty()
-                        || r.text(1).is_ok_and(|t| edge_types.contains(&t))
-                })
-                .collect();
-            budgeted(
-                wanted.len(),
-                budget,
-                wanted.into_iter().map(|r| {
-                    Ok(Neighbour {
-                        direction: if r.int(13)? == 0 { Direction::Out } else { Direction::In },
-                        edge: edge_from(r, 0)?,
-                        node: node_from_at(r, 6)?,
-                    })
-                }),
-            )
+            touching(tx, &class, edge_types, budget)
         })
     }
 
