@@ -4204,4 +4204,41 @@ async fn the_harness_settings_show_every_gate_and_a_project_tightens_only() {
         .await
         .expect("cleared");
     assert!(!by(&cleared, "wins").own);
+
+    // With the person's own value at a gate's edge, a project is still offered all that is tighter:
+    // fewer times the budget and fewer days down from the most, and more wins never past the most.
+    for (key, most) in [
+        ("archive_days", "3650"),
+        ("stale_days", "3649"),
+        ("improve_budget", "10"),
+        ("wins", "50"),
+    ] {
+        set_harness_setting(&core, None, key.into(), Some(most.into()))
+            .await
+            .expect("set");
+    }
+    let edge = harness_settings(&core, Some(p.id.clone()))
+        .await
+        .expect("settings");
+    let range = |key: &str| {
+        let s = by(&edge, key);
+        (s.min, s.max)
+    };
+    assert_eq!(range("improve_budget"), (Some(1), Some(10)));
+    assert_eq!(range("stale_days"), (Some(1), Some(3649)));
+    assert_eq!(range("archive_days"), (Some(2), Some(3650)));
+    assert_eq!(range("wins"), (Some(50), Some(50)));
+    let fewer = set_harness_setting(
+        &core,
+        Some(p.id.clone()),
+        "improve_budget".into(),
+        Some("2".into()),
+    )
+    .await
+    .expect("tightened");
+    let budget = by(&fewer, "improve_budget");
+    assert_eq!(
+        (budget.value.as_str(), budget.own, budget.min, budget.max),
+        ("2", true, Some(1), Some(10))
+    );
 }

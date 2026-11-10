@@ -263,8 +263,11 @@ fn pinned_core(app: &App, project: &ProjectEntry) -> (cc_core::Tree, String, Str
 
 /// S105, criterion 2: no setting can change the pinned core. Each gate is set to every value it
 /// takes, by the person and then by a project where it tightens, and after each the citation contract
-/// and the other pinned prompts a run assembles, the verifier's verdict and the approval rules are
-/// what they were. No key names anything of the core, so nothing of it can be set.
+/// and the other pinned prompts a run assembles are what they were: that is what a setting could
+/// have moved. The verifier and the approval rules are functions of what they are handed alone, and
+/// their crates reach neither the settings nor any store, which is checked here; their verdict and
+/// classes are pinned beside, and a run under every changed setting is the test after this one. No
+/// key names anything of the core, so nothing of it can be set.
 #[test]
 fn no_setting_changes_the_citation_contract_the_verifier_or_the_approval_rules() {
     let t = TempDir::new("app-settings-core").expect("temp");
@@ -285,6 +288,19 @@ fn no_setting_changes_the_citation_contract_the_verifier_or_the_approval_rules()
         before.2,
         "A: asks false, dialog false, allowlist true; B: asks true, dialog false, allowlist true; C: asks true, dialog true, allowlist false"
     );
+    // The verifier's crate and the approval rules' take nothing from the crate that keeps the
+    // settings or from a store: no setting can be read where a claim is checked or a call classed.
+    for manifest in [
+        include_str!("../../../core/Cargo.toml"),
+        include_str!("../../../approvals/Cargo.toml"),
+    ] {
+        assert!(
+            ["cc-learning", "cc-store"]
+                .iter()
+                .all(|c| !manifest.contains(c)),
+            "{manifest}"
+        );
+    }
 
     let (mut set, mut tightened) = (0, 0);
     for gate in Gate::ALL {
@@ -575,6 +591,29 @@ async fn a_changed_setting_applies_from_the_next_run_and_is_recorded_in_the_ledg
             .iter()
             .all(|c| c.id.len() == 64 && c.action == Action::Set)
     );
+
+    // An eval's arm is asked as the arm says, whatever the setting: with lessons off in it, its run
+    // reads none and its review asks nothing, so it is never steered by what its other arm wrote;
+    // with lessons on in it, its run reads them.
+    assert!(!app.is_arm());
+    app.set_levers(Levers::default());
+    assert!(app.is_arm() && app.twin().expect("twin").is_arm());
+    assert!(!app.writes_lessons(&entry).expect("read"));
+    let (answer, sent) = asked(&stub, &app, &entry, &routes).await;
+    assert!(sent.iter().all(|c| !c.contains(LESSONS)), "{sent:#?}");
+    assert_eq!(
+        app.review(&entry, &answer, &routes, &cc_host::Cancel::new())
+            .await
+            .expect("reviewed"),
+        Reviewed::Off
+    );
+    app.set_levers(Levers {
+        lessons: true,
+        ..Levers::default()
+    });
+    assert!(app.writes_lessons(&entry).expect("read"));
+    let (_, sent) = asked(&stub, &app, &entry, &routes).await;
+    assert!(sent[0].contains(OWN), "{}", sent[0]);
 }
 
 /// S105: the count keeps the person's rule and promotes only while promotion is automatic; a project
@@ -758,7 +797,7 @@ fn the_improve_budget_and_system_ones_shadow_follow_the_settings() {
     };
     let defaults = HarnessSettings::default();
     assert_eq!(
-        levers_under(acting, &defaults),
+        levers_under(acting, &defaults, false),
         acting,
         "calibrated, each acts"
     );
@@ -766,7 +805,7 @@ fn the_improve_budget_and_system_ones_shadow_follow_the_settings() {
         .with(Gate::Routing, "shadow")
         .and_then(|s| s.with(Gate::Triage, "shadow"))
         .expect("shadow only");
-    let held = levers_under(acting, &shadowed);
+    let held = levers_under(acting, &shadowed, false);
     assert_eq!(held.route, cc_core::RouteMode::Shadow);
     assert_eq!(held.triage, cc_core::TriageMode::Shadow);
     // One switched off by an eval stays off, and one in shadow stays there.
@@ -775,25 +814,76 @@ fn the_improve_budget_and_system_ones_shadow_follow_the_settings() {
         triage: cc_core::TriageMode::Off,
         ..Levers::default()
     };
-    assert_eq!(levers_under(off, &shadowed), off);
+    assert_eq!(levers_under(off, &shadowed, true), off);
     assert_eq!(
-        levers_under(Levers::default(), &shadowed),
+        levers_under(Levers::default(), &shadowed, false),
         Levers::default()
     );
-    // Lesson writing: the setting, or the eval's own switch.
-    let on = defaults.with(Gate::Lessons, "on").expect("on");
-    assert!(levers_under(Levers::default(), &on).lessons);
-    assert!(
-        levers_under(
-            Levers {
-                lessons: true,
-                ..Levers::default()
-            },
-            &defaults
-        )
-        .lessons
+    // An eval's arm is held to shadow like any other run.
+    assert_eq!(
+        levers_under(acting, &shadowed, true).route,
+        cc_core::RouteMode::Shadow
     );
-    assert!(!levers_under(Levers::default(), &defaults).lessons);
+    // Lesson writing: the setting for the person's questions, and for an eval's arm its own
+    // switch alone, on or off.
+    let on = defaults.with(Gate::Lessons, "on").expect("on");
+    let learning = Levers {
+        lessons: true,
+        ..Levers::default()
+    };
+    assert!(levers_under(Levers::default(), &on, false).lessons);
+    assert!(!levers_under(Levers::default(), &defaults, false).lessons);
+    assert!(levers_under(learning, &defaults, false).lessons);
+    assert!(levers_under(learning, &defaults, true).lessons);
+    assert!(levers_under(learning, &on, true).lessons);
+    assert!(
+        !levers_under(Levers::default(), &on, true).lessons,
+        "an arm without lessons reads none, whatever the setting"
+    );
+}
+
+/// S105: a pass started after the budget was changed runs under it. The person's six times and the
+/// project's own two, the pass that starts is kept with the run's budget twice, and its sentence
+/// says where it stops; stopped as its first editor is asked, nothing was spent to show it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_started_improve_pass_runs_under_the_settings_budget() {
+    let t = TempDir::new("app-settings-pass").expect("temp");
+    let (stub, app, entry, routes) = demo(&t).await;
+    let (first, _) = asked(&stub, &app, &entry, &routes).await;
+    app.set_harness_setting("improve_budget", "6").expect("set");
+    app.tighten_harness(&entry, "improve_budget", Some("2"))
+        .expect("tightened");
+    let twice = cc_learning::pass_budget_times(cc_core::Budget::default(), 2);
+    let said = app
+        .improve_estimate_of(&entry, &first.run)
+        .expect("estimate")
+        .expect("the run's cost was kept");
+    assert!(
+        said.contains(&format!("stops at {} model calls", twice.calls)),
+        "{said}"
+    );
+    let stop = cc_host::Cancel::new();
+    let pass = app
+        .improve(
+            &entry,
+            &first.run,
+            &routes,
+            |w| {
+                if w.starts_with("Asking the procedure editor") {
+                    stop.cancel();
+                }
+            },
+            &stop,
+        )
+        .await
+        .expect("a pass");
+    assert_eq!(pass.ending, crate::improve::ImproveEnding::Stopped);
+    assert_eq!(pass.budget, twice, "the project's own, the tighter");
+    assert_eq!(
+        app.improved(&entry, &first.run).expect("read"),
+        Some(pass),
+        "kept with the budget it started under"
+    );
 }
 
 /// S105: the gate on each passage at mapping, held to shadow only in the settings. Its line drawn by

@@ -795,7 +795,7 @@ pub struct Levers {
     /// After a delivery, a review may write one lesson (S099), and a run reads the project's lessons
     /// that are out of quarantine (S100). The one lever that is off by default: lesson writing stays
     /// off until it is measured to help, and off, no run reads a lesson. A run takes it as on too when
-    /// the harness's settings turn lesson writing on for its project (S105).
+    /// the harness's settings turn lesson writing on for its project (S105), unless it is an eval's arm.
     pub lessons: bool,
 }
 
@@ -880,6 +880,9 @@ pub struct App {
     /// The levers this app's questions are asked with (S035, S097): every one on, as the person's questions
     /// run, unless an eval switches one off to measure what it adds.
     levers: std::sync::Mutex<Levers>,
+    /// Whether those levers are an eval's arm ([`App::set_levers`]): an arm is asked as it says, so
+    /// the harness's settings turn lesson writing on for none of its runs (S105).
+    arm: std::sync::atomic::AtomicBool,
     /// Where a pull's offer is read (S015): Ollama's registry unless a test serves one from its stub host.
     pull_registry: Option<String>,
     /// The shell's native dialog, where a class (c) call is confirmed (S067); none in the headless command,
@@ -1022,6 +1025,7 @@ impl App {
             answered_on: Default::default(),
             improving: Default::default(),
             levers: std::sync::Mutex::new(Levers::default()),
+            arm: Default::default(),
             pull_registry: None,
             confirm: None,
             allowlist: None,
@@ -1174,6 +1178,7 @@ impl App {
             answered_on: Default::default(),
             improving: self.improving.clone(),
             levers: std::sync::Mutex::new(self.levers()),
+            arm: self.is_arm().into(),
             pull_registry: self.pull_registry.clone(),
             confirm: self.confirm.clone(),
             allowlist: self.allowlist.clone(),
@@ -1200,9 +1205,10 @@ impl App {
     /// Turns the follow-up after an answer's or a reading's gaps on or off for this app's questions (S035):
     /// off, an eval measures the answers without it.
     pub fn set_follow_up(&self, on: bool) {
-        let mut levers = self.levers();
-        levers.follow_up = on;
-        self.set_levers(levers);
+        self.levers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .follow_up = on;
     }
 
     /// Whether questions follow up what was found missing.
@@ -1214,9 +1220,10 @@ impl App {
     /// review after a delivery ([`App::review`]) asks nothing and writes nothing while it is off, and no
     /// run reads the project's lessons (S100).
     pub fn set_lessons(&self, on: bool) {
-        let mut levers = self.levers();
-        levers.lessons = on;
-        self.set_levers(levers);
+        self.levers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .lessons = on;
     }
 
     /// Whether the review after a delivery may write a lesson, and a run read the project's.
@@ -1225,9 +1232,17 @@ impl App {
     }
 
     /// Sets the levers this app's questions are asked with (S097): a paired eval sets each arm's before
-    /// its runs. A twin made after takes them.
+    /// its runs. A twin made after takes them. From here on the questions are an arm's, asked as the
+    /// arm says: with lessons off in it, no run reads a lesson and no review writes one, whatever the
+    /// harness's settings say (S105), so an arm without lessons is never steered by another's.
     pub fn set_levers(&self, levers: Levers) {
         *self.levers.lock().unwrap_or_else(|p| p.into_inner()) = levers;
+        self.arm.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether this app's questions are an eval's arm: its levers were set whole.
+    pub fn is_arm(&self) -> bool {
+        self.arm.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The levers questions are asked with now.

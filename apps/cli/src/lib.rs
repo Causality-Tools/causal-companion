@@ -335,7 +335,8 @@ enum Action {
         follow_up: String,
         /// Whether each delivered run is reviewed and may write one lesson for the project (S099): `off`
         /// (the default) or `on`. To pair it, leave it off and give `--arm-b lessons=on`. On, a run reads
-        /// the project's lessons too, never one in quarantine (S100).
+        /// the project's lessons too, never one in quarantine (S100). An eval keeps to this whatever
+        /// Write lessons is set to in the app's settings: off, its runs read and write no lesson.
         #[arg(long, value_name = "ON|OFF", default_value = "off", value_parser = ["on", "off"])]
         lessons: String,
         /// Paired runs (S093): each task asked N times on arm A, as the other options set it, and N times
@@ -5199,6 +5200,9 @@ fn perform(
                 match app.system_one_gate(&p)? {
                     None => say(Line::SystemOneNotRun { project: p.name }),
                     Some(g) => {
+                        // Held to shadow only in the harness's settings (S105), the next map sets
+                        // no passage aside, so none is said to be.
+                        let held = gate_held(&app, &p, &g);
                         let todo = g.to_review(*limit);
                         if todo.is_empty() {
                             say(Line::NothingToLabel);
@@ -5209,7 +5213,7 @@ fn perform(
                                 path: t.path.clone(),
                                 chunk: t.chunk.clone(),
                                 yes: t.yes,
-                                would_set_aside: t.way == cc_core::Way::SetAside,
+                                would_set_aside: !held && t.way == cc_core::Way::SetAside,
                                 text: excerpt(&t.text, 240),
                             });
                         }
@@ -8385,6 +8389,15 @@ fn doc_paths(
         .collect())
 }
 
+/// Whether the harness's settings hold this project's gate to shadow only (S105) although the
+/// person's labels have drawn its line: the next map then sets no passage aside.
+fn gate_held(app: &App, p: &ProjectEntry, g: &cc_extract::GateState) -> bool {
+    g.calibration.line.is_ok()
+        && app
+            .project_harness(p)
+            .is_ok_and(|h| h.effective.chunk_gate == cc_app::Shadowing::Only)
+}
+
 /// The gate's calibration on the person's labels, or that it has not run (S021). Held to shadow only
 /// in the harness's settings (S105), a gate whose line is drawn sets nothing aside at the next map,
 /// and says so.
@@ -8401,10 +8414,7 @@ fn say_gate(
         return;
     };
     let c = &g.calibration;
-    let held = c.line.is_ok()
-        && app
-            .project_harness(p)
-            .is_ok_and(|h| h.effective.chunk_gate == cc_app::Shadowing::Only);
+    let held = gate_held(app, p, &g);
     say(Line::SystemOne {
         model: g.model.clone(),
         state: if c.line.is_ok() {
@@ -8418,8 +8428,14 @@ fn say_gate(
         separation: c.separation,
         below: g.saving.map(|s| s.below),
         answered: g.passages.len(),
-        would_set_aside: g.set_aside().count(),
-        sampled: g.sampled(),
+        would_set_aside: match held {
+            true => 0,
+            false => g.set_aside().count(),
+        },
+        sampled: match held {
+            true => 0,
+            false => g.sampled(),
+        },
         words: match held {
             true => format!(
                 "The System One gate ({}) has answered {} passages; your labels have drawn its line, and the harness's settings hold it to shadow only, so the next map sets none aside and reads every passage.",

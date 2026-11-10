@@ -3781,6 +3781,140 @@ fn system_one_lists_the_gates_passages_to_label_and_says_it_is_learning_from_the
     );
 }
 
+/// S105: the gate's line drawn by the person's labels, `system-one status` and `review` say what the
+/// next map sets aside; held to shadow only in the harness's settings, both say it sets none aside.
+#[test]
+fn system_one_says_a_gate_held_to_shadow_sets_nothing_aside() {
+    const S1: &str = "pplx-decider-flash:4b";
+    const LISTED: &str = "Back to top";
+    let paragraph = |lead: &str, filler: &str| {
+        let mut p = lead.to_string();
+        while p.chars().count() < 900 {
+            p.push(' ');
+            p.push_str(filler);
+        }
+        p
+    };
+    let t = TempDir::new("system-one-held");
+    let kc = MockKeychain::new();
+    let folder = t.0.join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let notes: Vec<String> = (0..41)
+        .map(|i| {
+            paragraph(
+                &format!("Item {i} was agreed by Ada Byron."),
+                "The room was booked for the morning.",
+            )
+        })
+        .collect();
+    std::fs::write(folder.join("notes.md"), notes.join("\n\n")).expect("write");
+    std::fs::write(
+        folder.join("listing.md"),
+        paragraph("Contents. See also. Back to top.", "Page one. Page two."),
+    )
+    .expect("write");
+    // The gate's answers as a map kept them, and the person's labels, which draw its line above
+    // the listing.
+    {
+        let app = App::open(&t.0, &kc, IfMissing::Create, HOLDER).expect("open");
+        app.new_project("Demo", &folder).expect("made");
+        let entry = app.projects().expect("projects").remove(0);
+        app.map(&entry, |_| {}).expect("mapped");
+        let store = app.open_project(&entry.id).expect("project");
+        let judge = async |text: &str| {
+            Ok::<_, cc_catalogue::Entry>(if text.contains(LISTED) { 0.02 } else { 0.9 })
+        };
+        tokio::runtime::Runtime::new()
+            .expect("runtime")
+            .block_on(cc_extract::gate_chunks(&store, S1, &judge, &|| false))
+            .expect("answers");
+        let state = app.system_one_gate(&entry).expect("gate").expect("ran");
+        for p in state
+            .passages
+            .iter()
+            .filter(|p| p.text.starts_with("Item "))
+        {
+            app.label_passage(&entry, &p.item, cc_core::Label::Kept)
+                .expect("label");
+        }
+    }
+    let status = || {
+        let r = harness(&["system-one", "status", "Demo", "--json"], &kc, Some(&t));
+        assert_eq!(r.code, EXIT_OK, "{}", r.err);
+        json_lines(&r.out).remove(0)
+    };
+    let review = |json: bool| {
+        let mut args = vec!["system-one", "review", "Demo"];
+        if json {
+            args.push("--json");
+        }
+        let r = harness(&args, &kc, Some(&t));
+        assert_eq!(r.code, EXIT_OK, "{}", r.err);
+        r.out
+    };
+
+    // Acting once calibrated, the default: the next map sets the listing aside, and both say so.
+    let acting = status();
+    assert_eq!(
+        (&acting["state"], &acting["would_set_aside"]),
+        (&serde_json::json!("calibrated"), &serde_json::json!(1))
+    );
+    let words = acting["words"].as_str().expect("words");
+    assert!(words.contains("the next map sets aside 1,"), "{words}");
+    assert_eq!(json_lines(&review(true))[0]["would_set_aside"], true);
+    assert!(
+        review(false).contains("listing.md, set aside at the next map: "),
+        "{}",
+        review(false)
+    );
+
+    // Held to shadow only: the line is as the labels drew it, and nothing is said to be set aside.
+    {
+        let app = App::open(&t.0, &kc, IfMissing::Create, HOLDER).expect("open");
+        app.set_harness_setting("chunk_gate", "shadow")
+            .expect("set");
+    }
+    let held = status();
+    assert_eq!(
+        (
+            &held["state"],
+            &held["line"],
+            &held["would_set_aside"],
+            &held["sampled"]
+        ),
+        (
+            &serde_json::json!("calibrated"),
+            &acting["line"],
+            &serde_json::json!(0),
+            &serde_json::json!(0)
+        )
+    );
+    assert_eq!(
+        held["words"],
+        format!(
+            "The System One gate ({S1}) has answered 42 passages; your labels have drawn its line, and the harness's settings hold it to shadow only, so the next map sets none aside and reads every passage."
+        )
+    );
+    assert_eq!(json_lines(&review(true))[0]["would_set_aside"], false);
+    let listed = review(false);
+    assert!(
+        listed.contains("listing.md: ") && !listed.contains("set aside at the next map"),
+        "{listed}"
+    );
+
+    // A project that holds the gate for itself is told the same, the person's own acting again.
+    {
+        let app = App::open(&t.0, &kc, IfMissing::Create, HOLDER).expect("open");
+        app.set_harness_setting("chunk_gate", "until_calibrated")
+            .expect("set");
+        let entry = app.projects().expect("projects").remove(0);
+        app.tighten_harness(&entry, "chunk_gate", Some("shadow"))
+            .expect("tightened");
+    }
+    assert_eq!(status()["would_set_aside"], 0);
+    assert_eq!(json_lines(&review(true))[0]["would_set_aside"], false);
+}
+
 #[test]
 fn harness_map_says_what_was_left_out_in_words_not_codes() {
     let mut drops = std::collections::BTreeMap::new();

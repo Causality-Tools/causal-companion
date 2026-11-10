@@ -1662,7 +1662,7 @@ impl App {
         let settings = self.settings_of(&store)?;
         // The levers the question is asked with: all on unless an eval switched one off (S097), and
         // as the settings hold them: lesson writing, and a System One use kept to shadow.
-        let levers = crate::settings::levers_under(self.levers(), &settings);
+        let levers = crate::settings::levers_under(self.levers(), &settings, self.is_arm());
         // Nothing read means nothing to answer from: refuse before any model call, never run blind.
         let mut read_any = false;
         for d in cc_ingest::documents(&store)? {

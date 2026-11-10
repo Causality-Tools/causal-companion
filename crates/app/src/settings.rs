@@ -9,7 +9,8 @@
 //!   of theirs and the project's own. So a change steers the next run and never one under way.
 //! - **What each gate holds**, here and in the modules it steers:
 //!   - *Write lessons*: a review after an answer may write one and a run reads the project's
-//!     ([`App::writes_lessons`]). An eval's own switch still turns it on for its runs.
+//!     ([`App::writes_lessons`]). An eval's arm is asked as the arm says, whatever the setting:
+//!     its own switch turns lesson writing on, and off in it, its runs read and write none.
 //!   - *Quarantine*: off, a lesson learned beside untrusted text is kept out of quarantine, still
 //!     saying what its run had in view.
 //!   - *The curator's days*: when a lesson goes stale and is archived, before a run reads them.
@@ -108,10 +109,14 @@ pub(crate) fn meets(settings: &HarnessSettings, wins: &[cc_learning::Contributio
 }
 
 /// The levers a run is asked with, as the settings hold them (S105): lesson writing is on when the
-/// setting says so or an eval switched it on, and a System One use set to shadow only records and
-/// never acts, whatever its line.
-pub(crate) fn levers_under(mut levers: crate::Levers, settings: &HarnessSettings) -> crate::Levers {
-    levers.lessons |= settings.lessons;
+/// setting says so, and a System One use set to shadow only records and never acts, whatever its
+/// line. An eval's `arm` keeps its own lesson writing, on or off, so its two arms differ as asked.
+pub(crate) fn levers_under(
+    mut levers: crate::Levers,
+    settings: &HarnessSettings,
+    arm: bool,
+) -> crate::Levers {
+    levers.lessons |= settings.lessons && !arm;
     if settings.routing == Shadowing::Only && matches!(levers.route, cc_core::RouteMode::Act { .. })
     {
         levers.route = cc_core::RouteMode::Shadow;
@@ -157,13 +162,13 @@ impl App {
     }
 
     /// Whether a review may write a lesson for this project's answers, and its runs read its lessons
-    /// (S099, S105): when the harness's settings say so for the project, or an eval switched lesson
-    /// writing on for this app's questions.
+    /// (S099, S105): when lesson writing was switched on for this app's questions, or the harness's
+    /// settings say so for the project and the questions are no eval's arm.
     pub fn writes_lessons(&self, project: &ProjectEntry) -> Result<bool> {
         if self.lessons_on() {
             return Ok(true);
         }
-        Ok(self.settings_of(&self.open_project(&project.id)?)?.lessons)
+        Ok(!self.is_arm() && self.settings_of(&self.open_project(&project.id)?)?.lessons)
     }
 
     /// Whether a win shared across the person's projects is one a run in this project works by: only

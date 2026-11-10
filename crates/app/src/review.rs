@@ -99,10 +99,11 @@ impl App {
         cancel: &Cancel,
     ) -> Result<Reviewed> {
         // The harness's settings as the review starts (S105): whether a lesson may be written at
-        // all, an eval's own switch apart, and whether one learned beside untrusted text waits.
+        // all, an eval's arm keeping its own switch, and whether one learned beside untrusted text
+        // waits.
         let store = self.open_project(&project.id)?;
         let settings = self.settings_of(&store)?;
-        if !(self.lessons_on() || settings.lessons) {
+        if !(self.lessons_on() || (settings.lessons && !self.is_arm())) {
             return Ok(Reviewed::Off);
         }
         if cancel.is_cancelled() {

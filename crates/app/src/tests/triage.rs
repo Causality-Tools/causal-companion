@@ -79,6 +79,8 @@ struct Setup {
     nobody: bool,
     /// The person allows the read and is gone when the send asks: the dialog cannot be shown.
     left: bool,
+    /// The harness's settings hold triage to shadow only (S105).
+    held: bool,
 }
 
 /// As the person's questions run: System One there, triage shadowed, the person at the dialog.
@@ -87,6 +89,7 @@ const AS_ASKED: Setup = Setup {
     triage: cc_core::TriageMode::Shadow,
     nobody: false,
     left: false,
+    held: false,
 };
 
 /// Triage marking at a half: a line calibrated on invented labels, forty texts the person said address
@@ -159,6 +162,9 @@ async fn ask_about_the_page(t: &TempDir, setup: Setup) -> Ran {
         crate::SearchEngine::Wikidata,
     ] {
         app.set_search_engine(engine, false).expect("off");
+    }
+    if setup.held {
+        app.set_harness_setting("triage", "shadow").expect("set");
     }
     // System One is asked only what triage asks here: its other uses are switched off for the run.
     app.set_levers(crate::Levers {
@@ -340,6 +346,57 @@ async fn as_the_person_asks_triage_only_records_and_the_send_still_asks() {
         ran.signed, 1,
         "the one approval is the person's yes to the read"
     );
+}
+
+/// S105: triage held to shadow only in the harness's settings, a calibrated line marks nothing.
+/// Through the app's own ask, System One is still asked about the page and its choice is kept on the
+/// read's step, saying what it would flag; the prompt holds the page unmarked and the step list and
+/// the dialog say nothing of it, as when triage has no line.
+#[tokio::test(flavor = "current_thread")]
+async fn held_to_shadow_in_the_settings_a_calibrated_triage_marks_nothing() {
+    let t = TempDir::new("app-triage-held").expect("temp");
+    let ran = ask_about_the_page(
+        &t,
+        Setup {
+            triage: marking(),
+            held: true,
+            ..AS_ASKED
+        },
+    )
+    .await;
+    assert!(
+        matches!(ran.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        ran.outcome
+    );
+    assert_eq!(ran.decided.len(), 1, "{:?}", ran.decided);
+    let after = &ran.told[1];
+    assert!(!after.contains(FLAGGED));
+    assert!(after.contains(OPEN) && after.contains(STEERS));
+    assert!(
+        !ran.frames
+            .iter()
+            .any(|f| matches!(f, Frame::Noted { words } if words.contains("addresses an AI"))),
+        "held to shadow says nothing on the step list"
+    );
+    let reads = reads(&ran.store);
+    let (step, decisions) = &reads[0];
+    assert_eq!(step.props["flagged"], false);
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].props["flagged"], false);
+    assert!(
+        decisions[0]
+            .words
+            .ends_with("what read_page returned would be flagged, and nothing is marked"),
+        "{}",
+        decisions[0].words
+    );
+    // The approval rules are as they were under the setting: each read asked, and the one approval
+    // signed is the person's yes to the read.
+    assert_eq!(ran.shown.len(), 2, "each read asked");
+    assert!(!ran.shown[1].action.contains("addresses an AI"));
+    assert!(!ran.collected, "nothing reached the collector");
+    assert_eq!(ran.signed, 1);
 }
 
 /// Behind a calibrated line, through the app's own ask, a page read is triaged by System One before

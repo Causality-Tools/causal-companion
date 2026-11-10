@@ -2218,9 +2218,17 @@ fn harness_setting_view(
         ),
         cc_app::HarnessShape::Number { min, max, unit } => {
             let theirs = floor.and_then(|f| f.value(gate).parse::<u32>().ok());
+            // Which way the gate tightens is the gate's own, whatever the person's value: at its
+            // most or its least, the person's value is still offered with all that is tighter.
+            let more_is_tighter = floor.is_some_and(|f| {
+                let at = |n: u32| {
+                    f.with(gate, &n.to_string())
+                        .map(|with| with.tightness(gate))
+                };
+                matches!((at(min), at(max)), (Ok(least), Ok(most)) if most > least)
+            });
             let (min, max) = match theirs {
-                // More is tighter for this gate when its most is offered beside the person's own.
-                Some(theirs) if offered(&max.to_string()) => (theirs, max),
+                Some(theirs) if more_is_tighter => (theirs, max),
                 Some(theirs) => (min, theirs),
                 None => (min, max),
             };
