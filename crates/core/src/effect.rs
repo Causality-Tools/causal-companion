@@ -332,6 +332,16 @@ pub enum Answer {
     },
     /// Nobody can answer: an unattended run, such as the headless command.
     Unattended,
+    /// An unattended run's signed allowlist allowed it (S069).
+    Listed,
+    /// An unattended run's allowlist does not cover it: the run pauses for the person, with why (S069).
+    Paused {
+        words: String,
+    },
+    /// An unattended run's allowlist blocks it, with why: it does not run, and the model is told (S069).
+    Blocked {
+        words: String,
+    },
 }
 
 impl EffectResult {

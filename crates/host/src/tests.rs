@@ -372,7 +372,8 @@ fn a_rounds_calls_run_side_by_side_within_the_cap() {
 struct Approving {
     replies: Mutex<Vec<String>>,
     approvals: Mutex<Approvals>,
-    /// What the approver does: allow, refuse, or allow a different call (a forged approval).
+    /// What the approver does: allow, refuse, allow a different call (a forged approval), or answer from
+    /// an unattended run's allowlist at a level (`list-public`, `list-confidential`, `list-private`).
     mode: &'static str,
     ran: Mutex<Vec<String>>,
     asked: Mutex<Vec<AskRequest>>,
@@ -463,6 +464,41 @@ impl Performer for Approving {
                 }
                 .hash();
                 Asked::Allowed(approvals.grant("run-1", &other, NOW + LIFETIME_MILLIS))
+            }
+            // An unattended run's signed allowlist answers (S069): web_search on this computer, its query
+            // an open slot, at the turn's level the mode names.
+            list if list.starts_with("list-") => {
+                let level = match list {
+                    "list-public" => cc_approvals::TurnLevel::Public,
+                    "list-confidential" => cc_approvals::TurnLevel::Confidential,
+                    _ => cc_approvals::TurnLevel::Private,
+                };
+                let mut allowlist = cc_approvals::Allowlist::new();
+                let _ = allowlist.add(
+                    cc_approvals::AllowEntry {
+                        tool: "web_search".into(),
+                        host: cc_approvals::LOCAL_HOST.into(),
+                        args: serde_json::json!({"query": "{q}"}),
+                    },
+                    cc_approvals::ApprovalClass::B,
+                );
+                let call = ToolCall {
+                    id: request.id,
+                    name: request.tool.clone(),
+                    args: request.args.clone(),
+                };
+                let asked = cc_approvals::Unattended {
+                    tool: &request.tool,
+                    args: &request.args,
+                    class: request.class,
+                    host: &call.host(),
+                    level,
+                };
+                match allowlist.check(&asked, &mut approvals, "run-1", &request.call, NOW) {
+                    cc_approvals::Verdict::Allowed(yes) => Asked::Listed(yes),
+                    cc_approvals::Verdict::Paused(why) => Asked::Paused(why),
+                    cc_approvals::Verdict::Blocked(why) => Asked::Blocked(why),
+                }
             }
             _ => Asked::Refused("Not now.".into()),
         }
@@ -561,6 +597,65 @@ fn a_refused_call_does_not_run_and_the_run_goes_on() {
     assert!(p.ran.lock().map(|r| r.is_empty()).unwrap_or(false));
     assert!(
         matches!(outcome, Outcome::Delivered { ref verification, .. } if verification.verified)
+    );
+}
+
+/// S069: through the host, an unattended run's allowlist answers each ask: a listed call runs on the
+/// approval it signed for exactly that call, checked before the tool runs.
+#[test]
+fn a_call_on_the_allowlist_runs_on_its_signed_approval() {
+    let p = Approving::new("list-public", &[SEARCH, FROM_WEB]);
+    let outcome = block_on(Host::new().run(asking_input(), &p, |_f| {}, &Cancel::new()));
+    assert!(
+        matches!(outcome, Outcome::Delivered { ref verification, .. } if verification.verified),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        p.ran.lock().map(|r| r.clone()).unwrap_or_default(),
+        ["web_search"]
+    );
+}
+
+/// S069: a call whose open slot is filled from a Confidential turn pauses the run, which ends needing
+/// approval and says why; nothing ran.
+#[test]
+fn a_slot_filled_from_a_confidential_turn_pauses_the_run() {
+    let p = Approving::new("list-confidential", &[SEARCH, FROM_WEB]);
+    let mut frames = Vec::new();
+    let outcome = block_on(Host::new().run(asking_input(), &p, |f| frames.push(f), &Cancel::new()));
+    let Outcome::NeedsApproval {
+        ref tool,
+        paused: Some(ref why),
+        ..
+    } = outcome
+    else {
+        panic!("paused: {outcome:?}");
+    };
+    assert_eq!(tool, "web_search");
+    assert!(why.contains("from Confidential material"), "{why}");
+    assert!(p.ran.lock().map(|r| r.is_empty()).unwrap_or(false));
+    assert!(matches!(
+        frames.last(),
+        Some(Frame::Ended { ending: Ending::NeedsApproval, words }) if words.starts_with("Paused for you: web_search(")
+    ));
+}
+
+/// S069: from a Private turn the call is blocked: it does not run, the block is said, and the run goes on
+/// to its answer.
+#[test]
+fn a_slot_filled_from_a_private_turn_is_blocked_and_the_run_goes_on() {
+    let p = Approving::new("list-private", &[SEARCH, GOOD]);
+    let mut frames = Vec::new();
+    let outcome = block_on(Host::new().run(asking_input(), &p, |f| frames.push(f), &Cancel::new()));
+    assert!(p.ran.lock().map(|r| r.is_empty()).unwrap_or(false));
+    assert!(
+        frames.iter().any(
+            |f| matches!(f, Frame::Noted { words } if words.starts_with("Blocked: web_search("))
+        )
+    );
+    assert!(
+        matches!(outcome, Outcome::Delivered { ref verification, .. } if verification.verified),
+        "{outcome:?}"
     );
 }
 

@@ -3,7 +3,8 @@
 //! makes the approval, so script in the window can never allow a step that cannot be taken back: an
 //! approval made any other way, such as [`crate::App::approve`] for a card, does not run a class (c) call.
 //! The shell hands the app its dialog as a [`Confirm`]; with none, as in the headless command, nobody is
-//! there to answer and the run stops needing approval.
+//! there to answer and the run stops needing approval, unless it runs on a signed allowlist, which then
+//! answers every ask (S069).
 
 use cc_approvals::{Approval, Approvals};
 use cc_host::{AskRequest, Asked};
@@ -83,12 +84,14 @@ pub trait Confirm: Send + Sync {
 }
 
 /// The dialog as one run holds it: the shell's, if any, the run's class (c) tools, and the approvals its
-/// yes gave, the only ones a class (c) call runs on.
+/// yes gave, the only ones a class (c) call runs on. A run with nobody present holds its signed allowlist
+/// and the turn's level instead, and the list answers every ask (S069).
 #[derive(Default)]
 pub(crate) struct Dialog {
     confirm: Option<Arc<dyn Confirm>>,
     tools: BTreeSet<String>,
     given: Mutex<BTreeSet<u64>>,
+    unattended: Option<(Arc<cc_approvals::Allowlist>, cc_approvals::TurnLevel)>,
 }
 
 impl Dialog {
@@ -97,7 +100,19 @@ impl Dialog {
             confirm,
             tools,
             given: Mutex::default(),
+            unattended: None,
         }
+    }
+
+    /// The run answered by `list`, if it has one, at the turn's `level`: nobody is present, so no dialog
+    /// opens (S069).
+    pub(crate) fn unattended(
+        mut self,
+        list: Option<Arc<cc_approvals::Allowlist>>,
+        level: cc_approvals::TurnLevel,
+    ) -> Self {
+        self.unattended = list.map(|l| (l, level));
+        self
     }
 
     /// Asks the person in the dialog, for a class (c) call when the shell gave one: its yes is signed for
@@ -109,6 +124,9 @@ impl Dialog {
         run: &str,
         approvals: &Mutex<Approvals>,
     ) -> Asked {
+        if let Some((list, level)) = &self.unattended {
+            return crate::allowlist::answer(list, *level, request, run, approvals);
+        }
         let Some(confirm) = self
             .confirm
             .as_ref()

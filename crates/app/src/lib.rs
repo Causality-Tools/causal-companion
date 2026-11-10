@@ -836,6 +836,8 @@ pub struct App {
     /// The shell's native dialog, where a class (c) call is confirmed (S067); none in the headless command,
     /// whose runs then stop needing approval.
     confirm: Option<std::sync::Arc<dyn Confirm>>,
+    /// The signed allowlist a run with nobody present answers its asks from, when it has one (S069).
+    allowlist: Option<std::sync::Arc<cc_approvals::Allowlist>>,
 }
 
 /// Marks a project Shared or Private over `person`, and moves its saved replies with `cache`: into its
@@ -932,6 +934,7 @@ impl App {
             levers: std::sync::Mutex::new(Levers::default()),
             pull_registry: None,
             confirm: None,
+            allowlist: None,
         })
     }
 
@@ -945,6 +948,21 @@ impl App {
     /// The shell's native dialog, if it gave one.
     pub(crate) fn confirm(&self) -> Option<std::sync::Arc<dyn Confirm>> {
         self.confirm.clone()
+    }
+
+    /// The app running unattended on `list`, a signed allowlist whose signature held
+    /// ([`open_allowlist`]): nobody is present, so the list answers every ask of its runs and no dialog
+    /// opens. A call on it runs on a signed single-use approval; one outside it, or filling its open slots
+    /// from a Confidential turn, pauses the run; one whose arguments would come from Private material is
+    /// blocked (S069). Twins made after share it.
+    pub fn with_allowlist(mut self, list: cc_approvals::Allowlist) -> Self {
+        self.allowlist = Some(std::sync::Arc::new(list));
+        self
+    }
+
+    /// The allowlist the app's runs answer from, if it runs unattended.
+    pub(crate) fn allowlist(&self) -> Option<std::sync::Arc<cc_approvals::Allowlist>> {
+        self.allowlist.clone()
     }
 
     /// The app reading a pull's offer from `registry`, a configured model host that serves the registry's
@@ -995,6 +1013,7 @@ impl App {
             levers: std::sync::Mutex::new(self.levers()),
             pull_registry: self.pull_registry.clone(),
             confirm: self.confirm.clone(),
+            allowlist: self.allowlist.clone(),
         })
     }
 
@@ -1542,6 +1561,11 @@ pub fn folder(store: &ProjectStore) -> Result<Option<PathBuf>> {
 
 mod chat;
 pub use chat::ProjectChat;
+mod allowlist;
+pub use allowlist::{
+    AddedEntry, KeptAllowlist, add_to_allowlist, open_allowlist, read_allowlist, tool_class,
+};
+pub use cc_approvals::{AllowEntry, Allowlist, ApprovalClass, LOCAL_HOST, place as host_place};
 pub mod confirm;
 pub use confirm::{Confirm, Confirmation, Confirmed};
 mod outputs;

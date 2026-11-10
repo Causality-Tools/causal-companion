@@ -117,3 +117,84 @@ fn with_nobody_to_ask_the_run_ends_needing_approval() {
         "Stopped: web_search needs your approval, and nobody was there to give it. Run the task where you can approve it."
     );
 }
+
+/// S069: an unattended run's allowlist allowed the call: it runs on the approval its ask got, and the step
+/// says the allowlist allowed it, not the person.
+#[test]
+fn a_listed_call_runs_and_its_step_names_the_allowlist() {
+    let log = drive_full(input(), &[BOTH, ANSWER], found, |_| Answer::Listed);
+    let all = effects(&log);
+    let ran: Vec<(&str, Option<EffectId>)> = all
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Tool { name, approval, .. } => Some((name.as_str(), *approval)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ran.len(), 2);
+    assert!(ran.iter().any(|(n, a)| *n == "web_search" && a.is_some()));
+    assert!(all.iter().any(|e| matches!(e, Effect::Record(r)
+        if r.reason == "web_search allowed by the run's signed allowlist")));
+    assert!(matches!(log.outcome, Some(Outcome::Delivered { .. })));
+    assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
+}
+
+/// S069: a call the allowlist does not cover pauses the run, which ends needing approval and says why.
+#[test]
+fn a_pause_ends_the_run_needing_approval_with_why() {
+    let log = drive_full(input(), &[BOTH, ANSWER], found, |_| Answer::Paused {
+        words: "web_search is not on this run's allowlist.".into(),
+    });
+    let Some(outcome @ Outcome::NeedsApproval { tool, paused, .. }) = &log.outcome else {
+        panic!("expected needs approval, got {:?}", log.outcome);
+    };
+    assert_eq!(tool, "web_search");
+    assert_eq!(
+        paused.as_deref(),
+        Some("web_search is not on this run's allowlist.")
+    );
+    assert_eq!(outcome.ending(), Ending::NeedsApproval);
+    assert_eq!(
+        outcome.words(),
+        "Paused for you: web_search is not on this run's allowlist. Run the task where you can approve it."
+    );
+    let ran = effects(&log)
+        .iter()
+        .any(|e| matches!(e, Effect::Tool { name, .. } if name == "web_search"));
+    assert!(!ran);
+    // An outcome kept before S069 reads without the pause.
+    let kept: Outcome = serde_json::from_value(json!({
+        "outcome": "needs_approval", "tool": "web_search", "words": "Use web_search."
+    }))
+    .expect("old outcome");
+    assert!(matches!(kept, Outcome::NeedsApproval { paused: None, .. }));
+}
+
+/// S069: a call the allowlist blocks does not run; the block is said on the step list, kept on the step,
+/// and told to the model, which goes on another way.
+#[test]
+fn a_block_is_said_kept_on_the_step_and_told_to_the_model() {
+    let log = drive_full(input(), &[BOTH, ANSWER], found, |_| Answer::Blocked {
+        words: "its arguments would come from Private material.".into(),
+    });
+    let all = effects(&log);
+    let ran: Vec<&str> = all
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Tool { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ran, ["search_project"]);
+    assert!(all.iter().any(|e| matches!(e, Effect::Record(r)
+        if r.reason == "web_search blocked: its arguments would come from Private material")));
+    assert!(
+        all.iter()
+            .any(|e| matches!(e, Effect::Emit(Frame::Noted { words })
+        if words == "Blocked: its arguments would come from Private material."))
+    );
+    assert!(all.iter().any(|e| matches!(e, Effect::Model { prompt, .. } if prompt.contains(
+        "You may not run web_search({\"query\":\"supplier news\"}): its arguments would come from Private material. Take another way if there is one."
+    ))));
+    assert!(matches!(log.outcome, Some(Outcome::Delivered { .. })));
+}

@@ -210,7 +210,9 @@ pub trait Performer {
 
     /// Asks the person before a tool whose class asks: an approval card, or for class C the native
     /// dialog. A yes comes back as a signed approval for this exact call. With nobody to ask, as in
-    /// the headless command, the answer is [`Asked::NoApprover`], and the run stops needing approval.
+    /// the headless command, the answer is [`Asked::NoApprover`], and the run stops needing approval; a run
+    /// on a signed allowlist is answered by it instead ([`Asked::Listed`], [`Asked::Paused`],
+    /// [`Asked::Blocked`], S069).
     fn ask(&self, request: AskRequest) -> impl Future<Output = Asked> + Send {
         let _ = request;
         async { Asked::NoApprover }
@@ -245,12 +247,18 @@ pub struct AskRequest {
     pub call: CallHash,
 }
 
-/// The person's answer to an ask.
+/// The person's answer to an ask, or, in a run with nobody present, its signed allowlist's (S069).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Asked {
     Allowed(Approval),
     Refused(String),
     NoApprover,
+    /// The run's signed allowlist covers the call: its approval, for exactly this call.
+    Listed(Approval),
+    /// The allowlist does not cover it: the run pauses for the person, with why.
+    Paused(String),
+    /// The allowlist blocks it, with why: it does not run, and the model is told.
+    Blocked(String),
 }
 
 fn approval_class(c: ToolClass) -> ApprovalClass {
@@ -610,6 +618,21 @@ where
                     Asked::NoApprover => done(EffectResult::Asked {
                         id,
                         answer: Answer::Unattended,
+                    }),
+                    Asked::Listed(approval) => Performed {
+                        result: EffectResult::Asked {
+                            id,
+                            answer: Answer::Listed,
+                        },
+                        approval: Some((id, approval)),
+                    },
+                    Asked::Paused(words) => done(EffectResult::Asked {
+                        id,
+                        answer: Answer::Paused { words },
+                    }),
+                    Asked::Blocked(words) => done(EffectResult::Asked {
+                        id,
+                        answer: Answer::Blocked { words },
                     }),
                 }
             }))

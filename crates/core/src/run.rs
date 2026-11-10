@@ -603,10 +603,13 @@ pub enum Outcome {
     Failed {
         failure: Failure,
     },
-    /// A tool needed the person's yes and nobody could give it, as in an unattended run.
+    /// A tool needed the person's yes and nobody could give it, as in an unattended run. `paused` says why
+    /// an unattended run's allowlist did not cover it, when it had one (S069).
     NeedsApproval {
         tool: String,
         words: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        paused: Option<String>,
     },
 }
 
@@ -667,6 +670,12 @@ impl Outcome {
             ),
             Outcome::Stopped { .. } => "Stopped, with what was done so far kept.".to_string(),
             Outcome::Failed { failure } => format!("{} {}", failure.message, failure.next_step),
+            Outcome::NeedsApproval {
+                paused: Some(why), ..
+            } => format!(
+                "Paused for you: {} Run the task where you can approve it.",
+                why.trim()
+            ),
             Outcome::NeedsApproval { tool, .. } => format!(
                 "Stopped: {tool} needs your approval, and nobody was there to give it. Run the task where you can approve it."
             ),
@@ -1897,11 +1906,34 @@ impl Run {
                                 call.name, call.args
                             ));
                         }
-                        Some(Answer::Unattended) => {
+                        Some(Answer::Listed) => {
+                            record.reason =
+                                format!("{} allowed by the run's signed allowlist", call.name);
+                            ready.push(Checked {
+                                call,
+                                approval: Some(id),
+                            });
+                        }
+                        Some(Answer::Blocked { words }) => {
+                            // Said on the step list and kept on the step; the model may take another way.
+                            let said = words.trim().trim_end_matches('.');
+                            record.reason = format!("{} blocked: {said}", call.name);
+                            self.noted.push(format!("Blocked: {said}."));
+                            self.notes.push(format!(
+                                "You may not run {}({}): {said}. Take another way if there is one.",
+                                call.name, call.args
+                            ));
+                        }
+                        Some(answer @ (Answer::Unattended | Answer::Paused { .. })) => {
+                            let paused = match answer {
+                                Answer::Paused { words } => Some(words.clone()),
+                                _ => None,
+                            };
                             self.phase = Phase::Finished {
                                 outcome: Outcome::NeedsApproval {
                                     words: ask_words(&call),
                                     tool: call.name,
+                                    paused,
                                 },
                             };
                             return;

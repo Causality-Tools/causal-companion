@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-pub use cc_approvals::{ApprovalClass, CallHash};
+pub use cc_approvals::{ApprovalClass, CallHash, TurnLevel};
 pub use cc_core::{
     EffectId, HandleKind, Meter, Shown, ToolClass, ToolOffer, ToolOutput as ToolResult,
 };
@@ -40,14 +40,6 @@ pub struct ToolSpec {
     /// level decides whether it asks or is offered at all (S068).
     #[serde(default)]
     pub outward: bool,
-}
-
-/// A turn's level as the egress chokepoint reads it (ADR 0057): the highest level in its context.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum TurnLevel {
-    Public,
-    Confidential,
-    Private,
 }
 
 /// The tools a turn at `level` is offered, and those held back: an outward tool keeps its class from a
@@ -162,6 +154,34 @@ impl ToolCall {
                 )
             })
     }
+}
+
+impl ToolCall {
+    /// The host the call reaches, as an unattended run's allowlist binds it (S069): the host of its `url`
+    /// argument, or its `host` argument, lower-cased; otherwise [`cc_approvals::LOCAL_HOST`], this
+    /// computer. A tool that reaches a host of its own configuration names it when it comes (E11).
+    pub fn host(&self) -> String {
+        let named = |a: &str| {
+            self.args
+                .get(a)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        };
+        named("url")
+            .and_then(url_host)
+            .or_else(|| named("host").map(str::to_string))
+            .map(|h| h.to_lowercase())
+            .unwrap_or_else(|| cc_approvals::LOCAL_HOST.to_string())
+    }
+}
+
+/// The host of a web address: what follows its scheme, up to its path, without any name and password.
+fn url_host(url: &str) -> Option<String> {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    (!host.is_empty()).then(|| host.to_string())
 }
 
 /// The arguments that name who or what receives a call, in the order looked for: who it is sent to, the
@@ -404,6 +424,29 @@ mod tests {
             name: name.into(),
             args,
         }
+    }
+
+    /// S069: the host a call reaches, as an allowlist binds it: its address's host, or its `host`, or this
+    /// computer.
+    #[test]
+    fn a_calls_host_is_the_one_its_arguments_name_or_this_computer() {
+        assert_eq!(
+            call(
+                "fetch_page",
+                json!({"url": "https://User:pw@Docs.Example.org:8443/a?b#c"})
+            )
+            .host(),
+            "docs.example.org:8443"
+        );
+        assert_eq!(
+            call("ping", json!({"host": "Search.Example.org"})).host(),
+            "search.example.org"
+        );
+        assert_eq!(
+            call("write_note", json!({"file": "notes.md"})).host(),
+            "local"
+        );
+        assert_eq!(call("fetch_page", json!({"url": " "})).host(), "local");
     }
 
     #[test]

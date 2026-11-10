@@ -1178,10 +1178,8 @@ impl App {
         input.harness = crate::modules::harness_of(&store)?;
         // The tools at the turn's level: an outward one asks with its exact text from a Confidential
         // turn and is not offered to a Private one, saying so (S068).
-        let offered = cc_tools::offers_at(
-            &cc_tools::read_tool_set(),
-            turn_level(self.ask_level(project)),
-        );
+        let level = turn_level(self.ask_level(project));
+        let offered = cc_tools::offers_at(&cc_tools::read_tool_set(), level);
         let blocked = offered.blocked_words();
         input.tools = offered.offers;
         // Every prompt within the answering model's measured context; a reading is half of it, so
@@ -1282,6 +1280,7 @@ impl App {
                 .filter(|t| t.class.asks())
                 .map(|t| t.name.clone())
                 .collect(),
+            // With an allowlist nobody is present: the list answers every ask, at the turn's level (S069).
             dialog: crate::confirm::Dialog::new(
                 self.confirm(),
                 input
@@ -1290,7 +1289,8 @@ impl App {
                     .filter(|t| t.class == cc_core::ToolClass::C)
                     .map(|t| t.name.clone())
                     .collect(),
-            ),
+            )
+            .unattended(self.allowlist(), level),
             embedding: self.embedding(),
             levers,
             readers: HostSlots::of(routes, Role::PartReader),
@@ -3295,7 +3295,8 @@ impl Performer for AppPerformer {
     }
 
     /// A class (c) call is asked in the shell's native dialog (S067), whose yes alone is signed; any other
-    /// ask has nobody to answer it here, so the run stops. The answer is kept in the work graph (S029).
+    /// ask has nobody to answer it here, so the run stops. A run with nobody present on a signed allowlist
+    /// is answered by the list (S069). The answer is kept in the work graph (S029).
     async fn ask(&self, request: cc_host::AskRequest) -> cc_host::Asked {
         let answer = self.dialog.ask(&request, &self.run, &self.approvals).await;
         self.with_store(|store, _| self.work.asked(store, &self.run, &request, &answer));

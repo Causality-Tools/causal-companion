@@ -41,7 +41,7 @@ pub const EXIT_USAGE: u8 = 2;
 /// The run stopped: a tool needed the person's approval, and nobody was there to give it.
 pub const EXIT_NEEDS_APPROVAL: u8 = 3;
 
-const EXIT_HELP: &str = "Exit codes: 0 done; 1 failed, with the reason and what to do; 2 the command was not understood; 3 a run stopped because a tool needs your approval (run it in the app).";
+const EXIT_HELP: &str = "Exit codes: 0 done; 1 failed, with the reason and what to do; 2 the command was not understood; 3 a run stopped because a tool needs your approval, or paused because its allowlist does not cover a call (run it in the app).";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -110,6 +110,18 @@ enum Action {
         /// Ask it in the project's chat after this turn: after an earlier one than its line's last, a branch.
         #[arg(long, value_name = "TURN")]
         after: Option<u32>,
+        /// Run it with nobody present, on this signed allowlist (S069): a call on it runs, one outside it, or
+        /// filling its open slots from Confidential material, pauses the run, and one whose arguments
+        /// would come from Private material is blocked. Made with `harness allowlist add`.
+        #[arg(long, value_name = "FILE")]
+        allowlist: Option<PathBuf>,
+    },
+    /// Make or show a signed allowlist: the calls a run with nobody present may make, each binding a tool,
+    /// the host it reaches and its arguments (S069). Signed with this computer's keychain key, so an edit
+    /// to the file voids it.
+    Allowlist {
+        #[command(subcommand)]
+        action: AllowlistAction,
     },
     /// List a project's chat: each turn, with the turn it follows (S028).
     Chat {
@@ -252,6 +264,42 @@ enum Action {
         #[command(subcommand)]
         action: SystemOneAction,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum AllowlistAction {
+    /// Add an entry to the allowlist in FILE, making it if there is none, and sign it again. A tool that
+    /// cannot be undone (class c) is never added, and a list changed since it was signed is not signed again.
+    Add {
+        /// The allowlist file (JSON).
+        file: PathBuf,
+        /// The tool, by name.
+        #[arg(long)]
+        tool: String,
+        /// The host its calls reach, as their address names it: `local` for this computer.
+        #[arg(long, default_value = cc_app::LOCAL_HOST)]
+        host: String,
+        /// Its arguments as a JSON object: each value fixed, or an open slot such as "{topic}" that the run
+        /// fills with a string, a number or true-or-false.
+        #[arg(long, value_name = "JSON", default_value = "{}", value_parser = parse_template)]
+        args: serde_json::Value,
+    },
+    /// Show the allowlist in FILE: each entry, and whether its signature holds on this computer.
+    Show {
+        /// The allowlist file (JSON).
+        file: PathBuf,
+    },
+}
+
+/// An entry's arguments: a JSON object.
+fn parse_template(text: &str) -> Result<serde_json::Value, String> {
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(v) if v.is_object() => Ok(v),
+        Ok(_) => {
+            Err("the arguments must be a JSON object, such as {\"query\": \"{topic}\"}".into())
+        }
+        Err(e) => Err(format!("the arguments are not JSON: {e}")),
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -935,6 +983,34 @@ impl Catalogued for HarnessError {
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Line {
+    /// An entry added to an allowlist, or found there already (S069).
+    AllowlistAdded {
+        file: String,
+        tool: String,
+        host: String,
+        args: String,
+        /// The class it was added as: `a` or `b`.
+        class: &'static str,
+        /// Whether the tool is one of the app's own, whose class is fixed in code.
+        known: bool,
+        new: bool,
+        entries: usize,
+    },
+    /// One entry of an allowlist, with its open slots (S069).
+    AllowlistEntry {
+        tool: String,
+        host: String,
+        args: String,
+        slots: Vec<String>,
+    },
+    /// An allowlist shown, or a run started on one: its entries, and whether its signature holds (S069).
+    Allowlist {
+        file: String,
+        entries: usize,
+        holds: bool,
+        /// A run with nobody present starts on it.
+        running: bool,
+    },
     Version {
         name: &'static str,
         version: &'static str,
@@ -1675,6 +1751,65 @@ fn yes_no(b: bool) -> &'static str {
 impl Line {
     fn plain(&self) -> String {
         match self {
+            Line::AllowlistAdded {
+                file,
+                tool,
+                host,
+                args,
+                known,
+                new,
+                entries,
+                ..
+            } => {
+                let place = cc_app::host_place(host);
+                if !*new {
+                    return format!("{file} already allows {tool} on {place} with {args}; nothing changed.");
+                }
+                let mut s = format!(
+                    "Added to {file}: {tool} on {place} with {args}. Signed on this computer; it holds {}.",
+                    plural(*entries, "entry", "entries")
+                );
+                if !*known {
+                    s.push_str(&format!(
+                        "\n{tool} is not one of the app's own tools, so it was added as class (b); its class is checked again on every call."
+                    ));
+                }
+                s
+            }
+            Line::AllowlistEntry {
+                tool,
+                host,
+                args,
+                slots,
+            } => {
+                let place = cc_app::host_place(host);
+                match slots.as_slice() {
+                    [] => format!("  {tool} on {place} with {args}"),
+                    open => format!(
+                        "  {tool} on {place} with {args}  (the run fills {})",
+                        open.join(", ")
+                    ),
+                }
+            }
+            Line::Allowlist {
+                file,
+                entries,
+                holds,
+                running,
+            } => match (holds, running) {
+                (true, true) => format!(
+                    "Running with nobody present, on {file} ({}): a call outside it pauses the run.",
+                    plural(*entries, "entry", "entries")
+                ),
+                (true, false) => format!(
+                    "{file}: {}, signed on this computer. A run with nobody present may make these calls; any other pauses it.",
+                    plural(*entries, "entry", "entries")
+                ),
+                (false, _) => format!(
+                    "{file}: {}, but its signature does not hold.",
+                    plural(*entries, "entry", "entries")
+                ),
+            },
             Line::Version { name, version } => format!("{name} {version}"),
             Line::Project { id, name, private } => {
                 if *private {
@@ -3365,6 +3500,10 @@ fn perform(
     env: &Env<'_>,
     say: &mut dyn FnMut(Line),
 ) -> Result<u8, HarnessError> {
+    // An allowlist needs only the keychain's key, not the data folder (S069).
+    if let Action::Allowlist { action } = action {
+        return allowlist(action, env.keychain, say);
+    }
     let root = args
         .data_dir
         .clone()
@@ -4146,7 +4285,22 @@ fn perform(
             question,
             chat,
             after,
+            allowlist,
         } => {
+            // On an allowlist the run has nobody present: refused before asking unless its signature holds.
+            let app = match allowlist {
+                Some(file) => {
+                    let list = cc_app::open_allowlist(file, env.keychain)?;
+                    say(Line::Allowlist {
+                        file: file.display().to_string(),
+                        entries: list.entries().len(),
+                        holds: true,
+                        running: true,
+                    });
+                    app.with_allowlist(list)
+                }
+                None => app,
+            };
             let p = find(&app, project)?;
             say(Line::Asking {
                 project: p.name.clone(),
@@ -4189,6 +4343,8 @@ fn perform(
             let why = app.why_changed(&p, file)?;
             say_why(&why, say);
         }
+        // Answered before the data folder is opened, above; the same here.
+        Action::Allowlist { action } => return allowlist(action, env.keychain, say),
         Action::Chat { project } => {
             let p = find(&app, project)?;
             for t in &app.chat(&p)?.chat.turns {
@@ -4359,6 +4515,69 @@ fn closed(words: &str) -> String {
         w.to_string()
     } else {
         format!("{w}.")
+    }
+}
+
+/// `harness allowlist`: adds an entry and signs the list again, or shows the list and whether it holds.
+fn allowlist(
+    action: &AllowlistAction,
+    keychain: &dyn Keychain,
+    say: &mut dyn FnMut(Line),
+) -> Result<u8, HarnessError> {
+    let compact = |v: &serde_json::Value| v.to_string();
+    match action {
+        AllowlistAction::Add {
+            file,
+            tool,
+            host,
+            args,
+        } => {
+            let added = cc_app::add_to_allowlist(
+                file,
+                keychain,
+                cc_app::AllowEntry {
+                    tool: tool.trim().to_string(),
+                    host: host.trim().to_lowercase(),
+                    args: args.clone(),
+                },
+            )?;
+            say(Line::AllowlistAdded {
+                file: file.display().to_string(),
+                args: compact(&added.entry.args),
+                tool: added.entry.tool,
+                host: added.entry.host,
+                class: match added.class {
+                    cc_app::ApprovalClass::A => "a",
+                    cc_app::ApprovalClass::B => "b",
+                    cc_app::ApprovalClass::C => "c",
+                },
+                known: added.known,
+                new: added.new,
+                entries: added.entries,
+            });
+            Ok(EXIT_OK)
+        }
+        AllowlistAction::Show { file } => {
+            let kept = cc_app::read_allowlist(file, keychain)?;
+            for e in &kept.entries {
+                say(Line::AllowlistEntry {
+                    tool: e.tool.clone(),
+                    host: e.host.clone(),
+                    args: compact(&e.args),
+                    slots: e.slots(),
+                });
+            }
+            say(Line::Allowlist {
+                file: file.display().to_string(),
+                entries: kept.entries.len(),
+                holds: kept.voided.is_none(),
+                running: false,
+            });
+            match kept.voided {
+                None => Ok(EXIT_OK),
+                Some(why) => Err(HarnessError::App(AppError::Work(why))),
+            }
+        }
     }
 }
 

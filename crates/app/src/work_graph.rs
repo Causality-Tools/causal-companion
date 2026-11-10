@@ -221,6 +221,25 @@ impl Recorder {
                     "unattended",
                     Value::Null,
                 ),
+                // A run with nobody present answered from its signed allowlist (S069).
+                Asked::Listed(_) => (
+                    format!("The run's signed allowlist allowed {call}"),
+                    "allowed",
+                    json!("the allowlist"),
+                ),
+                Asked::Paused(why) => (
+                    format!(
+                        "The run paused for the person before {call}: {}",
+                        why.trim()
+                    ),
+                    "paused",
+                    json!("the allowlist"),
+                ),
+                Asked::Blocked(why) => (
+                    format!("The run's allowlist blocked {call}: {}", why.trim()),
+                    "blocked",
+                    json!("the allowlist"),
+                ),
             };
             let props = json!({
                 "class": class_key(request.class),
@@ -236,7 +255,7 @@ impl Recorder {
             if let Some(last) = st.last {
                 w.link(last, WorkLink::LedTo, &WorkTarget::Work(id), &reason)?;
             }
-            if matches!(answer, Asked::Allowed(_)) {
+            if matches!(answer, Asked::Allowed(_) | Asked::Listed(_)) {
                 st.approvals.insert(request.call.as_str().to_string(), id);
             }
             Ok(())

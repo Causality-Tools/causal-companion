@@ -4244,3 +4244,270 @@ fn a_task_whose_file_cannot_be_used_is_refused_before_anything_is_asked() {
     );
     assert_eq!(stub.requests().len(), before, "nothing was asked");
 }
+
+// ---- Unattended runs on a signed allowlist (S069) ----
+
+/// S069: `harness allowlist add` signs each entry it adds with the keychain's key, needing no data folder;
+/// `show` lists the entries and says the signature holds.
+#[test]
+fn allowlist_add_signs_each_entry_and_show_lists_them() {
+    let t = TempDir::new("allowlist-add");
+    let kc = MockKeychain::new();
+    let file = t.0.join("nightly.json").display().to_string();
+
+    let r = harness(
+        &[
+            "allowlist",
+            "add",
+            &file,
+            "--tool",
+            "web_search",
+            "--host",
+            "Search.Example.org",
+            "--args",
+            r#"{"query": "{topic}", "site": "example.org"}"#,
+        ],
+        &kc,
+        None,
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        format!(
+            "Added to {file}: web_search on search.example.org with {{\"query\":\"{{topic}}\",\"site\":\"example.org\"}}. Signed on this computer; it holds 1 entry.\nweb_search is not one of the app's own tools, so it was added as class (b); its class is checked again on every call.\n"
+        )
+    );
+    let r = harness(
+        &[
+            "allowlist",
+            "add",
+            &file,
+            "--tool",
+            "search_project",
+            "--args",
+            r#"{"query": "{q}"}"#,
+        ],
+        &kc,
+        None,
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(r.out.ends_with("it holds 2 entries.\n"), "{}", r.out);
+    let r = harness(
+        &[
+            "allowlist",
+            "add",
+            &file,
+            "--tool",
+            "search_project",
+            "--args",
+            r#"{"query": "{q}"}"#,
+        ],
+        &kc,
+        None,
+    );
+    assert!(
+        r.out
+            .contains("already allows search_project on this computer"),
+        "{}",
+        r.out
+    );
+
+    let r = harness(&["allowlist", "show", &file], &kc, None);
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        format!(
+            "  web_search on search.example.org with {{\"query\":\"{{topic}}\",\"site\":\"example.org\"}}  (the run fills topic)\n  search_project on this computer with {{\"query\":\"{{q}}\"}}  (the run fills q)\n{file}: 2 entries, signed on this computer. A run with nobody present may make these calls; any other pauses it.\n"
+        )
+    );
+    let r = harness(&["allowlist", "show", &file, "--json"], &kc, None);
+    let lines = json_lines(&r.out);
+    assert_eq!(lines[0]["kind"], "allowlist_entry");
+    assert_eq!(lines[0]["slots"], serde_json::json!(["topic"]));
+    assert_eq!(lines[2]["kind"], "allowlist");
+    assert_eq!(lines[2]["holds"], true);
+}
+
+/// S069: an allowlist edited by hand allows nothing: `show` says so and fails, `add` will not sign it
+/// again, and `ask --allowlist` refuses before anything is asked.
+#[test]
+fn an_edited_allowlist_allows_nothing() {
+    let (t, kc, _) = fixture("allowlist-edited");
+    let file = t.0.join("list.json");
+    let path = file.display().to_string();
+    let r = harness(
+        &[
+            "allowlist",
+            "add",
+            &path,
+            "--tool",
+            "resolve",
+            "--args",
+            r#"{"name": "Ada Lovelace"}"#,
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+
+    // A run on the list as signed starts with nobody present (and here finds no model to ask).
+    let r = harness(
+        &["ask", "Demo", "Who decided?", "--allowlist", &path],
+        &kc,
+        Some(&t),
+    );
+    assert!(
+        r.out.starts_with(&format!(
+            "Running with nobody present, on {path} (1 entry): a call outside it pauses the run.\nAsking Demo: Who decided?\n"
+        )),
+        "{}",
+        r.out
+    );
+
+    let edited = std::fs::read_to_string(&file)
+        .expect("kept")
+        .replace("Ada Lovelace", "Ada Lovelacf");
+    std::fs::write(&file, &edited).expect("edited");
+    let r = harness(&["allowlist", "show", &path], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.out
+            .ends_with("1 entry, but its signature does not hold.\n"),
+        "{}",
+        r.out
+    );
+    assert_eq!(
+        r.err,
+        "The allowlist was changed after it was signed, or signed on another computer, so it allows nothing.\nMake a new allowlist on this computer and add its entries again: each one added is signed.\n"
+    );
+    let r = harness(
+        &["allowlist", "add", &path, "--tool", "web_search"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(r.err.contains("so it allows nothing"), "{}", r.err);
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("kept"),
+        edited,
+        "not signed again"
+    );
+
+    let r = harness(
+        &["ask", "Demo", "Who decided?", "--allowlist", &path],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert_eq!(r.out, "", "nothing was asked");
+    assert!(r.err.contains("so it allows nothing"), "{}", r.err);
+
+    // A list signed on another computer, under another key, does not hold here either.
+    let other = t.0.join("other.json").display().to_string();
+    let elsewhere = MockKeychain::new();
+    harness(
+        &["allowlist", "add", &other, "--tool", "resolve"],
+        &elsewhere,
+        None,
+    );
+    let r = harness(&["allowlist", "show", &other], &kc, None);
+    assert_eq!(r.code, EXIT_FAILED);
+}
+
+/// S069: `harness allowlist` parses: an entry's arguments are a JSON object, the host defaults to this
+/// computer, a missing list is said, and `ask` takes `--allowlist FILE`.
+#[test]
+fn allowlist_commands_parse() {
+    let t = TempDir::new("allowlist-parse");
+    let kc = MockKeychain::new();
+    let file = t.0.join("l.json").display().to_string();
+    let r = harness(
+        &[
+            "allowlist",
+            "add",
+            &file,
+            "--tool",
+            "web_search",
+            "--args",
+            r#"["x"]"#,
+        ],
+        &kc,
+        None,
+    );
+    assert_eq!(r.code, EXIT_USAGE);
+    assert!(
+        r.err.contains("the arguments must be a JSON object"),
+        "{}",
+        r.err
+    );
+    let r = harness(
+        &[
+            "allowlist",
+            "add",
+            &file,
+            "--tool",
+            "web_search",
+            "--args",
+            "nope",
+        ],
+        &kc,
+        None,
+    );
+    assert_eq!(r.code, EXIT_USAGE);
+    assert!(r.err.contains("the arguments are not JSON"), "{}", r.err);
+    let r = harness(&["allowlist", "add", &file], &kc, None);
+    assert_eq!(r.code, EXIT_USAGE, "a tool is needed");
+    let r = harness(
+        &[
+            "allowlist",
+            "add",
+            &file,
+            "--tool",
+            "resolve",
+            "--args",
+            r#"{"name": "{not a slot}"}"#,
+        ],
+        &kc,
+        None,
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.err
+            .starts_with("resolve was not added: its arguments hold"),
+        "{}",
+        r.err
+    );
+
+    let r = harness(&["allowlist", "add", &file, "--tool", "resolve"], &kc, None);
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(
+        r.out.contains("resolve on this computer with {}"),
+        "{}",
+        r.out
+    );
+
+    let r = harness(
+        &[
+            "allowlist",
+            "show",
+            &t.0.join("none.json").display().to_string(),
+        ],
+        &kc,
+        None,
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(r.err.starts_with("There is no allowlist at"), "{}", r.err);
+
+    let parsed = Args::try_parse_from(["harness", "ask", "Demo", "Who?", "--allowlist", "l.json"])
+        .expect("parses");
+    assert!(matches!(
+        parsed.action,
+        Some(Action::Ask { allowlist: Some(ref f), .. }) if f == std::path::Path::new("l.json")
+    ));
+    let help = harness(&["allowlist", "--help"], &kc, None);
+    assert!(
+        help.out.contains("add") && help.out.contains("show"),
+        "{}",
+        help.out
+    );
+}
