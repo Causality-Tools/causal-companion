@@ -816,6 +816,58 @@ pub async fn remove_web_page(
     .await
 }
 
+fn unread_views(unread: Vec<cc_ingest::UnreadPages>) -> Vec<cc_ipc::UnreadView> {
+    unread
+        .into_iter()
+        .map(|u| cc_ipc::UnreadView {
+            name: u.path.rsplit('/').next().unwrap_or(&u.path).to_string(),
+            pages: match (u.whole, u.pages.len()) {
+                (true, 1) => "its one page".to_string(),
+                (true, n) => format!("all {n} pages"),
+                _ => cc_ingest::pages_named(&u.pages),
+            },
+            path: u.path,
+            why: u.why,
+        })
+        .collect()
+}
+
+/// The documents with pages the app couldn't read: no text layer, and no words from OCR (S043).
+pub async fn unread_pages(
+    core: &Core,
+    project: String,
+) -> Result<Vec<cc_ipc::UnreadView>, Failure> {
+    core.read(move |reader| {
+        let store = reader.open_project(&project).map_err(fail)?;
+        Ok(unread_views(cc_ingest::unread_pages(&store).map_err(fail)?))
+    })
+    .await
+}
+
+/// "Try again" on one of them: the file is read again, its pages with no text layer by OCR (S043).
+/// Returns what is still not read, and what the reading came to in words.
+pub async fn read_again(
+    core: &Core,
+    project: String,
+    path: String,
+) -> Result<cc_ipc::ReadAgainView, Failure> {
+    core.call(move |app, _rt| {
+        let report = app.read_again(&project, &path).map_err(fail)?;
+        let words = match (report.read_in_part.first(), report.unreadable.first()) {
+            (Some(note), _) | (None, Some(note)) => note.why.clone(),
+            (None, None) => {
+                "Read: every page of it is in the project now. The next map adds it to the graph."
+                    .to_string()
+            }
+        };
+        Ok(cc_ipc::ReadAgainView {
+            unread: unread_views(app.unread_pages(&project).map_err(fail)?),
+            words,
+        })
+    })
+    .await
+}
+
 /// Clears the Working Document; the file is left as it is.
 pub async fn clear_working_document(core: &Core, project: String) -> Result<(), Failure> {
     core.read(move |reader| {

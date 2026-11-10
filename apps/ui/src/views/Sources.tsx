@@ -1,5 +1,14 @@
 import { useEffect, useState } from "react";
-import { commands, events, type Failure, type FolderView, type ProjectSummary, type SourceView, type WebPageView } from "../bindings";
+import {
+  commands,
+  events,
+  type Failure,
+  type FolderView,
+  type ProjectSummary,
+  type SourceView,
+  type UnreadView,
+  type WebPageView,
+} from "../bindings";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 
@@ -7,7 +16,9 @@ import { notAnswering } from "./failures";
  * A project's sources (S157, S160, S161): its folders, the Working Folder marked, each other one with Make it the
  * Working Folder and Remove, and Add a folder…, which the core opens in the system's own dialog; folders dragged in
  * from the Finder are added too. Then the projects it draws on, each with Remove, and Add a project…. A Private
- * project added to one that is not Private is added only after the core's words say what changes.
+ * project added to one that is not Private is added only after the core's words say what changes. Last, the
+ * documents with pages the app couldn't read (S043), each with its pages, why in the core's words, and Try
+ * again, which has the core read that file once more.
  */
 export function Sources({
   project,
@@ -27,8 +38,15 @@ export function Sources({
   const [pending, setPending] = useState<{ other: string; words: string } | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [refused, setRefused] = useState<Failure[]>([]);
+  const [unread, setUnread] = useState<UnreadView[]>([]);
+  const [reading, setReading] = useState<string | null>(null);
+  const [readWords, setReadWords] = useState<string | null>(null);
 
   useEffect(() => {
+    commands
+      .unreadPages(project.id)
+      .then((r) => (r.status === "ok" ? setUnread(r.data) : setFailure(r.error)))
+      .catch(() => undefined);
     commands
       .webPages(project.id)
       .then((r) => (r.status === "ok" ? setPages(r.data) : setFailure(r.error)))
@@ -117,6 +135,22 @@ export function Sources({
       .removeWebPage(project.id, url)
       .then((r) => (r.status === "ok" ? setPages(r.data) : setFailure(r.error)))
       .catch((e: unknown) => setFailure(notAnswering("The change could not be saved; nothing changed", e)));
+  };
+
+  // Try again on a document with pages the app couldn't read: the core reads that file once more (S043).
+  const tryAgain = (path: string) => {
+    setFailure(null);
+    setReadWords(null);
+    setReading(path);
+    commands
+      .readAgain(project.id, path)
+      .then((r) => {
+        if (r.status !== "ok") return setFailure(r.error);
+        setUnread(r.data.unread);
+        setReadWords(r.data.words);
+      })
+      .catch((e: unknown) => setFailure(notAnswering("The file could not be read again; nothing changed", e)))
+      .finally(() => setReading(null));
   };
 
   const add = (other: string) => {
@@ -247,6 +281,26 @@ export function Sources({
           </select>
         </label>
       ) : null}
+      {unread.length > 0 ? (
+        <>
+          <p className="muted">Couldn't read:</p>
+          <ul className="source-list" aria-label="Couldn't read">
+            {unread.map((u) => (
+              <li key={u.path} className="source gone">
+                <span className="source-name" title={u.path}>
+                  {u.name}
+                </span>{" "}
+                <span className="muted">{u.pages}</span>{" "}
+                <button type="button" disabled={reading !== null} onClick={() => tryAgain(u.path)} aria-label={`Try again on ${u.name}`}>
+                  {reading === u.path ? "Reading…" : "Try again"}
+                </button>
+                <p className="muted">{u.why}</p>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {readWords ? <p role="status">{readWords}</p> : null}
       {failure ? <FailureNotice failure={failure} /> : null}
     </section>
   );

@@ -5,15 +5,18 @@
 //! (`.docx`), email (`.eml`), PDF, Excel (`.xlsx`) and PowerPoint (`.pptx`), a span a page, a sheet or a
 //! slide. Any other format is listed as not read yet, never dropped quietly. The app reads each file in
 //! the parser worker (S042), a process of its own in the sandbox with no network ([`ParserWorker`]); a
-//! [`Parser`] in process reads for tests and for tools that map a folder of their own. A page read from
-//! the web is kept as a document too, of origin "fetched" ([`keep_fetched`], S080): read by the same
-//! parser under the same caps, cited like a file, and never the map's to mark missing, extract or
-//! summarise.
+//! [`Parser`] in process reads for tests and for tools that map a folder of their own. A PDF's pages with
+//! no text layer are read by OCR (S043): on macOS by Apple Vision, in the OCR worker, a second process in
+//! a sandbox of its own; a page it reads no words on is listed ([`unread_pages`]) and read again when asked
+//! ([`read_again`]). A page read from the web is kept as a document too, of origin "fetched"
+//! ([`keep_fetched`], S080): read by the same parser under the same caps, cited like a file, and never
+//! the map's to mark missing, extract or summarise.
 //!
 //! Specified on the Causal Companion wiki: Product/Knowledge/Ingest.md.
 
 mod chunk;
 mod fetched;
+mod ocr;
 mod parse;
 mod pdf;
 mod sheet;
@@ -25,6 +28,7 @@ pub use fetched::{
     FETCHED, Fetched, FetchedPage, Kept, PUBLIC, READ_AGAIN_SECS, fetched_fresh, fetched_since,
     keep_fetched,
 };
+pub use ocr::Unread;
 pub use parse::{ParseOut, parse_date};
 pub use vtt::Cue;
 pub use worker::{PARSE_MODE, ParseFn, ParserWorker, serve_parse, serve_parser_if_asked};
@@ -117,6 +121,8 @@ pub const MIGRATIONS: Migrations = (
             level TEXT NOT NULL DEFAULT 'public' CHECK (level = 'public')
         );
         CREATE INDEX fetched_page_doc ON fetched_page (doc_id);",
+        // The pages no OCR engine read (S043), numbered from 1, as a JSON list; none when every page was.
+        "ALTER TABLE document ADD COLUMN unread_pages TEXT CHECK (unread_pages IS NULL OR json_valid(unread_pages));",
     ],
 );
 
@@ -138,6 +144,10 @@ pub struct Caps {
     pub max_chars: usize,
     pub max_chunks: usize,
     pub parse_seconds: u64,
+    /// The seconds OCR may take on one file's pages, inside the parse's own time (S043); none where OCR is
+    /// not run, as in the parser worker, whose sandbox gives the engine nothing. The OCR worker reads a
+    /// file with a time of its own ([`ocr_seconds`]).
+    pub ocr_seconds: Option<u64>,
 }
 
 impl Default for Caps {
@@ -148,8 +158,16 @@ impl Default for Caps {
             max_chars: MAX_CHARS,
             max_chunks: MAX_CHUNKS,
             parse_seconds: 30,
+            ocr_seconds: Some(20),
         }
     }
+}
+
+/// The seconds the OCR worker may take over `pages` pages: the parse's own time, and three seconds a page
+/// (an `assumption`, to be checked on real scans: the engine read a page of the samples in under one).
+pub fn ocr_seconds(caps: &Caps, pages: usize) -> u64 {
+    caps.parse_seconds
+        .saturating_add(3 * u64::try_from(pages.min(caps.max_pages)).unwrap_or(u64::MAX))
 }
 
 fn size_words(bytes: u64) -> String {
@@ -160,8 +178,17 @@ fn size_words(bytes: u64) -> String {
     }
 }
 
-/// "page 4 has", "pages 2 and 5 have", "pages 2, 3 and 9 have"; past six, the first five and how many more.
+/// "page 4, which has", "pages 2 and 5, which have", "pages 2, 3 and 9, which have"; past six, the first
+/// five and how many more.
 fn page_list(pages: &[u32]) -> String {
+    match pages {
+        [_] => format!("{}, which has", pages_named(pages)),
+        _ => format!("{}, which have", pages_named(pages)),
+    }
+}
+
+/// "page 4", "pages 2 and 5", "pages 2, 3 and 9"; past six, the first five and how many more.
+pub fn pages_named(pages: &[u32]) -> String {
     let n = pages.len();
     let shown: Vec<String> = pages
         .iter()
@@ -169,10 +196,10 @@ fn page_list(pages: &[u32]) -> String {
         .map(u32::to_string)
         .collect();
     match shown.as_slice() {
-        [one] => format!("page {one} has"),
-        _ if n > 6 => format!("pages {} and {} more have", shown.join(", "), n - 5),
-        [rest @ .., last] => format!("pages {} and {last} have", rest.join(", ")),
-        [] => "no page has".to_string(),
+        [one] => format!("page {one}"),
+        _ if n > 6 => format!("pages {} and {} more", shown.join(", "), n - 5),
+        [rest @ .., last] => format!("pages {} and {last}", rest.join(", ")),
+        [] => "no page".to_string(),
     }
 }
 
@@ -199,13 +226,15 @@ pub enum FileProblem {
     Locked {
         kind: String,
     },
-    /// No page has a text layer: a scan, which needs OCR.
+    /// No page was read: none has a text layer, as a scan has none, and OCR read no words on any (S043).
     NeedsOcr {
         pages: usize,
+        why: Unread,
     },
-    /// Read, but these pages (numbered from 1) have no text layer and need OCR.
+    /// Read, but not these pages (numbered from 1): they have no text layer, and OCR read no words on them.
     PagesNeedOcr {
         pages: Vec<u32>,
+        why: Unread,
     },
     TooManyPages {
         pages: usize,
@@ -269,26 +298,27 @@ impl Catalogued for FileProblem {
                 format!("Couldn't open this .{kind} file: it is locked with a password."),
                 "Save a copy without the password in the folder, then map it again.",
             ),
-            FileProblem::NeedsOcr { pages } => Entry::new(
+            FileProblem::NeedsOcr { pages, why } => Entry::new(
                 "ingest/needs-ocr",
                 format!(
-                    "Couldn't read this file's text: {} text the app can read, so it needs OCR (it may be a scan).",
+                    "Couldn't read this file: {} text the app can read, and {} (it may be a scan).",
                     if *pages == 1 {
                         "its page has no".to_string()
                     } else {
                         format!("none of its {pages} pages has")
-                    }
+                    },
+                    why.words(*pages)
                 ),
-                "It is kept on the list and will be read once the app reads scans.",
+                unread_fix(why, "It is kept on the list"),
             ),
-            FileProblem::PagesNeedOcr { pages } => Entry::new(
+            FileProblem::PagesNeedOcr { pages, why } => Entry::new(
                 "ingest/pages-need-ocr",
                 format!(
-                    "Read in part: {} no text the app can read, and {} OCR.",
+                    "Read in part: couldn't read {} no text the app can read, and {}.",
                     page_list(pages),
-                    if pages.len() == 1 { "needs" } else { "need" }
+                    why.words(pages.len())
                 ),
-                "The other pages are in the project; those pages will be read once the app reads scans.",
+                unread_fix(why, "The other pages are in the project"),
             ),
             FileProblem::TooManyPages { pages, cap } => Entry::new(
                 "ingest/too-many-pages",
@@ -310,6 +340,16 @@ impl Catalogued for FileProblem {
                 part,
             ),
         }
+    }
+}
+
+/// What to do about pages OCR did not read, after `kept`.
+fn unread_fix(why: &Unread, kept: &str) -> String {
+    match why {
+        Unread::NoEngine => {
+            format!("{kept}, and will be read once the app reads scans on this system.")
+        }
+        _ => format!("{kept}. Try again reads it once more."),
     }
 }
 
@@ -337,6 +377,8 @@ pub enum IngestError {
     Io(#[from] std::io::Error),
     #[error("more than one document ends with {path}")]
     AmbiguousPath { path: String, matches: Vec<String> },
+    #[error("the project lists no document {0} in its folders")]
+    NoSuchDocument(String),
     #[error(transparent)]
     Store(#[from] StoreError),
     /// The embedding model failed, in its own words.
@@ -369,6 +411,11 @@ impl Catalogued for IngestError {
                     matches.join(", ")
                 ),
                 "Give more of the path, so that only one matches.",
+            ),
+            IngestError::NoSuchDocument(path) => Entry::new(
+                "ingest/no-such-document",
+                format!("{path} is not a document in this project's folders."),
+                "Map the folder again, then try once more.",
             ),
             IngestError::Store(e) => e.entry(),
             IngestError::Embed(e) => e.clone(),
@@ -440,18 +487,20 @@ pub struct PageSpan {
     pub kind: PageKind,
 }
 
-/// What a page is: a numbered page (a PDF's), a workbook's sheet by its name, a deck's slide, or a meeting
-/// transcript with its cues' times (S151).
+/// What a page is: a numbered page (a PDF's), one whose words OCR read from its picture (S043), a
+/// workbook's sheet by its name, a deck's slide, or a meeting transcript with its cues' times (S151).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PageKind {
     Page,
+    Scan,
     Sheet(String),
     Slide,
     Transcript(Vec<Cue>),
 }
 
 /// Where a span is, as a person cites it: a workbook's cell or cells (`Costs!C14`, `Costs!B3:C4`), else
-/// its sheet (`sheet Costs`); a deck's slide (`slide 4`); a PDF's page (`page 3`); a transcript's moment
+/// its sheet (`sheet Costs`); a deck's slide (`slide 4`); a PDF's page (`page 3`), one read by OCR saying so
+/// (`page 3, read by OCR`), since its words are the engine's reading of a picture; a transcript's moment
 /// (`00:14:32, Sam`). None in a document of one numbered page.
 pub fn place(parsed: &Parsed, start: usize, end: usize) -> Option<String> {
     let page = parsed
@@ -463,6 +512,7 @@ pub fn place(parsed: &Parsed, start: usize, end: usize) -> Option<String> {
         PageKind::Page => {
             return (parsed.pages.len() > 1).then(|| format!("page {}", page.number));
         }
+        PageKind::Scan => return Some(format!("page {}, read by OCR", page.number)),
         PageKind::Slide => return Some(format!("slide {}", page.number)),
         PageKind::Transcript(cues) => {
             let last = end.saturating_sub(1).max(start);
@@ -1113,7 +1163,7 @@ fn record(
         sha,
         size,
         DocState::Unreadable,
-        Some(problem.entry().message),
+        Some(problem),
         None,
         &[],
         None,
@@ -1148,7 +1198,7 @@ fn record_parsed(
         sha,
         size,
         state,
-        problem.map(|p| p.entry().message),
+        problem,
         Some(parsed),
         chunks,
         date,
@@ -1166,22 +1216,34 @@ fn write_doc(
     sha: &str,
     size: u64,
     state: DocState,
-    words: Option<String>,
+    problem: Option<&FileProblem>,
     parsed: Option<&Parsed>,
     chunks: &[(usize, usize, String)],
     date: Option<String>,
     note: Option<&str>,
 ) -> Result<()> {
+    let words = problem.map(|p| p.entry().message);
+    // The pages no OCR engine read, kept as numbers so they can be listed and read again (S043).
+    let unread: Option<String> = match problem {
+        Some(FileProblem::PagesNeedOcr { pages, .. }) => Some(pages.clone()),
+        Some(FileProblem::NeedsOcr { pages, .. }) => {
+            Some((1..=u32::try_from(*pages).unwrap_or(u32::MAX)).collect())
+        }
+        _ => None,
+    }
+    .map(|pages: Vec<u32>| serde_json::json!(pages).to_string());
     store.db().tx(|tx| {
         write_doc_in(
             tx, id, rel, kind, sha, size, state, words, parsed, chunks, date, note, "folder",
+            unread,
         )
     })?;
     Ok(())
 }
 
 /// A document's row, text and chunks, written inside a transaction the caller holds: `words` is why it
-/// was not read or read in part, and `origin` where it came from (`folder`, or [`FETCHED`]).
+/// was not read or read in part, `origin` where it came from (`folder`, or [`FETCHED`]), and `unread` the
+/// pages no OCR engine read, as a JSON list (S043), which only a folder's file keeps.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_doc_in(
     tx: &cc_store::Tx<'_>,
@@ -1197,14 +1259,16 @@ pub(crate) fn write_doc_in(
     date: Option<String>,
     note: Option<&str>,
     origin: &str,
+    unread: Option<String>,
 ) -> std::result::Result<(), StoreError> {
     tx.exec(
-        "INSERT INTO document (id, path, kind, sha256, bytes, state, problem, doc_date, reader, note, origin)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        "INSERT INTO document (id, path, kind, sha256, bytes, state, problem, doc_date, reader, note, origin,
+             unread_pages)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET sha256 = excluded.sha256, bytes = excluded.bytes,
              kind = excluded.kind, state = excluded.state, problem = excluded.problem,
              doc_date = excluded.doc_date, reader = excluded.reader, note = excluded.note, stated = NULL,
-             origin = excluded.origin, mapped_at = datetime('now')",
+             origin = excluded.origin, unread_pages = excluded.unread_pages, mapped_at = datetime('now')",
         &[
             id.into(),
             rel.into(),
@@ -1217,6 +1281,7 @@ pub(crate) fn write_doc_in(
             Val::Int(parse::reader_version(kind)),
             note.into(),
             origin.into(),
+            unread.into(),
         ],
     )?;
     tx.exec("DELETE FROM chunk WHERE doc_id = ?", &[id.into()])?;
@@ -1230,6 +1295,7 @@ pub(crate) fn write_doc_in(
                         serde_json::json!({ "number": s.number, "start": s.start, "end": s.end });
                     match &s.kind {
                         PageKind::Page => {}
+                        PageKind::Scan => page["kind"] = "scan".into(),
                         PageKind::Sheet(name) => {
                             page["kind"] = "sheet".into();
                             page["name"] = name.as_str().into();
@@ -1361,6 +1427,85 @@ pub fn folder_documents(store: &ProjectStore) -> Result<Vec<Document>> {
         .collect())
 }
 
+/// A document with pages no OCR engine read (S043): what the window lists as "couldn't read".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadPages {
+    pub doc_id: String,
+    pub path: String,
+    /// The pages not read, numbered from 1.
+    pub pages: Vec<u32>,
+    /// None of the file was read: every page it has is among them.
+    pub whole: bool,
+    /// Why, in the words the file is listed with.
+    pub why: String,
+}
+
+/// The documents with pages no OCR engine read, by path. One whose file is gone, or left out of the
+/// evidence, is not among them.
+pub fn unread_pages(store: &ProjectStore) -> Result<Vec<UnreadPages>> {
+    store.migrate(MIGRATIONS)?;
+    store
+        .db()
+        .rows(
+            "SELECT id, path, unread_pages, state, COALESCE(problem, '') FROM document
+             WHERE unread_pages IS NOT NULL AND excluded_at IS NULL AND state <> 'missing'
+             ORDER BY path",
+            &[],
+        )?
+        .iter()
+        .map(|r| {
+            Ok(UnreadPages {
+                doc_id: r.text(0)?.to_string(),
+                path: r.text(1)?.to_string(),
+                pages: serde_json::from_str(r.text(2)?).unwrap_or_default(),
+                whole: DocState::parse(r.text(3)?) == DocState::Unreadable,
+                why: r.text(4)?.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// Reads one document again, whatever was read of it before (S043's "Try again" on a page OCR could not
+/// read): its file under `roots` is read by `parser` as a map reads a changed file, its pages with no
+/// text layer by OCR, and its text, chunks and problem replaced by this reading. The report is the
+/// one file's.
+pub fn read_again(
+    roots: &[Root],
+    store: &ProjectStore,
+    caps: &Caps,
+    parser: &dyn Parser,
+    path: &str,
+) -> Result<MapReport> {
+    store.migrate(MIGRATIONS)?;
+    let id = doc_id(path);
+    let listed = store.db().rows(
+        "SELECT 1 FROM document WHERE id = ? AND path = ? AND excluded_at IS NULL",
+        &[id.as_str().into(), path.into()],
+    )?;
+    let root = roots.iter().find(|r| r.holds(path, roots));
+    let (Some(root), false) = (root, listed.is_empty()) else {
+        return Err(IngestError::NoSuchDocument(path.to_string()));
+    };
+    let file = root
+        .path
+        .join(path.strip_prefix(root.prefix.as_str()).unwrap_or(path));
+    if !file.is_file() {
+        return Err(IngestError::NoSuchDocument(path.to_string()));
+    }
+    // As a file never read: the map's own steps then read it, whatever its hash.
+    store.db().exec(
+        "UPDATE document SET sha256 = '' WHERE id = ?",
+        &[id.as_str().into()],
+    )?;
+    let mut report = MapReport {
+        files_seen: 1,
+        caps: caps.clone(),
+        ..MapReport::default()
+    };
+    map_file(store, &file, path, caps, parser, &mut report)?;
+    Ok(report)
+}
+
 /// A document by its path in the project, or by the end of its path (`minutes.docx`, `notes/memo.md`)
 /// when only one document's path ends that way. `None` when none does.
 pub fn document_by_path(store: &ProjectStore, path: &str) -> Result<Option<Document>> {
@@ -1446,6 +1591,7 @@ pub fn parsed(store: &ProjectStore, doc_id: &str) -> Result<Option<Parsed>> {
             // A sheet stored before pages had kinds has its name alone.
             kind: match (p["kind"].as_str(), p["name"].as_str()) {
                 (Some("slide"), _) => PageKind::Slide,
+                (Some("scan"), _) => PageKind::Scan,
                 (Some("transcript"), _) => PageKind::Transcript(
                     p["cues"]
                         .as_array()

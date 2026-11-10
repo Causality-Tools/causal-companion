@@ -81,6 +81,10 @@ export const commands = {
 	openSettings: () => typedError<null, Failure>(__TAURI_INVOKE("open_settings")),
 	/**  The web pages saved into a project. */
 	webPages: (project: string) => typedError<WebPageView[], Failure>(__TAURI_INVOKE("web_pages", { project })),
+	/**  The documents with pages the app couldn't read (S043). */
+	unreadPages: (project: string) => typedError<UnreadView[], Failure>(__TAURI_INVOKE("unread_pages", { project })),
+	/**  "Try again" on a document with pages the app couldn't read: read again, by OCR (S043). */
+	readAgain: (project: string, path: string) => typedError<ReadAgainView, Failure>(__TAURI_INVOKE("read_again", { project, path })),
 	/**  "Add a web address…", or with `again` Fetch again after asking. */
 	addWebAddress: (project: string, url: string, again: boolean) => typedError<WebPageView[], Failure>(__TAURI_INVOKE("add_web_address", { project, url, again })),
 	/**  Stops listing a web page; its file stays. */
@@ -1414,6 +1418,13 @@ export type PullOfferView_Serialize = {
 	licenceLimits?: string,
 };
 
+/**  What Try again came to (S043): the documents still listed, and what the reading made of the one asked. */
+export type ReadAgainView = {
+	unread: UnreadView[],
+	/**  What became of the file, in the core's words. */
+	words: string,
+};
+
 /**  What the run read for an answer. Targeted reading names every part it skipped. */
 export type ReadingView = {
 	/**  One line in plain words, such as "Read in full: everything the question rests on." */
@@ -1650,6 +1661,18 @@ divider?: boolean } | { kind: "token"; effect: number; text: string } | { kind: 
  *  about (S081).
  */
 { kind: "noted"; words: string } | { kind: "outcome"; ending: Ending; words: string };
+
+/**  A document with pages the app couldn't read, as Sources lists it (S043). */
+export type UnreadView = {
+	/**  Its path in the project, handed back to the core as it was given. */
+	path: string,
+	/**  The file, by name. */
+	name: string,
+	/**  Which of it was not read: "page 3", "pages 2 and 5", or "all 4 pages". */
+	pages: string,
+	/**  Why, in the core's words. */
+	why: string,
+};
 
 /**  What the person answered to "Save changes to <name>?" (S163). */
 export type UnsavedAnswer = "save" | "dontSave" | "cancel";

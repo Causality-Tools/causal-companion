@@ -4,8 +4,8 @@
 //! (the project folder too when the approval says so), and the network is refused, or allowed only to the
 //! egress gateway's proxy on its local port. The home folder and the app's data folder are refused before
 //! the policy's own folders are allowed, so a project inside the home folder is read and nothing else there.
-//! A refusal answers the child with an error and lets it run on; only the parser, whose file may be
-//! hostile, is ended by the system the moment it reaches for the network (S042).
+//! A refusal answers the child with an error and lets it run on; only the parser and the OCR worker, whose
+//! file may be hostile, are ended by the system the moment they reach for the network (S042, S043).
 //! No child may leave its process group by `setsid` or `setpgid`; one started into a group of its own by
 //! `posix_spawn`'s own flags, which the system does not let a profile refuse, is ended by the trampoline's
 //! sweeper when the run ends (launch.rs).
@@ -18,6 +18,13 @@ pub enum Policy {
     /// The parser worker (S042, cc-ingest's): reads the one file it is given, writes nothing, no network;
     /// the system ends it the moment it reaches for one ([`Policy::ends_on_network`]).
     Parser { file: PathBuf },
+    /// The OCR worker (S043, cc-ingest's): the parser's policy, and what the system's text recogniser
+    /// needs to read a page's picture, nothing more: its scratch folder, where the picture is written for
+    /// the recogniser to open; the models the system keeps compiled for an app, in the folders it names
+    /// for that under `caches` (the person's `Library/Caches`), read and never written; the folder the
+    /// program is in, looked at, since the system's picture reader stops a program it cannot place; and
+    /// the system's neural engine. No network: the system ends it the moment it reaches for one.
+    Ocr { file: PathBuf, caches: PathBuf },
     /// The model worker as the launcher would run it: reads the model files, writes nothing, no network.
     /// The app's model worker (S017) is not started this way yet: it confines itself with confine.rs's own
     /// profile, which allows by default and refuses only the network, writes, starting others and the
@@ -47,6 +54,7 @@ impl Policy {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Parser { .. } => "parser",
+            Self::Ocr { .. } => "OCR worker",
             Self::ModelWorker { .. } => "model worker",
             Self::ReadOnlyCommand { .. } => "read-only command",
             Self::ProjectCommand { .. } => "project command",
@@ -57,13 +65,17 @@ impl Policy {
     /// Whether the policy's children may run only in the sandbox: commands and add-ons stay off without it,
     /// where the app's own workers run as plain children and say so (the spike's fallback).
     pub fn needs_sandbox(&self) -> bool {
-        !matches!(self, Self::Parser { .. } | Self::ModelWorker { .. })
+        !matches!(
+            self,
+            Self::Parser { .. } | Self::Ocr { .. } | Self::ModelWorker { .. }
+        )
     }
 
     /// The folders and files the child reads, beside the system's own; `scratch` where the policy reads it.
     pub(crate) fn reads(&self, scratch: &Path) -> Vec<PathBuf> {
         match self {
             Self::Parser { file } => vec![file.clone()],
+            Self::Ocr { file, .. } => vec![file.clone(), scratch.to_path_buf()],
             Self::ModelWorker { models } => vec![models.clone()],
             Self::ReadOnlyCommand { project } | Self::ProjectCommand { project, .. } => {
                 vec![project.clone(), scratch.to_path_buf()]
@@ -77,12 +89,13 @@ impl Policy {
     }
 
     /// Whether the system ends the child, by its own signal, the moment it reaches for the network: only
-    /// the parser's. What it reads comes from a file that may be hostile, and a parser turned by its file
-    /// writes its own error output, so the launcher learns of the reach from the system, never from the
-    /// child's report (S042). Its other reaches (a file it is not given, a write, another program) are
-    /// refused without ending it: the system's own libraries make some of those as a program starts.
+    /// the parser's and the OCR worker's. What they read comes from a file that may be hostile, and a
+    /// parser turned by its file writes its own error output, so the launcher learns of the reach from the
+    /// system, never from the child's report (S042). Their other reaches (a file not given, a write,
+    /// another program) are refused without ending them: the system's own libraries make some of those as
+    /// a program starts.
     pub fn ends_on_network(&self) -> bool {
-        matches!(self, Self::Parser { .. })
+        matches!(self, Self::Parser { .. } | Self::Ocr { .. })
     }
 
     /// The folders the child writes.
@@ -91,6 +104,7 @@ impl Policy {
             Self::Parser { .. } | Self::ModelWorker { .. } | Self::ReadOnlyCommand { .. } => {
                 Vec::new()
             }
+            Self::Ocr { .. } => vec![scratch.to_path_buf()],
             Self::ProjectCommand {
                 project,
                 writes_project,
@@ -114,9 +128,10 @@ impl Policy {
         }
     }
 
-    /// Whether the child runs in its scratch folder; the workers, which read none, run in `/`.
+    /// Whether the child runs in its scratch folder; the parser and the model worker, which read none,
+    /// run in `/`.
     pub(crate) fn has_scratch(&self) -> bool {
-        self.needs_sandbox()
+        self.needs_sandbox() || matches!(self, Self::Ocr { .. })
     }
 
     /// The same policy with each path as the system resolves it (`/private/var`, not `/var`), as a profile
@@ -125,6 +140,10 @@ impl Policy {
         let r = |p: &PathBuf| resolved(p);
         match self {
             Self::Parser { file } => Self::Parser { file: r(file) },
+            Self::Ocr { file, caches } => Self::Ocr {
+                file: r(file),
+                caches: r(caches),
+            },
             Self::ModelWorker { models } => Self::ModelWorker { models: r(models) },
             Self::ReadOnlyCommand { project } => Self::ReadOnlyCommand {
                 project: r(project),
@@ -157,6 +176,71 @@ pub(crate) const STARTS_OTHERS: &str = "(allow process-fork)";
 /// parser would be ended before it read anything.
 pub(crate) const ENDS_ON_NETWORK: &str = "(deny network* (with send-signal SIGKILL))\n\
      (deny network-outbound (literal \"/private/var/run/syslog\"))\n";
+
+/// What the system's text recogniser needs beyond the parser's policy (S043), found on an Apple silicon
+/// Mac by refusing each in turn and holding it to the words it read: the neural engine's service and its
+/// device clients, the graphics processor's, and the device client its pictures are handed over through.
+/// Without the service, the surface client or the neural engine it answers that it could not read;
+/// without the graphics processor it reads no words in a picture that has them. Nothing else it reaches
+/// for is given.
+const RECOGNISER_SERVICE: &str = "com.apple.appleneuralengine";
+const RECOGNISER_DEVICES: &[&str] = &[
+    "H11ANEInDirectPathClient",
+    "H1xANELoadBalancerDirectPathClient",
+    "AGXDeviceUserClient",
+    "IOGPUDeviceUserClient",
+    "IOSurfaceRootUserClient",
+];
+/// The folder the system keeps an app's compiled models in, inside that app's own folder of the person's
+/// `Library/Caches`.
+const COMPILED_MODELS: &str = "com.apple.e5rt.e5bundlecache";
+
+/// The rules the OCR worker's profile adds for the recogniser: the engine, the folder `program` is in
+/// (looked at and listed, never its files), and the compiled models under `caches`, read only. They come
+/// after the person's folders are refused, so the models are read and nothing beside them.
+fn recogniser_rules(program: &Path, caches: &Path) -> String {
+    let mut p = format!("(allow mach-lookup (global-name \"{RECOGNISER_SERVICE}\"))\n");
+    let devices: Vec<String> = RECOGNISER_DEVICES
+        .iter()
+        .map(|d| format!("\"{d}\""))
+        .collect();
+    p.push_str(&format!(
+        "(allow iokit-open (iokit-user-client-class {}))\n",
+        devices.join(" ")
+    ));
+    if let Some(folder) = program.parent() {
+        p.push_str(&format!(
+            "(allow file-read* (literal {}))\n",
+            quoted(folder)
+        ));
+    }
+    // A path that could end the pattern's string is given nothing: the recogniser then reads no page.
+    if let Some(caches) = pattern(caches) {
+        p.push_str(&format!(
+            "(allow file-read* (regex #\"^{caches}/[^/]+/{}(/.*)?$\"))\n",
+            COMPILED_MODELS.replace('.', "\\.")
+        ));
+    }
+    p
+}
+
+/// A path as a pattern that matches it alone, each character that means something in a pattern escaped;
+/// none when it holds a quote, which could end the pattern's string.
+fn pattern(path: &Path) -> Option<String> {
+    let s = path.to_string_lossy();
+    if s.contains('"') {
+        return None;
+    }
+    Some(
+        s.trim_end_matches('/')
+            .chars()
+            .flat_map(|c| {
+                let plain = c.is_alphanumeric() || matches!(c, '/' | '_' | '-' | ' ');
+                (!plain).then_some('\\').into_iter().chain([c])
+            })
+            .collect(),
+    )
+}
 
 /// The system's own folders every child reads and maps code from: its libraries, its tools and the
 /// dynamic loader's cache. Nothing here is the person's.
@@ -230,6 +314,9 @@ pub fn profile(policy: &Policy, program: &Path, scratch: &Path, never_read: &[Pa
         "(allow process-exec file-read* file-map-executable (literal {}))\n",
         quoted(program)
     ));
+    if let Policy::Ocr { caches, .. } = policy {
+        p.push_str(&recogniser_rules(program, caches));
+    }
     let reads = policy.reads(scratch);
     let writes = policy.writes(scratch);
     for read in &reads {
@@ -257,6 +344,7 @@ pub fn profile(policy: &Policy, program: &Path, scratch: &Path, never_read: &[Pa
         .chain([program])
         .flat_map(|p| p.ancestors().skip(1))
         .collect();
+
     above.sort();
     above.dedup();
     for a in above {

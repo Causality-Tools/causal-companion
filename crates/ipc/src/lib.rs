@@ -363,6 +363,29 @@ pub struct WebPageView {
     pub saved: String,
 }
 
+/// A document with pages the app couldn't read, as Sources lists it (S043).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnreadView {
+    /// Its path in the project, handed back to the core as it was given.
+    pub path: String,
+    /// The file, by name.
+    pub name: String,
+    /// Which of it was not read: "page 3", "pages 2 and 5", or "all 4 pages".
+    pub pages: String,
+    /// Why, in the core's words.
+    pub why: String,
+}
+
+/// What Try again came to (S043): the documents still listed, and what the reading made of the one asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadAgainView {
+    pub unread: Vec<UnreadView>,
+    /// What became of the file, in the core's words.
+    pub words: String,
+}
+
 /// A folder the person chose in the system's dialog, before the project it is for is made (S161).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

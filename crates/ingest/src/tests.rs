@@ -489,6 +489,16 @@ fn a_percent_encoded_name_is_found_in_either_spelling() {
     assert_eq!(by("Workshop/Strategy-26-28.md"), None);
 }
 
+/// Why OCR reads nothing on `pages` pages that paint shapes and no picture: there is nothing to give the
+/// engine where there is one, and no engine elsewhere.
+fn no_picture(pages: usize) -> String {
+    if cfg!(target_os = "macos") {
+        Unread::NoPicture.words(pages)
+    } else {
+        Unread::NoEngine.words(pages)
+    }
+}
+
 /// S143: PDFs (made by macOS's Quartz, `samples/pdf.sources/`) are read a span a page; a locked one and a
 /// scan are named with why, and a scanned page among read ones is named, never dropped.
 #[test]
@@ -515,7 +525,10 @@ fn pdfs_are_read_a_span_a_page_and_locked_or_scanned_ones_are_named() {
             ),
             (
                 "scan.pdf".to_string(),
-                "Couldn't read this file's text: none of its 2 pages has text the app can read, so it needs OCR (it may be a scan).".to_string()
+                format!(
+                    "Couldn't read this file: none of its 2 pages has text the app can read, and {} (it may be a scan).",
+                    no_picture(2)
+                )
             )
         ]
     );
@@ -523,7 +536,10 @@ fn pdfs_are_read_a_span_a_page_and_locked_or_scanned_ones_are_named() {
         notes(&report.read_in_part),
         [(
             "part-scan.pdf".to_string(),
-            "Read in part: page 2 has no text the app can read, and needs OCR.".to_string()
+            format!(
+                "Read in part: couldn't read page 2, which has no text the app can read, and {}.",
+                no_picture(1)
+            )
         )]
     );
 
@@ -563,6 +579,62 @@ fn pdfs_are_read_a_span_a_page_and_locked_or_scanned_ones_are_named() {
         .find(|d| d.path == "part-scan.pdf")
         .expect("part");
     assert_eq!(part.state, DocState::ReadInPart);
+}
+
+/// S043: a tool that maps a folder of its own reads a scan in process: its pages' words, read by OCR from
+/// their pictures, are chunked, found and cited by page as any other text, each marked as read by OCR.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_scan_mapped_in_process_is_read_by_ocr_chunked_and_cited_by_its_page() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/pdf");
+    let f = TempDir::new("scan-folder").expect("temp");
+    std::fs::copy(samples.join("scanned.pdf"), f.path().join("scanned.pdf")).expect("copy");
+    let (_t, store) = temp_project("scan").expect("project");
+    // Room for the engine's first reading on a computer that has never read with it.
+    let caps = Caps {
+        parse_seconds: 180,
+        ocr_seconds: Some(120),
+        ..Caps::default()
+    };
+    let report = map_folder_with(f.path(), &store, &caps, |_| {}).expect("map");
+    assert_eq!(
+        (
+            report.parsed,
+            report.unreadable.len(),
+            report.read_in_part.len()
+        ),
+        (1, 0, 0),
+        "{report:?}"
+    );
+    assert!(report.chunks >= 1);
+    let doc = &documents(&store).expect("documents")[0];
+    assert_eq!(doc.state, DocState::Parsed);
+    assert_eq!(doc.note.as_deref(), Some("Pages 1 and 2 were read by OCR."));
+    let parsed = parsed(&store, &doc.id).expect("parsed").expect("text");
+    let hit = &search(&store, "slates replaced", 5).expect("search")[0];
+    let at = hit.chunk.start + hit.chunk.text.find("slates").expect("in the chunk");
+    assert_eq!(
+        place(&parsed, at, at + 6).as_deref(),
+        Some("page 2, read by OCR")
+    );
+    assert!(unread_pages(&store).expect("unread").is_empty());
+    // With OCR off, the scan is named, its pages listed as not read, and nothing of it is found.
+    let (_t2, off) = temp_project("scan-off").expect("project");
+    let no_ocr = Caps {
+        ocr_seconds: None,
+        ..Caps::default()
+    };
+    let report = map_folder_with(f.path(), &off, &no_ocr, |_| {}).expect("map");
+    assert_eq!(
+        report.unreadable[0].why,
+        "Couldn't read this file: none of its 2 pages has text the app can read, and OCR was not run on them (it may be a scan)."
+    );
+    assert_eq!(unread_pages(&off).expect("unread")[0].pages, [1, 2]);
+    assert!(
+        search(&off, "slates replaced", 5)
+            .expect("search")
+            .is_empty()
+    );
 }
 
 /// S144: a workbook is read a sheet a page, each page named by its sheet, and a span names its place as

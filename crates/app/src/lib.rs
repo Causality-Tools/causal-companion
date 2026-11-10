@@ -1594,6 +1594,29 @@ impl App {
             report,
         })
     }
+
+    /// The project's documents with pages no OCR engine read (S043), by path.
+    pub fn unread_pages(&self, project: &str) -> Result<Vec<cc_ingest::UnreadPages>> {
+        Ok(cc_ingest::unread_pages(&self.open_project(project)?)?)
+    }
+
+    /// "Try again" on a document with pages OCR did not read (S043): that one file is read again as the
+    /// map reads a changed file, its pages with no text layer by OCR, and what was stored of it replaced
+    /// by this reading. Its new text is found by its words at once; the next map embeds and extracts it.
+    pub fn read_again(&self, project: &str, path: &str) -> Result<cc_ingest::MapReport> {
+        let store = self.open_project(project)?;
+        let roots: Vec<cc_ingest::Root> = folders::folders(&store)?
+            .iter()
+            .map(folders::Folder::root)
+            .collect();
+        Ok(cc_ingest::read_again(
+            &roots,
+            &store,
+            &Caps::default(),
+            self.parser.as_ref(),
+            path,
+        )?)
+    }
 }
 
 /// An in-app model on offer, as the person sees it before it downloads (S018).

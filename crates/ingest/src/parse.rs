@@ -8,7 +8,7 @@ use crate::{Caps, FileProblem, PageKind, PageSpan};
 use cc_catalogue::Catalogued;
 use serde::{Deserialize, Serialize};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What a parser made of one file: what the parser worker answers, as JSON (S042).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,8 +33,10 @@ pub fn reader_version(kind: &str) -> i64 {
         // (S152), its structure (S146), and its tracked formatting changes as evidence, each paragraph in the
         // style it has now (S087).
         "docx" => 5,
-        // Excel with its cells cited (S144), PDF by oxidize-pdf (S143).
-        "xlsx" | "xlsm" | "pdf" => 2,
+        // PDF by oxidize-pdf (S143), its pages with no text layer read by OCR (S043).
+        "pdf" => 3,
+        // Excel with its cells cited (S144).
+        "xlsx" | "xlsm" => 2,
         _ => 1,
     }
 }
@@ -176,10 +178,29 @@ pub(crate) fn parse(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, F
             (vec![text], 1, date, None, None)
         }
         "pdf" => {
-            let pdf = crate::pdf::read(bytes, caps.max_pages)?;
-            let no_text = (!pdf.no_text.is_empty())
-                .then_some(FileProblem::PagesNeedOcr { pages: pdf.no_text });
-            (pdf.pages, pdf.total, None, pdf.date, no_text)
+            let ocr = match caps.ocr_seconds {
+                None => crate::pdf::Ocr::Off,
+                Some(seconds) => crate::pdf::Ocr::On {
+                    until: Instant::now().checked_add(Duration::from_secs(seconds)),
+                },
+            };
+            let pdf = crate::pdf::read(bytes, caps.max_pages, ocr)?;
+            kinds = (1..=pdf.pages.len())
+                .map(|n| {
+                    let by_ocr = u32::try_from(n).is_ok_and(|n| pdf.by_ocr.contains(&n));
+                    if by_ocr {
+                        PageKind::Scan
+                    } else {
+                        PageKind::Page
+                    }
+                })
+                .collect();
+            note = by_ocr_note(&pdf.by_ocr);
+            let unread = (!pdf.unread.is_empty()).then(|| FileProblem::PagesNeedOcr {
+                why: crate::ocr::Unread::shared(pdf.unread.iter().map(|(_, why)| why)),
+                pages: pdf.unread.iter().map(|(n, _)| *n).collect(),
+            });
+            (pdf.pages, pdf.total, None, pdf.date, unread)
         }
         "xlsx" | "xlsm" => {
             let (sheets, total) = crate::sheet::read(bytes, caps.max_pages)?;
@@ -265,6 +286,16 @@ pub(crate) fn parse(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, F
         in_part,
         note,
     })
+}
+
+/// What a PDF's source page says of the pages OCR read: "Page 2 was read by OCR." (S043)
+fn by_ocr_note(pages: &[u32]) -> Option<String> {
+    let named = crate::pages_named(pages);
+    match pages {
+        [] => None,
+        [_] => Some(format!("P{} was read by OCR.", &named[1..])),
+        _ => Some(format!("P{} were read by OCR.", &named[1..])),
+    }
 }
 
 /// A deck's slides as text, in its order, as cc-office reads them. An encrypted deck is an OLE file,

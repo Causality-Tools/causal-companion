@@ -3,7 +3,8 @@
 //! the command the way `harness`'s `main` runs it (`cc_cli::run_for_person`), over a temporary data folder
 //! and a mock keychain. Its worker names one file rather than reading it, which tells a file read in a
 //! worker from one read in this process: no harness of the test library's, so that this program started
-//! again is the worker and nothing else. What `cargo test` asks of a test program (a name to run, `--exact`,
+//! again is the worker and nothing else. On macOS the folder holds a scan too, which the map reads through
+//! the OCR worker (S043), this program started once more under the OCR worker's policy. What `cargo test` asks of a test program (a name to run, `--exact`,
 //! `--skip`, `--list`) it answers itself, so a run of other tests by name does not run this one.
 
 use cc_ingest::{Caps, FileProblem, InProcess, ParseOut, Parser};
@@ -105,6 +106,13 @@ fn a_persons_run_of_map_reads_each_file_in_a_worker_in_the_sandbox() {
     )
     .expect("memo");
     std::fs::write(root.join("folder/named.txt"), "Name me, whoever reads me.").expect("named");
+    // A scan, where there is an OCR engine (S043): each page a picture of words and no text layer, which
+    // only the OCR worker, a second worker in a sandbox of its own, reads.
+    let scans = usize::from(cfg!(target_os = "macos"));
+    if scans == 1 {
+        let scan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/pdf/scanned.pdf");
+        std::fs::copy(scan, root.join("folder/scanned.pdf")).expect("scan");
+    }
     let keychain = cc_keychain::MockKeychain::new();
     let data = root.join("data").display().to_string();
     let harness = |args: &[&str]| {
@@ -131,11 +139,16 @@ fn a_persons_run_of_map_reads_each_file_in_a_worker_in_the_sandbox() {
         )),
         "{out}"
     );
-    // And the worker read the other one.
+    // And the worker read the other one, and the OCR worker the scan's pages: it is parsed, not named.
     assert!(
-        out.contains("Mapped 2 files: 1 parsed, 0 unchanged, ") && out.contains(", 1 not read"),
+        out.contains(&format!(
+            "Mapped {} files: {} parsed, 0 unchanged, ",
+            2 + scans,
+            1 + scans
+        )) && out.contains(", 1 not read"),
         "{out}"
     );
+    assert!(!out.contains("  scanned.pdf: "), "{out}");
     if cfg!(target_os = "macos") {
         // In the sandbox: nothing is said of files read outside it.
         assert!(!out.contains("outside the sandbox"), "{out}");

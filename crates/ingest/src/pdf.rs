@@ -1,11 +1,34 @@
 //! PDFs (S143), read with `oxidize-pdf`: each page's text in its content order, a page a page. It was
 //! chosen on measures over real folders' PDFs (quotes read by hand found on their page; the
 //! choice and its numbers are on the wiki's Ingest page). A PDF locked with a password is "couldn't
-//! open"; pages with no text the app can read are named as needing OCR, never dropped.
+//! open". A page with no text the app can read is a scan's: OCR reads the words in its pictures (S043,
+//! ocr.rs), and a page it reads none on is named with why, never dropped.
 
 use crate::FileProblem;
+use crate::ocr::{self, Unread};
+use oxidize_pdf::graphics::ImageFormat;
+use oxidize_pdf::operations::{ExtractImagesOptions, ImageExtractionLimits, ImageExtractor};
 use oxidize_pdf::parser::{ParseError, PdfDocument, PdfReader};
 use std::io::Cursor;
+use std::time::Instant;
+
+/// How a PDF's pages with no text layer are read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ocr {
+    /// Not at all: the parser worker's reading, whose sandbox gives the engine nothing. The OCR worker
+    /// reads the file again.
+    Off,
+    /// By this system's engine, until `until` when the reading has a time to end by.
+    On { until: Option<Instant> },
+}
+
+/// The pictures OCR is given from one page: at most this many, each no larger than this encoded and
+/// decoded, so a file cannot make the reader hold more than it says.
+const PICTURES_A_PAGE: usize = 16;
+const PICTURE_BYTES: usize = 64 * 1024 * 1024;
+const PICTURE_PIXELS: u64 = 120_000_000;
+/// A picture narrower or shorter than this holds no line of words: a rule, a logo's dot.
+const PICTURE_SIDE: u32 = 24;
 
 /// What was read from one PDF.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,14 +37,16 @@ pub(crate) struct PdfRead {
     pub pages: Vec<String>,
     /// How many pages the file has.
     pub total: usize,
-    /// Pages read with no text the app can read, numbered from 1.
-    pub no_text: Vec<u32>,
+    /// Pages with no text the app can read, numbered from 1, each with why OCR read none on it.
+    pub unread: Vec<(u32, Unread)>,
+    /// Pages whose text OCR read from their pictures, numbered from 1.
+    pub by_ocr: Vec<u32>,
     /// The file's own date from its properties (modified, else created), `YYYY-MM-DD`.
     pub date: Option<String>,
 }
 
-/// Reads a PDF's pages, the first `max_pages` of them.
-pub(crate) fn read(bytes: &[u8], max_pages: usize) -> Result<PdfRead, FileProblem> {
+/// Reads a PDF's pages, the first `max_pages` of them, a page with no text layer by `ocr`.
+pub(crate) fn read(bytes: &[u8], max_pages: usize, ocr: Ocr) -> Result<PdfRead, FileProblem> {
     let locked = || FileProblem::Locked { kind: "pdf".into() };
     let mut reader = PdfReader::new(Cursor::new(bytes)).map_err(|e| problem(&e))?;
     // The reader tries the empty password itself, as a reader of a permissions-only PDF must.
@@ -57,15 +82,115 @@ pub(crate) fn read(bytes: &[u8], max_pages: usize) -> Result<PdfRead, FileProble
         }
         pages.push(text);
     }
+    let (mut unread, mut by_ocr) = (Vec::new(), Vec::new());
+    let mut pictures = Pictures::new(bytes);
+    for number in no_text {
+        match read_by_ocr(&mut pictures, number, ocr) {
+            Ok(text) => {
+                pages[number as usize - 1] = text;
+                by_ocr.push(number);
+            }
+            Err(why) => unread.push((number, why)),
+        }
+    }
     if !pages.iter().any(|p| has_text(p)) {
-        return Err(FileProblem::NeedsOcr { pages: total });
+        // No page with words: where none paints anything either, there is no picture to read.
+        let why = if unread.is_empty() {
+            Unread::NoPicture
+        } else {
+            Unread::shared(unread.iter().map(|(_, why)| why))
+        };
+        return Err(FileProblem::NeedsOcr { pages: total, why });
     }
     Ok(PdfRead {
         pages,
         total,
-        no_text,
+        unread,
+        by_ocr,
         date,
     })
+}
+
+/// The pictures of a PDF's pages, the file opened for them only when a page needs them.
+struct Pictures<'a> {
+    bytes: &'a [u8],
+    extractor: Option<ImageExtractor<Cursor<&'a [u8]>>>,
+}
+
+impl<'a> Pictures<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            extractor: None,
+        }
+    }
+
+    /// The pictures page `number` (from 1) paints that the engine can open, a JPEG's or a PNG's bytes each,
+    /// the largest first: a page's scan before a stamp on it. A page scanned in strips comes in no
+    /// promised order.
+    fn of(&mut self, number: u32) -> Vec<Vec<u8>> {
+        if self.extractor.is_none() {
+            let Ok(reader) = PdfReader::new(Cursor::new(self.bytes)) else {
+                return Vec::new();
+            };
+            let options = ExtractImagesOptions {
+                min_size: Some(PICTURE_SIDE),
+                create_dir: false,
+                ..ExtractImagesOptions::default()
+            };
+            self.extractor = Some(ImageExtractor::new(PdfDocument::new(reader), options));
+        }
+        let Some(extractor) = self.extractor.as_mut() else {
+            return Vec::new();
+        };
+        let limits = ImageExtractionLimits {
+            max_images: PICTURES_A_PAGE,
+            max_encoded_bytes_per_image: PICTURE_BYTES,
+            max_total_encoded_bytes: PICTURE_BYTES,
+            max_decoded_pixels_per_image: PICTURE_PIXELS,
+        };
+        let mut found = extractor
+            .extract_from_page_in_memory(number as usize - 1, limits)
+            .unwrap_or_default();
+        found.retain(|p| matches!(p.format, ImageFormat::Jpeg | ImageFormat::Png));
+        found.sort_by(|a, b| {
+            let area = |p: &oxidize_pdf::operations::ExtractedImageData| {
+                u64::from(p.width) * u64::from(p.height)
+            };
+            area(b).cmp(&area(a)).then_with(|| a.data.cmp(&b.data))
+        });
+        found.into_iter().map(|p| p.data).collect()
+    }
+}
+
+/// The words OCR reads in page `number`'s pictures, or why it reads none.
+fn read_by_ocr(pictures: &mut Pictures<'_>, number: u32, ocr: Ocr) -> Result<String, Unread> {
+    let until = match ocr {
+        Ocr::Off => return Err(Unread::NotRun(String::new())),
+        Ocr::On { until } => until,
+    };
+    if !ocr::has_engine() {
+        return Err(Unread::NoEngine);
+    }
+    if until.is_some_and(|t| Instant::now() >= t) {
+        return Err(Unread::NoTime);
+    }
+    let found = pictures.of(number);
+    if found.is_empty() {
+        return Err(Unread::NoPicture);
+    }
+    let mut texts = Vec::new();
+    let mut why = Unread::NoWords;
+    for picture in &found {
+        match ocr::words_in(picture) {
+            Ok(text) => texts.push(text),
+            // The engine stopping on one picture is said only when no other gave words.
+            Err(Unread::NoWords) => {}
+            Err(other) => why = other,
+        }
+    }
+    let text = tidy(&texts.join("\n"));
+    if has_text(&text) { Ok(text) } else { Err(why) }
 }
 
 /// Whether a page paints anything but text: an image, a shape or a shading, which may be words OCR would
@@ -182,6 +307,9 @@ fn pdf_date(s: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// OCR with no time to end by, as a test reads.
+    const ON: Ocr = Ocr::On { until: None };
+
     fn sample(name: &str) -> Vec<u8> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../samples/pdf")
@@ -191,7 +319,7 @@ mod tests {
 
     #[test]
     fn each_page_is_read_in_its_order() {
-        let read = read(&sample("terms.pdf"), 200).expect("read");
+        let read = read(&sample("terms.pdf"), 200, ON).expect("read");
         assert_eq!(read.total, 3);
         assert_eq!(
             read.pages,
@@ -201,7 +329,7 @@ mod tests {
                 "3. Timeline\n3.1 The review closes on 12 March 2026."
             ]
         );
-        assert!(read.no_text.is_empty());
+        assert!(read.unread.is_empty() && read.by_ocr.is_empty());
         assert!(
             read.date.as_ref().is_some_and(|d| d.len() == 10),
             "{:?}",
@@ -211,13 +339,13 @@ mod tests {
 
     #[test]
     fn the_page_cap_reads_the_first_pages_and_counts_them_all() {
-        let read = read(&sample("terms.pdf"), 2).expect("read");
+        let read = read(&sample("terms.pdf"), 2, ON).expect("read");
         assert_eq!((read.pages.len(), read.total), (2, 3));
     }
 
     #[test]
     fn a_pdf_locked_with_a_password_is_named_locked() {
-        let problem = read(&sample("locked.pdf"), 200).expect_err("locked");
+        let problem = read(&sample("locked.pdf"), 200, ON).expect_err("locked");
         assert_eq!(problem, FileProblem::Locked { kind: "pdf".into() });
         use cc_catalogue::Catalogued;
         assert_eq!(
@@ -226,26 +354,120 @@ mod tests {
         );
     }
 
+    /// A scan whose pages paint shapes and no picture: there is nothing OCR can be given, with or
+    /// without an engine, and it is named with why.
     #[test]
-    fn a_scan_with_no_text_layer_needs_ocr() {
-        let problem = read(&sample("scan.pdf"), 200).expect_err("a scan");
-        assert_eq!(problem, FileProblem::NeedsOcr { pages: 2 });
+    fn a_scan_with_no_picture_on_its_pages_is_not_read_and_says_why() {
+        let problem = read(&sample("scan.pdf"), 200, ON).expect_err("a scan");
+        let why = if cfg!(target_os = "macos") {
+            Unread::NoPicture
+        } else {
+            Unread::NoEngine
+        };
+        assert_eq!(problem, FileProblem::NeedsOcr { pages: 2, why });
         use cc_catalogue::Catalogued;
+        #[cfg(target_os = "macos")]
         assert_eq!(
-            problem.entry().message,
-            "Couldn't read this file's text: none of its 2 pages has text the app can read, so it needs OCR (it may be a scan)."
+            (problem.entry().message, problem.entry().next_step),
+            (
+                "Couldn't read this file: none of its 2 pages has text the app can read, and they hold no picture OCR can read (it may be a scan).".to_string(),
+                "It is kept on the list. Try again reads it once more.".to_string()
+            )
+        );
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(
+            (problem.entry().message, problem.entry().next_step),
+            (
+                "Couldn't read this file: none of its 2 pages has text the app can read, and the app does not read scans on this system yet (it may be a scan).".to_string(),
+                "It is kept on the list, and will be read once the app reads scans on this system.".to_string()
+            )
         );
     }
 
     #[test]
     fn a_page_with_no_text_layer_is_named_and_the_rest_read() {
-        let read = read(&sample("part-scan.pdf"), 200).expect("read");
+        let read = read(&sample("part-scan.pdf"), 200, ON).expect("read");
         assert_eq!(
             read.pages[0],
             "Signed statement\nThe undersigned agrees to the terms."
         );
         // Page 2 paints a scan's block; page 3 paints nothing, so it is blank, not one for OCR.
-        assert_eq!((read.total, read.no_text.as_slice()), (3, &[2][..]));
+        assert_eq!(
+            (read.total, read.unread.iter().map(|(n, _)| *n).collect()),
+            (3, vec![2])
+        );
+    }
+
+    /// S043: a scanned PDF, each page a picture of words and no text layer (one stored as plain samples, one
+    /// as a JPEG, as scanners write them), yields its words on macOS, each page marked as read by OCR.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_scans_pages_are_read_by_ocr_from_their_pictures() {
+        let read = read(&sample("scanned.pdf"), 200, ON).expect("read by OCR");
+        assert_eq!((read.total, read.by_ocr.as_slice()), (2, &[1, 2][..]));
+        assert!(read.unread.is_empty(), "{:?}", read.unread);
+        assert!(
+            read.pages[0].contains("The roof was inspected on 4 June 2024."),
+            "{:?}",
+            read.pages[0]
+        );
+        assert_eq!(
+            read.pages[1],
+            "Findings\nTwo slates were replaced and the gutter was cleared."
+        );
+    }
+
+    /// S043: a page whose picture holds no words stays unread, with why, and the pages beside it are read:
+    /// one by its text layer, one by OCR.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_picture_with_no_words_stays_unread_and_the_rest_is_read() {
+        let read = read(&sample("part-read.pdf"), 200, ON).expect("read in part");
+        assert_eq!(
+            read.pages,
+            [
+                "Cover note\nThe survey follows on the next page.",
+                "Survey\nThe north wall is sound and needs no repair.",
+                ""
+            ]
+        );
+        assert_eq!(read.by_ocr, [2]);
+        assert_eq!(read.unread, [(3, Unread::NoWords)]);
+    }
+
+    /// With OCR off, as in the parser worker, and once its time is up, no picture is read: each page says
+    /// which, so the OCR worker reads the file again and a page not reached is named.
+    #[test]
+    fn pages_are_left_for_the_ocr_worker_or_named_when_time_is_up() {
+        let off = read(&sample("scanned.pdf"), 200, Ocr::Off).expect_err("not read");
+        assert_eq!(
+            off,
+            FileProblem::NeedsOcr {
+                pages: 2,
+                why: Unread::NotRun(String::new())
+            }
+        );
+        let part = read(&sample("part-read.pdf"), 200, Ocr::Off).expect("read in part");
+        assert_eq!(
+            part.unread,
+            [
+                (2, Unread::NotRun(String::new())),
+                (3, Unread::NotRun(String::new()))
+            ]
+        );
+        #[cfg(target_os = "macos")]
+        {
+            let late = Ocr::On {
+                until: Some(Instant::now()),
+            };
+            assert_eq!(
+                read(&sample("scanned.pdf"), 200, late),
+                Err(FileProblem::NeedsOcr {
+                    pages: 2,
+                    why: Unread::NoTime
+                })
+            );
+        }
     }
 
     #[test]
@@ -259,7 +481,7 @@ mod tests {
             (b"PK zip", "it does not start as a PDF does"),
         ] {
             assert_eq!(
-                read(bytes, 200),
+                read(bytes, 200, ON),
                 Err(FileProblem::Damaged {
                     kind: "pdf".into(),
                     why: why.into()

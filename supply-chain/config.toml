@@ -85,6 +85,16 @@ criteria = "safe-to-deploy"
 version = "1.0.104"
 criteria = "safe-to-deploy"
 
+[[exemptions.apple-cf]]
+version = "0.9.3"
+criteria = "safe-to-deploy"
+notes = "S043: Apple Vision's text recogniser for OCR on macOS, under cc-ingest and built for macOS only, with the text recogniser as its one feature. Under `apple-vision`: Core Video's pixel buffers and Core Foundation types, through a Swift bridge its build script compiles with Xcode's `swift build`. By the same author (doom-fish), MIT or Apache-2.0. Exempted, not audited."
+
+[[exemptions.apple-vision]]
+version = "0.16.7"
+criteria = "safe-to-deploy"
+notes = "S043: Apple Vision's text recogniser for OCR on macOS, under cc-ingest and built for macOS only, with the text recogniser as its one feature. Safe bindings over a Swift bridge its build script compiles with Xcode's `swift build` and links statically; its build script, the text recogniser's Swift and Rust were read, and they open the one picture file they are given and reach no network. One author (doom-fish), MIT or Apache-2.0, pre-1.0. Exempted, not audited."
+
 [[exemptions.ar_archive_writer]]
 version = "0.5.3"
 criteria = "safe-to-deploy"
@@ -352,6 +362,11 @@ criteria = "safe-to-deploy"
 version = "0.9.21"
 criteria = "safe-to-deploy"
 
+[[exemptions.crossbeam-queue]]
+version = "0.3.14"
+criteria = "safe-to-deploy"
+notes = "S043: Apple Vision's text recogniser for OCR on macOS, under cc-ingest and built for macOS only, with the text recogniser as its one feature. Under `doom-fish-utils`; the crossbeam project's own, beside the crossbeam crates already here. Exempted, not audited."
+
 [[exemptions.crossbeam-utils]]
 version = "0.8.23"
 criteria = "safe-to-deploy"
@@ -498,6 +513,11 @@ criteria = "safe-to-deploy"
 [[exemptions.dom_query]]
 version = "0.28.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.doom-fish-utils]]
+version = "0.3.3"
+criteria = "safe-to-deploy"
+notes = "S043: Apple Vision's text recogniser for OCR on macOS, under cc-ingest and built for macOS only, with the text recogniser as its one feature. Under `apple-vision` and `apple-cf`: their shared helpers for handing results back from Swift. By the same author (doom-fish), MIT or Apache-2.0. Exempted, not audited."
 
 [[exemptions.downcast-rs]]
 version = "2.0.2"

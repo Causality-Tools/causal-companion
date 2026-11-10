@@ -242,6 +242,8 @@ pub fn keep_fetched(
             date.clone(),
             note.as_deref(),
             FETCHED,
+            // Try again reads a folder's file: a page from the web lists no unread pages (S043).
+            None,
         )?;
         // Whatever other address shared this document read other content: it is fetched afresh.
         tx.exec(

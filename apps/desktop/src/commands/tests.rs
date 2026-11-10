@@ -2790,3 +2790,89 @@ async fn memory_lists_the_rest_when_one_projects_lessons_cannot_be_read() {
         "What its run had in view was not kept."
     );
 }
+
+/// S043: Sources is handed the documents with pages the app couldn't read, each with its pages and why
+/// in the core's words; Try again reads one file again, and one that reads now leaves the list. The scans
+/// here paint no picture, so no OCR engine is asked: the engine's own reading is held in `cc-ingest`.
+#[tokio::test(flavor = "multi_thread")]
+async fn pages_the_app_could_not_read_are_listed_and_try_again_reads_the_file_again() {
+    let (t, core) = core("cmd-unread");
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/pdf");
+    let folder = t.path().join("scans");
+    std::fs::create_dir_all(&folder).expect("folder");
+    for name in ["terms.pdf", "scan.pdf", "part-scan.pdf"] {
+        std::fs::copy(samples.join(name), folder.join(name)).expect("copy");
+    }
+    let p = new_project(&core, "Scans".into(), folder.display().to_string())
+        .await
+        .expect("made");
+    assert_eq!(
+        unread_pages(&core, p.id.clone()).await.expect("unread"),
+        [],
+        "nothing is listed before the folder is read"
+    );
+    map_project(
+        &core,
+        1,
+        p.id.clone(),
+        Arc::new(AtomicBool::new(false)),
+        |_| true,
+    )
+    .await
+    .expect("mapped");
+    let listed = unread_pages(&core, p.id.clone()).await.expect("unread");
+    let shown: Vec<(&str, &str, &str)> = listed
+        .iter()
+        .map(|u| (u.path.as_str(), u.name.as_str(), u.pages.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("part-scan.pdf", "part-scan.pdf", "page 2"),
+            ("scan.pdf", "scan.pdf", "all 2 pages")
+        ]
+    );
+    assert!(
+        listed[0].why.starts_with(
+            "Read in part: couldn't read page 2, which has no text the app can read, and "
+        ),
+        "{}",
+        listed[0].why
+    );
+    assert!(
+        listed[1].why.starts_with(
+            "Couldn't read this file: none of its 2 pages has text the app can read, and "
+        ),
+        "{}",
+        listed[1].why
+    );
+
+    // Try again on a file as it was: it is read again, named again in the same words, and stays listed.
+    let same = read_again(&core, p.id.clone(), "part-scan.pdf".into())
+        .await
+        .expect("read again");
+    assert_eq!(same.words, listed[0].why);
+    assert_eq!(same.unread, listed);
+
+    // Saved since with a text layer on every page: read again, it leaves the list, and its text is found.
+    std::fs::copy(samples.join("terms.pdf"), folder.join("part-scan.pdf")).expect("saved again");
+    let read = read_again(&core, p.id.clone(), "part-scan.pdf".into())
+        .await
+        .expect("read again");
+    assert_eq!(
+        read.words,
+        "Read: every page of it is in the project now. The next map adds it to the graph."
+    );
+    assert_eq!(read.unread, listed[1..]);
+    let now = unread_pages(&core, p.id.clone()).await.expect("unread");
+    assert_eq!(now, listed[1..]);
+
+    // A file the project does not list is refused in the core's words.
+    let no = read_again(&core, p.id.clone(), "no-such.pdf".into())
+        .await
+        .expect_err("not listed");
+    assert_eq!(
+        no.message,
+        "no-such.pdf is not a document in this project's folders."
+    );
+}

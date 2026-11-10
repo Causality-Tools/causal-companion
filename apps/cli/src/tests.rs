@@ -1137,8 +1137,14 @@ fn map_names_a_locked_pdf_and_a_scanned_page() {
                 ]
             );
         } else {
+            // The page paints a block and no picture: there is nothing OCR can be given, where there is OCR.
+            let page = if cfg!(target_os = "macos") {
+                "  part-scan.pdf: Read in part: couldn't read page 2, which has no text the app can read, and it holds no picture OCR can read.\n"
+            } else {
+                "  part-scan.pdf: Read in part: couldn't read page 2, which has no text the app can read, and the app does not read scans on this system yet.\n"
+            };
             for line in [
-                "  part-scan.pdf: Read in part: page 2 has no text the app can read, and needs OCR.\n",
+                page,
                 "  locked.pdf: Couldn't open this .pdf file: it is locked with a password.\n",
                 "Mapped 2 files: 1 parsed, 0 unchanged, 1 chunk indexed, 1 read in part, 1 not read.\n",
             ] {

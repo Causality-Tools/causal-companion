@@ -23,6 +23,10 @@ fn all(proxy: Option<u16>) -> Vec<Policy> {
             code: vec!["/a/code".into()],
             proxy,
         },
+        Policy::Ocr {
+            file: "/p/scan.pdf".into(),
+            caches: "/h/Library/Caches".into(),
+        },
     ]
 }
 
@@ -63,8 +67,8 @@ fn every_profile_refuses_by_default_and_reaches_no_network() {
 
 #[test]
 fn each_policy_reads_and_writes_only_its_own() {
-    let [parser, worker, read_only, command, add_on] =
-        <[Policy; 5]>::try_from(all(None)).expect("five");
+    let [parser, worker, read_only, command, add_on, ocr] =
+        <[Policy; 6]>::try_from(all(None)).expect("six");
     let p = of(&parser);
     assert!(
         p.contains(r#"(allow file-read* (subpath "/p/doc.pdf"))"#),
@@ -112,6 +116,20 @@ fn each_policy_reads_and_writes_only_its_own() {
         p.contains(r#"(allow file-write* (subpath "/d/scratch"))"#),
         "{p}"
     );
+    // The OCR worker reads its one file and writes only its scratch folder, where a page's picture goes.
+    let p = of(&ocr);
+    assert!(
+        p.contains(r#"(allow file-read* (subpath "/p/scan.pdf"))"#),
+        "{p}"
+    );
+    assert!(
+        p.contains(r#"(allow file-write* (subpath "/d/scratch"))"#),
+        "{p}"
+    );
+    assert!(
+        !p.contains("(allow process-fork)"),
+        "a worker starts nothing: {p}"
+    );
     // Only the one file is written outside them: the system's empty sink.
     for p in all(None).iter().map(of) {
         let writes: Vec<&str> = p.lines().filter(|l| l.contains("file-write")).collect();
@@ -145,10 +163,10 @@ fn the_network_is_the_proxys_local_port_and_nothing_else() {
 }
 
 #[test]
-fn only_the_parser_is_ended_by_the_system_when_it_reaches_for_the_network() {
+fn only_the_parser_and_the_ocr_worker_are_ended_by_the_system_when_they_reach_for_the_network() {
     for policy in all(Some(4711)) {
         let p = of(&policy);
-        if !matches!(policy, Policy::Parser { .. }) {
+        if !matches!(policy, Policy::Parser { .. } | Policy::Ocr { .. }) {
             assert!(!policy.ends_on_network(), "{}", policy.name());
             assert!(!p.contains("send-signal"), "{}: {p}", policy.name());
             continue;
@@ -222,4 +240,51 @@ fn a_quote_in_a_path_cannot_end_the_profiles_string() {
         file: "/p/a\"b\\c".into(),
     });
     assert!(p.contains(r#"(subpath "/p/a\"b\\c")"#), "{p}");
+}
+
+#[test]
+fn the_ocr_worker_is_given_the_recogniser_and_its_compiled_models_and_nothing_else() {
+    let parser = of(&Policy::Parser {
+        file: "/p/scan.pdf".into(),
+    });
+    let ocr = of(&Policy::Ocr {
+        file: "/p/scan.pdf".into(),
+        caches: "/h/Library/Caches".into(),
+    });
+    // What it has that the parser has not, rule by rule: nothing else is allowed it.
+    let mut added: Vec<&str> = ocr
+        .lines()
+        .filter(|l| !parser.lines().any(|p| p == *l))
+        .collect();
+    added.sort_unstable();
+    assert_eq!(
+        added,
+        [
+            r#"(allow file-read* (literal "/bin"))"#,
+            r##"(allow file-read* (regex #"^/h/Library/Caches/[^/]+/com\.apple\.e5rt\.e5bundlecache(/.*)?$"))"##,
+            r#"(allow file-read* (subpath "/d/scratch"))"#,
+            r#"(allow file-read-metadata (literal "/d"))"#,
+            r#"(allow file-write* (subpath "/d/scratch"))"#,
+            r#"(allow iokit-open (iokit-user-client-class "H11ANEInDirectPathClient" "H1xANELoadBalancerDirectPathClient" "AGXDeviceUserClient" "IOGPUDeviceUserClient" "IOSurfaceRootUserClient"))"#,
+            r#"(allow mach-lookup (global-name "com.apple.appleneuralengine"))"#,
+        ],
+        "{ocr}"
+    );
+    // The compiled models are read after the home folder is refused, and never written.
+    let home = ocr
+        .find(r#"(deny file-read* (subpath "/h"))"#)
+        .expect("home");
+    let models = ocr.find("e5bundlecache").expect("models");
+    assert!(home < models, "{ocr}");
+    // A caches folder whose name could end the pattern's string is given nothing.
+    let odd = of(&Policy::Ocr {
+        file: "/p/scan.pdf".into(),
+        caches: "/h/a\"b/Caches".into(),
+    });
+    assert!(!odd.contains("regex"), "{odd}");
+    // A character that means something in a pattern matches only itself.
+    assert_eq!(
+        pattern(Path::new("/h/a.b (c)/Caches/")).as_deref(),
+        Some(r"/h/a\.b \(c\)/Caches")
+    );
 }

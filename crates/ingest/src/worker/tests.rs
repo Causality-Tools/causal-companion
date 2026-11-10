@@ -7,6 +7,8 @@
 
 use super::*;
 use crate::{Cue, PageKind, PageSpan, Root, map_roots_with};
+#[cfg(target_os = "macos")]
+use crate::{UnreadPages, read_again, unread_pages};
 use cc_sandbox::Refused;
 use cc_store::testing::temp_project;
 use std::sync::Mutex;
@@ -55,6 +57,10 @@ fn reading(text: &str) -> ParseOut {
 /// the system answered, and reads on as if nothing had happened. Any other file is read as the app reads
 /// it.
 fn stub(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, FileProblem> {
+    // A PDF that ends so stops the OCR worker, and only it: the parser's own reading of it is as ever.
+    if kind == "pdf" && caps.ocr_seconds.is_some() && bytes.ends_with(STOPS_OCR) {
+        std::process::abort();
+    }
     let said = String::from_utf8_lossy(bytes);
     let (what, rest) = said.split_once(' ').unwrap_or((&said, ""));
     match what {
@@ -96,6 +102,9 @@ fn stub(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, FileProblem> 
         _ => parse::parse(kind, bytes, caps),
     }
 }
+
+/// What a PDF ends with to stop the stub's OCR worker: a comment after its end, which its reader passes.
+const STOPS_OCR: &[u8] = b"\n%stops-ocr\n";
 
 fn this_test() -> PathBuf {
     std::env::current_exe().expect("this test")
@@ -234,8 +243,14 @@ fn a_reading_and_every_problem_round_trip_as_the_workers_answer() {
         FileProblem::Locked {
             kind: "xlsx".into(),
         },
-        FileProblem::NeedsOcr { pages: 3 },
-        FileProblem::PagesNeedOcr { pages: vec![2, 5] },
+        FileProblem::NeedsOcr {
+            pages: 3,
+            why: Unread::NoWords,
+        },
+        FileProblem::PagesNeedOcr {
+            pages: vec![2, 5],
+            why: Unread::NotRun("its worker was stopped".into()),
+        },
         FileProblem::TooManyPages {
             pages: 300,
             cap: 200,
@@ -914,4 +929,243 @@ fn a_worker_that_does_not_answer_its_check_leaves_files_read_in_the_app_and_says
         .expect("mapped");
     assert_eq!(report.parsed, 1, "{report:?}");
     assert_eq!(report.unconfined, Some(said));
+}
+
+/// The worker is told the seconds OCR may take only as the OCR worker: started as the parser, it reads no
+/// picture, and what is not a number of seconds is refused.
+#[test]
+fn only_the_ocr_worker_is_told_to_read_pictures() {
+    let f = Fixture::new();
+    let file = f.write("any.txt", "any");
+    let asked = std::sync::Mutex::new(Vec::new());
+    let note = |_: &str, _: &[u8], caps: &Caps| {
+        asked.lock().expect("asked").push(caps.ocr_seconds);
+        Ok(reading("any"))
+    };
+    let mut args: Vec<OsString> = vec![
+        "pdf".into(),
+        "200".into(),
+        "1000000".into(),
+        file.into_os_string(),
+    ];
+    let mut out = Vec::new();
+    assert_eq!(serve_parse(&args, &note, &mut out), 0);
+    args.push("45".into());
+    assert_eq!(serve_parse(&args, &note, &mut out), 0);
+    assert_eq!(*asked.lock().expect("asked"), [None, Some(45)]);
+    args[4] = "soon".into();
+    assert_eq!(serve_parse(&args, &note, &mut out), 2);
+    args[4] = "45".into();
+    args.push("more".into());
+    assert_eq!(serve_parse(&args, &note, &mut out), 2);
+    // Three seconds a page and the parse's own time, the pages past the cap not counted.
+    let caps = Caps::default();
+    assert_eq!(crate::ocr_seconds(&caps, 4), 42);
+    assert_eq!(crate::ocr_seconds(&caps, 5_000), 630);
+}
+
+/// A first reading's pages say why OCR read none of them when the OCR worker gives no reading.
+#[test]
+fn a_first_reading_says_why_ocr_was_not_run() {
+    let not_run = || Unread::NotRun(String::new());
+    let whole: Result<ParseOut, FileProblem> = Err(FileProblem::NeedsOcr {
+        pages: 4,
+        why: not_run(),
+    });
+    assert_eq!(pages_without_ocr(&whole), Some(4));
+    assert_eq!(
+        because(whole, Unread::NoEngine),
+        Err(FileProblem::NeedsOcr {
+            pages: 4,
+            why: Unread::NoEngine
+        })
+    );
+    let mut part = reading("page one");
+    part.in_part = Some(FileProblem::PagesNeedOcr {
+        pages: vec![2, 3],
+        why: not_run(),
+    });
+    assert_eq!(pages_without_ocr(&Ok(part.clone())), Some(2));
+    let said = because(Ok(part), Unread::NotRun("its reader was stopped".into())).expect("kept");
+    assert_eq!(said.text, "page one");
+    assert_eq!(
+        said.in_part,
+        Some(FileProblem::PagesNeedOcr {
+            pages: vec![2, 3],
+            why: Unread::NotRun("its reader was stopped".into())
+        })
+    );
+    // Another problem a reading names is left as it is.
+    let mut capped = reading("page one");
+    capped.in_part = Some(FileProblem::TooManyPages {
+        pages: 300,
+        cap: 200,
+    });
+    assert_eq!(
+        because(Ok(capped.clone()), Unread::NoEngine),
+        Ok(capped.clone())
+    );
+    assert_eq!(pages_without_ocr(&Ok(capped)), None);
+    // A reading OCR has been run on, or one with another problem, is not read again.
+    let mut read = reading("page one");
+    read.in_part = Some(FileProblem::PagesNeedOcr {
+        pages: vec![2],
+        why: Unread::NoWords,
+    });
+    assert_eq!(pages_without_ocr(&Ok(read)), None);
+    assert_eq!(pages_without_ocr(&Ok(reading("all of it"))), None);
+    assert_eq!(pages_without_ocr(&Err(FileProblem::NotText)), None);
+}
+
+/// S043: the app's map reads a scan through the OCR worker, a process of its own in the OCR worker's
+/// sandbox: its pages' words are stored, chunked and found, each cited as read by OCR; a page whose picture
+/// holds no words, and a scan with no picture at all, are listed as not read, with why; and where the OCR
+/// worker stops, the parser's own reading stands and says OCR could not be run. Try again reads one again.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_map_reads_a_scan_in_the_ocr_worker_and_lists_the_pages_it_could_not_read() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/pdf");
+    let f = Fixture::new();
+    for name in ["scanned.pdf", "part-read.pdf", "scan.pdf", "terms.pdf"] {
+        std::fs::copy(samples.join(name), f.at(&format!("folder/{name}"))).expect("copy");
+    }
+    let mut stopping = std::fs::read(samples.join("part-read.pdf")).expect("sample");
+    stopping.extend_from_slice(STOPS_OCR);
+    std::fs::write(f.at("folder/stops.pdf"), &stopping).expect("write");
+    let (_t, store) = temp_project("scans").expect("project");
+    let worker = f.worker();
+    let roots = [Root {
+        path: f.at("folder"),
+        prefix: String::new(),
+    }];
+    let caps = Caps::default();
+    let report = map_roots_with(&roots, &store, &caps, &worker, |_| {}, &|| false).expect("mapped");
+    assert_eq!(worker.check(), Ok(()), "the worker answers its check");
+    assert_eq!(
+        worker.ocr_check(),
+        Ok(()),
+        "the engine reads its own picture"
+    );
+    assert_eq!(report.unconfined, None, "read in the sandbox");
+
+    // The scan is read whole, by OCR, and its words are found on their page.
+    let scanned = crate::parsed(&store, &crate::doc_id("scanned.pdf"))
+        .expect("read")
+        .expect("parsed");
+    assert!(
+        scanned
+            .text
+            .contains("The roof was inspected on 4 June 2024."),
+        "{}",
+        scanned.text
+    );
+    assert_eq!(
+        scanned
+            .pages
+            .iter()
+            .map(|p| p.kind.clone())
+            .collect::<Vec<_>>(),
+        [PageKind::Scan, PageKind::Scan]
+    );
+    let hit = &crate::search(&store, "gutter cleared", 5).expect("search")[0];
+    assert_eq!(hit.chunk.doc_id, crate::doc_id("scanned.pdf"));
+    let at = hit.chunk.start + hit.chunk.text.find("gutter").expect("in the chunk");
+    assert_eq!(
+        crate::place(&scanned, at, at + 6).as_deref(),
+        Some("page 2, read by OCR")
+    );
+    let docs = crate::documents(&store).expect("documents");
+    let doc = |path: &str| docs.iter().find(|d| d.path == path).expect("listed");
+    assert_eq!(
+        doc("scanned.pdf").note.as_deref(),
+        Some("Pages 1 and 2 were read by OCR.")
+    );
+    assert_eq!(doc("scanned.pdf").state, crate::DocState::Parsed);
+
+    // What OCR could not read is named, each with why, and listed by its pages.
+    let named = |list: &[crate::FileNote]| -> Vec<(String, String)> {
+        list.iter()
+            .map(|n| (n.path.clone(), n.why.clone()))
+            .collect()
+    };
+    let no_words = "Read in part: couldn't read page 3, which has no text the app can read, and OCR found no words on it.";
+    let stopped = "Read in part: couldn't read pages 2 and 3, which have no text the app can read, and OCR could not be run on them (its reader was stopped before it answered).";
+    let no_picture = "Couldn't read this file: none of its 2 pages has text the app can read, and they hold no picture OCR can read (it may be a scan).";
+    assert_eq!(
+        named(&report.read_in_part),
+        [
+            ("part-read.pdf".to_string(), no_words.to_string()),
+            ("stops.pdf".to_string(), stopped.to_string())
+        ]
+    );
+    assert_eq!(
+        named(&report.unreadable),
+        [("scan.pdf".to_string(), no_picture.to_string())]
+    );
+    assert_eq!(
+        doc("part-read.pdf").note.as_deref(),
+        Some("Page 2 was read by OCR.")
+    );
+    let unread = |path: &str, pages: &[u32], whole: bool, why: &str| UnreadPages {
+        doc_id: crate::doc_id(path),
+        path: path.to_string(),
+        pages: pages.to_vec(),
+        whole,
+        why: why.to_string(),
+    };
+    assert_eq!(
+        unread_pages(&store).expect("unread"),
+        [
+            unread("part-read.pdf", &[3], false, no_words),
+            unread("scan.pdf", &[1, 2], true, no_picture),
+            unread("stops.pdf", &[2, 3], false, stopped),
+        ]
+    );
+    // The stopped file's own text is kept: the parser's reading stands.
+    let stops = crate::parsed(&store, &crate::doc_id("stops.pdf"))
+        .expect("read")
+        .expect("parsed");
+    assert_eq!(
+        stops.text.trim(),
+        "Cover note\nThe survey follows on the next page."
+    );
+
+    // Try again: the file, saved since without what stopped OCR, is read again, and its page is read.
+    std::fs::copy(samples.join("scanned.pdf"), f.at("folder/stops.pdf")).expect("saved again");
+    let again = read_again(&roots, &store, &caps, &worker, "stops.pdf").expect("read again");
+    assert_eq!(
+        (again.parsed, again.read_in_part.len()),
+        (1, 0),
+        "{again:?}"
+    );
+    assert_eq!(
+        unread_pages(&store)
+            .expect("unread")
+            .iter()
+            .map(|u| u.path.as_str())
+            .collect::<Vec<_>>(),
+        ["part-read.pdf", "scan.pdf"]
+    );
+    // One read again as it was is named again; one the project does not list is refused.
+    let same = read_again(&roots, &store, &caps, &worker, "part-read.pdf").expect("read again");
+    assert_eq!(
+        named(&same.read_in_part),
+        [("part-read.pdf".to_string(), no_words.to_string())]
+    );
+    assert!(matches!(
+        read_again(&roots, &store, &caps, &worker, "no-such.pdf"),
+        Err(crate::IngestError::NoSuchDocument(p)) if p == "no-such.pdf"
+    ));
+
+    // The sandbox refused the OCR workers nothing they reported: a worker that stops is no refusal.
+    let seen = f.seen.lock().expect("seen");
+    assert!(seen.is_empty(), "{seen:?}");
+    // Nothing of a page's picture is left behind: each run's scratch folder is removed.
+    let left: Vec<String> = std::fs::read_dir(std::env::temp_dir())
+        .expect("temporary folder")
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(&format!("cc-ocr-worker-{}-", std::process::id())))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
 }

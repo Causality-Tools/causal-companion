@@ -9,6 +9,8 @@ vi.mock("./bindings", () => ({
     setSearxng: vi.fn(),
     setSearchKey: vi.fn(),
     webPages: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    unreadPages: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    readAgain: vi.fn(),
     addWebAddress: vi.fn(),
     removeWebPage: vi.fn(),
     theme: vi.fn(() => Promise.resolve({ status: "ok", data: false })),

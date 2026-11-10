@@ -29,5 +29,10 @@ oxidize-pdf = { version = "=5.5.7", default-features = false, features = ["compr
 # Excel workbooks (S144): each sheet's saved values, formulas as their results.
 calamine = { version = "0.38.0", default-features = false }
 
+# OCR on macOS (S043): Apple Vision's text recogniser, through a Swift bridge the crate builds with Xcode's
+# swift. Only the text recogniser is built.
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-vision = { version = "0.16.7", default-features = false, features = ["recognize_text"] }
+
 [dev-dependencies]
 cc-store = { path = "../store", features = ["test-support"] }

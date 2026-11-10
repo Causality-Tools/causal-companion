@@ -209,6 +209,27 @@ async fn remove_web_page(
     commands::remove_web_page(&core, project, url).await
 }
 
+/// The documents with pages the app couldn't read (S043).
+#[tauri::command]
+#[specta::specta]
+async fn unread_pages(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::UnreadView>, Failure> {
+    commands::unread_pages(&core, project).await
+}
+
+/// "Try again" on a document with pages the app couldn't read: read again, by OCR (S043).
+#[tauri::command]
+#[specta::specta]
+async fn read_again(
+    project: String,
+    path: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::ReadAgainView, Failure> {
+    commands::read_again(&core, project, path).await
+}
+
 /// Renames a project.
 #[tauri::command]
 #[specta::specta]
@@ -1477,6 +1498,8 @@ pub fn ipc() -> Builder<tauri::Wry> {
             set_theme,
             open_settings,
             web_pages,
+            unread_pages,
+            read_again,
             add_web_address,
             remove_web_page,
             working_files,

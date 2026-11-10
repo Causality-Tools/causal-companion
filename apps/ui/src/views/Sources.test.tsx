@@ -6,6 +6,8 @@ import { Sources } from "./Sources";
 vi.mock("../bindings", () => ({
   commands: {
     webPages: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    unreadPages: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    readAgain: vi.fn(),
     addWebAddress: vi.fn(),
     removeWebPage: vi.fn(),
     projectSources: vi.fn(),
@@ -167,5 +169,50 @@ describe("a project's sources", () => {
     vi.mocked(commands.addWebAddress).mockResolvedValueOnce({ status: "ok", data: [saved] });
     fireEvent.click(screen.getByRole("button", { name: "Fetch https://buyer.example/notices/42 again" }));
     await waitFor(() => expect(commands.addWebAddress).toHaveBeenLastCalledWith("t", "https://buyer.example/notices/42", true));
+  });
+
+  it("lists the pages the app couldn't read with why, and Try again has the core read the file once more", async () => {
+    const part = {
+      path: "letters/survey.pdf",
+      name: "survey.pdf",
+      pages: "page 3",
+      why: "Read in part: couldn't read page 3, which has no text the app can read, and OCR found no words on it.",
+    };
+    const whole = {
+      path: "plan.pdf",
+      name: "plan.pdf",
+      pages: "all 2 pages",
+      why: "Couldn't read this file: none of its 2 pages has text the app can read, and they hold no picture OCR can read (it may be a scan).",
+    };
+    vi.mocked(commands.unreadPages).mockResolvedValueOnce({ status: "ok", data: [part, whole] });
+    vi.mocked(commands.readAgain)
+      .mockResolvedValueOnce({
+        status: "error",
+        error: { problem: "ingest/no-such-document", message: "plan.pdf is not a document in this project's folders.", nextStep: "Map the folder again, then try once more." },
+      })
+      .mockResolvedValueOnce({ status: "ok", data: { unread: [whole], words: "Read: every page of it is in the project now. The next map adds it to the graph." } });
+    render(<Sources project={reply} projects={[reply, company, other]} />);
+    const list = await screen.findByRole("list", { name: "Couldn't read" });
+    expect(within(list).getByText("page 3")).toBeTruthy();
+    expect(within(list).getByText(part.why)).toBeTruthy();
+    expect(within(list).getByText("all 2 pages")).toBeTruthy();
+    expect(within(list).getByText(whole.why)).toBeTruthy();
+    // A failure is said in the core's words, and nothing leaves the list.
+    fireEvent.click(within(list).getByRole("button", { name: "Try again on plan.pdf" }));
+    await waitFor(() => expect(commands.readAgain).toHaveBeenLastCalledWith("t", "plan.pdf"));
+    expect(await screen.findByText("plan.pdf is not a document in this project's folders.")).toBeTruthy();
+    expect(within(list).getByText("page 3")).toBeTruthy();
+    // A file that reads now leaves the list, and the core's words say what became of it.
+    fireEvent.click(within(list).getByRole("button", { name: "Try again on survey.pdf" }));
+    await waitFor(() => expect(commands.readAgain).toHaveBeenLastCalledWith("t", "letters/survey.pdf"));
+    expect(await screen.findByText("Read: every page of it is in the project now. The next map adds it to the graph.")).toBeTruthy();
+    expect(screen.queryByText("page 3")).toBeNull();
+    expect(screen.getByText("all 2 pages")).toBeTruthy();
+  });
+
+  it("shows no list when every page was read", async () => {
+    render(<Sources project={reply} projects={[reply, company, other]} />);
+    expect(await screen.findByText("Working Folder")).toBeTruthy();
+    expect(screen.queryByText("Couldn't read:")).toBeNull();
   });
 });

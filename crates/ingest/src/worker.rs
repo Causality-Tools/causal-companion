@@ -21,7 +21,14 @@
 //! every map says so; where the sandbox failed its own check, the worker runs as a plain child and every map
 //! says that. A page read from the web is not read either way (`outside_sandbox`): it is read only by a
 //! worker inside the sandbox, and whoever fetches pages asks before fetching one.
+//!
+//! The OCR worker (S043) is the same program started with one more argument, the seconds OCR may take,
+//! under the OCR worker's policy: the parser's, and what the system's text recogniser needs. A file whose
+//! first reading names pages with no text layer is read again by it, and that reading used; where it gives
+//! none, the first reading stands and its pages say why OCR was not run. The engine is checked once a
+//! session, in the app, on a picture of the app's own (ocr.rs).
 
+use crate::ocr::{self, Unread};
 use crate::parse::{self, ParseOut};
 use crate::{Caps, FileProblem, Parser};
 use cc_catalogue::Catalogued;
@@ -80,25 +87,35 @@ pub fn serve_parser_if_asked(args: &[OsString]) -> Option<u8> {
     ))
 }
 
-/// The worker: `args` are the file's kind, the page and character caps, and the file. Reads it with
-/// `parse` and writes the answer to `out` as one line. A parser that panics is answered as the in-process
-/// reader answers it; one that crashes the process answers nothing, which its client names. Exits 0 once
-/// it has answered, 2 when its arguments are wrong.
+/// The worker: `args` are the file's kind, the page and character caps, and the file; then, for the OCR
+/// worker alone, the seconds OCR may take. Reads it with `parse` and writes the answer to `out` as one
+/// line. A parser that panics is answered as the in-process reader answers it; one that crashes the
+/// process answers nothing, which its client names. Exits 0 once it has answered, 2 when its arguments are
+/// wrong.
 pub fn serve_parse(args: &[OsString], parse: &ParseFn<'_>, out: &mut dyn Write) -> u8 {
     let number = |a: Option<&OsString>| a.and_then(|a| a.to_str()?.parse::<usize>().ok());
-    let (Some(kind), Some(max_pages), Some(max_chars), Some(file), None) = (
+    let ocr_seconds = match args.get(4) {
+        None => Some(None),
+        Some(a) => a.to_str().and_then(|a| a.parse::<u64>().ok()).map(Some),
+    };
+    let (Some(kind), Some(max_pages), Some(max_chars), Some(file), Some(ocr_seconds), None) = (
         args.first().and_then(|a| a.to_str()),
         number(args.get(1)),
         number(args.get(2)),
         args.get(3),
-        args.get(4),
+        ocr_seconds,
+        args.get(5),
     ) else {
-        eprintln!("{PARSE_MODE}: expected <kind> <max pages> <max characters> <file>");
+        eprintln!(
+            "{PARSE_MODE}: expected <kind> <max pages> <max characters> <file> [<seconds for OCR>]"
+        );
         return 2;
     };
+    // No OCR unless the client asks: the parser's sandbox gives the engine nothing.
     let caps = Caps {
         max_pages,
         max_chars,
+        ocr_seconds,
         ..Caps::default()
     };
     let told = match std::fs::read(file) {
@@ -138,6 +155,7 @@ pub struct ParserWorker {
     sandbox: Arc<Sandbox>,
     worker: Launch,
     checked: OnceLock<Result<(), String>>,
+    ocr_checked: OnceLock<Result<(), String>>,
 }
 
 impl ParserWorker {
@@ -147,7 +165,15 @@ impl ParserWorker {
             sandbox,
             worker,
             checked: OnceLock::new(),
+            ocr_checked: OnceLock::new(),
         }
+    }
+
+    /// Whether this system's OCR engine reads, checked once, in the app, on a picture of the app's own:
+    /// the engine compiles its models the first time an app reads with it, which the OCR worker's sandbox
+    /// does not let it do. Why not, in words, when it does not; pages with no text layer then say so.
+    pub fn ocr_check(&self) -> Result<(), String> {
+        self.ocr_checked.get_or_init(ocr::check).clone()
     }
 
     /// Whether the worker reads, checked once: it is given a file of its own and must read it back. Why not,
@@ -201,14 +227,7 @@ impl ParserWorker {
     ) -> Result<ParseOut, FileProblem> {
         // The file as the system resolves it, which is the one path the policy lets the worker read.
         let file = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        let mut args = self.worker.args.clone();
-        args.extend([
-            OsString::from(PARSE_MODE),
-            kind.into(),
-            caps.max_pages.to_string().into(),
-            caps.max_chars.to_string().into(),
-            file.clone().into_os_string(),
-        ]);
+        let args = self.worker_args(kind, &file, caps, None);
         let limits = Limits {
             time: Duration::from_secs(caps.parse_seconds),
             output: answer_cap(caps),
@@ -226,6 +245,147 @@ impl ParserWorker {
             Err(e) => Err(FileProblem::CouldNotOpen(not_run(&e))),
         }
     }
+
+    /// The worker's arguments for one file; `ocr_seconds` makes it the OCR worker.
+    fn worker_args(
+        &self,
+        kind: &str,
+        file: &Path,
+        caps: &Caps,
+        ocr_seconds: Option<u64>,
+    ) -> Vec<OsString> {
+        let mut args = self.worker.args.clone();
+        args.extend([
+            OsString::from(PARSE_MODE),
+            kind.into(),
+            caps.max_pages.to_string().into(),
+            caps.max_chars.to_string().into(),
+            file.as_os_str().to_os_string(),
+        ]);
+        args.extend(ocr_seconds.map(|s| OsString::from(s.to_string())));
+        args
+    }
+
+    /// Reads `path` again in the OCR worker, a process of its own under the OCR worker's policy, which
+    /// reads its `pages` pages with no text layer by this system's engine: within three seconds a page
+    /// and the parse's own time, a page not reached by then named. Its scratch folder, where a page's
+    /// picture is written for the engine, is made for this run and removed after it.
+    fn in_ocr_worker(
+        &self,
+        kind: &str,
+        path: &Path,
+        sha256: &str,
+        caps: &Caps,
+        pages: usize,
+    ) -> Result<ParseOut, FileProblem> {
+        static RUNS: AtomicUsize = AtomicUsize::new(0);
+        let file = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let budget = crate::ocr_seconds(caps, pages);
+        let args = self.worker_args(kind, &file, caps, Some(budget));
+        // The engine's time, then the parse's own again to read the file and answer.
+        let seconds = budget.saturating_add(caps.parse_seconds);
+        let limits = Limits {
+            time: Duration::from_secs(seconds),
+            output: answer_cap(caps),
+        };
+        let scratch = std::env::temp_dir().join(format!(
+            "cc-ocr-worker-{}-{}",
+            std::process::id(),
+            RUNS.fetch_add(1, Ordering::Relaxed)
+        ));
+        // Where the system keeps each app's compiled models: read by the engine, never written here.
+        let caches = std::env::home_dir()
+            .unwrap_or_else(|| PathBuf::from("/var/empty"))
+            .join("Library/Caches");
+        let ran = self.sandbox.run(
+            &Policy::Ocr { file, caches },
+            &self.worker.program,
+            &args,
+            &scratch,
+            limits,
+        );
+        let _ = std::fs::remove_dir_all(&scratch);
+        let timed = Caps {
+            parse_seconds: seconds,
+            ..caps.clone()
+        };
+        match ran {
+            Ok(ran) => answered(&ran, sha256, &timed),
+            Err(e) => Err(FileProblem::CouldNotOpen(not_run(&e))),
+        }
+    }
+
+    /// A first reading that names pages with no text layer, read again by OCR: the OCR worker's reading
+    /// when it gives one, else the first with why OCR was not run.
+    fn with_ocr(
+        &self,
+        kind: &str,
+        path: &Path,
+        sha256: &str,
+        caps: &Caps,
+        first: Result<ParseOut, FileProblem>,
+    ) -> Result<ParseOut, FileProblem> {
+        let Some(pages) = pages_without_ocr(&first) else {
+            return first;
+        };
+        if caps.ocr_seconds.is_none() {
+            return first;
+        }
+        if !ocr::has_engine() {
+            return because(first, Unread::NoEngine);
+        }
+        if let Err(why) = self.ocr_check() {
+            return because(first, Unread::NotRun(why));
+        }
+        match self.in_ocr_worker(kind, path, sha256, caps, pages) {
+            Ok(read) => Ok(read),
+            Err(unread @ FileProblem::NeedsOcr { .. }) => Err(unread),
+            // The OCR worker gave no reading: the first stands, and says why its pages were not read.
+            Err(FileProblem::TooSlow { seconds }) => because(
+                first,
+                Unread::NotRun(format!("it took longer than {seconds} seconds")),
+            ),
+            Err(FileProblem::CouldNotOpen(why)) => because(first, Unread::NotRun(why)),
+            Err(other) => because(
+                first,
+                Unread::NotRun(other.entry().message.trim_end_matches('.').to_string()),
+            ),
+        }
+    }
+}
+
+/// How many pages a reading names as having no text layer and no OCR run on them; none when it names none.
+fn pages_without_ocr(reading: &Result<ParseOut, FileProblem>) -> Option<usize> {
+    match reading {
+        Err(FileProblem::NeedsOcr {
+            pages,
+            why: Unread::NotRun(_),
+        }) => Some(*pages),
+        Ok(ParseOut {
+            in_part:
+                Some(FileProblem::PagesNeedOcr {
+                    pages,
+                    why: Unread::NotRun(_),
+                }),
+            ..
+        }) => Some(pages.len()),
+        _ => None,
+    }
+}
+
+/// A reading whose pages with no text layer say `why` OCR read none of them.
+fn because(reading: Result<ParseOut, FileProblem>, why: Unread) -> Result<ParseOut, FileProblem> {
+    match reading {
+        Err(FileProblem::NeedsOcr { pages, .. }) => Err(FileProblem::NeedsOcr { pages, why }),
+        Ok(mut out) => {
+            // Any other problem it names is left as it is.
+            if let Some(FileProblem::PagesNeedOcr { why: said, .. }) = &mut out.in_part {
+                *said = why;
+            }
+            Ok(out)
+        }
+        other => other,
+    }
 }
 
 impl Parser for ParserWorker {
@@ -237,7 +397,11 @@ impl Parser for ParserWorker {
         caps: &Caps,
     ) -> Result<ParseOut, FileProblem> {
         match self.check() {
-            Ok(()) => self.in_worker(kind, path, &sha256_of(&bytes), caps),
+            Ok(()) => {
+                let sha256 = sha256_of(&bytes);
+                let first = self.in_worker(kind, path, &sha256, caps);
+                self.with_ocr(kind, path, &sha256, caps, first)
+            }
             // No worker reads: the file is read here, in the app, and every map says so (`unconfined`).
             Err(_) => parse::parse_with_limit(kind, bytes, caps),
         }
