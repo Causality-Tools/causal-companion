@@ -1263,6 +1263,9 @@ impl App {
             (index, draft)
         };
         let mut input = RunInput::new(TaskKind::Answer, question);
+        // What the run's tools return is triaged for instructions addressed to an AI, and flagged text
+        // is marked (S081).
+        input.triage = TRIAGE;
         // The harness it works by: the pinned core and the base of the modules switched on (S030).
         input.harness = crate::modules::harness_of(&store)?;
         // The tools at the turn's level: an outward one asks with its exact text from a Confidential
@@ -2157,6 +2160,12 @@ pub(crate) async fn rerank_as(
     }
     rerank(s1, question, hits).await
 }
+
+/// How a question's run triages what its tools return (S081): text that System One says addresses an AI
+/// with instructions, at a probability of a half or more, is flagged. The line is an `assumption`, the
+/// model's own choice between its two answers, until it is drawn from the person's labels (S021); a
+/// flag sets nothing aside, so a wrong one costs a marker line in a prompt.
+pub const TRIAGE: cc_core::TriageMode = cc_core::TriageMode::Mark { line: 500 };
 
 /// Sets on a question's run what the levers switch (S097): the case index `index` orients it only while
 /// the orientation is on, the person's draft going with it either way; with the follow-up off it has no
@@ -3638,7 +3647,8 @@ impl Performer for AppPerformer {
         answer
     }
 
-    /// A System One choice (the route step's, today) through the decision model; with none, absent.
+    /// A System One choice (the route step's, and the triage of what a tool returned) through the
+    /// decision model; with none, absent.
     async fn decide(&self, state: &str, question: &cc_core::Question) -> Decision {
         let Some(s1) = &self.system_one else {
             return Decision::Absent;
@@ -3683,6 +3693,13 @@ impl Performer for AppPerformer {
             && let Some(d) = &step.decision
         {
             *self.routed.lock().unwrap_or_else(|p| p.into_inner()) = Some(d.clone());
+        }
+        // A triage of what a call returned is kept on that call's step in the work graph (S081); the
+        // step's own row stays as the read wrote it.
+        if step.operation == Operation::Read && step.decision.is_some() {
+            return self
+                .with_store(|store, _| self.work.step(store, &self.run, step, book))
+                .map_err(|e| failure(&e));
         }
         let used = serde_json::to_string(&step.used).unwrap_or_else(|_| "[]".into());
         let operation = serde_json::to_value(step.operation)

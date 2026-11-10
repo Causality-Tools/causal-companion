@@ -130,6 +130,36 @@ impl Recorder {
         let w = WorkGraph::new(store)?;
         let mut st = self.lock();
         let reason = Reason::or_none(&step.reason);
+        // A triage of what a call returned (S081) is kept on the step that made the call: whether its
+        // text was flagged, and the decision that said so (`DECIDED_BY`).
+        let triage = step.operation == Operation::Read && step.decision.is_some();
+        let read = step.call.and_then(|c| st.calls.get(&c).copied());
+        if triage
+            && let Some(d) = &step.decision
+            && let Some(node) = read.map(|id| w.node(id)).transpose()?.flatten()
+        {
+            let mut props = match node.props {
+                Value::Object(_) => node.props,
+                _ => json!({}),
+            };
+            // A long text is triaged in parts: one part flagged flags what the call returned.
+            props["flagged"] = json!(step.flagged || props["flagged"] == true);
+            w.set_props(node.id, &props)?;
+            let decided = w.add(
+                run,
+                WorkKind::Decision,
+                &capitalised(reason.as_str()),
+                &reason,
+                &triage_props(d, step.flagged),
+            )?;
+            w.link(
+                node.id,
+                WorkLink::DecidedBy,
+                &WorkTarget::Work(decided),
+                &reason,
+            )?;
+            return Ok(());
+        }
         let role = step.role.map(|r| key_of(&r));
         let mut props = json!({
             "step": step.step,
@@ -152,6 +182,10 @@ impl Recorder {
             }
         }
         let decided = match &step.decision {
+            // A triage whose call kept no step of its own.
+            Some(d) if triage => {
+                Some((capitalised(reason.as_str()), triage_props(d, step.flagged)))
+            }
             // With whether the decision set the run's kind, or was only recorded (S098).
             Some(d) => Some((
                 decision_words(d),
@@ -531,6 +565,8 @@ pub(crate) fn harness_rows(store: &ProjectStore) -> cc_graph::Result<HarnessRows
             // A review's step comes after its run's outcome and is no step of a run (S099).
             WorkKind::Step if is_review(n) => {}
             WorkKind::Step => open.entry(&n.run).or_default().push(n),
+            // A triage of what a tool returned read no task and chose no way of working (S081).
+            WorkKind::Decision if n.props["use"] == TRIAGE => {}
             WorkKind::Decision => *rows.routed.entry(chooser_words(n)).or_default() += 1,
             WorkKind::Outcome => {
                 let steps = open.remove(n.run.as_str()).unwrap_or_default();
@@ -906,6 +942,14 @@ fn class_key(c: ApprovalClass) -> &'static str {
         ApprovalClass::B => "b",
         ApprovalClass::C => "c",
     }
+}
+
+/// What a triage decision's node says it is for (S081).
+pub(crate) const TRIAGE: &str = "triage";
+
+/// A triage decision's node: System One's answer, and whether the text it read was flagged.
+fn triage_props(d: &Decision, flagged: bool) -> Value {
+    json!({"by": "System One", "use": TRIAGE, "decision": d, "flagged": flagged})
 }
 
 fn decision_words(d: &Decision) -> String {

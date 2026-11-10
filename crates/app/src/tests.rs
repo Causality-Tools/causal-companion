@@ -4681,5 +4681,6 @@ mod lessons;
 mod quarantine;
 mod read_page;
 mod tailnet;
+mod triage;
 mod web_search;
 mod work_graph;

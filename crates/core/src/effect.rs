@@ -412,7 +412,7 @@ pub enum Frame {
     /// the person's words (S014). Sent by the host.
     Moved { effect: EffectId, words: String },
     /// A word on the step in progress, in the person's words: what was set aside to fit the model's
-    /// context (S122).
+    /// context (S122), or that what a tool returned was flagged as addressing an AI (S081).
     Noted { words: String },
     /// The run's last frame; sent by the host with the outcome.
     Ended { ending: Ending, words: String },
@@ -437,8 +437,13 @@ pub struct StepRecord {
     /// records what it would have picked, was short of its line, or the task was in the sample.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub routed: bool,
+    /// For a triage of what a tool returned (S081), whether the text was flagged as addressing an AI
+    /// with instructions: it is then marked in the prompt, whole. It was not when triage only records
+    /// what it would have flagged, was short of its line, or had no answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flagged: bool,
     /// The tool effect this step asked for, when it is one call of a round: the host ties what the tool
-    /// did to this step by it.
+    /// did to this step by it. On a triage, the tool effect whose output it read (S081).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call: Option<EffectId>,
     /// On the run's first step, the hash of the harness tree it ran on (S030).
@@ -465,6 +470,7 @@ impl StepRecord {
             used: Vec::new(),
             decision: None,
             routed: false,
+            flagged: false,
             call: None,
             harness: None,
         }

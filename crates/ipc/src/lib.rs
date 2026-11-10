@@ -823,7 +823,8 @@ pub enum TurnFrame {
     /// in the person's words (S014).
     #[serde(rename_all = "camelCase")]
     Moved { effect: u32, words: String },
-    /// A word on the step in progress: what was set aside to fit the model's context (S122).
+    /// A word on the step in progress: what was set aside to fit the model's context (S122), or that
+    /// what a tool returned was flagged as addressing an AI with instructions (S081).
     #[serde(rename_all = "camelCase")]
     Noted { words: String },
     #[serde(rename_all = "camelCase")]

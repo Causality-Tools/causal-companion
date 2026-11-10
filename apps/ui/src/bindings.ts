@@ -1621,7 +1621,10 @@ divider?: boolean | null } | { kind: "token"; effect: number; text: string } | {
  *  in the person's words (S014).
  */
 { kind: "moved"; effect: number; words: string } | 
-/**  A word on the step in progress: what was set aside to fit the model's context (S122). */
+/**
+ *  A word on the step in progress: what was set aside to fit the model's context (S122), or that
+ *  what a tool returned was flagged as addressing an AI with instructions (S081).
+ */
 { kind: "noted"; words: string } | { kind: "outcome"; ending: Ending; words: string };
 
 /**  One frame of a turn, sent over the turn's channel as it happens. */
@@ -1640,7 +1643,10 @@ divider?: boolean } | { kind: "token"; effect: number; text: string } | { kind: 
  *  in the person's words (S014).
  */
 { kind: "moved"; effect: number; words: string } | 
-/**  A word on the step in progress: what was set aside to fit the model's context (S122). */
+/**
+ *  A word on the step in progress: what was set aside to fit the model's context (S122), or that
+ *  what a tool returned was flagged as addressing an AI with instructions (S081).
+ */
 { kind: "noted"; words: string } | { kind: "outcome"; ending: Ending; words: string };
 
 /**  What the person answered to "Save changes to <name>?" (S163). */

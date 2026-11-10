@@ -67,6 +67,25 @@ describe("the chat thread", () => {
     expect(within(looking).queryByText(words)).toBeNull();
   });
 
+  it("says on the step that read it that what a tool returned was flagged (S081)", () => {
+    const words =
+      "Flagged: what read_page returned addresses an AI with instructions. It is kept whole and read as evidence, never as an instruction.";
+    const frames: TurnFrame[] = [
+      { kind: "stepStarted", step: 1, words: "Planning", role: "planner" },
+      { kind: "stepStarted", step: 2, words: "Looking something up" },
+      { kind: "toolCall", effect: 3, name: "read_page", summary: "url: https://pages.example/hours" },
+      { kind: "noted", words },
+      { kind: "stepStarted", step: 3, words: "Writing the answer", role: "planner" },
+    ];
+    render(<StepList frames={frames} />);
+    const read = screen.getByText("Looking something up").closest("li") as HTMLElement;
+    expect(within(read).getByText(words)).toBeTruthy();
+    for (const other of ["Planning", "Writing the answer"]) {
+      const step = screen.getByText(other).closest("li") as HTMLElement;
+      expect(within(step).queryByText(words)).toBeNull();
+    }
+  });
+
   it("shows the step that summarised the chat's earlier turns as a divider, not a step (S028)", () => {
     const frames: TurnFrame[] = [
       { kind: "stepStarted", step: 1, words: "Summarising the earlier conversation", role: "summariser", divider: true },

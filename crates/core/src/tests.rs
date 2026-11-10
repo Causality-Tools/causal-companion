@@ -32,6 +32,7 @@ fn input(kind: TaskKind) -> RunInput {
         limits: Limits::default(),
         orientation: None,
         route: RouteMode::Off,
+        triage: TriageMode::Off,
         history: History::default(),
         harness: Assembled::default(),
         lessons: Vec::new(),
@@ -349,6 +350,7 @@ mod investigate;
 mod parts;
 mod route;
 mod tool_loop;
+mod triage;
 
 #[test]
 fn a_delivery_with_no_claims_says_there_is_no_answer_not_that_every_claim_is_backed() {
