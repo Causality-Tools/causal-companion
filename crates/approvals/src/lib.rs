@@ -195,6 +195,12 @@ impl Approvals {
         }
     }
 
+    /// How many approvals have been signed under this key since it was made: what a test reads to
+    /// show that none was minted.
+    pub fn granted(&self) -> u64 {
+        self.granted
+    }
+
     /// Signs a yes to one call in one run, valid until `expires_at` (usually now plus
     /// [`LIFETIME_MILLIS`]).
     pub fn grant(&mut self, run: &str, call: &CallHash, expires_at: Millis) -> Approval {

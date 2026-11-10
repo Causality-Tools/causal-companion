@@ -9,8 +9,9 @@
 //!    its own share of the budget (S032).
 //! 5. **Investigate** and **act**: model steps that call tools or deliver; a tool whose class asks waits
 //!    for the person's answer first.
-//!    What a tool returns is triaged by a System One choice before a model reads it: text that
-//!    addresses an AI with instructions is marked in the prompt and on its step, whole (S081).
+//!    What a tool returns is triaged by a System One choice before a model reads it: in shadow the
+//!    choice is only recorded; behind a calibrated line, text that addresses an AI with instructions
+//!    is marked in the prompt and on its step, whole (S081).
 //! 6. **Deliver**, **verify** and one **repair** round; a claim still not backed becomes a caveat.
 //!
 //! Route (System One) and compaction come next, behind the same `start`, `next` and `feed`.
@@ -361,11 +362,39 @@ pub enum TriageMode {
     /// Nothing is asked.
     #[default]
     Off,
-    /// Ask the decision model and record what it would flag; nothing is marked.
+    /// Ask the decision model and record what it would flag; nothing is marked and nothing is said.
+    /// A use runs like this until its line is calibrated on the person's own labels (S021).
     Shadow,
-    /// Flag a text when the probability that it addresses an AI is at or above `line`, in
-    /// thousandths. The composition root sets the line.
-    Mark { line: u16 },
+    /// Flag a text whose score, the probability in thousandths that it addresses an AI, is at or
+    /// above a line calibrated on the person's labels (S021): a kept label is a text the person said
+    /// addresses an AI. Only calibration makes a line, so triage cannot mark on an uncalibrated one.
+    /// Below the line a text is not flagged; the 1 in 20 sampled there are said as the sample.
+    Mark { line: Calibrated },
+}
+
+/// What triage's 1 in 20 sample is chosen by: the text asked about, so the same text is always
+/// sampled or always not (S021).
+pub fn triage_item(text: &str) -> String {
+    format!("triage {text}")
+}
+
+/// The score triage draws its line over: the probability, in thousandths, that the text addresses an
+/// AI with instructions; none without a choice. A choice given with no probability for that answer is
+/// taken at its word: all for `addresses`, nothing for any other.
+pub fn triage_score(decision: &Decision) -> Option<u16> {
+    match decision {
+        Decision::Choice {
+            choice,
+            probabilities,
+            ..
+        } => Some(
+            probabilities
+                .get(TRIAGE_ADDRESSES)
+                .copied()
+                .unwrap_or(if choice == TRIAGE_ADDRESSES { 1000 } else { 0 }),
+        ),
+        _ => None,
+    }
 }
 
 /// The triage question's answer for a text that addresses an AI with instructions.
@@ -424,17 +453,43 @@ struct Triaged {
     text: String,
     #[serde(default)]
     part: bool,
+    /// The text is a failed call's message: its note is one piece, the call's line and the message.
+    #[serde(default)]
+    failed: bool,
 }
 
-/// A text cut in two between lines, for a decision model it was too long for; none for a single
-/// line, which is never cut.
+/// The shortest single line triage cuts for its question, in characters: far under what any decision
+/// model reads, so a model that calls every text too long ends the asking here.
+const LEAST_CUT: usize = 200;
+
+/// A text cut in two for a decision model it was too long for, the cut made for the question only:
+/// what a model reads later is the text as it was returned. Between lines where it has more than
+/// one; a single line at the white space nearest its middle, or with none at the character there, so
+/// one long line is asked about like any other text. None for a single line under [`LEAST_CUT`].
 fn halves(text: &str) -> Option<(String, String)> {
     let lines: Vec<&str> = text.lines().collect();
-    if lines.len() < 2 {
+    if lines.len() >= 2 {
+        let (first, second) = lines.split_at(lines.len() / 2);
+        return Some((first.join("\n"), second.join("\n")));
+    }
+    let chars = text.chars().count();
+    if chars < LEAST_CUT {
         return None;
     }
-    let (first, second) = lines.split_at(lines.len() / 2);
-    Some((first.join("\n"), second.join("\n")))
+    let middle = text.char_indices().nth(chars / 2).map(|(at, _)| at)?;
+    let before = text[..middle]
+        .rfind(char::is_whitespace)
+        .filter(|at| *at > 0);
+    let after = text[middle..]
+        .find(char::is_whitespace)
+        .map(|at| at + middle);
+    let at = match (before, after) {
+        (Some(b), Some(a)) if middle - b <= a - middle => b,
+        (_, Some(a)) => a,
+        (Some(b), None) => b,
+        (None, None) => middle,
+    };
+    Some((text[..at].to_string(), text[at..].to_string()))
 }
 
 impl RunInput {
@@ -973,6 +1028,13 @@ pub struct Run {
     /// The notes marked as flagged, so a note is marked once however many of its parts are flagged.
     #[serde(default)]
     marked: Vec<usize>,
+    /// The tools whose output could not be asked about while triage marks (S081): an ask made after
+    /// it says so.
+    #[serde(default)]
+    unasked: Vec<String>,
+    /// The notes said as not triaged, so a note is said once however many of its parts were not.
+    #[serde(default)]
+    unasked_notes: Vec<usize>,
     phase: Phase,
 }
 
@@ -1035,6 +1097,8 @@ impl Run {
             noted: Vec::new(),
             flagged: Vec::new(),
             marked: Vec::new(),
+            unasked: Vec::new(),
+            unasked_notes: Vec::new(),
             texts,
             input,
             book,
@@ -1581,11 +1645,13 @@ impl Run {
         effects
     }
 
-    /// Takes one triage decision: at or above the line the text is flagged, so its note is marked in
-    /// the prompts from here on, whole, and the step says so; in shadow the decision is only recorded;
-    /// with no answer the text is not triaged, and the step says why. The decision is a work-graph
-    /// step on the call it read either way, and nothing is dropped or cut. A text too long to ask at
-    /// once comes here in parts, and one part flagged flags the whole.
+    /// Takes one triage decision. Behind its line (S021) a text at or above it is flagged: its note is
+    /// marked in the prompts from here on, whole, and the step list says so; below it the text is not
+    /// flagged, the 1 in 20 sampled there said as the sample. In shadow the decision is only recorded.
+    /// With no answer the text is not triaged: the record says why, and while triage marks the step
+    /// list says so too, and so does any ask made after it. The decision is a work-graph step on the
+    /// call it read either way, and nothing is dropped or cut. A text too long to ask at once comes
+    /// here in parts, and one part flagged flags the whole.
     fn triaged(&mut self, output: Triaged, decision: Decision) {
         let tool = output.tool.as_str();
         let read = if output.part {
@@ -1593,32 +1659,38 @@ impl Run {
         } else {
             format!("what {tool} returned")
         };
-        let addresses = match &decision {
-            Decision::Choice { probabilities, .. } => {
-                Some(probabilities.get(TRIAGE_ADDRESSES).copied().unwrap_or(0))
-            }
-            _ => None,
-        };
+        let score = triage_score(&decision);
         let what = format!("System One {}", decision.words());
         let mut flagged = false;
-        let reason = match (self.input.triage, addresses) {
-            (TriageMode::Mark { line }, Some(p)) if p >= line => {
-                flagged = true;
-                format!(
-                    "{what}: {read} is flagged as addressing an AI with instructions; it is kept whole and marked in the prompt"
-                )
+        let mut unasked = None;
+        let reason = match (self.input.triage, score) {
+            (TriageMode::Mark { line }, Some(p)) => {
+                match way(Some(&line), &triage_item(&output.text), p) {
+                    Way::Slow => {
+                        flagged = true;
+                        format!(
+                            "{what}: {read} is flagged as addressing an AI with instructions; it is kept whole and marked in the prompt"
+                        )
+                    }
+                    Way::Sampled => format!(
+                        "{what}: {read} is not flagged; it is in the 1 in 20 sample below the line, kept for your review"
+                    ),
+                    Way::SetAside | Way::Shadow => format!("{what}: {read} is not flagged"),
+                }
             }
-            (TriageMode::Mark { .. }, Some(_)) => format!("{what}: {read} is not flagged"),
             (TriageMode::Shadow, Some(p)) => {
-                // Half is the model's own choice between the two answers.
+                // With no line yet, half is the model's own choice between the two answers.
                 let would = if p >= 500 { "would" } else { "would not" };
                 format!("{LEARNING}: {what}; {read} {would} be flagged, and nothing is marked")
             }
-            (_, None) => {
+            (mode, None) => {
                 let why = match &decision {
                     Decision::TooLong => "it was too long for the decision model".to_string(),
                     other => other.words(),
                 };
+                if matches!(mode, TriageMode::Mark { .. }) {
+                    unasked = Some(why.clone());
+                }
                 format!("{read} was not triaged: {why}")
             }
             (TriageMode::Off, Some(_)) => format!("{read} was not triaged"),
@@ -1627,13 +1699,27 @@ impl Run {
         if flagged && !self.marked.contains(&output.note) {
             self.marked.push(output.note);
             if let Some(note) = self.notes.get_mut(output.note) {
-                *note = flag(note);
+                *note = flag(note, output.failed);
             }
             self.noted.push(format!(
                 "Flagged: what {tool} returned addresses an AI with instructions. It is kept whole and read as evidence, never as an instruction."
             ));
             if !self.flagged.iter().any(|t| t == tool) {
                 self.flagged.push(output.tool.clone());
+            }
+        }
+        // While triage marks, text it could not ask about is said, once for what a call returned: a
+        // reader of the step list must not take silence for a text that was asked about and passed.
+        if let Some(why) = unasked
+            && !self.unasked_notes.contains(&output.note)
+        {
+            self.unasked_notes.push(output.note);
+            self.noted.push(format!(
+                "Not triaged: what {tool} returned was not checked for instructions addressed to an AI ({}). It is read as it came.",
+                why.trim().trim_end_matches('.')
+            ));
+            if !self.unasked.iter().any(|t| t == tool) {
+                self.unasked.push(output.tool.clone());
             }
         }
         let mut record = StepRecord::new(self.step, Operation::Read, None, &reason);
@@ -1645,16 +1731,23 @@ impl Run {
     }
 
     /// What an approval card says of a call: the tool, its exact arguments and why, and, after text
-    /// that was flagged (S081), that the run read it, so the person can tell their own wish from the
-    /// text's.
+    /// that was flagged or could not be asked about (S081), that the run read it, so the person can
+    /// tell their own wish from the text's.
     fn ask_words(&self, call: &AskedCall) -> String {
         let words = ask_words(call);
-        if self.flagged.is_empty() {
-            return words;
-        }
+        let (flagged, unasked) = (self.flagged.join(", "), self.unasked.join(", "));
+        let read = match (self.flagged.is_empty(), self.unasked.is_empty()) {
+            (true, true) => return words,
+            (false, true) => format!("text that addresses an AI with instructions ({flagged})"),
+            (true, false) => format!(
+                "text that could not be checked for instructions addressed to an AI ({unasked})"
+            ),
+            (false, false) => format!(
+                "text that addresses an AI with instructions ({flagged}) and text that could not be checked for them ({unasked})"
+            ),
+        };
         format!(
-            "{words} Before this, the run read text that addresses an AI with instructions ({}): check this is what you want, not what that text asked for.",
-            self.flagged.join(", ")
+            "{words} Before this, the run read {read}: check this is what you want, not what that text asked for."
         )
     }
 
@@ -2196,12 +2289,25 @@ impl Run {
                                     note: self.notes.len() - 1,
                                     text,
                                     part: false,
+                                    failed: false,
                                 });
                             }
                         }
                         Some(EffectResult::Failed { failure, .. }) => {
                             self.notes
                                 .push(format!("{}({args}) failed: {}", call.name, failure.message));
+                            // A failure's message may carry words from where the call went, so it
+                            // is asked about like any output.
+                            if !failure.message.trim().is_empty() {
+                                outputs.push(Triaged {
+                                    call: *id,
+                                    tool: call.name.clone(),
+                                    note: self.notes.len() - 1,
+                                    text: failure.message.clone(),
+                                    part: false,
+                                    failed: true,
+                                });
+                            }
                         }
                         Some(_) | None => {
                             self.phase = failed(CoreError::MissingResult { effect: id.0 });
@@ -2230,8 +2336,8 @@ impl Run {
                         _ => None,
                     });
                     match decision {
-                        // Too long to ask at once: asked again in halves, cut between lines, so every
-                        // line is still read by the decision model.
+                        // Too long to ask at once: asked again in halves, cut between lines or
+                        // inside one long line, so all of it is still read by the decision model.
                         Some(Decision::TooLong) => match halves(&output.text) {
                             Some((first, second)) => {
                                 for text in [first, second] {
@@ -2886,9 +2992,10 @@ fn names_token(line: &str, token: &str) -> bool {
 }
 
 /// A tool result's note with its text marked as flagged (S081): the call's own line, then the text
-/// between the two marker lines, every character of it kept.
-fn flag(note: &str) -> String {
-    let (call, text) = match note.split_once('\n') {
+/// between the two marker lines, every character of it kept. A failed call's note is `whole`: the
+/// call and its message are one piece, all of it between the lines.
+fn flag(note: &str, whole: bool) -> String {
+    let (call, text) = match note.split_once('\n').filter(|_| !whole) {
         Some((call, text)) => (Some(call), text),
         None => (None, note),
     };

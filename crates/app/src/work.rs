@@ -1263,9 +1263,6 @@ impl App {
             (index, draft)
         };
         let mut input = RunInput::new(TaskKind::Answer, question);
-        // What the run's tools return is triaged for instructions addressed to an AI, and flagged text
-        // is marked (S081).
-        input.triage = TRIAGE;
         // The harness it works by: the pinned core and the base of the modules switched on (S030).
         input.harness = crate::modules::harness_of(&store)?;
         // The tools at the turn's level: an outward one asks with its exact text from a Confidential
@@ -2161,15 +2158,10 @@ pub(crate) async fn rerank_as(
     rerank(s1, question, hits).await
 }
 
-/// How a question's run triages what its tools return (S081): text that System One says addresses an AI
-/// with instructions, at a probability of a half or more, is flagged. The line is an `assumption`, the
-/// model's own choice between its two answers, until it is drawn from the person's labels (S021); a
-/// flag sets nothing aside, so a wrong one costs a marker line in a prompt.
-pub const TRIAGE: cc_core::TriageMode = cc_core::TriageMode::Mark { line: 500 };
-
 /// Sets on a question's run what the levers switch (S097): the case index `index` orients it only while
 /// the orientation is on, the person's draft going with it either way; with the follow-up off it has no
-/// rounds to look for what is missing; the investigation after parts; and how System One routes its kind.
+/// rounds to look for what is missing; the investigation after parts; how System One routes its kind;
+/// and how it triages what the run's tools return (S081).
 pub(crate) fn apply_levers(
     input: &mut RunInput,
     levers: &crate::Levers,
@@ -2187,6 +2179,7 @@ pub(crate) fn apply_levers(
     }
     input.limits.investigate_parts = levers.after_parts;
     input.route = levers.route;
+    input.triage = levers.triage;
 }
 
 /// Search's first [`RERANK_DEPTH`] passages reordered by System One's yes to [`RERANK_QUESTION`],

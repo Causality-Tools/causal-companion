@@ -758,7 +758,8 @@ pub struct Mapped {
 
 /// The levers a question is asked with (S097): each part of the harness a paired eval can switch off to
 /// measure what it adds, as `harness eval --arm-b` names them. Every one is on by default but lesson
-/// writing (S099), and routing is shadowed, as the person's questions run; the window never changes them.
+/// writing (S099), and routing and triage are shadowed, as the person's questions run; the window never
+/// changes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Levers {
     /// The case index, the project's and each drawn on project's, orients the run (its orientation).
@@ -776,6 +777,12 @@ pub struct Levers {
     pub after_parts: bool,
     /// How the task's kind is routed with System One (S031): shadowed by default; off, it is not asked.
     pub route: cc_core::RouteMode,
+    /// How System One triages what the run's tools return for instructions addressed to an AI (S081):
+    /// shadowed by default, each choice recorded on the step that read the text and nothing marked,
+    /// as every System One use starts (ADR 0054). It marks only behind a line calibrated on the
+    /// person's labels, which nothing gathers for triage yet, so no question of the person's marks;
+    /// off, it is not asked.
+    pub triage: cc_core::TriageMode,
     /// System One reorders search's first passages for the question (S136).
     pub rerank: bool,
     /// System One chooses the documents a question reads whole (S126, ADR 0070).
@@ -797,6 +804,7 @@ impl Default for Levers {
             follow_up: true,
             after_parts: true,
             route: cc_core::RouteMode::default(),
+            triage: cc_core::TriageMode::Shadow,
             rerank: true,
             read_whole: true,
             pre_check: true,
@@ -818,6 +826,10 @@ impl Levers {
             (
                 self.route != cc_core::RouteMode::Off,
                 "System One's routing",
+            ),
+            (
+                self.triage != cc_core::TriageMode::Off,
+                "System One's triage of what tools return",
             ),
             (self.rerank, "System One's reordering of search"),
             (

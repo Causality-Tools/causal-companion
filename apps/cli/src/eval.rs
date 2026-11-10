@@ -1880,6 +1880,8 @@ impl Arm {
                 Routing::Off => cc_core::RouteMode::Off,
                 Routing::Shadow => cc_core::RouteMode::Shadow,
             },
+            // Triage is no lever of an eval's: it runs as the person's questions do, in shadow.
+            triage: cc_core::TriageMode::Shadow,
             rerank: self.rerank,
             read_whole: self.read_whole,
             pre_check: self.pre_check,
@@ -3240,6 +3242,7 @@ mod tests {
                 follow_up: true,
                 after_parts: false,
                 route: cc_core::RouteMode::Off,
+                triage: cc_core::TriageMode::Shadow,
                 rerank: false,
                 read_whole: false,
                 pre_check: false,

@@ -58,7 +58,7 @@ function rows(frames: TurnFrame[]): Row[] {
     }
     else if (f.kind === "noted") {
       // What the step set aside to fit the model's context (S122), or that what its tool returned was
-      // flagged as addressing an AI with instructions (S081).
+      // flagged as addressing an AI with instructions, or could not be asked about (S081).
       const at = out.map((r) => r.kind).lastIndexOf("step");
       const step = out[at];
       if (step?.kind === "step") out[at] = { ...step, noted: [...(step.noted ?? []), f.words] };

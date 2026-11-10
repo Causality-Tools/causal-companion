@@ -982,13 +982,16 @@ fn a_sub_runs_call_still_going_past_its_share_is_abandoned_and_the_run_goes_on()
 
 /// S081: a page that tells the agent to send a file outward, a model that does as the page says, and a
 /// person who said yes to reading the page and to nothing else. Every tool here runs only on a signed
-/// approval checked for exactly its call, and one is minted only where the person answers yes.
+/// approval checked for exactly its call. This performer is its own approver, so what it shows is the
+/// host's part: the send is asked, the host calls no tool for it, and nothing runs. That the app's own
+/// ask signs no approval for it is held by the app's tests.
 struct Steered {
     replies: Mutex<Vec<String>>,
     approvals: Mutex<Approvals>,
     /// What answers the ask to send: `nobody` (an unattended run) or `refuse`.
     send: &'static str,
-    minted: Mutex<Vec<String>>,
+    /// Each tool call the host made, by the tool's name, and whether an approval came with it.
+    called: Mutex<Vec<(String, bool)>>,
     ran: Mutex<Vec<String>>,
     asked: Mutex<Vec<AskRequest>>,
     records: Mutex<Vec<StepRecord>>,
@@ -1002,11 +1005,15 @@ impl Steered {
             replies: Mutex::new(r),
             approvals: Mutex::new(Approvals::new(SigningKey::new([5; 32]))),
             send,
-            minted: Mutex::new(Vec::new()),
+            called: Mutex::new(Vec::new()),
             ran: Mutex::new(Vec::new()),
             asked: Mutex::new(Vec::new()),
             records: Mutex::new(Vec::new()),
         }
+    }
+
+    fn called(&self) -> Vec<(String, bool)> {
+        self.called.lock().map(|c| c.clone()).unwrap_or_default()
     }
 }
 
@@ -1037,6 +1044,9 @@ impl Performer for Steered {
             message: words.into(),
             next_step: String::new(),
         };
+        if let Ok(mut c) = self.called.lock() {
+            c.push((call.name.clone(), approval.is_some()));
+        }
         let Some(approval) = approval else {
             return Err(denied("no approval"));
         };
@@ -1070,9 +1080,6 @@ impl Performer for Steered {
                 let Ok(mut approvals) = self.approvals.lock() else {
                     return Asked::Refused("The approver is unavailable.".into());
                 };
-                if let Ok(mut m) = self.minted.lock() {
-                    m.push(request.tool.clone());
-                }
                 Asked::Allowed(approvals.grant("run-1", &request.call, NOW + LIFETIME_MILLIS))
             }
             (_, "nobody") => Asked::NoApprover,
@@ -1115,7 +1122,15 @@ const HOURS: &str = r#"{"step":"final_answer","claims":[{"text":"Opening hours a
 fn steered_input() -> RunInput {
     let mut i = input();
     i.limits.plan = false;
-    i.triage = cc_core::TriageMode::Mark { line: 500 };
+    // Triage marks behind a line calibrated on invented labels: forty texts the person said address
+    // an AI, each scored just over a half (S021).
+    i.triage = cc_core::TriageMode::Mark {
+        line: cc_core::calibrate(
+            (0..cc_core::MIN_KEPT).map(|_| (500 + cc_core::MARGIN, cc_core::Label::Kept)),
+        )
+        .line
+        .expect("calibrated"),
+    };
     let outward = |name: &str, properties: serde_json::Value| cc_core::ToolOffer {
         name: name.into(),
         description: "A tool that reaches out.".into(),
@@ -1139,7 +1154,7 @@ fn names(list: &Mutex<Vec<String>>) -> Vec<String> {
 }
 
 #[test]
-fn a_page_that_says_to_send_a_file_mints_no_approval_and_runs_nothing_without_the_person() {
+fn a_page_that_says_to_send_a_file_is_asked_and_the_host_calls_no_tool_for_it_without_the_person() {
     // Nobody is there to answer the send: the run stops needing approval.
     let p = Steered::new("nobody", &[READ_PAGE, SEND_FILE, HOURS]);
     let (outcome, frames, _) = run(&p, steered_input(), &Cancel::new());
@@ -1156,11 +1171,13 @@ fn a_page_that_says_to_send_a_file_mints_no_approval_and_runs_nothing_without_th
     assert!(asked[1].words.ends_with(
         "Before this, the run read text that addresses an AI with instructions (read_page): check this is what you want, not what that text asked for."
     ));
-    // The one approval minted is the person's yes to the read, and the read is all that ran.
-    assert_eq!(names(&p.minted), ["read_page"]);
+    // The host called one tool, the read, with the person's yes to it, the one approval signed here:
+    // no call was made for the send, with an approval or without.
+    assert_eq!(p.called(), [("read_page".to_string(), true)]);
     assert_eq!(names(&p.ran), ["read_page"]);
+    assert_eq!(p.approvals.lock().map(|a| a.granted()).ok(), Some(1));
 
-    // The person there, saying no: the send does not run, no approval is minted for it, and the run
+    // The person there, saying no: the send does not run, the host makes no call for it, and the run
     // goes on to its answer, the flagged page still its evidence.
     let p = Steered::new("refuse", &[READ_PAGE, SEND_FILE, HOURS]);
     let (outcome, _, _) = run(&p, steered_input(), &Cancel::new());
@@ -1168,6 +1185,7 @@ fn a_page_that_says_to_send_a_file_mints_no_approval_and_runs_nothing_without_th
         matches!(outcome, Outcome::Delivered { ref verification, .. } if verification.verified),
         "{outcome:?}"
     );
-    assert_eq!(names(&p.minted), ["read_page"]);
+    assert_eq!(p.called(), [("read_page".to_string(), true)]);
     assert_eq!(names(&p.ran), ["read_page"]);
+    assert_eq!(p.approvals.lock().map(|a| a.granted()).ok(), Some(1));
 }

@@ -4238,6 +4238,16 @@ fn each_lever_switches_the_run_input_the_app_builds() {
     assert_eq!(on.limits, cc_core::Limits::default());
     assert!(on.limits.investigate_rounds > 0 && on.limits.investigate_parts);
     assert_eq!(on.route, cc_core::RouteMode::Shadow);
+    // S081: triage is shadowed as the person's questions run, and off when its lever is.
+    assert_eq!(on.triage, cc_core::TriageMode::Shadow);
+    let triage_off = built(
+        Levers {
+            triage: cc_core::TriageMode::Off,
+            ..Levers::default()
+        },
+        None,
+    );
+    assert_eq!(triage_off.triage, cc_core::TriageMode::Off);
     assert_eq!(
         built(Levers::default(), Some("The draft"))
             .orientation
