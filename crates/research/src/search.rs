@@ -98,9 +98,13 @@ impl Search<'_> {
     }
 
     /// Asks every engine switched on that has what it needs, at once, each through the gateway as a
-    /// search recorded against the project.
+    /// search recorded against the project. A query of white space alone is refused: no engine is asked
+    /// for nothing.
     pub async fn run(&self, query: &str) -> Result<Searched, ResearchError> {
         let query = query.trim();
+        if query.is_empty() {
+            return Err(ResearchError::NoQuery);
+        }
         let mut notes = Vec::new();
         let mut calls = Vec::new();
         for engine in Engine::API.into_iter().filter(|e| self.engines.is_on(*e)) {

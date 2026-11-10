@@ -71,8 +71,10 @@ pub struct SearchResult {
 
 /// The engines the person chose. Brave is the main web search once its key is in the keychain;
 /// Wikipedia and Wikidata are open endpoints, on; a SearXNG instance is off until its address is given.
-/// A scraped engine has no switch here: it is off.
+/// A scraped engine has no switch here: it is off. A kept choice that names only some of them keeps
+/// those, the rest as they start.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Engines {
     pub brave: bool,
     pub wikipedia: bool,
@@ -105,6 +107,17 @@ pub struct Listed {
 }
 
 impl Engines {
+    /// Every engine off: what a kept choice that cannot be read comes to, so nothing the person switched
+    /// off is asked again.
+    pub fn none() -> Self {
+        Engines {
+            brave: false,
+            wikipedia: false,
+            wikidata: false,
+            searxng: None,
+        }
+    }
+
     /// A SearXNG address as it is kept: an `http` or `https` address with a host, with no query, fragment
     /// or trailing slash. Anything else is refused, in words.
     pub fn searxng_at(address: &str) -> Result<String, ResearchError> {
@@ -285,18 +298,24 @@ pub(crate) fn wikidata_request(base: &str, query: &str) -> OutboundRequest {
 }
 
 /// Text as a result shows it: markup taken out (engines mark the matched words), the common entities
-/// read, runs of white space made one space.
+/// read, runs of white space made one space. Markup is a `<` followed at once by a letter, `/` or `!`
+/// and closed by a `>`; any other `<` is the text's own (`a < b`, `<5 mm`) and is kept with what follows.
 fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut in_tag = false;
-    for c in text.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' if in_tag => in_tag = false,
-            _ if !in_tag => out.push(c),
-            _ => {}
+    let mut rest = text;
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        let opens = after.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!');
+        match after.find('>') {
+            Some(end) if opens => rest = &after[end + 1..],
+            _ => {
+                out.push('<');
+                rest = after;
+            }
         }
     }
+    out.push_str(rest);
     let read = out
         .replace("&quot;", "\"")
         .replace("&#39;", "'")

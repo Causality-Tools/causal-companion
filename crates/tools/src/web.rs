@@ -3,7 +3,7 @@
 //! with its exact text from a Confidential turn, and is not offered to a Private one (S068). The app runs
 //! it through the egress gateway; this crate holds only what the tool is.
 
-use crate::{ApprovalClass, ToolSet, ToolSpec};
+use crate::{ApprovalClass, ToolCall, ToolError, ToolSet, ToolSpec};
 use serde_json::json;
 
 /// The web search tool's name.
@@ -38,6 +38,19 @@ pub fn web_search_tool() -> ToolSpec {
         }),
         class: ApprovalClass::B,
         outward: true,
+    }
+}
+
+/// The query a `web_search` call searches for, the white space around it dropped. One of white space
+/// alone passes the schema's length yet is nothing to search for: it is the model's to correct, in the
+/// words an empty one gets, before any engine is asked.
+pub fn search_query(call: &ToolCall) -> Result<&str, ToolError> {
+    match call.args["query"].as_str().map(str::trim) {
+        Some(query) if !query.is_empty() => Ok(query),
+        _ => Err(ToolError::BadArguments {
+            name: call.name.clone(),
+            why: "query must not be empty".into(),
+        }),
     }
 }
 

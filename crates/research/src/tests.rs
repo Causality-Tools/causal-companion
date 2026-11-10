@@ -631,6 +631,64 @@ fn an_answer_that_is_not_the_engines_is_refused_in_words() {
     assert!(found[0].snippet.chars().count() <= 301 && found[0].snippet.ends_with('…'));
 }
 
+/// Markup is taken out of a title and a snippet; a `<` that opens none is the text's own, and what
+/// follows it is kept.
+#[test]
+fn a_less_than_sign_that_opens_no_markup_keeps_the_text_after_it() {
+    let body = json!({"results": [
+        {"title": "Beams <b>under</b> 5 m: when width < depth", "url": "https://a.example.org/beams",
+         "content": "Use where span <5 m and load > 2 kN. <em>Checked</em> yearly &lt;by hand&gt;."},
+        {"title": "Open <b", "url": "https://a.example.org/open", "content": "a <!-- note --> b </p> c < d"}
+    ]});
+    let found = parse_searxng(body.to_string().as_bytes()).expect("read");
+    assert_eq!(found[0].title, "Beams under 5 m: when width < depth");
+    assert_eq!(
+        found[0].snippet,
+        "Use where span <5 m and load > 2 kN. Checked yearly <by hand>."
+    );
+    assert_eq!(found[1].title, "Open <b");
+    assert_eq!(found[1].snippet, "a b c < d");
+}
+
+/// A query of white space alone is no search: no engine is asked and nothing is logged.
+#[tokio::test]
+async fn a_query_of_spaces_alone_asks_no_engine() {
+    let e = engined(Mode::WebOn).await;
+    let kc = keyed();
+    for blank in ["", "   ", " \n\t "] {
+        let err = e.search(Some(&kc)).run(blank).await.unwrap_err();
+        assert_eq!(err, ResearchError::NoQuery);
+    }
+    assert_eq!(
+        ResearchError::NoQuery.entry().words(),
+        "The search had no words to search for, so no search engine was asked. Search again with a few words."
+    );
+    assert_eq!(e.asked(), [0, 0, 0, 0]);
+    assert!(e.sink.entries().is_empty(), "nothing was logged as sent");
+}
+
+/// The kept choice of engines: one that names only some keeps those, the rest as they start; every
+/// engine off is what a choice that cannot be read comes to.
+#[test]
+fn a_kept_choice_that_names_some_engines_keeps_those() {
+    let kept: Engines =
+        serde_json::from_str(r#"{"brave":false,"searxng":"http://127.0.0.1:8899"}"#).expect("read");
+    assert_eq!(
+        kept,
+        Engines {
+            brave: false,
+            wikipedia: true,
+            wikidata: true,
+            searxng: Some("http://127.0.0.1:8899".into()),
+        }
+    );
+    let round: Engines =
+        serde_json::from_str(&serde_json::to_string(&kept).expect("written")).expect("read");
+    assert_eq!(round, kept);
+    assert!(Engine::API.into_iter().all(|e| !Engines::none().is_on(e)));
+    assert!(Engines::none().asked(true).is_empty());
+}
+
 /// A decision model that scores each result by `score`, read from the question it is asked, and keeps
 /// what it was asked.
 struct Scoring<F: Fn(&str) -> Option<f64> + Send + Sync> {

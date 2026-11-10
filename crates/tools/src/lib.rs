@@ -18,7 +18,9 @@ pub use read::{
     ordered, read_tool_set, read_tools,
 };
 
-pub use web::{QUERY_MAX, SEARCH_ENGINES, WEB_SEARCH, web_search_tool, web_tools, with_web_tools};
+pub use web::{
+    QUERY_MAX, SEARCH_ENGINES, WEB_SEARCH, search_query, web_search_tool, web_tools, with_web_tools,
+};
 
 use cc_catalogue::{Catalogued, Entry};
 use serde::{Deserialize, Serialize};
@@ -544,6 +546,19 @@ mod tests {
             correction(json!({"query": "tides", "engine": "any"})),
             "web_search: engine is not an argument."
         );
+        // A query of white space alone passes the schema's length and is still nothing to search for.
+        assert_eq!(
+            search_query(&call(WEB_SEARCH, json!({"query": "  tide tables \n"}))).ok(),
+            Some("tide tables")
+        );
+        for blank in [json!({"query": " \t\n "}), json!({"query": ""}), json!({})] {
+            assert_eq!(
+                search_query(&call(WEB_SEARCH, blank))
+                    .expect_err("refused")
+                    .correction(),
+                "web_search: query must not be empty."
+            );
+        }
 
         // It asks as class (b) from a Public turn, as class (c) from a Confidential one, and is not
         // offered to a Private one (S068).

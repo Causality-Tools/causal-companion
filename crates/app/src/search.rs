@@ -175,13 +175,14 @@ impl App {
         self
     }
 
-    /// The engines the person chose; the defaults until they choose.
+    /// The engines the person chose; the defaults until they choose. A kept choice that cannot be read
+    /// switches every engine off, never back on one the person turned off: Settings then lists them off,
+    /// and a question is told to add one.
     pub(crate) fn chosen_engines(&self) -> Result<Engines> {
-        Ok(self
-            .person()
-            .setting(ENGINES)?
-            .and_then(|kept| serde_json::from_str(&kept).ok())
-            .unwrap_or_default())
+        Ok(match self.person().setting(ENGINES)? {
+            None => Engines::default(),
+            Some(kept) => serde_json::from_str(&kept).unwrap_or_else(|_| Engines::none()),
+        })
     }
 
     /// Tells the gateway the person's own search host, so a search may reach it wherever it is. Called

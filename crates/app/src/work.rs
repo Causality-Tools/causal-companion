@@ -1190,16 +1190,24 @@ impl App {
         // turn and is not offered to a Private one, saying so (S068).
         let level = turn_level(self.ask_level(project));
         // The web is searched only while the egress mode is "Web search on" and an engine can be asked
-        // (S079); with none, the answer says what to add.
-        let (web, no_engine) = self.web_search_for(question)?;
-        let tools = match web {
-            Some(_) => cc_tools::with_web_tools(&cc_tools::read_tool_set()),
-            None => cc_tools::read_tool_set(),
+        // (S079); with none, the answer says what to add. A Private turn is never offered the search, so
+        // nothing is looked up for it, neither the engines nor Brave's key in the keychain, and it is
+        // not told to add an engine it could not use: under "Web search on" its answer says the search
+        // was not offered, whatever the engines.
+        let private = level == cc_tools::TurnLevel::Private;
+        let (web, no_engine) = match private {
+            true => (None, None),
+            false => self.web_search_for(question)?,
+        };
+        let held_back = private && self.gateway().config().mode == cc_egress::Mode::WebOn;
+        let tools = match web.is_some() || held_back {
+            true => cc_tools::with_web_tools(&cc_tools::read_tool_set()),
+            false => cc_tools::read_tool_set(),
         };
         let offered = cc_tools::offers_at(&tools, level);
         let blocked = offered.blocked_words();
         input.tools = offered.offers;
-        // A Private turn is not offered the search, so its run holds none.
+        // The run holds a search only when it was offered one.
         let web = web.filter(|_| input.tools.iter().any(|t| t.name == cc_tools::WEB_SEARCH));
         // A test's tool offered at another class (S069); none in the person's runs.
         for offer in &mut input.tools {
@@ -3048,7 +3056,8 @@ impl AppPerformer {
         cc_tools::ToolSet::new(cc_tools::web_tools())
             .check(call)
             .map_err(corrected)?;
-        let query = call.args["query"].as_str().unwrap_or_default();
+        // A query of white space alone is the model's to correct too: no engine is asked for nothing.
+        let query = cc_tools::search_query(call).map_err(corrected)?;
         web.run(&self.project, query, self.system_one.as_ref())
             .await
             .map_err(|e| failure(&e))

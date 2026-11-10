@@ -388,6 +388,85 @@ fn a_requests_debug_print_hides_a_search_engines_key() {
     assert!(shown.contains("(hidden)"), "{shown}");
 }
 
+/// S079: a search engine's key goes to the address the search was sent to and no other. A redirect within
+/// that address carries it; one that leaves it is followed without it, its other headers kept, and a hop
+/// back does not get it again.
+#[tokio::test]
+async fn a_redirect_elsewhere_is_followed_without_the_search_engines_key() {
+    let engine = StubServer::start().await.unwrap();
+    let elsewhere = StubServer::start().await.unwrap();
+    engine.redirect("/res/old", "/res/new");
+    engine.respond("/res/new", 200, "application/json", "{}");
+    engine.redirect("/res/away", &format!("{}/taken", elsewhere.url()));
+    elsewhere.respond("/taken", 200, "application/json", r#"{"taken":true}"#);
+    engine.redirect("/res/round", &format!("{}/back", elsewhere.url()));
+    elsewhere.redirect("/back", &format!("{}/res/new", engine.url()));
+    let (gw, sink) = gateway(Mode::WebOn, vec![]);
+    gw.set_search_hosts(vec![engine.host_port(), elsewhere.host_port()]);
+    let search = |path: &str| {
+        let mut req = OutboundRequest::get(
+            format!("{}{path}?q=river+levels", engine.url()),
+            Purpose::Search,
+        );
+        req.headers
+            .push(("accept".into(), "application/json".into()));
+        req.headers
+            .push(("X-Subscription-Token".into(), "BSA-secret-456".into()));
+        req
+    };
+    let key = |r: &crate::testing::Recorded| r.header("x-subscription-token").map(str::to_string);
+    let held = Some("BSA-secret-456".to_string());
+
+    // Within the address it was sent to, each hop carries the key.
+    gw.send(search("/res/old")).await.unwrap();
+    let within = engine.requests();
+    assert_eq!(within.len(), 2);
+    assert!(within.iter().all(|r| key(r) == held), "{within:?}");
+
+    // A hop to another address is made, without the key and with the rest.
+    let resp = gw.send(search("/res/away")).await.unwrap();
+    assert_eq!(resp.text(), r#"{"taken":true}"#);
+    let taken = elsewhere.requests();
+    assert_eq!(taken.len(), 1);
+    assert_eq!(key(&taken[0]), None, "the key did not follow the redirect");
+    assert_eq!(taken[0].header("accept"), Some("application/json"));
+    assert_eq!(key(&engine.requests()[2]), held, "sent where it was meant");
+
+    // Away and back again: the hop back is made without it too.
+    gw.send(search("/res/round")).await.unwrap();
+    assert_eq!(key(&elsewhere.requests()[1]), None);
+    let back = engine.requests();
+    assert_eq!(back.len(), 5);
+    assert_eq!(key(&back[3]), held);
+    assert_eq!(key(&back[4]), None, "not picked up again on the way back");
+
+    // Every hop went through the guard and is in the log.
+    let entries = sink.entries();
+    assert_eq!(entries.len(), 7);
+    assert!(entries.iter().all(|e| e.decision == Decision::Allowed));
+    assert_eq!(verify_chain(&entries), Ok(()));
+}
+
+/// The same for a model host's API key: a redirect to another model host is followed without it.
+#[tokio::test]
+async fn a_redirect_to_another_model_host_is_followed_without_the_first_hosts_key() {
+    let first = StubServer::start().await.unwrap();
+    let second = StubServer::start().await.unwrap();
+    first.redirect("/v1/models", &format!("{}/v1/models", second.url()));
+    second.respond("/v1/models", 200, "application/json", "{}");
+    let (gw, _) = gateway(Mode::Standard, vec![first.host_port(), second.host_port()]);
+    let mut req = OutboundRequest::get(format!("{}/v1/models", first.url()), Purpose::ModelCall);
+    req.headers
+        .push(("Authorization".into(), "Bearer sk-secret-123".into()));
+    assert_eq!(gw.send(req).await.unwrap().status, 200);
+    assert_eq!(
+        first.requests()[0].header("authorization"),
+        Some("Bearer sk-secret-123")
+    );
+    assert_eq!(second.requests().len(), 1);
+    assert_eq!(second.requests()[0].header("authorization"), None);
+}
+
 /// A keep-alive server that closes a connection left idle for 5 s, as SGLang's and vLLM's uvicorn
 /// does. A request sent on such a connection just as it closes is lost: this one refuses any request
 /// that arrives on a connection idle for 4.8 s or more, which is that race made certain (S172).

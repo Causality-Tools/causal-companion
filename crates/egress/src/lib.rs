@@ -8,7 +8,9 @@
 //!    resolves the name and refuses any address that is not public ([`guard::check_public`]), and
 //!    checks again inside the connection's own lookup;
 //! 4. writes the decision to the [`OutboundLog`], refusing the call if it cannot;
-//! 5. makes the call. A redirect (GET and HEAD only) goes back through steps 1 to 4.
+//! 5. makes the call. A redirect (GET and HEAD only) goes back through steps 1 to 4, and once it leaves
+//!    the scheme, host and port the call was sent to it carries no credential header: a host's API key
+//!    or a search engine's goes only where the caller sent it.
 //!
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Security/Sensitivity-and-Egress.md.
 
@@ -237,7 +239,8 @@ pub(crate) struct Settings {
 }
 
 /// One outbound call. Its `Debug` hides the value of a header that carries a credential: `Authorization`
-/// (a host's API key) and `X-Subscription-Token` (a search engine's).
+/// (a host's API key) and `X-Subscription-Token` (a search engine's). Such a header is sent to the
+/// scheme, host and port of `url` and to no other: a redirect that leaves them is followed without it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct OutboundRequest {
     pub method: Method,
@@ -275,7 +278,8 @@ impl fmt::Debug for OutboundRequest {
     }
 }
 
-/// A header whose value is a credential: hidden from debug prints and marked sensitive on the wire.
+/// A header whose value is a credential: hidden from debug prints, marked sensitive on the wire, and
+/// left off every hop of a redirect once it leaves the address the call was sent to.
 fn is_secret_header(name: &str) -> bool {
     name.eq_ignore_ascii_case("authorization") || name.eq_ignore_ascii_case("x-subscription-token")
 }
@@ -529,11 +533,18 @@ impl Gateway {
         streaming: bool,
     ) -> Result<(HostPort, reqwest::Response), EgressError> {
         let mut url = parse_url(&req.url)?;
+        // A credential header goes to the scheme, host and port the call was sent to and no other: once
+        // a redirect leaves them it is left off, and stays off even if a later hop comes back.
+        let sent_to = url.origin();
+        let mut credentials = true;
         let mut hops = 0;
         loop {
             let target = HostPort::of(&url)?;
+            credentials = credentials && url.origin() == sent_to;
             self.admit_and_log(req, &target).await?;
-            let resp = self.perform(req, &url, &target, streaming).await?;
+            let resp = self
+                .perform(req, &url, &target, streaming, credentials)
+                .await?;
             let follows =
                 resp.status().is_redirection() && matches!(req.method, Method::Get | Method::Head);
             let location = resp
@@ -608,12 +619,17 @@ impl Gateway {
         url: &url::Url,
         target: &HostPort,
         streaming: bool,
+        credentials: bool,
     ) -> Result<reqwest::Response, EgressError> {
         let mut builder = self
             .inner
             .client
             .request(req.method.to_reqwest(), url.clone());
-        for (k, v) in &req.headers {
+        for (k, v) in req
+            .headers
+            .iter()
+            .filter(|(k, _)| credentials || !is_secret_header(k))
+        {
             let mut value =
                 reqwest::header::HeaderValue::from_str(v).map_err(|_| EgressError::Setup {
                     detail: format!("the `{k}` header holds a character a header cannot"),

@@ -264,6 +264,62 @@ fn the_engines_are_the_persons_setting_and_braves_key_is_in_the_keychain_alone()
     assert!(!kc.contains(cc_research::BRAVE_KEY));
 }
 
+/// A kept choice of engines that cannot be read switches every engine off, never back on one the person
+/// turned off: Settings lists them off, a question is told to add one, and switching one on keeps a
+/// choice that reads again.
+#[test]
+fn a_kept_choice_of_engines_that_cannot_be_read_switches_none_on() {
+    let t = TempDir::new("app-search-unreadable").expect("temp");
+    let kc = Arc::new(MockKeychain::new());
+    let app = App::open(
+        t.path().join("data"),
+        kc.as_ref(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open")
+    .with_search_keys(kc.clone());
+    app.set_search_key(Some(KEY)).expect("key kept");
+    // The person turned Wikipedia off and gave an instance of their own.
+    app.set_search_engine(crate::SearchEngine::Wikipedia, false)
+        .expect("off");
+    app.set_searxng(Some("http://127.0.0.1:8899"))
+        .expect("kept");
+    app.person()
+        .set_setting("search.engines", "{\"brave\": tru")
+        .expect("written");
+
+    let listed = app.search_engines().expect("listed");
+    assert!(
+        listed.engines.iter().all(|e| !e.on && !e.runs),
+        "{:?}",
+        listed.engines
+    );
+    assert_eq!(listed.searxng, None);
+    app.gateway().set_mode(Mode::WebOn);
+    let (web, none) = app.web_search_for("Which lights?").expect("web on");
+    assert!(web.is_none(), "nothing is asked");
+    assert_eq!(
+        none.as_deref(),
+        Some(
+            "Add a search engine to research the web. Switch on Wikipedia or Wikidata, add a Brave Search API key, \
+             or give the address of a SearXNG instance you run."
+        )
+    );
+    // The next choice is kept whole, and only what the person now switches on is on.
+    let again = app
+        .set_search_engine(crate::SearchEngine::Wikidata, true)
+        .expect("on");
+    let on: Vec<&str> = again
+        .engines
+        .iter()
+        .filter(|e| e.on)
+        .map(|e| e.name.as_str())
+        .collect();
+    assert_eq!(on, vec!["Wikidata"]);
+    assert!(app.gateway().search_hosts().is_empty());
+}
+
 /// `web_search` is offered only while the egress mode is "Web search on" and an engine can be asked; with
 /// none, the answer is told what to add.
 #[tokio::test(flavor = "current_thread")]
@@ -429,6 +485,13 @@ async fn a_search_the_run_was_not_offered_or_cannot_take_sends_nothing() {
     let told = p.tool(extra, &book, Some(&yes)).await.unwrap_err();
     assert_eq!(told.problem, "tools/bad-arguments");
     assert_eq!(told.message, "web_search: engine is not an argument.");
+    // A query of white space alone passes the schema's length; even with the person's yes no engine is
+    // asked for nothing.
+    let blank = search_call(" \t ");
+    let yes = app.approve("ask-1", &blank.hash());
+    let told = p.tool(blank, &book, Some(&yes)).await.unwrap_err();
+    assert_eq!(told.problem, "tools/bad-arguments");
+    assert_eq!(told.message, "web_search: query must not be empty.");
 
     // Offered as if it never asked: it is no tool of the run's.
     let mut unasked = performer(&app, &project);
@@ -594,10 +657,22 @@ async fn ask_with_search(
     private: bool,
     answer: Option<Confirmed>,
 ) -> Asking {
+    ask_with_search_on(t, mode, private, answer, |app| app).await
+}
+
+/// [`ask_with_search`] on the app as `prepare` leaves it: its engines or its keychain changed first.
+async fn ask_with_search_on(
+    t: &TempDir,
+    mode: Mode,
+    private: bool,
+    answer: Option<Confirmed>,
+    prepare: impl FnOnce(App) -> App,
+) -> Asking {
     let (brave, wikipedia) = engines().await;
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
     script_probe(&stub);
     let (app, _kc) = searching_app(t, &brave, &wikipedia, mode);
+    let app = prepare(app);
     let dialog = answer.map(|answer| {
         Arc::new(FakeDialog {
             answer,
@@ -755,4 +830,54 @@ async fn without_web_search_on_or_from_a_private_project_the_search_is_not_offer
         "{:?}",
         ran.caveats
     );
+}
+
+/// A Private project's question looks nothing up for a search it is never offered: with no engine that
+/// could be asked and a keychain that will not give Brave's key, it is not told to add an engine, and
+/// nothing of the keychain is in its answer; it says the search was not offered. The same state from a
+/// Shared project is told what to add, the keychain's refusal with it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_private_question_looks_up_no_engine_and_is_not_told_to_add_one() {
+    // No engine ready: Wikipedia off (Wikidata is), and Brave's key behind a keychain that refuses.
+    let no_engine = |app: App| {
+        app.set_search_engine(crate::SearchEngine::Wikipedia, false)
+            .expect("off");
+        app.with_search_keys(Arc::new(MockKeychain::refusing("the keychain is locked")))
+    };
+    let add = |c: &String| c.starts_with("Add a search engine to research the web.");
+
+    let t = TempDir::new("app-search-private-none").expect("temp");
+    let ran = ask_with_search_on(&t, Mode::WebOn, true, Some(Confirmed::Allowed), no_engine).await;
+    assert!(!ran.told[0].contains("web_search"), "not offered");
+    assert!(
+        !ran.caveats.iter().any(add),
+        "not told to add an engine it could not use: {:?}",
+        ran.caveats
+    );
+    assert!(
+        !ran.caveats.iter().any(|c| c.contains("keychain")),
+        "the keychain was not asked: {:?}",
+        ran.caveats
+    );
+    assert!(
+        ran.caveats.iter().any(|c| c
+            == "Nothing left this computer: web_search was not offered, because this question reads Private material."),
+        "{:?}",
+        ran.caveats
+    );
+    assert_eq!(ran.sent, (0, 0));
+    assert!(ran.searches.is_empty());
+
+    let t = TempDir::new("app-search-shared-none").expect("temp");
+    let ran = ask_with_search_on(&t, Mode::WebOn, false, Some(Confirmed::Allowed), no_engine).await;
+    assert!(!ran.told[0].contains("web_search"), "not offered");
+    assert!(
+        ran.caveats
+            .iter()
+            .any(|c| add(c) && c.contains("(the keychain is locked)")),
+        "{:?}",
+        ran.caveats
+    );
+    assert!(ran.shown.is_empty());
+    assert_eq!(ran.sent, (0, 0));
 }

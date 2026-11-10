@@ -7,6 +7,8 @@ use std::fmt;
 /// Why a search gave nothing, or a search engine's key was not kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResearchError {
+    /// The query held nothing to search for: empty, or white space alone. No engine was asked.
+    NoQuery,
     /// No engine could be asked: none is switched on, or the only ones that are wait for something.
     /// `skipped` says what each waits for.
     NoEngine { skipped: Vec<String> },
@@ -25,6 +27,11 @@ pub enum ResearchError {
 impl Catalogued for ResearchError {
     fn entry(&self) -> Entry {
         match self {
+            Self::NoQuery => Entry::new(
+                "research/no-query",
+                "The search had no words to search for, so no search engine was asked.",
+                "Search again with a few words.",
+            ),
             Self::NoEngine { skipped } => Entry::new(
                 "research/no-engine",
                 match skipped.as_slice() {
