@@ -466,6 +466,7 @@ dependencies = [
  "cc-local-models",
  "cc-models",
  "cc-office",
+ "cc-research",
  "cc-sandbox",
  "cc-store",
  "cc-tools",
@@ -712,6 +713,17 @@ dependencies = [
 [[package]]
 name = "cc-research"
 version = "0.1.0"
+dependencies = [
+ "cc-catalogue",
+ "cc-egress",
+ "cc-keychain",
+ "cc-models",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
 
 [[package]]
 name = "cc-sandbox"

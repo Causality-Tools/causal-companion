@@ -8,6 +8,10 @@ vi.mock("../bindings", () => ({
     editorSettings: vi.fn(() => Promise.resolve({ status: "ok", data: { pictures: true, harfbuzz: false } })),
     setEditorSettings: vi.fn(),
     listHosts: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    searchEngines: vi.fn(() => Promise.resolve({ status: "ok", data: { engines: [], hasBraveKey: false, searxng: null, keyNote: null } })),
+    setSearchEngine: vi.fn(),
+    setSearxng: vi.fn(),
+    setSearchKey: vi.fn(),
     hostStates: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     cacheSettings: vi.fn(() => Promise.resolve({ status: "ok", data: { lifeDays: 60, replies: 0, words: "0 replies · 0.0 MB" } })),
     modelsOffered: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
@@ -30,6 +34,8 @@ describe("Settings, a window of its own (S167)", () => {
     expect(await screen.findByRole("region", { name: "Editor" })).toBeTruthy();
     expect(await screen.findByLabelText(/Show pictures/)).toBeTruthy();
     expect(await screen.findByRole("region", { name: "On this computer" })).toBeTruthy();
+    // S079: the search engines the web is researched on.
+    expect(await screen.findByRole("region", { name: "Search engines" })).toBeTruthy();
     // S090: About names each font the editor ships with its licence, its text one click away.
     const about = await screen.findByRole("region", { name: "About" });
     expect(await within(about).findByText("Carlito: SIL Open Font Licence 1.1")).toBeTruthy();

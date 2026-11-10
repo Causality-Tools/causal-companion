@@ -5,11 +5,12 @@ import { Hosts } from "./Hosts";
 import { About } from "./About";
 import { InAppModels } from "./InAppModels";
 import { Sandbox } from "./Sandbox";
+import { SearchEngines } from "./SearchEngines";
 
 /**
  * Settings, in a window of its own (⌘,, S167, ADR 0084): the theme, the editor's settings, the model hosts
- * with the saved model replies, the models on this computer (S018) and whether the sandbox holds (S063). The theme is kept
- * by the core, and every window follows it.
+ * with the saved model replies, the search engines (S079), the models on this computer (S018) and whether the
+ * sandbox holds (S063). The theme is kept by the core, and every window follows it.
  */
 export function SettingsWindow() {
   const [dark, setDark] = useState(false);
@@ -46,6 +47,7 @@ export function SettingsWindow() {
         </section>
         <EditorSettings />
         <Hosts seen />
+        <SearchEngines />
         <InAppModels />
         <Sandbox />
         <About />

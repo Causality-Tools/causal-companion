@@ -1,11 +1,12 @@
 //! The SSRF guard and the mode check: what may leave, and where to.
 //!
 //! - Public addresses only. A name is resolved and every address it resolves to must be public.
-//! - Configured model hosts are the one exception, by exact host and port.
+//! - Configured model hosts are the exception for model calls, by exact host and port; a configured
+//!   search host (a search engine the person runs) is the exception for a search under "Web search on".
 //! - The same check runs again inside the connection's own name lookup, so a name that changes
 //!   its answer between the check and the connection is still refused.
 
-use crate::{EgressConfig, EgressError, HostPort, Mode, Purpose};
+use crate::{EgressConfig, EgressError, HostPort, Mode, Purpose, Settings};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, RwLock};
 
@@ -43,10 +44,12 @@ pub(crate) fn name_not_found(e: &std::io::Error) -> bool {
     .any(|w| words.contains(w))
 }
 
-/// What the mode check found: whether the target is a configured model host, or must be public.
+/// What the mode check found: whether the target is a configured model host, a configured search host
+/// reached to search, or must be public.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Admission {
     ModelHost,
+    SearchHost,
     NeedsPublic,
 }
 
@@ -54,9 +57,26 @@ impl Admission {
     pub(crate) fn reason(self) -> &'static str {
         match self {
             Admission::ModelHost => "configured model host",
+            Admission::SearchHost => "configured search host",
             Admission::NeedsPublic => "public address",
         }
     }
+}
+
+/// The mode check with the person's search hosts beside the configuration: a search to one of them, by
+/// exact host and port, is admitted under "Web search on" wherever it is, as a model call is to a model
+/// host. Every other call, a page read or a download to the same host among them, is judged by [`admit`],
+/// so a search host is never a way into the private network for anything but a search.
+pub fn admit_among(
+    cfg: &EgressConfig,
+    search_hosts: &[HostPort],
+    purpose: Purpose,
+    target: &HostPort,
+) -> Result<Admission, EgressError> {
+    if cfg.mode == Mode::WebOn && purpose == Purpose::Search && search_hosts.contains(target) {
+        return Ok(Admission::SearchHost);
+    }
+    admit(cfg, purpose, target)
 }
 
 /// The mode check: may a call of this purpose go to this target under this configuration?
@@ -178,16 +198,24 @@ pub async fn resolves_privately(target: &HostPort) -> Result<bool, EgressError> 
 
 /// The connection's own name lookup: the guard again, at connect time.
 pub(crate) struct GuardedResolver {
-    pub(crate) cfg: Arc<RwLock<EgressConfig>>,
+    pub(crate) cfg: Arc<RwLock<Settings>>,
 }
 
 impl reqwest::dns::Resolve for GuardedResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_ascii_lowercase();
+        // A model host's name, or a search host's, may resolve into the private network: the call was
+        // admitted to it by its exact host and port before the connection was made.
         let model_host_name = self
             .cfg
             .read()
-            .map(|c| c.model_hosts.iter().any(|h| h.host == host))
+            .map(|c| {
+                c.cfg
+                    .model_hosts
+                    .iter()
+                    .chain(&c.search_hosts)
+                    .any(|h| h.host == host)
+            })
             .unwrap_or(false);
         Box::pin(async move {
             let not_found = |why: String| {
@@ -422,6 +450,49 @@ mod tests {
             admit(&c, Purpose::ModelCall, &hp("example.org:443")),
             Err(EgressError::NotAModelHost { .. })
         ));
+    }
+
+    /// S079: a search host is admitted for a search under Web search on, by exact host and port, and for
+    /// nothing else: a page read, a download or a model call to it is judged as to any other host, and no
+    /// search reaches it under Standard or Offline.
+    #[test]
+    fn a_search_host_is_the_exception_for_a_search_under_web_search_on_only() {
+        let hosts = [hp("100.64.0.9:8080")];
+        let on = cfg(Mode::WebOn, &[]);
+        assert_eq!(
+            admit_among(&on, &hosts, Purpose::Search, &hp("100.64.0.9:8080")),
+            Ok(Admission::SearchHost)
+        );
+        // Exact host and port: another port on the same host is judged as any other address.
+        assert_eq!(
+            admit_among(&on, &hosts, Purpose::Search, &hp("100.64.0.9:22")),
+            Ok(Admission::NeedsPublic)
+        );
+        for p in [Purpose::PageRead, Purpose::Download, Purpose::UpdateCheck] {
+            assert_eq!(
+                admit_among(&on, &hosts, p, &hp("100.64.0.9:8080")),
+                Ok(Admission::NeedsPublic),
+                "{p:?}"
+            );
+        }
+        assert!(matches!(
+            admit_among(&on, &hosts, Purpose::ModelCall, &hp("100.64.0.9:8080")),
+            Err(EgressError::NotAModelHost { .. })
+        ));
+        for mode in [Mode::Standard, Mode::Offline] {
+            assert!(
+                matches!(
+                    admit_among(
+                        &cfg(mode, &[]),
+                        &hosts,
+                        Purpose::Search,
+                        &hp("100.64.0.9:8080")
+                    ),
+                    Err(EgressError::BlockedByMode { .. })
+                ),
+                "{mode:?}"
+            );
+        }
     }
 
     #[tokio::test]

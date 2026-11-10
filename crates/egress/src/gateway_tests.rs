@@ -270,6 +270,93 @@ async fn a_body_over_the_limit_is_refused_not_cut() {
     );
 }
 
+/// S079: a search engine the person runs is reached by its exact host and port for a search under Web
+/// search on, wherever it is, and the search is in the log as one; a page read to the same host is still
+/// refused as a private address, and under Standard the search is refused and the refusal logged.
+#[tokio::test]
+async fn a_configured_search_host_is_reached_for_a_search_under_web_search_on_only() {
+    let stub = StubServer::start().await.unwrap();
+    stub.respond("/search", 200, "application/json", r#"{"results":[]}"#);
+    let (gw, sink) = gateway(Mode::WebOn, vec![]);
+    let search = || {
+        OutboundRequest::get(
+            format!("{}/search?q=river+levels&format=json", stub.url()),
+            Purpose::Search,
+        )
+        .for_project(Some("p-1".into()))
+    };
+
+    // Not configured: this machine is refused, as for any call that must be public.
+    let err = gw.send(search()).await.unwrap_err();
+    assert!(matches!(err, EgressError::PrivateAddress { .. }), "{err:?}");
+
+    gw.set_search_hosts(vec![stub.host_port()]);
+    assert_eq!(gw.search_hosts(), vec![stub.host_port()]);
+    let resp = gw.send(search()).await.unwrap();
+    assert_eq!(resp.text(), r#"{"results":[]}"#);
+    let asked = stub.requests();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].param("q").as_deref(), Some("river levels"));
+
+    // A search host is no way in for anything but a search.
+    let err = gw
+        .send(OutboundRequest::get(
+            format!("{}/search", stub.url()),
+            Purpose::PageRead,
+        ))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, EgressError::PrivateAddress { .. }), "{err:?}");
+
+    // Under Standard the search is refused, and the refusal is logged.
+    gw.set_mode(Mode::Standard);
+    let err = gw.send(search()).await.unwrap_err();
+    assert!(matches!(err, EgressError::BlockedByMode { .. }), "{err:?}");
+    assert_eq!(stub.requests().len(), 1, "only the allowed search went out");
+
+    let entries = sink.entries();
+    let shape: Vec<(Purpose, Decision, &str)> = entries
+        .iter()
+        .map(|e| (e.purpose, e.decision, e.reason.as_str()))
+        .collect();
+    assert_eq!(
+        shape,
+        vec![
+            (Purpose::Search, Decision::Blocked, "egress/private-address"),
+            (Purpose::Search, Decision::Allowed, "configured search host"),
+            (
+                Purpose::PageRead,
+                Decision::Blocked,
+                "egress/private-address"
+            ),
+            (Purpose::Search, Decision::Blocked, "egress/blocked-by-mode"),
+        ]
+    );
+    assert_eq!(entries[1].project.as_deref(), Some("p-1"));
+    // The redaction rule: the query never reaches the log.
+    let line = serde_json::to_string(&entries[1]).unwrap();
+    assert!(!line.contains("river"), "{line}");
+    assert_eq!(verify_chain(&entries), Ok(()));
+}
+
+/// A gateway with its own pool shares the search hosts too: they are settings, not connections.
+#[tokio::test]
+async fn a_gateway_with_its_own_pool_shares_the_search_hosts() {
+    let stub = StubServer::start().await.unwrap();
+    stub.respond("/search", 200, "application/json", "{}");
+    let (gw, _) = gateway(Mode::WebOn, vec![]);
+    let own = gw.with_own_pool().expect("own pool");
+    gw.set_search_hosts(vec![stub.host_port()]);
+    let resp = own
+        .send(OutboundRequest::get(
+            format!("{}/search", stub.url()),
+            Purpose::Search,
+        ))
+        .await
+        .expect("allowed on the twin");
+    assert_eq!(resp.text(), "{}");
+}
+
 #[test]
 fn each_purpose_has_a_time_limit() {
     assert_eq!(Purpose::Search.timeout().as_secs(), 30);
@@ -288,6 +375,17 @@ fn a_requests_debug_print_hides_its_authorization_header() {
     assert!(!shown.contains("sk-secret-123"), "{shown}");
     assert!(shown.contains("(hidden)"), "{shown}");
     assert!(shown.contains("application/json"), "{shown}");
+}
+
+/// S079: a search engine's API key goes in its own header, hidden from a debug print as a host's is.
+#[test]
+fn a_requests_debug_print_hides_a_search_engines_key() {
+    let mut req = OutboundRequest::get("https://search.example.org/res", Purpose::Search);
+    req.headers
+        .push(("X-Subscription-Token".into(), "BSA-secret-456".into()));
+    let shown = format!("{req:?}");
+    assert!(!shown.contains("BSA-secret-456"), "{shown}");
+    assert!(shown.contains("(hidden)"), "{shown}");
 }
 
 /// A keep-alive server that closes a connection left idle for 5 s, as SGLang's and vLLM's uvicorn

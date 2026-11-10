@@ -4,8 +4,9 @@
 //! Every call goes through [`Gateway::send`] or [`Gateway::stream`], which in order:
 //! 1. reads the address and finds its exact `host:port`;
 //! 2. checks the egress mode allows a call of that [`Purpose`] there ([`guard::admit`]);
-//! 3. for anything but a configured model host, resolves the name and refuses any address that is
-//!    not public ([`guard::check_public`]), and checks again inside the connection's own lookup;
+//! 3. for anything but a configured model host, or a configured search host reached to search,
+//!    resolves the name and refuses any address that is not public ([`guard::check_public`]), and
+//!    checks again inside the connection's own lookup;
 //! 4. writes the decision to the [`OutboundLog`], refusing the call if it cannot;
 //! 5. makes the call. A redirect (GET and HEAD only) goes back through steps 1 to 4.
 //!
@@ -226,7 +227,17 @@ pub struct EgressConfig {
     pub model_hosts: Vec<HostPort>,
 }
 
-/// One outbound call. Its `Debug` hides the value of an `Authorization` header (a host's API key).
+/// The settings as the gateway holds them: its configuration, and beside it the search hosts the person
+/// configured (a search engine they run themselves), each by exact host and port. A search host is the
+/// exception to "public addresses only" for a search under "Web search on", and for nothing else.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Settings {
+    pub(crate) cfg: EgressConfig,
+    pub(crate) search_hosts: Vec<HostPort>,
+}
+
+/// One outbound call. Its `Debug` hides the value of a header that carries a credential: `Authorization`
+/// (a host's API key) and `X-Subscription-Token` (a search engine's).
 #[derive(Clone, PartialEq, Eq)]
 pub struct OutboundRequest {
     pub method: Method,
@@ -266,7 +277,7 @@ impl fmt::Debug for OutboundRequest {
 
 /// A header whose value is a credential: hidden from debug prints and marked sensitive on the wire.
 fn is_secret_header(name: &str) -> bool {
-    name.eq_ignore_ascii_case("authorization")
+    name.eq_ignore_ascii_case("authorization") || name.eq_ignore_ascii_case("x-subscription-token")
 }
 
 impl OutboundRequest {
@@ -354,14 +365,14 @@ impl Stream for StreamingResponse {
 }
 
 struct Inner {
-    cfg: Arc<RwLock<EgressConfig>>,
+    cfg: Arc<RwLock<Settings>>,
     log: OutboundLog,
     client: reqwest::Client,
     body_limit: AtomicU64,
 }
 
 /// The HTTP client every call goes out on, its lookups checked by the guard against `cfg`.
-fn client_for(cfg: &Arc<RwLock<EgressConfig>>) -> Result<reqwest::Client, EgressError> {
+fn client_for(cfg: &Arc<RwLock<Settings>>) -> Result<reqwest::Client, EgressError> {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
@@ -386,7 +397,10 @@ impl Gateway {
     pub fn new(config: EgressConfig, log: OutboundLog) -> Result<Self, EgressError> {
         // rustls on ring; installing it twice is harmless.
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let cfg = Arc::new(RwLock::new(config));
+        let cfg = Arc::new(RwLock::new(Settings {
+            cfg: config,
+            search_hosts: Vec::new(),
+        }));
         let client = client_for(&cfg)?;
         Ok(Self {
             inner: Arc::new(Inner {
@@ -414,27 +428,44 @@ impl Gateway {
 
     /// The current settings.
     pub fn config(&self) -> EgressConfig {
+        self.settings().cfg
+    }
+
+    fn settings(&self) -> Settings {
         self.inner.cfg.read().map(|c| c.clone()).unwrap_or_default()
     }
 
     pub fn set_mode(&self, mode: Mode) {
         if let Ok(mut c) = self.inner.cfg.write() {
-            c.mode = mode;
+            c.cfg.mode = mode;
         }
     }
 
     /// Allows a model host by its exact host and port.
     pub fn allow_model_host(&self, host: HostPort) {
         if let Ok(mut c) = self.inner.cfg.write()
-            && !c.model_hosts.contains(&host)
+            && !c.cfg.model_hosts.contains(&host)
         {
-            c.model_hosts.push(host);
+            c.cfg.model_hosts.push(host);
         }
     }
 
     pub fn remove_model_host(&self, host: &HostPort) {
         if let Ok(mut c) = self.inner.cfg.write() {
-            c.model_hosts.retain(|h| h != host);
+            c.cfg.model_hosts.retain(|h| h != host);
+        }
+    }
+
+    /// The search hosts the person configured, each by exact host and port.
+    pub fn search_hosts(&self) -> Vec<HostPort> {
+        self.settings().search_hosts
+    }
+
+    /// Sets the search hosts: a search engine the person runs themselves, reached by its exact host and
+    /// port for a search under "Web search on" and for nothing else, like a model host for a model call.
+    pub fn set_search_hosts(&self, hosts: Vec<HostPort>) {
+        if let Ok(mut c) = self.inner.cfg.write() {
+            c.search_hosts = hosts;
         }
     }
 
@@ -537,8 +568,8 @@ impl Gateway {
         req: &OutboundRequest,
         target: &HostPort,
     ) -> Result<(), EgressError> {
-        let cfg = self.config();
-        let decided = match guard::admit(&cfg, req.purpose, target) {
+        let Settings { cfg, search_hosts } = self.settings();
+        let decided = match guard::admit_among(&cfg, &search_hosts, req.purpose, target) {
             Ok(Admission::NeedsPublic) => guard::check_public(target)
                 .await
                 .map(|_| Admission::NeedsPublic),

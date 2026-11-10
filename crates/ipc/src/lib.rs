@@ -445,6 +445,35 @@ pub struct EditorSettingsView {
     pub harfbuzz: bool,
 }
 
+/// One search engine as Settings lists it (S079).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchEngineView {
+    /// The engine's key, as `set_search_engine` takes it: `brave`, `searxng`, `wikipedia`, `wikidata`,
+    /// `bing`, `duck-duck-go` or `google-html`.
+    pub id: String,
+    pub name: String,
+    pub on: bool,
+    /// On, and with what it needs to be asked: Brave its key, SearXNG its address.
+    pub runs: bool,
+    /// Scraped, so off, labelled "at your own risk", and never run.
+    pub scraped: bool,
+    /// Its state in the person's words.
+    pub words: String,
+}
+
+/// The search engines the web is researched on (S079): every engine the app knows of, whether Brave's
+/// API key is in the keychain (never the key itself), and the address of the person's SearXNG instance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchEnginesView {
+    pub engines: Vec<SearchEngineView>,
+    pub has_brave_key: bool,
+    pub searxng: Option<String>,
+    /// Why Brave's key could not be looked for, when the keychain would not say.
+    pub key_note: Option<String>,
+}
+
 /// A document's parsed text, for the document view: every citation's span counts characters in it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

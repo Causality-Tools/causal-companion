@@ -39,10 +39,11 @@ pub struct AddedEntry {
 
 /// The class of `tool`, one of the app's own tools, whose class is fixed in code; none for any other,
 /// whose class cannot be checked, so no entry for it is added. A call is judged again on the class it is
-/// asked as, so one raised to (c) at its turn's level is never allowed from a list. A tool set the app
-/// gains (E11, E13) is looked up here too, so its class (c) tools are refused as they come.
+/// asked as, so one raised to (c) at its turn's level is never allowed from a list. The research tools
+/// are looked up here too (S079); a tool set the app gains (E13) joins them, so its class (c) tools are
+/// refused as they come.
 pub fn tool_class(tool: &str) -> Option<ApprovalClass> {
-    cc_tools::read_tool_set()
+    cc_tools::with_web_tools(&cc_tools::read_tool_set())
         .specs()
         .iter()
         .find(|s| s.name == tool.trim())

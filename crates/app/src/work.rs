@@ -402,6 +402,16 @@ fn failure(e: &impl Catalogued) -> Failure {
     Failure::from(e.entry())
 }
 
+/// A call a tool could not take, as the one-line correction the model is given.
+fn corrected(e: cc_tools::ToolError) -> Failure {
+    let entry = e.entry();
+    Failure {
+        problem: entry.problem.to_string(),
+        message: e.correction(),
+        next_step: entry.next_step,
+    }
+}
+
 impl App {
     /// Each role routed to a model for a project's material at `level` ([`App::level`]): only to
     /// hosts the level allows, since the extractor, the answerer and System One read its documents.
@@ -1179,9 +1189,18 @@ impl App {
         // The tools at the turn's level: an outward one asks with its exact text from a Confidential
         // turn and is not offered to a Private one, saying so (S068).
         let level = turn_level(self.ask_level(project));
-        let offered = cc_tools::offers_at(&cc_tools::read_tool_set(), level);
+        // The web is searched only while the egress mode is "Web search on" and an engine can be asked
+        // (S079); with none, the answer says what to add.
+        let (web, no_engine) = self.web_search_for(question)?;
+        let tools = match web {
+            Some(_) => cc_tools::with_web_tools(&cc_tools::read_tool_set()),
+            None => cc_tools::read_tool_set(),
+        };
+        let offered = cc_tools::offers_at(&tools, level);
         let blocked = offered.blocked_words();
         input.tools = offered.offers;
+        // A Private turn is not offered the search, so its run holds none.
+        let web = web.filter(|_| input.tools.iter().any(|t| t.name == cc_tools::WEB_SEARCH));
         // A test's tool offered at another class (S069); none in the person's runs.
         for offer in &mut input.tools {
             if let Some(class) = self.offered_as.get(&offer.name) {
@@ -1280,6 +1299,7 @@ impl App {
                 })
             }),
             routed: Mutex::new(None),
+            web,
             approvals: self.approvals(),
             asking: input
                 .tools
@@ -1372,6 +1392,7 @@ impl App {
                         .chain(words_only.clone())
                         .chain(meaning_behind.clone())
                         .chain(blocked.clone())
+                        .chain(no_engine.clone())
                         .chain(passed_over.clone())
                         .collect(),
                     verified: verification.verified,
@@ -2787,7 +2808,8 @@ pub(crate) fn save_last_answer(store: &ProjectStore, report: &AnswerReport) -> R
 }
 
 /// Performs a run's effects: model calls through the routed models, read tools over the project's
-/// store, and step records into the project's file, each also kept in its work graph (S029). A class (c)
+/// store, a web search through the gateway on the person's engines (S079), and step records into the
+/// project's file, each also kept in its work graph (S029). A class (c)
 /// call is asked in the shell's native dialog when it gave one (S067); any other tool that needs an
 /// approval stops the run, its ask kept as nobody there to answer.
 pub(crate) struct AppPerformer {
@@ -2801,6 +2823,8 @@ pub(crate) struct AppPerformer {
     pub(crate) system_one: Option<OllamaSystemOne>,
     /// The route step's decision, kept for the answer's "how it was made".
     pub(crate) routed: Mutex<Option<Decision>>,
+    /// What the run searches the web with, when `web_search` was offered to it (S079).
+    pub(crate) web: Option<crate::search::WebSearch>,
     /// The app's approvals, which check each asking tool's approval once before it runs.
     pub(crate) approvals: std::sync::Arc<Mutex<Approvals>>,
     /// The offered tools whose class asks.
@@ -3006,6 +3030,28 @@ impl AppPerformer {
             }
         }
         Ok((text, meter))
+    }
+
+    /// One web search (S079): only for a run that was offered it at a class that asks, so it never runs
+    /// without the approval [`Performer::tool`] checked; its arguments are the query and nothing else.
+    /// A call the tool cannot take is the model's to correct; a search that fails says why.
+    async fn web_search(&self, call: &ToolCall) -> std::result::Result<ToolResult, Failure> {
+        let Some(web) = self
+            .web
+            .as_ref()
+            .filter(|_| self.asking.contains(cc_tools::WEB_SEARCH))
+        else {
+            return Err(corrected(cc_tools::ToolError::UnknownTool {
+                name: call.name.clone(),
+            }));
+        };
+        cc_tools::ToolSet::new(cc_tools::web_tools())
+            .check(call)
+            .map_err(corrected)?;
+        let query = call.args["query"].as_str().unwrap_or_default();
+        web.run(&self.project, query, self.system_one.as_ref())
+            .await
+            .map_err(|e| failure(&e))
     }
 
     fn with_store<T>(&self, f: impl FnOnce(&ProjectStore, &[cc_ingest::Drawn<'_>]) -> T) -> T {
@@ -3298,8 +3344,11 @@ impl Performer for AppPerformer {
         let acts = self.asking.contains(&call.name);
         let before = acts
             .then(|| self.with_store(|store, _| crate::work_graph::Recorder::before(store, &call)));
-        let result = self
-            .with_store(|store, drawn| {
+        let result = if call.name == cc_tools::WEB_SEARCH {
+            // A web search goes out through the gateway, never over the store (S079).
+            self.web_search(&call).await
+        } else {
+            self.with_store(|store, drawn| {
                 cc_tools::dispatch_across(
                     store,
                     drawn,
@@ -3309,14 +3358,8 @@ impl Performer for AppPerformer {
                     order.as_deref(),
                 )
             })
-            .map_err(|e| {
-                let entry = e.entry();
-                Failure {
-                    problem: entry.problem.to_string(),
-                    message: e.correction(),
-                    next_step: entry.next_step,
-                }
-            });
+            .map_err(corrected)
+        };
         if let Some(before) = before {
             self.with_store(|store, _| {
                 self.work
@@ -3332,7 +3375,13 @@ impl Performer for AppPerformer {
     /// A class (c) call is asked in the shell's native dialog (S067), whose yes alone is signed; any other
     /// ask has nobody to answer it here, so the run stops. A run with nobody present on a signed allowlist
     /// is answered by the list (S069). The answer is kept in the work graph (S029).
-    async fn ask(&self, request: cc_host::AskRequest) -> cc_host::Asked {
+    async fn ask(&self, mut request: cc_host::AskRequest) -> cc_host::Asked {
+        // A web search names who receives its query: the engines it would ask now (S079).
+        if request.tool == cc_tools::WEB_SEARCH
+            && let Some(web) = &self.web
+        {
+            request.receiver = web.receiver();
+        }
         let answer = self.dialog.ask(&request, &self.run, &self.approvals).await;
         self.with_store(|store, _| self.work.asked(store, &self.run, &request, &answer));
         answer

@@ -190,6 +190,14 @@ export const commands = {
 	setHostTrust: (id: string, trusted: boolean) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("set_host_trust", { id, trusted })),
 	/**  Sets a host's API key, pasted, or removes it with none, and lists the hosts again. */
 	setHostKey: (id: string, apiKey: string | null) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("set_host_key", { id, apiKey })),
+	/**  The search engines the web is researched on: which are on, and whether Brave has its key (S079). */
+	searchEngines: () => typedError<SearchEnginesView_Serialize, Failure>(__TAURI_INVOKE("search_engines")),
+	/**  Switches a search engine on or off, by its key, and lists them again; a scraped engine is refused. */
+	setSearchEngine: (engine: string, on: boolean) => typedError<SearchEnginesView_Serialize, Failure>(__TAURI_INVOKE("set_search_engine", { engine, on })),
+	/**  Sets the address of the SearXNG instance the person runs, or forgets it with none. */
+	setSearxng: (address: string | null) => typedError<SearchEnginesView_Serialize, Failure>(__TAURI_INVOKE("set_searxng", { address })),
+	/**  Keeps Brave's API key, pasted, in the keychain, or removes it with none. The key is never handed back. */
+	setSearchKey: (apiKey: string | null) => typedError<SearchEnginesView_Serialize, Failure>(__TAURI_INVOKE("set_search_key", { apiKey })),
 	/**  Pins a role (its key, such as `planner`) to a measured model on a host, and lists the hosts again. */
 	setRolePin: (role: string, hostId: string, model: string) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("set_role_pin", { role, hostId, model })),
 	/**  Unpins a role, so it is routed by what each model measured, and lists the hosts again. */
@@ -1370,6 +1378,53 @@ export type SavedWordView_Deserialize = {
 export type SavedWordView_Serialize = {
 	file: string,
 	claims: ClaimStateView_Serialize[],
+};
+
+/**  One search engine as Settings lists it (S079). */
+export type SearchEngineView = {
+	/**
+	 *  The engine's key, as `set_search_engine` takes it: `brave`, `searxng`, `wikipedia`, `wikidata`,
+	 *  `bing`, `duck-duck-go` or `google-html`.
+	 */
+	id: string,
+	name: string,
+	on: boolean,
+	/**  On, and with what it needs to be asked: Brave its key, SearXNG its address. */
+	runs: boolean,
+	/**  Scraped, so off, labelled "at your own risk", and never run. */
+	scraped: boolean,
+	/**  Its state in the person's words. */
+	words: string,
+};
+
+/**
+ *  The search engines the web is researched on (S079): every engine the app knows of, whether Brave's
+ *  API key is in the keychain (never the key itself), and the address of the person's SearXNG instance.
+ */
+export type SearchEnginesView = SearchEnginesView_Serialize | SearchEnginesView_Deserialize;
+
+/**
+ *  The search engines the web is researched on (S079): every engine the app knows of, whether Brave's
+ *  API key is in the keychain (never the key itself), and the address of the person's SearXNG instance.
+ */
+export type SearchEnginesView_Deserialize = {
+	engines: SearchEngineView[],
+	hasBraveKey: boolean,
+	searxng?: string | null,
+	/**  Why Brave's key could not be looked for, when the keychain would not say. */
+	keyNote?: string | null,
+};
+
+/**
+ *  The search engines the web is researched on (S079): every engine the app knows of, whether Brave's
+ *  API key is in the keychain (never the key itself), and the address of the person's SearXNG instance.
+ */
+export type SearchEnginesView_Serialize = {
+	engines: SearchEngineView[],
+	hasBraveKey: boolean,
+	searxng: string | null,
+	/**  Why Brave's key could not be looked for, when the keychain would not say. */
+	keyNote: string | null,
 };
 
 /**  A project another draws on, as its Sources list shows it (S157). */

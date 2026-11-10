@@ -11,11 +11,14 @@
 
 mod read;
 mod schema;
+mod web;
 
 pub use read::{
     Meaning, READ_TOOLS, dispatch, dispatch_across, dispatch_ordered, dispatch_with, name_asked,
     ordered, read_tool_set, read_tools,
 };
+
+pub use web::{QUERY_MAX, SEARCH_ENGINES, WEB_SEARCH, web_search_tool, web_tools, with_web_tools};
 
 use cc_catalogue::{Catalogued, Entry};
 use serde::{Deserialize, Serialize};
@@ -161,8 +164,12 @@ impl ToolCall {
     /// argument as the request reads it, or its `host` argument, lower-cased; otherwise
     /// [`cc_approvals::LOCAL_HOST`], this computer. A call whose `url` names no host that can be read is
     /// said to reach [`cc_approvals::UNREAD_HOST`], which no entry names, never this computer or its `host`.
-    /// A tool that reaches a host of its own configuration names it when it comes (E11).
+    /// A web search reaches the engines the person switched on, [`SEARCH_ENGINES`], whatever it is given
+    /// (S079).
     pub fn host(&self) -> String {
+        if self.name == WEB_SEARCH {
+            return SEARCH_ENGINES.to_string();
+        }
         if let Some(url) = self.args.get("url") {
             return url
                 .as_str()
@@ -496,6 +503,73 @@ mod tests {
         assert_eq!(
             call("fetch_page", json!({"url": 7})).host(),
             cc_approvals::UNREAD_HOST
+        );
+    }
+
+    /// S079: `web_search` is a class (b) outward tool whose arguments are the query and nothing else; it
+    /// reaches the person's search engines, never this computer, whatever host or address a call names.
+    #[test]
+    fn web_search_is_class_b_outward_and_takes_the_query_alone() {
+        let spec = web_search_tool();
+        assert_eq!(spec.name, WEB_SEARCH);
+        assert_eq!(spec.class, ApprovalClass::B);
+        assert!(spec.outward);
+        assert_eq!(web_tools(), vec![spec.clone()]);
+
+        let set = with_web_tools(&read_tool_set());
+        assert_eq!(set.specs().len(), 9);
+        assert_eq!(set.specs()[8], spec, "after the read tools");
+        assert!(
+            set.check(&call(
+                WEB_SEARCH,
+                json!({"query": "harbour lighting standards"})
+            ))
+            .is_ok()
+        );
+        let correction = |args: Value| {
+            set.check(&call(WEB_SEARCH, args))
+                .expect_err("refused")
+                .correction()
+        };
+        assert_eq!(correction(json!({})), "web_search: query is missing.");
+        assert_eq!(
+            correction(json!({"query": ""})),
+            "web_search: query must not be empty."
+        );
+        assert_eq!(
+            correction(json!({"query": "x".repeat(QUERY_MAX + 1)})),
+            "web_search: query must be at most 400 characters."
+        );
+        assert_eq!(
+            correction(json!({"query": "tides", "engine": "any"})),
+            "web_search: engine is not an argument."
+        );
+
+        // It asks as class (b) from a Public turn, as class (c) from a Confidential one, and is not
+        // offered to a Private one (S068).
+        let class_at = |level| {
+            offers_at(&set, level)
+                .offers
+                .iter()
+                .find(|o| o.name == WEB_SEARCH)
+                .map(|o| o.class)
+        };
+        assert_eq!(class_at(TurnLevel::Public), Some(ToolClass::B));
+        assert_eq!(class_at(TurnLevel::Confidential), Some(ToolClass::C));
+        assert_eq!(class_at(TurnLevel::Private), None);
+
+        assert_eq!(
+            call(WEB_SEARCH, json!({"query": "tides"})).host(),
+            SEARCH_ENGINES
+        );
+        assert_eq!(
+            call(
+                WEB_SEARCH,
+                json!({"query": "tides", "host": "docs.example.org"})
+            )
+            .host(),
+            SEARCH_ENGINES,
+            "never the host a call names"
         );
     }
 

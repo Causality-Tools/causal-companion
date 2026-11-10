@@ -6,6 +6,9 @@
 //! - [`PERSON_SALT`]: the salt of the person's own file, kept beside the data key.
 //! - [`APPROVAL_KEY`]: the key that signs approvals, made on first use.
 //!
+//! A search engine's API key is kept here too, under a name of its own that `cc-research` holds: the one
+//! secret that is the person's own account elsewhere, never made here (Product/Security/Supply-Chain.md).
+//!
 //! [`Keychain`] is the port: get, put and delete a secret by name. [`system_keychain`] is the real one (the
 //! macOS keychain); `MockKeychain` (feature `mock`) is for tests, which never touch the real keychain.
 //!

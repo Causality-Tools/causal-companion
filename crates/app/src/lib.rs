@@ -844,6 +844,12 @@ pub struct App {
     /// The class a test offers one of the app's own tools at in its runs (S069): none unless a test offers
     /// one that asks, as no tool the app has yet does.
     offered_as: std::collections::BTreeMap<String, cc_core::ToolClass>,
+    /// The keychain a search engine's API key is kept in and read from when a search runs (S079): the
+    /// shell's; none where no keychain was handed over, and Brave is then skipped, saying so.
+    search_keys: Option<std::sync::Arc<dyn Keychain>>,
+    /// Where the public search engines are reached (S079): their own addresses unless a test names its
+    /// stubs.
+    search_endpoints: cc_research::Endpoints,
 }
 
 /// Marks a project Shared or Private over `person`, and moves its saved replies with `cache`: into its
@@ -926,7 +932,7 @@ impl App {
             dir.root(),
         ));
         let embedder = std::sync::Arc::new(InAppModels::new(program, &dir));
-        Ok(Self {
+        let app = Self {
             dir,
             person,
             gateway,
@@ -944,7 +950,12 @@ impl App {
             confirm: None,
             allowlist: None,
             offered_as: Default::default(),
-        })
+            search_keys: None,
+            search_endpoints: Default::default(),
+        };
+        // A search engine the person runs is admitted for searches from the start (S079).
+        app.admit_search_host()?;
+        Ok(app)
     }
 
     /// The app confirming each class (c) call in `confirm`, the shell's native dialog (S067): only its yes
@@ -1056,6 +1067,8 @@ impl App {
             confirm: self.confirm.clone(),
             allowlist: self.allowlist.clone(),
             offered_as: self.offered_as.clone(),
+            search_keys: self.search_keys.clone(),
+            search_endpoints: self.search_endpoints.clone(),
         })
     }
 
@@ -1648,6 +1661,9 @@ pub mod folders;
 pub use folders::Folder;
 pub mod draft;
 pub mod modules;
+mod search;
+pub use cc_research::Engine as SearchEngine;
+pub use search::{EngineLine, SearchEngines};
 pub mod web;
 pub mod working;
 pub use working::{Backup, Keep, WorkingDocument};

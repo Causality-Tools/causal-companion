@@ -2209,3 +2209,84 @@ fn a_window_command_cannot_create_a_class_c_approval() {
     let perms = cap["permissions"].to_string();
     assert!(!perms.contains("dialog"), "{perms}");
 }
+
+/// S079: the window lists the search engines, switches them, gives the SearXNG address and hands over
+/// Brave's key, which goes to the keychain and is never handed back; a scraped engine cannot be switched
+/// on, and an engine the app does not know of is refused in words.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_search_engines_are_listed_and_set_and_braves_key_is_never_handed_back() {
+    const KEY: &str = "BSA-invented-key-0123456789";
+    let t = TempDir::new("cmd-search-engines").expect("temp");
+    let root = t.path().join("data");
+    let kc = Arc::new(MockKeychain::new());
+    let core = {
+        let kc = kc.clone();
+        Core::start(move || {
+            App::open(root, kc.as_ref(), IfMissing::Create, HOLDER)
+                .map(|a| a.with_search_keys(kc.clone()))
+                .map_err(open_failure)
+        })
+    };
+
+    let first = search_engines(&core).await.expect("listed");
+    let ids: Vec<&str> = first.engines.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "brave",
+            "searxng",
+            "wikipedia",
+            "wikidata",
+            "bing",
+            "duck-duck-go",
+            "google-html"
+        ]
+    );
+    assert!(!first.has_brave_key);
+    assert!(
+        first.engines[4..]
+            .iter()
+            .all(|e| e.scraped && !e.on && e.words.contains("at your own risk"))
+    );
+
+    let refused = set_search_engine(&core, "bing".into(), true)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.problem, "research/scraped-engine");
+    let unknown = set_search_engine(&core, "altavista".into(), true)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        unknown.message,
+        "The app knows of no search engine called altavista."
+    );
+
+    let off = set_search_engine(&core, "wikidata".into(), false)
+        .await
+        .expect("off");
+    assert!(!off.engines[3].on);
+    let with = set_searxng(&core, Some("http://localhost:8080/".into()))
+        .await
+        .expect("kept");
+    assert_eq!(with.searxng.as_deref(), Some("http://localhost:8080"));
+    assert!(with.engines[1].runs);
+
+    let keyed = set_search_key(&core, Some(KEY.into())).await.expect("kept");
+    assert!(keyed.has_brave_key && keyed.engines[0].runs);
+    assert!(kc.contains("search-key-brave"), "in the keychain");
+    let handed = serde_json::to_string(&keyed).expect("json");
+    assert!(!handed.contains(KEY), "never handed back: {handed}");
+    let bad = set_search_key(&core, Some("two words".into()))
+        .await
+        .unwrap_err();
+    assert_eq!(bad.problem, "research/bad-key");
+    assert!(!format!("{bad:?}").contains("two words"));
+
+    let removed = set_search_key(&core, None).await.expect("removed");
+    assert!(!removed.has_brave_key);
+    assert!(!kc.contains("search-key-brave"));
+    assert_eq!(
+        set_searxng(&core, None).await.expect("forgotten").searxng,
+        None
+    );
+}

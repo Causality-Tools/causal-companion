@@ -965,6 +965,46 @@ async fn set_host_key(
     commands::set_host_key(&core, id, api_key).await
 }
 
+/// The search engines the web is researched on: which are on, and whether Brave has its key (S079).
+#[tauri::command]
+#[specta::specta]
+async fn search_engines(
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::SearchEnginesView, Failure> {
+    commands::search_engines(&core).await
+}
+
+/// Switches a search engine on or off, by its key, and lists them again; a scraped engine is refused.
+#[tauri::command]
+#[specta::specta]
+async fn set_search_engine(
+    engine: String,
+    on: bool,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::SearchEnginesView, Failure> {
+    commands::set_search_engine(&core, engine, on).await
+}
+
+/// Sets the address of the SearXNG instance the person runs, or forgets it with none.
+#[tauri::command]
+#[specta::specta]
+async fn set_searxng(
+    address: Option<String>,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::SearchEnginesView, Failure> {
+    commands::set_searxng(&core, address).await
+}
+
+/// Keeps Brave's API key, pasted, in the keychain, or removes it with none. The key is never handed back.
+#[tauri::command]
+#[specta::specta]
+async fn set_search_key(
+    api_key: Option<String>,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::SearchEnginesView, Failure> {
+    commands::set_search_key(&core, api_key).await
+}
+
 /// The modules a project may switch on, each saying whether it is on (S139).
 #[tauri::command]
 #[specta::specta]
@@ -1272,6 +1312,8 @@ fn open_data(app: &tauri::AppHandle, shell: SharedPickers) -> (core::Core, DataR
         cc_keychain::system_keychain(),
     );
     let _ = app;
+    // The keychain is kept, so a search engine's API key is read from it when a search runs (S079).
+    let keychain: Arc<dyn cc_keychain::Keychain> = Arc::from(keychain);
     let named = DataRoot(root.clone());
     let core = core::Core::start(move || {
         let root = root.ok_or_else(|| {
@@ -1285,7 +1327,9 @@ fn open_data(app: &tauri::AppHandle, shell: SharedPickers) -> (core::Core, DataR
             cc_app::IfMissing::Create,
             core::HOLDER,
         )
-        .map(|a| for_the_window(a, shell))
+        // The window's app (`for_the_window`), with the keychain a search engine's API key is read from
+        // when a search runs (S079).
+        .map(|a| for_the_window(a, shell).with_search_keys(keychain.clone()))
         .map_err(commands::open_failure)
     });
     (core, named)
@@ -1410,6 +1454,10 @@ pub fn ipc() -> Builder<tauri::Wry> {
             stop_all_on_host,
             set_host_trust,
             set_host_key,
+            search_engines,
+            set_search_engine,
+            set_searxng,
+            set_search_key,
             set_role_pin,
             clear_role_pin,
             set_model_effort,

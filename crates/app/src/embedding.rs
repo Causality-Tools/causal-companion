@@ -535,6 +535,7 @@ mod tests {
                 "pplx-decider-flash:4b",
             )),
             routed: Mutex::new(None),
+            web: None,
             approvals: app.approvals(),
             asking: Default::default(),
             embedding: app.embedding(),

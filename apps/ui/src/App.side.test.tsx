@@ -4,6 +4,10 @@ import type { GraphSlice_Serialize, ProjectSummary_Serialize } from "./bindings"
 
 vi.mock("./bindings", () => ({
   commands: {
+    searchEngines: vi.fn(() => Promise.resolve({ status: "ok", data: { engines: [], hasBraveKey: false, searxng: null, keyNote: null } })),
+    setSearchEngine: vi.fn(),
+    setSearxng: vi.fn(),
+    setSearchKey: vi.fn(),
     webPages: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     addWebAddress: vi.fn(),
     removeWebPage: vi.fn(),

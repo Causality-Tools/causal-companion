@@ -44,6 +44,8 @@ pub enum CommandError {
     NotOpened(String),
     /// A drop the window named was replaced by a later one, or already added.
     DropGone,
+    /// A search engine the app does not know of.
+    NoSuchSearchEngine(String),
 }
 
 impl Catalogued for CommandError {
@@ -68,6 +70,11 @@ impl Catalogued for CommandError {
                 "desktop/drop-gone",
                 "Those folders were dropped before a later drop, so they were not added.",
                 "Drag them in again.",
+            ),
+            CommandError::NoSuchSearchEngine(name) => Entry::new(
+                "desktop/no-such-search-engine",
+                format!("The app knows of no search engine called {name}."),
+                "Choose one from the list in Settings.",
             ),
             CommandError::NoSuchPage(path) => Entry::new(
                 "desktop/no-such-page",
@@ -2214,6 +2221,88 @@ pub async fn set_editor_settings(
             .set_setting(EDITOR_HARFBUZZ, word(settings.harfbuzz))
             .map_err(fail)?;
         read_editor_settings(person)
+    })
+    .await
+}
+
+// ---- S079 the search engines the web is researched on ----
+
+fn search_engines_view(listed: cc_app::SearchEngines) -> cc_ipc::SearchEnginesView {
+    cc_ipc::SearchEnginesView {
+        engines: listed
+            .engines
+            .into_iter()
+            .map(|e| cc_ipc::SearchEngineView {
+                id: engine_id(e.engine),
+                name: e.name,
+                on: e.on,
+                runs: e.runs,
+                scraped: e.scraped,
+                words: e.words,
+            })
+            .collect(),
+        has_brave_key: listed.has_brave_key,
+        searxng: listed.searxng,
+        key_note: listed.key_note,
+    }
+}
+
+/// An engine's key, as the window names it.
+fn engine_id(engine: cc_app::SearchEngine) -> String {
+    serde_json::to_value(engine)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// The search engines as Settings shows them: which are on, whether Brave has its key, never the key.
+pub async fn search_engines(core: &Core) -> Result<cc_ipc::SearchEnginesView, Failure> {
+    core.call(|app, _| app.search_engines().map(search_engines_view).map_err(fail))
+        .await
+}
+
+/// Switches a search engine on or off, by its key, and lists them again. A scraped engine is refused.
+pub async fn set_search_engine(
+    core: &Core,
+    engine: String,
+    on: bool,
+) -> Result<cc_ipc::SearchEnginesView, Failure> {
+    core.call(move |app, _| {
+        let known = serde_json::from_value::<cc_app::SearchEngine>(serde_json::Value::String(
+            engine.clone(),
+        ))
+        .map_err(|_| fail(CommandError::NoSuchSearchEngine(engine)))?;
+        app.set_search_engine(known, on)
+            .map(search_engines_view)
+            .map_err(fail)
+    })
+    .await
+}
+
+/// Sets the address of the SearXNG instance the person runs, or forgets it with none, and lists the
+/// engines again.
+pub async fn set_searxng(
+    core: &Core,
+    address: Option<String>,
+) -> Result<cc_ipc::SearchEnginesView, Failure> {
+    core.call(move |app, _| {
+        app.set_searxng(address.as_deref())
+            .map(search_engines_view)
+            .map_err(fail)
+    })
+    .await
+}
+
+/// Keeps Brave's API key, pasted, in the keychain, or removes it with none, and lists the engines again.
+/// The key is never handed back.
+pub async fn set_search_key(
+    core: &Core,
+    api_key: Option<String>,
+) -> Result<cc_ipc::SearchEnginesView, Failure> {
+    core.call(move |app, _| {
+        app.set_search_key(api_key.as_deref())
+            .map(search_engines_view)
+            .map_err(fail)
     })
     .await
 }
