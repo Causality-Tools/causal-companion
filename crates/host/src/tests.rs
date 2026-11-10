@@ -465,8 +465,8 @@ impl Performer for Approving {
                 .hash();
                 Asked::Allowed(approvals.grant("run-1", &other, NOW + LIFETIME_MILLIS))
             }
-            // An unattended run's signed allowlist answers (S069): web_search on this computer, its query
-            // an open slot, at the turn's level the mode names.
+            // An unattended run's signed allowlist answers (S069): web_search reaching the search engines, as
+            // every web search does (S079), its query an open slot, at the turn's level the mode names.
             list if list.starts_with("list-") => {
                 let level = match list {
                     "list-public" => cc_approvals::TurnLevel::Public,
@@ -477,7 +477,7 @@ impl Performer for Approving {
                 let _ = allowlist.add(
                     cc_approvals::AllowEntry {
                         tool: "web_search".into(),
-                        host: cc_approvals::LOCAL_HOST.into(),
+                        host: cc_tools::SEARCH_ENGINES.into(),
                         args: serde_json::json!({"query": "{q}"}),
                     },
                     cc_approvals::ApprovalClass::B,
