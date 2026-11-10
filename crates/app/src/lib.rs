@@ -794,7 +794,8 @@ pub struct Levers {
     pub pre_check: bool,
     /// After a delivery, a review may write one lesson (S099), and a run reads the project's lessons
     /// that are out of quarantine (S100). The one lever that is off by default: lesson writing stays
-    /// off until it is measured to help, and off, no run reads a lesson.
+    /// off until it is measured to help, and off, no run reads a lesson. A run takes it as on too when
+    /// the harness's settings turn lesson writing on for its project (S105).
     pub lessons: bool,
 }
 
@@ -1895,6 +1896,14 @@ pub use curation::{changes_in, pin_lesson};
 mod review;
 pub use cc_learning::{Confidence, Held as HeldLesson, Lesson, Untrusted};
 pub use review::{ProjectLessons, Reviewed, lessons_in, review_lesson};
+mod settings;
+pub use cc_learning::{
+    Gate as HarnessGate, HarnessSettings, PromotionMode, Shadowing, Shape as HarnessShape,
+};
+pub use settings::{
+    ProjectHarness, harness_changes_in, harness_settings_in, project_harness_in,
+    set_harness_setting_in, tighten_harness_in,
+};
 mod support;
 mod system_one;
 pub use support::{FACT_QUESTION, FOUND_BY_CHECK, NOT_STATED_BELOW, SupportReport};

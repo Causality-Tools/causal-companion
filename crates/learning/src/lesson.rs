@@ -45,6 +45,8 @@ pub const MIGRATIONS: Migrations = (
         crate::adopt::STEP,
         // The ledger of every write, each lesson's uses, and what the curator reads (S103).
         crate::ledger::STEP,
+        // The project's own values of the harness's settings (S105).
+        crate::settings::TABLE,
     ],
 );
 

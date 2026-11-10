@@ -2164,14 +2164,179 @@ pub async fn set_project_module(
     .await
 }
 
-/// What Memory says of every lesson while the window has no switch for lesson writing (S099): it is
-/// off, so the app's own runs neither write nor read one, and the curator, which runs before a run
-/// reads its project's lessons, retires none (S103).
-const MEMORY_NOTE: &str = "Lesson writing is off until it is measured to help, so the app's questions write no lesson and read none yet. A lesson listed here was written by a run of the harness command, and while lesson writing is off none is retired for want of use.";
+/// What Memory says of every lesson (S099, S105), by the person's own settings of the harness: with
+/// lesson writing off, as it is until it is measured to help, the app's runs neither write nor read
+/// one, and the curator, which runs before a run reads its project's lessons, retires none (S103).
+/// And what a setting other than automatic means for the wins shared across projects.
+fn memory_note(settings: &cc_app::HarnessSettings) -> String {
+    let mut note = match settings.lessons {
+        false => "Lesson writing is off until it is measured to help, so the app's questions write no lesson and read none. It is yours to turn on in Settings, under Harness. A lesson listed here was written while it was on, or by a run of the harness command, and while lesson writing is off none is retired for want of use.",
+        true => "Lesson writing is on, in Settings under Harness: after an answer a review may write one lesson, and a project's questions read the lessons it keeps, unless the project turned it off for itself.",
+    }
+    .to_string();
+    match settings.promotion {
+        cc_app::PromotionMode::Automatic => {}
+        cc_app::PromotionMode::AskFirst => note.push_str(
+            " Promotion to your level is set to ask you first, which is not built yet: until it is, no win is shared and no question works by one shared before.",
+        ),
+        cc_app::PromotionMode::Off => note.push_str(
+            " Promotion to your level is off: no win is shared, and no question works by one shared before.",
+        ),
+    }
+    note
+}
 
-fn lesson_view(held: cc_app::HeldLesson, archived: bool) -> cc_ipc::LessonView {
+/// One of the harness's settings as a view (S105): `settings` are those in force here, `floor` the
+/// person's own when this is a project's, which a project's choices are held to, and `own` whether
+/// the project holds a value of its own.
+fn harness_setting_view(
+    gate: cc_app::HarnessGate,
+    settings: &cc_app::HarnessSettings,
+    floor: Option<&cc_app::HarnessSettings>,
+    own: bool,
+) -> cc_ipc::HarnessSettingView {
+    // A value a project may choose: one at least as tight as the person's.
+    let offered = |value: &str| match floor {
+        None => true,
+        Some(floor) => floor
+            .with(gate, value)
+            .is_ok_and(|with| with.tightness(gate) >= floor.tightness(gate)),
+    };
+    let (choices, min, max, unit) = match gate.shape() {
+        cc_app::HarnessShape::Choice(choices) => (
+            choices
+                .iter()
+                .filter(|(value, _)| offered(value))
+                .map(|(value, words)| cc_ipc::HarnessChoiceView {
+                    value: (*value).to_string(),
+                    words: (*words).to_string(),
+                })
+                .collect(),
+            None,
+            None,
+            None,
+        ),
+        cc_app::HarnessShape::Number { min, max, unit } => {
+            let theirs = floor.and_then(|f| f.value(gate).parse::<u32>().ok());
+            let (min, max) = match theirs {
+                // More is tighter for this gate when its most is offered beside the person's own.
+                Some(theirs) if offered(&max.to_string()) => (theirs, max),
+                Some(theirs) => (min, theirs),
+                None => (min, max),
+            };
+            (Vec::new(), Some(min), Some(max), Some(unit.1.to_string()))
+        }
+    };
+    cc_ipc::HarnessSettingView {
+        key: gate.key().to_string(),
+        label: gate.label().to_string(),
+        note: gate.note().to_string(),
+        value: settings.value(gate),
+        words: settings.words(gate),
+        default_words: cc_app::HarnessSettings::default().words(gate),
+        choices,
+        min,
+        max,
+        unit,
+        risk: settings.risk(gate).map(str::to_string),
+        inherited: floor.map(|f| f.words(gate)),
+        own,
+    }
+}
+
+/// How many of the newest changes to the person's settings Settings › Harness lists.
+const SETTING_CHANGES_LISTED: usize = 5;
+
+fn person_harness_view(person: &PersonStore) -> Result<cc_ipc::HarnessSettingsView, Failure> {
+    let settings = cc_app::harness_settings_in(person).map_err(fail)?;
+    Ok(cc_ipc::HarnessSettingsView {
+        settings: cc_app::HarnessGate::ALL
+            .into_iter()
+            .map(|gate| harness_setting_view(gate, &settings, None, false))
+            .collect(),
+        note: "Every gate on what the harness learns and shares is yours to set. A change steers the next question, never one under way, and is kept in a ledger, its newest changes below. A project can tighten any of these for itself, in its own settings. None of them reaches the citation contract, the checking of claims or the approval rules.".to_string(),
+        changes: cc_app::harness_changes_in(person)
+            .map_err(fail)?
+            .iter()
+            .take(SETTING_CHANGES_LISTED)
+            .map(|c| format!("{} {}", c.day, c.words()))
+            .collect(),
+    })
+}
+
+fn project_harness_view(harness: &cc_app::ProjectHarness) -> cc_ipc::HarnessSettingsView {
+    cc_ipc::HarnessSettingsView {
+        settings: cc_app::HarnessGate::ALL
+            .into_iter()
+            .map(|gate| {
+                harness_setting_view(
+                    gate,
+                    &harness.effective,
+                    Some(&harness.person),
+                    harness.own.contains_key(&gate),
+                )
+            })
+            .collect(),
+        note: "This project can tighten any of the harness's settings for itself, never loosen one. A change steers its next question, never one under way, and is kept in its ledger, listed in Memory, where it can be undone.".to_string(),
+        changes: Vec::new(),
+    }
+}
+
+/// The harness's settings (S105): the person's own, for Settings › Harness, or one project's, for its
+/// settings, each gate with its default and the value in force.
+pub async fn harness_settings(
+    core: &Core,
+    project: Option<String>,
+) -> Result<cc_ipc::HarnessSettingsView, Failure> {
+    core.read(move |reader| match project {
+        None => person_harness_view(reader.person()),
+        Some(project) => {
+            let store = open(reader, &project)?;
+            cc_app::project_harness_in(reader.person(), &store)
+                .map(|h| project_harness_view(&h))
+                .map_err(fail)
+        }
+    })
+    .await
+}
+
+/// Sets one of the harness's settings (S105), and gives them as they now stand. With no project it
+/// is the person's own, for every project, and no value puts its default back. With a project it is
+/// that project's own value, refused in words when it would loosen the person's, and no value clears
+/// it, so the project follows the person's again. The change is kept in the ledger of the file it is
+/// in and steers the next question.
+pub async fn set_harness_setting(
+    core: &Core,
+    project: Option<String>,
+    key: String,
+    value: Option<String>,
+) -> Result<cc_ipc::HarnessSettingsView, Failure> {
+    core.read(move |reader| match project {
+        None => {
+            let value = match (value, cc_app::HarnessGate::of(key.trim())) {
+                (Some(value), _) => value,
+                (None, Some(gate)) => cc_app::HarnessSettings::default().value(gate),
+                (None, None) => String::new(),
+            };
+            cc_app::set_harness_setting_in(reader.person(), &key, &value).map_err(fail)?;
+            person_harness_view(reader.person())
+        }
+        Some(project) => {
+            let store = open(reader, &project)?;
+            cc_app::tighten_harness_in(reader.person(), &store, &key, value.as_deref())
+                .map(|h| project_harness_view(&h))
+                .map_err(fail)
+        }
+    })
+    .await
+}
+
+fn lesson_view(
+    held: cc_app::HeldLesson,
+    archived: bool,
+    curator: &cc_app::Curator,
+) -> cc_ipc::LessonView {
     let l = held.lesson;
-    let curator = cc_app::Curator::default();
     let standing = match (archived, l.quarantined, held.waiting) {
         (true, _, _) => "Archived: no run reads it. Pin it to bring it back.".to_string(),
         (false, true, false) => {
@@ -2317,6 +2482,9 @@ fn memory_view(
         .into_iter()
         .map(|p| shared_view(p, &projects))
         .collect();
+    // The person's settings of the harness (S105): what Memory says of lesson writing and of the
+    // wins shared, and with each project's own, the days its curator keeps.
+    let settings = cc_app::harness_settings_in(person).map_err(fail)?;
     let mut listed = Vec::new();
     for p in projects {
         let read = match open(&p.id) {
@@ -2326,6 +2494,9 @@ fn memory_view(
                         lessons,
                         cc_app::harness_versions_in(&store)?,
                         cc_app::changes_in(&store)?,
+                        cc_app::project_harness_in(person, &store)?
+                            .effective
+                            .curator,
                     ))
                 })
                 .map_err(|e| fail(e).message),
@@ -2345,7 +2516,7 @@ fn memory_view(
             can_start_fresh: false,
         };
         match read {
-            Ok((lessons, versions, changes)) => {
+            Ok((lessons, versions, changes, curator)) => {
                 view.adopted = adopted_view(&versions);
                 // A project that learned nothing is not listed. One that started fresh is: its
                 // ledger holds the write that undoes it.
@@ -2363,12 +2534,12 @@ fn memory_view(
                 view.lessons = lessons
                     .held
                     .into_iter()
-                    .map(|held| lesson_view(held, false))
+                    .map(|held| lesson_view(held, false, &curator))
                     .collect();
                 view.archived = lessons
                     .archived
                     .into_iter()
-                    .map(|held| lesson_view(held, true))
+                    .map(|held| lesson_view(held, true, &curator))
                     .collect();
                 view.usage = lessons.usage;
                 view.earlier_changes =
@@ -2384,7 +2555,7 @@ fn memory_view(
         listed.push(view);
     }
     Ok(cc_ipc::MemoryView {
-        note: MEMORY_NOTE.to_string(),
+        note: memory_note(&settings),
         projects: listed,
         shared,
     })

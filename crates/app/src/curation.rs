@@ -80,7 +80,8 @@ impl App {
                 .collect();
             (entry, standing)
         };
-        if !matches!(entry.target, Target::Lesson(_)) {
+        // A write to a lesson, or to one of the project's own settings (S105), moves no win.
+        if matches!(entry.target, Target::Adopted | Target::Learning) {
             without(&self.person, UNDONE, |w| {
                 w.project == project.id && !standing.contains(&w.version)
             })?;

@@ -5192,7 +5192,7 @@ fn perform(
         Action::SystemOne { action } => match action {
             SystemOneAction::Status { project } => {
                 let p = find(&app, project)?;
-                say_gate(&p, app.system_one_gate(&p)?, say);
+                say_gate(&app, &p, app.system_one_gate(&p)?, say);
             }
             SystemOneAction::Review { project, limit } => {
                 let p = find(&app, project)?;
@@ -5232,7 +5232,7 @@ fn perform(
                     key: key.trim().to_string(),
                     label: words,
                 });
-                say_gate(&p, g, say);
+                say_gate(&app, &p, g, say);
             }
         },
         Action::PersonGraph { action } => match action {
@@ -5894,7 +5894,10 @@ fn ask(
     let answered = asked.answer.is_some();
     // The review comes once the answer is said (S099), and never fails the ask. With lesson writing
     // off it asks nothing, so nothing is kept for it.
-    let to_review = asked.answer.clone().filter(|_| app.lessons_on());
+    let to_review = asked
+        .answer
+        .clone()
+        .filter(|_| app.writes_lessons(p).unwrap_or(false));
     if let Some(answer) = asked.answer {
         say(Line::Answer { answer });
     }
@@ -8382,8 +8385,15 @@ fn doc_paths(
         .collect())
 }
 
-/// The gate's calibration on the person's labels, or that it has not run (S021).
-fn say_gate(p: &ProjectEntry, gate: Option<cc_extract::GateState>, say: &mut dyn FnMut(Line)) {
+/// The gate's calibration on the person's labels, or that it has not run (S021). Held to shadow only
+/// in the harness's settings (S105), a gate whose line is drawn sets nothing aside at the next map,
+/// and says so.
+fn say_gate(
+    app: &App,
+    p: &ProjectEntry,
+    gate: Option<cc_extract::GateState>,
+    say: &mut dyn FnMut(Line),
+) {
     let Some(g) = gate else {
         say(Line::SystemOneNotRun {
             project: p.name.clone(),
@@ -8391,6 +8401,10 @@ fn say_gate(p: &ProjectEntry, gate: Option<cc_extract::GateState>, say: &mut dyn
         return;
     };
     let c = &g.calibration;
+    let held = c.line.is_ok()
+        && app
+            .project_harness(p)
+            .is_ok_and(|h| h.effective.chunk_gate == cc_app::Shadowing::Only);
     say(Line::SystemOne {
         model: g.model.clone(),
         state: if c.line.is_ok() {
@@ -8406,12 +8420,19 @@ fn say_gate(p: &ProjectEntry, gate: Option<cc_extract::GateState>, say: &mut dyn
         answered: g.passages.len(),
         would_set_aside: g.set_aside().count(),
         sampled: g.sampled(),
-        words: format!(
-            "The System One gate ({}) has answered {} passages{}",
-            g.model,
-            g.passages.len(),
-            g.words_before_a_map()
-        ),
+        words: match held {
+            true => format!(
+                "The System One gate ({}) has answered {} passages; your labels have drawn its line, and the harness's settings hold it to shadow only, so the next map sets none aside and reads every passage.",
+                g.model,
+                g.passages.len()
+            ),
+            false => format!(
+                "The System One gate ({}) has answered {} passages{}",
+                g.model,
+                g.passages.len(),
+                g.words_before_a_map()
+            ),
+        },
     });
 }
 

@@ -30,6 +30,11 @@
 //! and nothing else ([`PersonWords`]), and what was made of them carries no text ([`Heard`]); each
 //! change is undone on its own ([`Profile::undo`]), and the person can pause it.
 //!
+//! The harness's settings (S105): every gate on what is learned and promoted, typed, with its default
+//! ([`HarnessSettings`], [`Gate`]). The person's choice is kept in their own file and a project's
+//! tightening of it in the project's ([`Tightened`]), a loosening refused in words; each change is a
+//! write of that file's ledger by the person.
+//!
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Harness/Learning.md.
 
 mod adopt;
@@ -40,6 +45,7 @@ mod lesson;
 mod profile;
 mod promote;
 mod review;
+mod settings;
 
 pub use adopt::{
     Adopted, NewVersion, Version, VersionState, WentBack, Win, edit_sha256, layer_with,
@@ -63,8 +69,8 @@ pub use improve::{
     BUDGET_TIMES, Because, CANDIDATES, Candidate, Chosen, Claim, EDITOR, EDITS_CAP, Editor,
     Entrant, Labelled, Out, Output, Pool, Proposed, Ran, Reason, SELECTOR, Source, Trajectory, Who,
     blind_pool, budget_words, choice_schema, cost_words, editor_prompt, estimate, estimate_words,
-    judge_choice, judge_proposal, over, pass_budget, pass_words, proposal_schema, selector_prompt,
-    shuffled,
+    judge_choice, judge_proposal, over, pass_budget, pass_budget_times, pass_words,
+    proposal_schema, selector_prompt, shuffled,
 };
 pub use lesson::{
     Confidence, Held, LESSONS_CAP, Lesson, Lessons, MIGRATIONS, Untrusted, beside_of, beside_words,
@@ -74,6 +80,7 @@ pub use review::{
     CUE_CHARS, LESSON_CHARS, Lookup, REVIEW, Step, Trail, Verdict, judge, names_in, numbers_in,
     prompt, schema,
 };
+pub use settings::{Gate, HarnessSettings, PromotionMode, Shadowing, Shape, Tightened};
 
 use cc_catalogue::{Catalogued, Entry};
 use cc_store::StoreError;
@@ -103,6 +110,10 @@ pub enum LearningError {
     NoSuchChange(i64),
     #[error("the profile's {0} has changed since")]
     ProfileChangedSince(String),
+    #[error("the harness has no setting {0}")]
+    NoSuchSetting(String),
+    #[error("the setting was refused: {0}")]
+    SettingRefused(String),
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -168,6 +179,16 @@ impl Catalogued for LearningError {
                     "That cannot be undone on its own: your preference for {field} has been changed again since."
                 ),
                 "Nothing was changed. Set it as you like under Memory, About you.",
+            ),
+            LearningError::NoSuchSetting(_) => Entry::new(
+                "learning/no-such-setting",
+                "The harness has no such setting.",
+                "Nothing was changed. Open Settings, then Harness, to see the settings it has.",
+            ),
+            LearningError::SettingRefused(why) => Entry::new(
+                "learning/setting-refused",
+                why.clone(),
+                "Nothing was changed.",
             ),
             LearningError::Store(e) => e.entry(),
         }

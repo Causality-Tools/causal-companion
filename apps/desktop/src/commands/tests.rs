@@ -3973,3 +3973,235 @@ fn the_search_s_handle_on_the_keychain_reaches_only_a_search_engine_s_key() {
     handle.delete("search-key-invented").expect("removed");
     assert!(!kc.contains("search-key-invented"));
 }
+
+/// S105, criteria 1 and 3: Settings › Harness shows every gate of the Learning page with its default
+/// and the value in force; a change is kept, said among the newest changes, and Memory's note follows
+/// it. A project's settings offer only values at least as tight as the person's, hold its own value,
+/// refuse a loosening in the core's words, and its change is listed in Memory, where it is undone.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_harness_settings_show_every_gate_and_a_project_tightens_only() {
+    let (_t, core) = core("cmd-harness-settings");
+    let p = new_project(&core, "Demo".into(), demo_folder())
+        .await
+        .expect("made");
+    let view = harness_settings(&core, None).await.expect("settings");
+    assert_eq!(
+        view.settings
+            .iter()
+            .map(|s| (s.label.as_str(), s.words.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("Promotion to my level", "Automatic once measured"),
+            ("Wins a promotion needs", "3 wins"),
+            ("Projects those wins are measured across", "2 projects"),
+            ("Revert a promoted win on the first unsupported claim", "On"),
+            ("Write lessons", "Off until measured to help"),
+            ("Quarantine lessons learned beside untrusted text", "On"),
+            ("Curator: a lesson is stale after", "30 days"),
+            ("Curator: a lesson is archived after", "60 days"),
+            ("The improve pass's budget", "4 times the run's budget"),
+            (
+                "System One: the gate on each passage at mapping",
+                "Shadow until calibrated, then acting"
+            ),
+            (
+                "System One: routing a question by its kind",
+                "Shadow until calibrated, then acting"
+            ),
+            (
+                "System One: triage of what tools return",
+                "Shadow until calibrated, then acting"
+            ),
+        ]
+    );
+    assert!(
+        view.settings
+            .iter()
+            .all(|s| s.words == s.default_words && !s.own && s.inherited.is_none())
+    );
+    assert_eq!(view.changes, Vec::<String>::new());
+    let by = |view: &cc_ipc::HarnessSettingsView, key: &str| {
+        view.settings
+            .iter()
+            .find(|s| s.key == key)
+            .cloned()
+            .expect("the setting")
+    };
+    let promotion = by(&view, "promotion");
+    assert_eq!(
+        promotion
+            .choices
+            .iter()
+            .map(|c| c.value.as_str())
+            .collect::<Vec<_>>(),
+        ["automatic", "ask_first", "off"]
+    );
+    let wins = by(&view, "wins");
+    assert_eq!(
+        (wins.min, wins.max, wins.unit.as_deref()),
+        (Some(1), Some(50), Some("wins"))
+    );
+    assert!(wins.choices.is_empty());
+    assert_eq!(by(&view, "quarantine").risk, None);
+
+    // The person's change is kept, shown with its default beside it, and said among the changes.
+    let set = set_harness_setting(&core, None, "wins".into(), Some("5".into()))
+        .await
+        .expect("set");
+    assert_eq!(set, harness_settings(&core, None).await.expect("settings"));
+    let wins = by(&set, "wins");
+    assert_eq!(
+        (
+            wins.value.as_str(),
+            wins.words.as_str(),
+            wins.default_words.as_str()
+        ),
+        ("5", "5 wins", "3 wins")
+    );
+    assert_eq!(set.changes.len(), 1);
+    assert!(
+        set.changes[0].ends_with(" You set \"Wins a promotion needs\" to 5 wins."),
+        "{}",
+        set.changes[0]
+    );
+    // Turning quarantine off says what it risks; a value that is none of the setting's is refused.
+    let off = set_harness_setting(&core, None, "quarantine".into(), Some("off".into()))
+        .await
+        .expect("set");
+    assert!(
+        by(&off, "quarantine")
+            .risk
+            .expect("a risk")
+            .contains("an instruction planted in that text can become a habit")
+    );
+    let refused = set_harness_setting(&core, None, "wins".into(), Some("0".into()))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.problem, "learning/setting-refused");
+    assert_eq!(
+        set_harness_setting(&core, None, "verifier".into(), Some("off".into()))
+            .await
+            .unwrap_err()
+            .problem,
+        "learning/no-such-setting"
+    );
+    // No value puts the default back.
+    let back = set_harness_setting(&core, None, "quarantine".into(), None)
+        .await
+        .expect("set");
+    assert_eq!(by(&back, "quarantine").value, "on");
+
+    // Memory's note follows lesson writing and promotion as the person set them.
+    assert!(
+        lessons(&core)
+            .await
+            .expect("listed")
+            .note
+            .starts_with("Lesson writing is off until it is measured to help")
+    );
+    set_harness_setting(&core, None, "lessons".into(), Some("on".into()))
+        .await
+        .expect("set");
+    set_harness_setting(&core, None, "promotion".into(), Some("off".into()))
+        .await
+        .expect("set");
+    let note = lessons(&core).await.expect("listed").note;
+    assert!(
+        note.starts_with("Lesson writing is on, in Settings under Harness")
+            && note.ends_with(
+                "Promotion to your level is off: no win is shared, and no question works by one shared before."
+            ),
+        "{note}"
+    );
+
+    // The project: what is in force is the person's, and only tighter values are offered.
+    let project = harness_settings(&core, Some(p.id.clone()))
+        .await
+        .expect("settings");
+    let wins = by(&project, "wins");
+    assert_eq!(
+        (wins.value.as_str(), wins.min, wins.max, wins.own),
+        ("5", Some(5), Some(50), false)
+    );
+    assert_eq!(wins.inherited.as_deref(), Some("5 wins"));
+    let stale = by(&project, "stale_days");
+    assert_eq!((stale.min, stale.max), (Some(1), Some(30)));
+    assert_eq!(
+        by(&project, "promotion")
+            .choices
+            .iter()
+            .map(|c| c.value.as_str())
+            .collect::<Vec<_>>(),
+        ["off"]
+    );
+    assert_eq!(
+        by(&project, "lessons")
+            .choices
+            .iter()
+            .map(|c| c.value.as_str())
+            .collect::<Vec<_>>(),
+        ["off", "on"],
+        "lesson writing is on for the person, so a project may turn it off"
+    );
+    assert!(project.changes.is_empty());
+
+    // Tightened, the project holds its own value; a loosening is refused in the core's words.
+    let tightened = set_harness_setting(&core, Some(p.id.clone()), "wins".into(), Some("8".into()))
+        .await
+        .expect("tightened");
+    let wins = by(&tightened, "wins");
+    assert_eq!((wins.value.as_str(), wins.own), ("8", true));
+    assert_eq!(wins.inherited.as_deref(), Some("5 wins"));
+    let refused = set_harness_setting(&core, Some(p.id.clone()), "wins".into(), Some("4".into()))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.message,
+        "A project can only tighten a setting. Wins a promotion needs is 5 wins in Settings, for all your projects, and 4 wins would loosen it here."
+    );
+    assert_eq!(
+        by(
+            &harness_settings(&core, Some(p.id.clone()))
+                .await
+                .expect("settings"),
+            "wins"
+        )
+        .value,
+        "8"
+    );
+    // The person's own are as they were.
+    assert_eq!(
+        by(
+            &harness_settings(&core, None).await.expect("settings"),
+            "wins"
+        )
+        .value,
+        "5"
+    );
+
+    // The project's change is in its ledger, listed in Memory, and undone there.
+    let memory = lessons(&core).await.expect("listed");
+    let change = memory.projects[0].changes[0].clone();
+    assert_eq!(
+        (change.words.as_str(), change.can_undo),
+        ("You set \"Wins a promotion needs\" to 8 wins.", true)
+    );
+    undo_change(&core, p.id.clone(), change.id)
+        .await
+        .expect("undone");
+    let wins = by(
+        &harness_settings(&core, Some(p.id.clone()))
+            .await
+            .expect("settings"),
+        "wins",
+    );
+    assert_eq!((wins.value.as_str(), wins.own), ("5", false));
+    // Cleared with no value, a project's own is gone too.
+    set_harness_setting(&core, Some(p.id.clone()), "wins".into(), Some("9".into()))
+        .await
+        .expect("tightened");
+    let cleared = set_harness_setting(&core, Some(p.id.clone()), "wins".into(), None)
+        .await
+        .expect("cleared");
+    assert!(!by(&cleared, "wins").own);
+}

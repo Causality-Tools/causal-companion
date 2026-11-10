@@ -169,6 +169,16 @@ export const commands = {
 	keepLearning: (on: boolean) => typedError<ProfileView_Serialize, Failure>(__TAURI_INVOKE("keep_learning", { on })),
 	/**  Undoes one thing a turn taught the person's profile, on its own (S104). */
 	undoRemembered: (id: number) => typedError<ProfileView_Serialize, Failure>(__TAURI_INVOKE("undo_remembered", { id })),
+	/**
+	 *  The harness's settings (S105): the person's own, for Settings › Harness, or one project's, each
+	 *  gate with its default and the value in force.
+	 */
+	harnessSettings: (project: string | null) => typedError<HarnessSettingsView_Serialize, Failure>(__TAURI_INVOKE("harness_settings", { project })),
+	/**
+	 *  Sets one of the harness's settings (S105): the person's own, or a project's own value of it, which
+	 *  may only tighten the person's; no value puts the default back, or clears the project's own.
+	 */
+	setHarnessSetting: (project: string | null, key: string, value: string | null) => typedError<HarnessSettingsView_Serialize, Failure>(__TAURI_INVOKE("set_harness_setting", { project, key, value })),
 	/**  Every saved model host, with its models and what each was measured to do. */
 	listHosts: () => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("list_hosts")),
 	/**  Each in-app model on offer, with its name, purpose, size and licence (S018). */
@@ -1107,6 +1117,103 @@ export type GraphSlice_Serialize = {
 export type GraphViewChoice = {
 	mode: string,
 	layout: string,
+};
+
+/**  One choice a setting of the harness offers (S105). */
+export type HarnessChoiceView = {
+	value: string,
+	/**  "Automatic once measured". */
+	words: string,
+};
+
+/**  One of the harness's settings, as Settings › Harness and a project's settings show it (S105). */
+export type HarnessSettingView = HarnessSettingView_Serialize | HarnessSettingView_Deserialize;
+
+/**  One of the harness's settings, as Settings › Harness and a project's settings show it (S105). */
+export type HarnessSettingView_Deserialize = {
+	key: string,
+	/**  "Wins a promotion needs". */
+	label: string,
+	/**  What the gate holds, in a sentence or two. */
+	note: string,
+	/**  The value in force here: the person's own, or in a project the tighter of theirs and its own. */
+	value: string,
+	/**  The value in words: "3 wins". */
+	words: string,
+	/**  The default in words. */
+	defaultWords: string,
+	/**
+	 *  The choices offered here, for a setting that is one of a few; in a project only those at least
+	 *  as tight as the person's. Empty for a number.
+	 */
+	choices: HarnessChoiceView[],
+	/**  For a number: the least and the most offered here, and its unit. */
+	min?: number | null,
+	max?: number | null,
+	unit?: string | null,
+	/**  What the value in force risks, when the person should be told as they choose it. */
+	risk?: string | null,
+	/**  In a project: the person's own value, in words. */
+	inherited?: string | null,
+	/**  In a project: whether it holds a value of its own for this setting. */
+	own: boolean,
+};
+
+/**  One of the harness's settings, as Settings › Harness and a project's settings show it (S105). */
+export type HarnessSettingView_Serialize = {
+	key: string,
+	/**  "Wins a promotion needs". */
+	label: string,
+	/**  What the gate holds, in a sentence or two. */
+	note: string,
+	/**  The value in force here: the person's own, or in a project the tighter of theirs and its own. */
+	value: string,
+	/**  The value in words: "3 wins". */
+	words: string,
+	/**  The default in words. */
+	defaultWords: string,
+	/**
+	 *  The choices offered here, for a setting that is one of a few; in a project only those at least
+	 *  as tight as the person's. Empty for a number.
+	 */
+	choices: HarnessChoiceView[],
+	/**  For a number: the least and the most offered here, and its unit. */
+	min?: number,
+	max?: number,
+	unit?: string,
+	/**  What the value in force risks, when the person should be told as they choose it. */
+	risk?: string,
+	/**  In a project: the person's own value, in words. */
+	inherited?: string,
+	/**  In a project: whether it holds a value of its own for this setting. */
+	own: boolean,
+};
+
+/**  The harness's settings (S105): the person's, or one project's. */
+export type HarnessSettingsView = HarnessSettingsView_Serialize | HarnessSettingsView_Deserialize;
+
+/**  The harness's settings (S105): the person's, or one project's. */
+export type HarnessSettingsView_Deserialize = {
+	settings: HarnessSettingView_Deserialize[],
+	/**  What they are and when a change applies, in a sentence or two. */
+	note: string,
+	/**
+	 *  The newest changes to the person's own, each in a sentence with its day; a project's are
+	 *  listed in Memory, where each can be undone.
+	 */
+	changes: string[],
+};
+
+/**  The harness's settings (S105): the person's, or one project's. */
+export type HarnessSettingsView_Serialize = {
+	settings: HarnessSettingView_Serialize[],
+	/**  What they are and when a change applies, in a sentence or two. */
+	note: string,
+	/**
+	 *  The newest changes to the person's own, each in a sentence with its day; a project's are
+	 *  listed in Memory, where each can be undone.
+	 */
+	changes: string[],
 };
 
 /**

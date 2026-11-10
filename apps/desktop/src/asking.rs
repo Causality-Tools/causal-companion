@@ -427,7 +427,8 @@ pub async fn ask(
 
 /// Reviews the run of a delivered answer once the person has it (S099): on the asker's thread, after the
 /// question's own work, under `cancel`, which a new question sets. With lesson writing off, as it is
-/// until it is measured to help, nothing is asked. What the review came to is kept as a step of its run
+/// until it is measured to help or the person turns it on in the harness's settings (S105), nothing is
+/// asked. What the review came to is kept as a step of its run
 /// and shown nowhere in the thread.
 pub async fn review(
     core: &Core,
@@ -436,13 +437,13 @@ pub async fn review(
     cancel: Cancel,
 ) -> Result<cc_app::Reviewed, Failure> {
     core.ask_call(move |app, rt| {
-        if !app.lessons_on() {
+        let entry = entry_of(app, &project)?;
+        if !app.writes_lessons(&entry).map_err(fail)? {
             return Ok(cc_app::Reviewed::Off);
         }
         if cancel.is_cancelled() {
             return Ok(cc_app::Reviewed::Stopped);
         }
-        let entry = entry_of(app, &project)?;
         let Some(answer) = app.answer_by_run(&entry, &run).map_err(fail)? else {
             return Ok(cc_app::Reviewed::None);
         };

@@ -90,6 +90,8 @@ vi.mock("./bindings", () => ({
     forgetPreference: vi.fn(),
     keepLearning: vi.fn(),
     undoRemembered: vi.fn(),
+    harnessSettings: vi.fn(() => Promise.resolve({ status: "ok", data: { settings: [], note: "", changes: [] } })),
+    setHarnessSetting: vi.fn(),
     improveEstimate: vi.fn(() => Promise.resolve({ status: "ok", data: { words: "", over: false } })),
     improve: vi.fn(),
     cancelImprove: vi.fn(),

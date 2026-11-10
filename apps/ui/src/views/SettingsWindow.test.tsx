@@ -7,6 +7,8 @@ vi.mock("../bindings", () => ({
     setTheme: vi.fn((d: boolean) => Promise.resolve({ status: "ok", data: d })),
     editorSettings: vi.fn(() => Promise.resolve({ status: "ok", data: { pictures: true, harfbuzz: false } })),
     setEditorSettings: vi.fn(),
+    harnessSettings: vi.fn(() => Promise.resolve({ status: "ok", data: { settings: [], note: "", changes: [] } })),
+    setHarnessSetting: vi.fn(),
     listHosts: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     searchEngines: vi.fn(() => Promise.resolve({ status: "ok", data: { engines: [], hasBraveKey: false, searxng: null, keyNote: null } })),
     setSearchEngine: vi.fn(),
@@ -49,6 +51,9 @@ describe("Settings, a window of its own (S167)", () => {
     expect(await screen.findByRole("region", { name: "On this computer" })).toBeTruthy();
     // S079: the search engines the web is researched on.
     expect(await screen.findByRole("region", { name: "Search engines" })).toBeTruthy();
+    // S105: the harness's settings, the person's own.
+    expect(await screen.findByRole("region", { name: "Harness" })).toBeTruthy();
+    expect(commands.harnessSettings).toHaveBeenCalledWith(null);
     // S090: About names each font the editor ships with its licence, its text one click away.
     const about = await screen.findByRole("region", { name: "About" });
     expect(await within(about).findByText("Carlito: SIL Open Font Licence 1.1")).toBeTruthy();

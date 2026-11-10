@@ -47,6 +47,10 @@ pub const PERSON_MIGRATIONS: cc_store::Migrations = (
         CREATE UNIQUE INDEX promotion_kind ON promotion(kind, h0) WHERE state = 'promoted';",
         // The user profile (S104).
         crate::profile::TABLES,
+        // The person's choices of the harness's settings (S105).
+        crate::settings::TABLE,
+        // The ledger of each change to them (S105).
+        crate::ledger::PERSON_LEDGER,
     ],
 );
 
@@ -473,10 +477,16 @@ impl<'p> Promotions<'p> {
     /// measured on another project's base was never this one's, so the run assembles nothing of it
     /// and has nothing to say of it.
     pub fn layer(&self, h0: &str) -> Result<Layer> {
+        self.layer_of(h0, |_| true)
+    }
+
+    /// [`Promotions::layer`] of the promoted forms a project takes (S105): those `takes` says yes
+    /// to, as the harness's settings hold for the project the run is in.
+    pub fn layer_of(&self, h0: &str, takes: impl Fn(&Promotion) -> bool) -> Result<Layer> {
         let tree: Tree = self
             .promoted()?
             .iter()
-            .filter(|p| p.h0 == h0)
+            .filter(|p| p.h0 == h0 && takes(p))
             .map(|p| (p.form.path(), p.form.render()))
             .collect();
         Ok(match tree.is_empty() {

@@ -285,6 +285,9 @@ pub enum Gate {
     /// It read the chunks: learning from the person's labels until they draw its line (S021), every
     /// chunk extracted; then setting aside what is below it, which extraction leaves unread.
     Ran(cc_extract::GateReport),
+    /// It read the chunks and its line is drawn, but the harness's settings hold it to shadow only
+    /// (S105): it set nothing aside, and every chunk is extracted.
+    Shadowed(cc_extract::GateReport),
 }
 
 impl Gate {
@@ -296,7 +299,7 @@ impl Gate {
                 let line = r.state.calibration.line.as_ref().ok()?;
                 Some((r.state.model.as_str(), line.line()))
             }
-            Gate::NotRun => None,
+            Gate::NotRun | Gate::Shadowed(_) => None,
         }
     }
 
@@ -308,6 +311,10 @@ impl Gate {
                     .to_string()
             }
             Gate::Ran(r) => r.words(),
+            Gate::Shadowed(r) => format!(
+                "The System One gate read {} passages and set none aside: your labels have drawn its line, and the harness's settings hold it to shadow only, so every passage is read.",
+                r.total
+            ),
         }
     }
 }
@@ -869,11 +876,20 @@ impl App {
                         _ => Err(system_one_unanswered("it gave no yes-or-no answer")),
                     }
                 };
-                Gate::Ran(
-                    cc_extract::gate_chunks(&store, &r.model, &judge, stop)
-                        .await
-                        .map_err(|e| AppError::Work(e.entry()))?,
-                )
+                let report = cc_extract::gate_chunks(&store, &r.model, &judge, stop)
+                    .await
+                    .map_err(|e| AppError::Work(e.entry()))?;
+                // Held to shadow only in the harness's settings (S105), a gate whose line is drawn
+                // still answers and is kept, and sets nothing aside: every chunk is read.
+                let shadow_only =
+                    self.settings_of(&store)?.chunk_gate == cc_learning::Shadowing::Only;
+                match shadow_only && report.state.calibration.line.is_ok() {
+                    true => {
+                        cc_extract::gate_not_run(&store).map_err(|e| AppError::Work(e.entry()))?;
+                        Gate::Shadowed(report)
+                    }
+                    false => Gate::Ran(report),
+                }
             }
             None => {
                 // No System One model: nothing is set aside, so every chunk is read.
@@ -1641,8 +1657,12 @@ impl App {
         };
         let store = self.open_project(&project.id)?;
         store.migrate(crate::MIGRATIONS)?;
-        // The levers the question is asked with: all on unless an eval switched one off (S097).
-        let levers = self.levers();
+        // The harness's settings, read once as the run starts (S105): the person's, each at the tighter
+        // of theirs and the project's own. A change made while it runs steers the next run.
+        let settings = self.settings_of(&store)?;
+        // The levers the question is asked with: all on unless an eval switched one off (S097), and
+        // as the settings hold them: lesson writing, and a System One use kept to shadow.
+        let levers = crate::settings::levers_under(self.levers(), &settings);
         // Nothing read means nothing to answer from: refuse before any model call, never run blind.
         let mut read_any = false;
         for d in cc_ingest::documents(&store)? {
@@ -1868,13 +1888,13 @@ impl App {
         // so an eval's arm without lessons is not steered by the lessons its other arm wrote.
         //
         // The curator goes first (S103): a lesson no supported delivery was planned with for 30 days is
-        // marked stale and still read, and one unused for 60 is archived and read no more. Off, nothing
-        // is read, so nothing is curated.
+        // marked stale and still read, and one unused for 60 is archived and read no more, or the
+        // days the settings give (S105). Off, nothing is read, so nothing is curated.
         let mut planned_with: Vec<String> = Vec::new();
         if levers.lessons {
             let read = cc_learning::Lessons::new(&store)
                 .and_then(|l| {
-                    l.curate(now_i64(), &cc_learning::Curator::default())?;
+                    l.curate(now_i64(), &settings.curator)?;
                     l.for_run()
                 })
                 .map_err(|e| AppError::Work(e.entry()))?;
@@ -2078,7 +2098,9 @@ impl App {
                 // The first unsupported claim in a run that worked by a promoted win reverts it
                 // (S102). A candidate's run is its candidate's to answer for, not the win's, and a
                 // run asked as another kind of task (S082) is not one a win was measured on.
+                // With the revert switched off in the settings (S105), no claim reverts one.
                 if probe.is_none()
+                    && settings.revert
                     && as_kind == crate::adopt::ASKED
                     && let Err(e) = self.revert_on_harm(project, &worked_by, &report)
                 {

@@ -24,8 +24,8 @@ use crate::{AnswerReport, App, AppError, Result};
 use cc_catalogue::{Catalogued, Entry};
 use cc_core::{Assembled, Layer, TaskKind, Tree, kind_key};
 use cc_learning::{
-    Adopted, ClosedForm, Contribution, Harm, NewVersion, Promotion, Promotions, Rule, Standing,
-    Version, WentBack, Who, Win,
+    Adopted, ClosedForm, Contribution, Harm, NewVersion, Promotion, PromotionMode, Promotions,
+    Standing, Version, WentBack, Who, Win,
 };
 use cc_store::{PersonStore, ProjectEntry, ProjectStore};
 
@@ -52,6 +52,9 @@ pub struct Promoting {
     pub refused: Vec<String>,
     /// The projects that could not be read just now, by id: they contributed nothing this time.
     pub unread: Vec<String>,
+    /// Each form that met the rule and was held because promotion is not automatic in the person's
+    /// settings (S105), in words.
+    pub held: Vec<String>,
 }
 
 /// A project's adopted harness, every version, the newest first (S102): what Memory lists.
@@ -79,6 +82,9 @@ const GONE_BACK: &str =
 /// Why, when a count finds its wins no longer standing.
 const NO_LONGER_STANDS: &str =
     "A win it was measured on no longer stands, and the wins left are too few to share it.";
+/// Why, when every win it rested on stands and the person's settings now ask for more (S105).
+const RULE_TIGHTENED: &str =
+    "Your settings now ask for more wins, or wins across more projects, than it rests on.";
 
 /// Takes the wins that are `gone` out of what is shared (S102): each promotion that rested on one
 /// rests on the wins left, when they still meet the rule, and is withdrawn otherwise, saying `why`.
@@ -89,13 +95,15 @@ pub(crate) fn without(
     gone: impl Fn(&Contribution) -> bool,
 ) -> Result<Vec<Promotion>> {
     let promotions = Promotions::new(person).map_err(work_error)?;
+    // The wins a promotion needs, as the person's settings have them now (S105).
+    let rule = crate::harness_settings_in(person)?.rule;
     let mut withdrawn = Vec::new();
     for p in promotions.promoted().map_err(work_error)? {
         if !p.wins.iter().any(&gone) {
             continue;
         }
         let left: Vec<Contribution> = p.wins.iter().filter(|w| !gone(w)).cloned().collect();
-        match cc_learning::judge_wins(&left, &Rule::default()) {
+        match cc_learning::judge_wins(&left, &rule) {
             Standing::Promote(wins) => {
                 promotions.rest_on(p.id, &wins).map_err(work_error)?;
             }
@@ -142,13 +150,22 @@ impl App {
     /// adopted, the more specific winning except over the pinned core.
     pub fn harness_of(&self, store: &ProjectStore) -> Result<Assembled> {
         let h0 = crate::modules::base_in(store)?;
-        let learned = Promotions::new(&self.person)
-            .and_then(|p| p.layer(&h0.hash()))
-            .map_err(work_error)?;
+        let learned = self.learned_layer(store, &h0.hash())?;
         let adopted = Adopted::new(store)
             .and_then(|a| a.layer())
             .map_err(work_error)?;
         crate::modules::assembled(&h0, &learned, &adopted)
+    }
+
+    /// The learned layer a run in this project assembles on the module base `h0` (S102, S105): each
+    /// form promoted on that base that the project takes. It takes one only while promotion is
+    /// automatic for it, and the form rests on as many wins, across as many projects, as the
+    /// project's settings ask: the person's, or the project's own where they are tighter.
+    fn learned_layer(&self, store: &ProjectStore, h0: &str) -> Result<Layer> {
+        let settings = self.settings_of(store)?;
+        Promotions::new(&self.person)
+            .and_then(|p| p.layer_of(h0, |p| App::takes(&settings, &p.wins)))
+            .map_err(work_error)
     }
 
     /// Adopts the candidate a pass chose for its project, and counts the person's wins again. Gives
@@ -195,9 +212,9 @@ impl App {
                         p.why.as_deref().unwrap_or_default()
                     ));
                 }
-                for refused in &promoting.refused {
+                for said in promoting.refused.iter().chain(&promoting.held) {
                     words.push(' ');
-                    words.push_str(refused);
+                    words.push_str(said);
                 }
             }
             Err(e) => words.push_str(&format!(
@@ -244,9 +261,7 @@ impl App {
         // Adopted only as it won: with this layer the project's harness must be the very one the
         // candidate's run worked by. A layer cannot take away what the project inherits, and what it
         // inherits may have changed while the pass ran.
-        let learned = Promotions::new(&self.person)
-            .and_then(|p| p.layer(&h0_hash))
-            .map_err(work_error)?;
+        let learned = self.learned_layer(store, &h0_hash)?;
         let with = crate::modules::assembled(
             &h0,
             &learned,
@@ -389,7 +404,10 @@ impl App {
     /// - A form that reverted itself once is never promoted again.
     pub fn promote_wins(&self) -> Result<Promoting> {
         let promotions = Promotions::new(&self.person).map_err(work_error)?;
-        let rule = Rule::default();
+        // The person's settings as they are now (S105): the wins a promotion needs and across how
+        // many projects, and whether a win that meets them is promoted at all.
+        let settings = self.harness_settings()?;
+        let rule = settings.rule;
         let (tallies, unread) = self.tallies()?;
         let mut promoting = Promoting {
             unread,
@@ -412,11 +430,16 @@ impl App {
                 Standing::Promote(wins) => {
                     promotions.rest_on(p.id, &wins).map_err(work_error)?;
                 }
-                Standing::NotYet { .. } => promoting.withdrawn.push(
-                    promotions
-                        .withdraw(p.id, NO_LONGER_STANDS)
-                        .map_err(work_error)?,
-                ),
+                Standing::NotYet { .. } => {
+                    // Every win it rested on stands: it is the rule that asks for more now.
+                    let why = match p.wins.iter().all(|w| wins.contains(w)) {
+                        true => RULE_TIGHTENED,
+                        false => NO_LONGER_STANDS,
+                    };
+                    promoting
+                        .withdrawn
+                        .push(promotions.withdraw(p.id, why).map_err(work_error)?);
+                }
             }
         }
         let shared = promotions.promoted().map_err(work_error)?;
@@ -454,6 +477,20 @@ impl App {
                 .iter()
                 .any(|p| p.form.kind == t.form.kind && p.h0 == t.h0);
             if is_shared(t) || (held && !promoting.unread.is_empty()) {
+                settled.push(place);
+                continue;
+            }
+            // Promotion is automatic only while the person's settings say so (S105): asked first
+            // or off, a win that meets the rule is held, and says so.
+            if settings.promotion != PromotionMode::Automatic {
+                promoting.held.push(format!(
+                    "A win meets your rule and was not shared with your other projects: how {}. Promotion to your level is {} in Settings.",
+                    t.form.words(),
+                    match settings.promotion {
+                        PromotionMode::AskFirst => "set to ask you first, which is not built yet",
+                        _ => "off",
+                    }
+                ));
                 settled.push(place);
                 continue;
             }

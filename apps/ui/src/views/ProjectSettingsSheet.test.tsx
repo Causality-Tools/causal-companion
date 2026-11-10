@@ -25,6 +25,8 @@ vi.mock("../bindings", () => ({
     projectFolders: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     projectModules: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     setProjectModule: vi.fn(),
+    harnessSettings: vi.fn(() => Promise.resolve({ status: "ok", data: { settings: [], note: "", changes: [] } })),
+    setHarnessSetting: vi.fn(),
   },
   events: { foldersDropped: { listen: vi.fn(() => Promise.resolve(() => undefined)) } },
 }));
@@ -46,6 +48,12 @@ function sheet(extra: Partial<Parameters<typeof ProjectSettingsSheet>[0]> = {}) 
 }
 
 describe("a project's settings sheet (S167)", () => {
+  it("holds the harness's settings as this project tightens them (S105)", async () => {
+    sheet();
+    expect(await screen.findByRole("region", { name: "Harness, for this project" })).toBeTruthy();
+    expect(commands.harnessSettings).toHaveBeenCalledWith("t");
+  });
+
   it("renames the project, refusing a name taken in the core's words", async () => {
     vi.mocked(commands.renameProject).mockResolvedValueOnce({
       status: "error",

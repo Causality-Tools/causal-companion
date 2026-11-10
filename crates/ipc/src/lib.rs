@@ -1153,6 +1153,67 @@ pub struct ProfileView {
     pub room: String,
 }
 
+/// One choice a setting of the harness offers (S105).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessChoiceView {
+    pub value: String,
+    /// "Automatic once measured".
+    pub words: String,
+}
+
+/// One of the harness's settings, as Settings › Harness and a project's settings show it (S105).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessSettingView {
+    pub key: String,
+    /// "Wins a promotion needs".
+    pub label: String,
+    /// What the gate holds, in a sentence or two.
+    pub note: String,
+    /// The value in force here: the person's own, or in a project the tighter of theirs and its own.
+    pub value: String,
+    /// The value in words: "3 wins".
+    pub words: String,
+    /// The default in words.
+    pub default_words: String,
+    /// The choices offered here, for a setting that is one of a few; in a project only those at least
+    /// as tight as the person's. Empty for a number.
+    pub choices: Vec<HarnessChoiceView>,
+    /// For a number: the least and the most offered here, and its unit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub min: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub max: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub unit: Option<String>,
+    /// What the value in force risks, when the person should be told as they choose it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub risk: Option<String>,
+    /// In a project: the person's own value, in words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub inherited: Option<String>,
+    /// In a project: whether it holds a value of its own for this setting.
+    pub own: bool,
+}
+
+/// The harness's settings (S105): the person's, or one project's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessSettingsView {
+    pub settings: Vec<HarnessSettingView>,
+    /// What they are and when a change applies, in a sentence or two.
+    pub note: String,
+    /// The newest changes to the person's own, each in a sentence with its day; a project's are
+    /// listed in Memory, where each can be undone.
+    pub changes: Vec<String>,
+}
+
 /// How an ask ended: the ending, its words, and the answer when one was delivered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

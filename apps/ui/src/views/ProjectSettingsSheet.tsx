@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { commands, type Failure, type ProjectSummary, type WorkingDocumentView } from "../bindings";
 import { FailureNotice } from "./FailureNotice";
+import { HarnessSettings } from "./HarnessSettings";
 import { notAnswering } from "./failures";
 import { NoDocument } from "./NoDocument";
 import { ProjectModules } from "./ProjectModules";
@@ -8,8 +9,9 @@ import { ProjectSettings } from "./ProjectSettings";
 
 /**
  * A project's settings, in a sheet from the project switcher (S167): its name; its sources, its level and its saved
- * replies; its Working Document changed or cleared; its modules; and Delete project…, which the core asks about in
- * the system's dialog, naming the projects that draw on it.
+ * replies; its Working Document changed or cleared; its modules; the harness's settings as it tightens them for
+ * itself (S105); and Delete project…, which the core asks about in the system's dialog, naming the projects that
+ * draw on it.
  */
 export function ProjectSettingsSheet({
   project,
@@ -104,6 +106,7 @@ export function ProjectSettingsSheet({
       </section>
       <ProjectSettings project={project} projects={projects} onSaved={onSaved} />
       <ProjectModules project={project.id} mapping={mapping} />
+      <HarnessSettings project={project.id} />
       <section className="settings-section danger" aria-label="Delete">
         <h3>Delete project</h3>
         <p className="muted small">Its folders and files are not touched. You are asked first.</p>

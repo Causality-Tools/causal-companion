@@ -5045,6 +5045,7 @@ mod quarantine;
 mod read_page;
 mod references;
 mod research;
+mod settings;
 mod tailnet;
 mod triage;
 mod web_search;

@@ -348,10 +348,14 @@ fn stage(
 type Called = Option<std::result::Result<(Value, Meter), String>>;
 
 impl App {
-    /// The improve pass's own budget: the run's budget times four, the default (Learning.md, The
-    /// harness's settings). It is the host's, outside the harness tree, so no editor can raise it.
-    pub fn improve_budget(&self) -> Budget {
-        cc_learning::pass_budget(Budget::default())
+    /// The improve pass's own budget in this project: the run's budget times four, or the multiple the
+    /// harness's settings give the project (S105; Learning.md, The harness's settings), read as the
+    /// pass starts. It is the host's, outside the harness tree, so no editor can raise it.
+    pub fn improve_budget_of(&self, store: &ProjectStore) -> Result<Budget> {
+        Ok(cc_learning::pass_budget_times(
+            Budget::default(),
+            self.settings_of(store)?.improve_budget_times,
+        ))
     }
 
     /// What ticking "Improve the harness with this task" would cost (S101), for the tip beside the box.
@@ -364,7 +368,7 @@ impl App {
             Some(answer) => cost_of(&store, &answer.run)?,
             None => None,
         };
-        let budget = self.improve_budget();
+        let budget = self.improve_budget_of(&store)?;
         let cost = last.as_ref().map(cc_learning::estimate);
         Ok(ImproveEstimate {
             over: cost.as_ref().is_some_and(|c| cc_learning::over(c, &budget)),
@@ -381,9 +385,9 @@ impl App {
     pub fn improve_estimate_of(&self, project: &ProjectEntry, run: &str) -> Result<Option<String>> {
         let store = self.open_project(&project.id)?;
         store.migrate(crate::MIGRATIONS)?;
-        Ok(cost_of(&store, run)?.map(|first| {
-            cc_learning::pass_words(&cc_learning::estimate(&first), &self.improve_budget())
-        }))
+        let budget = self.improve_budget_of(&store)?;
+        Ok(cost_of(&store, run)?
+            .map(|first| cc_learning::pass_words(&cc_learning::estimate(&first), &budget)))
     }
 
     /// The improve pass kept for an answer's run, if one was started (S101). One kept as running that
@@ -418,15 +422,10 @@ impl App {
         progress: impl FnMut(&str) + Send,
         cancel: &Cancel,
     ) -> Result<Improved> {
-        self.improve_within(
-            project,
-            run,
-            routes,
-            self.improve_budget(),
-            progress,
-            cancel,
-        )
-        .await
+        // The budget as the harness's settings give it when the pass starts (S105).
+        let budget = self.improve_budget_of(&self.open_project(&project.id)?)?;
+        self.improve_within(project, run, routes, budget, progress, cancel)
+            .await
     }
 
     /// Runs the improve pass on the delivered answer of `run` within `budget`: the two editors propose,

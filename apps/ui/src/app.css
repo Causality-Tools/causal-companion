@@ -229,6 +229,12 @@ button { font: inherit; color: inherit; }
 .about-you .keep-learning { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
 .profile-fields { list-style: none; margin: 6px 0; padding: 0; }
 .profile-fields label { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; padding: 4px 0; }
+.harness-gates { list-style: none; margin: 6px 0; padding: 0; }
+.harness-gates > li { padding: 6px 0; border-top: 1px solid var(--line); }
+.harness-gates p { margin: 2px 0; }
+.harness-gate { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; }
+.harness-number { display: flex; gap: 6px; align-items: baseline; }
+.harness-number input { width: 5em; }
 .turn .remembered p { margin: 4px 0; }
 .turn .remembered button.link { margin-left: 6px; }
 .change-list { list-style: none; margin: 6px 0; padding: 0; }

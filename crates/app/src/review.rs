@@ -98,7 +98,11 @@ impl App {
         routes: &Routes,
         cancel: &Cancel,
     ) -> Result<Reviewed> {
-        if !self.lessons_on() {
+        // The harness's settings as the review starts (S105): whether a lesson may be written at
+        // all, an eval's own switch apart, and whether one learned beside untrusted text waits.
+        let store = self.open_project(&project.id)?;
+        let settings = self.settings_of(&store)?;
+        if !(self.lessons_on() || settings.lessons) {
             return Ok(Reviewed::Off);
         }
         if cancel.is_cancelled() {
@@ -107,7 +111,6 @@ impl App {
         let Some(reviewer) = routes.get(Role::Planner) else {
             return Err(routes.missing(Role::Planner).into());
         };
-        let store = self.open_project(&project.id)?;
         let Some(trail) = crate::work_graph::review_trail(&store, &answer.run, &answer.question)
             .map_err(work_error)?
         else {
@@ -159,7 +162,16 @@ impl App {
                         "millis": usage.total_ms,
                         "cached": u32::from(usage.cached),
                     });
-                    match cc_learning::judge(&reply.value, &trail, &kept, &waiting) {
+                    let mut verdict = cc_learning::judge(&reply.value, &trail, &kept, &waiting);
+                    // With quarantine off in the settings, a lesson learned beside untrusted text
+                    // is kept out of quarantine; what its run had in view is still kept with it.
+                    if !settings.quarantine
+                        && let Verdict::Kept(lesson) | Verdict::Waiting { lesson, .. } =
+                            &mut verdict
+                    {
+                        lesson.quarantined = false;
+                    }
+                    match verdict {
                         Verdict::None => Reviewed::None,
                         Verdict::Refused(why) => Reviewed::Refused(why),
                         Verdict::Kept(lesson) => {

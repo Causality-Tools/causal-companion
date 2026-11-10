@@ -3,8 +3,8 @@
 //! A write is a change to a lesson's row or to the project's adopted harness. Each is one row here, in
 //! the project's own file, written in the transaction that makes the change:
 //!
-//! - **what it changed** ([`Target`]): one lesson, the adopted harness, or all of it at once (Start
-//!   fresh);
+//! - **what it changed** ([`Target`]): one lesson, the adopted harness, all of it at once (Start
+//!   fresh), or one of the harness's settings as this file tightens it (S105);
 //! - **the state before and after**, as text, each with its SHA-256: the write is addressed by its
 //!   content, and by the write before it, which its id is hashed over;
 //! - **its author** ([`Author`]): the person, a run, the review, the improve pass or the curator.
@@ -20,7 +20,7 @@
 
 use crate::lesson::{LESSONS_CAP, line_of};
 use crate::{LearningError, Result};
-use cc_store::{ProjectStore, Row, Tx};
+use cc_store::{Db, ProjectStore, Row, Tx};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -39,6 +39,22 @@ CREATE TABLE lesson_use (
 );
 CREATE INDEX lesson_use_lesson ON lesson_use(lesson, at);
 CREATE TABLE ledger (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE CHECK (length(id) = 64),
+    target TEXT NOT NULL CHECK (length(trim(target)) > 0),
+    action TEXT NOT NULL CHECK (length(trim(action)) > 0),
+    author TEXT NOT NULL CHECK (author IN ('person', 'run', 'review', 'improve', 'curator')),
+    before_sha256 TEXT NOT NULL CHECK (length(before_sha256) = 64),
+    before TEXT NOT NULL CHECK (json_valid(before)),
+    after_sha256 TEXT NOT NULL CHECK (length(after_sha256) = 64),
+    after TEXT NOT NULL CHECK (json_valid(after)),
+    undoes TEXT REFERENCES ledger(id),
+    at INTEGER NOT NULL
+);";
+
+/// The ledger of the person's own file (S105): the same rows, for each change to one of the harness's
+/// settings there (see [`crate::PERSON_MIGRATIONS`]).
+pub(crate) const PERSON_LEDGER: &str = "CREATE TABLE ledger (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     id TEXT NOT NULL UNIQUE CHECK (length(id) = 64),
     target TEXT NOT NULL CHECK (length(trim(target)) > 0),
@@ -118,10 +134,12 @@ pub enum Action {
     StartedFresh,
     /// An earlier write was undone.
     Undone,
+    /// One of the harness's settings was set, or a project's own value of it cleared (S105).
+    Set,
 }
 
 impl Action {
-    const ALL: [Action; 12] = [
+    const ALL: [Action; 13] = [
         Action::Written,
         Action::Kept,
         Action::Discarded,
@@ -134,6 +152,7 @@ impl Action {
         Action::WentBack,
         Action::StartedFresh,
         Action::Undone,
+        Action::Set,
     ];
 
     /// The action as the table keeps it.
@@ -151,6 +170,7 @@ impl Action {
             Action::WentBack => "went_back",
             Action::StartedFresh => "started_fresh",
             Action::Undone => "undone",
+            Action::Set => "set",
         }
     }
 }
@@ -164,6 +184,9 @@ pub enum Target {
     Adopted,
     /// Everything the project has learned: every lesson and the adopted harness.
     Learning,
+    /// One of the harness's settings, by its key, as this file holds it (S105): the person's own
+    /// choice in the person's file, a project's tightening of it in the project's.
+    Setting(String),
 }
 
 impl Target {
@@ -173,6 +196,7 @@ impl Target {
             Target::Lesson(id) => format!("lesson/{id}"),
             Target::Adopted => "adopted".to_string(),
             Target::Learning => "learning".to_string(),
+            Target::Setting(key) => format!("setting/{key}"),
         }
     }
 
@@ -182,7 +206,12 @@ impl Target {
             "learning" => Some(Target::Learning),
             other => other
                 .strip_prefix("lesson/")
-                .map(|id| Target::Lesson(id.to_string())),
+                .map(|id| Target::Lesson(id.to_string()))
+                .or_else(|| {
+                    other
+                        .strip_prefix("setting/")
+                        .map(|key| Target::Setting(key.to_string()))
+                }),
         }
     }
 }
@@ -336,6 +365,13 @@ impl LedgerEntry {
                 }
             }
             Action::Undone => "You undid an earlier change.".to_string(),
+            Action::Set => {
+                let Target::Setting(key) = &self.target else {
+                    return "You changed a setting of the harness.".to_string();
+                };
+                let value = |text: &str| serde_json::from_str::<Option<String>>(text).ok()?;
+                crate::settings::change_words(key, value(&self.after).as_deref())
+            }
         }
     }
 }
@@ -421,9 +457,35 @@ fn adopted_state(tx: &Tx<'_>) -> Result<Vec<StandingVersion>> {
     .collect()
 }
 
+/// One of the harness's settings as this file holds it: the value kept, or none.
+fn setting_state(tx: &Tx<'_>, key: &str) -> Result<Option<String>> {
+    Ok(tx
+        .rows(
+            "SELECT value FROM harness_setting WHERE key = ?",
+            &[key.into()],
+        )?
+        .first()
+        .map(|r| r.text(0).map(str::to_string))
+        .transpose()?)
+}
+
+/// Keeps one of the harness's settings in this file, or forgets it when there is no value.
+pub(crate) fn put_setting(tx: &Tx<'_>, key: &str, value: Option<&str>) -> Result<()> {
+    match value {
+        Some(value) => tx.exec(
+            "INSERT INTO harness_setting (key, value) VALUES (?, ?)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            &[key.into(), value.into()],
+        )?,
+        None => tx.exec("DELETE FROM harness_setting WHERE key = ?", &[key.into()])?,
+    };
+    Ok(())
+}
+
 /// The target's state now, as the text a write keeps.
 fn state_text(tx: &Tx<'_>, target: &Target) -> Result<String> {
     match target {
+        Target::Setting(key) => serde_json::to_string(&setting_state(tx, key)?),
         Target::Lesson(id) => serde_json::to_string(&lesson_state(tx, id)?),
         Target::Adopted => serde_json::to_string(&adopted_state(tx)?),
         Target::Learning => serde_json::to_string(&Learned {
@@ -536,7 +598,19 @@ pub(crate) fn write<T>(
     author: Author,
     change: impl FnOnce(&Tx<'_>) -> Result<T>,
 ) -> Result<(T, Option<LedgerEntry>)> {
-    store.db().tx(|tx| {
+    write_in(store.db(), target, action, author, change)
+}
+
+/// [`write`], in whichever file holds the ledger: a project's, or the person's own for the harness's
+/// settings (S105).
+pub(crate) fn write_in<T>(
+    db: Db<'_>,
+    target: &Target,
+    action: Action,
+    author: Author,
+    change: impl FnOnce(&Tx<'_>) -> Result<T>,
+) -> Result<(T, Option<LedgerEntry>)> {
+    db.tx(|tx| {
         let before = state_text(tx, target)?;
         let out = change(tx)?;
         let after = state_text(tx, target)?;
@@ -692,6 +766,13 @@ fn put_back(tx: &Tx<'_>, entry: &LedgerEntry) -> Result<()> {
             let after: Learned = serde_json::from_str(&entry.after).map_err(unreadable)?;
             put_learned_back(tx, &before, &after)
         }
+        // A project's own value of a setting is put back as it was: a value it held is never
+        // looser than the person's was then, and a run takes the tighter of the two whatever
+        // the person has chosen since ([`crate::HarnessSettings::tightened_by`]).
+        Target::Setting(key) => {
+            let before: Option<String> = serde_json::from_str(&entry.before).map_err(unreadable)?;
+            put_setting(tx, key, before.as_deref())
+        }
     }
 }
 
@@ -741,6 +822,17 @@ impl<'t, 'c> Now<'t, 'c> {
                 && (before.adopted == after.adopted || now.adopted == after.adopted),
         )
     }
+}
+
+/// Every write to one of the harness's settings in this file's ledger, the newest first (S105).
+pub(crate) fn setting_entries(db: Db<'_>) -> Result<Vec<LedgerEntry>> {
+    db.rows(
+        &format!("SELECT {ENTRY_COLS} FROM ledger WHERE target LIKE 'setting/%' ORDER BY seq DESC"),
+        &[],
+    )?
+    .iter()
+    .map(entry_from)
+    .collect()
 }
 
 /// A project's ledger, over its own store.

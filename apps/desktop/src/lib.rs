@@ -1245,6 +1245,30 @@ async fn undo_remembered(
     commands::undo_remembered(&core, id).await
 }
 
+/// The harness's settings (S105): the person's own, for Settings › Harness, or one project's, each
+/// gate with its default and the value in force.
+#[tauri::command]
+#[specta::specta]
+async fn harness_settings(
+    project: Option<String>,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::HarnessSettingsView, Failure> {
+    commands::harness_settings(&core, project).await
+}
+
+/// Sets one of the harness's settings (S105): the person's own, or a project's own value of it, which
+/// may only tighten the person's; no value puts the default back, or clears the project's own.
+#[tauri::command]
+#[specta::specta]
+async fn set_harness_setting(
+    project: Option<String>,
+    key: String,
+    value: Option<String>,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::HarnessSettingsView, Failure> {
+    commands::set_harness_setting(&core, project, key, value).await
+}
+
 /// Start fresh: archives every lesson of a project and sets its adopted harness aside, in one write
 /// that can be undone (S103), and lists Memory again.
 #[tauri::command]
@@ -1829,6 +1853,8 @@ pub fn ipc() -> Builder<tauri::Wry> {
             forget_preference,
             keep_learning,
             undo_remembered,
+            harness_settings,
+            set_harness_setting,
             list_hosts,
             models_offered,
             download_model,

@@ -126,10 +126,17 @@ fn matches(pattern: &str, path: &str) -> bool {
 /// A pass's own budget: the run's budget times [`BUDGET_TIMES`]. It is the caller's to set, so nothing
 /// an editor proposes can raise it.
 pub fn pass_budget(run: Budget) -> Budget {
+    pass_budget_times(run, BUDGET_TIMES)
+}
+
+/// A pass's own budget at the multiple the harness's settings give (S105): the run's budget that
+/// many times, never under once.
+pub fn pass_budget_times(run: Budget, times: u32) -> Budget {
+    let times = times.max(1);
     Budget {
-        calls: run.calls.saturating_mul(BUDGET_TIMES),
-        tokens: run.tokens.saturating_mul(u64::from(BUDGET_TIMES)),
-        millis: run.millis.saturating_mul(u64::from(BUDGET_TIMES)),
+        calls: run.calls.saturating_mul(times),
+        tokens: run.tokens.saturating_mul(u64::from(times)),
+        millis: run.millis.saturating_mul(u64::from(times)),
     }
 }
 
