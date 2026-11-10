@@ -1284,13 +1284,28 @@ async fn ask(
     on_frame: Channel<TurnFrame>,
     core: tauri::State<'_, core::Core>,
     asks: tauri::State<'_, Arc<asking::Asks>>,
+    reviews: tauri::State<'_, Arc<asking::Reviews>>,
 ) -> Result<AskResult, Failure> {
+    // A new question stops the review of an earlier answer (S099).
+    reviews.stop();
     let cancel = asks.start(&project);
     let answer = asking::ask(&core, project.clone(), question, after, cancel, move |f| {
         let _ = on_frame.send(f);
     })
     .await;
     asks.end(&project);
+    // A delivered answer's run is reviewed in the background, once this command has handed the answer
+    // to the window; the review asks nothing while lesson writing is off.
+    if let Ok(AskResult {
+        answer: Some(shown),
+        ..
+    }) = &answer
+    {
+        let (core, run, cancel) = (core.inner().clone(), shown.run.clone(), reviews.switch());
+        tauri::async_runtime::spawn(async move {
+            let _ = asking::review(&core, project, run, cancel).await;
+        });
+    }
     answer
 }
 
@@ -1620,6 +1635,7 @@ pub fn run() {
         .manage(drops.clone())
         .manage(unsaved.clone())
         .manage(Arc::new(asking::Asks::default()))
+        .manage(Arc::new(asking::Reviews::default()))
         .manage(editor.clone())
         .invoke_handler(ipc.invoke_handler())
         .setup(move |app| {

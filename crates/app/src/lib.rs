@@ -742,8 +742,8 @@ pub struct Mapped {
 }
 
 /// The levers a question is asked with (S097): each part of the harness a paired eval can switch off to
-/// measure what it adds, as `harness eval --arm-b` names them. Every one is on by default, and routing
-/// is shadowed, as the person's questions run; the window never changes them.
+/// measure what it adds, as `harness eval --arm-b` names them. Every one is on by default but lesson
+/// writing (S099), and routing is shadowed, as the person's questions run; the window never changes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Levers {
     /// The case index, the project's and each drawn on project's, orients the run (its orientation).
@@ -767,6 +767,9 @@ pub struct Levers {
     pub read_whole: bool,
     /// System One checks each fact before the checker role judges it (S038).
     pub pre_check: bool,
+    /// After a delivery, a review may write one lesson (S099). The one lever that is off by default:
+    /// lesson writing stays off until it is measured to help.
+    pub lessons: bool,
 }
 
 impl Default for Levers {
@@ -781,6 +784,7 @@ impl Default for Levers {
             rerank: true,
             read_whole: true,
             pre_check: true,
+            lessons: false,
         }
     }
 }
@@ -1102,6 +1106,19 @@ impl App {
     /// Whether questions follow up what was found missing.
     pub fn follows_up(&self) -> bool {
         self.levers().follow_up
+    }
+
+    /// Turns lesson writing on or off for this app's questions (S099). It is off until switched on: the
+    /// review after a delivery ([`App::review`]) asks nothing and writes nothing while it is off.
+    pub fn set_lessons(&self, on: bool) {
+        let mut levers = self.levers();
+        levers.lessons = on;
+        self.set_levers(levers);
+    }
+
+    /// Whether the review after a delivery may write a lesson.
+    pub fn lessons_on(&self) -> bool {
+        self.levers().lessons
     }
 
     /// Sets the levers this app's questions are asked with (S097): a paired eval sets each arm's before
@@ -1686,6 +1703,9 @@ pub use cc_egress::tailnet::Library as TailnetLibrary;
 pub use tailnet::TailnetReport;
 mod sources;
 pub use sources::{Source, draw_on_in, draw_on_warning_in, mapped_on, private_warning, sources_of};
+mod review;
+pub use cc_learning::{Confidence, Lesson};
+pub use review::Reviewed;
 mod support;
 mod system_one;
 pub use support::{FACT_QUESTION, FOUND_BY_CHECK, NOT_STATED_BELOW, SupportReport};

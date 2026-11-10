@@ -65,6 +65,13 @@ impl Cancel {
         self.0.flag.load(Ordering::SeqCst)
     }
 
+    /// Runs `fut` until it is done or this is cancelled, whichever comes first; none when cancelled.
+    /// For work beside a run that the same switch stops, as the review after an answer is (S099).
+    pub async fn until<F: Future>(&self, fut: F) -> Option<F::Output> {
+        let fut = std::pin::pin!(fut);
+        UntilCancelled { fut, cancel: self }.await
+    }
+
     fn wake_on_cancel(&self, waker: &Waker) {
         if let Ok(mut w) = self.0.waiting.lock()
             && !w.iter().any(|x| x.will_wake(waker))

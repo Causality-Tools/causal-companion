@@ -192,8 +192,8 @@ Results from `qwen3.8:27b` on a network GPU machine:
 - **The levers arm B can switch**, each on by default: `orientation`, `summaries`, `meaning` (search by meaning
   beside words), `follow-up`, `after-parts` (the investigation after a reading in parts), `route` (`off` or
   `shadow`), and System One's `rerank`, `read-whole` and `pre-check`, as in `--arm-b orientation=off,rerank=off`.
-  Each answer says what was switched off for it. A lever not built yet (chapters, lessons, seed skills, native
-  tool calls) is refused, saying what it waits on.
+  Each answer says what was switched off for it. A lever not built yet (chapters, seed skills, native tool
+  calls) is refused, saying what it waits on.
 - **One pass against two:** a project's documents are read into its graph in one combined pass, or, switched
   with `harness project passes <project> two`, in two: each part of 12,000 characters, sharing about 800 with
   the one before, is asked for its things and then for the links between them. An eval asks a project as it is
@@ -205,6 +205,12 @@ Results from `qwen3.8:27b` on a network GPU machine:
   expired cache, another host or model) is asked again, and the eval says when the reading it put back is a
   new one. After an eval stopped part way, documents may still be read the other way: an eval refuses the
   project until `harness map` has read it as set.
+- **Lessons are a lever too, the one that is off by default**, until an eval shows they help. With
+  `--lessons on` (`harness ask` and `harness eval`), or `--arm-b lessons=on` to pair them, each delivered answer's
+  run is reviewed once the answer is said: one call that may write one lesson for the project, in the form
+  `cue · lesson · evidence · confidence`, or none, the default. A lesson that cites no step of the run, a step it
+  did not take, or a name or number no cited step shows is refused, and what the review came to is said and kept
+  as a step of the run. A kept lesson reaches no prompt yet, so it does not change an answer.
 
 ## Scratch data folders, for development
 

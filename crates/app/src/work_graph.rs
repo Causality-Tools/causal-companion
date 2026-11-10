@@ -15,6 +15,9 @@
 //! arguments on its step with `USED` to what it showed, whether System One's reading of the task set
 //! its kind, and on the outcome the kind of task given, the claims the verifier dropped and the names
 //! no cited source mentions. [`harness_rows`] reads them back.
+//!
+//! The review after a delivery reads a run's own rows the same way ([`review_trail`], S099), and what it
+//! came to is kept as a step after the run's outcome ([`reviewed`]): a step of the review, never of a run.
 
 use cc_approvals::{Approval, ApprovalClass};
 use cc_codex::{DroppedClaim, HarnessRows, ReadBehind};
@@ -463,6 +466,8 @@ pub(crate) fn harness_rows(store: &ProjectStore) -> cc_graph::Result<HarnessRows
     let mut open: BTreeMap<&str, Vec<&WorkNode>> = BTreeMap::new();
     for n in &nodes {
         match n.kind {
+            // A review's step comes after its run's outcome and is no step of a run (S099).
+            WorkKind::Step if is_review(n) => {}
             WorkKind::Step => open.entry(&n.run).or_default().push(n),
             WorkKind::Decision => *rows.routed.entry(chooser_words(n)).or_default() += 1,
             WorkKind::Outcome => {
@@ -579,6 +584,127 @@ fn ended(rows: &mut HarnessRows, outcome: &WorkNode) {
             why: d["why"].as_str().unwrap_or(NOT_BACKED).to_string(),
         });
     }
+}
+
+/// The operation a review's step is kept under (S099). The core has no such operation: a run ends at
+/// its outcome, and the review comes after.
+pub(crate) const REVIEW_OPERATION: &str = "review";
+
+fn is_review(n: &WorkNode) -> bool {
+    n.kind == WorkKind::Step && n.props["operation"] == REVIEW_OPERATION
+}
+
+/// A delivered run as its review reads it (S099), from the run's own rows: each step by its row's id,
+/// what it was and why, and for a lookup its tool, its arguments, how many things it showed (`USED`)
+/// and how many of those a claim that stood cites, which the run's last check records as what it
+/// `USED`. None when the run kept no steps or did not end in a delivery. Runs recorded under one id
+/// are told apart by their outcomes, and the last is read.
+pub(crate) fn review_trail(
+    store: &ProjectStore,
+    run: &str,
+    question: &str,
+) -> cc_graph::Result<Option<cc_learning::Trail>> {
+    let w = WorkGraph::new(store)?;
+    let nodes = w.of_run(run)?;
+    let mut steps: Vec<&WorkNode> = Vec::new();
+    let mut ended: Option<(Vec<&WorkNode>, &WorkNode)> = None;
+    for n in &nodes {
+        match n.kind {
+            WorkKind::Step if !is_review(n) => steps.push(n),
+            WorkKind::Outcome => ended = Some((std::mem::take(&mut steps), n)),
+            _ => {}
+        }
+    }
+    let Some((steps, outcome)) = ended else {
+        return Ok(None);
+    };
+    if steps.is_empty() || outcome.props["ending"] != key_of(&cc_core::Ending::Delivered).as_str() {
+        return Ok(None);
+    }
+    let mut used: BTreeMap<WorkId, BTreeSet<WorkTarget>> = BTreeMap::new();
+    for s in &steps {
+        let showed = w
+            .edges_from(s.id)?
+            .into_iter()
+            .filter(|e| e.link == WorkLink::Used)
+            .map(|e| e.to)
+            .collect();
+        used.insert(s.id, showed);
+    }
+    let none = BTreeSet::new();
+    let cited = steps
+        .iter()
+        .rev()
+        .find(|s| s.props["operation"] == "verify")
+        .and_then(|s| used.get(&s.id))
+        .unwrap_or(&none);
+    let steps = steps
+        .iter()
+        .map(|s| {
+            let showed = used.get(&s.id).unwrap_or(&none);
+            cc_learning::Step {
+                id: s.id.to_string(),
+                words: s.words.clone(),
+                why: s.reason.as_str().to_string(),
+                lookup: s.props["tool"].as_str().map(|tool| cc_learning::Lookup {
+                    tool: tool.to_string(),
+                    args: s.props["args"].to_string(),
+                    ran: s.props["ran"] == true,
+                    showed: showed.len(),
+                    cited: showed.intersection(cited).count(),
+                }),
+            }
+        })
+        .collect();
+    Ok(Some(cc_learning::Trail {
+        run: run.to_string(),
+        question: question.to_string(),
+        went: went_words(outcome),
+        steps,
+    }))
+}
+
+/// How a delivered run went, for its review: whether its check passed, and its claims by count. No
+/// claim's words are in it.
+fn went_words(outcome: &WorkNode) -> String {
+    let n = |key: &str| outcome.props[key].as_u64().unwrap_or(0);
+    let claims = |n: u64| match n {
+        1 => "1 claim".to_string(),
+        n => format!("{n} claims"),
+    };
+    let mut words = if outcome.props["verified"] == true {
+        format!(
+            "delivered and verified, {} standing",
+            claims(n("supported"))
+        )
+    } else {
+        format!(
+            "delivered but not verified, {} standing and {} citing nothing the run was shown",
+            claims(n("supported")),
+            n("unsupported")
+        )
+    };
+    if n("dropped") > 0 {
+        words.push_str(&format!("; the check dropped {}", claims(n("dropped"))));
+    }
+    words
+}
+
+/// What a run's review came to (S099), kept as a step led to by the run's outcome: its words say what
+/// it came to, and its particulars carry the model asked, what the call cost and, for a refusal, why.
+pub(crate) fn reviewed(
+    store: &ProjectStore,
+    run: &str,
+    words: &str,
+    props: &Value,
+) -> cc_graph::Result<WorkId> {
+    let w = WorkGraph::new(store)?;
+    let reason = Reason::or_none("the answer was delivered and lesson writing is on");
+    let id = w.add(run, WorkKind::Step, words, &reason, props)?;
+    if let Some(outcome) = w.latest(run, WorkKind::Outcome)? {
+        w.link(outcome.id, WorkLink::LedTo, &WorkTarget::Work(id), &reason)?;
+    }
+    Ok(id)
 }
 
 /// What read the task or chose how a run worked, in a sentence the page counts by: System One's

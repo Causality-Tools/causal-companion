@@ -1572,8 +1572,9 @@ pub fn compare(a: &[Measures], b: &[Measures], floor: Option<&Measures>) -> Vec<
 
 /// The levers an arm of a paired eval can set (S093, S097), as `lever=value`: each lever's name, the values
 /// it takes, and what it switches. Each is on by default (routing shadowed), as the person's questions run,
-/// and a project is read as it is set unless `passes` names a way (S046).
-pub const LEVERS: [(&str, &str, &str); 10] = [
+/// but lessons, which are off until measured to help (S099); a project is read as it is set unless
+/// `passes` names a way (S046).
+pub const LEVERS: [(&str, &str, &str); 11] = [
     ("orientation", "on|off", "the case index orients the run"),
     (
         "summaries",
@@ -1612,17 +1613,18 @@ pub const LEVERS: [(&str, &str, &str); 10] = [
         "one|two",
         "the project's documents read into the graph in one combined pass, or in two (the things, then the links between them), whatever the project is set to",
     ),
+    (
+        "lessons",
+        "on|off",
+        "a review after each delivered run, which may write one lesson",
+    ),
 ];
 
 /// The levers the backlog names that cannot be switched yet, each with what it waits on (S097).
-pub const LEVERS_WAITING: [(&str, &str); 4] = [
+pub const LEVERS_WAITING: [(&str, &str); 3] = [
     (
         "chapters",
         "chapters and digests are not built yet (S052, in the Codex's epic)",
-    ),
-    (
-        "lessons",
-        "lessons are not built yet (E15, learning from runs)",
     ),
     (
         "seed-skills",
@@ -1743,10 +1745,13 @@ pub struct Arm {
     /// joined did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passes: Option<Passes>,
+    /// A review after each delivered run may write one lesson (S099): off by default.
+    #[serde(default)]
+    pub lessons: bool,
 }
 
 impl Default for Arm {
-    /// The harness as the person's questions run: every lever on, routing shadowed.
+    /// The harness as the person's questions run: every lever on but lessons, routing shadowed.
     fn default() -> Self {
         Arm {
             follow_up: true,
@@ -1759,6 +1764,7 @@ impl Default for Arm {
             read_whole: true,
             pre_check: true,
             passes: None,
+            lessons: false,
         }
     }
 }
@@ -1782,6 +1788,7 @@ impl Arm {
                 "pre-check" => arm.pre_check = on,
                 "passes" if lever.value == "two" => arm.passes = Some(Passes::Two),
                 "passes" => arm.passes = Some(Passes::One),
+                "lessons" => arm.lessons = on,
                 // `parse_levers` gives no other.
                 _ => {}
             }
@@ -1790,7 +1797,7 @@ impl Arm {
     }
 
     /// Each lever's name and value, in [`LEVERS`]' order.
-    fn values(&self) -> [(&'static str, &'static str); 10] {
+    fn values(&self) -> [(&'static str, &'static str); 11] {
         let on = |b: bool| if b { "on" } else { "off" };
         [
             ("orientation", on(self.orientation)),
@@ -1816,6 +1823,7 @@ impl Arm {
                     Some(Passes::Two) => "two",
                 },
             ),
+            ("lessons", on(self.lessons)),
         ]
     }
 
@@ -1875,6 +1883,7 @@ impl Arm {
             rerank: self.rerank,
             read_whole: self.read_whole,
             pre_check: self.pre_check,
+            lessons: self.lessons,
         }
     }
 }
@@ -3234,9 +3243,28 @@ mod tests {
                 rerank: false,
                 read_whole: false,
                 pre_check: false,
+                lessons: false,
             }
         );
         assert_eq!(a.levers(), cc_app::Levers::default());
+        // S099: lessons are a lever too, the one that is off until arm B, or --lessons, switches it on.
+        assert!(!a.lessons && !a.levers().lessons);
+        let learning = a.with(&parse_levers("lessons=on").expect("levers"));
+        assert!(learning.lessons && learning.levers().lessons);
+        assert_eq!(learning.words(), "follow-up on, lessons on");
+        assert_eq!(
+            learning.with(&parse_levers("lessons=off").expect("levers")),
+            a
+        );
+        assert_eq!(
+            parse_levers("lessons=maybe"),
+            Err("lessons is on or off, not `maybe`".into())
+        );
+        // An arm kept before lessons were a lever reads them off.
+        let kept = serde_json::to_value(a).expect("json");
+        let mut before = kept.clone();
+        before.as_object_mut().expect("object").remove("lessons");
+        assert_eq!(serde_json::from_value::<Arm>(before).expect("arm"), a);
         assert_eq!(a.with(&parse_levers("route=shadow").expect("levers")), a);
         // S046: an arm reads a project as it is set unless its `passes` lever names a way; that acts when
         // the project is mapped, and is no lever of a question's.
@@ -3292,7 +3320,7 @@ mod tests {
         );
         assert_eq!(
             parse_levers("depth=off"),
-            Err("no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, route, rerank, read-whole, pre-check, passes".into())
+            Err("no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, route, rerank, read-whole, pre-check, passes, lessons".into())
         );
         assert_eq!(
             parse_levers("follow-up=sideways"),
@@ -3303,10 +3331,6 @@ mod tests {
             Err("route is off or shadow, not `on`".into())
         );
         assert_eq!(parse_levers("route=act"), Err(ROUTE_ACT_WAITS.into()));
-        assert_eq!(
-            parse_levers("lessons=off"),
-            Err("lessons cannot be switched yet: lessons are not built yet (E15, learning from runs)".into())
-        );
         for (name, waits) in LEVERS_WAITING {
             assert_eq!(
                 parse_levers(&format!("follow-up=off,{name}=on")),
@@ -3316,7 +3340,7 @@ mod tests {
         // There is no targeted-reading mode to switch, so it is no lever, waiting or built.
         assert_eq!(
             parse_levers("targeted-reading=on"),
-            Err("no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, route, rerank, read-whole, pre-check, passes".into())
+            Err("no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, route, rerank, read-whole, pre-check, passes, lessons".into())
         );
         assert_eq!(
             parse_levers("follow-up"),

@@ -352,3 +352,110 @@ async fn an_untrusted_host_is_refused_for_a_private_project_in_words_that_say_wh
     .expect("asked");
     assert_eq!(asked.ending, Ending::Delivered);
 }
+
+fn chats(stub: &StubServer) -> usize {
+    stub.requests()
+        .iter()
+        .filter(|r| r.path == "/api/chat")
+        .count()
+}
+
+/// S099: an answer's run is reviewed after the answer is handed over, in the background. Lesson writing
+/// is off in the app until it is measured to help, and off the review asks no model. On, the review
+/// runs on the asker's thread after the question's own work, and a new question stops it at once: the
+/// new question is answered without waiting for the review's model.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_follows_the_answer_asks_nothing_while_off_and_a_new_question_stops_it() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("ask-review").expect("temp");
+    let core = core(&t);
+    let (project, _) = mapped_with_a_model(&core, &stub).await;
+    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let asked = ask(
+        &core,
+        project.clone(),
+        "What led to the delay, and who decided it?".into(),
+        None,
+        Cancel::new(),
+        |_| {},
+    )
+    .await
+    .expect("asked");
+    let run = asked.answer.expect("an answer").run;
+
+    // Off, as the app ships: nothing is asked, whatever a model would say.
+    let reviews = Reviews::default();
+    let before = chats(&stub);
+    let reviewed = review(&core, project.clone(), run.clone(), reviews.switch())
+        .await
+        .expect("reviewed");
+    assert_eq!(reviewed, cc_app::Reviewed::Off);
+    assert_eq!(chats(&stub), before, "no model was asked");
+
+    // On, on the asker's own app, where the person's questions run: a review whose model has fallen
+    // silent, and a new question. The review is stopped, and the question answered at once.
+    core.ask_call(|app, _| {
+        app.set_lessons(true);
+        Ok(())
+    })
+    .await
+    .expect("switched on");
+    stub.script_chat(ChatScript::answer(r#"{"entry":"none"}"#).hanging_after(0));
+    let reviewing = {
+        let (core, project, cancel) = (core.clone(), project.clone(), reviews.switch());
+        tokio::spawn(async move { review(&core, project, run, cancel).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(
+        !reviewing.is_finished(),
+        "the review is waiting on its model"
+    );
+    assert_eq!(chats(&stub), before + 1, "the review asked its model");
+    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    reviews.stop();
+    let again = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        ask(
+            &core,
+            project.clone(),
+            "And who set the opening date?".into(),
+            None,
+            Cancel::new(),
+            |_| {},
+        ),
+    )
+    .await
+    .expect("answered, not held behind the review")
+    .expect("asked");
+    assert_eq!(again.ending, Ending::Delivered);
+    assert_eq!(
+        reviewing.await.expect("joined").expect("reviewed"),
+        cc_app::Reviewed::Stopped
+    );
+
+    // The new answer's own review runs under a new switch, to its end: one call, and none kept.
+    let before = chats(&stub);
+    stub.script_chat(ChatScript::answer(r#"{"entry":"none"}"#));
+    let reviewed = review(
+        &core,
+        project.clone(),
+        again.answer.expect("an answer").run,
+        reviews.switch(),
+    )
+    .await
+    .expect("reviewed");
+    assert_eq!(reviewed, cc_app::Reviewed::None);
+    assert_eq!(chats(&stub), before + 1, "one call");
+    assert!(!reviews.switch().is_cancelled());
+    // A run with no kept answer has nothing to review.
+    assert_eq!(
+        review(&core, project, "ask-0".into(), reviews.switch())
+            .await
+            .expect("reviewed"),
+        cc_app::Reviewed::None
+    );
+}

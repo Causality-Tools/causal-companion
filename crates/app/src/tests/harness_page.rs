@@ -11,19 +11,19 @@ const EXTRACTED: &str = r#"{"entities":[
   {"type":"EVENT","name":"Exhibition opening","quote":"The exhibition opens to the public on Saturday 14 March 2026."}],
  "relations":[
   {"from":"Helen Okafor","type":"DECIDED","to":"Exhibition opening","reason":"She holds the authority to set the opening date.","quote":"holds delegated authority to set and change the opening date"}]}"#;
-const PLAN: &str = r#"{"approach":"Find who decided the opening date.","look_for":["the decision"],"tools":["resolve","neighbourhood"]}"#;
-const ROUND_1: &str = r#"{"step":"call_tools","calls":[{"name":"resolve","args":{"name":"Helen Okafor"},"why":"find her"},{"name":"resolve","args":{"name":"Tomas Brandt"},"why":"find him"}]}"#;
-const ROUND_2: &str = r#"{"step":"call_tools","calls":[{"name":"neighbourhood","args":{"node":"N1"},"why":"what she decided"}]}"#;
+pub(super) const PLAN: &str = r#"{"approach":"Find who decided the opening date.","look_for":["the decision"],"tools":["resolve","neighbourhood"]}"#;
+pub(super) const ROUND_1: &str = r#"{"step":"call_tools","calls":[{"name":"resolve","args":{"name":"Helen Okafor"},"why":"find her"},{"name":"resolve","args":{"name":"Tomas Brandt"},"why":"find him"}]}"#;
+pub(super) const ROUND_2: &str = r#"{"step":"call_tools","calls":[{"name":"neighbourhood","args":{"node":"N1"},"why":"what she decided"}]}"#;
 /// Two claims backed by the link the second lookup showed, the first naming someone its source does
 /// not, and one citing a quote the run never saw.
-const ANSWER: &str = r#"{"step":"final_answer","claims":[
+pub(super) const ANSWER: &str = r#"{"step":"final_answer","claims":[
   {"text":"Helen Okafor decided the opening date.","cites":["E1","E1"]},
   {"text":"The opening date was hers to set.","cites":["E1"]},
   {"text":"The lens was damaged.","cites":["ev_999"]}],"caveats":[]}"#;
 
 /// The demo project mapped and extracted on a stub host: its first document gives a person, an event
 /// and the decision between them.
-async fn demo(t: &TempDir) -> (StubServer, App, ProjectEntry, Routes) {
+pub(super) async fn demo(t: &TempDir) -> (StubServer, App, ProjectEntry, Routes) {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
     script_probe(&stub);
     let app = App::open(

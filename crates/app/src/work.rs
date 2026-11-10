@@ -58,7 +58,7 @@ pub(crate) fn address_of(base_url: &str) -> String {
 }
 
 impl Routed {
-    fn num_ctx(&self) -> u32 {
+    pub(crate) fn num_ctx(&self) -> u32 {
         self.abilities
             .as_ref()
             .map_or(cc_models::MIN_READING_CONTEXT, |a| a.context_length)

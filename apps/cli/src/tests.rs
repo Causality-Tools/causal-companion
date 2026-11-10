@@ -2957,6 +2957,244 @@ fn a_project_read_in_two_passes_is_asked_as_it_is_read_and_paired_with_one_pass(
     read_as_set(&stub, &kc, &t);
 }
 
+/// How many calls so far asked the reviewer (S099).
+fn reviews(stub: &StubServer) -> usize {
+    stub.requests()
+        .iter()
+        .filter(|r| {
+            r.path == "/api/chat"
+                && r.json()["messages"][0]["content"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("You review one answered question"))
+        })
+        .count()
+}
+
+const LESSON_CUE: &str = "a question about who decided something";
+const LESSON_RULE: &str =
+    "look the person up in the map before reading, because the link carries the decision";
+
+/// S099: `harness ask` reviews a delivered run only with `--lessons on`, after the answer is said, and
+/// says what the review came to: a lesson kept in `cue · lesson · evidence · confidence` form, none, or a
+/// lesson refused with why. Without the option no review is asked.
+#[test]
+fn ask_reviews_the_run_only_with_lessons_on_and_says_what_the_review_came_to() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("ask-lessons");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
+
+    // A later question's run: the same answer's claims are split from the saved reply, so that call is
+    // not asked again.
+    let script_again = || {
+        for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER] {
+            stub.script_chat(ChatScript::answer(reply));
+        }
+    };
+
+    // On: the run, then its review, which cites the run's first step.
+    script_eval_run(&stub);
+    stub.script_chat(ChatScript::answer(
+        &serde_json::json!({"entry": "lesson", "cue": LESSON_CUE, "lesson": LESSON_RULE,
+            "evidence": ["w1"], "confidence": "medium"})
+        .to_string(),
+    ));
+    let r = harness(
+        &[
+            "ask",
+            "Demo",
+            "Who set the opening date?",
+            "--lessons",
+            "on",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    assert_eq!(reviews(&stub), 1);
+    let kept = r
+        .out
+        .lines()
+        .find(|l| l.starts_with("The review kept a lesson: "))
+        .unwrap_or_else(|| panic!("the review is said:\n{}", r.out));
+    assert!(
+        kept.starts_with(&format!(
+            "The review kept a lesson: {LESSON_CUE} · {LESSON_RULE} · w1 of ask-"
+        )) && kept.ends_with(" · medium"),
+        "{kept}"
+    );
+    let answer_at = r.out.find("Helen Okafor decided the opening date.");
+    assert!(
+        answer_at.is_some() && answer_at < r.out.find("The review kept a lesson: "),
+        "the answer is said before its review:\n{}",
+        r.out
+    );
+
+    // Off, the default: the same kind of run, and no review is asked or said.
+    script_again();
+    let r = harness(
+        &["ask", "Demo", "Who decided when it would open?"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    assert_eq!(reviews(&stub), 1, "no review without --lessons on");
+    assert!(!r.out.contains("review"), "{}", r.out);
+
+    // On again, for scripts: the review answers none, the default, and its line says so. The reviewer
+    // was shown the lesson already kept.
+    script_again();
+    stub.script_chat(ChatScript::answer(r#"{"entry":"none"}"#));
+    let r = harness(
+        &[
+            "ask",
+            "Demo",
+            "And who could change the opening date?",
+            "--lessons",
+            "on",
+            "--json",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    assert_eq!(reviews(&stub), 2);
+    let lines = json_lines(&r.out);
+    let said: Vec<&serde_json::Value> = lines.iter().filter(|l| l["kind"] == "reviewed").collect();
+    assert_eq!(said.len(), 1, "{}", r.out);
+    assert_eq!(said[0]["words"], "The review kept no lesson.");
+    let asked = stub.requests().last().expect("the review's call").json();
+    assert!(
+        asked["messages"][1]["content"]
+            .as_str()
+            .expect("prompt")
+            .contains(&format!("- When {LESSON_CUE}: {LESSON_RULE}\n")),
+        "{asked}"
+    );
+
+    // A lesson citing a step the run did not take is refused, and the answer stands.
+    script_again();
+    stub.script_chat(ChatScript::answer(
+        &serde_json::json!({"entry": "lesson", "cue": LESSON_CUE,
+            "lesson": "plan the lookups before reading, because it saves a round",
+            "evidence": ["w1"], "confidence": "low"})
+        .to_string(),
+    ));
+    let r = harness(
+        &[
+            "ask",
+            "Demo",
+            "Whose was the opening date to set?",
+            "--lessons",
+            "on",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    assert!(
+        r.out.contains(
+            "The review's lesson was refused: it cites w1, which this run did not take.\n"
+        ),
+        "{}",
+        r.out
+    );
+    assert_eq!(
+        harness(&["ask", "Demo", "x", "--lessons", "maybe"], &kc, Some(&t)).code,
+        EXIT_USAGE
+    );
+}
+
+/// S099: lessons pair as any lever does, off on arm A unless `--lessons on` sets them: with
+/// `--arm-b lessons=on` only arm B's delivered run is reviewed.
+#[test]
+fn eval_pairs_lessons_on_against_off_and_reviews_only_the_arm_with_them_on() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("eval-lessons");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
+    let keys = t.0.join("keys");
+    std::fs::create_dir_all(&keys).expect("keys");
+    let key = keys.join("opening.key.md");
+    std::fs::write(&key, EVAL_KEY).expect("key");
+    let key = key.display().to_string();
+    // Arm A's run, then arm B's and its review.
+    script_eval_run(&stub);
+    script_eval_run(&stub);
+    stub.script_chat(ChatScript::answer(r#"{"entry":"none"}"#));
+    let before = stub.requests().len();
+    let r = harness(
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            &key,
+            "--pairs",
+            "1",
+            "--arm-b",
+            "lessons=on",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    assert!(
+        r.out.contains(
+            "Paired runs: arm A (follow-up on) against arm B (follow-up on, lessons on), 1 run a task on each, asked in turn.\n"
+        ),
+        "{}",
+        r.out
+    );
+    assert_eq!(reviews(&stub), 1, "arm B's run alone is reviewed");
+    assert_eq!(
+        r.out.matches("The review kept no lesson.").count(),
+        1,
+        "{}",
+        r.out
+    );
+    // The review is the last call: it came after arm B's run, the second.
+    let chats: Vec<bool> = stub.requests()[before..]
+        .iter()
+        .filter(|r| r.path == "/api/chat")
+        .map(|r| {
+            r.json()["messages"][0]["content"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("You review one answered question"))
+        })
+        .collect();
+    assert_eq!(
+        chats.iter().rposition(|review| *review),
+        Some(chats.len() - 1)
+    );
+
+    // `--lessons on` sets arm A's lever: arm B then sets nothing apart from it.
+    let r = harness(
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            &key,
+            "--lessons",
+            "on",
+            "--pairs",
+            "1",
+            "--arm-b",
+            "lessons=on",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED, "{}", r.out);
+    assert!(
+        r.err.starts_with(
+            "Arm B sets nothing apart from arm A (follow-up on, lessons on), so there is nothing to pair.\n"
+        ),
+        "{}",
+        r.err
+    );
+    assert_eq!(reviews(&stub), 1, "nothing more was asked");
+}
+
 /// S093: arm B must set something apart from arm A; a lever not known, paired runs without arm B, and noise
 /// runs with a count of their own are refused before anything is asked.
 #[test]
@@ -2987,12 +3225,10 @@ fn paired_runs_refuse_an_arm_b_that_changes_nothing_or_names_no_lever() {
     for (lever, words) in [
         (
             "depth=off",
-            "no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, route, rerank, read-whole, pre-check, passes",
+            "no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, route, rerank, read-whole, pre-check, passes, lessons",
         ),
-        (
-            "lessons=off",
-            "lessons cannot be switched yet: lessons are not built yet (E15, learning from runs)",
-        ),
+        // S099: lessons are a lever, on or off.
+        ("lessons=maybe", "lessons is on or off, not `maybe`"),
         (
             "seed-skills=off",
             "seed-skills cannot be switched yet: a module's seed skills are not built yet (E16, modules and angles)",
@@ -3003,7 +3239,7 @@ fn paired_runs_refuse_an_arm_b_that_changes_nothing_or_names_no_lever() {
         ),
         (
             "targeted-reading=on",
-            "no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, route, rerank, read-whole, pre-check, passes",
+            "no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, route, rerank, read-whole, pre-check, passes, lessons",
         ),
         (
             "native-tools=on",
@@ -3027,7 +3263,7 @@ fn paired_runs_refuse_an_arm_b_that_changes_nothing_or_names_no_lever() {
     assert_eq!(help.code, EXIT_OK);
     assert!(
         help.out
-            .contains("Chapters, lessons, seed skills and native tool calls are refused"),
+            .contains("Chapters, seed skills and native tool calls are refused"),
         "{}",
         help.out
     );

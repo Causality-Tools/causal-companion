@@ -120,6 +120,11 @@ enum Action {
         /// would come from Private material is blocked. Made with `harness allowlist add`.
         #[arg(long, value_name = "FILE")]
         allowlist: Option<PathBuf>,
+        /// Whether a review after the answer may write one lesson for the project (S099): `off` (the
+        /// default, until lessons are measured to help) or `on`. The lesson cites the run's steps, and
+        /// one citing none, a step not taken, or a name or number no cited step shows is refused.
+        #[arg(long, value_name = "ON|OFF", default_value = "off", value_parser = ["on", "off"])]
+        lessons: String,
     },
     /// Make or show a signed allowlist: the calls a run with nobody present may make, each binding a tool,
     /// the host it reaches and its arguments (S069). Signed with this computer's keychain key, so an edit
@@ -232,6 +237,10 @@ enum Action {
         /// `on` (the default) or `off`, to compare the answers without it.
         #[arg(long, value_name = "ON|OFF", default_value = "on", value_parser = ["on", "off"])]
         follow_up: String,
+        /// Whether each delivered run is reviewed and may write one lesson for the project (S099): `off`
+        /// (the default) or `on`. To pair it, leave it off and give `--arm-b lessons=on`.
+        #[arg(long, value_name = "ON|OFF", default_value = "off", value_parser = ["on", "off"])]
+        lessons: String,
         /// Paired runs (S093): each task asked N times on arm A, as the other options set it, and N times
         /// on arm B, alternately; each arm's mean and spread, and their difference read against the task's
         /// noise floor.
@@ -247,8 +256,9 @@ enum Action {
         /// `--arm-b follow-up=off` or `--arm-b orientation=off,rerank=off` (S097). The levers, each on by
         /// default: orientation, summaries, meaning (search by meaning beside words), follow-up,
         /// after-parts (the investigation after a reading in parts), route (off or shadow), rerank,
-        /// read-whole and pre-check (System One's uses); and passes (one or two), how the project's
-        /// documents are read into its graph: arm A reads it as it is set, and it is read again for arm B.
+        /// read-whole and pre-check (System One's uses); passes (one or two), how the project's
+        /// documents are read into its graph: arm A reads it as it is set, and it is read again for arm B;
+        /// and lessons, off by default.
         #[arg(long, value_name = "LEVER=VALUE,...", requires = "pairs", value_parser = eval::parse_levers)]
         arm_b: Option<eval::Levers>,
         /// The noise floor (S093): each task asked twice on the same harness, and each measure's difference
@@ -453,8 +463,10 @@ or passes=one, arm A's runs are asked first, the project's documents are then re
 read as set again at the end, the setting never changed. Each reading says what it will ask and its progress; a \
 call made before is answered from the saved replies, and one that was not kept (a reply cut at its cap, a cleared \
 or expired cache, another host or model) is asked again, so the eval says when the reading put back is a new one. \
-Chapters, lessons, seed skills \
-and native tool calls are refused, each saying what it waits on.\n\n\
+Another is off by default: \
+lessons (a review after each delivered run, which may write one lesson citing the run's steps; --lessons on sets it \
+for arm A, --arm-b lessons=on pairs it). Chapters, seed skills and native tool calls are refused, each saying what it \
+waits on.\n\n\
 Private keys stay out of repositories (S094). A key marks itself in a line above its first section: 'public: true' \
 for a public sample, with nothing private in it, as samples/demo-folder.key.md is. A key, or a set's key, not marked \
 public is refused when it lies inside a git repository, where it could be committed, before anything is asked; so \
@@ -1546,6 +1558,10 @@ enum Line {
     },
     /// An eval asked with the follow-up off (S035).
     FollowUpOff,
+    /// What the review after an answer came to, with lesson writing on (S099).
+    Reviewed {
+        words: String,
+    },
     /// What a model is, before it is pulled (S015).
     PullOffer {
         model: String,
@@ -2575,6 +2591,7 @@ impl Line {
             Line::FollowUpOff => {
                 "Each run answers without following up what it finds missing (--follow-up off).".into()
             }
+            Line::Reviewed { words } => words.clone(),
             Line::ChatTurn { turn, after } => match after {
                 Some(a) => format!("Kept as turn {turn} of the chat, after turn {a}."),
                 None => format!("Kept as turn {turn} of the chat, the first of its line."),
@@ -4767,6 +4784,7 @@ fn perform(
             chat,
             after,
             allowlist,
+            lessons,
         } => {
             // On an allowlist the run has nobody present: refused before asking unless its signature holds.
             let app = match allowlist {
@@ -4782,6 +4800,8 @@ fn perform(
                 }
                 None => app,
             };
+            // Off unless asked for: the review after the answer writes nothing (S099).
+            app.set_lessons(lessons == "on");
             let p = find(&app, project)?;
             say(Line::Asking {
                 project: p.name.clone(),
@@ -4845,12 +4865,14 @@ fn perform(
             response,
             fresh,
             follow_up,
+            lessons,
             pairs,
             arm_b,
             noise,
         } => {
             let arm = eval::Arm {
                 follow_up: follow_up == "on",
+                lessons: lessons == "on",
                 ..eval::Arm::default()
             };
             let (mode, runs) = match (pairs, arm_b) {
@@ -5114,7 +5136,13 @@ fn ask(
     let (asked, ()) = rt.block_on(futures_util::future::join(asking, printing));
     let (asked, turn) = asked?;
     if let Some(answer) = asked.answer {
+        // The review comes once the answer is said (S099), and never fails the ask. With lesson writing
+        // off it asks nothing, so nothing is kept for it.
+        let to_review = app.lessons_on().then(|| answer.clone());
         say(Line::Answer { answer });
+        if let Some(answer) = to_review {
+            review_said(&rt, app, p, &answer, &routes, &cancel, say);
+        }
     }
     if let Some((turn, after)) = turn {
         say(Line::ChatTurn { turn, after });
@@ -5132,6 +5160,27 @@ fn ask(
         }
         Outcome::OverBudget { .. } | Outcome::Stopped { .. } => EXIT_FAILED,
     })
+}
+
+/// Reviews a delivered answer's run and says what the review came to (S099): a lesson kept, none, a lesson
+/// refused with why, or that the review did not run. A review that fails is said and nothing more: the
+/// answer stands.
+fn review_said(
+    rt: &tokio::runtime::Runtime,
+    app: &App,
+    p: &ProjectEntry,
+    answer: &AnswerReport,
+    routes: &Routes,
+    cancel: &cc_host::Cancel,
+    say: &mut dyn FnMut(Line),
+) {
+    let words = match rt.block_on(app.review(p, answer, routes, cancel)) {
+        Ok(reviewed) => reviewed.words(),
+        Err(e) => Some(format!("The review did not run. {}", e.entry().message)),
+    };
+    if let Some(words) = words {
+        say(Line::Reviewed { words });
+    }
 }
 
 /// What `harness eval` scores: one key over a project, or every key of a set (S092).
@@ -6018,6 +6067,19 @@ fn eval_runs(
             ),
         };
         let seconds = started.elapsed().as_secs();
+        // With lessons on for this arm, a delivered answer's run is reviewed once the answer is in hand
+        // (S099), outside the run's own time and spend; what the review came to is said. A document
+        // task's slots, each an ask of its own, are not reviewed.
+        if levers.lessons
+            && fill.is_none()
+            && let Some(answer) = &asked.answer
+        {
+            review_said(&rt, app, p, answer, &routes, &cancel, &mut |line| {
+                if !json {
+                    say(line);
+                }
+            });
+        }
         let dropped: &[cc_core::Dropped] = match &asked.outcome {
             Outcome::Delivered { dropped, .. } => dropped,
             _ => &[],

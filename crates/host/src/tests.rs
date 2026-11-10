@@ -163,6 +163,25 @@ fn a_scripted_answer_streams_its_steps_and_ends_verified() {
     assert_eq!(replay(&back), Ok(outcome));
 }
 
+/// S099: work beside a run stops on the same switch: a future that would never end gives none once
+/// cancelled, from another thread too, and one that ends first gives what it made.
+#[test]
+fn work_run_until_cancelled_stops_when_cancelled_and_ends_when_done() {
+    let cancel = Cancel::new();
+    assert_eq!(block_on(cancel.until(async { 7 })), Some(7));
+    let remote = cancel.clone();
+    let stopper = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        remote.cancel();
+    });
+    let started = std::time::Instant::now();
+    assert_eq!(block_on(cancel.until(std::future::pending::<u8>())), None);
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    stopper.join().expect("joined");
+    // Cancelled before it starts, nothing is run.
+    assert_eq!(block_on(cancel.until(async { 7 })), None);
+}
+
 #[test]
 fn a_cancelled_run_stops_between_effects_and_says_so() {
     let cancel = Cancel::new();

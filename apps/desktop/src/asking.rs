@@ -1,6 +1,7 @@
 //! Asking a project a question: the run's frames mapped to the window's `TurnFrame`s as they happen, and
-//! its answer to an `AnswerView` with numbered, resolved citations and how it was made. Tauri-free, so
-//! it can move to the shared wiring in Phase 2.
+//! its answer to an `AnswerView` with numbered, resolved citations and how it was made. Once an answer is
+//! in the person's hands its run may be reviewed in the background, and a new question stops that
+//! review (S099). Tauri-free, so it can move to the shared wiring in Phase 2.
 
 use crate::commands::{entry_of, fail};
 use crate::core::Core;
@@ -50,6 +51,29 @@ impl Asks {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Cancel>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+/// The switch the reviews after an answer run under (S099). A new question sets it, stopping any
+/// review still running or waiting its turn, and reviews started after that run under a new one.
+#[derive(Debug, Default)]
+pub struct Reviews(Mutex<Cancel>);
+
+impl Reviews {
+    /// The switch a review started now runs under.
+    pub fn switch(&self) -> Cancel {
+        self.lock().clone()
+    }
+
+    /// Stops every review started so far, as a new question does.
+    pub fn stop(&self) {
+        let mut current = self.lock();
+        current.cancel();
+        *current = Cancel::new();
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Cancel> {
         self.0.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
@@ -288,6 +312,34 @@ pub async fn ask(
             answer,
             turn,
         })
+    })
+    .await
+}
+
+/// Reviews the run of a delivered answer once the person has it (S099): on the asker's thread, after the
+/// question's own work, under `cancel`, which a new question sets. With lesson writing off, as it is
+/// until it is measured to help, nothing is asked. What the review came to is kept as a step of its run
+/// and shown nowhere in the thread.
+pub async fn review(
+    core: &Core,
+    project: String,
+    run: String,
+    cancel: Cancel,
+) -> Result<cc_app::Reviewed, Failure> {
+    core.ask_call(move |app, rt| {
+        if !app.lessons_on() {
+            return Ok(cc_app::Reviewed::Off);
+        }
+        if cancel.is_cancelled() {
+            return Ok(cc_app::Reviewed::Stopped);
+        }
+        let entry = entry_of(app, &project)?;
+        let Some(answer) = app.answer_by_run(&entry, &run).map_err(fail)? else {
+            return Ok(cc_app::Reviewed::None);
+        };
+        let routes = rt.block_on(app.chat_routes(&entry)).map_err(fail)?;
+        rt.block_on(app.review(&entry, &answer, &routes, &cancel))
+            .map_err(fail)
     })
     .await
 }
