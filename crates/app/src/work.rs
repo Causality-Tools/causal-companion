@@ -2886,6 +2886,43 @@ impl Drop for SlotTaken<'_> {
     }
 }
 
+/// A model call on its host, kept in the work graph if it is dropped before it ends: abandoned by the
+/// host, as a sub-run's call still streaming past its share is (S032), or by a cancelled run. Its model
+/// and host go on the step it is for, with one call, its time and its tokens at three characters a token
+/// of what it was asked and what it streamed, as a share is counted: its host never said.
+struct InFlight<'a> {
+    performer: &'a AppPerformer,
+    role: cc_core::Role,
+    model: &'a str,
+    host: &'a str,
+    /// The characters it was asked: system, prompt and schema.
+    asked: usize,
+    streamed: &'a std::sync::atomic::AtomicUsize,
+    started: std::time::Instant,
+    /// It ended, whole or failed: what it cost is kept, or not, where it ended.
+    ended: bool,
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        if self.ended {
+            return;
+        }
+        let chars = self
+            .asked
+            .saturating_add(self.streamed.load(std::sync::atomic::Ordering::Relaxed));
+        let meter = Meter {
+            calls: 1,
+            tokens: u64::try_from(chars.div_ceil(3)).unwrap_or(u64::MAX),
+            millis: u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            cached: 0,
+            cached_tokens: 0,
+        };
+        let p = self.performer;
+        p.with_store(|store, _| p.work.model(store, self.role, self.model, self.host, meter));
+    }
+}
+
 impl AppPerformer {
     /// One model call on one routed host: its reply's text and what it cost.
     async fn call_on(
@@ -3070,7 +3107,26 @@ impl Performer for AppPerformer {
                 }
             };
             let started = std::time::Instant::now();
-            match self.call_on(routed, &call, &mut *tokens).await {
+            // A call the host abandons while it streams, a sub-run's past its share (S032), still goes on
+            // its step in the work graph.
+            let streamed = std::sync::atomic::AtomicUsize::new(0);
+            let mut in_flight = InFlight {
+                performer: self,
+                role: call.role,
+                model: &routed.model,
+                host: &routed.host,
+                asked: size,
+                streamed: &streamed,
+                started,
+                ended: false,
+            };
+            let mut counted = |t: &str| {
+                streamed.fetch_add(t.chars().count(), std::sync::atomic::Ordering::Relaxed);
+                tokens(t);
+            };
+            let asked = self.call_on(routed, &call, &mut counted).await;
+            in_flight.ended = true;
+            match asked {
                 Ok((text, meter)) => {
                     // The model, host and meter go on the step the call is for (S029).
                     let mut spent = meter;

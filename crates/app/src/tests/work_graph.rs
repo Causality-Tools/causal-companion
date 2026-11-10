@@ -876,3 +876,134 @@ async fn an_ask_keeps_its_steps_and_outcome_in_the_work_graph() {
         "led to by the run's last step"
     );
 }
+
+/// S032: a reading in two parts, run through the app's own performer on a pool of two hosts, sends one
+/// reader to each host, each call carrying its share of the budget; a reader still streaming past its
+/// share is abandoned there and the run goes on, and the abandoned calls' model, host and meter are on
+/// the Read step all the same (S029).
+#[tokio::test(flavor = "current_thread")]
+async fn a_readings_sub_runs_spread_across_the_pool_and_an_abandoned_one_stays_in_the_work_graph() {
+    let t = TempDir::new("app-sub-runs").expect("temp");
+    let (a, b, app, entry, routes) = two_hosts(&t).await;
+    assert_eq!(routes.spread(cc_models::Role::PartReader).len(), 2);
+    let mut input = RunInput::new(TaskKind::Answer, "What led to the delay?");
+    input.route = RouteMode::Off;
+    let item = |key: &str, text: &str| Material {
+        kind: HandleKind::Evidence,
+        key: key.into(),
+        text: text.into(),
+    };
+    input.material = vec![
+        item("doc-1:0-40", "The supplier missed the March delivery."),
+        item("doc-2:0-38", "Work on site stopped for three weeks."),
+    ];
+    input.limits.read_chars = 60;
+    // A budget whose shares, three ways, leave each reader about 900 characters of reply.
+    let asked = match cc_core::Run::start(input.clone()).next() {
+        cc_core::Next::Effects(effects) => effects
+            .iter()
+            .filter_map(|e| match e {
+                cc_core::Effect::Model {
+                    system,
+                    prompt,
+                    schema,
+                    sub_run: Some(_),
+                    ..
+                } => Some(
+                    system.chars().count()
+                        + prompt.chars().count()
+                        + schema.as_ref().map_or(0, |s| s.to_string().chars().count()),
+                ),
+                _ => None,
+            })
+            .max()
+            .expect("two readers"),
+        cc_core::Next::Done(o) => panic!("no reading: {o:?}"),
+    };
+    let share = u64::try_from((asked + 900).div_ceil(3)).expect("small");
+    input.budget.tokens = 3 * share;
+    // Each reader streams one short note, then a note far longer than its share leaves, then falls silent:
+    // only its share ends it. The answer is asked after, on whichever host the answerer is routed to.
+    let long = format!(
+        r#"{{"notes":[{{"text":"The supplier missed the March delivery.","cites":["ev_1"]}},{{"text":"{}","cites":["ev_1"]}}],"gaps":[]}}"#,
+        "and then the work stopped again ".repeat(120).trim_end()
+    );
+    let answer = r#"{"claims":[{"text":"The supplier missed the March delivery.","cites":["ev_1"]}],"caveats":[]}"#;
+    for stub in [&a, &b] {
+        stub.script_chat(ChatScript::answer(&long).hanging_after(500));
+        stub.script_chat(ChatScript::answer(answer));
+    }
+    let performer = crate::work::AppPerformer {
+        drawn: Mutex::new(Vec::new()),
+        store: Mutex::new(app.open_project(&entry.id).expect("open")),
+        routes: routes.clone(),
+        project: entry.id.clone(),
+        run: "ask-1".into(),
+        system_one: None,
+        routed: Mutex::new(None),
+        approvals: app.approvals(),
+        asking: Default::default(),
+        embedding: app.embedding(),
+        levers: crate::Levers::default(),
+        readers: crate::work::HostSlots::of(&routes, cc_models::Role::PartReader),
+        lost: Default::default(),
+        work: Default::default(),
+    };
+    let (outcome, log) = Host::new()
+        .run_logged(input, &performer, |_| {}, &cc_host::Cancel::new())
+        .await;
+
+    // One reader on each host, each call carrying its own share.
+    let readers_on = |s: &cc_egress::testing::StubServer| {
+        s.requests()
+            .iter()
+            .filter(|q| q.path == "/api/chat")
+            .filter_map(|q| serde_json::from_slice::<serde_json::Value>(&q.body).ok())
+            .filter(|v| v["format"]["properties"].get("notes").is_some())
+            .count()
+    };
+    assert_eq!((readers_on(&a), readers_on(&b)), (1, 1));
+    let shares: Vec<(u32, u64)> = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            cc_core::Effect::Model {
+                role: cc_core::Role::PartReader,
+                sub_run: Some(s),
+                ..
+            } => Some((s.part, s.tokens)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shares, [(1, share), (2, share)]);
+    // Both readers ended at their share, and the run went on to deliver.
+    let cc_core::Outcome::Delivered {
+        verification,
+        reading,
+        ..
+    } = &outcome
+    else {
+        panic!("expected a delivery, got {outcome:?}");
+    };
+    assert!(verification.verified);
+    assert_eq!(reading.past_share, [1, 2]);
+
+    // The Read step carries the abandoned calls: their model, a host, and both calls in its meter.
+    let store = app.open_project(&entry.id).expect("store");
+    let w = WorkGraph::new(&store).expect("work graph");
+    let read = w
+        .of_run("ask-1")
+        .expect("nodes")
+        .into_iter()
+        .find(|n| n.kind == WorkKind::Step && n.props["role"] == "part_reader")
+        .expect("the Read step");
+    assert_eq!(read.props["model"], "qwen3.8:27b", "{}", read.props);
+    assert!(read.props["host"].as_str().is_some_and(|h| !h.is_empty()));
+    assert_eq!(read.props["meter"]["calls"], 2, "{}", read.props);
+    let tokens = read.props["meter"]["tokens"].as_u64().unwrap_or(0);
+    assert!(
+        tokens >= 2 * share,
+        "each counted at least its share: {tokens}"
+    );
+}

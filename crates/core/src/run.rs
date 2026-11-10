@@ -45,6 +45,11 @@ use crate::harness::{
 /// How many replies running may fail their schema before the run fails: one retry.
 const REPLY_ATTEMPTS: u8 = 2;
 
+/// The least reply a part reader's share must leave room for after its prompt, in characters, or it is
+/// not asked (S032): about one short note and its handles (`assumption`). A call with less would be cut
+/// before it finished one.
+pub(crate) const LEAST_READER_ROOM: usize = 200;
+
 /// The last line of the notes of a part reader that went past its share of the budget (S032).
 const STOPPED_AT_SHARE: &str =
     "- Its reader went past its share of the budget, so these notes may stop short.";
@@ -210,7 +215,8 @@ impl SubRun {
     }
 
     /// The most characters of reply its share leaves after asking `system`, `prompt` and `schema`, at
-    /// three characters a token as a prompt is fitted (`assumption`). With none, the call is not made.
+    /// three characters a token as a prompt is fitted (`assumption`). A part reader left less than
+    /// 200 characters (`LEAST_READER_ROOM`) is not asked.
     pub fn reply_room(
         &self,
         system: &str,
@@ -448,7 +454,8 @@ pub struct Reading {
     /// It looked into what its first answer said was missing (S035).
     #[serde(default)]
     pub investigated: bool,
-    /// The parts, from 1, whose readers went past their share of the budget, so ended there (S032).
+    /// The parts, from 1, whose readers were cut at their share of the budget before their notes ended,
+    /// so ended there (S032).
     #[serde(default)]
     pub past_share: Vec<u32>,
     /// The parts not read because too little of the budget was left to give their readers a share.
@@ -716,6 +723,10 @@ struct Part {
     spent: Meter,
     #[serde(default)]
     past: Option<Ceiling>,
+    /// Its reply was cut at its share before its notes ended: past its share, and not whole notes.
+    /// A whole reply whose meter passed its share was never cut, so is not.
+    #[serde(default)]
+    cut: bool,
     /// Too little of the budget was left to give its reader a share, so it was not asked.
     #[serde(default)]
     unstarted: bool,
@@ -988,12 +999,12 @@ impl Run {
         r
     }
 
-    /// The parts, from 1, whose readers went past their share of the budget (S032).
+    /// The parts, from 1, whose readers were cut at their share of the budget (S032).
     fn past_share(&self) -> Vec<u32> {
         self.parts
             .iter()
             .enumerate()
-            .filter(|(_, p)| p.past.is_some() && !p.unstarted)
+            .filter(|(_, p)| p.cut)
             .map(|(i, _)| count(i + 1))
             .collect()
     }
@@ -1066,6 +1077,13 @@ impl Run {
                 spent: self.spent,
             },
         };
+        // What the step just done still owes, its words and records, is said before the run ends: a
+        // reader cut at its share is named on the Read step even when the run ends straight after (S032).
+        if !self.noted.is_empty() || !self.records.is_empty() {
+            let effects = self.with_records(Vec::new());
+            self.phase = Phase::Closing { outcome };
+            return Next::Effects(effects);
+        }
         self.finish(outcome)
     }
 
@@ -1491,7 +1509,9 @@ impl Run {
             self.parts[i].share = Some(share);
             let short = if share.calls == 0 {
                 Some(Ceiling::Calls)
-            } else if share.reply_room(PART_READER_SYSTEM, &prompt, Some(&schema)) == 0 {
+            } else if share.reply_room(PART_READER_SYSTEM, &prompt, Some(&schema))
+                < LEAST_READER_ROOM
+            {
                 Some(Ceiling::Tokens)
             } else {
                 None
@@ -1975,20 +1995,19 @@ impl Run {
 
     /// A part reader's notes: each note keeps only the handles in its own part, and those enter the
     /// ledger; nothing else from the part does. An unreadable reply leaves the part not read.
-    /// A reader past its share of the budget hands back the notes it had: those its reply finished before
-    /// the host cut it at its share (S032).
+    /// A reader past its share of the budget whose reply was cut there hands back the notes it had: those
+    /// its reply finished before the cut (S032). A whole reply keeps all its notes, whatever its meter.
     fn read_part(&mut self, i: usize, text: &str) {
-        let Some(part) = self.parts.get(i) else {
+        let Some(part) = self.parts.get_mut(i) else {
             return;
         };
-        let stopped = part.past.is_some();
-        let Some(notes) = parse_notes(text)
-            .ok()
-            .or_else(|| stopped.then(|| notes_so_far(text)).flatten())
-        else {
-            return;
-        };
+        let whole = parse_notes(text).ok();
+        let stopped = whole.is_none() && part.past.is_some();
+        part.cut = stopped;
         let own: Vec<Handle> = part.handles.clone();
+        let Some(notes) = whole.or_else(|| stopped.then(|| notes_so_far(text)).flatten()) else {
+            return;
+        };
         let mut lines = Vec::new();
         for note in notes.notes {
             let cites: Vec<Handle> = note.cites.into_iter().filter(|h| own.contains(h)).collect();
@@ -2505,6 +2524,7 @@ fn cut_into_parts(items: Vec<(Handle, String, String)>, limit: usize) -> Vec<Par
                 share: None,
                 spent: Meter::default(),
                 past: None,
+                cut: false,
                 unstarted: false,
             });
             size = 0;

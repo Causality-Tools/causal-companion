@@ -490,7 +490,9 @@ fn a_sub_run_past_its_share_ends_there_and_the_run_goes_on() {
         )
     );
 
-    // A whole reply whose meter is past the share keeps all its notes; within it, nothing is said.
+    // A whole reply is never cut, whatever its meter: one at its share, and one whose host counted more
+    // tokens than its share (its count past three characters a token), keep all their notes, and nothing
+    // is said of either.
     let (_, log) = drive_metered(
         input(),
         &[
@@ -502,10 +504,105 @@ fn a_sub_run_past_its_share_ends_there_and_the_run_goes_on() {
     );
     let p = model_prompts(&log);
     assert!(p[3].1.contains("Part 1 of 3:\n- The supplier missed the March delivery. [ev_1]\n- Not in this part: who decided\nPart 2"));
+    assert!(!p[3].1.contains("may stop short"), "{}", p[3].1);
+    assert!(noted(&log).is_empty(), "{:?}", noted(&log));
     let Some(Outcome::Delivered { reading, .. }) = &log.outcome else {
         panic!("expected a delivery, got {:?}", log.outcome);
     };
-    assert_eq!(reading.past_share, [2]);
+    assert!(reading.past_share.is_empty());
+    assert_eq!(reading.words(), "Read in full, in 3 parts side by side.");
+}
+
+/// S032: a reader cut at its share is named on the Read step even when the run's budget is reached
+/// straight after the reading, before the run ends over budget.
+#[test]
+fn a_reader_cut_at_its_share_is_named_when_the_run_ends_over_budget_straight_after() {
+    let (_, log) = drive_metered(
+        input(),
+        &[(PART_1, 500), (PART_2_CUT, 10_000_000), (PART_3, 500)],
+    );
+    let said = "The reader of part 2 went past its share of the budget, so it ended there; the notes it had are kept.";
+    assert_eq!(noted(&log), [said]);
+    assert!(
+        matches!(
+            log.outcome,
+            Some(Outcome::OverBudget {
+                ceiling: Ceiling::Tokens,
+                ..
+            })
+        ),
+        "{:?}",
+        log.outcome
+    );
+    // The words close the run: no model is asked after the reading.
+    let last = log.turns.last().expect("a turn");
+    assert!(
+        last.effects
+            .iter()
+            .all(|e| matches!(e, Effect::Emit(_) | Effect::Record(_)))
+    );
+    assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
+}
+
+/// S032: a share that leaves less reply room than one short note is not given a call that would be cut
+/// before it finished one: the part is named as not read for too little of the budget.
+#[test]
+fn a_share_too_small_for_one_note_is_not_asked() {
+    // What each reader is asked, from a run with room enough.
+    let (_, roomy) = drive_metered(
+        input(),
+        &[(PART_1, 500), (PART_2, 500), (PART_3, 500), (ANSWER, 500)],
+    );
+    let asked: Vec<(String, String, Option<serde_json::Value>)> = roomy
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Model {
+                role: Role::PartReader,
+                system,
+                prompt,
+                schema,
+                ..
+            } => Some((system.clone(), prompt.clone(), schema.clone())),
+            _ => None,
+        })
+        .collect();
+    let longest = asked
+        .iter()
+        .map(|(s, p, schema)| {
+            s.chars().count()
+                + p.chars().count()
+                + schema.as_ref().map_or(0, |v| v.to_string().chars().count())
+        })
+        .max()
+        .expect("readers");
+    // Each share leaves every reader more than no reply but less than one note.
+    let tokens = u64::try_from((longest + 150).div_ceil(3)).expect("small");
+    let mut i = input();
+    i.budget.tokens = tokens * 4;
+    for (system, prompt, schema) in &asked {
+        let room = SubRun {
+            part: 1,
+            calls: 10,
+            tokens,
+        }
+        .reply_room(system, prompt, schema.as_ref());
+        assert!(
+            room > 0 && room < crate::run::LEAST_READER_ROOM,
+            "room {room}"
+        );
+    }
+    let (_, log) = drive_metered(i, &[(ANSWER_1, 50)]);
+    assert!(
+        !sub_runs(&log).iter().any(|(r, _)| *r == Role::PartReader),
+        "no reader is asked"
+    );
+    let Some(Outcome::Delivered { reading, .. }) = &log.outcome else {
+        panic!("expected a delivery, got {:?}", log.outcome);
+    };
+    assert_eq!(reading.no_share, [1, 2, 3]);
+    assert!(reading.past_share.is_empty());
 }
 
 /// S032: a part whose reader the budget left cannot give a share is not asked, and is named; the run keeps
