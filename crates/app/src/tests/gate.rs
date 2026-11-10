@@ -83,7 +83,7 @@ async fn a_map_reads_only_the_passages_that_pass_and_counts_those_set_aside_on_t
     script_probe(&stub);
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
