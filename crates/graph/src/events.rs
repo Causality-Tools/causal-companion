@@ -5,7 +5,8 @@
 //! for the person. Every judgement is remembered with the version of the rule that made it, so a
 //! second pass under the same rule asks nothing again, and an undone link is never made again. Under
 //! another version every pair is judged again, and a join the judging made that the new rule no longer
-//! makes is taken out (S142). Never across kinds: only events are paired.
+//! makes is taken out (S142): each such join is asked on its own, its two sides as they stand without
+//! any join still waiting for its new answer. Never across kinds: only events are paired.
 
 use crate::identity::{canonical_in, class_in, undone_reason};
 use crate::{
@@ -102,8 +103,11 @@ pub struct EventPair {
     pub signals: String,
     pub score: f64,
     /// The two were joined by a judgement under another version of the rule, and are judged again
-    /// (S142): each summary is of its own side of that join.
+    /// (S142): each summary is of its own side of that join, without any join still to be judged again.
     pub joined: bool,
+    /// The event each summary is of: the one that stands for its side. `a` and `b` themselves, unless
+    /// the pair is a join judged again whose side holds more than its end.
+    pub stands: (NodeId, NodeId),
 }
 
 /// A pair the judge was not sure enough about, listed for the person to decide.
@@ -260,9 +264,11 @@ fn likeness(a: &EventInfo, b: &EventInfo) -> Likeness {
     }
 }
 
-/// What is joined to `id` through `SAME_AS` once the link between `a` and `b` is set aside: its side
-/// of that join, in id order.
-fn side_in(tx: &Tx<'_>, id: &NodeId, a: &NodeId, b: &NodeId) -> Result<Vec<NodeId>> {
+/// What is joined to `id` through `SAME_AS` once every join still to be judged again under `rule` is
+/// set aside (those a judgement made under another version): what stands with it whatever the new
+/// answers are, in id order. A join judged again is asked of two such sides, so a wrong join beside
+/// it in the same identity is in neither.
+fn side_in(tx: &Tx<'_>, id: &NodeId, rule: &str) -> Result<Vec<NodeId>> {
     Ok(tx
         .rows(
             "WITH RECURSIVE ident(id) AS (
@@ -271,27 +277,29 @@ fn side_in(tx: &Tx<'_>, id: &NodeId, a: &NodeId, b: &NodeId) -> Result<Vec<NodeI
                  SELECT CASE WHEN e.from_id = ident.id THEN e.to_id ELSE e.from_id END
                  FROM graph_edge e JOIN ident ON e.from_id = ident.id OR e.to_id = ident.id
                  WHERE e.type = 'SAME_AS'
-                   AND NOT ((e.from_id = ?2 AND e.to_id = ?3) OR (e.from_id = ?3 AND e.to_id = ?2))
+                   AND NOT EXISTS (SELECT 1 FROM graph_identity_judged j
+                       WHERE j.joined = 1 AND (j.rule IS NULL OR j.rule <> ?2)
+                         AND ((j.a = e.from_id AND j.b = e.to_id) OR (j.a = e.to_id AND j.b = e.from_id)))
              )
              SELECT id FROM ident ORDER BY id",
-            &[id.as_str().into(), a.as_str().into(), b.as_str().into()],
+            &[id.as_str().into(), rule.into()],
         )?
         .iter()
         .map(|r| r.text(0).map(NodeId::from_stored))
         .collect::<std::result::Result<_, _>>()?)
 }
 
-/// Keeps a pair's judgement with the version of the rule that made it, and whether it holds the
-/// pair's `SAME_AS` link.
+/// Keeps a judgement of `a` and `b` with the version of the rule that made it, and whether it holds
+/// the pair's `SAME_AS` link.
 fn record(
     tx: &Tx<'_>,
-    p: &EventPair,
+    (a, b): (&NodeId, &NodeId),
     j: Judgement,
     by: &DecidedBy,
     rule: &str,
     joined: bool,
 ) -> Result<()> {
-    let (x, y) = ordered(&p.a, &p.b);
+    let (x, y) = ordered(a, b);
     tx.exec(
         "INSERT INTO graph_identity_judged (a, b, same, confidence, judged_by, rule, joined)
          VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -311,6 +319,38 @@ fn record(
     Ok(())
 }
 
+/// Keeps the answer that parted a join under the two events its question was asked of, when they are
+/// not the join's own ends, so the same question is not asked again as a new pair. A row that holds a
+/// join of its own is left: that join is judged again in its turn.
+fn record_parted_sides(
+    tx: &Tx<'_>,
+    p: &EventPair,
+    j: Judgement,
+    by: &DecidedBy,
+    rule: &str,
+) -> Result<()> {
+    let (x, y) = ordered(&p.stands.0, &p.stands.1);
+    if (x.clone(), y.clone()) == ordered(&p.a, &p.b) {
+        return Ok(());
+    }
+    tx.exec(
+        "INSERT INTO graph_identity_judged (a, b, same, confidence, judged_by, rule, joined)
+         VALUES (?, ?, ?, ?, ?, ?, 0)
+         ON CONFLICT (a, b) DO UPDATE SET same = excluded.same, confidence = excluded.confidence,
+             judged_by = excluded.judged_by, rule = excluded.rule, judged_at = datetime('now')
+         WHERE graph_identity_judged.joined = 0",
+        &[
+            x.into(),
+            y.into(),
+            j.same.into(),
+            j.confidence.into(),
+            by.words().into(),
+            rule.into(),
+        ],
+    )?;
+    Ok(())
+}
+
 impl Graph<'_> {
     /// The version of the joining rule this graph judges under; unnamed when none was given.
     fn rule(&self) -> &str {
@@ -318,11 +358,21 @@ impl Graph<'_> {
     }
 
     /// Pairs of events to put to the judge, at most `cap`. First the pairs a judgement joined under
-    /// another version of the rule, each side as it stands without that join (S142). Then the pairs
-    /// that may be one, best first: not already joined, not undone by the person, and not judged
-    /// under this version of the rule.
+    /// another version of the rule, each side as it stands without any such join (S142). Then the
+    /// pairs that may be one, best first: not already joined, not undone by the person, and not judged
+    /// under this version of the rule. An event whose identity holds a join still to be judged again
+    /// is in no such pair: what it stands for may come apart, so it waits for those answers.
     pub fn event_pairs(&self, cap: usize) -> Result<Vec<EventPair>> {
         let mut pairs = self.joins_to_judge_again()?;
+        let mut unsettled = BTreeSet::new();
+        for p in &pairs {
+            // The join stands, so both its ends are in the one identity.
+            unsettled.insert(
+                self.store
+                    .db()
+                    .tx(|tx| canonical_in(tx, &class_in(tx, &p.a)?))?,
+            );
+        }
         let events = self.event_infos()?;
         let judged: BTreeSet<(String, String)> = self
             .store
@@ -338,7 +388,10 @@ impl Graph<'_> {
         for (i, a) in events.iter().enumerate() {
             for b in &events[i + 1..] {
                 let key = ordered(&a.node.id, &b.node.id);
-                if judged.contains(&key) {
+                if judged.contains(&key)
+                    || unsettled.contains(&a.node.id)
+                    || unsettled.contains(&b.node.id)
+                {
                     continue;
                 }
                 let undone = self.store.db().tx(|tx| -> Result<bool> {
@@ -360,6 +413,7 @@ impl Graph<'_> {
                     signals: like.signals,
                     score: like.score,
                     joined: false,
+                    stands: (a.node.id.clone(), b.node.id.clone()),
                 });
             }
         }
@@ -375,8 +429,11 @@ impl Graph<'_> {
     }
 
     /// The joins a judgement made under another version of the rule, or before versions were kept,
-    /// whose link still stands: each to be judged again, with what stands on either side of it. A link
-    /// the judging did not write (a rule's, or one made by hand) is never among them.
+    /// whose link still stands: each to be judged again, with what stands on either side of it once
+    /// all of them are set aside. So each is asked on its own: two such joins in one identity (a right
+    /// one chained to a wrong one) are two questions, and neither side carries the other join. A link
+    /// the judging did not write (a rule's, or one made by hand) is never among them, and stays in
+    /// its side.
     fn joins_to_judge_again(&self) -> Result<Vec<EventPair>> {
         let rows = self.store.db().rows(
             "SELECT j.a, j.b FROM graph_identity_judged j
@@ -393,8 +450,8 @@ impl Graph<'_> {
                 NodeId::from_stored(r.text(1)?),
             );
             let sides = self.store.db().tx(|tx| -> Result<_> {
-                let (sa, sb) = (side_in(tx, &a, &a, &b)?, side_in(tx, &b, &a, &b)?);
-                // One through other links too: taking this one out would part nothing.
+                let (sa, sb) = (side_in(tx, &a, self.rule())?, side_in(tx, &b, self.rule())?);
+                // One through links that are not judged again: taking this one out would part nothing.
                 if sa.contains(&b) {
                     return Ok(None);
                 }
@@ -421,6 +478,7 @@ impl Graph<'_> {
                 },
                 score: like.score,
                 joined: true,
+                stands: (ca, cb),
             });
         }
         Ok(out)
@@ -553,7 +611,9 @@ impl Graph<'_> {
             report.judged_again += 1;
         }
         let keep = |joined: bool| -> Result<()> {
-            self.store.db().tx(|tx| record(tx, p, j, &by, rule, joined))
+            self.store
+                .db()
+                .tx(|tx| record(tx, (&p.a, &p.b), j, &by, rule, joined))
         };
         let unsure = || UnsurePair {
             a: p.a.clone(),
@@ -589,8 +649,9 @@ impl Graph<'_> {
                          AND ((from_id = ?1 AND to_id = ?2) OR (from_id = ?2 AND to_id = ?1))",
                         &ends,
                     )?;
+                    record_parted_sides(tx, p, j, &by, rule)?;
                 }
-                record(tx, p, j, &by, rule, same)
+                record(tx, (&p.a, &p.b), j, &by, rule, same)
             })?;
             if !same {
                 report.undone += 1;

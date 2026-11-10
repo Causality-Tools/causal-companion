@@ -1886,6 +1886,39 @@ async fn a_join_an_older_rule_made_is_judged_again_and_the_map_says_what_changed
     assert_eq!(both(&store), 2);
 }
 
+#[test]
+fn the_map_says_when_pairs_still_wait_for_the_next_map() {
+    let ran = |more_wait: bool| {
+        Joining::Ran(JoinedEvents {
+            model: "pplx-decider-flash:4b".into(),
+            host: "127.0.0.1:11434".into(),
+            judged: 200,
+            linked: 3,
+            unsure: 1,
+            by_system_one: 190,
+            by_chat: 10,
+            failures: Vec::new(),
+            judged_again: 200,
+            undone: 2,
+            made: 1,
+            more_wait,
+        })
+        .words()
+    };
+    assert!(
+        ran(true).ends_with(
+            " 200 pairs judged again under the new joining rule: 2 joins undone and 1 made. One map judges 200 pairs at most: more wait for the next map."
+        ),
+        "{}",
+        ran(true)
+    );
+    assert!(
+        ran(false).ends_with(" 2 joins undone and 1 made."),
+        "{}",
+        ran(false)
+    );
+}
+
 // ---- Approvals: an asking tool runs only with the person's signed yes, once ----
 
 #[tokio::test(flavor = "current_thread")]

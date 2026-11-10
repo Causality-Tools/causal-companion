@@ -194,6 +194,8 @@ pub struct JoinedEvents {
     pub judged_again: usize,
     pub undone: usize,
     pub made: usize,
+    /// The map judged as many pairs as one map may and pairs still wait: they are judged at the next.
+    pub more_wait: bool,
 }
 
 /// What the chat model is told when it judges a pair of events System One was unsure of. Part of the
@@ -219,6 +221,12 @@ impl Joining {
                         j.undone,
                         s(j.undone),
                         j.made
+                    ));
+                }
+                if j.more_wait {
+                    words.push_str(&format!(
+                        " One map judges {} pairs at most: more wait for the next map.",
+                        cc_graph::MAX_JUDGED_PER_RUN
                     ));
                 }
                 words
@@ -1413,6 +1421,7 @@ impl App {
             judged_again: r.judged_again,
             undone: r.undone,
             made: r.made,
+            more_wait: r.stopped_at_cap,
         }))
     }
 
