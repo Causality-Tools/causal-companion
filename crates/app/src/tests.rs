@@ -4542,6 +4542,7 @@ mod allowlist;
 mod dialog;
 mod harness_page;
 mod lessons;
+mod quarantine;
 mod read_page;
 mod tailnet;
 mod web_search;

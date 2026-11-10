@@ -1380,6 +1380,24 @@ impl App {
         input.material = material;
         // The orientation, the follow-up, the investigation after parts and routing, as the levers say.
         apply_levers(&mut input, &levers, index, draft);
+        // The project's lessons, with lesson writing on (S100): only those out of quarantine, for every
+        // run alike, an unattended one included. Off, as it is until measured to help, no run reads one,
+        // so an eval's arm without lessons is not steered by the lessons its other arm wrote.
+        if levers.lessons {
+            input.lessons = cc_learning::Lessons::new(&store)
+                .and_then(|l| l.for_run())
+                .map_err(|e| AppError::Work(e.entry()))?
+                .iter()
+                .map(cc_learning::Lesson::line)
+                .collect();
+        }
+        // What the run begins with beside the question, kept on its outcome: all of it is made from the
+        // project's documents, and a lesson learned beside it is quarantined (S100).
+        let began = (
+            input.material.len(),
+            input.orientation.is_some(),
+            !input.history.is_empty(),
+        );
         let run_id = format!("ask-{}", now_secs());
         let kind = input.task.kind;
         let performer = AppPerformer {
@@ -1423,6 +1441,7 @@ impl App {
             lost: Default::default(),
             work: Default::default(),
         };
+        performer.work.began(began.0, began.1, began.2);
         // Up to every part reader's slot at once, and never fewer than the host's own four.
         let (outcome, log) =
             Host::with_in_flight(performer.readers.total().max(Host::new().in_flight))

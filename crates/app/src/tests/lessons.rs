@@ -167,9 +167,15 @@ async fn on_a_review_keeps_at_most_one_cited_lesson_and_records_its_step() {
             answer.run
         )
     );
+    // The run read the project's documents, so its lesson is kept in quarantine (S100).
+    assert!(lesson.quarantined);
+    assert_eq!(lesson.beside, vec![crate::Untrusted::Document]);
     assert_eq!(
         reviewed.words(),
-        Some(format!("The review kept a lesson: {}", lesson.words()))
+        Some(format!(
+            "The review kept a lesson in quarantine, learned with a project document in view; it steers no run until you review it: {}",
+            lesson.words()
+        ))
     );
     assert_eq!(app.lessons(&entry).expect("lessons"), vec![lesson.clone()]);
 
@@ -190,8 +196,12 @@ async fn on_a_review_keeps_at_most_one_cited_lesson_and_records_its_step() {
     // Its step: after the run's outcome, saying what it came to, with the lesson's id and steps.
     let steps = review_steps(&app, &entry, &answer.run);
     assert_eq!(steps.len(), 1);
-    assert_eq!(steps[0].words, "Reviewed the run: one lesson kept");
-    assert_eq!(steps[0].props["lesson"], "kept");
+    assert_eq!(
+        steps[0].words,
+        "Reviewed the run: one lesson kept in quarantine, learned with a project document in view"
+    );
+    assert_eq!(steps[0].props["lesson"], "quarantined");
+    assert_eq!(steps[0].props["beside"], json!(["document"]));
     assert_eq!(steps[0].props["id"], lesson.id.as_str());
     assert_eq!(steps[0].props["evidence"], json!([found, nothing]));
     assert_eq!(steps[0].props["meter"]["calls"], 1);
@@ -234,15 +244,17 @@ async fn on_a_review_keeps_at_most_one_cited_lesson_and_records_its_step() {
         steps[1].words,
         "Reviewed the run: a lesson was refused, since this run already has its lesson; a run writes at most one"
     );
-    // The second review was shown the lesson already kept.
+    // The second review was told of the lesson already kept, and not shown it: it is in quarantine
+    // (S100).
     let sent = stub.requests().last().expect("the review's call").json();
+    let prompt = sent["messages"][1]["content"].as_str().expect("prompt");
     assert!(
-        sent["messages"][1]["content"]
-            .as_str()
-            .expect("prompt")
-            .contains(&format!("- When {CUE}: {RULE}\n")),
+        prompt.contains(
+            "characters):\n(none yet)\n(1 more waits for the person's review and is not shown.)\n"
+        ),
         "{sent}"
     );
+    assert!(!prompt.contains(RULE), "{sent}");
 }
 
 /// S099: none is the default. A review that answers none writes no lesson, and its step says so.
@@ -546,6 +558,8 @@ async fn past_the_cap_a_lesson_waits_and_the_kept_are_untouched() {
             confidence: Confidence::Low,
             run: format!("ask-old-{i}"),
             outcome: format!("w{}", 9_000 + i),
+            beside: Vec::new(),
+            quarantined: false,
         })
         .collect();
     {

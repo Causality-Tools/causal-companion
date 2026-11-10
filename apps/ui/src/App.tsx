@@ -22,6 +22,7 @@ import { ProjectChat } from "./views/ProjectChat";
 import { ProjectCodex } from "./views/ProjectCodex";
 import { ProjectDocument } from "./views/ProjectDocument";
 import { ProjectGraph } from "./views/ProjectGraph";
+import { Memory } from "./views/Memory";
 import { ProjectSettingsSheet } from "./views/ProjectSettingsSheet";
 import { Resizer } from "./views/Resizer";
 import { Sheet } from "./views/Sheet";
@@ -64,6 +65,7 @@ export function App() {
   const [projectsFailure, setProjectsFailure] = useState<Failure | null>(null);
   const [making, setMaking] = useState(false);
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
   // The project just made, whose folders start mapping at once.
   const [fresh, setFresh] = useState<string | null>(null);
   // Counts finished maps, so the project's graph, Codex and files load afresh after each.
@@ -296,6 +298,7 @@ export function App() {
         onSwitch={(id) => void leaveTo(id)}
         onNew={() => setMaking(true)}
         onProjectSettings={() => setProjectSettingsOpen(true)}
+        onMemory={() => setMemoryOpen(true)}
         onCloseProject={() => void leaveTo(null)}
         onToggleProject={() => keep({ ...layout, projectOpen: !layout.projectOpen })}
         onToggleCompanion={() => keep({ ...layout, companionOpen: !layout.companionOpen })}
@@ -308,7 +311,7 @@ export function App() {
         {layout.projectOpen ? (
           <aside className="project-pane" aria-label="Project" style={{ width: layout.projectWidth }}>
             <PaneBoundary name="project pane">
-              <Sources key={current.id} project={current} projects={projects} acceptDrops={!making && !projectSettingsOpen} />
+              <Sources key={current.id} project={current} projects={projects} acceptDrops={!making && !projectSettingsOpen && !memoryOpen} />
               {working !== undefined ? (
                 <WorkingFiles
                   project={current.id}
@@ -481,6 +484,11 @@ export function App() {
               loadProjects();
             }}
           />
+        </Sheet>
+      ) : null}
+      {memoryOpen ? (
+        <Sheet title="Memory" onClose={() => setMemoryOpen(false)}>
+          <Memory />
         </Sheet>
       ) : null}
     </div>

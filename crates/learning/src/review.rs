@@ -10,11 +10,17 @@
 //!   step write it in lower case and the run nowhere gives it a capital of its own ([`names_in`]);
 //! - the same lesson twice, and a second lesson for one run, are refused. A run is known by the row it
 //!   ended in, so two runs recorded under one id each have their own;
-//! - one that would pass the cap is not kept by cutting another: it waits.
+//! - one that would pass the cap is not kept by cutting another: it waits;
+//! - one whose run had untrusted text in its context is kept in quarantine (S100): a project document,
+//!   a web page or a tool's output may carry a planted instruction, and what the review reads, the
+//!   steps' reasons, was written by a model that had read it. The review is never shown a quarantined
+//!   lesson, so one cannot come back as a lesson learned from the person's words.
 //!
 //! It does no I/O: the caller makes the call and writes what [`judge`] gives.
 
-use crate::lesson::{Confidence, LESSONS_CAP, Lesson, lesson_id, line_of, usage_words, used};
+use crate::lesson::{
+    Confidence, LESSONS_CAP, Lesson, Untrusted, lesson_id, line_of, usage_words, used,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -99,17 +105,32 @@ pub struct Trail {
     pub went: String,
     /// The steps it took, in the order taken.
     pub steps: Vec<Step>,
+    /// The untrusted text the run had in its context, each kind once, in order (S100). Empty: it read
+    /// only the person's own words, and its lesson is not quarantined.
+    pub beside: Vec<Untrusted>,
 }
 
 /// What the review is asked: the question, how the run went, its steps by id, and the lessons the
-/// project already keeps with their use of the cap.
+/// project already keeps with their use of the cap. A lesson in quarantine is counted in that use and
+/// never shown: it reaches no model until the person keeps it.
 pub fn prompt(trail: &Trail, kept: &[Lesson]) -> String {
     let steps: Vec<String> = trail.steps.iter().map(Step::line).collect();
-    let lessons = if kept.is_empty() {
-        "(none yet)".to_string()
-    } else {
-        kept.iter().map(Lesson::line).collect::<Vec<_>>().join("\n")
+    let shown: Vec<String> = kept
+        .iter()
+        .filter(|l| !l.quarantined)
+        .map(Lesson::line)
+        .collect();
+    let mut lessons = match shown.is_empty() {
+        true => "(none yet)".to_string(),
+        false => shown.join("\n"),
     };
+    match kept.len() - shown.len() {
+        0 => {}
+        1 => lessons.push_str("\n(1 more waits for the person's review and is not shown.)"),
+        n => lessons.push_str(&format!(
+            "\n({n} more wait for the person's review and are not shown.)"
+        )),
+    }
     format!(
         "The question: \"{}\"\nHow it went: {}\n\nThe steps (cite them by id):\n{}\n\n\
          Lessons already kept for this project ({}):\n{}\n\n\
@@ -152,8 +173,10 @@ pub enum Verdict {
     Refused(String),
 }
 
-/// Checks a review's answer for `trail` against the steps it cites and the lessons the project holds,
-/// `kept` and `waiting`. No model is asked.
+/// Checks a review's answer for `trail` against the steps it cites and the lessons the project holds:
+/// `kept`, those the cap counts, and `waiting`, the rest (past the cap, or archived at the person's
+/// review). No model is asked. A lesson that stands is in quarantine when the run had untrusted text in
+/// its context.
 pub fn judge(reply: &Value, trail: &Trail, kept: &[Lesson], waiting: &[Lesson]) -> Verdict {
     let refused = |why: String| Verdict::Refused(why);
     match reply.get("entry").and_then(Value::as_str) {
@@ -255,13 +278,20 @@ pub fn judge(reply: &Value, trail: &Trail, kept: &[Lesson], waiting: &[Lesson]) 
             .unwrap_or_default(),
         run: trail.run.clone(),
         outcome: trail.outcome.clone(),
+        beside: trail.beside.clone(),
+        quarantined: !trail.beside.is_empty(),
     };
     let held = || kept.iter().chain(waiting);
     if held().any(|l| l.outcome == lesson.outcome) {
         return refused("this run already has its lesson; a run writes at most one".into());
     }
-    if held().any(|l| l.id == lesson.id) {
+    if kept.iter().any(|l| l.id == lesson.id) {
         return refused("that lesson is already kept".into());
+    }
+    if waiting.iter().any(|l| l.id == lesson.id) {
+        return refused(
+            "the project already holds that lesson, waiting or discarded at review".into(),
+        );
     }
     let line = line_of(&lesson.cue, &lesson.lesson).chars().count();
     let wanted = match used(kept) {

@@ -601,6 +601,48 @@ pub struct ModuleView {
     pub on: bool,
 }
 
+/// A lesson a project holds, as Memory lists it (S100): when it applies, the rule, and where it came
+/// from and stands, in words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LessonView {
+    pub id: String,
+    /// When it applies: the kind of question.
+    pub cue: String,
+    /// The rule, with its clause of why.
+    pub lesson: String,
+    /// How sure its review was: `low`, `medium` or `high`.
+    pub confidence: String,
+    /// Whether it waits for the person's review: it steers no run until they keep it.
+    pub quarantined: bool,
+    /// Where it came from: the person's own words alone, or what its run had in view.
+    pub source: String,
+    /// Where it stands, in a sentence.
+    pub standing: String,
+}
+
+/// One project's lessons, as Memory lists them (S100): those waiting for review first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectLessonsView {
+    pub project: String,
+    pub name: String,
+    pub lessons: Vec<LessonView>,
+    /// Their use of the cap: "67 %: 1,474 of 2,200 characters".
+    pub usage: String,
+    /// Why the project's lessons could not be read just now, if they could not.
+    pub unavailable: Option<String>,
+}
+
+/// What Memory shows of the person's projects (S100): each project that holds a lesson, and what is
+/// true of every lesson now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryView {
+    pub note: String,
+    pub projects: Vec<ProjectLessonsView>,
+}
+
 /// What a host is doing now (S141): answering or not, busy or idle, in words, and whether the app can
 /// stop everything it runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]

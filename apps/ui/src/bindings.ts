@@ -122,6 +122,10 @@ export const commands = {
 	projectModules: (project: string) => typedError<ModuleView[], Failure>(__TAURI_INVOKE("project_modules", { project })),
 	/**  Switches a module on or off for a project; the next map reads every document again with it. */
 	setProjectModule: (project: string, name: string, on: boolean) => typedError<ModuleView[], Failure>(__TAURI_INVOKE("set_project_module", { project, name, on })),
+	/**  The lessons the person's projects hold, for Memory: those waiting for review first (S100). */
+	lessons: () => typedError<MemoryView_Serialize, Failure>(__TAURI_INVOKE("lessons")),
+	/**  Keeps or discards a lesson waiting for the person's review, and lists Memory again (S100). */
+	reviewLesson: (project: string, id: string, keep: boolean) => typedError<MemoryView_Serialize, Failure>(__TAURI_INVOKE("review_lesson", { project, id, keep })),
 	/**  Every saved model host, with its models and what each was measured to do. */
 	listHosts: () => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("list_hosts")),
 	/**  Each in-app model on offer, with its name, purpose, size and licence (S018). */
@@ -1021,6 +1025,26 @@ export type LayoutView = {
 	companionWidth: number,
 };
 
+/**
+ *  A lesson a project holds, as Memory lists it (S100): when it applies, the rule, and where it came
+ *  from and stands, in words.
+ */
+export type LessonView = {
+	id: string,
+	/**  When it applies: the kind of question. */
+	cue: string,
+	/**  The rule, with its clause of why. */
+	lesson: string,
+	/**  How sure its review was: `low`, `medium` or `high`. */
+	confidence: string,
+	/**  Whether it waits for the person's review: it steers no run until they keep it. */
+	quarantined: boolean,
+	/**  Where it came from: the person's own words alone, or what its run had in view. */
+	source: string,
+	/**  Where it stands, in a sentence. */
+	standing: string,
+};
+
 /**  What "How this answer was made" shows beyond the claims and the verdict. */
 export type MadeView = {
 	checks: CheckView[],
@@ -1028,6 +1052,30 @@ export type MadeView = {
 	answeredBy: AnswererView[],
 	/**  The harness tree's hash. */
 	harness: string,
+};
+
+/**
+ *  What Memory shows of the person's projects (S100): each project that holds a lesson, and what is
+ *  true of every lesson now.
+ */
+export type MemoryView = MemoryView_Serialize | MemoryView_Deserialize;
+
+/**
+ *  What Memory shows of the person's projects (S100): each project that holds a lesson, and what is
+ *  true of every lesson now.
+ */
+export type MemoryView_Deserialize = {
+	note: string,
+	projects: ProjectLessonsView_Deserialize[],
+};
+
+/**
+ *  What Memory shows of the person's projects (S100): each project that holds a lesson, and what is
+ *  true of every lesson now.
+ */
+export type MemoryView_Serialize = {
+	note: string,
+	projects: ProjectLessonsView_Serialize[],
 };
 
 /**  An in-app model on offer, as Settings › On this computer shows it before it downloads (S018). */
@@ -1244,6 +1292,31 @@ export type ProjectCacheView = {
 	replies: number,
 	/**  How many, their size and where they are kept, in the person's words. */
 	words: string,
+};
+
+/**  One project's lessons, as Memory lists them (S100): those waiting for review first. */
+export type ProjectLessonsView = ProjectLessonsView_Serialize | ProjectLessonsView_Deserialize;
+
+/**  One project's lessons, as Memory lists them (S100): those waiting for review first. */
+export type ProjectLessonsView_Deserialize = {
+	project: string,
+	name: string,
+	lessons: LessonView[],
+	/**  Their use of the cap: "67 %: 1,474 of 2,200 characters". */
+	usage: string,
+	/**  Why the project's lessons could not be read just now, if they could not. */
+	unavailable?: string | null,
+};
+
+/**  One project's lessons, as Memory lists them (S100): those waiting for review first. */
+export type ProjectLessonsView_Serialize = {
+	project: string,
+	name: string,
+	lessons: LessonView[],
+	/**  Their use of the cap: "67 %: 1,474 of 2,200 characters". */
+	usage: string,
+	/**  Why the project's lessons could not be read just now, if they could not. */
+	unavailable: string | null,
 };
 
 /**  A project in the list. */

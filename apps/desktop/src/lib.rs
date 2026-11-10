@@ -1029,6 +1029,25 @@ async fn set_project_module(
     commands::set_project_module(&core, project, name, on).await
 }
 
+/// The lessons the person's projects hold, for Memory: those waiting for review first (S100).
+#[tauri::command]
+#[specta::specta]
+async fn lessons(core: tauri::State<'_, core::Core>) -> Result<cc_ipc::MemoryView, Failure> {
+    commands::lessons(&core).await
+}
+
+/// Keeps or discards a lesson waiting for the person's review, and lists Memory again (S100).
+#[tauri::command]
+#[specta::specta]
+async fn review_lesson(
+    project: String,
+    id: String,
+    keep: bool,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::MemoryView, Failure> {
+    commands::review_lesson(&core, project, id, keep).await
+}
+
 /// What each saved host is doing now: answering, busy or idle, and whether it can be stopped (S141).
 #[tauri::command]
 #[specta::specta]
@@ -1477,6 +1496,8 @@ pub fn ipc() -> Builder<tauri::Wry> {
             map_project,
             project_modules,
             set_project_module,
+            lessons,
+            review_lesson,
             list_hosts,
             models_offered,
             download_model,

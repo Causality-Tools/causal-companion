@@ -5,6 +5,11 @@
 //! crate's `lesson` table, so deleting the project erases it with everything else. The table holds at
 //! most one lesson for a run, and the same cue and rule are the same lesson. A run is known by the row
 //! it ended in, its outcome's: a run's id is the second it started, which two runs can share.
+//!
+//! A lesson learned while untrusted text was in its run's context is quarantined (S100): it is held,
+//! and counted against the cap, but no run reads it until the person keeps it at review
+//! ([`Lessons::for_run`] is the one query a run's lessons come from). One the person discards is
+//! archived: held, never read, and never written again.
 
 use crate::{LearningError, Result};
 use cc_store::{Migrations, ProjectStore, Row};
@@ -24,7 +29,13 @@ pub const MIGRATIONS: Migrations = (
             outcome TEXT NOT NULL UNIQUE CHECK (length(trim(outcome)) > 0),
             waiting INTEGER NOT NULL DEFAULT 0 CHECK (waiting IN (0, 1)),
             at TEXT NOT NULL DEFAULT (datetime('now'))
-        );"],
+        );",
+        // Quarantine (S100). A lesson written before its run's context was kept is held in
+        // quarantine: nothing says it was drawn from the person's words alone.
+        "ALTER TABLE lesson ADD COLUMN beside TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(beside));
+        ALTER TABLE lesson ADD COLUMN quarantined INTEGER NOT NULL DEFAULT 1 CHECK (quarantined IN (0, 1));
+        ALTER TABLE lesson ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1));",
+    ],
 );
 
 /// The characters a project's lessons may take, each as its line ([`Lesson::line`]) (`assumption`).
@@ -57,6 +68,54 @@ impl Confidence {
     }
 }
 
+/// Untrusted text a run had in its context (S100): what a lesson learned beside it is quarantined
+/// for. Anything but the person's own words and the product's is one of these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Untrusted {
+    /// A document of the project, or what was made from one: a summary, the map, the case index, an
+    /// earlier answer.
+    Document,
+    /// A web page.
+    Web,
+    /// The output of a tool or an add-on.
+    Tool,
+}
+
+impl Untrusted {
+    pub const ALL: [Untrusted; 3] = [Untrusted::Document, Untrusted::Web, Untrusted::Tool];
+
+    /// The kind as the table keeps it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Untrusted::Document => "document",
+            Untrusted::Web => "web",
+            Untrusted::Tool => "tool",
+        }
+    }
+
+    pub(crate) fn of(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|u| u.key() == key)
+    }
+
+    /// The kind in words: "a project document".
+    pub fn words(self) -> &'static str {
+        match self {
+            Untrusted::Document => "a project document",
+            Untrusted::Web => "a web page",
+            Untrusted::Tool => "a tool's output",
+        }
+    }
+}
+
+/// The kinds in a list, each once, in their fixed order: how a lesson keeps them.
+pub fn beside_of(kinds: impl IntoIterator<Item = Untrusted>) -> Vec<Untrusted> {
+    let mut kinds: Vec<Untrusted> = kinds.into_iter().collect();
+    kinds.sort();
+    kinds.dedup();
+    kinds
+}
+
 /// One lesson: `cue · lesson · evidence · confidence`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lesson {
@@ -74,6 +133,11 @@ pub struct Lesson {
     /// The id of the row that run ended in, its outcome's, such as `w57`: what tells the run from
     /// another recorded under the same id. A run has at most one lesson.
     pub outcome: String,
+    /// The untrusted text its run had in context, each kind once, in order. Empty: the run read only
+    /// the person's own words.
+    pub beside: Vec<Untrusted>,
+    /// Whether it waits for the person's review (S100): it steers no run until they keep it.
+    pub quarantined: bool,
 }
 
 impl Lesson {
@@ -93,6 +157,31 @@ impl Lesson {
     pub fn line(&self) -> String {
         line_of(&self.cue, &self.lesson)
     }
+
+    /// Where the lesson was drawn from, in words: the person's own words alone, or the untrusted text
+    /// its run had in view.
+    pub fn source_words(&self) -> String {
+        beside_words(&self.beside).map_or_else(
+            || {
+                if self.quarantined {
+                    "what its run had in view was not kept".to_string()
+                } else {
+                    "drawn only from your own words".to_string()
+                }
+            },
+            |beside| format!("learned with {beside} in view"),
+        )
+    }
+}
+
+/// The kinds in words, "a project document and a web page"; none when there are none.
+pub fn beside_words(beside: &[Untrusted]) -> Option<String> {
+    let words: Vec<&str> = beside.iter().map(|u| u.words()).collect();
+    Some(match words.as_slice() {
+        [] => return None,
+        [one] => (*one).to_string(),
+        [most @ .., last] => format!("{} and {last}", most.join(", ")),
+    })
 }
 
 pub(crate) fn line_of(cue: &str, lesson: &str) -> String {
@@ -136,12 +225,20 @@ fn thousands(n: usize) -> String {
     out
 }
 
+/// A lesson the project holds, with where it stands against the cap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    pub lesson: Lesson,
+    /// Whether it waits past the cap.
+    pub waiting: bool,
+}
+
 /// A project's lessons, over its own store.
 pub struct Lessons<'s> {
     store: &'s ProjectStore,
 }
 
-const COLS: &str = "id, cue, lesson, evidence, confidence, run, outcome";
+const COLS: &str = "id, cue, lesson, evidence, confidence, run, outcome, beside, quarantined";
 
 impl<'s> Lessons<'s> {
     /// The lessons of a project's store. Runs this crate's migrations, so the store must be open to
@@ -151,29 +248,65 @@ impl<'s> Lessons<'s> {
         Ok(Self { store })
     }
 
-    /// The lessons kept, in the order kept.
+    /// The lessons kept, in the order kept: those the cap counts, a quarantined one among them, since
+    /// the person keeping it must take it past no cap.
     pub fn kept(&self) -> Result<Vec<Lesson>> {
-        self.list(false)
+        self.list("waiting = 0 AND archived = 0")
     }
 
     /// The lessons waiting past the cap, in the order written: none was kept by cutting another.
     pub fn waiting(&self) -> Result<Vec<Lesson>> {
-        self.list(true)
+        self.list("waiting = 1 AND archived = 0")
     }
 
-    fn list(&self, waiting: bool) -> Result<Vec<Lesson>> {
+    /// The lessons a run may read (S100), in the order kept: kept, not waiting past the cap, not in
+    /// quarantine and not archived. Every run's lessons come from here, an unattended run's as any
+    /// other's: a quarantined lesson steers nothing.
+    pub fn for_run(&self) -> Result<Vec<Lesson>> {
+        self.list("waiting = 0 AND quarantined = 0 AND archived = 0")
+    }
+
+    /// The lessons the person discarded at review, in the order written: held, read by no run, and
+    /// never written again.
+    pub fn archived(&self) -> Result<Vec<Lesson>> {
+        self.list("archived = 1")
+    }
+
+    /// Every lesson held and not archived, those in quarantine first, each group in the order
+    /// written: what the person's review lists.
+    pub fn held(&self) -> Result<Vec<Held>> {
         self.store
             .db()
             .rows(
-                &format!("SELECT {COLS} FROM lesson WHERE waiting = ? ORDER BY rowid"),
-                &[waiting.into()],
+                &format!(
+                    "SELECT {COLS}, waiting FROM lesson WHERE archived = 0
+                     ORDER BY quarantined DESC, rowid"
+                ),
+                &[],
+            )?
+            .iter()
+            .map(|r| {
+                Ok(Held {
+                    lesson: lesson_from(r)?,
+                    waiting: r.bool(9)?,
+                })
+            })
+            .collect()
+    }
+
+    fn list(&self, state: &str) -> Result<Vec<Lesson>> {
+        self.store
+            .db()
+            .rows(
+                &format!("SELECT {COLS} FROM lesson WHERE {state} ORDER BY rowid"),
+                &[],
             )?
             .iter()
             .map(lesson_from)
             .collect()
     }
 
-    /// Whether a lesson with this id is kept or waiting.
+    /// Whether a lesson with this id is held, in any state.
     pub fn holds(&self, id: &str) -> Result<bool> {
         Ok(!self
             .store
@@ -182,7 +315,7 @@ impl<'s> Lessons<'s> {
             .is_empty())
     }
 
-    /// The lessons written by the reviews of the runs recorded under this id, kept or waiting, in the
+    /// The lessons written by the reviews of the runs recorded under this id, in any state, in the
     /// order written: at most one, unless two runs share the id.
     pub fn of_run(&self, run: &str) -> Result<Vec<Lesson>> {
         self.store
@@ -196,14 +329,19 @@ impl<'s> Lessons<'s> {
             .collect()
     }
 
-    /// Writes a lesson, kept or waiting past the cap. The table refuses a second lesson for its run
-    /// (the row the run ended in), the same lesson twice, and one that cites no step.
+    /// Writes a lesson, kept or waiting past the cap, in quarantine or not as it says. The table
+    /// refuses a second lesson for its run (the row the run ended in), the same lesson twice, and one
+    /// that cites no step.
     pub fn add(&self, lesson: &Lesson, waiting: bool) -> Result<()> {
         let evidence = serde_json::to_string(&lesson.evidence)
             .map_err(|e| LearningError::Unreadable(e.to_string()))?;
+        let beside: Vec<&str> = lesson.beside.iter().map(|u| u.key()).collect();
+        let beside =
+            serde_json::to_string(&beside).map_err(|e| LearningError::Unreadable(e.to_string()))?;
         self.store.db().exec(
-            "INSERT INTO lesson (id, cue, lesson, evidence, confidence, run, outcome, waiting)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO lesson
+                (id, cue, lesson, evidence, confidence, run, outcome, waiting, beside, quarantined)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             &[
                 lesson.id.as_str().into(),
                 lesson.cue.as_str().into(),
@@ -213,9 +351,40 @@ impl<'s> Lessons<'s> {
                 lesson.run.as_str().into(),
                 lesson.outcome.as_str().into(),
                 waiting.into(),
+                beside.into(),
+                lesson.quarantined.into(),
             ],
         )?;
         Ok(())
+    }
+
+    /// The person's review of a quarantined lesson (S100): kept, it leaves quarantine and the next
+    /// run may read it; discarded, it is archived, read by no run and never written again. Gives the
+    /// lesson as it now stands. A lesson that is not in quarantine is not the review's to change.
+    pub fn review(&self, id: &str, keep: bool) -> Result<Lesson> {
+        let found = self
+            .store
+            .db()
+            .rows(
+                &format!("SELECT {COLS} FROM lesson WHERE id = ? AND archived = 0"),
+                &[id.into()],
+            )?
+            .first()
+            .map(lesson_from)
+            .transpose()?;
+        let Some(mut lesson) = found else {
+            return Err(LearningError::NoSuchLesson(id.to_string()));
+        };
+        if !lesson.quarantined {
+            return Err(LearningError::NotQuarantined(lesson.line()));
+        }
+        let change = match keep {
+            true => "UPDATE lesson SET quarantined = 0 WHERE id = ?",
+            false => "UPDATE lesson SET archived = 1 WHERE id = ?",
+        };
+        self.store.db().exec(change, &[id.into()])?;
+        lesson.quarantined = !keep;
+        Ok(lesson)
     }
 }
 
@@ -232,5 +401,15 @@ fn lesson_from(r: &Row) -> Result<Lesson> {
         })?,
         run: r.text(5)?.to_string(),
         outcome: r.text(6)?.to_string(),
+        beside: serde_json::from_str::<Vec<String>>(r.text(7)?)
+            .map_err(|e| LearningError::Unreadable(e.to_string()))?
+            .iter()
+            .map(|key| {
+                Untrusted::of(key).ok_or_else(|| {
+                    LearningError::Unreadable(format!("the source {key} is none it knows"))
+                })
+            })
+            .collect::<Result<_>>()?,
+        quarantined: r.bool(8)?,
     })
 }

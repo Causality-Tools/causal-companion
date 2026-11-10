@@ -519,6 +519,7 @@ dependencies = [
  "cc-ingest",
  "cc-ipc",
  "cc-keychain",
+ "cc-learning",
  "cc-models",
  "cc-office",
  "cc-sandbox",

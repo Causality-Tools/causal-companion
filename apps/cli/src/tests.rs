@@ -3012,20 +3012,21 @@ fn ask_reviews_the_run_only_with_lessons_on_and_says_what_the_review_came_to() {
     );
     assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
     assert_eq!(reviews(&stub), 1);
+    // The run read the project's documents, so its lesson is kept in quarantine (S100).
+    const KEPT: &str = "The review kept a lesson in quarantine, learned with a project document in view; it steers no run until you review it: ";
     let kept = r
         .out
         .lines()
-        .find(|l| l.starts_with("The review kept a lesson: "))
+        .find(|l| l.starts_with(KEPT))
         .unwrap_or_else(|| panic!("the review is said:\n{}", r.out));
     assert!(
-        kept.starts_with(&format!(
-            "The review kept a lesson: {LESSON_CUE} · {LESSON_RULE} · w1 of ask-"
-        )) && kept.ends_with(" · medium"),
+        kept.starts_with(&format!("{KEPT}{LESSON_CUE} · {LESSON_RULE} · w1 of ask-"))
+            && kept.ends_with(" · medium"),
         "{kept}"
     );
     let answer_at = r.out.find("Helen Okafor decided the opening date.");
     assert!(
-        answer_at.is_some() && answer_at < r.out.find("The review kept a lesson: "),
+        answer_at.is_some() && answer_at < r.out.find(KEPT),
         "the answer is said before its review:\n{}",
         r.out
     );
@@ -3041,8 +3042,8 @@ fn ask_reviews_the_run_only_with_lessons_on_and_says_what_the_review_came_to() {
     assert_eq!(reviews(&stub), 1, "no review without --lessons on");
     assert!(!r.out.contains("review"), "{}", r.out);
 
-    // On again, for scripts: the review answers none, the default, and its line says so. The reviewer
-    // was shown the lesson already kept.
+    // On again, for scripts: the review answers none, the default, and its line says so. The run's plan
+    // was not given the lesson in quarantine, and its reviewer was told of it and not shown it (S100).
     script_again();
     stub.script_chat(ChatScript::answer(r#"{"entry":"none"}"#));
     let r = harness(
@@ -3069,8 +3070,15 @@ fn ask_reviews_the_run_only_with_lessons_on_and_says_what_the_review_came_to() {
         asked["messages"][1]["content"]
             .as_str()
             .expect("prompt")
-            .contains(&format!("- When {LESSON_CUE}: {LESSON_RULE}\n")),
+            .contains("(1 more waits for the person's review and is not shown.)\n"),
         "{asked}"
+    );
+    assert!(
+        stub.requests()
+            .iter()
+            .filter(|q| q.path == "/api/chat")
+            .all(|q| !q.json()["messages"].to_string().contains(LESSON_RULE)),
+        "no run and no review was shown the quarantined lesson"
     );
 
     // A lesson citing a step the run did not take is refused, and the answer stands.

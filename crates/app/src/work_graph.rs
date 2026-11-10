@@ -18,6 +18,8 @@
 //!
 //! The review after a delivery reads a run's own rows the same way ([`review_trail`], S099), and what it
 //! came to is kept as a step after the run's outcome ([`reviewed`]): a step of the review, never of a run.
+//! The outcome keeps what the run began with beside the person's question, so the rows say whether a
+//! lesson was learned beside untrusted text (S100).
 
 use cc_approvals::{Approval, ApprovalClass};
 use cc_codex::{DroppedClaim, HarnessRows, ReadBehind};
@@ -61,6 +63,8 @@ struct State {
     approvals: BTreeMap<String, WorkId>,
     /// A write that failed outside a step's record, handed to the next one, which ends the run with it.
     failure: Option<Failure>,
+    /// What the run's first prompt held beside the person's question ([`Recorder::began`]).
+    began: Option<Value>,
 }
 
 struct Open {
@@ -100,6 +104,18 @@ impl Recorder {
             st.failure
                 .get_or_insert_with(|| Failure::from(cc_catalogue::Catalogued::entry(&e)));
         }
+    }
+
+    /// What the run began with beside the person's question (S100): how many items of material, and
+    /// whether it was given the case index and a chat's earlier turns. All of it is made from the
+    /// project's documents. The run's outcome keeps it, so whether a lesson was learned beside
+    /// untrusted text is read from the run's own rows.
+    pub(crate) fn began(&self, material: usize, orientation: bool, history: bool) {
+        self.lock().began = Some(json!({
+            "material": material,
+            "orientation": orientation,
+            "history": history,
+        }));
     }
 
     /// A step: its node, `LED_TO` from the step it came after, `USED` to what it was shown or cited,
@@ -394,6 +410,9 @@ impl Recorder {
         let st = self.lock();
         let ending = key_of(&outcome.ending());
         let mut props = json!({ "ending": ending, "kind": key_of(&kind) });
+        if let Some(began) = &st.began {
+            props[BEGAN_WITH] = began.clone();
+        }
         if let Outcome::Delivered {
             delivery,
             verification,
@@ -429,6 +448,49 @@ impl Recorder {
         }
         Ok(id)
     }
+}
+
+/// On a run's outcome, what its first prompt held beside the person's question ([`Recorder::began`]).
+const BEGAN_WITH: &str = "began_with";
+
+/// The untrusted text a run had in its context (S100), from its own rows: what it began with, and each
+/// lookup it made.
+///
+/// - What a run begins with beside the question (its material, the case index, a chat's earlier turns)
+///   is made from the project's documents. A run whose outcome does not say what it began with is
+///   taken to have begun with them: an ask is refused until a document is read, and starts from what
+///   was read.
+/// - A lookup put what its tool gave before the model: the project's documents for the app's own read
+///   tools, a web page for a web tool, and a tool's output for any other, an add-on's included. One
+///   that did not run counts as well: the rows do not tell a call that was never made from one that
+///   failed part way, whose failure may carry the tool's own words.
+fn beside_of(outcome: &WorkNode, steps: &[&WorkNode]) -> Vec<cc_learning::Untrusted> {
+    use cc_learning::Untrusted;
+    let began = &outcome.props[BEGAN_WITH];
+    let nothing = began.is_object()
+        && began["material"].as_u64() == Some(0)
+        && began["orientation"] == false
+        && began["history"] == false;
+    let read = cc_tools::read_tool_set();
+    let web = cc_tools::web_tools();
+    let looked = steps
+        .iter()
+        .filter_map(|s| s.props["tool"].as_str())
+        .map(|tool| {
+            if web.iter().any(|t| t.name == tool) {
+                Untrusted::Web
+            } else if read.get(tool).is_some() {
+                Untrusted::Document
+            } else {
+                Untrusted::Tool
+            }
+        });
+    cc_learning::beside_of(
+        (!nothing)
+            .then_some(Untrusted::Document)
+            .into_iter()
+            .chain(looked),
+    )
 }
 
 /// Why a dropped claim was dropped, when the verifier named no citation at fault.
@@ -599,7 +661,8 @@ fn is_review(n: &WorkNode) -> bool {
 /// and how many of those a claim that stood cites, which the run's last check records as what it
 /// `USED`. None when the run kept no steps or did not end in a delivery. Runs recorded under one id
 /// are told apart by their outcomes, and the last is read: the trail carries its outcome's id, by which
-/// its one lesson is known.
+/// its one lesson is known. It says too what untrusted text the run had in its context (S100,
+/// [`beside_of`]).
 pub(crate) fn review_trail(
     store: &ProjectStore,
     run: &str,
@@ -639,6 +702,7 @@ pub(crate) fn review_trail(
         .find(|s| s.props["operation"] == "verify")
         .and_then(|s| used.get(&s.id))
         .unwrap_or(&none);
+    let beside = beside_of(outcome, &steps);
     let steps = steps
         .iter()
         .map(|s| {
@@ -663,6 +727,7 @@ pub(crate) fn review_trail(
         question: question.to_string(),
         went: went_words(outcome),
         steps,
+        beside,
     }))
 }
 

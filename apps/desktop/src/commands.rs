@@ -2000,6 +2000,108 @@ pub async fn set_project_module(
     .await
 }
 
+/// What Memory says of every lesson while the window has no switch for lesson writing (S099): it is
+/// off, so the app's own runs neither write nor read one.
+const MEMORY_NOTE: &str = "Lesson writing is off until it is measured to help, so the app's questions write no lesson and read none yet. A lesson listed here was written by a run of the harness command.";
+
+fn lesson_view(held: cc_app::HeldLesson) -> cc_ipc::LessonView {
+    let l = held.lesson;
+    let standing = match (l.quarantined, held.waiting) {
+        (true, false) => "Waiting for your review. It steers nothing until you keep it.",
+        (true, true) => {
+            "Waiting for your review, and past this project's cap. It steers nothing until you keep it and there is room."
+        }
+        (false, true) => "Waiting: this project's lessons are full, and nothing was cut to fit it.",
+        (false, false) => "Kept.",
+    };
+    let source = l.source_words();
+    let mut chars = source.chars();
+    let source = match chars.next() {
+        Some(first) => format!("{}{}.", first.to_uppercase(), chars.as_str()),
+        None => source,
+    };
+    cc_ipc::LessonView {
+        confidence: l.confidence.key().to_string(),
+        quarantined: l.quarantined,
+        source,
+        standing: standing.to_string(),
+        id: l.id,
+        cue: l.cue,
+        lesson: l.lesson,
+    }
+}
+
+/// Memory's list (S100): each project that holds a lesson, those waiting for review first in each. A
+/// project that cannot be opened just now is listed saying why, since it may hold some.
+fn memory_view(
+    projects: Vec<ProjectEntry>,
+    open: impl Fn(&str) -> std::result::Result<ProjectStore, StoreError>,
+) -> Result<cc_ipc::MemoryView, Failure> {
+    let mut listed = Vec::new();
+    for p in projects {
+        let view = match open(&p.id) {
+            Ok(store) => {
+                let lessons = cc_app::lessons_in(&store).map_err(fail)?;
+                if lessons.held.is_empty() {
+                    continue;
+                }
+                cc_ipc::ProjectLessonsView {
+                    project: p.id,
+                    name: p.name,
+                    lessons: lessons.held.into_iter().map(lesson_view).collect(),
+                    usage: lessons.usage,
+                    unavailable: None,
+                }
+            }
+            Err(e) => cc_ipc::ProjectLessonsView {
+                project: p.id,
+                name: p.name,
+                lessons: Vec::new(),
+                usage: String::new(),
+                unavailable: Some(match &e {
+                    StoreError::ProjectInUse { holder } => format!("Open in {holder}."),
+                    other => other.entry().message,
+                }),
+            },
+        };
+        listed.push(view);
+    }
+    Ok(cc_ipc::MemoryView {
+        note: MEMORY_NOTE.to_string(),
+        projects: listed,
+    })
+}
+
+/// The lessons the person's projects hold, for Memory's "From your projects" (S100): those learned
+/// beside untrusted text first, waiting for review.
+pub async fn lessons(core: &Core) -> Result<cc_ipc::MemoryView, Failure> {
+    core.read(|reader| memory_view(reader.projects()?, |id| reader.open_project(id)))
+        .await
+}
+
+/// The person's review of a quarantined lesson (S100): kept, the project's runs may read it; discarded,
+/// it is set aside and never written again. Gives Memory's list as it now stands.
+pub async fn review_lesson(
+    core: &Core,
+    project: String,
+    id: String,
+    keep: bool,
+) -> Result<cc_ipc::MemoryView, Failure> {
+    core.call(move |app, _| {
+        let entry = entry_of(app, &project)?;
+        let store = app
+            .person()
+            .open_project(&entry.id, app.holder())
+            .map_err(fail)?;
+        cc_app::review_lesson(&store, &id, keep).map_err(fail)?;
+        drop(store);
+        memory_view(app.projects().map_err(fail)?, |id| {
+            app.person().open_project(id, app.holder())
+        })
+    })
+    .await
+}
+
 /// A document's parsed text, which every citation's span counts characters in.
 pub async fn document_text(
     core: &Core,

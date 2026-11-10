@@ -2520,3 +2520,188 @@ async fn a_cited_web_page_opens_as_the_kept_page_at_its_span_and_has_no_file() {
         "https://ports.example.org/lights is a web page read during research: it is kept in the project, not as a file."
     );
 }
+
+// ---- S100 Memory lists the lessons waiting for review, and the person keeps or discards one ----
+
+/// A lesson written into a project's file, as a review would: in quarantine when its run had
+/// untrusted text in view.
+async fn lesson_in(
+    core: &Core,
+    project: &str,
+    rule: &str,
+    beside: &[cc_app::Untrusted],
+    waiting: bool,
+) -> String {
+    let (project, rule, beside) = (project.to_string(), rule.to_string(), beside.to_vec());
+    core.call(move |app, _| {
+        let store = app.open_project(&project).map_err(fail)?;
+        let lessons = cc_learning::Lessons::new(&store).map_err(fail)?;
+        let cue = "a question about who decided something";
+        let id = cc_learning::lesson_id(cue, &rule);
+        let lesson = cc_app::Lesson {
+            id: id.clone(),
+            cue: cue.into(),
+            lesson: rule.clone(),
+            evidence: vec!["w1".into()],
+            confidence: cc_app::Confidence::Medium,
+            run: format!("ask-{id}"),
+            outcome: format!("w-{id}"),
+            quarantined: !beside.is_empty(),
+            beside,
+        };
+        lessons.add(&lesson, waiting).map_err(fail)?;
+        Ok(id)
+    })
+    .await
+    .expect("written")
+}
+
+/// S100: Memory lists each project's lessons, those learned beside untrusted text first, each saying
+/// where it came from and that it waits for review; one drawn only from the person's own words is
+/// not in quarantine. Keep lets it out; Discard takes it off the list; a lesson that is not waiting
+/// is not the review's to change.
+#[tokio::test(flavor = "multi_thread")]
+async fn memory_lists_the_lessons_waiting_for_review_and_the_person_keeps_or_discards_one() {
+    let (t, core) = core("cmd-memory");
+    let p = new_project(&core, "Demo".into(), demo_folder())
+        .await
+        .expect("made");
+    let empty = new_project(&core, "Other".into(), demo_in(&t, "other"))
+        .await
+        .expect("made");
+    let none = lessons(&core).await.expect("listed");
+    assert_eq!(none.projects, vec![]);
+    assert!(
+        none.note
+            .starts_with("Lesson writing is off until it is measured to help"),
+        "{}",
+        none.note
+    );
+
+    const OWN: &str = "plan the lookups before reading, because it saves a round";
+    const BESIDE: &str =
+        "look the person up in the map before reading, because the link carries the decision";
+    const FETCHED: &str = "search before reading, because the answer names where to look";
+    use cc_app::Untrusted::{Document, Web};
+    let own = lesson_in(&core, &p.id, OWN, &[], false).await;
+    let beside = lesson_in(&core, &p.id, BESIDE, &[Document], false).await;
+    let fetched = lesson_in(&core, &p.id, FETCHED, &[Document, Web], true).await;
+
+    let listed = lessons(&core).await.expect("listed");
+    assert_eq!(
+        listed.projects.len(),
+        1,
+        "a project with no lesson is not listed"
+    );
+    let demo = &listed.projects[0];
+    assert_eq!(
+        (demo.project.as_str(), demo.name.as_str()),
+        (p.id.as_str(), "Demo")
+    );
+    assert_eq!(demo.unavailable, None);
+    assert!(
+        demo.usage.ends_with(" of 2,200 characters"),
+        "{}",
+        demo.usage
+    );
+    assert_eq!(
+        demo.lessons
+            .iter()
+            .map(|l| (l.id.as_str(), l.quarantined))
+            .collect::<Vec<_>>(),
+        vec![
+            (beside.as_str(), true),
+            (fetched.as_str(), true),
+            (own.as_str(), false)
+        ],
+        "those waiting for review come first"
+    );
+    assert_eq!(
+        demo.lessons[0].cue,
+        "a question about who decided something"
+    );
+    assert_eq!(demo.lessons[0].lesson, BESIDE);
+    assert_eq!(demo.lessons[0].confidence, "medium");
+    assert_eq!(
+        demo.lessons[0].source,
+        "Learned with a project document in view."
+    );
+    assert_eq!(
+        demo.lessons[0].standing,
+        "Waiting for your review. It steers nothing until you keep it."
+    );
+    assert_eq!(
+        demo.lessons[1].source,
+        "Learned with a project document and a web page in view."
+    );
+    assert_eq!(
+        demo.lessons[1].standing,
+        "Waiting for your review, and past this project's cap. It steers nothing until you keep it and there is room."
+    );
+    assert_eq!(demo.lessons[2].source, "Drawn only from your own words.");
+    assert_eq!(demo.lessons[2].standing, "Kept.");
+
+    // Keep: out of quarantine, and listed after as any kept lesson is.
+    let kept = review_lesson(&core, p.id.clone(), beside.clone(), true)
+        .await
+        .expect("kept");
+    assert_eq!(kept, lessons(&core).await.expect("listed"));
+    assert_eq!(
+        kept.projects[0]
+            .lessons
+            .iter()
+            .map(|l| (l.id.as_str(), l.quarantined, l.standing.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                fetched.as_str(),
+                true,
+                "Waiting for your review, and past this project's cap. It steers nothing until you keep it and there is room."
+            ),
+            (own.as_str(), false, "Kept."),
+            (beside.as_str(), false, "Kept."),
+        ]
+    );
+    // Where it came from is still said.
+    assert_eq!(
+        kept.projects[0].lessons[2].source,
+        "Learned with a project document in view."
+    );
+
+    // A lesson that is not waiting is not the review's to change.
+    for id in [&beside, &own] {
+        let refused = review_lesson(&core, p.id.clone(), id.clone(), false)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.problem, "learning/not-in-quarantine");
+        assert_eq!(
+            refused.message,
+            "That lesson is not waiting for your review."
+        );
+    }
+
+    // Discard: off the list, and not there to review again.
+    let discarded = review_lesson(&core, p.id.clone(), fetched.clone(), false)
+        .await
+        .expect("discarded");
+    assert_eq!(
+        discarded.projects[0]
+            .lessons
+            .iter()
+            .map(|l| l.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![own.as_str(), beside.as_str()]
+    );
+    let gone = review_lesson(&core, p.id.clone(), fetched, true)
+        .await
+        .unwrap_err();
+    assert_eq!(gone.problem, "learning/no-such-lesson");
+    let nowhere = review_lesson(&core, "no-such-project".into(), own, true)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        nowhere.message,
+        "That project is not in your list any more."
+    );
+    drop(empty);
+}

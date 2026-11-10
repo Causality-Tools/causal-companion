@@ -34,6 +34,7 @@ fn input(kind: TaskKind) -> RunInput {
         route: RouteMode::Off,
         history: History::default(),
         harness: Assembled::default(),
+        lessons: Vec::new(),
     }
 }
 

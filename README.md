@@ -215,8 +215,11 @@ Results from `qwen3.8:27b` on a network GPU machine:
   `cue · lesson · evidence · confidence`, or none, the default. A lesson that cites no step of the run, a step it
   did not take, or a name or number no cited step shows is refused. What the review came to is said in a line
   after the answer (with `--json`, a `reviewed` line whose `state` says it in a word; an eval's log keeps it) and
-  kept as the review's own step, after the run's outcome: it is no step of the run. A kept lesson reaches no
-  prompt yet, so it does not change an answer.
+  kept as the review's own step, after the run's outcome: it is no step of the run. A lesson learned with a
+  project document, a web page or a tool's output in view is kept in quarantine (`state` `quarantined`), and
+  every ask starts from the project's documents, so an ask's lesson is. With lessons on, a run's plan reads the
+  project's lessons that are out of quarantine, and no others: a quarantined one steers nothing until it is
+  kept at review, in the window's Memory sheet.
 
 ## Scratch data folders, for development
 

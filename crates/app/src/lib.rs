@@ -782,8 +782,9 @@ pub struct Levers {
     pub read_whole: bool,
     /// System One checks each fact before the checker role judges it (S038).
     pub pre_check: bool,
-    /// After a delivery, a review may write one lesson (S099). The one lever that is off by default:
-    /// lesson writing stays off until it is measured to help.
+    /// After a delivery, a review may write one lesson (S099), and a run reads the project's lessons
+    /// that are out of quarantine (S100). The one lever that is off by default: lesson writing stays
+    /// off until it is measured to help, and off, no run reads a lesson.
     pub lessons: bool,
 }
 
@@ -1129,14 +1130,15 @@ impl App {
     }
 
     /// Turns lesson writing on or off for this app's questions (S099). It is off until switched on: the
-    /// review after a delivery ([`App::review`]) asks nothing and writes nothing while it is off.
+    /// review after a delivery ([`App::review`]) asks nothing and writes nothing while it is off, and no
+    /// run reads the project's lessons (S100).
     pub fn set_lessons(&self, on: bool) {
         let mut levers = self.levers();
         levers.lessons = on;
         self.set_levers(levers);
     }
 
-    /// Whether the review after a delivery may write a lesson.
+    /// Whether the review after a delivery may write a lesson, and a run read the project's.
     pub fn lessons_on(&self) -> bool {
         self.levers().lessons
     }
@@ -1731,8 +1733,8 @@ pub use tailnet::TailnetReport;
 mod sources;
 pub use sources::{Source, draw_on_in, draw_on_warning_in, mapped_on, private_warning, sources_of};
 mod review;
-pub use cc_learning::{Confidence, Lesson};
-pub use review::Reviewed;
+pub use cc_learning::{Confidence, Held as HeldLesson, Lesson, Untrusted};
+pub use review::{ProjectLessons, Reviewed, lessons_in, review_lesson};
 mod support;
 mod system_one;
 pub use support::{FACT_QUESTION, FOUND_BY_CHECK, NOT_STATED_BELOW, SupportReport};

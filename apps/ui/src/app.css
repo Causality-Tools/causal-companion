@@ -192,6 +192,11 @@ button { font: inherit; color: inherit; }
 .modules > summary { cursor: pointer; width: max-content; }
 .module-list { list-style: none; margin: 6px 0; padding: 0; }
 .module-list .muted { margin: 0 0 6px 22px; }
+.memory-project h4 { margin: 12px 0 2px; }
+.lesson-list { list-style: none; margin: 6px 0; padding: 0; }
+.lesson-list .lesson { padding: 8px 10px; margin: 0 0 6px; border: 1px solid var(--line); border-radius: 6px; }
+.lesson-list .lesson.quarantined { border-color: var(--accent); }
+.lesson-list .lesson p { margin: 0 0 4px; }
 .job-notes { margin: 0; padding-left: 18px; font-size: 13px; color: var(--muted); }
 .side-views { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .side-views[hidden] { display: none; }

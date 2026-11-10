@@ -72,6 +72,8 @@ vi.mock("./bindings", () => ({
     leaveTailnet: vi.fn(),
     projectModules: vi.fn().mockResolvedValue({ status: "ok", data: [] }),
     setProjectModule: vi.fn(),
+    lessons: vi.fn().mockResolvedValue({ status: "ok", data: { note: "", projects: [] } }),
+    reviewLesson: vi.fn(),
     addHost: vi.fn(),
     ask: vi.fn(),
     cancelAsk: vi.fn(),

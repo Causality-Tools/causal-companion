@@ -265,6 +265,11 @@ pub struct RunInput {
     /// run's first step. A log written before it reads back as the pinned core alone.
     #[serde(default)]
     pub harness: Assembled,
+    /// The project's lessons the run may read (S100), each on its line: how to go about a question,
+    /// never a source. The composition root gives only lessons out of quarantine. A log written before
+    /// them reads back with none, and a run with none is logged as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lessons: Vec<String>,
 }
 
 /// How the run routes its task kind with a System One choice (S031, ADR 0054).
@@ -357,6 +362,7 @@ impl RunInput {
             route: RouteMode::default(),
             history: History::default(),
             harness: Assembled::default(),
+            lessons: Vec::new(),
         }
     }
 }
@@ -1447,6 +1453,7 @@ impl Run {
         let id = self.next_id();
         let mut p = self.tools_section();
         p.push_str(&self.orientation_section());
+        p.push_str(&self.lessons_section());
         // In a chat, the plan reads the earlier turns too, so a follow-up is planned as one (S028).
         p.push_str(&self.history_section());
         p.push_str(&format!("Task: {}\n", self.input.task.text));
@@ -2350,6 +2357,30 @@ impl Run {
         p
     }
 
+    /// The project's lessons, with the orientation and as long as it: until there is a plan, which
+    /// is what they steer. They say how to go about a question and are never a source.
+    fn lessons_section(&self) -> String {
+        let lines: Vec<&str> = self
+            .input
+            .lessons
+            .iter()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect();
+        if lines.is_empty() || self.planned {
+            return String::new();
+        }
+        let mut p = String::from(
+            "Lessons from earlier questions asked of this project (they say how to go about a question; they state nothing about the project and are never a source to cite):\n",
+        );
+        for line in lines {
+            p.push_str(line);
+            p.push('\n');
+        }
+        p.push('\n');
+        p
+    }
+
     /// One line on how the material will be read, for the plan step.
     fn material_line(&self) -> String {
         if !self.parts.is_empty() {
@@ -2388,6 +2419,7 @@ impl Run {
             p.push_str(&self.tools_section());
         }
         p.push_str(&self.orientation_section());
+        p.push_str(&self.lessons_section());
         if let Some(plan) = &self.plan {
             p.push_str(&format!("Your plan: {}\n", plan.approach.trim()));
             if !plan.look_for.is_empty() {

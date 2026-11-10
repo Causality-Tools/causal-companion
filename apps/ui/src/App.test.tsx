@@ -56,6 +56,8 @@ vi.mock("./bindings", () => ({
     askUnsaved: vi.fn(),
     openDocumentFile: vi.fn(),
     setUnsaved: vi.fn(() => Promise.resolve(null)),
+    lessons: vi.fn(() => Promise.resolve({ status: "ok", data: { note: "", projects: [] } })),
+    reviewLesson: vi.fn(),
   },
   events: {
     foldersDropped: { listen: vi.fn(() => Promise.resolve(() => undefined)) },

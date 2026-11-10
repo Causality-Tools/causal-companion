@@ -4,8 +4,8 @@ import type { ProjectSummary } from "../bindings";
 export type DocState = { name: string; unsaved: boolean } | null;
 
 /**
- * The toolbar (S164): the project switcher, whose menu holds the projects, New project…, Project settings… and
- * Close project; the Working Document's name and whether it is saved; the panes' toggles; Open in Word; Settings.
+ * The toolbar (S164): the project switcher, whose menu holds the projects, New project…, Project settings…,
+ * Memory… (S100) and Close project; the Working Document's name and whether it is saved; the panes' toggles; Open in Word; Settings.
  */
 export function Toolbar({
   project,
@@ -16,6 +16,7 @@ export function Toolbar({
   onSwitch,
   onNew,
   onProjectSettings,
+  onMemory,
   onCloseProject,
   onToggleProject,
   onToggleCompanion,
@@ -30,6 +31,7 @@ export function Toolbar({
   onSwitch: (id: string) => void;
   onNew: () => void;
   onProjectSettings: () => void;
+  onMemory: () => void;
   onCloseProject: () => void;
   onToggleProject: () => void;
   onToggleCompanion: () => void;
@@ -78,6 +80,9 @@ export function Toolbar({
             </button>
             <button type="button" role="menuitem" className="menu-item" onClick={pick(onProjectSettings)}>
               Project settings…
+            </button>
+            <button type="button" role="menuitem" className="menu-item" onClick={pick(onMemory)}>
+              Memory…
             </button>
             <button type="button" role="menuitem" className="menu-item" onClick={pick(onCloseProject)}>
               Close project

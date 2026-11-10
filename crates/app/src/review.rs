@@ -9,7 +9,11 @@
 //! answer is in their hands, it stops when its switch is cancelled (a new question), and a call that
 //! fails is kept as a step and nothing else.
 //!
-//! A kept lesson reaches no prompt yet.
+//! A lesson whose run had untrusted text in its context is kept in quarantine (S100): a project
+//! document, a web page or a tool's output. Every ask starts from what the project's documents hold, so
+//! as built an ask's lesson is quarantined. With lesson writing on, a run reads the project's lessons
+//! that are out of quarantine (`cc_learning::Lessons::for_run`), and no others; the person keeps or
+//! discards a quarantined one at review ([`review_lesson`]).
 
 use crate::work::Routes;
 use crate::{AnswerReport, App, AppError, Result};
@@ -47,6 +51,11 @@ impl Reviewed {
         Some(match self {
             Reviewed::Off => return None,
             Reviewed::None => "The review kept no lesson.".to_string(),
+            Reviewed::Kept(l) if l.quarantined => format!(
+                "The review kept a lesson in quarantine, {}; it steers no run until you review it: {}",
+                l.source_words(),
+                l.words()
+            ),
             Reviewed::Kept(l) => format!("The review kept a lesson: {}", l.words()),
             Reviewed::Waiting(l) => format!(
                 "A lesson waits, since the project's lessons are full; nothing was cut: {}",
@@ -63,6 +72,7 @@ impl Reviewed {
         match self {
             Reviewed::Off => "off",
             Reviewed::None => "none",
+            Reviewed::Kept(l) if l.quarantined => "quarantined",
             Reviewed::Kept(_) => "kept",
             Reviewed::Waiting(_) => "waiting",
             Reviewed::Refused(_) => "refused",
@@ -104,10 +114,11 @@ impl App {
             return Ok(Reviewed::None);
         };
         let lessons = Lessons::new(&store).map_err(work_error)?;
-        let (kept, waiting) = (
-            lessons.kept().map_err(work_error)?,
-            lessons.waiting().map_err(work_error)?,
-        );
+        // Those the cap counts, a quarantined one among them, which the review is never shown; and the
+        // rest the project holds, past the cap or discarded, which are never written again.
+        let kept = lessons.kept().map_err(work_error)?;
+        let mut waiting = lessons.waiting().map_err(work_error)?;
+        waiting.extend(lessons.archived().map_err(work_error)?);
         let prompt = cc_learning::prompt(&trail, &kept);
         let mut props = json!({
             "operation": crate::work_graph::REVIEW_OPERATION,
@@ -169,11 +180,19 @@ impl App {
             Reviewed::Kept(l) => {
                 props["id"] = json!(l.id);
                 props["evidence"] = json!(l.evidence);
-                "Reviewed the run: one lesson kept".to_string()
+                props["beside"] = json!(l.beside);
+                match l.quarantined {
+                    true => format!(
+                        "Reviewed the run: one lesson kept in quarantine, {}",
+                        l.source_words()
+                    ),
+                    false => "Reviewed the run: one lesson kept".to_string(),
+                }
             }
             Reviewed::Waiting(l) => {
                 props["id"] = json!(l.id);
                 props["evidence"] = json!(l.evidence);
+                props["beside"] = json!(l.beside);
                 "Reviewed the run: one lesson waits, the project's lessons being full".to_string()
             }
             Reviewed::Refused(why) => {
@@ -192,7 +211,8 @@ impl App {
         Ok(reviewed)
     }
 
-    /// The project's kept lessons, in the order kept (S099).
+    /// The project's kept lessons, in the order kept (S099): those its cap counts, one in quarantine
+    /// among them.
     pub fn lessons(&self, project: &ProjectEntry) -> Result<Vec<Lesson>> {
         let store = self.open_project(&project.id)?;
         Lessons::new(&store)
@@ -207,4 +227,33 @@ impl App {
             .and_then(|l| l.waiting())
             .map_err(work_error)
     }
+}
+
+/// A project's lessons as the person reviews them (S100).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectLessons {
+    /// Every lesson held and not discarded, those in quarantine first.
+    pub held: Vec<cc_learning::Held>,
+    /// Their use of the cap, in words: "67 %: 1,474 of 2,200 characters".
+    pub usage: String,
+}
+
+/// The lessons a project's file holds, for the person's review (S100): those in quarantine first, then
+/// the rest in the order written, with their use of the cap.
+pub fn lessons_in(store: &cc_store::ProjectStore) -> Result<ProjectLessons> {
+    let lessons = Lessons::new(store).map_err(work_error)?;
+    let kept = lessons.kept().map_err(work_error)?;
+    Ok(ProjectLessons {
+        held: lessons.held().map_err(work_error)?,
+        usage: cc_learning::usage_words(cc_learning::used(&kept)),
+    })
+}
+
+/// The person's review of a quarantined lesson (S100): kept, the project's next run may read it;
+/// discarded, it is archived, read by no run and never written again. A lesson that is not in
+/// quarantine is refused, and nothing changes.
+pub fn review_lesson(store: &cc_store::ProjectStore, id: &str, keep: bool) -> Result<Lesson> {
+    Lessons::new(store)
+        .and_then(|l| l.review(id, keep))
+        .map_err(work_error)
 }

@@ -79,6 +79,8 @@ vi.mock("./bindings", () => ({
     leaveTailnet: vi.fn(),
     projectModules: vi.fn().mockResolvedValue({ status: "ok", data: [] }),
     setProjectModule: vi.fn(),
+    lessons: vi.fn().mockResolvedValue({ status: "ok", data: { note: "", projects: [] } }),
+    reviewLesson: vi.fn(),
     addHost: vi.fn(),
     ask: vi.fn(),
     cancelAsk: vi.fn(),
@@ -203,6 +205,45 @@ describe("projects in the window", () => {
     expect(within(head).getByRole("status").textContent).toBe("Mapped Demo: 13 files seen, 12 read. It finished before it could be stopped.");
     expect(within(screen.getByRole("list", { name: "Notes" })).getByText("scan.pdf: no text could be read; it may be a scan.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Map it again" })).toBeTruthy();
+  });
+
+  it("opens Memory from the project switcher's menu, with the lessons waiting for review (S100)", async () => {
+    vi.mocked(commands.lessons).mockResolvedValue({
+      status: "ok",
+      data: {
+        note: "Lesson writing is off until it is measured to help.",
+        projects: [
+          {
+            project: "p1",
+            name: "Demo",
+            usage: "5 %: 110 of 2,200 characters",
+            unavailable: null,
+            lessons: [
+              {
+                id: "aaaaaaaaaaaa",
+                cue: "a question about who decided something",
+                lesson: "look the person up in the map before reading, because the link carries the decision",
+                confidence: "high",
+                quarantined: true,
+                source: "Learned with a project document in view.",
+                standing: "Waiting for your review. It steers nothing until you keep it.",
+              },
+            ],
+          },
+        ],
+      },
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Demo ▾" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Memory…" }));
+    const sheet = screen.getByRole("dialog", { name: "Memory" });
+    const list = await within(sheet).findByRole("region", { name: "From your projects" });
+    expect(within(list).getByText("Lesson writing is off until it is measured to help.")).toBeTruthy();
+    expect(within(list).getByRole("button", { name: "Keep" })).toBeTruthy();
+    expect(within(list).getByRole("button", { name: "Discard" })).toBeTruthy();
+    fireEvent.click(within(sheet).getByRole("button", { name: "Close Memory" }));
+    expect(screen.queryByRole("dialog", { name: "Memory" })).toBeNull();
   });
 
   it("lists a project's modules, switches one, and holds the switch while a map runs", async () => {

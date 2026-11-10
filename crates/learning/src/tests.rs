@@ -1,5 +1,6 @@
 //! Story S099: at most one cited lesson a run (E15-Learning.md). The review's answer is checked with no
-//! model, and a project's lessons live in its own file.
+//! model, and a project's lessons live in its own file. Story S100: a lesson learned beside untrusted
+//! text is quarantined, and no run reads it until the person keeps it.
 
 use super::*;
 use cc_store::testing::temp_project;
@@ -53,6 +54,7 @@ fn trail() -> Trail {
                 None,
             ),
         ],
+        beside: Vec::new(),
     }
 }
 
@@ -624,6 +626,8 @@ fn past_the_cap_a_lesson_waits_and_nothing_is_cut() {
         confidence: Confidence::Low,
         run: format!("ask-old-{i}"),
         outcome: format!("w{}", 100 + i),
+        beside: Vec::new(),
+        quarantined: false,
     };
     let full: Vec<Lesson> = (0..10).map(filler).collect();
     let before = used(&full);
@@ -751,4 +755,247 @@ fn a_projects_lessons_are_kept_in_its_own_file_one_a_run() {
 
     // Another connection's `Lessons` over the same file runs no step twice.
     Lessons::new(&store).expect("again");
+}
+
+/// A run that read only the person's own words, and the same run with untrusted text in its context.
+fn beside(kinds: &[Untrusted]) -> Trail {
+    let mut t = trail();
+    t.beside = beside_of(kinds.iter().copied());
+    t
+}
+
+/// S100: a lesson whose run had a project document, a web page or a tool's output in its context is
+/// quarantined, whichever it was; one whose run read only the person's own words is not.
+#[test]
+fn a_lesson_learned_beside_untrusted_text_is_quarantined_and_one_from_the_persons_words_is_not() {
+    let reply = lesson(CUE, RULE, &["w2"]);
+    let Verdict::Kept(own) = judge(&reply, &beside(&[]), &[], &[]) else {
+        panic!("kept");
+    };
+    assert!(!own.quarantined);
+    assert_eq!(own.beside, vec![]);
+    assert_eq!(own.source_words(), "drawn only from your own words");
+
+    for kind in Untrusted::ALL {
+        let Verdict::Kept(l) = judge(&reply, &beside(&[kind]), &[], &[]) else {
+            panic!("kept");
+        };
+        assert!(l.quarantined, "{kind:?}");
+        assert_eq!(l.beside, vec![kind]);
+        assert_eq!(
+            l.source_words(),
+            format!("learned with {} in view", kind.words())
+        );
+    }
+    // Each kind once, in a fixed order, however the run met them.
+    let Verdict::Kept(all) = judge(
+        &reply,
+        &beside(&[
+            Untrusted::Tool,
+            Untrusted::Document,
+            Untrusted::Web,
+            Untrusted::Tool,
+        ]),
+        &[],
+        &[],
+    ) else {
+        panic!("kept");
+    };
+    assert!(all.quarantined);
+    assert_eq!(all.beside, Untrusted::ALL.to_vec());
+    assert_eq!(
+        all.source_words(),
+        "learned with a project document, a web page and a tool's output in view"
+    );
+    // Quarantine is no part of what a lesson is: the same cue and rule are the same lesson.
+    assert_eq!(all.id, own.id);
+
+    // One past the cap waits in quarantine all the same.
+    let filler = |i: usize| Lesson {
+        id: format!("{i:012}"),
+        cue: "a kind of question".into(),
+        lesson: "y".repeat(180),
+        evidence: vec!["w1".into()],
+        confidence: Confidence::Low,
+        run: format!("ask-old-{i}"),
+        outcome: format!("w{}", 100 + i),
+        beside: Vec::new(),
+        quarantined: false,
+    };
+    let full: Vec<Lesson> = (0..10).map(filler).collect();
+    match judge(&reply, &beside(&[Untrusted::Web]), &full, &[]) {
+        Verdict::Waiting { lesson, .. } => assert!(lesson.quarantined),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// S100: a quarantined lesson is held and counted against the cap, and a run's lessons, which come
+/// from one query, never hold it. Kept at the person's review it leaves quarantine and a run reads
+/// it; discarded it is archived, read by no run, and never written again.
+#[test]
+fn a_quarantined_lesson_steers_no_run_until_the_person_keeps_it() {
+    let (_t, store) = temp_project("learning-quarantine").expect("project");
+    let lessons = Lessons::new(&store).expect("lessons");
+    let from = |trail: &Trail, rule: &str, run: &str, outcome: &str| {
+        let mut t = trail.clone();
+        t.run = run.into();
+        t.outcome = outcome.into();
+        match judge(&lesson(CUE, rule, &["w2"]), &t, &[], &[]) {
+            Verdict::Kept(l) => l,
+            other => panic!("{other:?}"),
+        }
+    };
+    let own = from(&beside(&[]), RULE, "ask-1", "w5");
+    let planted = from(
+        &beside(&[Untrusted::Document]),
+        "start from the map, because it names who decided",
+        "ask-2",
+        "w15",
+    );
+    let fetched = from(
+        &beside(&[Untrusted::Web, Untrusted::Tool]),
+        "search before reading, because the answer names where to look",
+        "ask-3",
+        "w25",
+    );
+    for l in [&own, &planted, &fetched] {
+        lessons.add(l, false).expect("added");
+    }
+
+    // Held, and counted against the cap; read by no run.
+    assert_eq!(
+        lessons.kept().expect("kept"),
+        vec![own.clone(), planted.clone(), fetched.clone()]
+    );
+    assert_eq!(lessons.for_run().expect("for a run"), vec![own.clone()]);
+    // The review lists those in quarantine first, with what their runs had in view.
+    let held = lessons.held().expect("held");
+    assert_eq!(
+        held.iter().map(|h| &h.lesson).collect::<Vec<_>>(),
+        vec![&planted, &fetched, &own]
+    );
+    assert!(held.iter().all(|h| !h.waiting));
+    assert_eq!(held[1].lesson.beside, vec![Untrusted::Web, Untrusted::Tool]);
+
+    // Kept at review: out of quarantine, and the next run reads it. What its run had in view stays.
+    let kept = lessons.review(&planted.id, true).expect("kept at review");
+    assert!(!kept.quarantined);
+    assert_eq!(kept.beside, vec![Untrusted::Document]);
+    assert_eq!(
+        lessons.for_run().expect("for a run"),
+        vec![own.clone(), kept.clone()]
+    );
+    // It is no longer the review's to change, and neither is one that was never quarantined.
+    for id in [&planted.id, &own.id] {
+        assert!(matches!(
+            lessons.review(id, false),
+            Err(LearningError::NotQuarantined(_))
+        ));
+    }
+
+    // Discarded at review: archived, on no list a run or the review reads, and still held, so the
+    // same lesson is never written again.
+    let gone = lessons.review(&fetched.id, false).expect("discarded");
+    assert!(gone.quarantined);
+    assert_eq!(lessons.archived().expect("archived"), vec![gone.clone()]);
+    assert_eq!(
+        lessons.for_run().expect("for a run"),
+        vec![own.clone(), kept.clone()]
+    );
+    assert_eq!(
+        lessons.kept().expect("kept"),
+        vec![own.clone(), kept.clone()]
+    );
+    assert_eq!(lessons.held().expect("held").len(), 2);
+    assert!(lessons.holds(&fetched.id).expect("holds"));
+    let mut later = beside(&[]);
+    later.run = "ask-9".into();
+    later.outcome = "w90".into();
+    assert_eq!(
+        why(judge(
+            &lesson(CUE, &fetched.lesson, &["w2"]),
+            &later,
+            &lessons.kept().expect("kept"),
+            &lessons.archived().expect("archived"),
+        )),
+        "the project already holds that lesson, waiting or discarded at review"
+    );
+    for id in [fetched.id.as_str(), "000000000000"] {
+        assert!(matches!(
+            lessons.review(id, true),
+            Err(LearningError::NoSuchLesson(_))
+        ));
+    }
+
+    // One waiting past the cap is no run's either, in quarantine or out of it.
+    let waiting = from(
+        &beside(&[]),
+        "read the summary first, because it names the files",
+        "ask-4",
+        "w35",
+    );
+    lessons.add(&waiting, true).expect("waiting");
+    assert_eq!(lessons.for_run().expect("for a run"), vec![own, kept]);
+    assert!(lessons.held().expect("held").iter().any(|h| h.waiting));
+}
+
+/// S100: a lesson's row written with nothing said of its run's context, as one written before
+/// quarantine was kept, is held in quarantine: nothing shows it was drawn from the person's words.
+#[test]
+fn a_lesson_with_no_record_of_its_runs_context_is_quarantined() {
+    let (_t, store) = temp_project("learning-unrecorded").expect("project");
+    let lessons = Lessons::new(&store).expect("lessons");
+    store
+        .db()
+        .exec(
+            "INSERT INTO lesson (id, cue, lesson, evidence, confidence, run, outcome)
+             VALUES ('0123456789ab', 'a kind of question', 'a rule, because of why', '[\"w1\"]',
+                     'low', 'ask-0', 'w3')",
+            &[],
+        )
+        .expect("written");
+    assert_eq!(lessons.for_run().expect("for a run"), vec![]);
+    let held = lessons.held().expect("held");
+    assert_eq!(held.len(), 1);
+    assert!(held[0].lesson.quarantined);
+    assert_eq!(held[0].lesson.beside, vec![]);
+    assert_eq!(
+        held[0].lesson.source_words(),
+        "what its run had in view was not kept"
+    );
+}
+
+/// S100: the review is never shown a lesson in quarantine, so it cannot write one again as its own;
+/// the use of the cap still counts it, and the prompt says how many are held back.
+#[test]
+fn the_review_is_not_shown_a_quarantined_lesson() {
+    let t = trail();
+    let Verdict::Kept(own) = judge(&lesson(CUE, RULE, &["w2"]), &t, &[], &[]) else {
+        panic!("kept");
+    };
+    let mut other = beside(&[Untrusted::Document]);
+    other.outcome = "w15".into();
+    let rule = "start from the map, because it names who decided";
+    let Verdict::Kept(planted) = judge(&lesson(CUE, rule, &["w2"]), &other, &[], &[]) else {
+        panic!("kept");
+    };
+    let kept = [own.clone(), planted.clone()];
+    let asked = prompt(&t, &kept);
+    assert!(asked.contains(&own.line()), "{asked}");
+    assert!(!asked.contains(rule), "{asked}");
+    assert!(
+        asked.contains(&format!(
+            "Lessons already kept for this project ({}):\n{}\n(1 more waits for the person's review and is not shown.)\n",
+            usage_words(used(&kept)),
+            own.line()
+        )),
+        "{asked}"
+    );
+    let only = prompt(&t, std::slice::from_ref(&planted));
+    assert!(
+        only.contains(
+            "characters):\n(none yet)\n(1 more waits for the person's review and is not shown.)\n"
+        ),
+        "{only}"
+    );
 }

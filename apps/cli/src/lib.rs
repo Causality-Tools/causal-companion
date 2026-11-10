@@ -122,7 +122,9 @@ enum Action {
         allowlist: Option<PathBuf>,
         /// Whether a review after the answer may write one lesson for the project (S099): `off` (the
         /// default, until lessons are measured to help) or `on`. The lesson cites the run's steps, and
-        /// one citing none, a step not taken, or a name or number no cited step shows is refused.
+        /// one citing none, a step not taken, or a name or number no cited step shows is refused. On,
+        /// the run reads the project's lessons too, never one in quarantine (S100): a lesson learned
+        /// with a project document, a web page or a tool's output in view waits there for review.
         #[arg(long, value_name = "ON|OFF", default_value = "off", value_parser = ["on", "off"])]
         lessons: String,
     },
@@ -238,7 +240,8 @@ enum Action {
         #[arg(long, value_name = "ON|OFF", default_value = "on", value_parser = ["on", "off"])]
         follow_up: String,
         /// Whether each delivered run is reviewed and may write one lesson for the project (S099): `off`
-        /// (the default) or `on`. To pair it, leave it off and give `--arm-b lessons=on`.
+        /// (the default) or `on`. To pair it, leave it off and give `--arm-b lessons=on`. On, a run reads
+        /// the project's lessons too, never one in quarantine (S100).
         #[arg(long, value_name = "ON|OFF", default_value = "off", value_parser = ["on", "off"])]
         lessons: String,
         /// Paired runs (S093): each task asked N times on arm A, as the other options set it, and N times
@@ -464,8 +467,10 @@ read as set again at the end, the setting never changed. Each reading says what 
 call made before is answered from the saved replies, and one that was not kept (a reply cut at its cap, a cleared \
 or expired cache, another host or model) is asked again, so the eval says when the reading put back is a new one. \
 Another is off by default: \
-lessons (a review after each delivered run, which may write one lesson citing the run's steps; --lessons on sets it \
-for arm A, --arm-b lessons=on pairs it). Chapters, seed skills and native tool calls are refused, each saying what it \
+lessons (a review after each delivered run, which may write one lesson citing the run's steps, and each run reading \
+the project's lessons that are out of quarantine; a lesson learned with a project document, a web page or a tool's \
+output in view is kept in quarantine and read by no run; --lessons on sets it for arm A, --arm-b lessons=on pairs \
+it). Chapters, seed skills and native tool calls are refused, each saying what it \
 waits on.\n\n\
 Private keys stay out of repositories (S094). A key marks itself in a line above its first section: 'public: true' \
 for a public sample, with nothing private in it, as samples/demo-folder.key.md is. A key, or a set's key, not marked \
@@ -1598,8 +1603,8 @@ enum Line {
     /// An eval asked with the follow-up off (S035).
     FollowUpOff,
     /// What the review after an answer came to, with lesson writing on (S099): in a word (`kept`,
-    /// `none`, `waiting`, `refused`, `stopped` or `failed`), which a private eval's log keeps, and in
-    /// a sentence.
+    /// `quarantined` for a lesson kept in quarantine (S100), `none`, `waiting`, `refused`, `stopped` or
+    /// `failed`), which a private eval's log keeps, and in a sentence.
     Reviewed {
         state: &'static str,
         words: String,
@@ -6135,7 +6140,7 @@ fn eval_runs(
             && fill.is_none()
             && let Some(answer) = &asked.answer
         {
-            review_said(&rt, app, p, answer, &routes, &cancel, say);
+            review_said(rt, app, p, answer, &routes, &cancel, say);
         }
         let dropped: &[cc_core::Dropped] = match &asked.outcome {
             Outcome::Delivered { dropped, .. } => dropped,
