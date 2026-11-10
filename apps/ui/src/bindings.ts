@@ -145,6 +145,18 @@ export const commands = {
 	 *  again.
 	 */
 	goBack: (project: string) => typedError<MemoryView_Serialize, Failure>(__TAURI_INVOKE("go_back", { project })),
+	/**
+	 *  Pins or unpins a lesson, and lists Memory again (S103): a pinned lesson is never retired for want of
+	 *  use, and pinning an archived one brings it back.
+	 */
+	pinLesson: (project: string, id: string, pinned: boolean) => typedError<MemoryView_Serialize, Failure>(__TAURI_INVOKE("pin_lesson", { project, id, pinned })),
+	/**
+	 *  Start fresh: archives every lesson of a project and sets its adopted harness aside, in one write
+	 *  that can be undone (S103), and lists Memory again.
+	 */
+	startFresh: (project: string) => typedError<MemoryView_Serialize, Failure>(__TAURI_INVOKE("start_fresh", { project })),
+	/**  Undoes one write of a project's ledger on its own (S103), and lists Memory again. */
+	undoChange: (project: string, id: string) => typedError<MemoryView_Serialize, Failure>(__TAURI_INVOKE("undo_change", { project, id })),
 	/**  Every saved model host, with its models and what each was measured to do. */
 	listHosts: () => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("list_hosts")),
 	/**  Each in-app model on offer, with its name, purpose, size and licence (S018). */
@@ -422,6 +434,17 @@ export type CacheSettingsView = {
 	replies: number,
 	/**  "4,812 replies · 38.4 MB". */
 	words: string,
+};
+
+/**  A write to what a project has learned, as Memory lists it from the project's ledger (S103). */
+export type ChangeView = {
+	id: string,
+	/**  What it did and who made it, in a sentence. */
+	words: string,
+	/**  The day it was made, such as `2026-11-10`. */
+	day: string,
+	/**  Whether it can be undone now: what it changed still stands as it left it. */
+	canUndo: boolean,
 };
 
 /**
@@ -1268,6 +1291,8 @@ export type LessonView = {
 	source: string,
 	/**  Where it stands, in a sentence. */
 	standing: string,
+	/**  Whether the person pinned it (S103): the curator leaves it alone. */
+	pinned: boolean,
 };
 
 /**  What "How this answer was made" shows beyond the claims and the verdict. */
@@ -1523,10 +1548,16 @@ export type ProjectCacheView = {
 	words: string,
 };
 
-/**  One project's lessons, as Memory lists them (S100): those waiting for review first. */
+/**
+ *  One project's lessons, as Memory lists them (S100): those waiting for review first. With them
+ *  (S103), the lessons archived and the project's ledger, each write with its undo.
+ */
 export type ProjectLessonsView = ProjectLessonsView_Serialize | ProjectLessonsView_Deserialize;
 
-/**  One project's lessons, as Memory lists them (S100): those waiting for review first. */
+/**
+ *  One project's lessons, as Memory lists them (S100): those waiting for review first. With them
+ *  (S103), the lessons archived and the project's ledger, each write with its undo.
+ */
 export type ProjectLessonsView_Deserialize = {
 	project: string,
 	name: string,
@@ -1537,9 +1568,23 @@ export type ProjectLessonsView_Deserialize = {
 	unavailable?: string | null,
 	/**  The harness the project adopted from a win, when it works by one (S102). */
 	adopted?: AdoptedView | null,
+	/**
+	 *  The lessons archived (S103): discarded at review, retired by the curator or set aside by Start
+	 *  fresh. No run reads one; pinning one brings it back.
+	 */
+	archived: LessonView[],
+	/**  The newest writes of the project's ledger (S103), the newest first. */
+	changes: ChangeView[],
+	/**  How many earlier writes the ledger holds beyond those listed. */
+	earlierChanges: number,
+	/**  Whether the project has learned anything that stands, for Start fresh to set aside. */
+	canStartFresh: boolean,
 };
 
-/**  One project's lessons, as Memory lists them (S100): those waiting for review first. */
+/**
+ *  One project's lessons, as Memory lists them (S100): those waiting for review first. With them
+ *  (S103), the lessons archived and the project's ledger, each write with its undo.
+ */
 export type ProjectLessonsView_Serialize = {
 	project: string,
 	name: string,
@@ -1550,6 +1595,17 @@ export type ProjectLessonsView_Serialize = {
 	unavailable: string | null,
 	/**  The harness the project adopted from a win, when it works by one (S102). */
 	adopted?: AdoptedView,
+	/**
+	 *  The lessons archived (S103): discarded at review, retired by the curator or set aside by Start
+	 *  fresh. No run reads one; pinning one brings it back.
+	 */
+	archived: LessonView[],
+	/**  The newest writes of the project's ledger (S103), the newest first. */
+	changes: ChangeView[],
+	/**  How many earlier writes the ledger holds beyond those listed. */
+	earlierChanges: number,
+	/**  Whether the project has learned anything that stands, for Start fresh to set aside. */
+	canStartFresh: boolean,
 };
 
 /**  A project in the list. */

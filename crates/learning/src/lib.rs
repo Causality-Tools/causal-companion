@@ -19,10 +19,18 @@
 //! is measured across projects ([`judge_wins`], [`Promotions`]), refused when it carries a project's
 //! node id or label ([`leaked`]), and reverted on the first unsupported claim in a later run.
 //!
+//! Curation and rollback (S103): every write to a lesson or to the adopted harness is kept in the
+//! project's ledger, content-addressed before and after, with its author, and undone on its own
+//! ([`Ledger`]). The curator marks a lesson stale after 30 days without use and archives it at 60, a
+//! pinned one exempt, with the time given by its caller ([`Curator`], [`Lessons::curate`]). Start
+//! fresh archives every lesson and sets the adopted harness aside in one write ([`Ledger::start_fresh`]).
+//!
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Harness/Learning.md.
 
 mod adopt;
+mod curator;
 mod improve;
+mod ledger;
 mod lesson;
 mod promote;
 mod review;
@@ -30,6 +38,10 @@ mod review;
 pub use adopt::{
     Adopted, NewVersion, Version, VersionState, WentBack, Win, edit_sha256, layer_with,
     lost_sources, unsupported_in,
+};
+pub use curator::{Age, Curator, DAY};
+pub use ledger::{
+    Action, Author, Learned, Ledger, LedgerEntry, LessonState, Listed, StandingVersion, Target,
 };
 pub use promote::{
     Arg, Bound, Call, ClosedForm, Contribution, Harm, PERSON_MIGRATIONS, Promotion, PromotionState,
@@ -68,6 +80,14 @@ pub enum LearningError {
     NothingAdopted,
     #[error("the promotion {0} is not promoted")]
     NotPromoted(i64),
+    #[error("the ledger holds no write {0}")]
+    NoSuchWrite(String),
+    #[error("what the write changed has changed since: {0}")]
+    ChangedSince(String),
+    #[error("the project has learned nothing that stands")]
+    NothingLearned,
+    #[error("the lesson would take the project past its cap: {0}")]
+    NoRoom(String),
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -101,6 +121,26 @@ impl Catalogued for LearningError {
                 "learning/not-promoted",
                 "That win is not among those shared with your projects now.",
                 "Nothing was changed. Open Memory again to see how it stands.",
+            ),
+            LearningError::NoSuchWrite(_) => Entry::new(
+                "learning/no-such-write",
+                "This project's ledger holds no such change.",
+                "Open Memory again to see the changes it holds now.",
+            ),
+            LearningError::ChangedSince(_) => Entry::new(
+                "learning/changed-since",
+                "That change cannot be undone on its own: what it changed has been changed again since.",
+                "Nothing was changed. Undo the later change first, in Memory.",
+            ),
+            LearningError::NothingLearned => Entry::new(
+                "learning/nothing-learned",
+                "This project has learned nothing to start fresh from.",
+                "Nothing was changed. It holds no lesson that is not archived, and has adopted no harness.",
+            ),
+            LearningError::NoRoom(_) => Entry::new(
+                "learning/no-room",
+                "Undoing that would take this project's lessons past their cap.",
+                "Nothing was changed. Pin the lesson instead: it comes back and waits for room.",
             ),
             LearningError::Store(e) => e.entry(),
         }

@@ -10,7 +10,12 @@
 //! and counted against the cap, but no run reads it until the person keeps it at review
 //! ([`Lessons::for_run`] is the one query a run's lessons come from). One the person discards is
 //! archived: held, never read, and never written again.
+//!
+//! Every write to a lesson is kept in the project's ledger with its author, and undone on its own
+//! (S103, [`crate::Ledger`]); the curator retires a lesson no supported delivery is planned with, and
+//! a pinned one is exempt ([`crate::Curator`]).
 
+use crate::ledger::{self, Action, Author, CLOCK, Target};
 use crate::{LearningError, Result};
 use cc_store::{Migrations, ProjectStore, Row};
 use serde::{Deserialize, Serialize};
@@ -38,6 +43,8 @@ pub const MIGRATIONS: Migrations = (
         ALTER TABLE lesson ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1));",
         // The project's adopted harness, version by version (S102).
         crate::adopt::STEP,
+        // The ledger of every write, each lesson's uses, and what the curator reads (S103).
+        crate::ledger::STEP,
     ],
 );
 
@@ -237,11 +244,16 @@ pub struct Held {
     pub lesson: Lesson,
     /// Whether it waits past the cap.
     pub waiting: bool,
+    /// Whether the person pinned it (S103): the curator leaves it alone.
+    pub pinned: bool,
+    /// Whether no supported delivery was planned with it for long enough that it is stale (S103). It
+    /// still steers.
+    pub stale: bool,
 }
 
 /// A project's lessons, over its own store.
 pub struct Lessons<'s> {
-    store: &'s ProjectStore,
+    pub(crate) store: &'s ProjectStore,
 }
 
 const COLS: &str = "id, cue, lesson, evidence, confidence, run, outcome, beside, quarantined";
@@ -272,21 +284,31 @@ impl<'s> Lessons<'s> {
         self.list("waiting = 0 AND quarantined = 0 AND archived = 0")
     }
 
-    /// The lessons the person discarded at review, in the order written: held, read by no run, and
-    /// never written again.
+    /// The lessons archived, in the order written: discarded at review, retired by the curator or set
+    /// aside by Start fresh. Held, read by no run, and never written again.
     pub fn archived(&self) -> Result<Vec<Lesson>> {
         self.list("archived = 1")
+    }
+
+    /// The archived lessons as the person sees them (S103), in the order written: pinning one brings
+    /// it back.
+    pub fn set_aside(&self) -> Result<Vec<Held>> {
+        self.held_where("archived = 1", "rowid")
     }
 
     /// Every lesson held and not archived, those in quarantine first, each group in the order
     /// written: what the person's review lists.
     pub fn held(&self) -> Result<Vec<Held>> {
+        self.held_where("archived = 0", "quarantined DESC, rowid")
+    }
+
+    fn held_where(&self, state: &str, order: &str) -> Result<Vec<Held>> {
         self.store
             .db()
             .rows(
                 &format!(
-                    "SELECT {COLS}, waiting FROM lesson WHERE archived = 0
-                     ORDER BY quarantined DESC, rowid"
+                    "SELECT {COLS}, waiting, pinned, stale FROM lesson WHERE {state}
+                     ORDER BY {order}"
                 ),
                 &[],
             )?
@@ -295,6 +317,8 @@ impl<'s> Lessons<'s> {
                 Ok(Held {
                     lesson: lesson_from(r)?,
                     waiting: r.bool(9)?,
+                    pinned: r.bool(10)?,
+                    stale: r.bool(11)?,
                 })
             })
             .collect()
@@ -337,7 +361,7 @@ impl<'s> Lessons<'s> {
 
     /// Writes a lesson, kept or waiting past the cap, in quarantine or not as it says. The table
     /// refuses a second lesson for its run (the row the run ended in), the same lesson twice, and one
-    /// that cites no step.
+    /// that cites no step. The ledger keeps it as the review's write.
     pub fn add(&self, lesson: &Lesson, waiting: bool) -> Result<()> {
         let evidence = serde_json::to_string(&lesson.evidence)
             .map_err(|e| LearningError::Unreadable(e.to_string()))?;
@@ -351,29 +375,43 @@ impl<'s> Lessons<'s> {
                 )
             }
         };
-        self.store.db().exec(
-            "INSERT INTO lesson
-                (id, cue, lesson, evidence, confidence, run, outcome, waiting, beside, quarantined)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            &[
-                lesson.id.as_str().into(),
-                lesson.cue.as_str().into(),
-                lesson.lesson.as_str().into(),
-                evidence.into(),
-                lesson.confidence.key().into(),
-                lesson.run.as_str().into(),
-                lesson.outcome.as_str().into(),
-                waiting.into(),
-                beside.into(),
-                lesson.quarantined.into(),
-            ],
+        ledger::write(
+            self.store,
+            &Target::Lesson(lesson.id.clone()),
+            Action::Written,
+            Author::Review,
+            |tx| {
+                tx.exec(
+                    &format!(
+                        "INSERT INTO lesson
+                            (id, cue, lesson, evidence, confidence, run, outcome, waiting, beside,
+                             quarantined, since)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, {CLOCK})"
+                    ),
+                    &[
+                        lesson.id.as_str().into(),
+                        lesson.cue.as_str().into(),
+                        lesson.lesson.as_str().into(),
+                        evidence.into(),
+                        lesson.confidence.key().into(),
+                        lesson.run.as_str().into(),
+                        lesson.outcome.as_str().into(),
+                        waiting.into(),
+                        beside.into(),
+                        lesson.quarantined.into(),
+                    ],
+                )?;
+                Ok(())
+            },
         )?;
         Ok(())
     }
 
     /// The person's review of a quarantined lesson (S100): kept, it leaves quarantine and the next
     /// run may read it; discarded, it is archived, read by no run and never written again. Gives the
-    /// lesson as it now stands. A lesson that is not in quarantine is not the review's to change.
+    /// lesson as it now stands. A lesson that is not in quarantine is not the review's to change. Kept,
+    /// its count for the curator starts: until then no run could have used it. The ledger keeps the
+    /// review as the person's write.
     pub fn review(&self, id: &str, keep: bool) -> Result<Lesson> {
         let found = self
             .store
@@ -391,11 +429,23 @@ impl<'s> Lessons<'s> {
         if !lesson.quarantined {
             return Err(LearningError::NotQuarantined(lesson.line()));
         }
-        let change = match keep {
-            true => "UPDATE lesson SET quarantined = 0 WHERE id = ?",
-            false => "UPDATE lesson SET archived = 1 WHERE id = ?",
+        let (action, change) = match keep {
+            true => (
+                Action::Kept,
+                format!("UPDATE lesson SET quarantined = 0, since = {CLOCK} WHERE id = ?"),
+            ),
+            false => (
+                Action::Discarded,
+                "UPDATE lesson SET archived = 1, pinned = 0 WHERE id = ?".to_string(),
+            ),
         };
-        self.store.db().exec(change, &[id.into()])?;
+        ledger::write(
+            self.store,
+            &Target::Lesson(id.to_string()),
+            action,
+            Author::Person,
+            |tx| Ok(tx.exec(&change, &[id.into()])?),
+        )?;
         lesson.quarantined = !keep;
         Ok(lesson)
     }

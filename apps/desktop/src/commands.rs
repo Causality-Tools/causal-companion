@@ -2160,18 +2160,33 @@ pub async fn set_project_module(
 }
 
 /// What Memory says of every lesson while the window has no switch for lesson writing (S099): it is
-/// off, so the app's own runs neither write nor read one.
-const MEMORY_NOTE: &str = "Lesson writing is off until it is measured to help, so the app's questions write no lesson and read none yet. A lesson listed here was written by a run of the harness command.";
+/// off, so the app's own runs neither write nor read one, and the curator, which runs before a run
+/// reads its project's lessons, retires none (S103).
+const MEMORY_NOTE: &str = "Lesson writing is off until it is measured to help, so the app's questions write no lesson and read none yet. A lesson listed here was written by a run of the harness command, and while lesson writing is off none is retired for want of use.";
 
-fn lesson_view(held: cc_app::HeldLesson) -> cc_ipc::LessonView {
+fn lesson_view(held: cc_app::HeldLesson, archived: bool) -> cc_ipc::LessonView {
     let l = held.lesson;
-    let standing = match (l.quarantined, held.waiting) {
-        (true, false) => "Waiting for your review. It steers nothing until you keep it.",
-        (true, true) => {
-            "Waiting for your review, and past this project's cap. It steers nothing until you keep it and there is room."
+    let curator = cc_app::Curator::default();
+    let standing = match (archived, l.quarantined, held.waiting) {
+        (true, _, _) => "Archived: no run reads it. Pin it to bring it back.".to_string(),
+        (false, true, false) => {
+            "Waiting for your review. It steers nothing until you keep it.".to_string()
         }
-        (false, true) => "Waiting: this project's lessons are full, and nothing was cut to fit it.",
-        (false, false) => "Kept.",
+        (false, true, true) => {
+            "Waiting for your review, and past this project's cap. It steers nothing until you keep it and there is room.".to_string()
+        }
+        (false, false, true) => {
+            "Waiting: this project's lessons are full, and nothing was cut to fit it.".to_string()
+        }
+        (false, false, false) if held.stale => format!(
+            "Kept, and stale: no supported answer was planned with it for {} days. It still steers, and is archived at {} unless you pin it.",
+            curator.stale_days, curator.archive_days
+        ),
+        (false, false, false) => "Kept.".to_string(),
+    };
+    let standing = match held.pinned {
+        true => format!("{standing} Pinned: it is never retired for want of use."),
+        false => standing,
     };
     let source = l.source_words();
     let mut chars = source.chars();
@@ -2183,10 +2198,23 @@ fn lesson_view(held: cc_app::HeldLesson) -> cc_ipc::LessonView {
         confidence: l.confidence.key().to_string(),
         quarantined: l.quarantined,
         source,
-        standing: standing.to_string(),
+        standing,
+        pinned: held.pinned,
         id: l.id,
         cue: l.cue,
         lesson: l.lesson,
+    }
+}
+
+/// How many of a project's newest writes Memory lists; the rest are counted.
+const CHANGES_LISTED: usize = 20;
+
+fn change_view(change: cc_app::LedgerChange) -> cc_ipc::ChangeView {
+    cc_ipc::ChangeView {
+        words: change.words,
+        can_undo: change.can_undo,
+        id: change.entry.id,
+        day: change.entry.day,
     }
 }
 
@@ -2267,8 +2295,10 @@ fn shared_view(p: cc_app::Promotion, projects: &[ProjectEntry]) -> cc_ipc::Share
     }
 }
 
-/// Memory's list (S100, S102): each project that holds a lesson or works by an adopted harness, the
-/// lessons waiting for review first in each, then the wins shared across projects. A project that
+/// Memory's list (S100, S102, S103): each project that holds a lesson, works by an adopted harness or
+/// has a write in its ledger, the lessons waiting for review first in each, then those archived and
+/// the ledger's newest writes, each saying whether it can be undone; then the wins shared across
+/// projects. A project that
 /// cannot be opened just now, or whose lessons cannot be read, is listed saying why, since it may hold
 /// some: one project's fault never hides the others'.
 fn memory_view(
@@ -2285,34 +2315,67 @@ fn memory_view(
     for p in projects {
         let read = match open(&p.id) {
             Ok(store) => cc_app::lessons_in(&store)
-                .and_then(|lessons| Ok((lessons, cc_app::harness_versions_in(&store)?)))
+                .and_then(|lessons| {
+                    Ok((
+                        lessons,
+                        cc_app::harness_versions_in(&store)?,
+                        cc_app::changes_in(&store)?,
+                    ))
+                })
                 .map_err(|e| fail(e).message),
             Err(StoreError::ProjectInUse { holder }) => Err(format!("Open in {holder}.")),
             Err(other) => Err(other.entry().message),
         };
-        let (lessons, usage, adopted, unavailable) = match read {
-            Ok((lessons, versions)) => {
-                let adopted = adopted_view(&versions);
-                if lessons.held.is_empty() && adopted.is_none() {
-                    continue;
-                }
-                (
-                    lessons.held.into_iter().map(lesson_view).collect(),
-                    lessons.usage,
-                    adopted,
-                    None,
-                )
-            }
-            Err(why) => (Vec::new(), String::new(), None, Some(why)),
-        };
-        listed.push(cc_ipc::ProjectLessonsView {
+        let mut view = cc_ipc::ProjectLessonsView {
             project: p.id,
             name: p.name,
-            lessons,
-            usage,
-            unavailable,
-            adopted,
-        });
+            lessons: Vec::new(),
+            usage: String::new(),
+            unavailable: None,
+            adopted: None,
+            archived: Vec::new(),
+            changes: Vec::new(),
+            earlier_changes: 0,
+            can_start_fresh: false,
+        };
+        match read {
+            Ok((lessons, versions, changes)) => {
+                view.adopted = adopted_view(&versions);
+                // A project that learned nothing is not listed. One that started fresh is: its
+                // ledger holds the write that undoes it.
+                if lessons.held.is_empty()
+                    && lessons.archived.is_empty()
+                    && view.adopted.is_none()
+                    && changes.is_empty()
+                {
+                    continue;
+                }
+                view.can_start_fresh = !lessons.held.is_empty()
+                    || versions
+                        .iter()
+                        .any(|v| v.state != cc_app::HarnessVersionState::SetAside);
+                view.lessons = lessons
+                    .held
+                    .into_iter()
+                    .map(|held| lesson_view(held, false))
+                    .collect();
+                view.archived = lessons
+                    .archived
+                    .into_iter()
+                    .map(|held| lesson_view(held, true))
+                    .collect();
+                view.usage = lessons.usage;
+                view.earlier_changes =
+                    u32::try_from(changes.len().saturating_sub(CHANGES_LISTED)).unwrap_or(u32::MAX);
+                view.changes = changes
+                    .into_iter()
+                    .take(CHANGES_LISTED)
+                    .map(change_view)
+                    .collect();
+            }
+            Err(why) => view.unavailable = Some(why),
+        }
+        listed.push(view);
     }
     Ok(cc_ipc::MemoryView {
         note: MEMORY_NOTE.to_string(),
@@ -2363,6 +2426,61 @@ pub async fn go_back(core: &Core, project: String) -> Result<cc_ipc::MemoryView,
     core.call(move |app, _| {
         let entry = entry_of(app, &project)?;
         app.go_back(&entry).map_err(fail)?;
+        memory_view(app.person(), app.projects().map_err(fail)?, |id| {
+            app.person().open_project(id, app.holder())
+        })
+    })
+    .await
+}
+
+/// Pins a lesson, or unpins it (S103): pinned, the curator never retires it, and an archived one comes
+/// back as it stood. Gives Memory's list as it now stands.
+pub async fn pin_lesson(
+    core: &Core,
+    project: String,
+    id: String,
+    pinned: bool,
+) -> Result<cc_ipc::MemoryView, Failure> {
+    core.call(move |app, _| {
+        let entry = entry_of(app, &project)?;
+        let store = app
+            .person()
+            .open_project(&entry.id, app.holder())
+            .map_err(fail)?;
+        cc_app::pin_lesson(&store, &id, pinned).map_err(fail)?;
+        drop(store);
+        memory_view(app.person(), app.projects().map_err(fail)?, |id| {
+            app.person().open_project(id, app.holder())
+        })
+    })
+    .await
+}
+
+/// Start fresh (S103): every lesson of the project is archived and its adopted harness set aside, in
+/// one write the person can undo; its next question is planned as if it had learned nothing. Gives
+/// Memory's list as it now stands.
+pub async fn start_fresh(core: &Core, project: String) -> Result<cc_ipc::MemoryView, Failure> {
+    core.call(move |app, _| {
+        let entry = entry_of(app, &project)?;
+        app.start_fresh(&entry).map_err(fail)?;
+        memory_view(app.person(), app.projects().map_err(fail)?, |id| {
+            app.person().open_project(id, app.holder())
+        })
+    })
+    .await
+}
+
+/// Undoes one write of a project's ledger on its own (S103): what it changed is put back as it was,
+/// and refused, with nothing changed, when it has been changed again since. Gives Memory's list as it
+/// now stands.
+pub async fn undo_change(
+    core: &Core,
+    project: String,
+    id: String,
+) -> Result<cc_ipc::MemoryView, Failure> {
+    core.call(move |app, _| {
+        let entry = entry_of(app, &project)?;
+        app.undo(&entry, &id).map_err(fail)?;
         memory_view(app.person(), app.projects().map_err(fail)?, |id| {
             app.person().open_project(id, app.holder())
         })

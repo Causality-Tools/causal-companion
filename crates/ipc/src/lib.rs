@@ -711,6 +711,21 @@ pub struct LessonView {
     pub source: String,
     /// Where it stands, in a sentence.
     pub standing: String,
+    /// Whether the person pinned it (S103): the curator leaves it alone.
+    pub pinned: bool,
+}
+
+/// A write to what a project has learned, as Memory lists it from the project's ledger (S103).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeView {
+    pub id: String,
+    /// What it did and who made it, in a sentence.
+    pub words: String,
+    /// The day it was made, such as `2026-11-10`.
+    pub day: String,
+    /// Whether it can be undone now: what it changed still stands as it left it.
+    pub can_undo: bool,
 }
 
 /// The harness a project adopted, as Memory says it (S102): the version its runs work by, and what
@@ -724,7 +739,8 @@ pub struct AdoptedView {
     pub back: String,
 }
 
-/// One project's lessons, as Memory lists them (S100): those waiting for review first.
+/// One project's lessons, as Memory lists them (S100): those waiting for review first. With them
+/// (S103), the lessons archived and the project's ledger, each write with its undo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectLessonsView {
@@ -739,6 +755,15 @@ pub struct ProjectLessonsView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub adopted: Option<AdoptedView>,
+    /// The lessons archived (S103): discarded at review, retired by the curator or set aside by Start
+    /// fresh. No run reads one; pinning one brings it back.
+    pub archived: Vec<LessonView>,
+    /// The newest writes of the project's ledger (S103), the newest first.
+    pub changes: Vec<ChangeView>,
+    /// How many earlier writes the ledger holds beyond those listed.
+    pub earlier_changes: u32,
+    /// Whether the project has learned anything that stands, for Start fresh to set aside.
+    pub can_start_fresh: bool,
 }
 
 /// A win shared with the person's projects in closed form, or one that was and is no longer (S102).

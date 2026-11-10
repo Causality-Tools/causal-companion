@@ -4698,6 +4698,7 @@ async fn a_model_is_pulled_onto_an_ollama_host_and_measured_after() {
 mod adopt;
 mod allowlist;
 mod budget;
+mod curation;
 mod dialog;
 mod harness_page;
 mod improve;

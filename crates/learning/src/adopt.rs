@@ -12,8 +12,12 @@
 //! the project runs on what it inherits.
 //!
 //! The table lives in the project's own file, so deleting the project erases it with everything else.
+//!
+//! An adoption and a Go back are writes in the project's ledger, by the improve pass and the person,
+//! each undone on its own (S103, [`crate::Ledger`]).
 
 use crate::improve::{Because, Editor, Output, Reason};
+use crate::ledger::{self, Action, Author, Target};
 use crate::{LearningError, Result};
 use cc_core::{Edit, Layer, Tree};
 use cc_store::{ProjectStore, Row};
@@ -268,7 +272,7 @@ impl<'s> Adopted<'s> {
         let layer = serde_json::to_string(&new.layer).map_err(unreadable)?;
         let evidence = serde_json::to_string(&new.evidence).map_err(unreadable)?;
         let sha256 = edit_sha256(&new.edit);
-        let number = self.store.db().tx(|tx| -> Result<i64> {
+        let write = |tx: &cc_store::Tx<'_>| -> Result<i64> {
             let previous = tx
                 .rows("SELECT version FROM adopted WHERE state = 'current'", &[])?
                 .first()
@@ -301,7 +305,14 @@ impl<'s> Adopted<'s> {
                 ],
             )?;
             Ok(number)
-        })?;
+        };
+        let (number, _) = ledger::write(
+            self.store,
+            &Target::Adopted,
+            Action::Adopted,
+            Author::Improve,
+            write,
+        )?;
         self.one("version = ?", &[number.into()])?
             .ok_or_else(|| LearningError::Unreadable("the version adopted was not kept".into()))
     }
@@ -315,7 +326,7 @@ impl<'s> Adopted<'s> {
         };
         let number = i64::from(from.number);
         let previous = from.previous.map(i64::from);
-        self.store.db().tx(|tx| -> Result<()> {
+        let write = |tx: &cc_store::Tx<'_>| -> Result<()> {
             tx.exec(
                 "UPDATE adopted SET state = 'set_aside' WHERE version = ?",
                 &[number.into()],
@@ -327,7 +338,14 @@ impl<'s> Adopted<'s> {
                 )?;
             }
             Ok(())
-        })?;
+        };
+        ledger::write(
+            self.store,
+            &Target::Adopted,
+            Action::WentBack,
+            Author::Person,
+            write,
+        )?;
         from.state = VersionState::SetAside;
         Ok(WentBack {
             from,
@@ -372,4 +390,4 @@ fn version_from(r: &Row) -> Result<Version> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -88,6 +88,9 @@ vi.mock("./bindings", () => ({
     lessons: vi.fn().mockResolvedValue({ status: "ok", data: { note: "", projects: [], shared: [] } }),
     reviewLesson: vi.fn(),
     goBack: vi.fn(),
+    pinLesson: vi.fn(),
+    startFresh: vi.fn(),
+    undoChange: vi.fn(),
     improveEstimate: vi.fn(() => Promise.resolve({ status: "ok", data: { words: "", over: false } })),
     improve: vi.fn(),
     cancelImprove: vi.fn(),
@@ -271,6 +274,10 @@ describe("projects in the window", () => {
             name: "Demo",
             usage: "5 %: 110 of 2,200 characters",
             unavailable: null,
+            archived: [],
+            changes: [],
+            earlierChanges: 0,
+            canStartFresh: true,
             lessons: [
               {
                 id: "aaaaaaaaaaaa",
@@ -280,6 +287,7 @@ describe("projects in the window", () => {
                 quarantined: true,
                 source: "Learned with a project document in view.",
                 standing: "Waiting for your review. It steers nothing until you keep it.",
+                pinned: false,
               },
             ],
           },

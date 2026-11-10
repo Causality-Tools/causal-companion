@@ -1,12 +1,15 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { LessonView, MemoryView_Serialize as MemoryView } from "../bindings";
+import type { ChangeView, LessonView, MemoryView_Serialize as MemoryView } from "../bindings";
 
 vi.mock("../bindings", () => ({
   commands: {
     lessons: vi.fn(),
     reviewLesson: vi.fn(),
     goBack: vi.fn(),
+    pinLesson: vi.fn(),
+    startFresh: vi.fn(),
+    undoChange: vi.fn(),
   },
 }));
 
@@ -22,6 +25,7 @@ const waiting: LessonView = {
   quarantined: true,
   source: "Learned with a project document in view.",
   standing: "Waiting for your review. It steers nothing until you keep it.",
+  pinned: false,
 };
 const own: LessonView = {
   id: "bbbbbbbbbbbb",
@@ -31,12 +35,15 @@ const own: LessonView = {
   quarantined: false,
   source: "Drawn only from your own words.",
   standing: "Kept.",
+  pinned: false,
 };
+/** What a project with no archived lesson and no change in its ledger adds to its lessons (S103). */
+const BARE = { archived: [], changes: [], earlierChanges: 0, canStartFresh: false };
 const listed: MemoryView = {
   note: NOTE,
   projects: [
-    { project: "p1", name: "Harbour reply", lessons: [waiting, own], usage: "9 %: 198 of 2,200 characters", unavailable: null },
-    { project: "p2", name: "Lamp Room", lessons: [], usage: "", unavailable: "Open in the harness command." },
+    { project: "p1", name: "Harbour reply", lessons: [waiting, own], usage: "9 %: 198 of 2,200 characters", unavailable: null, ...BARE },
+    { project: "p2", name: "Lamp Room", lessons: [], usage: "", unavailable: "Open in the harness command.", ...BARE },
   ],
   shared: [],
 };
@@ -62,7 +69,7 @@ const adopting: MemoryView = {
   note: NOTE,
   projects: [
     { ...listed.projects[0], adopted: ADOPTED },
-    { project: "p3", name: "Quay works", lessons: [], usage: "0 %: 0 of 2,200 characters", unavailable: null, adopted: { words: "This project works by version 1 of its harness.", back: "Go back returns this project to the harness it inherits." } },
+    { project: "p3", name: "Quay works", lessons: [], usage: "0 %: 0 of 2,200 characters", unavailable: null, ...BARE, adopted: { words: "This project works by version 1 of its harness.", back: "Go back returns this project to the harness it inherits." } },
   ],
   shared: [SHARED, REVERTED],
 };
@@ -90,7 +97,8 @@ describe("Memory: From your projects (S100)", () => {
     expect(within(items[0]).getByRole("button", { name: "Discard" })).toBeTruthy();
     // One drawn only from the person's own words is not waiting: nothing to keep or discard.
     expect(within(items[1]).getByText("Kept. Drawn only from your own words. Confidence: medium.")).toBeTruthy();
-    expect(within(items[1]).queryByRole("button")).toBeNull();
+    expect(within(items[1]).queryByRole("button", { name: "Keep" })).toBeNull();
+    expect(within(items[1]).queryByRole("button", { name: "Discard" })).toBeNull();
     // A project whose lessons cannot be read says why.
     const other = screen.getByRole("region", { name: "Lamp Room" });
     expect(within(other).getByText("Its lessons can't be read just now. Open in the harness command.")).toBeTruthy();
@@ -194,5 +202,159 @@ describe("Memory: the adopted harness and what is shared across projects (S102)"
     await screen.findByRole("region", { name: "Harbour reply" });
     expect(screen.queryByRole("button", { name: "Go back" })).toBeNull();
     expect(screen.queryByRole("region", { name: "Across your projects" })).toBeNull();
+  });
+});
+
+describe("Memory: pin, Start fresh and the ledger's changes (S103)", () => {
+  const PINNED: LessonView = { ...own, pinned: true, standing: "Kept. Pinned: it is never retired for want of use." };
+  const ARCHIVED: LessonView = {
+    id: "cccccccccccc",
+    cue: "a question about a deadline",
+    lesson: "read the newest file first, because it supersedes the rest",
+    confidence: "low",
+    quarantined: false,
+    source: "Drawn only from your own words.",
+    standing: "Archived: no run reads it. Pin it to bring it back.",
+    pinned: false,
+  };
+  const FRESH: ChangeView = {
+    id: "f".repeat(64),
+    words: "You started this project fresh: 2 lessons archived, and its adopted harness set aside.",
+    day: "2026-11-10",
+    canUndo: true,
+  };
+  const WRITTEN: ChangeView = {
+    id: "e".repeat(64),
+    words: "The review wrote a lesson: when a question about a date: plan the lookups before reading, because it saves a round",
+    day: "2026-11-09",
+    canUndo: false,
+  };
+  const learning: MemoryView = {
+    note: NOTE,
+    projects: [
+      {
+        ...listed.projects[0],
+        lessons: [waiting, own],
+        archived: [ARCHIVED],
+        changes: [WRITTEN],
+        earlierChanges: 0,
+        canStartFresh: true,
+        adopted: ADOPTED,
+      },
+    ],
+    shared: [],
+  };
+  const started: MemoryView = {
+    note: NOTE,
+    projects: [
+      { ...listed.projects[0], lessons: [], usage: "0 %: 0 of 2,200 characters", archived: [ARCHIVED, own], changes: [FRESH, WRITTEN], earlierChanges: 3, canStartFresh: false },
+    ],
+    shared: [],
+  };
+
+  it("pins and unpins a lesson through the core, and shows the list it hands back", async () => {
+    vi.mocked(commands.lessons).mockResolvedValue({ status: "ok", data: learning });
+    vi.mocked(commands.pinLesson).mockResolvedValueOnce({
+      status: "ok",
+      data: { ...learning, projects: [{ ...learning.projects[0], lessons: [waiting, PINNED] }] },
+    });
+    render(<Memory />);
+    const lessons = await screen.findByRole("list", { name: "Lessons" });
+    const items = within(lessons).getAllByRole("listitem");
+    // Every lesson can be pinned, one waiting for review among them, beside its Keep and Discard.
+    expect(within(items[0]).getByRole("button", { name: "Pin" })).toBeTruthy();
+    expect(within(items[0]).getByRole("button", { name: "Keep" })).toBeTruthy();
+    fireEvent.click(within(items[1]).getByRole("button", { name: "Pin" }));
+    await waitFor(() => expect(commands.pinLesson).toHaveBeenCalledWith("p1", "bbbbbbbbbbbb", true));
+    expect(await screen.findByText("Pinned. It is never retired for want of use.")).toBeTruthy();
+    expect(screen.getByText("Kept. Pinned: it is never retired for want of use. Drawn only from your own words. Confidence: medium.")).toBeTruthy();
+
+    vi.mocked(commands.pinLesson).mockResolvedValueOnce({ status: "ok", data: learning });
+    fireEvent.click(screen.getByRole("button", { name: "Unpin" }));
+    await waitFor(() => expect(commands.pinLesson).toHaveBeenLastCalledWith("p1", "bbbbbbbbbbbb", false));
+    expect(await screen.findByText("Unpinned.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Unpin" })).toBeNull();
+  });
+
+  it("lists the archived lessons apart, and Pin brings one back", async () => {
+    vi.mocked(commands.lessons).mockResolvedValue({ status: "ok", data: learning });
+    vi.mocked(commands.pinLesson).mockResolvedValueOnce({
+      status: "ok",
+      data: { ...learning, projects: [{ ...learning.projects[0], lessons: [waiting, own, { ...ARCHIVED, pinned: true, standing: "Kept. Pinned: it is never retired for want of use." }], archived: [] }] },
+    });
+    render(<Memory />);
+    const archived = await screen.findByRole("list", { name: "Archived lessons" });
+    const items = within(archived).getAllByRole("listitem");
+    expect(items).toHaveLength(1);
+    expect(within(items[0]).getByText(`When ${ARCHIVED.cue}: ${ARCHIVED.lesson}`)).toBeTruthy();
+    expect(
+      within(items[0]).getByText("Archived: no run reads it. Pin it to bring it back. Drawn only from your own words. Confidence: low."),
+    ).toBeTruthy();
+    expect(screen.getByText("Archived. No run reads these, and nothing is deleted.")).toBeTruthy();
+    fireEvent.click(within(items[0]).getByRole("button", { name: "Pin" }));
+    await waitFor(() => expect(commands.pinLesson).toHaveBeenCalledWith("p1", "cccccccccccc", true));
+    await waitFor(() => expect(screen.queryByRole("list", { name: "Archived lessons" })).toBeNull());
+    expect(within(screen.getByRole("list", { name: "Lessons" })).getAllByRole("listitem")).toHaveLength(3);
+  });
+
+  it("starts a project fresh through the core, in one change that is then listed with Undo", async () => {
+    vi.mocked(commands.lessons).mockResolvedValue({ status: "ok", data: learning });
+    vi.mocked(commands.startFresh).mockResolvedValueOnce({ status: "ok", data: started });
+    render(<Memory />);
+    const section = await screen.findByRole("region", { name: "Harbour reply" });
+    fireEvent.click(within(section).getByRole("button", { name: "Start fresh" }));
+    await waitFor(() => expect(commands.startFresh).toHaveBeenCalledWith("p1"));
+    expect(
+      await screen.findByText(
+        "Started fresh. This project's next question is planned as if it had learned nothing. Undo it under Changes.",
+      ),
+    ).toBeTruthy();
+    // Nothing is left to start fresh from, so the button goes; nothing was deleted.
+    expect(screen.queryByRole("button", { name: "Start fresh" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Go back" })).toBeNull();
+    expect(within(screen.getByRole("list", { name: "Lessons" })).queryAllByRole("listitem")).toHaveLength(0);
+    expect(within(screen.getByRole("list", { name: "Archived lessons" })).getAllByRole("listitem")).toHaveLength(2);
+    const changes = within(screen.getByRole("list", { name: "Changes" })).getAllByRole("listitem");
+    expect(changes).toHaveLength(2);
+    expect(within(changes[0]).getByText(`2026-11-10: ${FRESH.words}`)).toBeTruthy();
+    expect(within(changes[0]).getByRole("button", { name: "Undo" })).toBeTruthy();
+    // A change that no longer stands as it was left offers no Undo.
+    expect(within(changes[1]).getByText(`2026-11-09: ${WRITTEN.words}`)).toBeTruthy();
+    expect(within(changes[1]).queryByRole("button")).toBeNull();
+    expect(screen.getByText("And 3 earlier changes.")).toBeTruthy();
+  });
+
+  it("undoes one change through the core, and says a refusal in the core's words", async () => {
+    vi.mocked(commands.lessons).mockResolvedValue({ status: "ok", data: started });
+    vi.mocked(commands.undoChange).mockResolvedValueOnce({
+      status: "error",
+      error: {
+        problem: "learning/changed-since",
+        message: "That change cannot be undone on its own: what it changed has been changed again since.",
+        nextStep: "Nothing was changed. Undo the later change first, in Memory.",
+      },
+    });
+    render(<Memory />);
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(commands.undoChange).toHaveBeenCalledWith("p1", "f".repeat(64)));
+    expect(
+      await screen.findByText("That change cannot be undone on its own: what it changed has been changed again since."),
+    ).toBeTruthy();
+    expect(within(screen.getByRole("list", { name: "Archived lessons" })).getAllByRole("listitem")).toHaveLength(2);
+
+    vi.mocked(commands.undoChange).mockResolvedValueOnce({ status: "ok", data: learning });
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await screen.findByText("Undone. What it changed is as it was before.")).toBeTruthy();
+    expect(within(screen.getByRole("list", { name: "Lessons" })).getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Go back" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Start fresh" })).toBeTruthy();
+  });
+
+  it("offers no Start fresh and lists no change for a project that has neither", async () => {
+    render(<Memory />);
+    await screen.findByRole("region", { name: "Harbour reply" });
+    expect(screen.queryByRole("button", { name: "Start fresh" })).toBeNull();
+    expect(screen.queryByRole("list", { name: "Changes" })).toBeNull();
+    expect(screen.queryByRole("list", { name: "Archived lessons" })).toBeNull();
   });
 });

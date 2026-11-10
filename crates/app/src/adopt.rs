@@ -83,7 +83,7 @@ const NO_LONGER_STANDS: &str =
 /// Takes the wins that are `gone` out of what is shared (S102): each promotion that rested on one
 /// rests on the wins left, when they still meet the rule, and is withdrawn otherwise, saying `why`.
 /// Gives the promotions withdrawn. It reads the person's file alone, never a project.
-fn without(
+pub(crate) fn without(
     person: &PersonStore,
     why: &str,
     gone: impl Fn(&Contribution) -> bool,

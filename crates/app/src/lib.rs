@@ -1826,6 +1826,11 @@ pub use cc_learning::cost_words as improve_cost_words;
 pub use cc_learning::pass_words as improve_pass_words;
 pub use cc_learning::{Editor, Who as PoolEntrant, shuffled as pool_order};
 pub use improve::{ImproveEnding, ImproveEstimate, Improved, Lane, LaneState};
+mod curation;
+pub use cc_learning::{
+    Action as LedgerAction, Author as LedgerAuthor, Curator, LedgerEntry, Listed as LedgerChange,
+};
+pub use curation::{changes_in, pin_lesson};
 mod review;
 pub use cc_learning::{Confidence, Held as HeldLesson, Lesson, Untrusted};
 pub use review::{ProjectLessons, Reviewed, lessons_in, review_lesson};

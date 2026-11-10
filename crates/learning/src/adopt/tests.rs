@@ -5,7 +5,7 @@ use super::*;
 use crate::improve::{Claim, Source};
 use cc_store::testing::temp_project;
 
-fn win(run: &str) -> Win {
+pub(crate) fn win(run: &str) -> Win {
     Win {
         run: run.to_string(),
         chosen_run: format!("{run}-improve-procedure"),
@@ -33,7 +33,7 @@ fn hash(of: &str) -> String {
     hex::encode(Sha256::digest(of.as_bytes()))
 }
 
-fn new_version(layer: &Tree, path: &str, text: &str, run: &str) -> NewVersion {
+pub(crate) fn new_version(layer: &Tree, path: &str, text: &str, run: &str) -> NewVersion {
     let edit = Edit::new().set(path, text);
     let layer = layer_with(layer, &edit);
     NewVersion {

@@ -232,8 +232,11 @@ impl App {
 /// A project's lessons as the person reviews them (S100).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectLessons {
-    /// Every lesson held and not discarded, those in quarantine first.
+    /// Every lesson held and not archived, those in quarantine first.
     pub held: Vec<cc_learning::Held>,
+    /// The lessons archived (S103), in the order written: discarded at review, retired by the curator
+    /// or set aside by Start fresh. Pinning one brings it back.
+    pub archived: Vec<cc_learning::Held>,
     /// Their use of the cap, in words: "67 %: 1,474 of 2,200 characters".
     pub usage: String,
 }
@@ -245,6 +248,7 @@ pub fn lessons_in(store: &cc_store::ProjectStore) -> Result<ProjectLessons> {
     let kept = lessons.kept().map_err(work_error)?;
     Ok(ProjectLessons {
         held: lessons.held().map_err(work_error)?,
+        archived: lessons.set_aside().map_err(work_error)?,
         usage: cc_learning::usage_words(cc_learning::used(&kept)),
     })
 }

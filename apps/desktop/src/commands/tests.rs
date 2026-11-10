@@ -2863,12 +2863,13 @@ async fn memory_says_the_adopted_harness_goes_back_and_says_why_a_shared_win_was
         "Go back returns this project to the harness it inherits."
     );
     let back = go_back(&core, p.id.clone()).await.expect("went back");
+    // Demo runs on what it inherits. It stays listed for its ledger, whose writes can be undone
+    // (S103).
+    assert_eq!(named(&back, "Demo").adopted, None);
+    assert!(!named(&back, "Demo").can_start_fresh);
     assert_eq!(
-        back.projects
-            .iter()
-            .map(|p| p.name.as_str())
-            .collect::<Vec<_>>(),
-        ["Other"]
+        named(&back, "Demo").changes[0].words,
+        "You went back from version 1 of this project's harness."
     );
     let refused = go_back(&core, p.id.clone()).await.unwrap_err();
     assert_eq!(refused.problem, "learning/nothing-adopted");
@@ -2926,6 +2927,246 @@ async fn memory_says_the_adopted_harness_goes_back_and_says_why_a_shared_win_was
         Some(
             "A later answer that worked by it had 1 claim its sources do not support. The run that showed it: ask-9 in Demo."
         )
+    );
+}
+
+// ---- S103 Memory pins a lesson, starts a project fresh, and undoes one write of its ledger ----
+
+/// S103: Memory lists each write to what a project has learned, the newest first, saying whether it
+/// can be undone, and the lessons archived. Pin exempts a lesson from the curator and brings an
+/// archived one back; a stale lesson says so; Start fresh archives every lesson and sets the adopted
+/// harness aside in one write, which Undo puts back whole; an undo of what has changed since is
+/// refused in words.
+#[tokio::test(flavor = "multi_thread")]
+async fn memory_pins_a_lesson_starts_a_project_fresh_and_undoes_one_change() {
+    let (_t, core) = core("cmd-memory-ledger");
+    let p = new_project(&core, "Demo".into(), demo_folder())
+        .await
+        .expect("made");
+    const OWN: &str = "plan the lookups before reading, because it saves a round";
+    const BESIDE: &str =
+        "look the person up in the map before reading, because the link carries the decision";
+    const WHEN: &str = "when a question about who decided something";
+    let own = lesson_in(&core, &p.id, OWN, &[], false).await;
+    let beside = lesson_in(&core, &p.id, BESIDE, &[cc_app::Untrusted::Document], false).await;
+    win_in(&core, &p.id, "ask-1").await;
+    let demo = |view: &cc_ipc::MemoryView| view.projects[0].clone();
+    let standing = |view: &cc_ipc::MemoryView, id: &str| {
+        let project = demo(view);
+        project
+            .lessons
+            .iter()
+            .chain(&project.archived)
+            .find(|l| l.id == id)
+            .map(|l| (l.standing.clone(), l.pinned))
+            .expect("listed")
+    };
+
+    // The ledger, the newest write first: who made each, and whether it can be undone now.
+    let listed = demo(&lessons(&core).await.expect("listed"));
+    assert_eq!(
+        listed
+            .changes
+            .iter()
+            .map(|c| (c.words.as_str(), c.can_undo))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "An improve pass's win was adopted as version 1 of this project's harness.",
+                true
+            ),
+            (
+                format!("The review wrote a lesson: {WHEN}: {BESIDE}").as_str(),
+                true
+            ),
+            (
+                format!("The review wrote a lesson: {WHEN}: {OWN}").as_str(),
+                true
+            ),
+        ]
+    );
+    assert!(
+        listed
+            .changes
+            .iter()
+            .all(|c| c.day.len() == 10 && c.id.len() == 64)
+    );
+    assert_eq!((listed.earlier_changes, listed.can_start_fresh), (0, true));
+    assert_eq!(listed.archived, vec![]);
+
+    // Pin: the curator leaves it. It is a write, and undone as one.
+    let pinned = pin_lesson(&core, p.id.clone(), own.clone(), true)
+        .await
+        .expect("pinned");
+    assert_eq!(pinned, lessons(&core).await.expect("listed"));
+    assert_eq!(
+        standing(&pinned, &own),
+        (
+            "Kept. Pinned: it is never retired for want of use.".to_string(),
+            true
+        )
+    );
+    let pin = demo(&pinned).changes.remove(0);
+    assert_eq!(
+        (pin.words.as_str(), pin.can_undo),
+        (format!("You pinned a lesson: {WHEN}: {OWN}").as_str(), true)
+    );
+    let undone = undo_change(&core, p.id.clone(), pin.id.clone())
+        .await
+        .expect("undone");
+    assert_eq!(standing(&undone, &own), ("Kept.".to_string(), false));
+    assert_eq!(
+        demo(&undone).changes[0].words,
+        format!("You undid this: You pinned a lesson: {WHEN}: {OWN}")
+    );
+    // The pin no longer stands, so it cannot be undone again: refused in words, nothing changed.
+    assert!(!demo(&undone).changes[1].can_undo);
+    let refused = undo_change(&core, p.id.clone(), pin.id.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(refused.problem, "learning/changed-since");
+    assert_eq!(
+        refused.message,
+        "That change cannot be undone on its own: what it changed has been changed again since."
+    );
+    assert_eq!(lessons(&core).await.expect("listed"), undone);
+    let none = undo_change(&core, p.id.clone(), "0".repeat(64))
+        .await
+        .unwrap_err();
+    assert_eq!(none.problem, "learning/no-such-write");
+
+    // The curator, as a run with lesson writing on would run it: stale after 30 days without use,
+    // archived at 60. Memory says which, and Pin brings the archived one back.
+    let curate = |days: i64| {
+        let project = p.id.clone();
+        core.call(move |app, _| {
+            let store = app.open_project(&project).map_err(fail)?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            cc_learning::Lessons::new(&store)
+                .and_then(|l| {
+                    l.curate(
+                        i64::try_from(now).unwrap_or(i64::MAX) + days * cc_learning::DAY + 3_600,
+                        &cc_app::Curator::default(),
+                    )
+                })
+                .map_err(fail)?;
+            Ok(())
+        })
+    };
+    curate(30).await.expect("curated");
+    let stale = lessons(&core).await.expect("listed");
+    assert_eq!(
+        standing(&stale, &own),
+        (
+            "Kept, and stale: no supported answer was planned with it for 30 days. It still steers, and is archived at 60 unless you pin it.".to_string(),
+            false
+        )
+    );
+    assert_eq!(
+        standing(&stale, &beside).0,
+        "Waiting for your review. It steers nothing until you keep it.",
+        "one no run can read is not counted"
+    );
+    curate(60).await.expect("curated");
+    let archived = lessons(&core).await.expect("listed");
+    assert_eq!(
+        demo(&archived)
+            .archived
+            .iter()
+            .map(|l| (l.id.as_str(), l.standing.as_str()))
+            .collect::<Vec<_>>(),
+        [(
+            own.as_str(),
+            "Archived: no run reads it. Pin it to bring it back."
+        )]
+    );
+    assert_eq!(
+        demo(&archived).changes[0].words,
+        format!("The curator archived a lesson: {WHEN}: {OWN}")
+    );
+    let back = pin_lesson(&core, p.id.clone(), own.clone(), true)
+        .await
+        .expect("pinned");
+    assert_eq!(demo(&back).archived, vec![]);
+    assert_eq!(
+        standing(&back, &own),
+        (
+            "Kept. Pinned: it is never retired for want of use.".to_string(),
+            true
+        )
+    );
+    assert_eq!(
+        demo(&back).changes[0].words,
+        format!("You pinned a lesson, which brought it back: {WHEN}: {OWN}")
+    );
+
+    // Start fresh: one write. Every lesson is archived and the adopted harness set aside.
+    let before = lessons(&core).await.expect("listed");
+    let fresh = start_fresh(&core, p.id.clone())
+        .await
+        .expect("started fresh");
+    assert_eq!(fresh, lessons(&core).await.expect("listed"));
+    let project = demo(&fresh);
+    assert_eq!(
+        (
+            project.lessons.len(),
+            project.archived.len(),
+            &project.adopted
+        ),
+        (0, 2, &None)
+    );
+    assert!(!project.can_start_fresh);
+    assert_eq!(project.changes.len(), demo(&before).changes.len() + 1);
+    assert_eq!(
+        (
+            project.changes[0].words.as_str(),
+            project.changes[0].can_undo
+        ),
+        (
+            "You started this project fresh: 2 lessons archived, and its adopted harness set aside.",
+            true
+        )
+    );
+    let nothing = start_fresh(&core, p.id.clone()).await.unwrap_err();
+    assert_eq!(nothing.problem, "learning/nothing-learned");
+    assert_eq!(
+        nothing.message,
+        "This project has learned nothing to start fresh from."
+    );
+
+    // One undo puts all of it back: each lesson as it stood, and the version the project works by.
+    let undone = undo_change(&core, p.id.clone(), project.changes[0].id.clone())
+        .await
+        .expect("undone");
+    let project = demo(&undone);
+    assert_eq!(project.lessons, demo(&before).lessons);
+    assert_eq!(project.archived, vec![]);
+    assert_eq!(project.adopted, demo(&before).adopted);
+    assert!(project.adopted.is_some() && project.can_start_fresh);
+    assert_eq!(
+        project.changes[0].words,
+        "You undid this: You started this project fresh: 2 lessons archived, and its adopted harness set aside."
+    );
+
+    // The newest twenty writes are listed, and the earlier ones counted.
+    let held = project.changes.len();
+    for turn in 0..20 {
+        pin_lesson(&core, p.id.clone(), beside.clone(), turn % 2 == 0)
+            .await
+            .expect("pinned");
+    }
+    let many = demo(&lessons(&core).await.expect("listed"));
+    assert_eq!(many.changes.len(), 20);
+    assert_eq!(many.earlier_changes as usize, held);
+
+    let nowhere = start_fresh(&core, "no-such-project".into())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        nowhere.message,
+        "That project is not in your list any more."
     );
 }
 

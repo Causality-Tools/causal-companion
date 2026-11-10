@@ -1134,6 +1134,41 @@ async fn go_back(
     commands::go_back(&core, project).await
 }
 
+/// Pins or unpins a lesson, and lists Memory again (S103): a pinned lesson is never retired for want of
+/// use, and pinning an archived one brings it back.
+#[tauri::command]
+#[specta::specta]
+async fn pin_lesson(
+    project: String,
+    id: String,
+    pinned: bool,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::MemoryView, Failure> {
+    commands::pin_lesson(&core, project, id, pinned).await
+}
+
+/// Start fresh: archives every lesson of a project and sets its adopted harness aside, in one write
+/// that can be undone (S103), and lists Memory again.
+#[tauri::command]
+#[specta::specta]
+async fn start_fresh(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::MemoryView, Failure> {
+    commands::start_fresh(&core, project).await
+}
+
+/// Undoes one write of a project's ledger on its own (S103), and lists Memory again.
+#[tauri::command]
+#[specta::specta]
+async fn undo_change(
+    project: String,
+    id: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::MemoryView, Failure> {
+    commands::undo_change(&core, project, id).await
+}
+
 /// What each saved host is doing now: answering, busy or idle, and whether it can be stopped (S141).
 #[tauri::command]
 #[specta::specta]
@@ -1650,6 +1685,9 @@ pub fn ipc() -> Builder<tauri::Wry> {
             lessons,
             review_lesson,
             go_back,
+            pin_lesson,
+            start_fresh,
+            undo_change,
             list_hosts,
             models_offered,
             download_model,

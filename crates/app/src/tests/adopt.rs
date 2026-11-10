@@ -12,7 +12,7 @@ use cc_learning::{
 use serde_json::json;
 
 const QUESTION: &str = "What led to the delay, and who decided it?";
-const WALK: &str = "- resolve(name: {name})\n- neighbourhood(node: {found})\n";
+pub(super) const WALK: &str = "- resolve(name: {name})\n- neighbourhood(node: {found})\n";
 /// An answer whose every claim cites what the run was shown.
 const CLEAN: &str = r#"{"step":"final_answer","claims":[
   {"text":"Helen Okafor set the opening date herself.","cites":["E1"]}],"caveats":[]}"#;
@@ -308,7 +308,7 @@ fn digest(of: &str) -> String {
     hex::encode(Sha256::digest(of.as_bytes()))
 }
 
-fn win(run: &str, kind: &str) -> Win {
+pub(super) fn win(run: &str, kind: &str) -> Win {
     Win {
         run: run.to_string(),
         chosen_run: format!("{run}-improve-procedure"),
@@ -329,7 +329,7 @@ fn win(run: &str, kind: &str) -> Win {
 }
 
 /// A win adopted in a project, as an improve pass would have adopted it: the walk for a kind of task.
-fn seed_win(app: &App, project: &str, evidence: Win, walk: &str) {
+pub(super) fn seed_win(app: &App, project: &str, evidence: Win, walk: &str) {
     let store = app.open_project(project).expect("store");
     let adopted = Adopted::new(&store).expect("adopted");
     let edit = cc_core::Edit::new()
@@ -372,7 +372,7 @@ fn states(app: &App) -> Vec<(i64, PromotionState)> {
         .collect()
 }
 
-fn bare_project(app: &App, name: &str) -> ProjectEntry {
+pub(super) fn bare_project(app: &App, name: &str) -> ProjectEntry {
     app.person().create_project(name).expect("project")
 }
 
@@ -391,7 +391,7 @@ fn seed_promotion(app: &App, kind: &str, walk: &str) -> cc_learning::Promotion {
     promoting.promoted.remove(0)
 }
 
-fn open_app(t: &TempDir) -> App {
+pub(super) fn open_app(t: &TempDir) -> App {
     App::open(
         t.path().join("data"),
         &MockKeychain::new(),
@@ -401,7 +401,7 @@ fn open_app(t: &TempDir) -> App {
     .expect("open")
 }
 
-fn learned(app: &App, project: &str) -> Option<String> {
+pub(super) fn learned(app: &App, project: &str) -> Option<String> {
     let store = app.open_project(project).expect("store");
     app.harness_of(&store)
         .expect("assembled")

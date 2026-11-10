@@ -441,6 +441,11 @@ pub(crate) fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// The time now in seconds, as the curator and a lesson's use are given it (S103).
+pub(crate) fn now_i64() -> i64 {
+    i64::try_from(now_secs()).unwrap_or(i64::MAX)
+}
+
 fn failure(e: &impl Catalogued) -> Failure {
     Failure::from(e.entry())
 }
@@ -1729,13 +1734,20 @@ impl App {
         // The project's lessons, with lesson writing on (S100): only those out of quarantine, for every
         // run alike, an unattended one included. Off, as it is until measured to help, no run reads one,
         // so an eval's arm without lessons is not steered by the lessons its other arm wrote.
+        //
+        // The curator goes first (S103): a lesson no supported delivery was planned with for 30 days is
+        // marked stale and still read, and one unused for 60 is archived and read no more. Off, nothing
+        // is read, so nothing is curated.
+        let mut planned_with: Vec<String> = Vec::new();
         if levers.lessons {
-            input.lessons = cc_learning::Lessons::new(&store)
-                .and_then(|l| l.for_run())
-                .map_err(|e| AppError::Work(e.entry()))?
-                .iter()
-                .map(cc_learning::Lesson::line)
-                .collect();
+            let read = cc_learning::Lessons::new(&store)
+                .and_then(|l| {
+                    l.curate(now_i64(), &cc_learning::Curator::default())?;
+                    l.for_run()
+                })
+                .map_err(|e| AppError::Work(e.entry()))?;
+            planned_with = read.iter().map(|l| l.id.clone()).collect();
+            input.lessons = read.iter().map(cc_learning::Lesson::line).collect();
         }
         // What the run begins with beside the question, kept on its outcome: all of it is made from the
         // project's documents, and a lesson learned beside it is quarantined (S100).
@@ -1921,6 +1933,22 @@ impl App {
                 {
                     report.caveats.push(format!(
                         "A claim here is not supported by its sources, and whether a win shared with your projects should be taken back for it could not be recorded. {}",
+                        e.entry().message
+                    ));
+                }
+                // A supported delivery planned with a lesson is that lesson's use (S103): its count
+                // for the curator starts again, and a stale one is fresh again. Supported is the
+                // verifier's word: the check passed and a claim stood. A candidate's run is an
+                // experiment, and counts as no use. The record never costs the person their answer.
+                if probe.is_none()
+                    && report.verified
+                    && report.supported > 0
+                    && !planned_with.is_empty()
+                    && let Err(e) = cc_learning::Lessons::new(&store)
+                        .and_then(|l| l.used_by(&run_id, &planned_with, now_i64()))
+                {
+                    report.caveats.push(format!(
+                        "That this answer was planned with the project's lessons could not be recorded, so they may go stale sooner. {}",
                         e.entry().message
                     ));
                 }
