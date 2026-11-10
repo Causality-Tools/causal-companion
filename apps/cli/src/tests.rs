@@ -2349,6 +2349,326 @@ fn eval_pairs_with_a_lever_off_ask_arm_b_without_it() {
     assert_eq!(read(2).matches("reordering").count(), 1, "{}", read(2));
 }
 
+/// The first pass's answer for the demo's first document (S046): the two things [`EXTRACTED`] holds.
+const THINGS: &str = r#"{"entities":[
+  {"type":"PERSON","name":"Helen Okafor","quote":"Helen Okafor"},
+  {"type":"EVENT","name":"Exhibition opening","quote":"The exhibition opens to the public on Saturday 14 March 2026."}]}"#;
+/// The second pass's: the link between them.
+const LINKS: &str = r#"{"relations":[
+  {"from":"Helen Okafor","type":"DECIDED","to":"Exhibition opening","reason":"She holds the authority to set the opening date.","quote":"holds delegated authority to set and change the opening date"}]}"#;
+
+/// [`mapped_demo`] with every call of its map answered: each document extracted in one pass and
+/// summarised, and the folder's summary written, so a later map of it asks nothing.
+fn wholly_mapped_demo(stub: &StubServer, t: &TempDir, kc: &MockKeychain) {
+    script_probe(stub);
+    assert_eq!(
+        harness(&["host", "add", &stub.url()], kc, Some(t)).code,
+        EXIT_OK
+    );
+    let folder = demo_in(t, "demo");
+    let samples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/pdf");
+    std::fs::copy(
+        samples.join("locked.pdf"),
+        std::path::Path::new(&folder).join("locked.pdf"),
+    )
+    .expect("copy");
+    assert_eq!(
+        harness(
+            &["project", "new", "Demo", "--folder", &folder],
+            kc,
+            Some(t)
+        )
+        .code,
+        EXIT_OK
+    );
+    stub.script_chat(ChatScript::answer(EXTRACTED));
+    for _ in 0..12 {
+        stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
+    }
+    for _ in 0..13 {
+        stub.script_chat(ChatScript::answer(
+            r#"{"sentences":[{"text":"A document of the demo.","quote":"the"}]}"#,
+        ));
+    }
+    stub.script_chat(ChatScript::answer(
+        r#"{"sentences":[{"text":"The demo tells one story.","rests_on":["S1"]}]}"#,
+    ));
+    let r = harness(&["map", "Demo"], kc, Some(t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(
+        r.out
+            .contains("Extracted 13 parts: 2 things and 1 link added"),
+        "{}",
+        r.out
+    );
+    assert!(!r.out.contains("two passes"), "{}", r.out);
+}
+
+/// Scripts the demo read in two passes: its first document's things and the link between them, and
+/// nothing in the other twelve, which have nothing to link and are asked once.
+fn script_two_passes(stub: &StubServer) {
+    stub.script_chat(ChatScript::answer(THINGS));
+    stub.script_chat(ChatScript::answer(LINKS));
+    for _ in 0..12 {
+        stub.script_chat(ChatScript::answer(r#"{"entities":[]}"#));
+    }
+}
+
+/// The extraction calls the stub took from `from` on, by the lists each one's schema holds: things and
+/// links together in one pass, things alone and then links alone in two.
+fn extraction_calls(stub: &StubServer, from: usize) -> (usize, usize, usize) {
+    let lists: Vec<(bool, bool)> = stub.requests()[from..]
+        .iter()
+        .filter(|r| r.path == "/api/chat")
+        .map(|r| {
+            let lists = &r.json()["format"]["properties"];
+            (
+                lists["entities"].is_object(),
+                lists["relations"].is_object(),
+            )
+        })
+        .collect();
+    let count = |l: (bool, bool)| lists.iter().filter(|x| **x == l).count();
+    (
+        count((true, true)),
+        count((true, false)),
+        count((false, true)),
+    )
+}
+
+/// S046: a project is switched to two passes with `harness project passes`, kept with it; its next map
+/// says so and reads every document again, each part asked for its things and then for their links; an
+/// eval none of whose arms reads it so refuses it; switched back, its map reads it in one pass again,
+/// from the saved replies.
+#[test]
+fn a_project_switched_to_two_passes_is_read_again_by_its_next_map_which_says_so() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("passes");
+    let kc = MockKeychain::new();
+    wholly_mapped_demo(&stub, &t, &kc);
+
+    let r = harness(&["project", "passes", "Demo", "one"], &kc, Some(&t));
+    assert_eq!(r.out, "Demo is already read in one combined pass.\n");
+    let r = harness(&["project", "passes", "Demo", "two"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        "Demo is now read in two passes: each part is asked for its things, then for the links between them. The next map reads its documents again.\n"
+    );
+    let r = harness(&["project", "passes", "Demo", "two"], &kc, Some(&t));
+    assert_eq!(
+        r.out,
+        "Demo is already read in two passes: each part is asked for its things, then for the links between them.\n"
+    );
+    let r = harness(&["project", "passes", "Demo", "three"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_USAGE, "{}", r.out);
+
+    // An eval whose arms all read it in one pass would score a two-pass map as one pass's: refused.
+    let key = t.0.join("key.md");
+    std::fs::write(&key, EVAL_KEY).expect("key");
+    let before = stub.requests().len();
+    let r = harness(
+        &["eval", "Demo", "--key", &key.display().to_string()],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED, "{}", r.out);
+    assert_eq!(
+        r.err,
+        "Demo is read in two passes, and every arm of this eval reads it in one, so its answers would be scored as one pass's.\n\
+         Pair the two with --pairs N --arm-b passes=two, which reads Demo each way in turn; or switch it back with harness project passes Demo one, then harness map Demo.\n"
+    );
+    assert_eq!(
+        extraction_calls(&stub, before),
+        (0, 0, 0),
+        "nothing was asked"
+    );
+
+    // Its map says how it reads, estimates two calls a part, and asks each pass under its own schema.
+    script_two_passes(&stub);
+    let before = stub.requests().len();
+    let r = harness(&["map", "Demo"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    for words in [
+        "Reading in two passes: each part is asked for its things, then for the links between them (harness project passes Demo one goes back to one).\n",
+        "Extraction: 13 documents to read, 26 model calls on qwen3.8:27b at ",
+        "Extracted 13 parts: ",
+    ] {
+        assert!(r.out.contains(words), "missing {words:?} in:\n{}", r.out);
+    }
+    assert_eq!(
+        extraction_calls(&stub, before),
+        (0, 13, 1),
+        "every part asked for its things, and the one that kept two for their link"
+    );
+    let r = harness(&["map", "Demo", "--json"], &kc, Some(&t));
+    let est = json_lines(&r.out)
+        .into_iter()
+        .find(|l| l["kind"] == "extract_estimate")
+        .expect("estimate");
+    assert_eq!(
+        est["calls"], 0,
+        "read in two passes, nothing is left to read"
+    );
+
+    // Switched back: read again in one pass, every call answered from the saved replies.
+    assert_eq!(
+        harness(&["project", "passes", "Demo", "one"], &kc, Some(&t)).out,
+        "Demo is now read in one combined pass. The next map reads its documents again.\n"
+    );
+    let before = stub.requests().len();
+    let r = harness(&["map", "Demo"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(!r.out.contains("two passes"), "{}", r.out);
+    assert!(
+        r.out
+            .contains("Extraction: 13 documents to read, 13 model calls on "),
+        "{}",
+        r.out
+    );
+    assert!(r.out.contains("Extracted 13 parts: "), "{}", r.out);
+    assert_eq!(extraction_calls(&stub, before), (0, 0, 0));
+}
+
+/// S046: `--arm-b passes=two` pairs the one combined pass with two: the project's documents are read
+/// again as each arm reads them before that arm's run, and as they were before the eval once it is done,
+/// each call made before answered from the saved replies; the project is left set as it was.
+#[test]
+fn eval_pairs_one_pass_with_two_reading_the_project_as_each_arm_reads_it() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("eval-passes");
+    let kc = MockKeychain::new();
+    wholly_mapped_demo(&stub, &t, &kc);
+    let keys = t.0.join("keys");
+    std::fs::create_dir_all(&keys).expect("keys");
+    let key = keys.join("opening.key.md");
+    std::fs::write(&key, EVAL_KEY).expect("key");
+    let key = key.display().to_string();
+    // Arm A's run asks at once, the project being read in one pass already; arm B's reads it in two
+    // passes first.
+    script_eval_run(&stub);
+    script_two_passes(&stub);
+    script_eval_run(&stub);
+    let before = stub.requests().len();
+    let r = harness(
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            &key,
+            "--pairs",
+            "1",
+            "--arm-b",
+            "passes=two",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    let said: Vec<usize> = [
+        "Paired runs: arm A (follow-up on) against arm B (follow-up on, passes two), 1 run a task on each, asked in turn.\n",
+        "Arm A: the project is read in one pass: 0 parts read again.\n",
+        "Run 1 of 2, arm A: 2 of 3 sentences covered",
+        "Arm B: the project is read in two passes: 13 parts read again.\n",
+        "Run 2 of 2, arm B: 2 of 3 sentences covered",
+        "The project is read in one pass again, as it was before the eval: 13 parts read again.\n",
+        "Arm B (follow-up on, passes two) against arm A (follow-up on) on opening, ",
+    ]
+    .iter()
+    .map(|words| {
+        r.out
+            .find(words)
+            .unwrap_or_else(|| panic!("missing {words:?} in:\n{}", r.out))
+    })
+    .collect();
+    assert!(said.is_sorted(), "said in this order: {said:?}\n{}", r.out);
+    assert_eq!(
+        extraction_calls(&stub, before),
+        (0, 13, 1),
+        "read in two passes once for arm B; each reading in one pass came from the saved replies"
+    );
+
+    // The project is set as it was, and read so: its next map has nothing to read.
+    assert_eq!(
+        harness(&["project", "passes", "Demo", "one"], &kc, Some(&t)).out,
+        "Demo is already read in one combined pass.\n"
+    );
+    let before = stub.requests().len();
+    let r = harness(&["map", "Demo", "--json"], &kc, Some(&t));
+    let est = json_lines(&r.out)
+        .into_iter()
+        .find(|l| l["kind"] == "extract_estimate")
+        .expect("estimate");
+    assert_eq!(est["calls"], 0, "{}", r.out);
+    assert_eq!(extraction_calls(&stub, before), (0, 0, 0));
+}
+
+/// S046: an arm whose reading of the project cannot be made stops the eval in plain words, its run not
+/// asked, and the project is set as it was before the eval.
+#[test]
+fn eval_stops_when_the_project_cannot_be_read_as_an_arm_reads_it_and_sets_it_back() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("eval-passes-unread");
+    let kc = MockKeychain::new();
+    wholly_mapped_demo(&stub, &t, &kc);
+    let key = t.0.join("keys");
+    std::fs::create_dir_all(&key).expect("keys");
+    let key = key.join("opening.key.md");
+    std::fs::write(&key, EVAL_KEY).expect("key");
+    // Arm A's run is answered; the host then has no answer for any part read in two passes.
+    script_eval_run(&stub);
+    let r = harness(
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            &key.display().to_string(),
+            "--pairs",
+            "1",
+            "--arm-b",
+            "passes=two",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED, "{}", r.out);
+    assert!(
+        r.out
+            .contains("Run 1 of 2, arm A: 2 of 3 sentences covered"),
+        "{}",
+        r.out
+    );
+    assert!(!r.out.contains("Run 2 of 2, arm B"), "{}", r.out);
+    assert!(
+        r.err.starts_with(
+            "Demo could not be read in two passes for arm B (none of its 13 parts could be read: "
+        ),
+        "{}",
+        r.err
+    );
+    assert!(
+        r.err.ends_with(
+            "), so the arm's run was not asked.\n\
+             Check the model hosts with harness host list. Demo is set as it was before the eval: harness map Demo reads it so again.\n"
+        ),
+        "{}",
+        r.err
+    );
+    // Set as it was, and still read so: what one pass wrote stands, and its next map asks nothing.
+    assert_eq!(
+        harness(&["project", "passes", "Demo", "one"], &kc, Some(&t)).out,
+        "Demo is already read in one combined pass.\n"
+    );
+    let before = stub.requests().len();
+    let r = harness(&["map", "Demo", "--json"], &kc, Some(&t));
+    let est = json_lines(&r.out)
+        .into_iter()
+        .find(|l| l["kind"] == "extract_estimate")
+        .expect("estimate");
+    assert_eq!(est["calls"], 0, "{}", r.out);
+    assert_eq!(extraction_calls(&stub, before), (0, 0, 0));
+}
+
 /// S093: arm B must set something apart from arm A; a lever not known, paired runs without arm B, and noise
 /// runs with a count of their own are refused before anything is asked.
 #[test]
@@ -2379,7 +2699,7 @@ fn paired_runs_refuse_an_arm_b_that_changes_nothing_or_names_no_lever() {
     for (lever, words) in [
         (
             "depth=off",
-            "no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, route, rerank, read-whole, pre-check",
+            "no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, route, rerank, read-whole, pre-check, passes",
         ),
         (
             "lessons=off",
@@ -2395,7 +2715,7 @@ fn paired_runs_refuse_an_arm_b_that_changes_nothing_or_names_no_lever() {
         ),
         (
             "targeted-reading=on",
-            "no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, route, rerank, read-whole, pre-check",
+            "no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, route, rerank, read-whole, pre-check, passes",
         ),
         (
             "native-tools=on",

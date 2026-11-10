@@ -23,9 +23,9 @@ pub use summary::{
 };
 
 pub use step::{
-    Estimate, ExtractError, ExtractProgress, ExtractReport, LeftOut, MIGRATIONS, PART_CHARS,
-    PartFailure, estimate, extract_all, extract_document, prompt_version, retract_left_out,
-    retract_missing,
+    Estimate, ExtractError, ExtractProgress, ExtractReport, LeftOut, MIGRATIONS, OVERLAP_CHARS,
+    PART_CHARS, PartFailure, Passes, estimate, extract_all, extract_document, passes,
+    prompt_version, retract_left_out, retract_missing, set_passes, version_of,
 };
 
 use cc_catalogue::{Catalogued, Entry};
@@ -64,6 +64,62 @@ pub mod prompts {
         )
         .replace("{{text}}", passage.text)
     }
+
+    /// The system prompt of the first of two passes (S046): the things a passage names, and no links.
+    pub const THINGS: &str = include_str!("../prompts/things.md");
+    const THINGS_USER: &str = include_str!("../prompts/things-user.md");
+    /// The system prompt of the second of two passes: the links between the things the first kept.
+    pub const LINKS: &str = include_str!("../prompts/links.md");
+    const LINKS_USER: &str = include_str!("../prompts/links-user.md");
+
+    fn with_guidance(base: &str, ontology: &Ontology) -> String {
+        let mut s = base.to_string();
+        for g in ontology.guidance() {
+            s.push_str("\n\n");
+            s.push_str(g);
+        }
+        s
+    }
+
+    /// The first pass's system prompt for this ontology: the base's, then each active module's guidance.
+    pub fn things_system(ontology: &Ontology) -> String {
+        with_guidance(THINGS, ontology)
+    }
+
+    /// The second pass's system prompt for this ontology, with each active module's guidance.
+    pub fn links_system(ontology: &Ontology) -> String {
+        with_guidance(LINKS, ontology)
+    }
+
+    /// The first pass's user prompt for one passage, listing the kinds of thing the ontology allows.
+    pub fn things_user(passage: &Passage<'_>, ontology: &Ontology) -> String {
+        THINGS_USER
+            .replace(
+                "{{node_types}}",
+                &ontology.node_types().collect::<Vec<_>>().join(", "),
+            )
+            .replace("{{text}}", passage.text)
+    }
+
+    /// The second pass's user prompt for one passage: the kinds of link the ontology allows, and the
+    /// things the first pass kept, each as its type and name, the only ends a link may have.
+    pub fn links_user(
+        passage: &Passage<'_>,
+        ontology: &Ontology,
+        things: &[(String, String)],
+    ) -> String {
+        let listed: Vec<String> = things
+            .iter()
+            .map(|(kind, name)| format!("- {kind}: {name}"))
+            .collect();
+        LINKS_USER
+            .replace(
+                "{{edge_types}}",
+                &ontology.edge_types().collect::<Vec<_>>().join(", "),
+            )
+            .replace("{{things}}", &listed.join("\n"))
+            .replace("{{text}}", passage.text)
+    }
 }
 
 /// The passage a model read: a document's id, where the passage starts in the document's parsed text
@@ -88,40 +144,72 @@ pub fn extraction_schema_for(ontology: &Ontology) -> Value {
     )
 }
 
+/// The first pass's schema of two (S046): the things alone, of the ontology's kinds.
+pub fn things_schema_for(ontology: &Ontology) -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "entities": entities(json!({ "type": "string", "enum": ontology.node_types().collect::<Vec<_>>() }))
+        },
+        "required": ["entities"]
+    })
+}
+
+/// The second pass's schema of two (S046): the links alone, of the ontology's kinds.
+pub fn links_schema_for(ontology: &Ontology) -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "relations": relations(json!({ "type": "string", "enum": ontology.edge_types().collect::<Vec<_>>() }))
+        },
+        "required": ["relations"]
+    })
+}
+
 fn schema(node_type: Value, edge_type: Value) -> Value {
     json!({
         "type": "object",
         "properties": {
-            "entities": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "type": node_type,
-                        "name": { "type": "string" },
-                        "occurred_at": { "type": "string" },
-                        "aliases": { "type": "array", "items": { "type": "string" } },
-                        "quote": { "type": "string" }
-                    },
-                    "required": ["type", "name", "quote"]
-                }
-            },
-            "relations": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "from": { "type": "string" },
-                        "type": edge_type,
-                        "to": { "type": "string" },
-                        "reason": { "type": "string" },
-                        "quote": { "type": "string" }
-                    },
-                    "required": ["from", "type", "to", "reason", "quote"]
-                }
-            }
+            "entities": entities(node_type),
+            "relations": relations(edge_type)
         },
         "required": ["entities", "relations"]
+    })
+}
+
+/// The list of things an answer holds, each of `node_type`.
+fn entities(node_type: Value) -> Value {
+    json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "type": node_type,
+                "name": { "type": "string" },
+                "occurred_at": { "type": "string" },
+                "aliases": { "type": "array", "items": { "type": "string" } },
+                "quote": { "type": "string" }
+            },
+            "required": ["type", "name", "quote"]
+        }
+    })
+}
+
+/// The list of links an answer holds, each of `edge_type`.
+fn relations(edge_type: Value) -> Value {
+    json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "from": { "type": "string" },
+                "type": edge_type,
+                "to": { "type": "string" },
+                "reason": { "type": "string" },
+                "quote": { "type": "string" }
+            },
+            "required": ["from", "type", "to", "reason", "quote"]
+        }
     })
 }
 

@@ -579,6 +579,21 @@ impl App {
         })
     }
 
+    /// How a project's documents are read into the graph (S046): in one combined pass, unless it was
+    /// switched to two.
+    pub fn passes(&self, project: &ProjectEntry) -> Result<cc_extract::Passes> {
+        let store = self.open_project(&project.id)?;
+        cc_extract::passes(&store).map_err(extract_error)
+    }
+
+    /// Switches how a project's documents are read (S046), kept with the project. Nothing is read here:
+    /// its next map reads every part again the other way, and takes back what the earlier reading alone
+    /// wrote. Off by default, and compared with the one pass by `harness eval`.
+    pub fn set_passes(&self, project: &ProjectEntry, passes: cc_extract::Passes) -> Result<()> {
+        let store = self.open_project(&project.id)?;
+        cc_extract::set_passes(&store, passes).map_err(extract_error)
+    }
+
     /// Extracts the project's parsed documents into the graph through the extractor's model, then
     /// writes the Codex's source and extraction pages and the case index. Parts extracted before
     /// under the same prompt are skipped. With no model for the extractor it is skipped, not failed.

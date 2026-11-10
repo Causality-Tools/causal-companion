@@ -591,6 +591,118 @@ async fn an_extraction_stopped_after_one_document_makes_no_more_model_calls() {
     );
 }
 
+/// S046: a project is read in one combined pass until it is switched to two; then its host is asked
+/// twice a part, each call held to its pass's schema, and the estimate counts both. Switched back, it
+/// is read in one pass again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_project_switched_to_two_passes_asks_its_host_twice_a_part_each_held_to_a_schema() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let t = TempDir::new("app-two-passes").expect("temp");
+    let folder = t.path().join("memo");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(
+        folder.join("memo.md"),
+        "# Memo\n\nAda Byron decided to delay the launch.\n\nThe parts arrived late, which caused the delay.",
+    )
+    .expect("memo");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    app.new_project("Memo", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    assert_eq!(app.passes(&entry).expect("passes"), Passes::One);
+
+    // What the stub is asked to extract, by the lists each call's schema holds.
+    let asked = |from: usize| -> Vec<(bool, bool)> {
+        stub.requests()[from..]
+            .iter()
+            .filter(|q| q.path == "/api/chat")
+            .map(|q| q.json())
+            .filter(|q| !q.to_string().contains("You summarise"))
+            .map(|q| {
+                let lists = &q["format"]["properties"];
+                (
+                    lists["entities"].is_object(),
+                    lists["relations"].is_object(),
+                )
+            })
+            .collect()
+    };
+    let calls_estimated = std::cell::Cell::new(0);
+    let extract = async || {
+        let x = app
+            .extract(&entry, &routes, |s| {
+                if let ExtractStep::Estimated { estimate, .. } = s {
+                    calls_estimated.set(estimate.calls);
+                }
+            })
+            .await
+            .expect("extracted");
+        let Extraction::Ran(ran) = x else {
+            panic!("a chat model routes to the extractor");
+        };
+        *ran
+    };
+    let things = r#"{"entities":[{"type":"PERSON","name":"Ada Byron","quote":"Ada Byron"},{"type":"EVENT","name":"the delay","quote":"decided to delay the launch"}]}"#;
+    let links = r#"{"relations":[{"from":"Ada Byron","type":"DECIDED","to":"the delay","reason":"she made the call","quote":"Ada Byron decided to delay"}]}"#;
+    let both = format!("{},{}", &things[..things.len() - 1], &links[1..]);
+
+    // By default: one call, held to the combined schema.
+    let before = stub.requests().len();
+    stub.script_chat(ChatScript::answer(&both));
+    let one = extract().await;
+    assert_eq!(calls_estimated.get(), 1);
+    assert_eq!(asked(before), [(true, true)]);
+    assert_eq!((one.report.parts_done, one.report.edges_added), (1, 1));
+
+    // Switched to two: the things, then the links, each held to its own schema.
+    app.set_passes(&entry, Passes::Two).expect("switched");
+    assert_eq!(app.passes(&entry).expect("passes"), Passes::Two);
+    let before = stub.requests().len();
+    stub.script_chat(ChatScript::answer(things));
+    stub.script_chat(ChatScript::answer(links));
+    let two = extract().await;
+    assert_eq!(calls_estimated.get(), 2, "the estimate counts both passes");
+    assert_eq!(asked(before), [(true, false), (false, true)]);
+    assert_eq!(
+        (two.report.parts_done, two.report.parts_skipped),
+        (1, 0),
+        "read again"
+    );
+    assert!(two.report.failures.is_empty());
+    let store = app.open_project(&entry.id).expect("store");
+    let decided = Graph::new(&store)
+        .expect("graph")
+        .edge(
+            &cc_graph::NodeId::of("PERSON", "Ada Byron"),
+            "DECIDED",
+            &cc_graph::NodeId::of("EVENT", "the delay"),
+        )
+        .expect("edge");
+    assert!(decided.is_some(), "the second pass's link is in the graph");
+
+    // Switched back: read again in one pass, its call answered from the saved replies.
+    app.set_passes(&entry, Passes::One).expect("back");
+    let before = stub.requests().len();
+    let back = extract().await;
+    assert_eq!(calls_estimated.get(), 1);
+    assert_eq!((back.report.parts_done, back.report.parts_skipped), (1, 0));
+    assert_eq!(asked(before), [], "the same call is never made twice");
+}
+
 /// Extracts the demo with the extractor's host measured for `slots` calls at once, each answer
 /// taking 60 ms: the most calls the host saw at once, and what the extraction reported.
 async fn extract_with_slots(slots: u32) -> (usize, ExtractionRan) {

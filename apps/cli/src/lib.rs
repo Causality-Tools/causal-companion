@@ -247,7 +247,8 @@ enum Action {
         /// `--arm-b follow-up=off` or `--arm-b orientation=off,rerank=off` (S097). The levers, each on by
         /// default: orientation, summaries, meaning (search by meaning beside words), follow-up,
         /// after-parts (the investigation after a reading in parts), route (off or shadow), rerank,
-        /// read-whole and pre-check (System One's uses).
+        /// read-whole and pre-check (System One's uses); and passes (one, the default, or two), how the
+        /// project's documents are read into its graph, read again as each arm reads them.
         #[arg(long, value_name = "LEVER=VALUE,...", requires = "pairs", value_parser = eval::parse_levers)]
         arm_b: Option<eval::Levers>,
         /// The noise floor (S093): each task asked twice on the same harness, and each measure's difference
@@ -445,7 +446,11 @@ orients the run), summaries (the project's, folders' and documents' summaries a 
 (search by meaning beside words), follow-up (what an answer names missing looked for), after-parts (after a \
 reading in parts, what its readers did not find looked for), route (System One asked the task's kind: off, or \
 shadow, the default), rerank (System One's reordering of search), read-whole (System One's choice of documents to \
-read whole) and pre-check (System One's check of each fact before the checker's). Chapters, lessons, seed skills \
+read whole) and pre-check (System One's check of each fact before the checker's). One more acts when the project \
+is mapped, not when a question is asked: passes (one, the default, or two: each part asked for its things, then \
+for the links between them). With --arm-b passes=two the project's documents are read again as each arm reads \
+them before that arm's run, every call made before answered from the saved replies, and once more at the end, as \
+the project was before the eval. Chapters, lessons, seed skills \
 and native tool calls are refused, each saying what it waits on.\n\n\
 Private keys stay out of repositories (S094). A key marks itself in a line above its first section: 'public: true' \
 for a public sample, with nothing private in it, as samples/demo-folder.key.md is. A key, or a set's key, not marked \
@@ -706,6 +711,16 @@ enum ProjectAction {
         #[arg(long)]
         off: bool,
     },
+    /// Switch how a project's documents are read into its graph: in one combined pass (the default), or
+    /// in two, each part asked for its things and then for the links between them. The next map reads
+    /// its documents again. `harness eval --pairs N --arm-b passes=two` compares the two.
+    Passes {
+        /// The project's name or id.
+        project: String,
+        /// one or two.
+        #[arg(value_parser = ["one", "two"])]
+        passes: String,
+    },
 }
 
 /// What `harness project folder` does.
@@ -841,6 +856,18 @@ pub enum HarnessError {
     TaskFileUnread { path: PathBuf, why: String },
     #[error("arm B is the same as arm A ({0})")]
     ArmUnchanged(String),
+    /// A paired eval could not read the project as one of its arms reads it, or, with no arm, as it was
+    /// before the eval (S046).
+    #[error("{project} could not be read in {passes} passes: {why}")]
+    ArmNotRead {
+        project: String,
+        arm: Option<String>,
+        passes: &'static str,
+        why: String,
+    },
+    /// A project switched to two passes, asked by an eval none of whose arms reads it so (S046).
+    #[error("{0} is read in two passes, and no arm of this eval reads it so")]
+    ReadInTwoPasses(String),
     #[error(transparent)]
     Keychain(#[from] KeychainError),
     #[error(transparent)]
@@ -989,6 +1016,36 @@ impl Catalogued for HarnessError {
                     "Arm B sets nothing apart from arm A ({arm}), so there is nothing to pair."
                 ),
                 "Set a lever to another value with --arm-b, such as --arm-b follow-up=off; to measure how much the same harness varies, use --noise.",
+            ),
+            HarnessError::ArmNotRead {
+                project,
+                arm,
+                passes,
+                why,
+            } => Entry::new(
+                "harness/arm-not-read",
+                match arm {
+                    Some(arm) => format!(
+                        "{project} could not be read in {} for arm {arm} ({why}), so the arm's run was not asked.",
+                        passes_words(passes)
+                    ),
+                    None => format!(
+                        "{project} could not be read in {} again, as it was before the eval ({why}).",
+                        passes_words(passes)
+                    ),
+                },
+                format!(
+                    "Check the model hosts with harness host list. {project} is set as it was before the eval: harness map {project} reads it so again."
+                ),
+            ),
+            HarnessError::ReadInTwoPasses(project) => Entry::new(
+                "harness/read-in-two-passes",
+                format!(
+                    "{project} is read in two passes, and every arm of this eval reads it in one, so its answers would be scored as one pass's."
+                ),
+                format!(
+                    "Pair the two with --pairs N --arm-b passes=two, which reads {project} each way in turn; or switch it back with harness project passes {project} one, then harness map {project}."
+                ),
             ),
             HarnessError::Runtime(why) => Entry::new(
                 "harness/runtime",
@@ -1286,6 +1343,16 @@ enum Line {
         name: String,
         on: bool,
     },
+    /// How a project's documents are read into its graph, as just set, or as it already was (S046).
+    PassesSet {
+        project: String,
+        passes: &'static str,
+        changed: bool,
+    },
+    /// A map of a project switched to two passes says so (S046).
+    TwoPasses {
+        project: String,
+    },
     Mapping {
         project: String,
         folder: String,
@@ -1545,6 +1612,16 @@ enum Line {
         /// The arm of a paired eval the run is asked on (S093).
         #[serde(skip_serializing_if = "Option::is_none")]
         arm: Option<String>,
+    },
+    /// A paired eval whose arms read the project differently read it again as this arm does, before the
+    /// arm's run; or, with no arm, as it was before the eval (S046).
+    EvalRead {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        arm: Option<String>,
+        passes: &'static str,
+        /// The parts read again, and those that could not be.
+        parts: usize,
+        failed: usize,
     },
     EvalRun {
         run: u32,
@@ -2213,6 +2290,25 @@ impl Line {
                     format!("The module {name} is off for {project}: the next map reads its documents again without it.")
                 }
             }
+            Line::PassesSet {
+                project,
+                passes,
+                changed,
+            } => {
+                let how = if *passes == "two" {
+                    "in two passes: each part is asked for its things, then for the links between them"
+                } else {
+                    "in one combined pass"
+                };
+                if *changed {
+                    format!("{project} is now read {how}. The next map reads its documents again.")
+                } else {
+                    format!("{project} is already read {how}.")
+                }
+            }
+            Line::TwoPasses { project } => format!(
+                "Reading in two passes: each part is asked for its things, then for the links between them (harness project passes {project} one goes back to one)."
+            ),
             Line::Mapping { project, folder } => format!("Mapping {project} from {folder}"),
             Line::MapProgress { done, total, path } => format!("  [{done}/{total}] {path}"),
             Line::FileNote { path, why, .. } => format!("  {path}: {why}"),
@@ -2558,6 +2654,33 @@ impl Line {
             }
             Line::EvalAsking { run, of, arm } => {
                 format!("{}: asking...", run_head(*run, *of, arm.as_deref()))
+            }
+            Line::EvalRead {
+                arm,
+                passes,
+                parts,
+                failed,
+            } => {
+                let mut s = match arm {
+                    Some(a) => format!("Arm {a}: the project is read in {}", passes_words(passes)),
+                    None => format!(
+                        "The project is read in {} again, as it was before the eval",
+                        passes_words(passes)
+                    ),
+                };
+                s.push_str(&format!(
+                    ": {} read again",
+                    plural(*parts, "part", "parts")
+                ));
+                if *failed > 0 {
+                    s.push_str(&format!(
+                        ", {} could not be, and what was read from {} before stands",
+                        plural(*failed, "part", "parts"),
+                        if *failed == 1 { "it" } else { "them" }
+                    ));
+                }
+                s.push('.');
+                s
             }
             Line::EvalRun {
                 run,
@@ -3225,6 +3348,15 @@ impl Line {
 }
 
 /// The head of a run's line: "Run 2 of 4", and its arm in a paired eval (S093): "Run 2 of 4, arm B".
+/// How a project is read, in the person's words: "one pass" or "two passes".
+fn passes_words(passes: &str) -> &'static str {
+    if passes == "two" {
+        "two passes"
+    } else {
+        "one pass"
+    }
+}
+
 fn run_head(run: u32, of: u32, arm: Option<&str>) -> String {
     match arm {
         Some(a) => format!("Run {run} of {of}, arm {a}"),
@@ -4247,6 +4379,22 @@ fn perform(
                 on: !off,
             });
         }
+        Action::Project {
+            action: ProjectAction::Passes { project, passes },
+        } => {
+            let p = find(&app, project)?;
+            // clap takes no other word.
+            let wanted = cc_extract::Passes::from_key(passes).unwrap_or_default();
+            let changed = app.passes(&p)? != wanted;
+            if changed {
+                app.set_passes(&p, wanted)?;
+            }
+            say(Line::PassesSet {
+                project: p.name.clone(),
+                passes: wanted.key(),
+                changed,
+            });
+        }
         Action::Map { project } => {
             let p = find(&app, project)?;
             let store = app.open_project(&p.id)?;
@@ -4290,6 +4438,11 @@ fn perform(
                 None => say(Line::EmbeddingWaits {
                     id: cc_app::embedding_model().0.to_string(),
                 }),
+            }
+            if app.passes(&p)? == cc_extract::Passes::Two {
+                say(Line::TwoPasses {
+                    project: p.name.clone(),
+                });
             }
             let extraction = block_on(async {
                 let routes = app.routes(app.level(&p)).await?;
@@ -5298,6 +5451,70 @@ fn file_name(path: &std::path::Path) -> String {
     )
 }
 
+/// Sets a project's passes back to what they were when an eval that switched them ends (S046), however
+/// it ends.
+struct AsItWas<'a> {
+    app: &'a App,
+    project: &'a ProjectEntry,
+    was: cc_extract::Passes,
+}
+
+impl Drop for AsItWas<'_> {
+    fn drop(&mut self) {
+        // Nothing more can be said from here; a setting that could not be put back shows at the next
+        // map, which says when a project is read in two passes.
+        let _ = self.app.set_passes(self.project, self.was);
+    }
+}
+
+/// Reads a project's documents into its graph again as an arm of a paired eval reads them (S046), or,
+/// with no arm, as they were read before the eval: the project's setting is switched and its parts
+/// extracted under it, every call made before answered from the saved replies. An extraction that cannot
+/// run, stops part way or reads no part stops the eval, as the arm would not be what it is called; parts
+/// that could not be read among others that were are said, with what stands in their place.
+fn read_project_as(
+    app: &App,
+    p: &ProjectEntry,
+    rt: &tokio::runtime::Runtime,
+    routes: &Routes,
+    passes: cc_extract::Passes,
+    arm: Option<&str>,
+    say: &mut dyn FnMut(Line),
+) -> Result<(), HarnessError> {
+    app.set_passes(p, passes)?;
+    let not_read = |why: String| HarnessError::ArmNotRead {
+        project: p.name.clone(),
+        arm: arm.map(str::to_string),
+        passes: passes.key(),
+        why,
+    };
+    match rt.block_on(app.extract(p, routes, |_| {}))? {
+        Extraction::NoChatModel => Err(not_read("no chat model can act as the extractor".into())),
+        Extraction::Ran(ran) if ran.stopped => Err(not_read(ran.lost.map_or_else(
+            || "the extraction stopped before it finished".to_string(),
+            |lost| lost.message,
+        ))),
+        // A part that fails keeps its document's earlier reading, so with none read the graph is the
+        // other arm's still.
+        Extraction::Ran(ran) if ran.report.parts_done == 0 && !ran.report.failures.is_empty() => {
+            Err(not_read(format!(
+                "none of its {} could be read: {}",
+                plural(ran.report.failures.len(), "part", "parts"),
+                ran.report.failures[0].why
+            )))
+        }
+        Extraction::Ran(ran) => {
+            say(Line::EvalRead {
+                arm: arm.map(str::to_string),
+                passes: passes.key(),
+                parts: ran.report.parts_done,
+                failed: ran.report.failures.len(),
+            });
+            Ok(())
+        }
+    }
+}
+
 /// Asks one task's question `runs` times over its project as mapped and scores each answer, or scores a
 /// Word file with nothing asked; the task's score for a set, one for each arm of a paired eval, and none
 /// for a Word file. A noise run keeps the task's floor, and a paired one reads it (S093).
@@ -5421,6 +5638,24 @@ fn eval_task(
         EvalMode::Pairs { b } => vec![(Some(arm_label(0)), arm), (Some(arm_label(1)), b)],
         EvalMode::Runs | EvalMode::Noise => vec![(None, arm)],
     };
+    // Arms that read the project differently (S046) have its documents read again as each reads them,
+    // before that arm's run, and as the project was before the eval once the runs are done. Arms that
+    // read it alike ask it as it is mapped, so a project read otherwise is refused, not mislabelled.
+    let was = app.passes(p)?;
+    let map_routes: Option<Routes> = if arms.iter().any(|(_, a)| a.reads() != arm.reads()) {
+        Some(rt.block_on(app.routes(app.level(p)))?)
+    } else if was != arm.reads() {
+        return Err(HarnessError::ReadInTwoPasses(p.name.clone()));
+    } else {
+        None
+    };
+    // However the eval ends, the project is set as it was; ended early, its next map reads it so again.
+    let _as_it_was = map_routes.as_ref().map(|_| AsItWas {
+        app,
+        project: p,
+        was,
+    });
+    let mut read_as: Option<cc_extract::Passes> = None;
     // In paired and noise runs every run is a new sample of the roles under test, the first too, so that
     // no run is a replay of an earlier one (S093).
     let sampled = mode != EvalMode::Runs;
@@ -5456,6 +5691,20 @@ fn eval_task(
         let label = label.map(str::to_string);
         let t = &mut tallies[at];
         app.set_levers(levers.levers());
+        if let Some(map_routes) = &map_routes
+            && read_as != Some(levers.reads())
+        {
+            read_project_as(
+                app,
+                p,
+                &rt,
+                map_routes,
+                levers.reads(),
+                label.as_deref(),
+                say,
+            )?;
+            read_as = Some(levers.reads());
+        }
         if !json {
             say(Line::EvalAsking {
                 run,
@@ -5722,6 +5971,11 @@ fn eval_task(
     }
     app.cache().end_refresh();
     app.set_levers(arm.levers());
+    if let Some(map_routes) = &map_routes
+        && read_as != Some(was)
+    {
+        read_project_as(app, p, &rt, map_routes, was, None, say)?;
+    }
     let every_run = |n: &[f64]| !key.requirements.is_empty() && n.len() == runs as usize;
     let mut scores = Vec::new();
     for ((label, _), t) in arms.iter().zip(&tallies) {

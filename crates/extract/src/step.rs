@@ -4,13 +4,20 @@
 //! client retries a malformed reply once (cc-models does). A part that still fails is counted as failed,
 //! in plain words, and tried again next time; a part already extracted under the same prompt and schema
 //! is skipped.
+//!
+//! A project is read in one combined pass unless it is switched to two ([`Passes`], S046): then each part
+//! is asked for its things, and asked again for the links between the things kept, each pass held to its
+//! own schema, over parts of [`PART_CHARS`] characters that share [`OVERLAP_CHARS`].
 
-use crate::{DropReason, Passage, extraction_schema_for, prompts, validate};
+use crate::{
+    DropReason, Passage, extraction_schema_for, links_schema_for, prompts, things_schema_for,
+    validate,
+};
 use cc_catalogue::{Catalogued, Entry};
 use cc_graph::{Added, Graph, GraphError, Ontology};
 use cc_ingest::{Chunk, IngestError};
 use cc_store::{Migrations, ProjectStore, StoreError};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -70,6 +77,11 @@ pub const MIGRATIONS: Migrations = (
             kept INTEGER NOT NULL CHECK (kept IN (0, 1)),
             labelled_at TEXT NOT NULL DEFAULT (datetime('now'))
         );",
+        // How the project's documents are read (S046): no row is one combined pass, the default.
+        "CREATE TABLE extract_passes (
+            only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
+            passes TEXT NOT NULL CHECK (passes IN ('one', 'two'))
+        );",
     ],
 );
 
@@ -77,6 +89,64 @@ pub const MIGRATIONS: Migrations = (
 /// with the previous part's last chunk, so a sentence across the seam is read whole (the wiki's 800
 /// characters of overlap, rounded to a chunk).
 pub const PART_CHARS: usize = 12_000;
+
+/// About how many characters neighbouring parts share when a project is read in two passes (S046), so
+/// what straddles a cut is whole in one of them: the next part starts at the paragraph, else the
+/// sentence, else the word that begins nearest this far before the cut.
+pub const OVERLAP_CHARS: usize = 800;
+
+/// How a project's documents are read into the graph (S046). One combined pass is the default; two is a
+/// switch kept with the project, compared with it by `harness eval`. Each has its own version
+/// ([`version_of`]), so a project switched from one to the other is read again by its next map.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Passes {
+    /// Things and links in one answer, over runs of whole chunks, each part after the first starting
+    /// with the last chunk of the one before.
+    #[default]
+    One,
+    /// The things first, then the links between the things kept, each pass held to its own schema, over
+    /// parts of [`PART_CHARS`] characters sharing [`OVERLAP_CHARS`].
+    Two,
+}
+
+impl Passes {
+    /// The word the setting is kept and written by: `one` or `two`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Passes::One => "one",
+            Passes::Two => "two",
+        }
+    }
+
+    /// The setting `key` names, if it names one.
+    pub fn from_key(key: &str) -> Option<Passes> {
+        [Passes::One, Passes::Two]
+            .into_iter()
+            .find(|p| p.key() == key)
+    }
+}
+
+/// How this project's documents are read: one combined pass unless it was switched to two.
+pub fn passes(store: &ProjectStore) -> Result<Passes, ExtractError> {
+    store.migrate(MIGRATIONS)?;
+    let rows = store.db().rows("SELECT passes FROM extract_passes", &[])?;
+    Ok(match rows.first() {
+        Some(r) => Passes::from_key(r.text(0)?).unwrap_or_default(),
+        None => Passes::One,
+    })
+}
+
+/// Switches how this project's documents are read. Nothing is read here: the next map reads every part
+/// again under the other version, and takes back what the earlier reading alone wrote.
+pub fn set_passes(store: &ProjectStore, passes: Passes) -> Result<(), ExtractError> {
+    store.migrate(MIGRATIONS)?;
+    store.db().exec(
+        "INSERT INTO extract_passes (only_row, passes) VALUES (1, ?)
+         ON CONFLICT (only_row) DO UPDATE SET passes = excluded.passes",
+        &[passes.key().into()],
+    )?;
+    Ok(())
+}
 
 /// A part longer than this that answers empty is asked again in halves (S046, an `assumption`): on the
 /// sales folder 12 of 75 parts once answered empty, among them whole pages of up to 12,000 characters,
@@ -190,7 +260,8 @@ pub struct Estimate {
     pub documents: usize,
     /// Their chunks.
     pub chunks: usize,
-    /// Model calls: one per part not yet extracted (a retry may add one).
+    /// Model calls: one per part not yet extracted, two when the project is read in two passes (a retry
+    /// may add one).
     pub calls: usize,
     /// Characters the model will read.
     pub characters: usize,
@@ -217,6 +288,30 @@ pub fn prompt_version(ontology: &Ontology) -> String {
         .as_bytes(),
     );
     h.update(extraction_schema_for(ontology).to_string().as_bytes());
+    hex::encode(h.finalize())[..12].to_string()
+}
+
+/// The version a part is recorded under when the project is read in `passes` (S046): [`prompt_version`]
+/// for one pass, as before the switch was built; for two, a hash of both passes' prompts and schemas and
+/// of how the parts are cut. The two never agree, so switching a project reads it again.
+pub fn version_of(ontology: &Ontology, passes: Passes) -> String {
+    if passes == Passes::One {
+        return prompt_version(ontology);
+    }
+    let nothing = Passage {
+        doc_id: "",
+        start: 0,
+        text: "",
+    };
+    let mut h = Sha256::new();
+    h.update(format!("two passes; parts of {PART_CHARS} sharing {OVERLAP_CHARS}").as_bytes());
+    h.update(crate::MATCHER.as_bytes());
+    h.update(prompts::things_system(ontology).as_bytes());
+    h.update(prompts::things_user(&nothing, ontology).as_bytes());
+    h.update(things_schema_for(ontology).to_string().as_bytes());
+    h.update(prompts::links_system(ontology).as_bytes());
+    h.update(prompts::links_user(&nothing, ontology, &[]).as_bytes());
+    h.update(links_schema_for(ontology).to_string().as_bytes());
     hex::encode(h.finalize())[..12].to_string()
 }
 
@@ -259,6 +354,112 @@ fn parts(text: &str, chunks: &[Chunk]) -> Vec<Part> {
     out
 }
 
+/// A document's parts as its project is read: runs of whole chunks for one pass, as before the switch
+/// was built, and parts by characters for two.
+fn parts_of(text: &str, chunks: &[Chunk], passes: Passes) -> Vec<Part> {
+    match passes {
+        Passes::One => parts(text, chunks),
+        Passes::Two => parts_by_chars(text, chunks),
+    }
+}
+
+/// The chunks a stretch of the text takes in, whole or in part.
+fn chunks_in(chunks: &[Chunk], start: usize, end: usize) -> usize {
+    chunks
+        .iter()
+        .filter(|c| c.start < end && c.end > start)
+        .count()
+}
+
+/// A document's parts when its project is read in two passes (S046): each of at most [`PART_CHARS`]
+/// characters, ending where a chunk ends, so never inside a sentence; each after the first starting
+/// about [`OVERLAP_CHARS`] before the one before it ended ([`overlap_start`]).
+fn parts_by_chars(text: &str, chunks: &[Chunk]) -> Vec<Part> {
+    let chars: Vec<char> = text.chars().collect();
+    let (Some(first), Some(last)) = (chunks.first(), chunks.last()) else {
+        return Vec::new();
+    };
+    let whole = last.end.min(chars.len());
+    let piece = |start: usize, end: usize| Part {
+        start,
+        end,
+        text: chars[start.min(whole)..end.min(whole)].iter().collect(),
+        chunks: chunks_in(chunks, start, end),
+    };
+    let mut out = Vec::new();
+    let mut start = first.start.min(whole);
+    // Where the part before ended: each part ends further on, whatever the text looks like.
+    let mut before = start;
+    loop {
+        if whole - start <= PART_CHARS {
+            out.push(piece(start, whole));
+            break;
+        }
+        let end = chunks
+            .iter()
+            .map(|c| c.end)
+            .filter(|e| *e > before && *e <= start + PART_CHARS)
+            .max()
+            .unwrap_or(start + PART_CHARS);
+        out.push(piece(start, end));
+        before = end;
+        start = overlap_start(&chars, end, start + 1);
+    }
+    out
+}
+
+/// Where the part after one ending at `cut` starts, so the two share about [`OVERLAP_CHARS`]: at the
+/// paragraph that begins nearest that far back, else the sentence, else the word, looking from half as
+/// far again to half as far; else exactly that far back. Never before `floor`.
+fn overlap_start(chars: &[char], cut: usize, floor: usize) -> usize {
+    let target = cut.saturating_sub(OVERLAP_CHARS).max(floor).min(cut);
+    let lo = cut.saturating_sub(OVERLAP_CHARS * 3 / 2).max(floor);
+    let hi = cut.saturating_sub(OVERLAP_CHARS / 2);
+    let word = |i: usize| {
+        i > 0 && i < chars.len() && !chars[i].is_whitespace() && chars[i - 1].is_whitespace()
+    };
+    // The whitespace before a word, and the last character before that.
+    let gap = |i: usize| {
+        let from = chars[..i]
+            .iter()
+            .rposition(|c| !c.is_whitespace())
+            .map_or(0, |b| b + 1);
+        (&chars[from..i], from.checked_sub(1).map(|b| chars[b]))
+    };
+    let paragraph = |i: usize| word(i) && gap(i).0.iter().filter(|c| **c == '\n').count() >= 2;
+    let sentence = |i: usize| word(i) && matches!(gap(i).1, Some('.' | '!' | '?' | ':' | ';'));
+    let nearest = |is: &dyn Fn(usize) -> bool| {
+        (lo..=hi)
+            .filter(|i| is(*i))
+            .min_by_key(|i| i.abs_diff(target))
+    };
+    nearest(&paragraph)
+        .or_else(|| nearest(&sentence))
+        .or_else(|| nearest(&word))
+        .unwrap_or(target)
+}
+
+/// A part's two halves when its project is read in two passes: cut between the two chunks that meet
+/// nearest its middle, sharing nothing.
+fn halves_by_chars(part: &Part, chunks: &[Chunk], text: &str) -> [Part; 2] {
+    let chars: Vec<char> = text.chars().collect();
+    let piece = |start: usize, end: usize| Part {
+        start,
+        end,
+        text: chars[start.min(chars.len())..end.min(chars.len())]
+            .iter()
+            .collect(),
+        chunks: chunks_in(chunks, start, end),
+    };
+    let middle = part.start + (part.end - part.start) / 2;
+    let cut = chunks
+        .windows(2)
+        .filter(|w| w[0].end > part.start && w[1].start < part.end)
+        .min_by_key(|w| w[1].start.abs_diff(middle))
+        .map_or((middle, middle), |w| (w[0].end, w[1].start));
+    [piece(part.start, cut.0), piece(cut.1, part.end)]
+}
+
 /// A part's two halves, by its chunks: the first half of them, then the rest.
 fn halves(part: &Part, chunks: &[Chunk], text: &str) -> [Part; 2] {
     let chars: Vec<char> = text.chars().collect();
@@ -293,6 +494,72 @@ fn halves(part: &Part, chunks: &[Chunk], text: &str) -> [Part; 2] {
 /// The items one passage's answer kept, and its drops by reason.
 type Kept = (usize, usize, BTreeMap<&'static str, usize>);
 
+/// The schema, or the two passes' schemas, a project's parts are asked under.
+enum Asked {
+    One(Value),
+    Two { things: Value, links: Value },
+}
+
+impl Asked {
+    fn of(ontology: &Ontology, passes: Passes) -> Asked {
+        match passes {
+            Passes::One => Asked::One(extraction_schema_for(ontology)),
+            Passes::Two => Asked::Two {
+                things: things_schema_for(ontology),
+                links: links_schema_for(ontology),
+            },
+        }
+    }
+}
+
+/// One passage read in two passes (S046): asked for its things, then, when it kept two or more, for the
+/// links between them, shown the things kept as the only ends a link may have. The two answers come
+/// back as one, in the combined pass's shape, so [`validate`] checks them by the same rules. A passage
+/// that kept fewer than two things has nothing to link and is asked once.
+async fn ask_twice(
+    passage: &Passage<'_>,
+    ontology: &Ontology,
+    (things, links): (&Value, &Value),
+    call: &impl AsyncFn(&str, &str, &Value) -> Result<String, Entry>,
+) -> Result<String, Entry> {
+    let first = call(
+        &prompts::things_system(ontology),
+        &prompts::things_user(passage, ontology),
+        things,
+    )
+    .await?;
+    let list = |raw: &str, key: &str| {
+        serde_json::from_str::<Value>(raw)
+            .ok()
+            .and_then(|v| v.get(key).and_then(Value::as_array).cloned())
+    };
+    // An answer that is not a list of things is refused whole by `validate`, as the combined pass's is.
+    let Some(entities) = list(&first, "entities") else {
+        return Ok(first);
+    };
+    let combined =
+        |relations: Vec<Value>| json!({ "entities": entities, "relations": relations }).to_string();
+    let kept: Vec<(String, String)> = validate(&combined(Vec::new()), passage, ontology)
+        .0
+        .into_iter()
+        .map(|n| (n.kind, n.name))
+        .collect();
+    if kept.len() < 2 {
+        return Ok(combined(Vec::new()));
+    }
+    let second = call(
+        &prompts::links_system(ontology),
+        &prompts::links_user(passage, ontology, &kept),
+        links,
+    )
+    .await?;
+    // A second answer that is not a list of links is one item not in the shape asked for: the things
+    // stand, and the drop is counted.
+    Ok(combined(
+        list(&second, "relations").unwrap_or_else(|| vec![Value::String(second)]),
+    ))
+}
+
 /// Asks the model for one passage, validates its answer against the passage, and writes what holds to
 /// the graph. The model call's failure, in its words, is returned for the part to record.
 #[allow(clippy::too_many_arguments)]
@@ -300,13 +567,19 @@ async fn extract_passage(
     graph: &Graph<'_>,
     passage: &Passage<'_>,
     ontology: &Ontology,
-    schema: &Value,
+    asked: &Asked,
     call: &impl AsyncFn(&str, &str, &Value) -> Result<String, Entry>,
     doc_date: &Option<String>,
     report: &mut ExtractReport,
 ) -> Result<Result<Kept, Entry>, ExtractError> {
-    let user = prompts::user(passage, ontology);
-    let raw = match call(&prompts::system(ontology), &user, schema).await {
+    let answer = match asked {
+        Asked::One(schema) => {
+            let user = prompts::user(passage, ontology);
+            call(&prompts::system(ontology), &user, schema).await
+        }
+        Asked::Two { things, links } => ask_twice(passage, ontology, (things, links), call).await,
+    };
+    let raw = match answer {
         Ok(raw) => raw,
         Err(entry) => return Ok(Err(entry)),
     };
@@ -456,21 +729,32 @@ fn already_done(
         .is_empty())
 }
 
-/// Estimates what extracting every document not yet extracted would take.
+/// Estimates what extracting every document not yet extracted would take, as the project is read: in
+/// two passes each part is two calls, and is read twice.
 pub fn estimate(store: &ProjectStore, ontology: &Ontology) -> Result<Estimate, ExtractError> {
-    store.migrate(MIGRATIONS)?;
-    let version = prompt_version(ontology);
-    let prompt_chars = prompts::system(ontology).len()
-        + prompts::user(
-            &Passage {
-                doc_id: "",
-                start: 0,
-                text: "",
-            },
-            ontology,
-        )
-        .len()
-        + extraction_schema_for(ontology).to_string().len();
+    let passes = passes(store)?;
+    let version = version_of(ontology, passes);
+    let nothing = Passage {
+        doc_id: "",
+        start: 0,
+        text: "",
+    };
+    // Each call's prompt apart from the passage: one call a part, or the two passes' calls.
+    let prompt_chars: Vec<usize> = match passes {
+        Passes::One => vec![
+            prompts::system(ontology).len()
+                + prompts::user(&nothing, ontology).len()
+                + extraction_schema_for(ontology).to_string().len(),
+        ],
+        Passes::Two => vec![
+            prompts::things_system(ontology).len()
+                + prompts::things_user(&nothing, ontology).len()
+                + things_schema_for(ontology).to_string().len(),
+            prompts::links_system(ontology).len()
+                + prompts::links_user(&nothing, ontology, &[]).len()
+                + links_schema_for(ontology).to_string().len(),
+        ],
+    };
     let mut e = Estimate::default();
     for doc in cc_ingest::documents(store)? {
         let Some(parsed) = cc_ingest::parsed(store, &doc.id)? else {
@@ -478,13 +762,16 @@ pub fn estimate(store: &ProjectStore, ontology: &Ontology) -> Result<Estimate, E
         };
         let chunks = cc_ingest::chunks(store, &doc.id)?;
         let mut pending = 0;
-        for p in parts(&parsed.text, &chunks) {
+        for p in parts_of(&parsed.text, &chunks, passes) {
             if !already_done(store, &doc.id, &text_hash(&p.text), &version)? {
                 pending += 1;
-                e.calls += 1;
+                e.calls += prompt_chars.len();
                 e.chunks += p.chunks;
                 e.characters += p.text.chars().count();
-                e.input_tokens += (p.text.len() + prompt_chars) / 4;
+                e.input_tokens += prompt_chars
+                    .iter()
+                    .map(|prompt| (p.text.len() + prompt) / 4)
+                    .sum::<usize>();
             }
         }
         if pending > 0 {
@@ -520,19 +807,19 @@ pub async fn extract_document(
     call: impl AsyncFn(&str, &str, &Value) -> Result<String, Entry>,
     mut progress: impl FnMut(&ExtractProgress<'_>),
 ) -> Result<ExtractReport, ExtractError> {
-    store.migrate(MIGRATIONS)?;
+    let passes = passes(store)?;
     let parsed = cc_ingest::parsed(store, doc_id)?
         .ok_or_else(|| ExtractError::NoSuchDocument(doc_id.to_string()))?;
     let chunks = cc_ingest::chunks(store, doc_id)?;
     let graph = Graph::with_ontology(store, ontology.clone())?;
-    let version = prompt_version(ontology);
-    let schema = extraction_schema_for(ontology);
+    let version = version_of(ontology, passes);
+    let asked = Asked::of(ontology, passes);
     // An event the passage gives no date for takes its document's own date, marked as inferred.
     let doc_date = cc_ingest::documents(store)?
         .into_iter()
         .find(|d| d.id == doc_id)
         .and_then(|d| d.date);
-    let all = parts(&parsed.text, &chunks);
+    let all = parts_of(&parsed.text, &chunks, passes);
     let mut report = ExtractReport::default();
     for (i, part) in all.iter().enumerate() {
         let hash = text_hash(&part.text);
@@ -550,7 +837,7 @@ pub async fn extract_document(
                 &graph,
                 &passage,
                 ontology,
-                &schema,
+                &asked,
                 &call,
                 &doc_date,
                 &mut report,
@@ -571,7 +858,11 @@ pub async fn extract_document(
                 }
                 let mut kept: Kept = (0, 0, BTreeMap::new());
                 let mut failed: Option<Entry> = None;
-                for half in halves(part, &chunks, &parsed.text) {
+                let halved = match passes {
+                    Passes::One => halves(part, &chunks, &parsed.text),
+                    Passes::Two => halves_by_chars(part, &chunks, &parsed.text),
+                };
+                for half in halved {
                     let p = Passage {
                         doc_id,
                         start: half.start,
@@ -581,7 +872,7 @@ pub async fn extract_document(
                         &graph,
                         &p,
                         ontology,
-                        &schema,
+                        &asked,
                         &call,
                         &doc_date,
                         &mut report,
@@ -656,6 +947,7 @@ pub async fn extract_document(
             .map(|p| part_key(&text_hash(&p.text), &version))
             .collect();
         report.retracted = graph.retract_stale(doc_id, &current)?;
+        forget_other_readings(store, doc_id, &current)?;
     }
     let linking_from = graph.stats()?;
     let identity = graph.link_identities()?;
@@ -665,6 +957,31 @@ pub async fn extract_document(
     report.nodes_added += linked.nodes - linking_from.nodes;
     report.edges_added += linked.edges - linking_from.edges;
     Ok(report)
+}
+
+/// Forgets the parts of a document recorded under any reading but the current one, once the graph has
+/// taken back what they alone wrote: a project switched to two passes and back, or a text that changes and
+/// changes back, is then read again, never skipped as done with nothing of it left in the graph.
+fn forget_other_readings(
+    store: &ProjectStore,
+    doc_id: &str,
+    current: &[String],
+) -> Result<(), StoreError> {
+    let mut args: Vec<cc_store::Val> = vec![doc_id.into()];
+    args.extend(current.iter().map(|p| cc_store::Val::from(p.as_str())));
+    let not_current = if current.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " AND text_hash || ':' || version NOT IN ({})",
+            vec!["?"; current.len()].join(", ")
+        )
+    };
+    store.db().exec(
+        &format!("DELETE FROM extract_part WHERE doc_id = ?{not_current}"),
+        &args,
+    )?;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -735,6 +1052,113 @@ mod tests {
             (ps[0].start, ps[ps.len() - 1].end),
             (chunks[0].start, chunks[chunks.len() - 1].end)
         );
+    }
+
+    fn chunked(text: &str) -> Vec<Chunk> {
+        cc_ingest::chunk_text(text)
+            .into_iter()
+            .enumerate()
+            .map(|(i, (start, end, text))| Chunk {
+                id: format!("d.{i}"),
+                doc_id: "d".into(),
+                start,
+                end,
+                text,
+                heading: None,
+            })
+            .collect()
+    }
+
+    /// S046: read in two passes, a document is cut into parts of at most 12,000 characters, each ending
+    /// where a sentence does and each after the first starting about 800 characters before the one before
+    /// it ended, at a sentence's start; one pass still shares a whole chunk.
+    #[test]
+    fn two_passes_cut_parts_of_12_000_characters_that_share_about_800() {
+        assert_eq!((PART_CHARS, OVERLAP_CHARS), (12_000, 800));
+        let sentence = "A sentence that runs on for a while. ";
+        let text = sentence.repeat(1_000);
+        let chunks = chunked(&text);
+        let chars: Vec<char> = text.chars().collect();
+        let ps = parts_by_chars(&text, &chunks);
+        assert!(ps.len() >= 4, "{} parts", ps.len());
+        for w in ps.windows(2) {
+            let shared = w[0].end - w[1].start;
+            assert!(
+                shared.abs_diff(OVERLAP_CHARS) <= sentence.len() / 2,
+                "neighbours share {shared} characters"
+            );
+            assert!(w[1].end > w[0].end, "parts move on");
+            assert_eq!(
+                chars[w[1].start], 'A',
+                "a part starts at a sentence's start"
+            );
+            assert_eq!(chars[w[0].end - 1], '.', "a part ends at a sentence's end");
+        }
+        for p in &ps {
+            assert!(p.end - p.start <= PART_CHARS);
+            assert!(
+                p.end - p.start > PART_CHARS - 1_600 || p.end == chunks[chunks.len() - 1].end,
+                "a part is as long as its chunks allow: {}",
+                p.end - p.start
+            );
+            assert_eq!(p.text.chars().count(), p.end - p.start);
+            assert_eq!(p.text, chars[p.start..p.end].iter().collect::<String>());
+        }
+        assert_eq!(
+            (ps[0].start, ps[ps.len() - 1].end),
+            (chunks[0].start, chunks[chunks.len() - 1].end)
+        );
+        // One pass is cut as before: whole chunks, the next part starting with the last chunk of the one
+        // before, far more than 800 characters here.
+        let one = parts(&text, &chunks);
+        assert!(one.windows(2).all(|w| w[0].end - w[1].start > 1_000));
+        assert_eq!(parts_of(&text, &chunks, Passes::One).len(), one.len());
+        assert_eq!(parts_of(&text, &chunks, Passes::Two).len(), ps.len());
+    }
+
+    /// S046: the shared stretch starts at a paragraph when one begins near 800 characters back, and a
+    /// document within one part is one part, the text itself.
+    #[test]
+    fn the_shared_stretch_starts_at_a_paragraph_and_a_short_document_is_one_part() {
+        let paragraph = format!(
+            "{}\n\n",
+            "Seven words make up each short line. ".repeat(9).trim_end()
+        );
+        let text = paragraph.repeat(60);
+        let chunks = chunked(&text);
+        let chars: Vec<char> = text.chars().collect();
+        let ps = parts_by_chars(&text, &chunks);
+        assert!(ps.len() >= 2);
+        for w in ps.windows(2) {
+            let s = w[1].start;
+            assert_eq!(
+                (chars[s - 2], chars[s - 1]),
+                ('\n', '\n'),
+                "after a blank line"
+            );
+            assert!((w[0].end - s).abs_diff(OVERLAP_CHARS) <= OVERLAP_CHARS / 2);
+        }
+        let short = "Ada Byron decided to delay the launch.";
+        let ps = parts_by_chars(short, &chunked(short));
+        assert_eq!(ps.len(), 1);
+        assert_eq!(ps[0].text, short);
+        assert!(parts_by_chars("", &[]).is_empty());
+    }
+
+    /// S046: a part read in two passes is halved between the chunks that meet nearest its middle.
+    #[test]
+    fn a_part_read_in_two_passes_is_halved_between_two_chunks_near_its_middle() {
+        let text = "A sentence that runs on for a while. ".repeat(300);
+        let chunks = chunked(&text);
+        let ps = parts_by_chars(&text, &chunks);
+        let part = &ps[0];
+        let [a, b] = halves_by_chars(part, &chunks, &text);
+        assert_eq!((a.start, b.end), (part.start, part.end));
+        assert!(a.end <= b.start, "the halves share nothing");
+        assert!(chunks.iter().any(|c| c.end == a.end) && chunks.iter().any(|c| c.start == b.start));
+        let middle = part.start + (part.end - part.start) / 2;
+        assert!(b.start.abs_diff(middle) <= 1_600, "near the middle");
+        assert!(a.chunks >= 1 && b.chunks >= 1);
     }
 
     #[tokio::test(flavor = "current_thread")]

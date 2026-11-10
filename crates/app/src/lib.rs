@@ -1644,6 +1644,8 @@ mod outputs;
 pub use outputs::{Created, UpdateInto, Updated};
 pub(crate) mod work;
 mod work_graph;
+/// How a project's documents are read into the graph (S046): one combined pass, or two.
+pub use cc_extract::Passes;
 /// A drop's words by its key, for the roots that show an extraction report.
 pub use cc_extract::drop_words;
 pub use work::{

@@ -194,6 +194,12 @@ Results from `qwen3.8:27b` on a network GPU machine:
   `shadow`), and System One's `rerank`, `read-whole` and `pre-check`, as in `--arm-b orientation=off,rerank=off`.
   Each answer says what was switched off for it. A lever not built yet (chapters, lessons, seed skills, native
   tool calls) is refused, saying what it waits on.
+- **One pass against two:** a project's documents are read into its graph in one combined pass, or, switched
+  with `harness project passes <project> two`, in two: each part of 12,000 characters, sharing about 800 with
+  the one before, is asked for its things and then for the links between them. `--pairs N --arm-b passes=two`
+  compares them: the project is read again as each arm reads it before that arm's run, every call made before
+  answered from the saved replies, and left as it was. An eval whose arms all read it in one pass refuses a
+  project switched to two.
 
 ## Scratch data folders, for development
 
