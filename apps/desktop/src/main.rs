@@ -11,6 +11,10 @@ fn main() -> std::process::ExitCode {
     if let Some(code) = cc_app::serve_sandboxed_if_asked(&args) {
         return std::process::ExitCode::from(code);
     }
+    // Started as the parser worker (S042), inside the sandbox: it reads its one file and answers.
+    if let Some(code) = cc_app::serve_parser_if_asked(&args) {
+        return std::process::ExitCode::from(code);
+    }
     causal_companion::run();
     std::process::ExitCode::SUCCESS
 }

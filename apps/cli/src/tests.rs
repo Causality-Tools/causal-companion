@@ -76,6 +76,7 @@ fn harness_given(args: &[&str], kc: &dyn Keychain, data: Option<&TempDir>, secre
         keychain: kc,
         default_data_dir: data.map(|t| t.0.clone()),
         read_secret: &read,
+        parse_in_worker: false,
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let argv = std::iter::once("harness").chain(args.iter().copied());

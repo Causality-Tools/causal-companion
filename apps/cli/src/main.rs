@@ -14,6 +14,10 @@ fn main() -> ExitCode {
     if let Some(code) = cc_app::serve_sandboxed_if_asked(&args) {
         return ExitCode::from(code);
     }
+    // Started as the parser worker (S042), inside the sandbox: it reads its one file and answers.
+    if let Some(code) = cc_app::serve_parser_if_asked(&args) {
+        return ExitCode::from(code);
+    }
     #[cfg(feature = "dev-keychain")]
     let keychain: Box<dyn cc_keychain::Keychain> = {
         let kc = cc_keychain::DevKeychain::new(
@@ -41,6 +45,7 @@ fn main() -> ExitCode {
         keychain: keychain.as_ref(),
         default_data_dir: cc_cli::default_data_dir(),
         read_secret: &read_secret,
+        parse_in_worker: true,
     };
     let code = cc_cli::run(
         args,

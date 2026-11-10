@@ -1231,6 +1231,8 @@ pub async fn map_project(
                 f.path, f.problem.entry().message
             )
         }));
+        // Files read outside the sandbox, when they were, and why (S042).
+        notes.extend(r.unconfined.clone());
 
         // Every passage by meaning too, once the model is here (S044).
         match app.embed_project(&entry, |_, _| {}, &stop) {

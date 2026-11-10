@@ -736,6 +736,9 @@ pub struct Env<'a> {
     pub default_data_dir: Option<PathBuf>,
     /// Reads a secret the person pastes or pipes in (a host's API key): one line of standard input.
     pub read_secret: &'a dyn Fn() -> std::io::Result<String>,
+    /// Each mapped file read in the parser worker, this program started again in the sandbox (S042): the
+    /// command's own run; a test's program is no worker, so its files are read in process.
+    pub parse_in_worker: bool,
 }
 
 /// The app's own data folder, as the app finds it.
@@ -1371,6 +1374,10 @@ enum Line {
     },
     /// Unchanged files read again by a newer reader, and those it could not read (S149).
     ReadAgain {
+        words: String,
+    },
+    /// Why a map's files were read outside the sandbox, when they were (S042).
+    ReadUnconfined {
         words: String,
     },
     /// An eval asked with the follow-up off (S035).
@@ -2222,7 +2229,8 @@ impl Line {
             }
             Line::ExtractStopped { words }
             | Line::LeftOutOfGraph { words }
-            | Line::ReadAgain { words } => words.clone(),
+            | Line::ReadAgain { words }
+            | Line::ReadUnconfined { words } => words.clone(),
             Line::Revised {
                 paragraph,
                 to,
@@ -3514,6 +3522,11 @@ fn perform(
         return Err(HarnessError::NoData(root));
     }
     let app = App::open(&root, env.keychain, IfMissing::Create, HOLDER)?;
+    let app = if env.parse_in_worker {
+        app.parsing_in_worker()
+    } else {
+        app
+    };
     match action {
         Action::Projects => {
             let all = app.projects()?;
@@ -6916,6 +6929,11 @@ fn say_report(r: &MapReport, say: &mut dyn FnMut(Line)) {
                 f.path,
                 cc_catalogue::Catalogued::entry(&f.problem).message
             ),
+        });
+    }
+    if let Some(words) = &r.unconfined {
+        say(Line::ReadUnconfined {
+            words: words.clone(),
         });
     }
 }

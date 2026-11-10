@@ -13,8 +13,7 @@ use std::path::{Path, PathBuf};
 /// What a child may reach, by what it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Policy {
-    /// The parser worker: reads the one file it is given, writes nothing, no network. Nothing runs under it
-    /// yet: the parser worker is not built.
+    /// The parser worker (S042, cc-ingest's): reads the one file it is given, writes nothing, no network.
     Parser { file: PathBuf },
     /// The model worker as the launcher would run it: reads the model files, writes nothing, no network.
     /// The app's model worker (S017) is not started this way yet: it confines itself with confine.rs's own

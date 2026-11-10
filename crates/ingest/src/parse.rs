@@ -1,16 +1,18 @@
-//! The parsers, in process (the sandboxed parser worker is deferred): text and Markdown with the
-//! standard library, Word with `cc_office::docx_text`, email with `mail-parser`, PDF with `oxidize-pdf`
+//! The parsers: text and Markdown with the standard library, Word with `cc_office::docx_text`, email with `mail-parser`, PDF with `oxidize-pdf`
 //! (the `pdf` module), a span a page; a WebVTT transcript one page, each cue's time kept (the `vtt` module).
-//! Each returns the parsed text with its page spans, and the document's own date when it states one.
+//! Each returns the parsed text with its page spans, and the document's own date when it states one. The app
+//! runs them in the parser worker (worker.rs), a process of its own in the sandbox; tests and tools that map
+//! a folder of their own run them in process, on a thread under the time cap.
 
 use crate::{Caps, FileProblem, PageKind, PageSpan};
 use cc_catalogue::Catalogued;
+use serde::{Deserialize, Serialize};
 use std::sync::mpsc;
 use std::time::Duration;
 
-/// What a parser made of one file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ParseOut {
+/// What a parser made of one file: what the parser worker answers, as JSON (S042).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParseOut {
     pub text: String,
     pub pages: Vec<PageSpan>,
     /// The document's own date, `YYYY-MM-DD`: an email's `Date:` header, else a date field in its
@@ -115,9 +117,9 @@ pub(crate) fn html_text(html: &str) -> String {
     lines.join("\n")
 }
 
-/// Parses on a worker thread under the time cap. A parser that panics or overruns is reported, never
-/// fatal. (An overrunning thread cannot be stopped in process; it is abandoned. The parser worker fixes
-/// that by killing the process.)
+/// Parses on a thread under the time cap, in process. A parser that panics or overruns is reported, never
+/// fatal. An overrunning thread cannot be stopped in process, so it is abandoned; the parser worker's is
+/// ended with its process.
 pub(crate) fn parse_with_limit(
     kind: &str,
     bytes: Vec<u8>,
@@ -140,17 +142,23 @@ pub(crate) fn parse_with_limit(
     }
     match rx.recv_timeout(Duration::from_secs(caps.parse_seconds)) {
         Ok(Ok(out)) => out,
-        Ok(Err(_)) => Err(FileProblem::Damaged {
-            kind: kind.to_string(),
-            why: "the reader stopped on something in the file it could not handle".into(),
-        }),
+        Ok(Err(_)) => Err(stopped_on(kind)),
         Err(_) => Err(FileProblem::TooSlow {
             seconds: caps.parse_seconds,
         }),
     }
 }
 
-fn parse(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, FileProblem> {
+/// What a reader that panicked on a file of `kind` is said to have done, in process or in the worker.
+pub(crate) fn stopped_on(kind: &str) -> FileProblem {
+    FileProblem::Damaged {
+        kind: kind.to_string(),
+        why: "the reader stopped on something in the file it could not handle".into(),
+    }
+}
+
+/// Reads `bytes` as a file of `kind` under the page and character caps.
+pub(crate) fn parse(kind: &str, bytes: &[u8], caps: &Caps) -> Result<ParseOut, FileProblem> {
     // An email's header is its date; an Office file's or a PDF's properties are only when its text
     // states none. A PDF or a workbook reads only the pages under the cap, and counts them all; a
     // workbook's pages are its sheets, by name, and a deck's its slides.

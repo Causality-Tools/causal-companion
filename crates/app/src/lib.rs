@@ -823,6 +823,9 @@ pub struct App {
     embedder: Embedding,
     /// The sandbox every child process runs in, and whether it holds, checked once (S063).
     sandbox: std::sync::Arc<cc_sandbox::Sandbox>,
+    /// Who reads each mapped file (S042): the parser worker in the app and the `harness` command, which
+    /// choose it ([`App::parsing_in_worker`]); this process's own parsers otherwise, as in tests.
+    parser: std::sync::Arc<dyn cc_ingest::Parser>,
     /// Every model call's complete reply, kept so the same call is never made twice (S153).
     cache: cc_models::ResponseCache,
     /// The host each project's last question was asked on, by project id, so its chat's later turns go
@@ -911,7 +914,7 @@ impl App {
         let cache = cc_models::ResponseCache::open(person.reopen()?, holder)?;
         // The model worker is this program started again in model mode (S017), and the sandbox's
         // trampoline this program started again in sandboxed mode (S063). The sandbox has no sink yet:
-        // nothing in the app runs a child through it but its self-check, whose refusal is its pass. The
+        // what it refuses the parser worker is said on the file's source page instead (S042), and the
         // first command or add-on gives it one, to the step and the log (S063 remains).
         let program = std::env::current_exe().unwrap_or_default();
         let sandbox = std::sync::Arc::new(cc_sandbox::Sandbox::for_app(
@@ -932,6 +935,7 @@ impl App {
             ))),
             embedder,
             sandbox,
+            parser: std::sync::Arc::new(cc_ingest::InProcess),
             cache,
             answered_on: Default::default(),
             levers: std::sync::Mutex::new(Levers::default()),
@@ -1002,6 +1006,28 @@ impl App {
         self
     }
 
+    /// The app reading each mapped file in the parser worker (S042): this program started again in parser
+    /// mode, through the sandbox under the parser's policy, a worker a file. Its composition roots choose
+    /// it, since a test's own program is no worker. Twins made after share it.
+    pub fn parsing_in_worker(mut self) -> Self {
+        let program = std::env::current_exe().unwrap_or_default();
+        self.parser = std::sync::Arc::new(cc_ingest::ParserWorker::new(
+            self.sandbox.clone(),
+            cc_sandbox::Launch {
+                program,
+                args: Vec::new(),
+            },
+        ));
+        self
+    }
+
+    /// The app reading each mapped file with `parser`: for tests (S042).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_parser(mut self, parser: std::sync::Arc<dyn cc_ingest::Parser>) -> Self {
+        self.parser = parser;
+        self
+    }
+
     /// The sandbox every child process the app starts runs in (S063), shared with its twins and readers.
     pub fn sandbox(&self) -> std::sync::Arc<cc_sandbox::Sandbox> {
         self.sandbox.clone()
@@ -1020,6 +1046,7 @@ impl App {
             approvals: self.approvals.clone(),
             embedder: self.embedder.clone(),
             sandbox: self.sandbox.clone(),
+            parser: self.parser.clone(),
             cache: self.cache.clone(),
             answered_on: Default::default(),
             levers: std::sync::Mutex::new(self.levers()),
@@ -1472,7 +1499,14 @@ impl App {
             return Err(AppError::NoFolder(project.name.clone()));
         }
         let roots: Vec<cc_ingest::Root> = all.iter().map(folders::Folder::root).collect();
-        let report = cc_ingest::map_roots_until(&roots, &store, &Caps::default(), progress, stop)?;
+        let report = cc_ingest::map_roots_with(
+            &roots,
+            &store,
+            &Caps::default(),
+            self.parser.as_ref(),
+            progress,
+            stop,
+        )?;
         Ok(Mapped {
             folders: all.into_iter().map(|f| f.path).collect(),
             report,
@@ -1598,6 +1632,9 @@ mod embedding;
 pub use embedding::stand_in_embedding_model;
 pub use embedding::{InAppModels, embedding_model};
 mod model_worker;
+/// The parser worker (S042): this program started as `<program> parse-worker <kind> ... <file>`, inside the
+/// sandbox, reads its one file and answers.
+pub use cc_ingest::serve_parser_if_asked;
 /// The sandbox's trampoline (S063): this program started as `<program> sandboxed <profile> <child> ...`
 /// confines itself and becomes the child.
 pub use cc_sandbox::serve_sandboxed_if_asked;

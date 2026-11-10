@@ -1285,8 +1285,12 @@ fn open_data(app: &tauri::AppHandle, shell: SharedPickers) -> (core::Core, DataR
             cc_app::IfMissing::Create,
             core::HOLDER,
         )
-        // A class (c) call is confirmed in the shell's own dialog, never by the window (S067).
-        .map(|a| a.with_confirm(Arc::new(pickers::ShellConfirm(shell))))
+        // A class (c) call is confirmed in the shell's own dialog, never by the window (S067); each mapped
+        // file is read in the parser worker, this program started again in the sandbox (S042).
+        .map(|a| {
+            a.with_confirm(Arc::new(pickers::ShellConfirm(shell)))
+                .parsing_in_worker()
+        })
         .map_err(commands::open_failure)
     });
     (core, named)

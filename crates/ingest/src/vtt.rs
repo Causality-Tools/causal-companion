@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 /// One cue's place in a transcript: where its words begin, in characters from the start of the page (the
 /// first cue of a line begins at the line), when it began, in whole seconds, and who spoke, where it says.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Cue {
     pub at: usize,
     pub seconds: u32,

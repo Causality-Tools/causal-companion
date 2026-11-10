@@ -137,6 +137,64 @@ fn a_project_keeps_its_folder_and_maps_it() {
     );
 }
 
+/// A parser that reads in process and counts the files it was handed, saying it reads outside the sandbox.
+struct Counting(std::sync::atomic::AtomicUsize);
+
+impl cc_ingest::Parser for Counting {
+    fn parse(
+        &self,
+        kind: &str,
+        path: &Path,
+        bytes: Vec<u8>,
+        caps: &Caps,
+    ) -> std::result::Result<cc_ingest::ParseOut, cc_ingest::FileProblem> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        cc_ingest::InProcess.parse(kind, path, bytes, caps)
+    }
+
+    fn unconfined(&self) -> Option<String> {
+        Some("Files were read by a test's parser.".into())
+    }
+}
+
+#[test]
+fn a_map_reads_each_file_through_the_apps_parser_and_its_twins_share_it() {
+    let t = TempDir::new("app-parser").expect("temp");
+    let counting = std::sync::Arc::new(Counting(Default::default()));
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open")
+    .with_parser(counting.clone());
+    app.new_project("Demo", &demo_folder()).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    let m = app
+        .twin()
+        .expect("twin")
+        .map(&entry, |_| {})
+        .expect("mapped");
+    assert_eq!(m.report.parsed, DEMO_DOCS);
+    assert_eq!(
+        counting.0.load(std::sync::atomic::Ordering::SeqCst),
+        DEMO_DOCS,
+        "every file read by the app's parser, through its twin"
+    );
+    assert_eq!(
+        m.report.unconfined.as_deref(),
+        Some("Files were read by a test's parser.")
+    );
+    // Unchanged files are not handed to it again, and nothing is said of a map that read none.
+    let again = app.map(&entry, |_| {}).expect("again");
+    assert_eq!(
+        counting.0.load(std::sync::atomic::Ordering::SeqCst),
+        DEMO_DOCS
+    );
+    assert_eq!(again.report.unconfined, None);
+}
+
 #[test]
 fn a_new_project_refuses_a_bad_name_or_folder_in_plain_words() {
     let t = TempDir::new("app-bad").expect("temp");

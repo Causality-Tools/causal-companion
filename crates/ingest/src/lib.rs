@@ -1,11 +1,11 @@
 //! Folder walking, the parser worker, OCR order and chunking. Owns the document, parsed text and chunk
 //! tables (with their FTS5 index) in a project's file.
 //!
-//! The parsers run in process under caps (file size, pages, characters, chunks, time): text and
-//! Markdown, Word (`.docx`), email (`.eml`), PDF, Excel (`.xlsx`) and PowerPoint (`.pptx`), a span a page,
-//! a sheet or a slide. Any other
-//! format is listed as not
-//! read yet, never dropped quietly. The sandboxed parser worker is deferred.
+//! The parsers run under caps (file size, pages, characters, chunks, time): text and Markdown, Word
+//! (`.docx`), email (`.eml`), PDF, Excel (`.xlsx`) and PowerPoint (`.pptx`), a span a page, a sheet or a
+//! slide. Any other format is listed as not read yet, never dropped quietly. The app reads each file in
+//! the parser worker (S042), a process of its own in the sandbox with no network ([`ParserWorker`]); a
+//! [`Parser`] in process reads for tests and for tools that map a folder of their own.
 //!
 //! Specified on the Causal Companion wiki: Product/Knowledge/Ingest.md.
 
@@ -14,10 +14,12 @@ mod parse;
 mod pdf;
 mod sheet;
 mod vtt;
+mod worker;
 
 pub use chunk::{Headings, MAX_CHUNK_CHARS, chunk_text};
-pub use parse::parse_date;
+pub use parse::{ParseOut, parse_date};
 pub use vtt::Cue;
+pub use worker::{PARSE_MODE, ParseFn, ParserWorker, serve_parse, serve_parser_if_asked};
 
 mod meaning;
 use cc_catalogue::{Catalogued, Entry};
@@ -27,6 +29,7 @@ pub use meaning::{
     meaning_of, parsed_across, qualify, qualify_key, search_across, search_by_meaning,
     search_hybrid, searchable_by_meaning, unqualify, unqualify_key,
 };
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -154,7 +157,7 @@ fn page_list(pages: &[u32]) -> String {
 }
 
 /// Why a file was not read, or read only in part. Each has its catalogue entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FileProblem {
     CouldNotOpen(String),
     TooLarge {
@@ -406,7 +409,7 @@ pub struct Document {
 }
 
 /// One page's place in the parsed text, in characters. Text and Markdown are one page.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageSpan {
     pub number: u32,
     pub start: usize,
@@ -416,7 +419,7 @@ pub struct PageSpan {
 
 /// What a page is: a numbered page (a PDF's), a workbook's sheet by its name, a deck's slide, or a meeting
 /// transcript with its cues' times (S151).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PageKind {
     Page,
     Sheet(String),
@@ -559,6 +562,8 @@ pub struct MapReport {
     pub read_again: Vec<(String, String)>,
     /// Files the newer reader could not read, which keep their older reading, with why.
     pub kept_older: Vec<FileNote>,
+    /// Why the files this mapping read were read outside the sandbox, when they were (S042).
+    pub unconfined: Option<String>,
 }
 
 impl MapReport {
@@ -602,6 +607,43 @@ fn kind_name(kind: &str) -> &'static str {
         "eml" => "email",
         "vtt" => "transcript",
         _ => "text",
+    }
+}
+
+/// Who reads a file into text (S042): the parser worker, a process of its own in the sandbox, for the app;
+/// [`InProcess`] for tests and tools that map a folder of their own.
+pub trait Parser: Send + Sync {
+    /// Reads the file at `path`, a file of `kind` whose bytes the map has read as `bytes`, under `caps`. A
+    /// parser that crashes, overruns or is refused something is a [`FileProblem`], never a failure of the
+    /// map: the next file is read.
+    fn parse(
+        &self,
+        kind: &str,
+        path: &Path,
+        bytes: Vec<u8>,
+        caps: &Caps,
+    ) -> std::result::Result<ParseOut, FileProblem>;
+
+    /// Why files are read outside the sandbox, when they are, in words the map's report says.
+    fn unconfined(&self) -> Option<String> {
+        None
+    }
+}
+
+/// The parsers in this process, each file on a thread under the time cap: for tests, and for tools that map
+/// a folder of their own. A thread that overruns cannot be stopped, only abandoned.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InProcess;
+
+impl Parser for InProcess {
+    fn parse(
+        &self,
+        kind: &str,
+        _path: &Path,
+        bytes: Vec<u8>,
+        caps: &Caps,
+    ) -> std::result::Result<ParseOut, FileProblem> {
+        parse::parse_with_limit(kind, bytes, caps)
     }
 }
 
@@ -693,6 +735,18 @@ pub fn map_roots_until(
     roots: &[Root],
     store: &ProjectStore,
     caps: &Caps,
+    progress: impl FnMut(&Progress<'_>),
+    stop: &dyn Fn() -> bool,
+) -> Result<MapReport> {
+    map_roots_with(roots, store, caps, &InProcess, progress, stop)
+}
+
+/// [`map_roots_until`], each file read by `parser`: the app's is the parser worker (S042).
+pub fn map_roots_with(
+    roots: &[Root],
+    store: &ProjectStore,
+    caps: &Caps,
+    parser: &dyn Parser,
     mut progress: impl FnMut(&Progress<'_>),
     stop: &dyn Fn() -> bool,
 ) -> Result<MapReport> {
@@ -741,7 +795,7 @@ pub fn map_roots_until(
             return Ok(report);
         }
         seen.insert(rel.clone());
-        map_file(store, path, rel, caps, &mut report)?;
+        map_file(store, path, rel, caps, parser, &mut report)?;
         progress(&Progress {
             done: i + 1,
             total: files.len(),
@@ -891,6 +945,7 @@ fn map_file(
     path: &Path,
     rel: &str,
     caps: &Caps,
+    parser: &dyn Parser,
     report: &mut MapReport,
 ) -> Result<()> {
     let kind = path
@@ -945,7 +1000,11 @@ fn map_file(
         again = true;
     }
     let out = if parse::reads(&kind) {
-        parse::parse_with_limit(&kind, bytes, caps)
+        let out = parser.parse(&kind, path, bytes, caps);
+        if report.unconfined.is_none() {
+            report.unconfined = parser.unconfined();
+        }
+        out
     } else {
         Err(FileProblem::NotReadYet { kind: kind.clone() })
     };
