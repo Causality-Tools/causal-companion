@@ -19,7 +19,8 @@
 //! The first file a session reads is preceded by the worker's check, a file of its own read through it.
 //! Where the worker does not answer that, files are read in the app as they were before the worker, and
 //! every map says so; where the sandbox failed its own check, the worker runs as a plain child and every map
-//! says that.
+//! says that. A page read from the web is not read either way (`outside_sandbox`): it is read only by a
+//! worker inside the sandbox, and whoever fetches pages asks before fetching one.
 
 use crate::parse::{self, ParseOut};
 use crate::{Caps, FileProblem, Parser};
@@ -249,6 +250,19 @@ impl Parser for ParserWorker {
             )),
             Ok(()) => self.sandbox.self_check().err().map(|why| {
                 format!("Files were read by the parser worker outside the sandbox: {why}.")
+            }),
+        }
+    }
+
+    fn outside_sandbox(&self) -> Option<String> {
+        match self.check() {
+            Err(why) => Some(format!(
+                "the parser worker {why}, so the app itself would have to read it"
+            )),
+            Ok(()) => self.sandbox.self_check().err().map(|why| {
+                format!(
+                    "the sandbox does not hold ({why}), so the parser worker would read it outside"
+                )
             }),
         }
     }

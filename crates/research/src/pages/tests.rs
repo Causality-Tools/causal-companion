@@ -290,6 +290,106 @@ async fn a_redirect_is_followed_a_hop_at_a_time_and_the_next_hosts_robots_asked_
     assert_eq!(why(&e), &Unread::Redirects);
 }
 
+/// A robots.txt that redirects is followed a hop at a time, as a page is: the host it leads to takes
+/// its own turn, so it has one request at a time while another read asks it, and the rules at the end
+/// are the first host's. One that redirects without end asks nothing; one that redirects to something
+/// that is not a web address leaves the page unread.
+#[tokio::test]
+async fn a_robots_that_redirects_is_followed_a_hop_at_a_time_and_takes_the_next_hosts_turn() {
+    let first = StubServer::start().await.expect("first");
+    // The second host is reached by a name, so the two are two hosts to the pace.
+    let second = StubServer::start().await.expect("second");
+    let port = second.host_port().port;
+    let named = format!("http://localhost:{port}");
+    first.redirect("/robots.txt", &format!("{named}/robots.txt"));
+    first.respond("/open", 200, "text/html", "<p>Open.</p>");
+    first.respond("/members/list", 200, "text/html", "<p>Members.</p>");
+    second.respond(
+        "/robots.txt",
+        200,
+        "text/plain",
+        "User-agent: *\nDisallow: /members\n",
+    );
+    second.respond("/b", 200, "text/html", "<p>B</p>");
+    for path in ["/robots.txt", "/b"] {
+        second.hold(path, 40);
+    }
+    let (gateway, sink) = gateway(Mode::WebOn, &[&first]);
+    gateway.stand_in_for_public(cc_egress::HostPort::new("localhost", port));
+    let pace = Pace::new();
+
+    // Two reads at once: a page of the first host, whose robots.txt is kept at the second, and a
+    // page of the second.
+    let (open, b) = futures_util::future::join(
+        reader(&gateway, &pace).read(&format!("{}/open", first.url())),
+        reader(&gateway, &pace).read(&format!("{named}/b")),
+    )
+    .await;
+    assert_eq!(open.expect("open").body, b"<p>Open.</p>");
+    assert_eq!(b.expect("b").host, format!("localhost:{port}"));
+    assert_eq!(
+        second.max_in_flight(),
+        1,
+        "the host a robots.txt redirects to has one request at a time"
+    );
+    assert_eq!(asked(&first), vec!["/robots.txt", "/open"]);
+    let mut seen = asked(&second);
+    seen.sort();
+    assert_eq!(
+        seen,
+        vec!["/b", "/robots.txt", "/robots.txt"],
+        "asked once for the first host, by its redirect, and once for itself"
+    );
+    assert!(
+        sink.entries()
+            .iter()
+            .all(|e| e.purpose == Purpose::PageRead && e.decision == Decision::Allowed),
+        "each hop is a page read of its own in the log"
+    );
+    assert_eq!(sink.entries().len(), 5);
+
+    // The rules the redirect led to are the first host's: a page they close is never requested.
+    let e = reader(&gateway, &pace)
+        .read(&format!("{}/members/list", first.url()))
+        .await
+        .expect_err("not read");
+    assert_eq!(
+        why(&e),
+        &Unread::Robots {
+            host: first.host_port().to_string()
+        }
+    );
+    assert_eq!(asked(&first), vec!["/robots.txt", "/open"]);
+
+    // Round and round: as a file that is not there, after the redirects that are followed.
+    let round = StubServer::start().await.expect("round");
+    round.redirect("/robots.txt", "/robots.txt");
+    round.respond("/page", 200, "text/html", "<p>Here.</p>");
+    // To something that is not a web address: the page is left unread.
+    let astray = StubServer::start().await.expect("astray");
+    astray.redirect("/robots.txt", "ftp://files.example.org/robots.txt");
+    astray.respond("/page", 200, "text/html", "<p>Here.</p>");
+    let (gateway, _) = super::tests::gateway(Mode::WebOn, &[&round, &astray]);
+    reader(&gateway, &pace)
+        .read(&format!("{}/page", round.url()))
+        .await
+        .expect("read");
+    assert_eq!(asked(&round).len(), MAX_REDIRECTS + 2);
+    assert_eq!(asked(&round).last().map(String::as_str), Some("/page"));
+    let e = reader(&gateway, &pace)
+        .read(&format!("{}/page", astray.url()))
+        .await
+        .expect_err("not read");
+    assert_eq!(
+        why(&e),
+        &Unread::RobotsUnread {
+            host: astray.host_port().to_string(),
+            why: "it redirects to something that is not a web address".into()
+        }
+    );
+    assert_eq!(asked(&astray), vec!["/robots.txt"]);
+}
+
 /// A sign-in wall, a refusal and a page over the size cap are each not read, with why.
 #[tokio::test]
 async fn a_sign_in_wall_a_refusal_and_a_page_too_large_are_not_read_with_why() {

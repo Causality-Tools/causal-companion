@@ -22,6 +22,8 @@ impl Robots {
     /// The rules for the client that names itself `product`, read from a `robots.txt`'s text. A file
     /// with no group for it or for every client asks nothing.
     pub fn read(text: &str, product: &str) -> Self {
+        // A byte-order mark at the file's start is no part of its first line.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut groups: Vec<Group> = Vec::new();
         // A run of `User-agent` lines opens one group; the first rule closes the run.
         let mut naming = false;
@@ -241,6 +243,25 @@ Disallow: /later
         assert!(!r.allows("/Closed/door"));
         assert!(r.allows("/closed/door"), "a path is matched as written");
         assert_eq!(Robots::read("", NAME), Robots::default());
+    }
+
+    /// A file that starts with a byte-order mark is read as the same file without it: its first line
+    /// opens its first group, whose rules apply.
+    #[test]
+    fn a_byte_order_mark_at_the_files_start_is_no_part_of_its_first_line() {
+        let closed = Robots::read("\u{feff}User-agent: *\nDisallow: /\n", NAME);
+        assert!(!closed.allows("/"));
+        assert!(!closed.allows("/any/page"));
+        let own = Robots::read(
+            "\u{feff}User-agent: causal-companion\nDisallow: /members\n\nUser-agent: *\nDisallow: /\n",
+            NAME,
+        );
+        assert!(!own.allows("/members/list"));
+        assert!(own.allows("/open"), "the app's own group is the one read");
+        assert_eq!(
+            Robots::read("\u{feff}User-agent: *\nDisallow: /\n", NAME),
+            Robots::read("User-agent: *\nDisallow: /\n", NAME)
+        );
     }
 
     /// A path and a rule are compared with the same escapes: a letter written as an escape is the

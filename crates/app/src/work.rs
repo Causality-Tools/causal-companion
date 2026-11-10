@@ -3174,7 +3174,8 @@ impl AppPerformer {
     /// the project with no call. Otherwise it is fetched through the gateway as a page read, at its
     /// host's pace and by its `robots.txt`; read by the app's parser; and kept as a Public document of
     /// the project, its source page written. Its text comes back a page at a time, each sentence after
-    /// a quote handle the answer can cite. A page not read says why, and nothing of it is kept.
+    /// a quote handle the answer can cite. A page not read says why, and nothing of it is kept; where
+    /// the app's parser would read it outside the sandbox it is not fetched at all.
     async fn read_page(
         &self,
         call: &ToolCall,
@@ -3202,6 +3203,11 @@ impl AppPerformer {
         let (doc, how) = match kept {
             Some(doc) => (doc, Shown::AsKept),
             None => {
+                // Read only inside the sandbox: where the app's parser would read it outside, the
+                // page is not fetched, and the result says why.
+                if let Some(why) = pages.parser.outside_sandbox() {
+                    return Err(crate::pages::only_in_sandbox(&address, &why));
+                }
                 let page = cc_research::PageRead {
                     gateway: &pages.gateway,
                     pace: &pages.pace,

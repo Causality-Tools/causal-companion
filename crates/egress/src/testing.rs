@@ -29,7 +29,8 @@ use tokio::net::{TcpListener, TcpStream};
 impl Gateway {
     /// Test support: takes `host`, a stand-in on this machine, as the public host a test reads a page
     /// or downloads from. The mode is still judged, the call logged and every other private address
-    /// refused; a model call or a search to it is judged as before.
+    /// refused; a model call or a search to it is judged as before. A stand-in given by a name
+    /// (`localhost` and its port) is reached by that name, so a test has two hosts on one machine.
     pub fn stand_in_for_public(&self, host: HostPort) {
         if let Ok(mut c) = self.inner.cfg.write()
             && !c.stand_ins.contains(&host)

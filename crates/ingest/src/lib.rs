@@ -651,6 +651,14 @@ pub trait Parser: Send + Sync {
     fn unconfined(&self) -> Option<String> {
         None
     }
+
+    /// The same asked before anything is read, for what is read only inside the sandbox (a page from
+    /// the web, S080): why this parser would read it outside, in words that follow "and". None when
+    /// it reads inside the sandbox, or says nothing of where it reads.
+    fn outside_sandbox(&self) -> Option<String> {
+        self.unconfined()
+            .map(|_| "the app's parser reads outside it now".to_string())
+    }
 }
 
 /// The parsers in this process, each file on a thread under the time cap: for tests, and for tools that map

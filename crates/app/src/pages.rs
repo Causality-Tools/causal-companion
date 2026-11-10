@@ -3,7 +3,9 @@
 //! page read, one request at a time to a host and after its `robots.txt` allows it; its bytes are read
 //! by the app's parser (the parser worker, under the parser's policy) and kept as a Public document of
 //! the project whose path is its address, so the answer cites its sentences like any file's. A page
-//! read under 7 days ago is shown as it is kept, with no call.
+//! read under 7 days ago is shown as it is kept, with no call. Where the parser would read outside the
+//! sandbox (the worker fails its check, or the sandbox its own), no page is fetched: a map reads a
+//! folder's files that way and says so, a page from the web is not read that way at all.
 //!
 //! Specified on the Causal Companion wiki: Product/Experience/Research-and-Web.md.
 
@@ -120,6 +122,19 @@ pub(crate) fn could_not_read(doc: &Document) -> Failure {
         next_step:
             "Read another page that covers the same, or add the page to the project as a file."
                 .into(),
+    }
+}
+
+/// A page left unread because the app's parser would read it outside the sandbox: a page from the web
+/// is read only inside it, so nothing is fetched and nothing is kept.
+pub(crate) fn only_in_sandbox(address: &str, why: &str) -> Failure {
+    Failure {
+        problem: "research/not-read".into(),
+        message: format!(
+            "Not read: {address}, because a page from the web is read only inside the sandbox, and {why}."
+        ),
+        next_step: "Restart the app and read it again, or add the page to the project as a file."
+            .into(),
     }
 }
 

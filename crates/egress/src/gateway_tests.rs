@@ -612,6 +612,30 @@ async fn a_stand_in_for_a_public_host_is_read_as_one_and_nothing_else_is() {
     assert_eq!(stub.requests().len(), 1, "only the allowed read went out");
 }
 
+/// Test support (S080): a stand-in given by a name is reached by that name, so a test has two hosts on
+/// one machine; the name is refused, as this machine is, on a gateway that was not told.
+#[tokio::test]
+async fn a_stand_in_given_by_name_is_reached_by_that_name_and_only_once_told() {
+    let stub = StubServer::start().await.unwrap();
+    stub.respond("/page", 200, "text/html", "<p>Tide tables</p>");
+    let port = stub.host_port().port;
+    let page = || OutboundRequest::get(format!("http://localhost:{port}/page"), Purpose::PageRead);
+
+    let (untold, _) = gateway(Mode::WebOn, vec![]);
+    // Told of the stub by its address alone, the gateway still refuses its name.
+    untold.stand_in_for_public(stub.host_port());
+    let err = untold.send(page()).await.unwrap_err();
+    assert!(matches!(err, EgressError::PrivateAddress { .. }), "{err:?}");
+    assert!(stub.requests().is_empty(), "not reached by a name not told");
+
+    let (gw, sink) = gateway(Mode::WebOn, vec![]);
+    gw.stand_in_for_public(HostPort::new("localhost", port));
+    let resp = gw.send(page()).await.expect("read");
+    assert_eq!(resp.text(), "<p>Tide tables</p>");
+    assert_eq!(sink.entries()[0].host, format!("localhost:{port}"));
+    assert_eq!(sink.entries()[0].reason, "public address");
+}
+
 /// One hop of a call hands a redirect back unfollowed, with where it points; `stream` follows it.
 #[tokio::test]
 async fn one_hop_hands_a_redirect_back_and_stream_follows_it() {

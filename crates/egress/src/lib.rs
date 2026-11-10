@@ -1129,6 +1129,18 @@ fn stands_in(_: &Settings, _: &HostPort) -> bool {
     false
 }
 
+/// Whether `host` is the name of a test's stand-in for a public host, which resolves to this machine:
+/// never, in the app as it is built.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn stands_in_by_name(settings: &Settings, host: &str) -> bool {
+    settings.stand_ins.iter().any(|h| h.host == host)
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) fn stands_in_by_name(_: &Settings, _: &str) -> bool {
+    false
+}
+
 impl EgressError {
     fn entry_problem(&self) -> &'static str {
         use cc_catalogue::Catalogued;

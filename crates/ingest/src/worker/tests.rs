@@ -545,6 +545,168 @@ fn a_parser_in_the_worker_that_reaches_for_the_network_is_ended_and_its_reading_
     drop(listener);
 }
 
+/// S080: a page read from the web is read in a worker too, under the parser's policy. Its bytes are put
+/// by under the data folder, which no child may read, and are the one file its worker is given; one
+/// whose reader reaches for the network is ended by the system, and the page is kept as one that could
+/// not be read, with nothing of it read.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_page_read_from_the_web_is_read_in_the_worker_under_the_parsers_policy() {
+    use crate::{DocState, FetchedPage, Kept, keep_fetched};
+    use std::os::unix::net::UnixListener;
+    let f = Fixture::new();
+    let socket = f.at("s");
+    let listener = UnixListener::bind(&socket).expect("listening");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let worker = f.worker();
+    assert_eq!(f.sandbox().self_check(), Ok(()), "the sandbox holds");
+    assert_eq!(
+        worker.outside_sandbox(),
+        None,
+        "it reads inside the sandbox"
+    );
+    let (_t, store) = temp_project("worker-page").expect("project");
+    let scratch = f.at("data/scratch/pages");
+    let page = |address: &'static str, kind: &'static str| FetchedPage {
+        asked: address,
+        address,
+        host: "ports.example.org",
+        kind,
+        query: None,
+        at: 1_794_319_320,
+    };
+
+    let (kept, how) = keep_fetched(
+        &store,
+        &worker,
+        &scratch,
+        &page("https://ports.example.org/lights", "html"),
+        b"<html><body><p>Leading lights mark the channel.</p></body></html>".to_vec(),
+        &Caps::default(),
+    )
+    .expect("kept");
+    assert_eq!((how, kept.state), (Kept::New, DocState::Parsed));
+    assert_eq!(
+        crate::parsed(&store, &kept.id)
+            .expect("read")
+            .expect("parsed")
+            .text,
+        "Leading lights mark the channel."
+    );
+
+    // A page whose reader is turned by it: the worker is ended as it reaches for the network.
+    let turned = format!("connect {}", socket.display());
+    let (unread, _) = keep_fetched(
+        &store,
+        &worker,
+        &scratch,
+        &page("https://ports.example.org/turned.txt", "txt"),
+        turned.into_bytes(),
+        &Caps::default(),
+    )
+    .expect("kept");
+    assert_eq!(unread.state, DocState::Unreadable);
+    assert_eq!(
+        unread.problem.as_deref(),
+        Some(
+            "Couldn't read this page (its reader was ended by the system, as the sandbox ends one that reaches for the network)."
+        )
+    );
+    assert!(
+        crate::parsed(&store, &unread.id).expect("read").is_none(),
+        "nothing of it was read"
+    );
+    assert!(
+        matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+        "nothing reached the listener"
+    );
+    assert_eq!(worker.unconfined(), None, "read inside the sandbox");
+    assert!(
+        scratch.read_dir().expect("scratch").next().is_none(),
+        "the bytes put by are removed"
+    );
+    // Each was a worker of its own under the parser's policy: the launcher told the one it saw ended.
+    let seen = f.seen.lock().expect("seen");
+    let told: Vec<(&str, &Refusal)> = seen.iter().map(|r| (r.policy, &r.refusal)).collect();
+    assert_eq!(told, [("parser", &Refusal::Ended)], "{seen:?}");
+    drop(listener);
+}
+
+/// S080: a page read from the web is read only inside the sandbox. A worker that does not answer its
+/// check, or a sandbox that fails its own, says so before anything is fetched, and a page given to
+/// either is handed over to no reader: it is kept as one that could not be read, with why.
+#[test]
+fn a_page_read_from_the_web_is_not_read_outside_the_sandbox() {
+    use crate::{DocState, FetchedPage, keep_fetched};
+    let f = Fixture::new();
+    let no_worker = ParserWorker::new(
+        f.sandbox(),
+        Launch {
+            program: f.at("no-such-worker"),
+            args: Vec::new(),
+        },
+    );
+    let no_sandbox = ParserWorker::new(
+        Arc::new(Sandbox::new(
+            Launch {
+                program: "/usr/bin/true".into(),
+                args: Vec::new(),
+            },
+            vec![f.at("home"), f.at("data")],
+        )),
+        running("worker::tests::worker"),
+    );
+    let said = no_worker.outside_sandbox().expect("said");
+    assert!(
+        said.starts_with("the parser worker could not read its own check file (")
+            && said.ends_with("), so the app itself would have to read it"),
+        "{said}"
+    );
+    let said = no_sandbox.outside_sandbox().expect("said");
+    assert!(
+        said.starts_with("the sandbox does not hold (")
+            && said.ends_with("), so the parser worker would read it outside"),
+        "{said}"
+    );
+
+    let (_t, store) = temp_project("worker-page-outside").expect("project");
+    let scratch = f.at("data/scratch/pages");
+    for (worker, address) in [
+        (&no_worker, "https://ports.example.org/lights"),
+        (&no_sandbox, "https://ports.example.org/tides"),
+    ] {
+        let (doc, _) = keep_fetched(
+            &store,
+            worker,
+            &scratch,
+            &FetchedPage {
+                asked: address,
+                address,
+                host: "ports.example.org",
+                kind: "html",
+                query: None,
+                at: 1_794_319_320,
+            },
+            b"<p>Leading lights mark the channel.</p>".to_vec(),
+            &Caps::default(),
+        )
+        .expect("kept");
+        assert_eq!(doc.state, DocState::Unreadable, "{address}");
+        let why = doc.problem.expect("why");
+        assert!(
+            why.starts_with(
+                "Couldn't read this page (a page from the web is read only inside the sandbox, and the "
+            ),
+            "{why}"
+        );
+        assert!(
+            crate::parsed(&store, &doc.id).expect("read").is_none(),
+            "{address}: nothing of it was read"
+        );
+    }
+    assert!(!scratch.exists(), "its bytes were put by for no reader");
+}
+
 /// Another file is refused the parser, in the person's folders or outside them, but the worker is not
 /// ended for it and the launcher is told nothing unless the worker says so itself: its reading, which has
 /// nothing of the other file in it, is used.

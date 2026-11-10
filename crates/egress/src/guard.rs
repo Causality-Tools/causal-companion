@@ -219,7 +219,8 @@ impl reqwest::dns::Resolve for GuardedResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_ascii_lowercase();
         // A model host's name, or a search host's, may resolve into the private network: the call was
-        // admitted to it by its exact host and port before the connection was made.
+        // admitted to it by its exact host and port before the connection was made. So may the name a
+        // test gave its stand-in for a public host, which the app as it is built never has.
         let model_host_name = self
             .cfg
             .read()
@@ -229,6 +230,7 @@ impl reqwest::dns::Resolve for GuardedResolver {
                     .iter()
                     .chain(&c.search_hosts)
                     .any(|h| h.host == host)
+                    || crate::stands_in_by_name(&c, &host)
             })
             .unwrap_or(false);
         Box::pin(async move {

@@ -7,6 +7,10 @@
 //! - **Read once.** An address fetched under [`READ_AGAIN_SECS`] ago is answered from the project
 //!   ([`fetched_fresh`]); fetched again with the same bytes, its document is kept as it is.
 //! - **The same content at another address is the same document**: both addresses are kept for it.
+//! - **An address has one document.** One that now reads as another document (its content became
+//!   another page's, or it redirects to a page of other content) leaves none of its own behind: the
+//!   document whose path it was is dropped with its passages, and any other address that shared it is
+//!   fetched afresh.
 //! - **Never the folder's.** Mapping a folder never marks a fetched document missing, and the map does
 //!   not extract or summarise one ([`crate::folder_documents`]).
 //!
@@ -123,8 +127,10 @@ pub fn fetched_fresh(store: &ProjectStore, address: &str, now: u64) -> Result<Op
 /// Keeps a fetched page as a document of the project. Its bytes are written to `scratch` for `parser`
 /// to read under `caps` (the app's is the parser worker, in the sandbox under the parser's policy), and
 /// removed once read. Content the project already holds from the web keeps its document; an address
-/// whose content changed has its document read again. A page that cannot be read is kept listed with
-/// why, like a file that cannot.
+/// whose content changed has its document read again, and one that now reads as another document
+/// leaves none of its own behind. A page that cannot be read is kept listed with why, like a file that
+/// cannot; so is one given to a parser that would read it outside the sandbox
+/// ([`Parser::outside_sandbox`]), which is handed none of its bytes.
 pub fn keep_fetched(
     store: &ProjectStore,
     parser: &dyn Parser,
@@ -152,7 +158,10 @@ pub fn keep_fetched(
         &[FETCHED.into(), sha.as_str().into()],
     )?;
     if let Some(id) = same.first().map(|r| r.text(0)).transpose()? {
-        db.tx(|tx| note_addresses(tx, id, page))?;
+        db.tx(|tx| {
+            drop_left(tx, id, page)?;
+            note_addresses(tx, id, page)
+        })?;
         return kept(id, Kept::Same);
     }
 
@@ -168,12 +177,18 @@ pub fn keep_fetched(
     } else {
         Kept::Changed
     };
-    let read = if parse::reads(page.kind) {
-        read_through(parser, scratch, page.kind, &sha, bytes, caps)
-    } else {
+    let read = if !parse::reads(page.kind) {
         Err(FileProblem::NotReadYet {
             kind: page.kind.to_string(),
         })
+    } else if let Some(why) = parser.outside_sandbox() {
+        // Bytes from the web are read only inside the sandbox: a parser that would read them
+        // outside it is given none. The app asks before it fetches, so it keeps no such page.
+        Err(FileProblem::CouldNotOpen(format!(
+            "a page from the web is read only inside the sandbox, and {why}"
+        )))
+    } else {
+        read_through(parser, scratch, page.kind, &sha, bytes, caps)
     };
     let (state, words, parsed, chunks, date, note) = match read {
         Err(problem) => (
@@ -233,10 +248,53 @@ pub fn keep_fetched(
             "DELETE FROM fetched_page WHERE doc_id = ?",
             &[id.as_str().into()],
         )?;
+        drop_left(tx, &id, page)?;
         note_addresses(tx, &id, page)
     })?;
     crate::restate(store, &id)?;
     kept(&id, how)
+}
+
+/// The addresses a page was read at: the one it was read at and, after a redirect, the one asked for.
+fn addresses<'a>(page: &FetchedPage<'a>) -> Vec<&'a str> {
+    let mut addresses = vec![page.address];
+    if page.asked != page.address {
+        addresses.push(page.asked);
+    }
+    addresses
+}
+
+/// Drops the document an address of this page had of its own, when the page is kept as another (`id`):
+/// the address no longer says what that document holds, so nothing is kept under it. Its text and
+/// passages go with it (and their place in the index, by the passages' own triggers), and whatever
+/// other address shared it is fetched afresh. Only a document of origin "fetched" is ever dropped.
+fn drop_left(
+    tx: &cc_store::Tx<'_>,
+    id: &str,
+    page: &FetchedPage<'_>,
+) -> std::result::Result<(), StoreError> {
+    for address in addresses(page) {
+        let own = doc_id(address);
+        if own == id {
+            continue;
+        }
+        let fetched = tx.rows(
+            "SELECT 1 FROM document WHERE id = ?1 AND origin = ?2",
+            &[own.as_str().into(), FETCHED.into()],
+        )?;
+        if fetched.is_empty() {
+            continue;
+        }
+        for gone in [
+            "DELETE FROM fetched_page WHERE doc_id = ?",
+            "DELETE FROM chunk WHERE doc_id = ?",
+            "DELETE FROM parsed_document WHERE doc_id = ?",
+            "DELETE FROM document WHERE id = ?",
+        ] {
+            tx.exec(gone, &[own.as_str().into()])?;
+        }
+    }
+    Ok(())
 }
 
 /// Records the addresses a page was read at (the one asked for and, after a redirect, the one it was
@@ -247,11 +305,7 @@ fn note_addresses(
     id: &str,
     page: &FetchedPage<'_>,
 ) -> std::result::Result<(), StoreError> {
-    let mut addresses = vec![page.address];
-    if page.asked != page.address {
-        addresses.push(page.asked);
-    }
-    for address in addresses {
+    for address in addresses(page) {
         tx.exec(
             "INSERT INTO fetched_page (url, doc_id, host, fetched_at, query) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT (url) DO UPDATE SET doc_id = excluded.doc_id, host = excluded.host,

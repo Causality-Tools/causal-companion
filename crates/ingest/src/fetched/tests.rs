@@ -307,6 +307,112 @@ fn the_same_content_at_another_address_is_the_same_document() {
     );
 }
 
+/// An address has one document. One whose content becomes another page's, or that now redirects to a
+/// page of other content, reads as that document, and the document it had of its own is dropped with
+/// its passages: nothing is left under its address holding what it no longer says. Another address
+/// that shared the dropped document is fetched afresh.
+#[test]
+fn an_address_that_reads_as_another_document_leaves_none_of_its_own_behind() {
+    let (_t, store) = temp_project("fetched-moved").expect("project");
+    let scratch = TempDir::new("fetched-scratch").expect("scratch");
+    let (lights, tides) = (
+        "https://ports.example.org/lights",
+        "https://ports.example.org/tides",
+    );
+    let mirror = "https://mirror.example.net/lights";
+    const TIDES: &str = "<p>High water at noon.</p>";
+    let (first, _) = keep(&store, &scratch, &page(lights, None, NOW), LIGHTS);
+    keep(&store, &scratch, &page(mirror, None, NOW), LIGHTS);
+    let (second, _) = keep(&store, &scratch, &page(tides, None, NOW), TIDES);
+    let listed = |store: &ProjectStore| -> Vec<String> {
+        documents(store)
+            .expect("documents")
+            .into_iter()
+            .map(|d| d.path)
+            .collect()
+    };
+    assert_eq!(listed(&store), [lights, tides]);
+
+    // The first address now serves what the second does: it reads as the second's document.
+    let (moved, how) = keep(&store, &scratch, &page(lights, None, NOW + 8 * DAY), TIDES);
+    assert_eq!(how, Kept::Same);
+    assert_eq!(moved.id, second.id);
+    assert_eq!(listed(&store), [tides], "its own document is dropped");
+    assert_eq!(
+        moved.fetched.expect("fetched").also_at,
+        vec![lights.to_string()]
+    );
+    assert!(
+        crate::document_by_path(&store, lights)
+            .expect("looked up")
+            .is_none(),
+        "nothing under the address holds what it no longer says"
+    );
+    assert!(parsed(&store, &first.id).expect("parsed").is_none());
+    assert!(
+        search(&store, "beacons channel", 5)
+            .expect("search")
+            .is_empty(),
+        "its passages left the index"
+    );
+    assert_eq!(
+        fetched_since(&store, lights, NOW + 8 * DAY)
+            .expect("looked up")
+            .map(|d| d.id),
+        Some(second.id.clone())
+    );
+    assert!(
+        fetched_since(&store, mirror, 0)
+            .expect("looked up")
+            .is_none(),
+        "the address that shared the dropped document is fetched afresh"
+    );
+    for d in documents(&store).expect("documents") {
+        let from = d.fetched.expect("fetched");
+        assert!(!from.host.is_empty() && from.at > 0, "{}", d.path);
+    }
+
+    // An address with a document of its own now redirects to a page of other content: it reads as
+    // that page's document, and its own is dropped.
+    let (old, _) = keep(
+        &store,
+        &scratch,
+        &page("https://ports.example.org/old", None, NOW),
+        "<p>The old notice.</p>",
+    );
+    let (new, how) = keep(
+        &store,
+        &scratch,
+        &FetchedPage {
+            asked: "https://ports.example.org/old",
+            ..page("https://ports.example.org/new", None, NOW + 8 * DAY)
+        },
+        "<p>The new notice.</p>",
+    );
+    assert_eq!(how, Kept::New);
+    assert_ne!(new.id, old.id);
+    assert_eq!(listed(&store), ["https://ports.example.org/new", tides]);
+    assert_eq!(
+        fetched_since(&store, "https://ports.example.org/old", NOW + 8 * DAY)
+            .expect("looked up")
+            .map(|d| d.id),
+        Some(new.id)
+    );
+    let rows = store
+        .db()
+        .rows(
+            "SELECT count(*) FROM document d WHERE d.origin = 'fetched'
+             AND NOT EXISTS (SELECT 1 FROM fetched_page f WHERE f.doc_id = d.id AND f.url = d.path)",
+            &[],
+        )
+        .expect("rows");
+    assert_eq!(
+        rows[0].int(0).expect("count"),
+        0,
+        "every kept page has its own address"
+    );
+}
+
 /// Mapping the folder never marks a page read from the web missing, and the folder's documents are
 /// the map's own: a fetched page is not among them.
 #[test]

@@ -3,7 +3,8 @@
 //! parser that reaches for the network. The program loads the system's window and web frameworks before
 //! its `main` runs: nothing they do as it starts ends it, standing alone or inside an app bundle. The
 //! bundle here is a stand-in made around the debug program; the bundled, signed app's own check is with
-//! the assessments for the end.
+//! the assessments for the end. A page read from the web (S080) is read by the same worker under the
+//! same policy, its bytes put by under the data folder as the app puts them.
 
 use cc_ingest::{Caps, FileProblem, Parser, ParserWorker};
 use cc_sandbox::{Launch, Sandbox};
@@ -41,6 +42,61 @@ fn reads_as_the_worker(program: PathBuf, root: &Path) {
         assert_eq!(worker.unconfined(), None, "read inside the sandbox");
     } else {
         assert!(worker.unconfined().is_some(), "said when it is not");
+    }
+    keeps_a_page_read_from_the_web(&worker, root);
+}
+
+/// A page read from the web is kept through the same worker: its bytes are put by under the data
+/// folder, which no child may read, and are the one file the worker is given. Where the worker reads
+/// inside the sandbox the page is read; where it would read outside, the page is given to no reader.
+fn keeps_a_page_read_from_the_web(worker: &ParserWorker, root: &Path) {
+    let (_data, store) = cc_store::testing::temp_project("desktop-worker-page").expect("project");
+    let scratch = root.join("data/scratch/demo/pages");
+    let (page, how) = cc_ingest::keep_fetched(
+        &store,
+        worker,
+        &scratch,
+        &cc_ingest::FetchedPage {
+            asked: "https://ports.example.org/lights",
+            address: "https://ports.example.org/lights",
+            host: "ports.example.org",
+            kind: "html",
+            query: None,
+            at: 1_794_319_320,
+        },
+        b"<html><body><p>Leading lights mark the channel.</p></body></html>".to_vec(),
+        &Caps::default(),
+    )
+    .expect("kept");
+    assert_eq!(how, cc_ingest::Kept::New);
+    match worker.outside_sandbox() {
+        None => {
+            assert_eq!(
+                page.state,
+                cc_ingest::DocState::Parsed,
+                "{:?}",
+                page.problem
+            );
+            assert_eq!(
+                cc_ingest::parsed(&store, &page.id)
+                    .expect("read")
+                    .expect("parsed")
+                    .text,
+                "Leading lights mark the channel."
+            );
+            assert!(
+                std::fs::read_dir(&scratch).is_ok_and(|mut d| d.next().is_none()),
+                "the bytes put by are removed"
+            );
+        }
+        Some(why) => {
+            assert_eq!(page.state, cc_ingest::DocState::Unreadable);
+            assert!(
+                page.problem.as_deref().is_some_and(|p| p.contains(&why)),
+                "{:?}",
+                page.problem
+            );
+        }
     }
 }
 

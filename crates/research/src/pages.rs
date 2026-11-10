@@ -1,7 +1,8 @@
 //! Reading one web page (S080): fetched through the egress gateway as a page read, one request at a
 //! time to a host, after the host's `robots.txt` has been asked and allows it. A redirect is followed a
 //! hop at a time, so the host it leads to is asked for its own `robots.txt` first and takes its own
-//! turn. What comes back is the page's bytes and what kind of file they are; reading them into text
+//! turn; a `robots.txt` that redirects is followed the same way, each hop taking the turn of the host
+//! it asks. What comes back is the page's bytes and what kind of file they are; reading them into text
 //! and keeping them is the caller's.
 //!
 //! A page that is not read says why: its host asks automated readers to keep out, it wants a sign-in,
@@ -87,11 +88,14 @@ struct Asked {
     robots: Robots,
 }
 
-/// One host's turn: whoever holds it is the one request the host has, and beside it what each of its
-/// origins' `robots.txt` asked.
+/// One host's place in the pace. Whoever holds its `turn` is the one request the host has: it is held
+/// for one request and its answer, never while another host is waited for, so two reads can never
+/// each hold the turn the other waits on. Whoever holds `asked` is the one asking what the host's
+/// `robots.txt` says, kept there by origin, so however many reads wait the file is asked once.
 #[derive(Default)]
 struct HostTurn {
-    turn: futures_util::lock::Mutex<BTreeMap<String, Asked>>,
+    turn: futures_util::lock::Mutex<()>,
+    asked: futures_util::lock::Mutex<BTreeMap<String, Asked>>,
 }
 
 /// The pace page reads keep, shared by every read the app makes: one request at a time to a host, and
@@ -146,6 +150,19 @@ fn without_sign_in(address: &str) -> String {
     format!("{scheme}{host}{tail}").chars().take(200).collect()
 }
 
+/// The host whose turn a request to `url` takes: its name, lower-cased, whatever the port.
+fn turn_host(url: &url::Url) -> String {
+    url.host_str().unwrap_or_default().to_ascii_lowercase()
+}
+
+/// A response header's value, by its name in any case.
+fn header(headers: &[(String, String)], name: &str) -> Option<String> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.clone())
+}
+
 /// The host of a page address, lower-cased, with its port when it is not the scheme's own.
 pub fn page_host(address: &str) -> Option<String> {
     let url = url::Url::parse(address).ok()?;
@@ -173,8 +190,8 @@ impl PageRead<'_> {
             .for_project(self.project.map(str::to_string))
     }
 
-    /// Reads the page at `address`. Each hop takes its host's turn, asks what the host's `robots.txt`
-    /// allows (kept a day) and makes one request; a redirect is the next hop, to a host asked the same.
+    /// Reads the page at `address`. Each hop asks what its host's `robots.txt` allows (kept a day), then
+    /// takes the host's turn and makes one request; a redirect is the next hop, to a host asked the same.
     pub async fn read(&self, address: &str) -> Result<Page, ResearchError> {
         let asked = page_address(address)?;
         let not_read = |why: Unread| ResearchError::NotRead {
@@ -185,48 +202,47 @@ impl PageRead<'_> {
             address: asked.clone(),
         })?;
         for _ in 0..=MAX_REDIRECTS {
-            let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
-            let turn = self.pace.host(&host);
-            let mut held = turn.turn.lock().await;
-            let origin = url.origin().ascii_serialization();
-            let fresh = held
-                .get(&origin)
-                .is_some_and(|a| self.now.saturating_sub(a.at) < ROBOTS_KEPT_SECS);
-            if !fresh {
-                let robots = self.robots(&url).await.map_err(|e| match e {
-                    Err(refused) => ResearchError::Refused(refused),
-                    Ok(why) => not_read(why),
-                })?;
-                held.insert(
-                    origin.clone(),
-                    Asked {
-                        at: self.now,
-                        robots,
-                    },
-                );
-            }
+            let host = turn_host(&url);
+            let place = self.pace.host(&host);
             let path = match url.query() {
                 Some(q) => format!("{}?{q}", url.path()),
                 None => url.path().to_string(),
             };
-            if !held.get(&origin).is_some_and(|a| a.robots.allows(&path)) {
+            let allowed = {
+                let mut kept = place.asked.lock().await;
+                let origin = url.origin().ascii_serialization();
+                let fresh = kept
+                    .get(&origin)
+                    .is_some_and(|a| self.now.saturating_sub(a.at) < ROBOTS_KEPT_SECS);
+                if !fresh {
+                    let robots = self.robots(&url).await.map_err(|e| match e {
+                        Err(refused) => ResearchError::Refused(refused),
+                        Ok(why) => not_read(why),
+                    })?;
+                    kept.insert(
+                        origin.clone(),
+                        Asked {
+                            at: self.now,
+                            robots,
+                        },
+                    );
+                }
+                kept.get(&origin).is_some_and(|a| a.robots.allows(&path))
+            };
+            if !allowed {
                 return Err(not_read(Unread::Robots {
                     host: page_host(url.as_str()).unwrap_or(host),
                 }));
             }
+            // The host's one request, from here to the last byte of its answer.
+            let _turn = place.turn.lock().await;
             let mut resp = self
                 .gateway
                 .stream_one(self.get(&url))
                 .await
                 .map_err(ResearchError::Refused)?;
-            let header = |name: &str| {
-                resp.headers
-                    .iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
-                    .map(|(_, v)| v.clone())
-            };
             if (300..400).contains(&resp.status)
-                && let Some(location) = header("location")
+                && let Some(location) = header(&resp.headers, "location")
             {
                 let mut next = url
                     .join(&location)
@@ -247,7 +263,7 @@ impl PageRead<'_> {
                 }
                 status => return Err(not_read(Unread::Status { status })),
             }
-            let kind = kind_of(header("content-type").as_deref(), &url);
+            let kind = kind_of(header(&resp.headers, "content-type").as_deref(), &url);
             let mut body = Vec::new();
             while let Some(chunk) = resp.next().await {
                 body.extend_from_slice(&chunk.map_err(ResearchError::Refused)?);
@@ -268,11 +284,14 @@ impl PageRead<'_> {
         Err(not_read(Unread::Redirects))
     }
 
-    /// What the `robots.txt` of `url`'s origin asks of this app's client. A file that is not there
-    /// (any 4xx, or more redirects than are followed) asks nothing; one the host could not give (a 5xx,
-    /// no answer) leaves the page unread, as the standard has it. The gateway's own refusal (the egress
-    /// mode, the guard, the log) is the read's.
+    /// What the `robots.txt` of `url`'s origin asks of this app's client. A redirect is followed a hop at
+    /// a time, as a page's is, each hop taking the turn of the host it asks: a `robots.txt` kept at
+    /// another host is that host's one request while it is asked. A file that is not there (any 4xx, or
+    /// more redirects than are followed) asks nothing; one that could not be had (a 5xx, no answer, a
+    /// redirect to something that is not a web address) leaves the page unread, as the standard has it.
+    /// The gateway's own refusal (the egress mode, the guard, the log) is the read's.
     async fn robots(&self, url: &url::Url) -> Result<Robots, Result<Unread, EgressError>> {
+        use cc_catalogue::Catalogued;
         let host = page_host(url.as_str()).unwrap_or_default();
         let unread = |why: String| {
             Ok(Unread::RobotsUnread {
@@ -280,40 +299,57 @@ impl PageRead<'_> {
                 why,
             })
         };
-        let at = url.join("/robots.txt").map_err(|e| unread(e.to_string()))?;
-        let mut resp = match self.gateway.stream(self.get(&at)).await {
-            Ok(resp) => resp,
-            Err(EgressError::TooManyRedirects { .. }) => return Ok(Robots::default()),
-            Err(
-                e @ (EgressError::Unreachable { .. }
-                | EgressError::TimedOut { .. }
-                | EgressError::Transfer { .. }
-                | EgressError::TooLarge { .. }),
-            ) => {
-                use cc_catalogue::Catalogued;
-                return Err(unread(e.entry().message));
-            }
-            Err(refused) => return Err(Err(refused)),
-        };
-        match resp.status {
-            200..300 => {}
-            400..500 => return Ok(Robots::default()),
-            status => return Err(unread(format!("its host answered {status}"))),
-        }
-        let mut body = Vec::new();
-        while body.len() < ROBOTS_MAX_BYTES
-            && let Some(chunk) = resp.next().await
-        {
-            match chunk {
-                Ok(bytes) => body.extend_from_slice(&bytes),
-                Err(e) => {
-                    use cc_catalogue::Catalogued;
-                    return Err(unread(e.entry().message));
+        let mut at = url.join("/robots.txt").map_err(|e| unread(e.to_string()))?;
+        for _ in 0..=MAX_REDIRECTS {
+            let place = self.pace.host(&turn_host(&at));
+            let _turn = place.turn.lock().await;
+            let mut resp = match self.gateway.stream_one(self.get(&at)).await {
+                Ok(resp) => resp,
+                Err(
+                    e @ (EgressError::Unreachable { .. }
+                    | EgressError::TimedOut { .. }
+                    | EgressError::Transfer { .. }
+                    | EgressError::TooLarge { .. }),
+                ) => return Err(unread(e.entry().message)),
+                Err(refused) => return Err(Err(refused)),
+            };
+            if (300..400).contains(&resp.status)
+                && let Some(location) = header(&resp.headers, "location")
+            {
+                match at.join(&location) {
+                    Ok(next)
+                        if matches!(next.scheme(), "http" | "https")
+                            && next.host_str().is_some() =>
+                    {
+                        at = next;
+                        continue;
+                    }
+                    _ => {
+                        return Err(unread(
+                            "it redirects to something that is not a web address".into(),
+                        ));
+                    }
                 }
             }
+            match resp.status {
+                200..300 => {}
+                400..500 => return Ok(Robots::default()),
+                status => return Err(unread(format!("its host answered {status}"))),
+            }
+            let mut body = Vec::new();
+            while body.len() < ROBOTS_MAX_BYTES
+                && let Some(chunk) = resp.next().await
+            {
+                match chunk {
+                    Ok(bytes) => body.extend_from_slice(&bytes),
+                    Err(e) => return Err(unread(e.entry().message)),
+                }
+            }
+            body.truncate(ROBOTS_MAX_BYTES);
+            return Ok(Robots::read(&String::from_utf8_lossy(&body), PRODUCT));
         }
-        body.truncate(ROBOTS_MAX_BYTES);
-        Ok(Robots::read(&String::from_utf8_lossy(&body), PRODUCT))
+        // More redirects than are followed: as a file that is not there.
+        Ok(Robots::default())
     }
 }
 

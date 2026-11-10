@@ -255,6 +255,7 @@ fn metadata(root: &Path) -> Result<Value, String> {
 fn deps(root: &Path) -> Result<(), String> {
     let md = metadata(root)?;
     let mut problems = owner_problems(&md);
+    problems.extend(test_support_problems(&md));
     let (licence_problems, noted) = licence_problems(&md);
     problems.extend(licence_problems);
     for (n, l) in &noted {
@@ -276,6 +277,52 @@ fn members(md: &Value) -> BTreeSet<&str> {
         .flatten()
         .filter_map(Value::as_str)
         .collect()
+}
+
+/// The feature a crate keeps its test support under: stand-in hosts the egress gateway takes as public
+/// ones, temporary stores. In the app as it is built no crate has it.
+const TEST_SUPPORT: &str = "test-support";
+
+/// Every way a workspace crate would carry test support into the app as it is built: a dependency
+/// that is not a dev-dependency enabling it, or a feature of the crate's own, other than its own test
+/// support, switching it on.
+fn test_support_problems(md: &Value) -> Vec<String> {
+    let members = members(md);
+    let mut problems = Vec::new();
+    for p in md["packages"].as_array().into_iter().flatten() {
+        if !p["id"].as_str().is_some_and(|id| members.contains(id)) {
+            continue;
+        }
+        let name = p["name"].as_str().unwrap_or("?");
+        for d in p["dependencies"].as_array().into_iter().flatten() {
+            let enables = d["features"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|f| f.as_str() == Some(TEST_SUPPORT));
+            if enables && d["kind"].as_str() != Some("dev") {
+                problems.push(format!(
+                    "{name} enables `{TEST_SUPPORT}` of {} outside its dev-dependencies; test support is for tests alone",
+                    d["name"].as_str().unwrap_or("?")
+                ));
+            }
+        }
+        for (feature, switches) in p["features"].as_object().into_iter().flatten() {
+            if feature == TEST_SUPPORT {
+                continue;
+            }
+            let on = switches.as_array().into_iter().flatten().any(|s| {
+                s.as_str()
+                    .is_some_and(|s| s == TEST_SUPPORT || s.ends_with("/test-support"))
+            });
+            if on {
+                problems.push(format!(
+                    "{name}'s feature `{feature}` switches `{TEST_SUPPORT}` on; test support is for tests alone"
+                ));
+            }
+        }
+    }
+    problems
 }
 
 /// Every direct dependency that breaks an owner rule or the core's allowlist.
@@ -844,6 +891,33 @@ mod tests {
         assert_eq!(p.len(), 2, "{p:?}");
         assert!(p[0].contains("cc-graph depends on rusqlite, which only cc-store may use"));
         assert!(p[1].contains("cc-core depends on tokio"));
+    }
+
+    #[test]
+    fn test_support_is_refused_outside_dev_dependencies() {
+        let md = json!({
+            "workspace_members": ["a", "b", "c", "d"],
+            "packages": [
+                {"id": "a", "name": "cc-research", "features": {},
+                 "dependencies": [{"name": "cc-egress", "kind": "dev", "features": ["test-support"]}]},
+                {"id": "b", "name": "causal-companion", "features": {},
+                 "dependencies": [{"name": "cc-egress", "kind": null, "features": ["test-support"]}]},
+                {"id": "c", "name": "cc-app",
+                 "features": {"default": ["test-support"], "test-support": ["cc-egress/test-support"]},
+                 "dependencies": [{"name": "cc-egress", "kind": null, "features": []}]},
+                {"id": "d", "name": "cc-cli", "features": {"extras": ["cc-egress/test-support"]},
+                 "dependencies": []},
+                {"id": "e", "name": "elsewhere", "features": {"default": ["test-support"]},
+                 "dependencies": [{"name": "other", "kind": null, "features": ["test-support"]}]}
+            ]
+        });
+        let p = test_support_problems(&md);
+        assert_eq!(p.len(), 3, "{p:?}");
+        assert!(p[0].contains(
+            "causal-companion enables `test-support` of cc-egress outside its dev-dependencies"
+        ));
+        assert!(p[1].contains("cc-app's feature `default` switches `test-support` on"));
+        assert!(p[2].contains("cc-cli's feature `extras` switches `test-support` on"));
     }
 
     #[test]

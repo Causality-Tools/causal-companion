@@ -3,6 +3,9 @@
 //! [`cc_core::calibrate`]): kept, or fine to set aside. Until it has one it is learning from the
 //! person's decisions and sets nothing aside; with one, a passage below it would be set aside, but for
 //! the 1 in 20 sampled, and is listed for review. A failed answer counts as yes.
+//!
+//! The gate reads the folders' passages, the ones extraction reads. A page read from the web (S080) is
+//! cited, never extracted, so its passages are not asked and are never among those offered for a label.
 
 use crate::MIGRATIONS;
 use cc_catalogue::Entry;
@@ -137,11 +140,13 @@ pub fn gate_state(store: &ProjectStore, model: &str) -> Result<GateState, cc_sto
             Some((r.text(0).ok()?.to_string(), label))
         })
         .collect();
+    // The folders' passages alone: an answer kept under a number a page read's passage now has is not
+    // that passage's.
     let rows = store.db().rows(
         "SELECT d.path, c.id, g.yes, c.text FROM chunk_gate g
          JOIN chunk c ON c.n = g.chunk_n JOIN document d ON d.id = c.doc_id
-         WHERE g.model = ?1 ORDER BY g.yes, d.path, c.seq",
-        &[Val::from(model)],
+         WHERE g.model = ?1 AND d.origin <> ?2 ORDER BY g.yes, d.path, c.seq",
+        &[Val::from(model), Val::from(cc_ingest::FETCHED)],
     )?;
     let mut passages = Vec::with_capacity(rows.len());
     for r in &rows {
@@ -232,8 +237,9 @@ pub fn label_passage(
     Ok(known)
 }
 
-/// Asks `judge` for the probability of yes on each chunk `model` has not answered, asking `stop`
-/// before each; keeps each answer, then says what the person's labels make of the gate.
+/// Asks `judge` for the probability of yes on each chunk of the folders' documents `model` has not
+/// answered, asking `stop` before each; keeps each answer, then says what the person's labels make of
+/// the gate. A page read from the web is none of the folders': no passage of one is asked (S080).
 pub async fn gate_chunks(
     store: &ProjectStore,
     model: &str,
@@ -242,10 +248,11 @@ pub async fn gate_chunks(
 ) -> Result<GateReport, cc_store::StoreError> {
     store.migrate(MIGRATIONS)?;
     let todo = store.db().rows(
-        "SELECT c.n, c.text FROM chunk c
-         WHERE NOT EXISTS (SELECT 1 FROM chunk_gate g WHERE g.chunk_n = c.n AND g.model = ?1)
+        "SELECT c.n, c.text FROM chunk c JOIN document d ON d.id = c.doc_id
+         WHERE d.origin <> ?2
+           AND NOT EXISTS (SELECT 1 FROM chunk_gate g WHERE g.chunk_n = c.n AND g.model = ?1)
          ORDER BY c.n",
-        &[Val::from(model)],
+        &[Val::from(model), Val::from(cc_ingest::FETCHED)],
     )?;
     let (mut asked, mut failed) = (0, 0);
     for row in &todo {

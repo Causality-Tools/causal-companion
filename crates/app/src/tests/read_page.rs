@@ -147,6 +147,36 @@ impl cc_ingest::Parser for CountingPages {
     }
 }
 
+/// A parser that reads in process and, once told, says it would read outside the sandbox, as the
+/// parser worker does where it or the sandbox fails its check. It counts the web pages it was given.
+#[derive(Default)]
+struct Outside {
+    outside: std::sync::atomic::AtomicBool,
+    pages: AtomicUsize,
+}
+
+impl cc_ingest::Parser for Outside {
+    fn parse(
+        &self,
+        kind: &str,
+        path: &Path,
+        bytes: Vec<u8>,
+        caps: &cc_ingest::Caps,
+    ) -> std::result::Result<cc_ingest::ParseOut, cc_ingest::FileProblem> {
+        if kind == "html" {
+            self.pages.fetch_add(1, Ordering::SeqCst);
+        }
+        cc_ingest::InProcess.parse(kind, path, bytes, caps)
+    }
+
+    fn outside_sandbox(&self) -> Option<String> {
+        self.outside.load(Ordering::SeqCst).then(|| {
+            "the parser worker could not read its own check file, so the app itself would have to read it"
+                .to_string()
+        })
+    }
+}
+
 /// `read_page` fetches the page through the gateway as a page read for its project, has the app's own
 /// parser read it, and keeps it as a Public document of the project with its address, host, time and
 /// the query that found it; its text comes back with a quote handle a sentence, and its source page
@@ -286,6 +316,72 @@ async fn a_page_is_read_through_the_gateway_by_the_apps_parser_and_kept_as_a_pub
             .collect::<Vec<_>>(),
         ["memo.md"]
     );
+}
+
+/// A page from the web is read only inside the sandbox: where the app's parser would read it outside
+/// (the parser worker fails its check, or the sandbox its own), the page is not fetched, nothing goes
+/// out, nothing is kept and the result says why. A page kept before is still the project's to show.
+#[tokio::test(flavor = "current_thread")]
+async fn where_the_parser_would_read_outside_the_sandbox_a_page_is_not_fetched() {
+    let t = TempDir::new("app-page-outside").expect("temp");
+    let host = host().await;
+    host.respond("/tides", 200, "text/html", "<p>High water at noon.</p>");
+    let parser = Arc::new(Outside::default());
+    let app = reading_app(&t, &[&host], Mode::WebOn).with_parser(parser.clone());
+    let project = project_in(&app, &t);
+    let p = performer(&app, &project);
+    let lights = format!("{}/lights", host.url());
+    read(&app, &p, read_call(&lights))
+        .await
+        .expect("read inside the sandbox");
+    assert_eq!(asked(&host), vec!["/robots.txt", "/lights"]);
+    assert_eq!(parser.pages.load(Ordering::SeqCst), 1);
+
+    parser.outside.store(true, Ordering::SeqCst);
+    let tides = format!("{}/tides", host.url());
+    let unread = read(&app, &p, read_call(&tides))
+        .await
+        .expect_err("not read");
+    assert_eq!(unread.problem, "research/not-read");
+    assert_eq!(
+        unread.message,
+        format!(
+            "Not read: {tides}, because a page from the web is read only inside the sandbox, and the \
+             parser worker could not read its own check file, so the app itself would have to read it."
+        )
+    );
+    assert_eq!(
+        unread.next_step,
+        "Restart the app and read it again, or add the page to the project as a file."
+    );
+    assert_eq!(
+        asked(&host),
+        vec!["/robots.txt", "/lights"],
+        "nothing was asked of the host"
+    );
+    assert_eq!(page_reads(&t).len(), 2, "nothing went out");
+    assert_eq!(
+        parser.pages.load(Ordering::SeqCst),
+        1,
+        "no reader was given it"
+    );
+    assert_eq!(
+        fetched_documents(&p)
+            .iter()
+            .map(|d| d.path.as_str())
+            .collect::<Vec<_>>(),
+        [lights.as_str()],
+        "nothing of it was kept"
+    );
+
+    // The page kept before needs no reader: it is shown from the project.
+    let shown = read(&app, &p, read_call(&lights)).await.expect("as kept");
+    assert!(
+        shown.text.starts_with(&format!("{lights} was fetched on ")),
+        "{}",
+        shown.text
+    );
+    assert_eq!(asked(&host).len(), 2);
 }
 
 /// Read once: a second read within 7 days makes no request and shows the page as it is kept; past
@@ -888,5 +984,90 @@ async fn the_apps_map_extracts_and_summarises_the_folders_files_and_never_a_page
         ),
         "{}",
         index.body_md
+    );
+}
+
+/// With a System One model routed, the map's gate asks the folders' passages alone: no System One call
+/// carries a passage of a page read, and none of its passages is among those offered for a label.
+#[tokio::test(flavor = "current_thread")]
+async fn the_maps_system_one_gate_asks_no_passage_of_a_page_read() {
+    let t = TempDir::new("app-page-gate").expect("temp");
+    let host = host().await;
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let s1 = system_one_host(
+        "pplx-decider-flash:4b",
+        json!({"worth": {"type": "noul", "noul": 0.9}}),
+    )
+    .await;
+    let app = reading_app(&t, &[&host], Mode::WebOn);
+    let project = project_in(&app, &t);
+    let p = performer(&app, &project);
+    read(&app, &p, read_call(&format!("{}/lights", host.url())))
+        .await
+        .expect("read");
+    let page = fetched_documents(&p).remove(0);
+    drop(p);
+    for h in [&stub, &s1] {
+        app.add_host(&h.url(), false, |_| {}).await.expect("host");
+    }
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    assert!(routes.system_one().is_some(), "System One is routed");
+    stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
+    stub.script_chat(ChatScript::answer(
+        r#"{"sentences":[{"text":"The quay lights failed.","quote":"The quay lights failed in March."}]}"#,
+    ));
+    stub.script_chat(ChatScript::answer(
+        r#"{"sentences":[{"text":"The quay lights failed.","rests_on":["S1"]}]}"#,
+    ));
+    let Extraction::Ran(ran) = app.extract(&project, &routes, |_| {}).await.expect("ran") else {
+        panic!("ran");
+    };
+
+    let crate::work::Gate::Ran(gate) = &ran.gate else {
+        panic!("the gate ran: {:?}", ran.gate);
+    };
+    assert_eq!(
+        (gate.asked, gate.failed, gate.total),
+        (1, 0, 1),
+        "the memo's passage alone"
+    );
+    let decided: Vec<String> = s1
+        .requests()
+        .iter()
+        .filter(|q| q.path == "/v1/systemone")
+        .map(|q| String::from_utf8_lossy(&q.body).into_owned())
+        .collect();
+    assert!(
+        decided.iter().any(|b| b.contains("quay lights")),
+        "the gate asked the memo's passage: {decided:?}"
+    );
+    assert!(
+        decided
+            .iter()
+            .all(|b| !b.contains("beacons") && !b.contains("safe water")),
+        "no System One call carried the page's text: {decided:?}"
+    );
+    assert!(
+        stub.requests()
+            .iter()
+            .filter(|q| q.path == "/api/chat")
+            .all(|q| !String::from_utf8_lossy(&q.body).contains("beacons")),
+        "no chat call carried it either"
+    );
+    let store = app.open_project(&project.id).expect("open");
+    let state = cc_extract::gate_state(&store, "pplx-decider-flash:4b").expect("state");
+    assert_eq!(
+        state
+            .passages
+            .iter()
+            .map(|p| p.path.as_str())
+            .collect::<Vec<_>>(),
+        ["memo.md"],
+        "none of {}'s passages is offered for a label",
+        page.path
     );
 }

@@ -54,6 +54,68 @@ async fn each_chunk_is_asked_once_and_the_share_it_would_skip_is_said() {
     assert_eq!(asked.get(), 3, "never asked again");
 }
 
+/// S080: a page read from the web is cited, never extracted, so the gate asks none of its passages
+/// and offers none for a label, even where an answer was kept under a passage's number before.
+#[tokio::test(flavor = "current_thread")]
+async fn a_page_read_from_the_web_is_not_asked_or_offered_for_a_label() {
+    let (_f, _d, store) = project();
+    let scratch = TempDir::new("gate-scratch").unwrap();
+    let (page, _) = cc_ingest::keep_fetched(
+        &store,
+        &cc_ingest::InProcess,
+        scratch.path(),
+        &cc_ingest::FetchedPage {
+            asked: "https://ports.example.org/lights",
+            address: "https://ports.example.org/lights",
+            host: "ports.example.org",
+            kind: "html",
+            query: None,
+            at: 1_794_319_320,
+        },
+        b"<p>Ada Byron decided to delay the launch of the harbour lights.</p>".to_vec(),
+        &cc_ingest::Caps::default(),
+    )
+    .unwrap();
+    let seen = std::cell::RefCell::new(Vec::new());
+    let judge = async |text: &str| {
+        seen.borrow_mut().push(text.to_string());
+        Ok::<_, Entry>(0.9)
+    };
+    let r = gate_chunks(&store, "tev1:4b", &judge, &|| false)
+        .await
+        .unwrap();
+    assert_eq!(
+        (r.asked, r.failed, r.total),
+        (3, 0, 3),
+        "the folder's three"
+    );
+    assert!(
+        seen.borrow().iter().all(|t| !t.contains("Ada Byron")),
+        "the page's passage was not asked: {:?}",
+        seen.borrow()
+    );
+    assert!(r.state.passages.iter().all(|p| p.path != page.path));
+
+    // An answer kept under the page's passage's number (as one left by a passage since replaced
+    // would be) is not the page's: it is not listed, counted or offered for a label.
+    store
+        .db()
+        .exec(
+            "INSERT INTO chunk_gate (chunk_n, model, yes)
+             SELECT c.n, 'tev1:4b', 0.05 FROM chunk c WHERE c.doc_id = ?1",
+            &[Val::from(page.id.as_str())],
+        )
+        .unwrap();
+    let state = gate_state(&store, "tev1:4b").unwrap();
+    assert_eq!(state.passages.len(), 3);
+    assert!(state.passages.iter().all(|p| p.path != page.path));
+    assert!(state.to_review(10).iter().all(|p| p.path != page.path));
+    let again = gate_chunks(&store, "tev1:4b", &judge, &|| false)
+        .await
+        .unwrap();
+    assert_eq!((again.asked, again.already, again.total), (0, 3, 3));
+}
+
 /// Sixty one-passage notes, the gate's yes for note `i` being `i` hundredths.
 fn notes() -> (TempDir, TempDir, ProjectStore) {
     let folder = TempDir::new("gate-notes").unwrap();
