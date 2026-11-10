@@ -254,7 +254,8 @@ impl Sandbox {
             .map(|why| LaunchError::Off(why).entry().message)
     }
 
-    /// Runs `program` with `args` under `policy`, in `scratch` (made when missing), within `limits`.
+    /// Runs `program` with `args` under `policy`, with the scratch folder `scratch` (made when missing),
+    /// within `limits`. A command starts in its project folder, anything else with a scratch folder in it.
     /// Commands and add-ons run only inside the sandbox; the workers run as plain children when it fails
     /// its self-check, and say so in [`Ran::unconfined`]. Every refusal is told to the sink.
     pub fn run(
@@ -322,12 +323,13 @@ impl Sandbox {
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .env("LANG", "en_US.UTF-8");
         if policy.has_scratch() {
-            c.env("HOME", &scratch)
-                .env("TMPDIR", &scratch)
-                .current_dir(&scratch);
+            c.env("HOME", &scratch).env("TMPDIR", &scratch);
         } else {
-            c.env("HOME", "/var/empty").current_dir("/");
+            c.env("HOME", "/var/empty");
         }
+        // A command starts in its project folder, the working tree; the rest in their scratch folder
+        // or, with none, in `/`.
+        c.current_dir(policy.starts_in(&scratch));
         if let Some(port) = policy.proxy() {
             let proxy = format!("http://127.0.0.1:{port}");
             for name in [

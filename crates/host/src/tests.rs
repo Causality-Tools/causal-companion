@@ -13,7 +13,7 @@ use cc_tools::{ToolCall, ToolResult};
 
 use crate::{AskRequest, Asked, Cancel, Host, ModelCall, Performer, TokenSink, approval_for};
 use cc_core::{Effect, EffectId};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 fn block_on<F: Future>(f: F) -> F::Output {
     struct Unpark(std::thread::Thread);
@@ -688,6 +688,74 @@ fn with_no_approver_the_run_ends_needing_approval() {
     ));
 }
 
+/// S071: a run offered a command tool at class (b), with `ls` known only to read.
+fn command_input() -> RunInput {
+    let mut i = input();
+    i.limits.plan = false;
+    i.tools = vec![cc_core::ToolOffer {
+        name: "run_command".into(),
+        description: "Runs a command.".into(),
+        schema: serde_json::json!({
+            "type": "object",
+            "properties": { "command": { "type": "array", "items": { "type": "string" } } },
+            "required": ["command"],
+            "additionalProperties": false
+        }),
+        class: cc_core::ToolClass::B,
+    }];
+    i.read_only = vec![cc_core::ReadOnlyCalls {
+        tool: "run_command".into(),
+        words: "command".into(),
+        unset: Vec::new(),
+        commands: vec![cc_core::KnownCommand {
+            program: "ls".into(),
+            ..Default::default()
+        }],
+    }];
+    i
+}
+
+/// S071: a command known only to read reaches the performer with no ask and no approval, and is not
+/// refused for want of one; any other command of the same tool is asked first, and with nobody there
+/// the run ends needing approval, the command never run.
+#[test]
+fn a_read_only_command_reaches_the_performer_unasked_and_another_is_asked() {
+    let command = |words: &str| {
+        format!(
+            r#"{{"step":"call_tools","calls":[{{"name":"run_command","args":{{"command":{words}}},"why":"look"}}]}}"#
+        )
+    };
+    let p = Scripted::new(vec![Ok(command(r#"["ls","notes"]"#)), Ok(GOOD.into())]);
+    let (outcome, frames, log) = run(&p, command_input(), &Cancel::new());
+    assert!(matches!(outcome, Outcome::Delivered { .. }), "{outcome:?}");
+    assert!(
+        !frames
+            .iter()
+            .any(|f| matches!(f, Frame::ApprovalNeeded { .. }))
+    );
+    let failures: Vec<&str> = log
+        .turns
+        .iter()
+        .flat_map(|t| t.results.iter())
+        .filter_map(|r| match r {
+            cc_core::EffectResult::Failed { failure, .. } => Some(failure.problem.as_str()),
+            _ => None,
+        })
+        .collect();
+    // The scripted performer has no tools: the call reached it, past the host's check of approvals.
+    assert_eq!(failures, ["tools/unknown-tool"]);
+
+    let p = Scripted::new(vec![Ok(command(r#"["make","test"]"#))]);
+    let (outcome, _, log) = run(&p, command_input(), &Cancel::new());
+    assert!(matches!(outcome, Outcome::NeedsApproval { ref tool, .. } if tool == "run_command"));
+    let ran = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .any(|e| matches!(e, cc_core::Effect::Tool { .. }));
+    assert!(!ran);
+}
+
 #[test]
 fn a_refused_call_does_not_run_and_the_run_goes_on() {
     let p = Approving::new("refuse", &[SEARCH, GOOD]);
@@ -846,7 +914,14 @@ fn with_no_decision_model_the_run_falls_back_to_the_kind_given() {
 
 #[test]
 fn a_tool_whose_class_asks_but_names_no_ask_gets_no_approval_and_is_refused() {
-    let asking: BTreeSet<String> = ["send_mail".to_string()].into_iter().collect();
+    let mut asking = input();
+    asking.tools = vec![cc_core::ToolOffer {
+        name: "send_mail".into(),
+        description: "Sends a message.".into(),
+        schema: serde_json::json!({ "type": "object" }),
+        class: cc_core::ToolClass::B,
+    }];
+    let asking = &asking;
     let mut approvals = BTreeMap::new();
     let tool = |name: &str, approval| Effect::Tool {
         id: EffectId(7),
@@ -855,19 +930,19 @@ fn a_tool_whose_class_asks_but_names_no_ask_gets_no_approval_and_is_refused() {
         approval,
     };
     assert_eq!(
-        approval_for(&tool("send_mail", None), &asking, &mut approvals),
+        approval_for(&tool("send_mail", None), asking, &mut approvals),
         Some(None),
         "an asking tool with no ask is marked for refusal"
     );
     assert_eq!(
-        approval_for(&tool("resolve", None), &asking, &mut approvals),
+        approval_for(&tool("resolve", None), asking, &mut approvals),
         None,
         "a tool that never asks needs none"
     );
     assert_eq!(
         approval_for(
             &tool("send_mail", Some(EffectId(3))),
-            &asking,
+            asking,
             &mut approvals
         ),
         Some(None),

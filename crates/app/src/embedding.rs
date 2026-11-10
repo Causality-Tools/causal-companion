@@ -537,6 +537,7 @@ mod tests {
             routed: Mutex::new(None),
             web: None,
             pages: None,
+            commands: None,
             approvals: app.approvals(),
             asking: Default::default(),
             embedding: app.embedding(),

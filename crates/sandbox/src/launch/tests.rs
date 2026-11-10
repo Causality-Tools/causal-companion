@@ -456,6 +456,45 @@ fn each_child_reaches_what_its_policy_gives() {
     assert!(ran.refusals.is_empty(), "{:?}", ran.refusals);
 }
 
+/// S071: a command starts in its project folder, the working tree, so a path it is given is read from
+/// there, and a read-only one cannot write there; an add-on starts in its scratch folder.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_command_starts_in_its_project_folder_and_an_add_on_in_its_scratch_folder() {
+    let f = Fixture::new();
+    let sandbox = f.sandbox();
+    let [_, _, read_only, command, add_on] =
+        <[Policy; 5]>::try_from(f.policies(None)).expect("five");
+    let run = |policy: &Policy, program: &str, a: &[&dyn AsRef<std::ffi::OsStr>]| {
+        sandbox
+            .run(policy, Path::new(program), &args(a), &f.scratch(), QUICK)
+            .expect("ran")
+    };
+    for policy in [&read_only, &command] {
+        let ran = run(policy, "/bin/pwd", &[]);
+        assert_eq!(
+            said(&ran.stdout).trim(),
+            f.at("project").display().to_string(),
+            "{}",
+            policy.name()
+        );
+        let ran = run(policy, "/bin/cat", &[&"doc.txt"]);
+        assert_eq!(
+            (ran.code, said(&ran.stdout)),
+            (Some(0), "the project's".into()),
+            "{}: {}",
+            policy.name(),
+            text(&ran.stderr)
+        );
+        // Neither was approved to write the project folder: a file named beside it is not made.
+        let ran = run(policy, "/usr/bin/touch", &[&"made-here"]);
+        assert_ne!(ran.code, Some(0), "{}", policy.name());
+        assert!(!f.at("project/made-here").exists(), "{}", policy.name());
+    }
+    let ran = run(&add_on, "/bin/pwd", &[]);
+    assert_eq!(said(&ran.stdout).trim(), f.scratch().display().to_string());
+}
+
 /// A parser that writes, says nothing was refused and then reaches for the network is ended by the system
 /// there: the launcher learns of it from how the child ended, not from its report, and nothing reaches the
 /// listener. The same child under a policy that does not end it runs on and reports what it likes.

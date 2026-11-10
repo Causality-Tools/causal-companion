@@ -198,3 +198,152 @@ fn a_block_is_said_kept_on_the_step_and_told_to_the_model() {
     ))));
     assert!(matches!(log.outcome, Some(Outcome::Delivered { .. })));
 }
+
+/// S071: a run offered a command tool at class (b), with the commands known only to read as data.
+fn command_input() -> RunInput {
+    let mut i = RunInput::new(TaskKind::Answer, "Is the working tree clean?");
+    i.tools = vec![ToolOffer {
+        name: "run_command".into(),
+        description: "Run a command.".into(),
+        schema: json!({
+            "type": "object",
+            "properties": {
+                "command": { "type": "array", "items": { "type": "string" } },
+                "write_project": { "type": "boolean" }
+            },
+            "required": ["command"],
+            "additionalProperties": false
+        }),
+        class: ToolClass::B,
+    }];
+    i.read_only = vec![ReadOnlyCalls {
+        tool: "run_command".into(),
+        words: "command".into(),
+        unset: vec!["write_project".into()],
+        commands: vec![
+            KnownCommand {
+                program: "ls".into(),
+                ..KnownCommand::default()
+            },
+            KnownCommand {
+                program: "git".into(),
+                then: vec!["status".into(), "diff".into()],
+                never: vec!["--output".into()],
+            },
+            KnownCommand {
+                program: "find".into(),
+                then: Vec::new(),
+                never: vec!["-delete".into(), "-exec".into()],
+            },
+        ],
+    }];
+    i.limits.plan = false;
+    i
+}
+
+/// S071: only a command known to read is class (a); every other call keeps the tool's own class.
+#[test]
+fn a_call_is_class_a_only_when_a_read_only_rule_covers_it() {
+    let i = command_input();
+    let class = |args: Value| i.class_of("run_command", &args);
+    for covered in [
+        json!({"command": ["ls"]}),
+        json!({"command": ["ls", "-la", "notes"]}),
+        json!({"command": ["git", "status"]}),
+        json!({"command": ["git", "diff", "--stat"], "write_project": false}),
+        json!({"command": ["git", "status"], "write_project": null}),
+        json!({"command": ["find", ".", "-name", "*.md"]}),
+    ] {
+        assert_eq!(class(covered.clone()), ToolClass::A, "{covered}");
+    }
+    for asks in [
+        json!({"command": ["rm", "-rf", "notes"]}),
+        json!({"command": ["/bin/ls"]}),
+        json!({"command": ["./ls"]}),
+        json!({"command": ["git"]}),
+        json!({"command": ["git", "push"]}),
+        json!({"command": ["git", "-C", "elsewhere", "status"]}),
+        json!({"command": ["git", "diff", "--output=notes/plan.md"]}),
+        json!({"command": ["git", "diff", "--output", "notes/plan.md"]}),
+        json!({"command": ["find", ".", "-delete"]}),
+        json!({"command": ["find", ".", "-exec", "rm", "{}", ";"]}),
+        json!({"command": ["ls"], "write_project": true}),
+        json!({"command": ["ls"], "write_project": "no"}),
+        json!({"command": "ls"}),
+        json!({"command": ["ls", 3]}),
+        json!({"command": []}),
+        json!({}),
+    ] {
+        assert_eq!(class(asks.clone()), ToolClass::B, "{asks}");
+    }
+    // The rule is one tool's: another tool's call with the same words keeps its own class.
+    let mut other = command_input();
+    other.tools[0].name = "run_script".into();
+    assert_eq!(
+        other.class_of("run_script", &json!({"command": ["ls"]})),
+        ToolClass::B
+    );
+    // A run kept before S071 reads back with no rule.
+    let mut kept = serde_json::to_value(command_input()).expect("json");
+    kept.as_object_mut().expect("object").remove("read_only");
+    let kept: RunInput = serde_json::from_value(kept).expect("an old input");
+    assert_eq!(
+        kept.class_of("run_command", &json!({"command": ["ls"]})),
+        ToolClass::B
+    );
+}
+
+/// S071: a known read-only command runs without asking; any other command asks first, and runs on the
+/// yes its own ask got.
+#[test]
+fn a_read_only_command_runs_without_asking_and_another_asks() {
+    const CALLS: &str = r#"{"step":"call_tools","calls":[{"name":"run_command","args":{"command":["git","status"]},"why":"see what changed"},{"name":"run_command","args":{"command":["make","test"]},"why":"run the tests"}]}"#;
+    let log = drive_full(command_input(), &[CALLS, ANSWER], found, |_| {
+        Answer::Allowed
+    });
+    let all = effects(&log);
+    let asks: Vec<(EffectId, &Value)> = all
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Ask {
+                id, args, class, ..
+            } => {
+                assert_eq!(*class, ToolClass::B);
+                Some((*id, args))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asks.len(), 1, "only the command that is not known to read");
+    assert_eq!(asks[0].1, &json!({"command": ["make", "test"]}));
+    let ran: Vec<(&Value, Option<EffectId>)> = all
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Tool { args, approval, .. } => Some((args, *approval)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ran,
+        [
+            (&json!({"command": ["git", "status"]}), None),
+            (&json!({"command": ["make", "test"]}), Some(asks[0].0)),
+        ]
+    );
+    assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
+
+    // Refused, the other command does not run; the read-only one still did.
+    let log = drive_full(command_input(), &[CALLS, ANSWER], found, |_| {
+        Answer::Refused {
+            words: "Not now.".into(),
+        }
+    });
+    let ran: Vec<&Value> = effects(&log)
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Tool { args, .. } => Some(args),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ran, [&json!({"command": ["git", "status"]})]);
+}

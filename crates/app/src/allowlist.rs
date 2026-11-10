@@ -42,17 +42,17 @@ pub struct AddedEntry {
 /// asked as, so one raised to (c) at its turn's level is never allowed from a list. The research tools
 /// are looked up here too (S079), and so are the file tools (S070): `write_file` is class (b), and a
 /// call of it that would overwrite or delete a file of the person's is asked as class (c), which no
-/// list allows. A tool set the app gains (E13) joins them, so its class (c) tools are refused as they
-/// come.
+/// list allows. `run_command` (S071) is class (b): an entry fixes the command it allows, and a command
+/// known only to read needs none, since it never asks. A tool set the app gains (E13) joins them, so
+/// its class (c) tools are refused as they come.
 pub fn tool_class(tool: &str) -> Option<ApprovalClass> {
-    cc_tools::with_tools(
-        &cc_tools::with_web_tools(&cc_tools::read_tool_set()),
-        cc_tools::file_tools(),
-    )
-    .specs()
-    .iter()
-    .find(|s| s.name == tool.trim())
-    .map(|s| s.class)
+    let mut tools = cc_tools::file_tools();
+    tools.extend(cc_tools::command_tools());
+    cc_tools::with_tools(&cc_tools::with_web_tools(&cc_tools::read_tool_set()), tools)
+        .specs()
+        .iter()
+        .find(|s| s.name == tool.trim())
+        .map(|s| s.class)
 }
 
 /// A list as its file holds it, read before its signature is checked: a file that is missing or cannot

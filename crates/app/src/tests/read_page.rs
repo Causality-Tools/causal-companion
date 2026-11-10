@@ -73,6 +73,7 @@ fn performer(app: &App, project: &cc_store::ProjectEntry) -> crate::work::AppPer
         routed: Mutex::new(None),
         web: None,
         pages: app.page_reading(&project.id),
+        commands: None,
         approvals: app.approvals(),
         asking: [READ_PAGE.to_string()].into_iter().collect(),
         embedding: app.embedding(),

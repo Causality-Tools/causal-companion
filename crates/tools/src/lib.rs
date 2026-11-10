@@ -9,6 +9,7 @@
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Harness/Agent-Loop.md
 //! ("Tools").
 
+mod command;
 mod files;
 mod read;
 mod schema;
@@ -17,6 +18,13 @@ mod web;
 pub use read::{
     Meaning, READ_TOOLS, dispatch, dispatch_across, dispatch_ordered, dispatch_with,
     document_shown, name_asked, ordered, read_tool_set, read_tools,
+};
+
+pub use command::{
+    COMMAND_OUTPUT_BYTES, COMMAND_SECONDS, COMMAND_WORD_MAX, COMMAND_WORDS_MAX, CommandRan,
+    OUTPUT_LINE_MAX, OUTPUT_LINES, PROGRAM_FOLDERS, PlannedCommand, RUN_COMMAND, TAIL_LINES,
+    cap_output, command_tools, plan_command, read_only_command, read_only_commands,
+    run_command_tool,
 };
 
 pub use files::{

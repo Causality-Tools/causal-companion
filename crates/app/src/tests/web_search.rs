@@ -97,6 +97,7 @@ fn performer(app: &App, project: &cc_store::ProjectEntry) -> crate::work::AppPer
         routed: Mutex::new(None),
         web,
         pages: None,
+        commands: None,
         approvals: app.approvals(),
         asking: [WEB_SEARCH.to_string()].into_iter().collect(),
         embedding: app.embedding(),

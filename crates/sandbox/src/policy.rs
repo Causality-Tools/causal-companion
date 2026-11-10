@@ -128,10 +128,23 @@ impl Policy {
         }
     }
 
-    /// Whether the child runs in its scratch folder; the parser and the model worker, which read none,
-    /// run in `/`.
+    /// Whether the child is given a scratch folder, as its home and its temporary folder; the parser and
+    /// the model worker, which read none, are given none.
     pub(crate) fn has_scratch(&self) -> bool {
         self.needs_sandbox() || matches!(self, Self::Ocr { .. })
+    }
+
+    /// The folder the child starts in: a command in its project folder, the working tree (S071), so a
+    /// path it is given is read from there; an add-on and the OCR worker in their scratch folder; the
+    /// parser and the model worker, which have none, in `/`.
+    pub(crate) fn starts_in(&self, scratch: &Path) -> PathBuf {
+        match self {
+            Self::ReadOnlyCommand { project } | Self::ProjectCommand { project, .. } => {
+                project.clone()
+            }
+            _ if self.has_scratch() => scratch.to_path_buf(),
+            _ => PathBuf::from("/"),
+        }
     }
 
     /// The same policy with each path as the system resolves it (`/private/var`, not `/var`), as a profile

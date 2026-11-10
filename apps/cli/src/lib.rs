@@ -127,6 +127,13 @@ enum Action {
         /// change is printed with its number and its diff; `harness undo` takes the number.
         #[arg(long)]
         files: bool,
+        /// Offer the run the command tool (S071): `run_command`, which runs one program in the project's
+        /// Working Folder, inside the sandbox, with no network. A command known only to read (ls, cat,
+        /// head, tail, wc, grep, find, git status, diff, log and show) runs without asking; any other
+        /// asks first, and nobody is present in this command: it runs only when the allowlist fixes it
+        /// in full. A command that fails prints its exit code and its last lines.
+        #[arg(long)]
+        commands: bool,
         /// Whether a review after the answer may write one lesson for the project (S099): `off` (the
         /// default, until lessons are measured to help) or `on`. The lesson cites the run's steps, and
         /// one citing none, a step not taken, or a name or number no cited step shows is refused. On,
@@ -5272,12 +5279,18 @@ fn perform(
             after,
             allowlist,
             files,
+            commands,
             lessons,
             research,
         } => {
             // The file tools, only when asked for (S070).
             let app = match files {
                 true => app.with_file_tools(),
+                false => app,
+            };
+            // The command tool, only when asked for (S071).
+            let app = match commands {
+                true => app.with_command_tool(),
                 false => app,
             };
             // On an allowlist the run has nobody present: refused before asking unless its signature holds.

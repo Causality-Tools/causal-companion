@@ -22,6 +22,82 @@ pub struct ToolOffer {
     pub class: ToolClass,
 }
 
+/// The calls of one tool that never ask although the tool's class does (S071): a command known only to
+/// read. It is data on the run's input, since the core cannot run a tool's code, and the core, the host
+/// and whoever performs the call each read the same answer from it ([`crate::RunInput::class_of`]).
+/// Whoever runs such a call holds it to reading, whatever its words turn out to do.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ReadOnlyCalls {
+    /// The tool the rule is for.
+    pub tool: String,
+    /// The argument that holds the command: a list of words, the program first.
+    pub words: String,
+    /// The arguments that make a call more than a read: each is absent, null or false in a call the
+    /// rule covers.
+    #[serde(default)]
+    pub unset: Vec<String>,
+    /// The commands known only to read.
+    pub commands: Vec<KnownCommand>,
+}
+
+/// One command known only to read: its program by name, the words that may follow it and those that
+/// never may.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct KnownCommand {
+    /// The program's name, exactly: never a path.
+    pub program: String,
+    /// When not empty, the word after the program is one of these (`git` then `status`).
+    #[serde(default)]
+    pub then: Vec<String>,
+    /// No word after the program is one of these, alone or before an `=` (`find` with `-delete`).
+    #[serde(default)]
+    pub never: Vec<String>,
+}
+
+impl ReadOnlyCalls {
+    /// Whether `args` are a call the rule covers: its command is a list of words, the first a known
+    /// program's name, with the words the program needs and none it may not have, and no argument set
+    /// that makes it more than a read. Anything it cannot read as such is not covered.
+    pub fn covers(&self, args: &Value) -> bool {
+        let set = |name: &String| {
+            !matches!(
+                args.get(name),
+                None | Some(Value::Null | Value::Bool(false))
+            )
+        };
+        if self.unset.iter().any(set) {
+            return false;
+        }
+        let Some(words) = args.get(&self.words).and_then(Value::as_array) else {
+            return false;
+        };
+        let Some(words) = words
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<Vec<&str>>>()
+        else {
+            return false;
+        };
+        let Some((program, rest)) = words.split_first() else {
+            return false;
+        };
+        self.commands.iter().any(|known| {
+            known.program == *program
+                && (known.then.is_empty()
+                    || rest
+                        .first()
+                        .is_some_and(|w| known.then.iter().any(|t| t == w)))
+                && !rest.iter().any(|w| {
+                    known.never.iter().any(|n| {
+                        w == n
+                            || w.strip_prefix(n.as_str())
+                                .is_some_and(|r| r.starts_with('='))
+                    })
+                })
+        })
+    }
+}
+
 /// A call the model asked for, before it is checked.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskedCall {

@@ -37,8 +37,8 @@ use crate::error::CoreError;
 use crate::handle::{Handle, HandleBook, HandleKind};
 use crate::ledger::Ledger;
 use crate::turn::{
-    AskedCall, MAX_PARTS, Plan, PlanPart, Reply, ToolOffer, check_call, delivery_step,
-    notes_schema, notes_so_far, parse_notes, parse_plan, parse_reply, plan_schema,
+    AskedCall, MAX_PARTS, Plan, PlanPart, ReadOnlyCalls, Reply, ToolOffer, check_call,
+    delivery_step, notes_schema, notes_so_far, parse_notes, parse_plan, parse_reply, plan_schema,
     research_plan_schema, turn_schema_with_parts,
 };
 
@@ -278,6 +278,10 @@ pub struct RunInput {
     /// The run's closed tool set. Empty: the run delivers from its material alone.
     #[serde(default)]
     pub tools: Vec<ToolOffer>,
+    /// The calls of an offered tool that never ask although its class does (S071): a command known
+    /// only to read. A log written before it reads back as none.
+    #[serde(default)]
+    pub read_only: Vec<ReadOnlyCalls>,
     #[serde(default)]
     pub limits: Limits,
     /// The project's case index (the Codex's index text), to orient the run. Never evidence.
@@ -534,6 +538,7 @@ impl RunInput {
             budget: Budget::default(),
             material: Vec::new(),
             tools: Vec::new(),
+            read_only: Vec::new(),
             limits: Limits::default(),
             orientation: None,
             route: RouteMode::default(),
@@ -543,6 +548,24 @@ impl RunInput {
             lessons: Vec::new(),
             profile: Vec::new(),
         }
+    }
+
+    /// The class one call of `tool` with `args` is asked at: the tool's own as it was offered, or class
+    /// (a), which never asks, for a call a rule of [`RunInput::read_only`] covers (S071). The core asks
+    /// by it, the host hands out approvals by it, and whoever performs the call checks by it. A tool
+    /// the run was not offered reads as class (a): its call is refused before any class matters.
+    pub fn class_of(&self, tool: &str, args: &serde_json::Value) -> ToolClass {
+        let offered = self
+            .tools
+            .iter()
+            .find(|t| t.name == tool)
+            .map(|t| t.class)
+            .unwrap_or_default();
+        let read_only = self
+            .read_only
+            .iter()
+            .any(|r| r.tool == tool && r.covers(args));
+        if read_only { ToolClass::A } else { offered }
     }
 }
 
@@ -2042,20 +2065,15 @@ impl Run {
         prompt
     }
 
-    fn class_of(&self, tool: &str) -> ToolClass {
-        self.input
-            .tools
-            .iter()
-            .find(|t| t.name == tool)
-            .map(|t| t.class)
-            .unwrap_or_default()
+    fn class_of(&self, call: &AskedCall) -> ToolClass {
+        self.input.class_of(&call.name, &call.args)
     }
 
     /// Calls whose class asks, and that have no answer yet, go to the person first; the rest run.
     fn call_tools(&mut self, calls: Vec<Checked>) -> Vec<Effect> {
         let (to_ask, ready): (Vec<Checked>, Vec<Checked>) = calls
             .into_iter()
-            .partition(|c| c.approval.is_none() && self.class_of(&c.call.name).asks());
+            .partition(|c| c.approval.is_none() && self.class_of(&c.call).asks());
         if to_ask.is_empty() {
             return self.tool_round(ready);
         }
@@ -2070,7 +2088,7 @@ impl Run {
         let mut asks = Vec::new();
         for c in to_ask {
             let id = self.next_id();
-            let class = self.class_of(&c.call.name);
+            let class = self.class_of(&c.call);
             let words = self.ask_words(&c.call);
             effects.push(Effect::Emit(Frame::ApprovalNeeded {
                 effect: id,

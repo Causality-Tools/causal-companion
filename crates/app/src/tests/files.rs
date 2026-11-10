@@ -88,6 +88,7 @@ fn performer_asking(
         routed: Mutex::new(None),
         web: None,
         pages: None,
+        commands: None,
         approvals: app.approvals(),
         asking: asking.iter().map(|t| t.to_string()).collect(),
         embedding: app.embedding(),

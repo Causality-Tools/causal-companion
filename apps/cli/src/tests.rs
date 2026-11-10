@@ -4604,6 +4604,29 @@ fn ask_takes_files_and_undo_takes_a_change_by_its_number() {
     );
 }
 
+/// S071: `harness ask --commands` offers the run the command tool; without it, none.
+#[test]
+fn ask_takes_commands() {
+    let parsed = Args::try_parse_from(["harness", "ask", "Demo", "Run the tests.", "--commands"])
+        .expect("parses");
+    assert!(matches!(
+        parsed.action,
+        Some(Action::Ask {
+            commands: true,
+            files: false,
+            ..
+        })
+    ));
+    let parsed = Args::try_parse_from(["harness", "ask", "Demo", "Who?"]).expect("parses");
+    assert!(matches!(
+        parsed.action,
+        Some(Action::Ask {
+            commands: false,
+            ..
+        })
+    ));
+}
+
 /// S070, end to end through the command: `harness ask --files` on a signed allowlist writes the file
 /// the list fixes in full, printing the change with its number and its diff; `harness undo` with that
 /// number takes the file away again, and a second undo is said to be none and is no success. The same

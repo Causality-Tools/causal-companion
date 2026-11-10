@@ -49,8 +49,9 @@ pub use run::{
     triage_item, triage_question, triage_score,
 };
 pub use turn::{
-    AskedCall, MAX_PARTS, Note, PartNotes, Plan, PlanPart, ToolOffer, delivery_step, notes_schema,
-    plan_schema, research_plan_schema, turn_schema, turn_schema_with_parts,
+    AskedCall, KnownCommand, MAX_PARTS, Note, PartNotes, Plan, PlanPart, ReadOnlyCalls, ToolOffer,
+    delivery_step, notes_schema, plan_schema, research_plan_schema, turn_schema,
+    turn_schema_with_parts,
 };
 
 #[cfg(test)]

@@ -1713,6 +1713,17 @@ impl App {
         if self.file_tools() && crate::folders::working_folder(&store)?.is_some() {
             research.extend(cc_tools::file_tools());
         }
+        // The command tool, on the same terms (S071): it runs in the Working Folder, inside the
+        // sandbox, and reaches no network, so a Private turn is offered it too.
+        let commands = match crate::folders::working_folder(&store)?.is_some() {
+            true => self.commands_for(&project.id),
+            false => None,
+        };
+        if commands.is_some() {
+            research.extend(cc_tools::command_tools());
+            // Which of its calls never ask is data the core and the host read too.
+            input.read_only = vec![cc_tools::read_only_commands()];
+        }
         let tools = cc_tools::with_tools(&cc_tools::read_tool_set(), research);
         let offered = cc_tools::offers_at(&tools, level);
         let blocked = offered.blocked_words();
@@ -1870,6 +1881,7 @@ impl App {
             routed: Mutex::new(None),
             web,
             pages,
+            commands,
             approvals: self.approvals(),
             asking: input
                 .tools
@@ -3531,8 +3543,9 @@ pub(crate) fn save_answer(store: &ProjectStore, report: &AnswerReport, last: boo
 /// Performs a run's effects: model calls through the routed models, read tools over the project's
 /// store, a web search through the gateway on the person's engines (S079), a web page read through it
 /// and kept in the project (S080), a file of the Working Folder read or written where the run was
-/// offered the file tools, each write kept so it can be undone (S070), and step records into the
-/// project's file, each also kept in its work graph (S029). A class (c)
+/// offered the file tools, each write kept so it can be undone (S070), a command run in the Working
+/// Folder inside the sandbox where the run was offered the command tool (S071), and step records into
+/// the project's file, each also kept in its work graph (S029). A class (c)
 /// call is asked in the shell's native dialog when it gave one (S067), and so is a write that would
 /// overwrite or delete a file of the person's; any other tool that needs an
 /// approval stops the run, its ask kept as nobody there to answer.
@@ -3551,6 +3564,8 @@ pub(crate) struct AppPerformer {
     pub(crate) web: Option<crate::search::WebSearch>,
     /// What the run reads web pages with, when `read_page` was offered to it (S080).
     pub(crate) pages: Option<crate::pages::PageReading>,
+    /// What the run runs commands with, when `run_command` was offered to it (S071).
+    pub(crate) commands: Option<crate::commands::Commands>,
     /// The app's approvals, which check each asking tool's approval once before it runs.
     pub(crate) approvals: std::sync::Arc<Mutex<Approvals>>,
     /// The offered tools whose class asks.
@@ -3795,6 +3810,50 @@ impl AppPerformer {
         self.planned_write(call)
             .filter(|(planned, own)| planned.class(*own).needs_native_dialog())
             .map(|(planned, _)| planned)
+    }
+
+    /// Whether `call` runs only on the person's signed yes: a tool the run was offered at a class
+    /// that asks, but for a command known only to read, which is class (a) and never asked (S071).
+    fn asks(&self, call: &ToolCall) -> bool {
+        self.asking.contains(&call.name) && !cc_tools::read_only_command(call)
+    }
+
+    /// What a `run_command` call would run (S071), in the project's Working Folder: only for a run
+    /// that was offered the tool. A call it cannot take is the model's to correct.
+    fn planned_command(
+        &self,
+        call: &ToolCall,
+    ) -> std::result::Result<(cc_tools::PlannedCommand, std::path::PathBuf), Failure> {
+        if self.commands.is_none() {
+            return Err(corrected(cc_tools::ToolError::UnknownTool {
+                name: call.name.clone(),
+            }));
+        }
+        let root = self
+            .with_store(|store, _| crate::folders::working_folder(store))
+            .map_err(|e| failure(&e))?
+            .ok_or_else(|| {
+                Failure::from(Entry::new(
+                    "tools/no-project-folder",
+                    "This project has no Working Folder for a command to run in.",
+                    "Add a folder to the project, then ask again.",
+                ))
+            })?;
+        let planned = cc_tools::plan_command(&root, call).map_err(corrected)?;
+        Ok((planned, root))
+    }
+
+    /// One command (S071), run in the Working Folder inside the sandbox: under the read-only policy
+    /// when it is a command known only to read, else under the project command policy, on the yes
+    /// [`Performer::tool`] checked. What it wrote comes back capped, with its exit code.
+    fn run_command(&self, call: &ToolCall) -> std::result::Result<ToolResult, Failure> {
+        let (planned, root) = self.planned_command(call)?;
+        match &self.commands {
+            Some(commands) => commands.run(call.id, &planned, &root),
+            None => Err(corrected(cc_tools::ToolError::UnknownTool {
+                name: call.name.clone(),
+            })),
+        }
     }
 
     /// One file read (S070): a file of the Working Folder, a page of its text at a time.
@@ -4220,8 +4279,9 @@ impl Performer for AppPerformer {
             .then(|| self.planned_write(&call))
             .flatten();
         // A tool whose class asks runs only with the person's signed yes to exactly this call in this
-        // run, checked here once; any doubt refuses (ADR 0011).
-        if self.asking.contains(&call.name) {
+        // run, checked here once; any doubt refuses (ADR 0011). A command known only to read never
+        // asks, and runs under the policy that writes nothing (S071).
+        if self.asks(&call) {
             let refused = |e: cc_approvals::ApprovalError| failure(&e);
             let approval =
                 approval.ok_or_else(|| refused(cc_approvals::ApprovalError::CheckFailed))?;
@@ -4276,7 +4336,7 @@ impl Performer for AppPerformer {
         };
         // A tool whose class asks acts: the file it names is hashed before and after, and the call is
         // a work-graph action under the person's yes (S029).
-        let acts = self.asking.contains(&call.name);
+        let acts = self.asks(&call);
         let before = acts.then(|| match call.name == cc_tools::WRITE_FILE {
             // The file a write names is the one inside the Working Folder, or none it may read.
             true => crate::work_graph::Before::at(write.as_ref().map(|(p, _)| p.file.clone())),
@@ -4288,6 +4348,9 @@ impl Performer for AppPerformer {
         } else if call.name == cc_tools::WRITE_FILE {
             // A file of the Working Folder created, changed or deleted, the change kept (S070).
             self.write_file(&call, write.map(|(planned, _)| planned))
+        } else if call.name == cc_tools::RUN_COMMAND {
+            // A command runs in the Working Folder, inside the sandbox (S071).
+            self.run_command(&call)
         } else if call.name == cc_tools::WEB_SEARCH {
             // A web search goes out through the gateway, never over the store (S079).
             self.web_search(&call).await
@@ -4346,6 +4409,35 @@ impl Performer for AppPerformer {
                 );
             }
         }
+        // A command names what it runs and what it may reach (S071). One that cannot be run as it is
+        // asked (no such program, the network) is never put to the person: the model is told why.
+        if request.tool == cc_tools::RUN_COMMAND {
+            let call = ToolCall {
+                id: request.id,
+                name: request.tool.clone(),
+                args: request.args.clone(),
+            };
+            match self.planned_command(&call) {
+                Ok((planned, _)) => {
+                    request.receiver = format!(
+                        "this computer: `{}` run in the project's Working Folder, inside the sandbox, with no network; it may write {}",
+                        planned.shown,
+                        match planned.writes_project {
+                            true => "the project's folder and its scratch folder",
+                            false => "only its scratch folder",
+                        }
+                    );
+                }
+                Err(why) => {
+                    let answer =
+                        cc_host::Asked::Blocked(why.message.trim_end_matches('.').to_string());
+                    self.with_store(|store, _| {
+                        self.work.asked(store, &self.run, &request, &answer)
+                    });
+                    return answer;
+                }
+            }
+        }
         let answer = self.dialog.ask(&request, &self.run, &self.approvals).await;
         self.with_store(|store, _| self.work.asked(store, &self.run, &request, &answer));
         answer
@@ -4390,6 +4482,10 @@ impl Performer for AppPerformer {
 
     fn changed(&self, call: cc_core::EffectId) -> Option<cc_core::FileChange> {
         self.work.take_change(call)
+    }
+
+    fn noted(&self, call: cc_core::EffectId) -> Option<String> {
+        self.commands.as_ref().and_then(|c| c.take_note(call))
     }
 
     fn record(&self, step: &StepRecord, book: &HandleBook) -> std::result::Result<(), Failure> {

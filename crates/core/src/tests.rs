@@ -29,6 +29,7 @@ fn input(kind: TaskKind) -> RunInput {
             },
         ],
         tools: vec![],
+        read_only: vec![],
         limits: Limits::default(),
         orientation: None,
         route: RouteMode::Off,

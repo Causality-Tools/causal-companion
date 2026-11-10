@@ -17,7 +17,7 @@
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Harness/Agent-Loop.md ("The
 //! core and the host", "Streaming").
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -244,6 +244,14 @@ pub trait Performer {
         let _ = call;
         None
     }
+
+    /// A word for the step on what the tool call `call` just did, when the performer has one (S071: a
+    /// command that did not end well, with its exit code and its last lines): asked once, after the
+    /// tool ran, and sent to the step list as [`Frame::Noted`].
+    fn noted(&self, call: EffectId) -> Option<String> {
+        let _ = call;
+        None
+    }
 }
 
 /// What an approval card or dialog asks about.
@@ -348,13 +356,6 @@ impl Host {
         let started = Instant::now();
         let ceiling = input.budget.millis;
         let mut log = RunLog::new(input.clone());
-        // The tools whose class asks: each runs only with the approval its ask got.
-        let asking: BTreeSet<String> = input
-            .tools
-            .iter()
-            .filter(|t| t.class.asks())
-            .map(|t| t.name.clone())
-            .collect();
         let mut run = Run::start(input);
         let mut done: u32 = 0;
         // Approvals the person gave this run, by the ask that got them; each is handed out once.
@@ -414,10 +415,13 @@ impl Host {
                 let n = u32::try_from(calls.len()).unwrap_or(u32::MAX);
                 let sink = Mutex::new(&mut frames);
                 let book = run.book();
+                // A call whose class asks runs only with the approval its ask got; its class is read
+                // for the call, since a command known only to read never asks (S071).
+                let asked = run.input();
                 let pending: Vec<Pending<'_>> = calls
                     .into_iter()
                     .filter_map(|e| {
-                        let approval = approval_for(e, &asking, &mut approvals);
+                        let approval = approval_for(e, asked, &mut approvals);
                         perform(e, approval, performer, book, &sink)
                     })
                     .collect();
@@ -456,11 +460,11 @@ impl Host {
 }
 
 /// The approval a tool effect runs with: for one that names an ask, the approval that ask got (handed
-/// out once); for a tool whose class asks but that names no ask, `Some(None)`, which is refused; for any
-/// other effect, `None`.
+/// out once); for a call whose class asks ([`RunInput::class_of`]) but that names no ask, `Some(None)`,
+/// which is refused; for any other effect, `None`.
 fn approval_for(
     effect: &Effect,
-    asking: &BTreeSet<String>,
+    input: &RunInput,
     approvals: &mut BTreeMap<EffectId, Approval>,
 ) -> Option<Option<Approval>> {
     match effect {
@@ -471,8 +475,9 @@ fn approval_for(
         Effect::Tool {
             approval: None,
             name,
+            args,
             ..
-        } if asking.contains(name) => Some(None),
+        } if input.class_of(name, args).asks() => Some(None),
         _ => None,
     }
 }
@@ -586,7 +591,14 @@ where
             };
             Some(Box::pin(async move {
                 let t0 = Instant::now();
-                done(match performer.tool(call, book, approval.as_ref()).await {
+                let performed = performer.tool(call, book, approval.as_ref()).await;
+                // What the call left for its step to show, however it ended (S071).
+                if let Some(words) = performer.noted(id)
+                    && let Ok(mut f) = frames.lock()
+                {
+                    (*f)(Frame::Noted { words });
+                }
+                done(match performed {
                     Ok(mut output) => {
                         output.meter = metered(output.meter, 0, t0);
                         // A file the call changed shows on its step, as a diff (S070).

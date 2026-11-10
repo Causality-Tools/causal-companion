@@ -892,6 +892,9 @@ pub struct App {
     /// Whether this app's runs are offered the file tools, `read_file` and `write_file` (S070): only
     /// where it was opened with them ([`App::with_file_tools`]).
     file_tools: bool,
+    /// Whether this app's runs are offered the command tool, `run_command` (S071): only where it was
+    /// opened with it ([`App::with_command_tool`]).
+    command_tool: bool,
     /// Where a search engine's API key is kept and read from when a search runs (S079): the shell's
     /// keychain, behind the search's own port; none where none was handed over, and Brave is then
     /// skipped, saying so.
@@ -1023,6 +1026,7 @@ impl App {
             allowlist: None,
             offered_as: Default::default(),
             file_tools: false,
+            command_tool: false,
             search_keys: None,
             search_endpoints: Default::default(),
             reference_endpoints: Default::default(),
@@ -1067,6 +1071,21 @@ impl App {
     /// Whether this app's runs are offered the file tools ([`App::with_file_tools`]).
     pub(crate) fn file_tools(&self) -> bool {
         self.file_tools
+    }
+
+    /// The app offering its runs the command tool (S071): `run_command`, which runs one program in the
+    /// project's Working Folder, inside the sandbox, with no network. A command known only to read
+    /// runs without asking; any other asks before each call. No run is offered it otherwise: the
+    /// window has no card yet to answer a class (b) ask on, so only the `harness` command opens the
+    /// app with it. Twins made after share it.
+    pub fn with_command_tool(mut self) -> Self {
+        self.command_tool = true;
+        self
+    }
+
+    /// Whether this app's runs are offered the command tool ([`App::with_command_tool`]).
+    pub(crate) fn command_tool(&self) -> bool {
+        self.command_tool
     }
 
     /// The allowlist the app's runs answer from, if it runs unattended.
@@ -1159,6 +1178,7 @@ impl App {
             allowlist: self.allowlist.clone(),
             offered_as: self.offered_as.clone(),
             file_tools: self.file_tools,
+            command_tool: self.command_tool,
             search_keys: self.search_keys.clone(),
             search_endpoints: self.search_endpoints.clone(),
             reference_endpoints: self.reference_endpoints.clone(),
@@ -1771,6 +1791,7 @@ pub fn folder(store: &ProjectStore) -> Result<Option<PathBuf>> {
 mod budget;
 pub use budget::{BudgetState, budget_state, set_budget};
 mod changes;
+mod commands;
 #[cfg(any(test, feature = "test-support"))]
 pub use changes::write_as_agent;
 pub use changes::{KeptChange, Undone, file_changes_in, undo_in};

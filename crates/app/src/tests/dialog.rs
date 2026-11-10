@@ -76,6 +76,7 @@ fn performer(
         routed: Mutex::new(None),
         web: None,
         pages: None,
+        commands: None,
         approvals: app.approvals(),
         asking: class_c.clone(),
         embedding: app.embedding(),

@@ -257,6 +257,7 @@ async fn run_on(t: &TempDir, list: cc_approvals::Allowlist, level: TurnLevel) ->
         routed: Mutex::new(None),
         web: None,
         pages: None,
+        commands: None,
         approvals: app.approvals(),
         asking,
         embedding: app.embedding(),
