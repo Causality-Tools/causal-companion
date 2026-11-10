@@ -30,6 +30,8 @@ pub enum CommandError {
     NoSuchDocument(String),
     /// The editor opens Word files only.
     NotAWordFile(String),
+    /// A deck's slides are shown for a PowerPoint file only.
+    NotADeck(String),
     /// The file could not be read or written.
     FileUnreadable(String),
     FileUnwritten(String),
@@ -98,6 +100,11 @@ impl Catalogued for CommandError {
             CommandError::NotAWordFile(name) => Entry::new(
                 "desktop/not-a-word-file",
                 format!("{name} is not a Word file, so the editor cannot open it."),
+                "Open it from its citation to read it, or open it in its own app.",
+            ),
+            CommandError::NotADeck(name) => Entry::new(
+                "desktop/not-a-deck",
+                format!("{name} is not a PowerPoint deck, so it has no slides to show."),
                 "Open it from its citation to read it, or open it in its own app.",
             ),
             CommandError::FileUnreadable(why) => Entry::new(
@@ -2376,30 +2383,193 @@ fn word_path(store: &ProjectStore, doc: &str) -> Result<PathBuf, Failure> {
 
 /// Where a cited document's file is, in this project or a project it draws on, for Open the file.
 pub async fn document_file(core: &Core, project: String, doc: String) -> Result<PathBuf, Failure> {
+    core.read(move |reader| file_of(reader, &project, &doc).map(|(_, file)| file))
+        .await
+}
+
+/// A cited document's file, with the store of the project that holds it: this one, or one it draws on.
+fn file_of(reader: &Reader, project: &str, doc: &str) -> Result<(ProjectStore, PathBuf), Failure> {
+    let (store, id) = match cc_ingest::unqualify(doc) {
+        (None, id) => (open(reader, project)?, id.to_string()),
+        (Some(other), id) => (
+            reader.person().open_project_to_read(other).map_err(fail)?,
+            id.to_string(),
+        ),
+    };
+    let listed = cc_ingest::documents(&store)
+        .map_err(fail)?
+        .into_iter()
+        .find(|d| d.id == id)
+        .ok_or_else(|| fail(CommandError::NoSuchDocument(doc.to_string())))?;
+    // A page read from the web is kept in the project's file, in no folder (S080).
+    if listed.fetched.is_some() {
+        return Err(fail(CommandError::WebPageHasNoFile(listed.path)));
+    }
+    let file = cc_app::folders::file_in(&store, &listed.path)
+        .map_err(fail)?
+        .filter(|f| f.is_file())
+        .ok_or_else(|| fail(AppError::DocumentGone(PathBuf::from(&listed.path))))?;
+    Ok((store, file))
+}
+
+/// The most of a deck's pictures handed to the window at once; those past it are named, not shown.
+const DECK_PICTURES_LIMIT: usize = 32 * 1024 * 1024;
+
+/// A deck's slides for the window (S090): each slide's text, pictures, notes and sources, and the slide
+/// that holds the passage a citation opened it at (`at`, a character of the deck's parsed text). The
+/// deck is in this project or one it draws on; any other kind of file is refused.
+pub async fn deck_slides(
+    core: &Core,
+    project: String,
+    doc: String,
+    at: Option<u32>,
+) -> Result<cc_ipc::DeckSlides, Failure> {
     core.read(move |reader| {
-        let (store, id) = match cc_ingest::unqualify(&doc) {
-            (None, id) => (open(reader, &project)?, id.to_string()),
-            (Some(other), id) => (
-                reader.person().open_project_to_read(other).map_err(fail)?,
-                id.to_string(),
-            ),
-        };
-        let listed = cc_ingest::documents(&store)
-            .map_err(fail)?
-            .into_iter()
-            .find(|d| d.id == id)
-            .ok_or_else(|| fail(CommandError::NoSuchDocument(doc.clone())))?;
-        // A page read from the web is kept in the project's file, in no folder (S080).
-        if listed.fetched.is_some() {
-            return Err(fail(CommandError::WebPageHasNoFile(listed.path)));
+        let (store, file) = file_of(reader, &project, &doc)?;
+        let name = file
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if !name.to_lowercase().ends_with(".pptx") {
+            return Err(fail(CommandError::NotADeck(name)));
         }
-        let file = cc_app::folders::file_in(&store, &listed.path)
-            .map_err(fail)?
-            .filter(|f| f.is_file())
-            .ok_or_else(|| fail(AppError::DocumentGone(PathBuf::from(&listed.path))))?;
-        Ok(file)
+        let bytes =
+            std::fs::read(&file).map_err(|e| fail(CommandError::FileUnreadable(e.to_string())))?;
+        let slides = cc_office::deck_view(&bytes).map_err(fail)?;
+        // A source is opened by its id in this project: a deck of a project this one draws on names its
+        // sources, with nothing to open.
+        let (other, id) = cc_ingest::unqualify(&doc);
+        // The cited slide is the page of the deck's parsed text that holds the citation's first character.
+        let cited = at.and_then(|at| {
+            let at = at as usize;
+            cc_ingest::parsed(&store, id)
+                .ok()
+                .flatten()?
+                .pages
+                .iter()
+                .find(|p| p.start <= at && at < p.end)
+                .map(|p| p.number)
+        });
+        let mut view = deck_slides_view(other.is_none().then_some(&store), name, slides);
+        view.cited = cited.filter(|n| view.slides.iter().any(|s| s.number == *n));
+        Ok(view)
     })
     .await
+}
+
+/// The slides as the window takes them: each picture file once, a picture the window cannot show or
+/// that is past the limit named with why, and each claim's sources resolved to `store`'s documents.
+fn deck_slides_view(
+    store: Option<&ProjectStore>,
+    name: String,
+    slides: Vec<cc_office::DeckSlide>,
+) -> cc_ipc::DeckSlides {
+    let mut media: Vec<cc_ipc::DeckMediaView> = Vec::new();
+    let mut held = 0usize;
+    let slides = slides
+        .into_iter()
+        .map(|s| {
+            let pictures = s
+                .pictures
+                .into_iter()
+                .map(|p| {
+                    let shown = matches!(
+                        p.media_type.as_str(),
+                        "image/png" | "image/jpeg" | "image/gif" | "image/bmp" | "image/webp"
+                    );
+                    let known = media
+                        .iter()
+                        .position(|m| m.media_type == p.media_type && m.bytes == p.bytes);
+                    let (at, left_out) = if p.bytes.is_empty() {
+                        (
+                            None,
+                            Some("the deck does not hold it, or it is too large to show".into()),
+                        )
+                    } else if !shown {
+                        (
+                            None,
+                            Some(format!(
+                                "the app does not show this kind of picture ({})",
+                                p.media_type
+                            )),
+                        )
+                    } else if let Some(at) = known {
+                        (Some(at), None)
+                    } else if held + p.bytes.len() > DECK_PICTURES_LIMIT {
+                        (
+                            None,
+                            Some("the deck's pictures are too large to show all of them".into()),
+                        )
+                    } else {
+                        held += p.bytes.len();
+                        media.push(cc_ipc::DeckMediaView {
+                            media_type: p.media_type,
+                            bytes: p.bytes,
+                        });
+                        (Some(media.len() - 1), None)
+                    };
+                    cc_ipc::SlidePictureView {
+                        name: p.name,
+                        description: p.description,
+                        media: at.map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
+                        left_out,
+                    }
+                })
+                .collect();
+            let claims = s
+                .claims
+                .into_iter()
+                .map(|c| {
+                    let (id, state) = match c.state {
+                        cc_office::AnchorState::Standing { id } => (id, "standing"),
+                        cc_office::AnchorState::Edited { id } => (id, "edited"),
+                        cc_office::AnchorState::Gone { id } => (id, "gone"),
+                    };
+                    cc_ipc::ClaimStateView {
+                        id,
+                        state: state.into(),
+                        text: c.text,
+                        bookmark: String::new(),
+                        sources: c.evidence.iter().map(|e| source_view(store, e)).collect(),
+                    }
+                })
+                .collect();
+            cc_ipc::SlideView {
+                number: s.number,
+                hidden: s.hidden,
+                title: s.title,
+                lines: s.lines,
+                notes: s.notes,
+                pictures,
+                claims,
+            }
+        })
+        .collect();
+    cc_ipc::DeckSlides {
+        name,
+        slides,
+        media,
+        cited: None,
+    }
+}
+
+/// A span a claim stands on, as the window opens it: its document found in `store` by its path, or
+/// named with nothing to open.
+fn source_view(store: Option<&ProjectStore>, e: &cc_office::EvidenceRef) -> cc_ipc::CitationView {
+    let doc = store
+        .and_then(|s| cc_ingest::document_by_path(s, &e.doc).ok().flatten())
+        .map(|d| d.id)
+        .unwrap_or_default();
+    cc_ipc::CitationView {
+        doc,
+        start: u32::try_from(e.start).unwrap_or(u32::MAX),
+        end: u32::try_from(e.end).unwrap_or(u32::MAX),
+        snippet: String::new(),
+        title: Some(e.doc.clone()),
+        number: None,
+        found: None,
+        place: None,
+    }
 }
 
 /// The claims the app anchored in a Word file, each standing, edited or gone, with its words.
@@ -2421,26 +2591,7 @@ fn word_claims_in(store: Option<&ProjectStore>, bytes: &[u8]) -> Vec<cc_ipc::Cla
                         cc_office::AnchorState::Edited { id } => (id, "edited"),
                         cc_office::AnchorState::Gone { id } => (id, "gone"),
                     };
-                    let sources = c
-                        .evidence
-                        .iter()
-                        .map(|e| {
-                            let doc = store
-                                .and_then(|s| cc_ingest::document_by_path(s, &e.doc).ok().flatten())
-                                .map(|d| d.id)
-                                .unwrap_or_default();
-                            cc_ipc::CitationView {
-                                doc,
-                                start: u32::try_from(e.start).unwrap_or(u32::MAX),
-                                end: u32::try_from(e.end).unwrap_or(u32::MAX),
-                                snippet: String::new(),
-                                title: Some(e.doc.clone()),
-                                number: None,
-                                found: None,
-                                place: None,
-                            }
-                        })
-                        .collect();
+                    let sources = c.evidence.iter().map(|e| source_view(store, e)).collect();
                     cc_ipc::ClaimStateView {
                         id,
                         state: state.into(),

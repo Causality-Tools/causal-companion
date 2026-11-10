@@ -96,6 +96,50 @@ describe("the document's claims in its margin (S166)", () => {
     expect(await screen.findByText("Edited by you; check the source")).toBeTruthy();
   });
 
+  it("scrolls the editor to a claim's words when it is chosen, wherever they are now; an edited or untracked claim has nowhere to go (S090)", async () => {
+    const e = engine(["The opening moved to May."]);
+    const scrollTo = vi.fn();
+    render(
+      <ClaimsMargin
+        engine={e}
+        page={document.body}
+        tick={0}
+        onScrollTo={scrollTo}
+        claims={[
+          { key: "_cc_1", text: "The opening moved to May.", state: "standing", sources: [minutes] },
+          { key: "_cc_2", text: "Cover was confirmed.", state: "standing", sources: [] },
+          { key: "_cc_3", text: null, state: "gone", sources: [] },
+        ]}
+      />,
+    );
+    // The second claim's words are not in the document: it shows as edited, and is no button.
+    expect(await screen.findByText("Edited by you; check the source")).toBeTruthy();
+    const shown = screen.getAllByTitle("Show in the document");
+    expect(shown).toHaveLength(1);
+    expect(shown[0]!.textContent).toContain("The opening moved to May.");
+    fireEvent.click(shown[0]!);
+    expect(scrollTo).toHaveBeenLastCalledWith("#1");
+    // The words moved since the margin last looked: they are found again when the claim is chosen.
+    e.findMatches.mockImplementation((q: string) => [{ blockId: "#9", start: 4, length: q.length }]);
+    fireEvent.click(shown[0]!);
+    expect(scrollTo).toHaveBeenLastCalledWith("#9");
+    // A source still opens, and choosing it does not scroll.
+    fireEvent.click(screen.getByRole("button", { name: "board/minutes.md" }));
+    expect(scrollTo).toHaveBeenCalledTimes(2);
+  });
+
+  it("is not a button without an editor to scroll", () => {
+    render(
+      <ClaimsMargin
+        engine={engine(["A."])}
+        page={null}
+        tick={0}
+        claims={[{ key: "_cc_1", text: "A.", state: "standing", sources: [] }]}
+      />,
+    );
+    expect(screen.queryByTitle("Show in the document")).toBeNull();
+  });
+
   it("says when no claim is anchored, and a source not in the project cannot be opened", () => {
     const { rerender } = render(<ClaimsMargin engine={engine([])} page={null} tick={0} claims={[]} />);
     expect(screen.getByText("No claim of the app's is anchored in this document.")).toBeTruthy();

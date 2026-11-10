@@ -9,7 +9,7 @@ use quick_xml::events::Event;
 use zip::ZipArchive;
 
 use super::parts::{A, P};
-use crate::docx::package::{Types, parse_rels, rels_part_for, resolve};
+use crate::docx::package::{Rel, Types, parse_rels, rels_part_for, resolve};
 use crate::docx::read::{Mapped, attributes, citation_map, in_ns, part};
 use crate::docx::xml::text_hash;
 use crate::{AnchorState, OfficeError};
@@ -53,44 +53,61 @@ fn anchor_states(pptx: &[u8]) -> Result<Vec<AnchorState>, OfficeError> {
             })?,
             None => Vec::new(),
         };
-        let found = tagged_shapes(&xml).map_err(|_| OfficeError::Damaged {
-            part: slide.clone(),
-        })?;
-        for (rel_id, paragraphs) in found {
-            let Some(rel) = rels.iter().find(|r| r.id == rel_id) else {
-                continue;
-            };
-            let tag_part = resolve(&slide, &rel.target);
-            let Some(tags) = part(&mut zip, &tag_part)? else {
-                continue;
-            };
-            if let Some(key) =
-                shape_key(&tags).map_err(|_| OfficeError::Damaged { part: tag_part })?
-            {
-                shapes.entry(key).or_default().extend(paragraphs);
-            }
+        for (key, paragraphs) in keyed_shapes(&mut zip, &slide, &xml, &rels)? {
+            shapes.entry(key).or_default().extend(paragraphs);
         }
     }
-    Ok(mapped.into_iter().map(|m| state(m, &shapes)).collect())
+    Ok(mapped.into_iter().map(|m| state(m, &shapes).0).collect())
 }
 
-fn state(m: Mapped, shapes: &BTreeMap<String, Vec<String>>) -> AnchorState {
+/// One slide's tagged shapes: each one's key (its `CC_SHAPE` tag) and its paragraphs' text.
+pub(super) fn keyed_shapes(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+    slide: &str,
+    xml: &str,
+    rels: &[Rel],
+) -> Result<Vec<(String, Vec<String>)>, OfficeError> {
+    let found = tagged_shapes(xml).map_err(|_| OfficeError::Damaged {
+        part: slide.to_string(),
+    })?;
+    let mut out = Vec::new();
+    for (rel_id, paragraphs) in found {
+        let Some(rel) = rels.iter().find(|r| r.id == rel_id) else {
+            continue;
+        };
+        let tag_part = resolve(slide, &rel.target);
+        let Some(tags) = part(zip, &tag_part)? else {
+            continue;
+        };
+        if let Some(key) = shape_key(&tags).map_err(|_| OfficeError::Damaged { part: tag_part })? {
+            out.push((key, paragraphs));
+        }
+    }
+    Ok(out)
+}
+
+/// What became of a mapped claim among the tagged shapes, and its words when it still stands.
+pub(super) fn state(
+    m: Mapped,
+    shapes: &BTreeMap<String, Vec<String>>,
+) -> (AnchorState, Option<String>) {
     let Some(paragraphs) = shapes.get(&m.place) else {
-        return AnchorState::Gone { id: m.id };
+        return (AnchorState::Gone { id: m.id }, None);
     };
     let len = m.length.unwrap_or(0) as usize;
-    let found = paragraphs.iter().any(|p| {
+    let found = paragraphs.iter().find_map(|p| {
         let chars: Vec<char> = p.chars().collect();
-        chars.len() >= len
-            && (0..=chars.len() - len).any(|i| {
-                let window: String = chars[i..i + len].iter().collect();
-                text_hash(&window) == m.text_hash
-            })
+        if chars.len() < len {
+            return None;
+        }
+        (0..=chars.len() - len).find_map(|i| {
+            let window: String = chars[i..i + len].iter().collect();
+            (text_hash(&window) == m.text_hash).then_some(window)
+        })
     });
-    if found {
-        AnchorState::Standing { id: m.id }
-    } else {
-        AnchorState::Edited { id: m.id }
+    match found {
+        Some(text) => (AnchorState::Standing { id: m.id }, Some(text)),
+        None => (AnchorState::Edited { id: m.id }, None),
     }
 }
 

@@ -110,6 +110,23 @@ button { font: inherit; color: inherit; }
 .document-title { font-size: 14px; margin: 0; }
 .document-span { font-size: 12px; color: var(--muted); margin: 2px 0 0; }
 .document-text { flex: 1; overflow-y: auto; white-space: pre-wrap; font-size: 13px; line-height: 1.6; }
+.deck-slides { flex: 1; overflow-y: auto; list-style: none; margin: 0; padding: 8px 0 0; display: flex; flex-direction: column; gap: 12px; font-size: 13px; line-height: 1.5; }
+.deck-slide { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; background: var(--panel); }
+.deck-slide.cited { border-left: 3px solid var(--accent); }
+.deck-slide-title { font-size: 13px; margin: 0 0 6px; }
+.deck-hidden, .deck-left-out { color: var(--muted); font-weight: normal; }
+.deck-line, .deck-cited, .deck-left-out, .deck-notes p { margin: 0 0 4px; white-space: pre-wrap; }
+.deck-row { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.deck-cited mark { background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; border-radius: 2px; padding: 0 1px; }
+.deck-picture { margin: 8px 0; }
+.deck-picture img { max-width: 100%; max-height: 320px; border: 1px solid var(--line); border-radius: 4px; }
+.deck-picture figcaption { font-size: 12px; color: var(--muted); }
+.deck-notes, .deck-sources { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 6px; }
+.deck-notes h4, .deck-sources h4 { font-size: 12px; margin: 0 0 4px; color: var(--muted); }
+.deck-sources ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.deck-sources li { display: flex; flex-direction: column; gap: 2px; padding-left: 8px; border-left: 3px solid var(--accent); }
+.deck-sources .claim-edited { border-left-color: #b54708; }
+.deck-sources .claim-gone { border-left-color: var(--muted); }
 .document-text mark { background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; border-radius: 2px; padding: 0 1px; }
 
 /* The side panel's tabs and the 2D graph */
@@ -317,6 +334,8 @@ button { font: inherit; color: inherit; }
 .margin-rest { list-style: none; margin: 0; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
 .margin-rest li { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-left: 3px solid var(--accent); }
 .claim-sources { display: flex; flex-wrap: wrap; gap: 4px; }
+.claim-show { display: flex; flex-direction: column; gap: 4px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.claim-show:hover .claim-state, .claim-show:focus-visible .claim-state { text-decoration: underline; }
 .put-in { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .put-in-said { flex-basis: 100%; margin: 0; font-size: 13px; color: var(--muted); }
 .no-document { display: flex; flex-direction: column; gap: 12px; max-width: 640px; }
@@ -324,7 +343,7 @@ button { font: inherit; color: inherit; }
 .primary { background: var(--accent) !important; color: #fff !important; border-color: var(--accent) !important; font-weight: 600; }
 .quiet { border: 0 !important; background: none !important; text-align: left; color: var(--muted); }
 .pane-failed { display: flex; flex-direction: column; gap: 8px; padding: 12px; }
-.changed-outside { margin: 8px 16px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 6px; padding: 8px 12px; background: var(--panel); }
+.changed-outside, .their-text { margin: 8px 16px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 6px; padding: 8px 12px; background: var(--panel); }
 
 /* The start screen */
 .start { flex: 1; display: flex; min-height: 0; }

@@ -19,6 +19,7 @@ vi.mock("./bindings", () => ({
     deleteProject: vi.fn(),
     clearWorkingDocument: vi.fn(),
     openDocumentFile: vi.fn(),
+    deckSlides: vi.fn(),
     // The document-first window's commands (S160 to S164).
     workingDocument: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     workingFiles: vi.fn(() => Promise.resolve({ status: "ok", data: { folder: "demo-folder", files: [], backups: 0 } })),

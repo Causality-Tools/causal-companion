@@ -1,15 +1,35 @@
 import { forwardRef, useImperativeHandle } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-// eigenpal's editor cannot run in jsdom: a stand-in that saves three bytes.
-vi.mock("@docx-editor.dev/react", () => ({
-  DocxEditor: forwardRef(function Stub(_props: object, ref) {
-    useImperativeHandle(ref, () => ({ save: async () => new Uint8Array([1, 2, 3]).buffer }));
-    return <div data-testid="editor" />;
-  }),
-  useFonts: (f: unknown) => f,
-}));
+// eigenpal's editor cannot run in jsdom: a stand-in that saves three bytes, takes what it is given and lets a
+// test fire the editor's events and an edit (S090).
+const fire: Record<string, () => void> = {};
+let given: Record<string, unknown> = {};
+let edit: (() => void) | null = null;
+vi.mock("@docx-editor.dev/react", async () => {
+  const { useEffect } = await import("react");
+  return {
+    DocxEditor: forwardRef(function Stub(
+      props: { onReady?: (e: unknown) => void; onChange?: (c: { revision: number; source?: string }) => void },
+      ref,
+    ) {
+      useImperativeHandle(ref, () => ({ save: async () => new Uint8Array([1, 2, 3]).buffer }));
+      given = props as Record<string, unknown>;
+      edit = () => props.onChange?.({ revision: 2 });
+      useEffect(() => {
+        props.onReady?.({
+          on: (event: string, handler: () => void) => {
+            fire[event] = handler;
+            return () => delete fire[event];
+          },
+        });
+      }, []);
+      return <div data-testid="editor" />;
+    }),
+    useFonts: (f: unknown) => f,
+  };
+});
 vi.mock("@docx-editor.dev/fonts", () => ({ packagedFonts: () => () => Promise.resolve({}) }));
 vi.mock("../bindings", () => ({
   commands: {
@@ -20,6 +40,7 @@ vi.mock("../bindings", () => ({
     openInWord: vi.fn(),
     editorFont: vi.fn(),
     documentText: vi.fn(),
+    deckSlides: vi.fn(),
   },
 }));
 
@@ -85,6 +106,21 @@ describe("the Word editor in the side panel (S090)", () => {
     expect(await screen.findByText(/an edit falls inside Other Side's tracked change/)).toBeTruthy();
     fireEvent.click(screen.getByText("Open in Word"));
     await waitFor(() => expect(c.openInWord).toHaveBeenCalledWith("p1", "d1"));
+  });
+
+  it("names the person's own author to the editor, and says an edit refused in another party's tracked text, with Word one click away", async () => {
+    c.openInWord.mockResolvedValue({ status: "ok", data: null });
+    render(<WordEditor project="p1" doc="d1" title="answer.docx" onClose={() => {}} />);
+    await waitFor(() => expect(fire.theirTrackedText).toBeTruthy());
+    expect(given.contentLockPolicy).toEqual({ ownTrackedAuthors: ["You"] });
+    expect(screen.queryByRole("status")).toBeNull();
+    act(() => fire.theirTrackedText!());
+    const said = screen.getByRole("status", { name: "Another party's tracked change" });
+    expect(said.textContent).toContain("is not edited here");
+    fireEvent.click(within(said).getByRole("button", { name: "Open in Word" }));
+    await waitFor(() => expect(c.openInWord).toHaveBeenCalledWith("p1", "d1"));
+    act(() => edit!());
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("changes a setting through the core, in Settings, which reloads the window", async () => {

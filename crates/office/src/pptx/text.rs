@@ -10,7 +10,7 @@ use zip::ZipArchive;
 
 use super::parts::{A, P};
 use crate::OfficeError;
-use crate::docx::package::{parse_rels, rels_part_for, resolve};
+use crate::docx::package::{Rel, parse_rels, rels_part_for, resolve};
 use crate::docx::read::{attributes, in_ns, part};
 
 /// One slide's text, as a page of the deck.
@@ -29,17 +29,41 @@ pub fn deck_text(pptx: &[u8]) -> Result<Vec<SlideText>, OfficeError> {
 fn slides_text(pptx: &[u8]) -> Result<Vec<SlideText>, OfficeError> {
     let mut zip =
         ZipArchive::new(Cursor::new(pptx)).map_err(|_| OfficeError::NotAPowerPointFile)?;
-    let root = part(&mut zip, "_rels/.rels")?.ok_or(OfficeError::NotAPowerPointFile)?;
+    Ok(slides_in(&mut zip)?
+        .into_iter()
+        .map(|s| SlideText {
+            number: s.number,
+            text: slide_page(s.number, &s.slide, &s.notes),
+        })
+        .collect())
+}
+
+/// One slide as the deck holds it: its number, its part and that part's relationships, what it says
+/// and its notes.
+pub(super) struct SlideRead {
+    pub(super) number: u32,
+    pub(super) part: String,
+    pub(super) xml: String,
+    pub(super) rels: Vec<Rel>,
+    pub(super) slide: Slide,
+    pub(super) notes: Vec<String>,
+}
+
+/// The deck's slides in its own order (`p:sldIdLst`), each read with its notes.
+pub(super) fn slides_in(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+) -> Result<Vec<SlideRead>, OfficeError> {
+    let root = part(zip, "_rels/.rels")?.ok_or(OfficeError::NotAPowerPointFile)?;
     let root = parse_rels(&root).map_err(|_| OfficeError::NotAPowerPointFile)?;
     let main = root
         .iter()
         .find(|r| r.ty.ends_with("/officeDocument"))
         .map(|r| resolve("", &r.target))
         .ok_or(OfficeError::NotAPowerPointFile)?;
-    let presentation = part(&mut zip, &main)?.ok_or(OfficeError::NotAPowerPointFile)?;
+    let presentation = part(zip, &main)?.ok_or(OfficeError::NotAPowerPointFile)?;
     let damaged = |part: &str| OfficeError::Damaged { part: part.into() };
     let slide_ids = slide_ids(&presentation).map_err(|_| OfficeError::NotAPowerPointFile)?;
-    let rels = match part(&mut zip, &rels_part_for(&main))? {
+    let rels = match part(zip, &rels_part_for(&main))? {
         Some(r) => parse_rels(&r).map_err(|_| damaged(&rels_part_for(&main)))?,
         None => Vec::new(),
     };
@@ -49,34 +73,35 @@ fn slides_text(pptx: &[u8]) -> Result<Vec<SlideText>, OfficeError> {
             continue;
         };
         let slide_part = resolve(&main, &rel.target);
-        let Some(xml) = part(&mut zip, &slide_part)? else {
+        let Some(xml) = part(zip, &slide_part)? else {
             continue;
         };
         let slide = read_slide(&xml, false).map_err(|_| damaged(&slide_part))?;
-        let notes = match part(&mut zip, &rels_part_for(&slide_part))? {
-            Some(r) => {
-                let rels = parse_rels(&r).map_err(|_| damaged(&rels_part_for(&slide_part)))?;
-                match rels.iter().find(|r| r.ty.ends_with("/notesSlide")) {
-                    Some(n) => {
-                        let notes_part = resolve(&slide_part, &n.target);
-                        match part(&mut zip, &notes_part)? {
-                            Some(x) => {
-                                read_slide(&x, true)
-                                    .map_err(|_| damaged(&notes_part))?
-                                    .lines
-                            }
-                            None => Vec::new(),
-                        }
+        let slide_rels = match part(zip, &rels_part_for(&slide_part))? {
+            Some(r) => parse_rels(&r).map_err(|_| damaged(&rels_part_for(&slide_part)))?,
+            None => Vec::new(),
+        };
+        let notes = match slide_rels.iter().find(|r| r.ty.ends_with("/notesSlide")) {
+            Some(n) => {
+                let notes_part = resolve(&slide_part, &n.target);
+                match part(zip, &notes_part)? {
+                    Some(x) => {
+                        read_slide(&x, true)
+                            .map_err(|_| damaged(&notes_part))?
+                            .lines
                     }
                     None => Vec::new(),
                 }
             }
             None => Vec::new(),
         };
-        let number = u32::try_from(i + 1).unwrap_or(u32::MAX);
-        out.push(SlideText {
-            number,
-            text: slide_page(number, &slide, &notes),
+        out.push(SlideRead {
+            number: u32::try_from(i + 1).unwrap_or(u32::MAX),
+            part: slide_part,
+            xml,
+            rels: slide_rels,
+            slide,
+            notes,
         });
     }
     Ok(out)
@@ -130,10 +155,10 @@ fn slide_ids(presentation: &str) -> Result<Vec<String>, ()> {
 
 /// What a slide (or its notes page) holds.
 #[derive(Debug, Default)]
-struct Slide {
-    hidden: bool,
-    title: Option<String>,
-    lines: Vec<String>,
+pub(super) struct Slide {
+    pub(super) hidden: bool,
+    pub(super) title: Option<String>,
+    pub(super) lines: Vec<String>,
 }
 
 /// Reads a slide's shapes in order. On a notes page only the notes body is kept.

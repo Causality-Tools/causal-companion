@@ -248,6 +248,11 @@ export const commands = {
 	documentText: (project: string, doc: string) => typedError<DocumentText, Failure>(__TAURI_INVOKE("document_text", { project, doc })),
 	/**  A project's Word document for the editor, with the claims the app anchored in it (S090). */
 	wordDocument: (project: string, doc: string) => typedError<WordDocumentView_Serialize, Failure>(__TAURI_INVOKE("word_document", { project, doc })),
+	/**
+	 *  A deck's slides for the window: each slide's text, pictures, notes and sources, and the slide a
+	 *  citation opened it at (S090).
+	 */
+	deckSlides: (project: string, doc: string, at: number | null) => typedError<DeckSlides_Serialize, Failure>(__TAURI_INVOKE("deck_slides", { project, doc, at })),
 	/**  Saves the editor's bytes as a new version beside the original, its claims read again (S090). */
 	saveWordVersion: (project: string, doc: string, bytes: number[]) => typedError<SavedWordView_Serialize, Failure>(__TAURI_INVOKE("save_word_version", { project, doc, bytes })),
 	/**  A font the editor uses, from the app's own bundled files: nothing is fetched (S084, S090). */
@@ -648,6 +653,46 @@ export type CodexTree_Deserialize = {
 /**  The Codex as its side panel lists it. */
 export type CodexTree_Serialize = {
 	folders: CodexFolderView_Serialize[],
+};
+
+/**  A picture file of a deck: its media type and its bytes. */
+export type DeckMediaView = {
+	mediaType: string,
+	bytes: number[],
+};
+
+/**
+ *  A deck's slides, for showing in the window (S090): each slide's text, pictures, notes and sources.
+ *  The app does not edit a deck: PowerPoint is one click away.
+ */
+export type DeckSlides = DeckSlides_Serialize | DeckSlides_Deserialize;
+
+/**
+ *  A deck's slides, for showing in the window (S090): each slide's text, pictures, notes and sources.
+ *  The app does not edit a deck: PowerPoint is one click away.
+ */
+export type DeckSlides_Deserialize = {
+	/**  The deck's file name. */
+	name: string,
+	slides: SlideView_Deserialize[],
+	/**  The picture files the slides show, each once: a slide's picture names one by its place here. */
+	media: DeckMediaView[],
+	/**  The number of the slide that holds the cited passage, when the deck was opened from a citation. */
+	cited?: number | null,
+};
+
+/**
+ *  A deck's slides, for showing in the window (S090): each slide's text, pictures, notes and sources.
+ *  The app does not edit a deck: PowerPoint is one click away.
+ */
+export type DeckSlides_Serialize = {
+	/**  The deck's file name. */
+	name: string,
+	slides: SlideView_Serialize[],
+	/**  The picture files the slides show, each once: a slide's picture names one by its place here. */
+	media: DeckMediaView[],
+	/**  The number of the slide that holds the cited passage, when the deck was opened from a citation. */
+	cited: number | null,
 };
 
 /**  A document's parsed text, for the document view: every citation's span counts characters in it. */
@@ -1684,6 +1729,66 @@ export type SearchEnginesView_Serialize = {
 	searxng: string | null,
 	/**  Why Brave's key could not be looked for, when the keychain would not say. */
 	keyNote: string | null,
+};
+
+/**  A picture on a slide: the file in [`DeckSlides::media`] that holds it, or why it is not shown. */
+export type SlidePictureView = SlidePictureView_Serialize | SlidePictureView_Deserialize;
+
+/**  A picture on a slide: the file in [`DeckSlides::media`] that holds it, or why it is not shown. */
+export type SlidePictureView_Deserialize = {
+	/**  The file's name in the deck. */
+	name: string,
+	/**  What the deck says the picture shows, when it says. */
+	description?: string | null,
+	media?: number | null,
+	/**  Why the picture is not shown, in words, when it is not. */
+	leftOut?: string | null,
+};
+
+/**  A picture on a slide: the file in [`DeckSlides::media`] that holds it, or why it is not shown. */
+export type SlidePictureView_Serialize = {
+	/**  The file's name in the deck. */
+	name: string,
+	/**  What the deck says the picture shows, when it says. */
+	description: string | null,
+	media: number | null,
+	/**  Why the picture is not shown, in words, when it is not. */
+	leftOut: string | null,
+};
+
+/**  One slide of a deck. */
+export type SlideView = SlideView_Serialize | SlideView_Deserialize;
+
+/**  One slide of a deck. */
+export type SlideView_Deserialize = {
+	/**  The slide's number in the deck, from 1. */
+	number: number,
+	/**  Hidden from the show. */
+	hidden: boolean,
+	title?: string | null,
+	/**  Its text, a line a paragraph, in the order of its shapes; a table's rows as Markdown. */
+	lines: string[],
+	/**  Its speaker notes, a line a paragraph. */
+	notes: string[],
+	pictures: SlidePictureView_Deserialize[],
+	/**  The claims the app anchored on it, each with how it stands and its sources. */
+	claims: ClaimStateView_Deserialize[],
+};
+
+/**  One slide of a deck. */
+export type SlideView_Serialize = {
+	/**  The slide's number in the deck, from 1. */
+	number: number,
+	/**  Hidden from the show. */
+	hidden: boolean,
+	title: string | null,
+	/**  Its text, a line a paragraph, in the order of its shapes; a table's rows as Markdown. */
+	lines: string[],
+	/**  Its speaker notes, a line a paragraph. */
+	notes: string[],
+	pictures: SlidePictureView_Serialize[],
+	/**  The claims the app anchored on it, each with how it stands and its sources. */
+	claims: ClaimStateView_Serialize[],
 };
 
 /**  A project another draws on, as its Sources list shows it (S157). */

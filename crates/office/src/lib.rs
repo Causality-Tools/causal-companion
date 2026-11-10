@@ -31,8 +31,9 @@ pub use docx::{
     replace_paragraph_tracked, stated_limit, write_docx, write_docx_reporting,
 };
 pub use pptx::{
-    DeckUpdate, DeckUpdated, ShapeChange, ShapeTarget, SlideAdd, SlideText, deck_text,
-    read_deck_anchors, update_pptx, write_pptx, write_pptx_reporting,
+    DeckSlide, DeckUpdate, DeckUpdated, ShapeChange, ShapeTarget, SlideAdd, SlideClaim,
+    SlidePicture, SlideText, deck_text, deck_view, read_deck_anchors, update_pptx, write_pptx,
+    write_pptx_reporting,
 };
 
 /// A document the agent writes.

@@ -5,13 +5,18 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // eigenpal's editor cannot run in jsdom: a stand-in that saves three bytes and reports an edit on demand.
 let edit: (() => void) | null = null;
-// The editor's events a test fires: "pastedPlain" (S180).
+// The editor's events a test fires: "pastedPlain" (S180), "theirTrackedText" (S090).
 const fire: Record<string, (e: unknown) => void> = {};
+// What the editor was given, the words its document holds, and where it was scrolled to (S090).
+let given: Record<string, unknown> = {};
+let holds: string[] = [];
+const scrolled = vi.fn(() => true);
 vi.mock("@docx-editor.dev/react", async () => {
   const { useEffect } = await import("react");
   return {
@@ -23,9 +28,11 @@ vi.mock("@docx-editor.dev/react", async () => {
       save: async () => new Uint8Array([1, 2, 3]).buffer,
     }));
     edit = () => props.onChange?.({ revision: 2 });
+    given = props as Record<string, unknown>;
     useEffect(() => {
       props.onReady?.({
-        findMatches: () => [],
+        findMatches: (q: string) => (holds.includes(q) ? [{ blockId: "#7", start: 0, length: q.length }] : []),
+        scrollToBlock: scrolled,
         on: (event: string, handler: (e: unknown) => void) => {
           fire[event] = handler;
           return () => delete fire[event];
@@ -83,6 +90,7 @@ const opened = (stamp: string) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   edit = null;
+  holds = [];
   c.openWorkingDocument.mockResolvedValue(opened("s1"));
   c.workingDocumentStamp.mockResolvedValue({ status: "ok", data: "s1" });
 });
@@ -218,5 +226,48 @@ describe("a formatted paste that came in plain is said (S180)", () => {
     expect(states.at(-1)?.notice).toBe("Pasted as plain text: its formatting was too large to read.");
     act(() => edit!());
     await waitFor(() => expect(states.at(-1)?.notice).toBeNull());
+  });
+});
+
+describe("another party's tracked text is not editable (S090)", () => {
+  it("names the person's own author to the editor, and says a refused edit with Open in Word until the next edit", async () => {
+    c.openWorkingInWord.mockResolvedValue({ status: "ok", data: null });
+    render(<WorkingEditor project="p1" />);
+    await waitFor(() => expect(fire.theirTrackedText).toBeTruthy());
+    expect(given.contentLockPolicy).toEqual({ ownTrackedAuthors: ["You"] });
+    expect(screen.queryByRole("status", { name: "Another party's tracked change" })).toBeNull();
+
+    act(() => fire.theirTrackedText!(undefined));
+    const said = screen.getByRole("status", { name: "Another party's tracked change" });
+    expect(said.textContent).toContain("is not edited here");
+    expect(screen.getAllByRole("status")[0]!.textContent).toBe("Saved");
+    fireEvent.click(within(said).getByRole("button", { name: "Open in Word" }));
+    await waitFor(() => expect(c.openWorkingInWord).toHaveBeenCalledWith("p1"));
+
+    act(() => edit!());
+    expect(screen.queryByRole("status", { name: "Another party's tracked change" })).toBeNull();
+  });
+
+  it("says why when Word cannot be opened for it", async () => {
+    c.openWorkingInWord.mockResolvedValue({
+      status: "error",
+      error: { code: "desktop/no-word", problem: "app/no-word", message: "Word is not installed.", nextStep: "Install Word." },
+    });
+    render(<WorkingEditor project="p1" />);
+    await waitFor(() => expect(fire.theirTrackedText).toBeTruthy());
+    act(() => fire.theirTrackedText!(undefined));
+    fireEvent.click(screen.getByRole("button", { name: "Open in Word" }));
+    expect(await screen.findByText(/Word is not installed\./)).toBeTruthy();
+  });
+});
+
+describe("a claim in the margin scrolls the editor to it (S090)", () => {
+  it("finds the claim's words in the document and scrolls the editor to their block", async () => {
+    holds = ["The opening moved to May."];
+    render(<WorkingEditor project="p1" />);
+    const show = await screen.findByTitle("Show in the document");
+    expect(show.textContent).toContain("The opening moved to May.");
+    fireEvent.click(show);
+    expect(scrolled).toHaveBeenCalledWith("#7", { block: "center" });
   });
 });

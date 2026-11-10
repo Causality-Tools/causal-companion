@@ -181,6 +181,59 @@ pub struct SavedWordView {
     pub claims: Vec<ClaimStateView>,
 }
 
+/// A deck's slides, for showing in the window (S090): each slide's text, pictures, notes and sources.
+/// The app does not edit a deck: PowerPoint is one click away.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DeckSlides {
+    /// The deck's file name.
+    pub name: String,
+    pub slides: Vec<SlideView>,
+    /// The picture files the slides show, each once: a slide's picture names one by its place here.
+    pub media: Vec<DeckMediaView>,
+    /// The number of the slide that holds the cited passage, when the deck was opened from a citation.
+    pub cited: Option<u32>,
+}
+
+/// One slide of a deck.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SlideView {
+    /// The slide's number in the deck, from 1.
+    pub number: u32,
+    /// Hidden from the show.
+    pub hidden: bool,
+    pub title: Option<String>,
+    /// Its text, a line a paragraph, in the order of its shapes; a table's rows as Markdown.
+    pub lines: Vec<String>,
+    /// Its speaker notes, a line a paragraph.
+    pub notes: Vec<String>,
+    pub pictures: Vec<SlidePictureView>,
+    /// The claims the app anchored on it, each with how it stands and its sources.
+    pub claims: Vec<ClaimStateView>,
+}
+
+/// A picture on a slide: the file in [`DeckSlides::media`] that holds it, or why it is not shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SlidePictureView {
+    /// The file's name in the deck.
+    pub name: String,
+    /// What the deck says the picture shows, when it says.
+    pub description: Option<String>,
+    pub media: Option<u32>,
+    /// Why the picture is not shown, in words, when it is not.
+    pub left_out: Option<String>,
+}
+
+/// A picture file of a deck: its media type and its bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DeckMediaView {
+    pub media_type: String,
+    pub bytes: Vec<u8>,
+}
+
 /// A project another draws on, as its Sources list shows it (S157).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

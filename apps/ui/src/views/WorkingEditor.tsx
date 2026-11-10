@@ -7,6 +7,7 @@ import { commands, events, type AnswerInsertView, type CitationView, type ClaimS
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 import { ClaimsMargin, type Highlighter, type MarginClaim } from "./ClaimsMargin";
+import { OWN_TRACKED, THEIR_TEXT_EVENT, TheirText } from "./TheirText";
 import { bookmarkNames, insertAnswer, sectionAt, type InsertEngine, type InsertOutcome } from "./insertAnswer";
 
 /** Why a formatted paste came in as plain text, in the person's words (S180). */
@@ -79,6 +80,8 @@ type Props = {
  * noticed: with nothing unsaved it is read again and said; with unsaved edits the person chooses whose to keep,
  * the other kept as a copy. Closing the window or quitting with unsaved edits is asked about by the core, which
  * tells this view to save. Its name, its state and its outline go up to the toolbar and the project pane.
+ * Another party's tracked text is not editable: the editor refuses the edit and this view says why, with Open
+ * in Word (S090); the core's refusal of such a save stays behind it.
  */
 const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEditor({ project, dark = false, onState, onCannotOpen, onOpenCitation }, handle) {
   const ref = useRef<DocxEditorRef>(null);
@@ -97,6 +100,10 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
   const [notice, setNotice] = useState<string | null>(null);
   const pasteToCome = useRef(false);
   const stopPasted = useRef<(() => void) | null>(null);
+  // An edit the editor refused because it fell in another party's tracked text, said with Word one click away
+  // until the next edit (S090).
+  const [theirs, setTheirs] = useState(false);
+  const stopTheirs = useRef<(() => void) | null>(null);
   // Claims put in since the file was opened or saved: shown in the margin until the core reads them back.
   const [inserted, setInserted] = useState<MarginClaim[]>([]);
   // Rises with each change, so the margin finds its claims again.
@@ -141,6 +148,7 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
           }
           setDoc({ name: r.data.name, bytes: new Uint8Array(r.data.bytes), stamp: r.data.stamp, claims: r.data.claims });
           setInserted([]);
+          setTheirs(false);
           placed.current = false;
           setLoads((n) => n + 1);
           setUnsaved(false);
@@ -166,6 +174,7 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
     () => () => {
       stopSelection.current?.();
       stopPasted.current?.();
+      stopTheirs.current?.();
     },
     [],
   );
@@ -298,6 +307,16 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
       ) : null}
       {failure ? <FailureNotice failure={failure} /> : null}
       {note ? <p className="saved">{note}</p> : null}
+      {theirs && doc ? (
+        <TheirText
+          onOpenInWord={() =>
+            void commands
+              .openWorkingInWord(project)
+              .then((r) => (r.status === "error" ? setFailure(r.error) : undefined))
+              .catch((e: unknown) => setFailure(notAnswering("Word could not be opened", e)))
+          }
+        />
+      ) : null}
       <div className="word-body">
         <div
           className="word-page"
@@ -315,6 +334,7 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
               mode="edit"
               fonts={fonts}
               author="You"
+              contentLockPolicy={OWN_TRACKED}
               title={doc.name}
               menu={false}
               onSave={() => void save()}
@@ -333,11 +353,14 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
                       setNotice(`Pasted as plain text: ${pastedWhy(e.reason)}.`);
                     },
                   ) ?? null;
+                stopTheirs.current?.();
+                stopTheirs.current = engine.current.on?.(THEIR_TEXT_EVENT, () => setTheirs(true)) ?? null;
                 readOutline();
                 readSection();
               }}
               onChange={(c) => {
                 if (!c.source) setUnsaved(true);
+                if (!c.source) setTheirs(false);
                 if (pasteToCome.current) pasteToCome.current = false;
                 else if (!c.source) setNotice(null);
                 readOutline();
@@ -351,6 +374,7 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
           page={page}
           tick={tick}
           onOpenCitation={onOpenCitation}
+          onScrollTo={(blockId) => engine.current?.scrollToBlock?.(blockId, { block: "center" })}
           claims={[
             ...(doc?.claims ?? []).map((c) => ({ key: c.bookmark || c.id, text: c.text ?? null, state: c.state, sources: c.sources ?? [] })),
             ...inserted.filter((c) => !(doc?.claims ?? []).some((k) => k.bookmark === c.key)),

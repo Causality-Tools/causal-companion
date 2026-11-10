@@ -28,8 +28,8 @@ function fail(why) {
 if (!existsSync(join(fork, "package.json")))
   fail("third_party/eigenpal-base is not checked out: run `git submodule update --init third_party/eigenpal-base`");
 
-function run(args, what) {
-  const r = spawnSync(npm, args, { cwd: fork, stdio: check ? "pipe" : "inherit", encoding: "utf8" });
+function run(args, what, env = {}) {
+  const r = spawnSync(npm, args, { cwd: fork, stdio: check ? "pipe" : "inherit", encoding: "utf8", env: { ...process.env, ...env } });
   if (r.status !== 0) {
     if (check) process.stderr.write(`${r.stdout ?? ""}${r.stderr ?? ""}`);
     fail(`${what} failed in third_party/eigenpal-base`);
@@ -37,8 +37,9 @@ function run(args, what) {
 }
 run(["ci", "--ignore-scripts", "--no-audit", "--no-fund"], "npm ci");
 run(["run", "build"], "the build");
-// Our own tests of what the fork changes (its causal-tests), with Node alone.
-if (check) run(["test"], "the fork's tests");
+// Our own tests of what the fork changes (its causal-tests), with Node alone. Those that run on the app's
+// samples are told where they are, and fail when a sample is missing (S090).
+if (check) run(["test"], "the fork's tests", { CC_EDITOR_FIXTURES: join(root, "samples/docx/editor-spike") });
 
 if (check) {
   const lock = JSON.parse(readFileSync(join(root, "apps/ui/package-lock.json"), "utf8"));

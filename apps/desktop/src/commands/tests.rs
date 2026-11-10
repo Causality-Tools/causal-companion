@@ -3035,3 +3035,275 @@ async fn an_opened_project_reads_its_new_files_on_its_own_up_to_the_budget_and_t
         .unwrap_err();
     assert_eq!(gone.problem, "desktop/no-such-project");
 }
+
+// ---- S090 a cited deck opens as its slides ----
+
+/// A deck the app wrote: a title slide, then one slide whose claim stands on `source`.
+fn written_deck(source: &str) -> Vec<u8> {
+    use cc_office::{Anchor, DeckDraft, EvidenceRef, Paragraph, SlideDraft};
+    cc_office::write_pptx(
+        &DeckDraft {
+            title: "Opening update".into(),
+            slides: vec![SlideDraft {
+                title: "Where we are".into(),
+                bullets: vec![
+                    Paragraph::claim(
+                        "The opening moved to May.",
+                        Anchor {
+                            id: "c1".into(),
+                            evidence: vec![EvidenceRef {
+                                doc: source.into(),
+                                start: 12,
+                                end: 48,
+                                snippet_hash: "ab".into(),
+                            }],
+                        },
+                    ),
+                    Paragraph::plain("The cases are on order."),
+                ],
+                notes: Some("Say who decided.".into()),
+            }],
+            run: None,
+            harness: None,
+        },
+        None,
+    )
+    .expect("writes")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_decks_slides_are_handed_to_the_window_with_their_notes_and_sources_to_open() {
+    let (t, core) = core("cmd-deck");
+    let folder = demo_in(&t, "reply");
+    std::fs::write(
+        Path::new(&folder).join("update.pptx"),
+        written_deck("01-exhibition-plan.md"),
+    )
+    .expect("deck");
+    let p = new_project(&core, "Reply".into(), folder)
+        .await
+        .expect("made");
+    core.call({
+        let id = p.id.clone();
+        move |app, _| {
+            let entry = entry_of(app, &id)?;
+            app.map(&entry, |_| {}).map_err(fail)?;
+            Ok(())
+        }
+    })
+    .await
+    .expect("mapped");
+
+    let deck = deck_slides(&core, p.id.clone(), cc_ingest::doc_id("update.pptx"), None)
+        .await
+        .expect("slides");
+    assert_eq!(deck.cited, None, "not opened from a citation");
+    assert_eq!(deck.name, "update.pptx");
+    assert!(deck.media.is_empty());
+    let titles: Vec<_> = deck
+        .slides
+        .iter()
+        .map(|s| (s.number, s.title.as_deref()))
+        .collect();
+    assert_eq!(
+        titles,
+        [(1, Some("Opening update")), (2, Some("Where we are"))]
+    );
+    let slide = &deck.slides[1];
+    assert_eq!(
+        slide.lines,
+        ["The opening moved to May.", "The cases are on order."]
+    );
+    assert_eq!(
+        slide.notes,
+        [
+            "Say who decided.",
+            "Sources:",
+            "The opening moved to May. (01-exhibition-plan.md, characters 12 to 48)"
+        ]
+    );
+    // The claim stands, with its words, and its source is the project's document, to open at its span.
+    assert_eq!(
+        slide.claims,
+        [cc_ipc::ClaimStateView {
+            id: "c1".into(),
+            state: "standing".into(),
+            text: Some("The opening moved to May.".into()),
+            bookmark: String::new(),
+            sources: vec![cc_ipc::CitationView {
+                doc: cc_ingest::doc_id("01-exhibition-plan.md"),
+                start: 12,
+                end: 48,
+                snippet: String::new(),
+                title: Some("01-exhibition-plan.md".into()),
+                number: None,
+                found: None,
+                place: None,
+            }],
+        }]
+    );
+
+    // Opened from a citation: the slide that holds the cited passage is named, wherever the span starts.
+    let text = document_text(&core, p.id.clone(), cc_ingest::doc_id("update.pptx"))
+        .await
+        .expect("text");
+    let chars: Vec<char> = text.text.chars().collect();
+    let cases: String = "The cases are on order.".into();
+    let at = (0..chars.len())
+        .find(|i| chars[*i..].iter().collect::<String>().starts_with(&cases))
+        .expect("the second slide's words");
+    for (start, slide) in [(0, 1), (at, 2), (chars.len() - 1, 2)] {
+        let cited = deck_slides(
+            &core,
+            p.id.clone(),
+            cc_ingest::doc_id("update.pptx"),
+            Some(u32::try_from(start).expect("short")),
+        )
+        .await
+        .expect("slides")
+        .cited;
+        assert_eq!(cited, Some(slide), "character {start}");
+    }
+    let past = deck_slides(
+        &core,
+        p.id.clone(),
+        cc_ingest::doc_id("update.pptx"),
+        Some(u32::MAX),
+    )
+    .await
+    .expect("slides");
+    assert_eq!(
+        past.cited, None,
+        "a span past the deck's text is on no slide"
+    );
+
+    let not_a_deck = deck_slides(
+        &core,
+        p.id.clone(),
+        cc_ingest::doc_id("01-exhibition-plan.md"),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(not_a_deck.problem, "desktop/not-a-deck");
+    assert_eq!(
+        not_a_deck.message,
+        "01-exhibition-plan.md is not a PowerPoint deck, so it has no slides to show."
+    );
+    let gone = deck_slides(&core, p.id, "doc_nope".into(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        gone.message,
+        "That document is not in this project any more."
+    );
+}
+
+#[test]
+fn a_decks_pictures_go_to_the_window_once_each_and_one_it_cannot_show_says_why() {
+    let picture = |name: &str, media_type: &str, bytes: Vec<u8>| cc_office::SlidePicture {
+        name: name.into(),
+        media_type: media_type.into(),
+        description: Some(format!("What {name} shows")),
+        bytes,
+    };
+    let slide = |number: u32, pictures: Vec<cc_office::SlidePicture>| cc_office::DeckSlide {
+        number,
+        hidden: number == 2,
+        title: None,
+        lines: vec![],
+        notes: vec![],
+        pictures,
+        claims: vec![cc_office::SlideClaim {
+            state: cc_office::AnchorState::Edited { id: "c9".into() },
+            text: None,
+            evidence: vec![cc_office::EvidenceRef {
+                doc: "elsewhere.md".into(),
+                start: 1,
+                end: 2,
+                snippet_hash: "ab".into(),
+            }],
+        }],
+    };
+    let large = |fill: u8| vec![fill; DECK_PICTURES_LIMIT / 2 + 1];
+    let view = deck_slides_view(
+        None,
+        "deck.pptx".into(),
+        vec![
+            slide(
+                1,
+                vec![
+                    picture("logo.png", "image/png", vec![1, 2, 3]),
+                    picture("chart.emf", "image/x-emf", vec![4, 5]),
+                    picture("lost.jpeg", "image/jpeg", vec![]),
+                ],
+            ),
+            slide(
+                2,
+                vec![
+                    picture("logo.png", "image/png", vec![1, 2, 3]),
+                    picture("photo.jpeg", "image/jpeg", large(7)),
+                    picture("scan.jpeg", "image/jpeg", large(8)),
+                ],
+            ),
+        ],
+    );
+    let media: Vec<(&str, usize)> = view
+        .media
+        .iter()
+        .map(|m| (m.media_type.as_str(), m.bytes.len()))
+        .collect();
+    assert_eq!(
+        media,
+        [
+            ("image/png", 3),
+            ("image/jpeg", DECK_PICTURES_LIMIT / 2 + 1)
+        ],
+        "the logo once, and no more than the limit"
+    );
+    let shown = |s: usize| -> Vec<(&str, Option<u32>, Option<&str>)> {
+        view.slides[s]
+            .pictures
+            .iter()
+            .map(|p| (p.name.as_str(), p.media, p.left_out.as_deref()))
+            .collect()
+    };
+    assert_eq!(
+        shown(0),
+        [
+            ("logo.png", Some(0), None),
+            (
+                "chart.emf",
+                None,
+                Some("the app does not show this kind of picture (image/x-emf)")
+            ),
+            (
+                "lost.jpeg",
+                None,
+                Some("the deck does not hold it, or it is too large to show")
+            ),
+        ]
+    );
+    assert_eq!(
+        shown(1),
+        [
+            ("logo.png", Some(0), None),
+            ("photo.jpeg", Some(1), None),
+            (
+                "scan.jpeg",
+                None,
+                Some("the deck's pictures are too large to show all of them")
+            ),
+        ]
+    );
+    assert_eq!(
+        view.slides[0].pictures[0].description.as_deref(),
+        Some("What logo.png shows")
+    );
+    assert!(view.slides[1].hidden && !view.slides[0].hidden);
+    // With no project to find it in, a source is named and has nothing to open.
+    let claim = &view.slides[0].claims[0];
+    assert_eq!((claim.id.as_str(), claim.state.as_str()), ("c9", "edited"));
+    assert_eq!(claim.sources[0].doc, "");
+    assert_eq!(claim.sources[0].title.as_deref(), Some("elsewhere.md"));
+}

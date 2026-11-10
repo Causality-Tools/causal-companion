@@ -60,6 +60,7 @@ vi.mock("./bindings", () => ({
     openWorkingInWord: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     askUnsaved: vi.fn(),
     openDocumentFile: vi.fn(),
+    deckSlides: vi.fn(),
     setUnsaved: vi.fn(() => Promise.resolve(null)),
     lessons: vi.fn(() => Promise.resolve({ status: "ok", data: { note: "", projects: [] } })),
     reviewLesson: vi.fn(),

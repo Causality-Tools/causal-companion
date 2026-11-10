@@ -28,7 +28,7 @@ const CARD = 64;
  * source" or no longer tracked, with its sources, which open over the Companion pane. Each claim's text
  * carries a highlight the editor paints, and moves with its text; a claim whose text the person changes
  * stops matching at once, and shows as edited before the save. Claims not painted on screen are listed
- * below the others.
+ * below the others. A claim whose words are in the document scrolls the editor to them when chosen (S090).
  */
 export function ClaimsMargin({
   engine,
@@ -36,6 +36,7 @@ export function ClaimsMargin({
   tick,
   page,
   onOpenCitation,
+  onScrollTo,
 }: {
   engine: Highlighter | null;
   claims: MarginClaim[];
@@ -44,6 +45,8 @@ export function ClaimsMargin({
   /** The element the pages are drawn in, whose painted marks place the cards. */
   page: HTMLElement | null;
   onOpenCitation?: (c: CitationView) => void;
+  /** Scrolls the editor to a block of the document, where a chosen claim's words are. */
+  onScrollTo?: (blockId: string) => void;
 }) {
   const margin = useRef<HTMLElement>(null);
   const [edited, setEdited] = useState<Set<number>>(new Set());
@@ -122,11 +125,30 @@ export function ClaimsMargin({
     at.set(i, y);
     floor = y + CARD;
   }
+  // Where a claim's words are now, found again when it is chosen: the document may have changed since.
+  const show = (c: MarginClaim) => {
+    if (!engine || !c.text || typeof engine.findMatches !== "function") return;
+    const found = engine.findMatches(c.text, { matchCase: true })[0];
+    if (found) onScrollTo?.(found.blockId);
+  };
   // Beside its text a card needs only the claim's state and sources; listed below, its words too.
-  const card = (c: MarginClaim, i: number, beside: boolean) => (
+  const words = (c: MarginClaim, i: number, beside: boolean) => (
     <>
       <span className="claim-state">{claimWords(stateOf(i))}</span>
       {c.text && !beside ? <span className="claim-text">{c.text}</span> : null}
+    </>
+  );
+  // A claim whose words the document holds is a button that scrolls to them; an edited or untracked one has
+  // nowhere to go.
+  const card = (c: MarginClaim, i: number, beside: boolean) => (
+    <>
+      {onScrollTo && c.text && c.state !== "gone" && !edited.has(i) ? (
+        <button type="button" className="claim-show" title="Show in the document" onClick={() => show(c)}>
+          {words(c, i, beside)}
+        </button>
+      ) : (
+        words(c, i, beside)
+      )}
       {c.sources.length > 0 ? (
         <span className="claim-sources">
           {c.sources.map((s, j) => (

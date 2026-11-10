@@ -1286,6 +1286,19 @@ async fn word_document(
     commands::word_document(&core, project, doc).await
 }
 
+/// A deck's slides for the window: each slide's text, pictures, notes and sources, and the slide a
+/// citation opened it at (S090).
+#[tauri::command]
+#[specta::specta]
+async fn deck_slides(
+    project: String,
+    doc: String,
+    at: Option<u32>,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::DeckSlides, Failure> {
+    commands::deck_slides(&core, project, doc, at).await
+}
+
 /// Saves the editor's bytes as a new version beside the original, its claims read again (S090).
 #[tauri::command]
 #[specta::specta]
@@ -1662,6 +1675,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             codex_page,
             document_text,
             word_document,
+            deck_slides,
             save_word_version,
             editor_font,
             open_in_word,

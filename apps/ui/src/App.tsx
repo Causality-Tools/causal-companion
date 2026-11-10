@@ -431,7 +431,12 @@ export function App() {
                     </button>
                   </div>
                   {openFailure ? <FailureNotice failure={openFailure} /> : null}
-                  <ProjectDocument project={current.id} citation={over.citation} onClose={() => setOver(null)} />
+                  <ProjectDocument
+                    project={current.id}
+                    citation={over.citation}
+                    onClose={() => setOver(null)}
+                    onOpenCitation={(c) => setOver({ citation: c, file: false })}
+                  />
                 </div>
               ) : null}
               <div className="companion-chat" hidden={over !== null}>

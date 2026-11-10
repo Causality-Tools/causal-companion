@@ -7,6 +7,7 @@ import { commands, type ClaimStateView, type Failure } from "../bindings";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 import { claimWords } from "./claimWords";
+import { OWN_TRACKED, THEIR_TEXT_EVENT, TheirText } from "./TheirText";
 
 export { claimWords } from "./claimWords";
 /**
@@ -25,7 +26,8 @@ export type WordEditorProps = { project: string; doc: string; title: string; onC
 /**
  * A Word document in eigenpal's open-core editor, beside the claims the app anchored in it (S090, ADR 0079).
  * Saving hands the bytes to the core, which writes a new version beside the original and reads its claims
- * again; a save whose edit falls in another party's tracked change is refused, with Word one click away.
+ * again. Another party's tracked text is not editable: the editor refuses the edit and this view says why, with
+ * Word one click away; the core's refusal of a save that changed it stays behind that.
  */
 export default function WordEditor({ project, doc, title, onClose }: WordEditorProps) {
   const ref = useRef<DocxEditorRef>(null);
@@ -34,6 +36,10 @@ export default function WordEditor({ project, doc, title, onClose }: WordEditorP
   const [claims, setClaims] = useState<ClaimStateView[]>([]);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
+  // An edit the editor refused because it fell in another party's tracked text, said until the next edit.
+  const [theirs, setTheirs] = useState(false);
+  const stopTheirs = useRef<(() => void) | null>(null);
+  useEffect(() => () => stopTheirs.current?.(), []);
 
   useEffect(() => {
     let live = true;
@@ -88,12 +94,30 @@ export default function WordEditor({ project, doc, title, onClose }: WordEditorP
       </header>
       {failure ? <FailureNotice failure={failure} /> : null}
       {saved ? <p className="saved">{`Saved as ${saved}`}</p> : null}
+      {theirs ? <TheirText onOpenInWord={() => void openInWord()} /> : null}
       <div className="word-body">
         <div className="word-page">
           {bytes === null ? (
             <p className="empty">Opening the document…</p>
           ) : (
-            <DocxEditor ref={ref} document={bytes} mode="edit" fonts={fonts} author="You" />
+            <DocxEditor
+              ref={ref}
+              document={bytes}
+              mode="edit"
+              fonts={fonts}
+              author="You"
+              contentLockPolicy={OWN_TRACKED}
+              onReady={(ed) => {
+                stopTheirs.current?.();
+                stopTheirs.current =
+                  (ed as unknown as { on?: (event: string, handler: () => void) => () => void }).on?.(THEIR_TEXT_EVENT, () =>
+                    setTheirs(true),
+                  ) ?? null;
+              }}
+              onChange={(c) => {
+                if (!c.source) setTheirs(false);
+              }}
+            />
           )}
         </div>
         <aside className="word-claims" aria-label="Claims">
