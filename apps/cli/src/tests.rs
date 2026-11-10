@@ -3797,6 +3797,14 @@ fn system_one_says_a_gate_held_to_shadow_sets_nothing_aside() {
     };
     let t = TempDir::new("system-one-held");
     let kc = MockKeychain::new();
+    // The keys as the command unlocks them from this keychain, for opening the app beside it.
+    let keys = |state| {
+        let unlocked = cc_keychain::unlock(&kc, None, state).expect("keys");
+        cc_app::Keys::new(
+            *unlocked.data_key.as_bytes(),
+            *unlocked.person_salt.as_bytes(),
+        )
+    };
     let folder = t.0.join("folder");
     std::fs::create_dir_all(&folder).expect("folder");
     let notes: Vec<String> = (0..41)
@@ -3816,7 +3824,8 @@ fn system_one_says_a_gate_held_to_shadow_sets_nothing_aside() {
     // The gate's answers as a map kept them, and the person's labels, which draw its line above
     // the listing.
     {
-        let app = App::open(&t.0, &kc, IfMissing::Create, HOLDER).expect("open");
+        let app =
+            App::open(&t.0, &keys(DataDirState::Empty), IfMissing::Create, HOLDER).expect("open");
         app.new_project("Demo", &folder).expect("made");
         let entry = app.projects().expect("projects").remove(0);
         app.map(&entry, |_| {}).expect("mapped");
@@ -3870,7 +3879,13 @@ fn system_one_says_a_gate_held_to_shadow_sets_nothing_aside() {
 
     // Held to shadow only: the line is as the labels drew it, and nothing is said to be set aside.
     {
-        let app = App::open(&t.0, &kc, IfMissing::Create, HOLDER).expect("open");
+        let app = App::open(
+            &t.0,
+            &keys(DataDirState::HasData),
+            IfMissing::Create,
+            HOLDER,
+        )
+        .expect("open");
         app.set_harness_setting("chunk_gate", "shadow")
             .expect("set");
     }
@@ -3904,7 +3919,13 @@ fn system_one_says_a_gate_held_to_shadow_sets_nothing_aside() {
 
     // A project that holds the gate for itself is told the same, the person's own acting again.
     {
-        let app = App::open(&t.0, &kc, IfMissing::Create, HOLDER).expect("open");
+        let app = App::open(
+            &t.0,
+            &keys(DataDirState::HasData),
+            IfMissing::Create,
+            HOLDER,
+        )
+        .expect("open");
         app.set_harness_setting("chunk_gate", "until_calibrated")
             .expect("set");
         let entry = app.projects().expect("projects").remove(0);
