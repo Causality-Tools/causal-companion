@@ -230,6 +230,8 @@ pub struct ExtractionRan {
     pub lost: Option<Entry>,
     /// The same events across documents, joined after extraction.
     pub joining: Joining,
+    /// What the map gave the person-wide graph, and what was joined across Shared projects (S048).
+    pub person_wide: crate::PersonWideFed,
     /// Each document's summary, written as it was extracted (S125).
     pub summaries: SummaryReport,
     /// The System One gate on each chunk (S127).
@@ -1198,6 +1200,19 @@ impl App {
             self.join_events(&store, &project.id, routes, &count)
                 .await?
         };
+        // What the map now holds replaces what the project gave the person-wide graph (S048); System
+        // One is asked about the same things across projects unless the map ended early.
+        let person_wide = self
+            .feed_after_map(
+                project,
+                &store,
+                routes,
+                match &joining {
+                    Joining::Skipped(why) if stopped => Some(why.as_str()),
+                    _ => None,
+                },
+            )
+            .await;
         let codex = Codex::new(&store)
             .map_err(codex_error)?
             .at(crate::utc_now_iso());
@@ -1249,6 +1264,7 @@ impl App {
             stopped,
             lost,
             joining,
+            person_wide,
             summaries: summarised,
             gate,
             folders,
@@ -2231,7 +2247,7 @@ pub(crate) fn codex_error(e: cc_codex::CodexError) -> AppError {
     AppError::Work(e.entry())
 }
 
-fn graph_error(e: cc_graph::GraphError) -> AppError {
+pub(crate) fn graph_error(e: cc_graph::GraphError) -> AppError {
     AppError::Work(e.entry())
 }
 

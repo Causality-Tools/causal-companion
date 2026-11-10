@@ -6390,3 +6390,131 @@ fn ask_research_prints_its_page_when_the_run_gives_no_answer() {
     }
     assert_eq!(research_pages(&t, &kc).len(), 1);
 }
+
+/// S048: the person-wide graph is shown with what each Shared project gives it, what was joined and
+/// what waits for the person, who joins or parts a pair by its keys.
+#[test]
+fn the_person_wide_graph_is_shown_and_the_person_decides_a_pair_left_for_them() {
+    use cc_graph::{PERSON_WIDE_LINE, PersonWide};
+    let t = TempDir::new("person-graph");
+    let kc = MockKeychain::new();
+    {
+        let keys = cc_keychain::unlock(&kc, DataDirState::Empty).expect("keys");
+        let person = PersonStore::open(
+            &DataDir::new(&t.0),
+            &Key::from_bytes(*keys.data_key.as_bytes()),
+            keys.person_salt.as_bytes(),
+        )
+        .expect("person");
+        let r = harness(&["person-graph"], &kc, Some(&t));
+        assert_eq!(r.code, EXIT_OK, "{}", r.err);
+        assert_eq!(
+            r.out,
+            "Your person-wide graph is empty: a Shared project joins it when it is next mapped.\n"
+        );
+        let pw = PersonWide::open(&person).expect("person-wide");
+        for (project, called) in [("One", "Helen Okafor"), ("Two", "Dr Helen Okafor")] {
+            let p = person.create_project(project).expect("project");
+            let store = person.open_project(&p.id, APP).expect("open");
+            let graph = Graph::new(&store).expect("graph");
+            graph
+                .add_node(NewNode::new("PERSON", called))
+                .expect("node");
+            pw.replace(&p.id, &graph.contribution().expect("read"))
+                .expect("fed");
+        }
+        // System One was not sure of the pair, so it waits for the person.
+        let (pairs, _) = pw.pairs(10).expect("pairs");
+        assert_eq!(pairs.len(), 1);
+        pw.decide(&pairs[0], 0.55, "System One", PERSON_WIDE_LINE)
+            .expect("kept");
+    }
+
+    let r = harness(&["person-graph"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let lines: Vec<&str> = r.out.lines().collect();
+    assert_eq!(lines.len(), 3, "{}", r.out);
+    for project in ["One", "Two"] {
+        let line =
+            format!("{project} gives your person-wide graph 1 thing and 0 links, with 0 quotes.");
+        assert!(lines[..2].contains(&line.as_str()), "{}", r.out);
+    }
+    assert!(
+        lines[2].contains(" may be the same: System One gave it a probability of 0.55; ")
+            && lines[2].contains("Helen Okafor (person, in One)")
+            && lines[2].contains("Dr Helen Okafor (person, in Two)")
+            && lines[2].contains(" To decide: harness person-graph same \"")
+            && lines[2].ends_with(", or different with the same four."),
+        "{}",
+        lines[2]
+    );
+    let r = harness(&["--json", "person-graph"], &kc, Some(&t));
+    let unsure = json_lines(&r.out)
+        .into_iter()
+        .find(|l| l["kind"] == "person_wide_unsure")
+        .expect("unsure");
+    assert_eq!(unsure["probability"], 550);
+    let pair: Vec<String> = ["project_a", "thing_a", "project_b", "thing_b"]
+        .iter()
+        .map(|k| unsure[*k].as_str().expect("text").to_string())
+        .collect();
+    let pair: Vec<&str> = pair.iter().map(String::as_str).collect();
+
+    // A mistyped key decides nothing.
+    let r = harness(
+        &[
+            "person-graph",
+            "different",
+            "One",
+            "PERSON:nobody",
+            "Two",
+            "PERSON:dr helen okafor",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.err.contains(
+            "Nothing with the key PERSON:nobody is in your person-wide graph from that project."
+        ),
+        "{}",
+        r.err
+    );
+
+    // Parted: the pair leaves the list.
+    let r = harness(
+        &[&["person-graph", "different"], &pair[..]].concat(),
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        "They are kept apart, and will not be put forward as the same again.\n"
+    );
+    let r = harness(&["person-graph"], &kc, Some(&t));
+    assert_eq!(r.out.lines().count(), 2, "{}", r.out);
+
+    // Joined by the person after all, and shown with its reason and how to part them.
+    let r = harness(
+        &[&["person-graph", "same"], &pair[..]].concat(),
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(
+        r.out
+            .starts_with("Joined across your projects: joined by you: \""),
+        "{}",
+        r.out
+    );
+    let r = harness(&["person-graph"], &kc, Some(&t));
+    let last = r.out.lines().last().expect("a line");
+    assert!(
+        last.contains(" is the same as ")
+            && last.contains(": joined by you: ")
+            && last.contains(". To part them: harness person-graph different \""),
+        "{last}"
+    );
+}

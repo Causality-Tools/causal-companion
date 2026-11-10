@@ -7,12 +7,16 @@
 //! - Every edge has a [`Reason`], which cannot be built empty; the table refuses an empty one too. A
 //!   non-deterministic edge cites evidence: a verbatim span of a document, content-addressed.
 //! - The graph is read only through typed walks, each in one read transaction (one snapshot).
+//! - The person-wide graph (`person_wide`, S048) is the one part kept in the person's file: what each
+//!   Shared project's graph holds, copied with the project it came from, and the same-as links across
+//!   projects.
 //!
 //! Specified on the Causal Companion wiki: Product/Knowledge/Causal-Graph.md, Product/Code-Layout.md.
 
 mod events;
 mod identity;
 mod ontology;
+mod person_wide;
 mod shape;
 mod work;
 
@@ -22,6 +26,11 @@ pub use events::{
 };
 pub use identity::{IdentityReport, SameAs, Unsure, is_web_address};
 pub use ontology::{BASE_EDGES, BASE_TYPES, Ontology, OverlayError};
+pub use person_wide::{
+    Contribution, PERSON_WIDE_LINE, PERSON_WIDE_MIGRATIONS, PERSON_WIDE_PAIR_CAP,
+    PERSON_WIDE_QUESTION, PersonWide, PwCounts, PwDecided, PwEdge, PwNode, PwPair, PwRef, PwReport,
+    PwSameAs, PwUnsure,
+};
 pub use shape::GraphShape;
 pub use work::{
     Changed, WALK_CAP, WORK_MIGRATIONS, WhyChanged, WorkEdge, WorkGraph, WorkId, WorkKind,
@@ -143,6 +152,8 @@ pub enum GraphError {
     SameAsAcrossKinds(String, String),
     #[error("a same-as link was undone before: {0}")]
     IdentityUndone(String),
+    #[error("two things of one project were joined across projects")]
+    NotAcrossProjects,
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -210,6 +221,11 @@ impl Catalogued for GraphError {
                 "graph/identity-undone",
                 format!("These two were said to be the same, but that was undone before ({why})."),
                 "The link was not saved again. Join them yourself if they are the same after all.",
+            ),
+            GraphError::NotAcrossProjects => Entry::new(
+                "graph/not-across-projects",
+                "These two are in the same project, so they were not joined across projects.",
+                "Two things in one project are joined in that project's own map.",
             ),
             GraphError::Store(e) => e.entry(),
         }

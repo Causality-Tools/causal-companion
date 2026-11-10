@@ -2178,7 +2178,14 @@ async fn a_shared_project_is_read_as_confidential_and_a_private_one_only_by_trus
         "{words}"
     );
     assert!(words.contains("stay in its own file and go when it is deleted"));
-    assert!(words.ends_with("nothing it learns will leave it."));
+    assert!(words.ends_with(
+        "nothing it learns will leave it. What it gave your person-wide graph will be taken out."
+    ));
+    assert!(
+        crate::Sharing::Shared
+            .change_words("Kept apart")
+            .ends_with("will join your person-wide graph.")
+    );
     assert_eq!(
         app.set_sharing("no-such-project", crate::Sharing::Private)
             .expect_err("no such project")
@@ -4691,6 +4698,7 @@ mod dialog;
 mod harness_page;
 mod improve;
 mod lessons;
+mod person_wide;
 mod quarantine;
 mod read_page;
 mod research;

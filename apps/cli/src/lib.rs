@@ -346,6 +346,40 @@ enum Action {
         #[command(subcommand)]
         action: SystemOneAction,
     },
+    /// The person-wide graph (S048): what each Shared project gives it, the people and organisations
+    /// joined across projects and why, and the pairs left for you to decide.
+    #[command(name = "person-graph")]
+    PersonGraph {
+        #[command(subcommand)]
+        action: Option<PersonGraphAction>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PersonGraphAction {
+    /// Say two things in two Shared projects are the same: they are joined, whatever System One said.
+    Same {
+        /// The first thing's project, by name or id.
+        project_a: String,
+        /// Its key in that project, from `harness person-graph`, such as "PERSON:helen okafor".
+        thing_a: String,
+        /// The second thing's project, by name or id.
+        project_b: String,
+        /// Its key in that project.
+        thing_b: String,
+    },
+    /// Say two things in two Shared projects are not the same: a join is undone, a listed pair is
+    /// rejected, and the pair is never put forward again.
+    Different {
+        /// The first thing's project, by name or id.
+        project_a: String,
+        /// Its key in that project, from `harness person-graph`, such as "PERSON:helen okafor".
+        thing_a: String,
+        /// The second thing's project, by name or id.
+        project_b: String,
+        /// Its key in that project.
+        thing_b: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1613,6 +1647,44 @@ enum Line {
     Gate {
         words: String,
     },
+    /// The same people and organisations across Shared projects, after a map (S048): said when any
+    /// were judged or wait.
+    PersonWide {
+        words: String,
+    },
+    /// What one Shared project gives the person-wide graph (S048).
+    PersonWideFeed {
+        project: String,
+        things: usize,
+        links: usize,
+        quotes: usize,
+    },
+    /// No project feeds the person-wide graph yet.
+    PersonWideEmpty,
+    /// Two things in two projects joined as the same, each with its project and its key there.
+    PersonWideJoined {
+        a: String,
+        project_a: String,
+        thing_a: String,
+        b: String,
+        project_b: String,
+        thing_b: String,
+        reason: String,
+    },
+    /// Two things that may be the same, left for the person; the probability in thousandths.
+    PersonWideUnsure {
+        words: String,
+        project_a: String,
+        thing_a: String,
+        project_b: String,
+        thing_b: String,
+        probability: u16,
+    },
+    /// What the person decided of a pair: joined, or kept apart.
+    PersonWideDecided {
+        same: bool,
+        words: String,
+    },
     /// The System One gate's calibration on the person's labels (S021).
     SystemOne {
         model: String,
@@ -2809,9 +2881,47 @@ impl Line {
                 Some(a) => format!("{turn}. (after {a}) {question}"),
                 None => format!("{turn}. {question}"),
             },
-            Line::Summaries { words } | Line::Gate { words } | Line::SystemOne { words, .. } => {
-                words.clone()
+            Line::Summaries { words }
+            | Line::Gate { words }
+            | Line::PersonWide { words }
+            | Line::PersonWideDecided { words, .. }
+            | Line::SystemOne { words, .. } => words.clone(),
+            Line::PersonWideFeed {
+                project,
+                things,
+                links,
+                quotes,
+            } => format!(
+                "{project} gives your person-wide graph {} and {}, with {}.",
+                plural(*things, "thing", "things"),
+                plural(*links, "link", "links"),
+                plural(*quotes, "quote", "quotes")
+            ),
+            Line::PersonWideEmpty => {
+                "Your person-wide graph is empty: a Shared project joins it when it is next mapped."
+                    .to_string()
             }
+            Line::PersonWideJoined {
+                a,
+                project_a,
+                thing_a,
+                b,
+                project_b,
+                thing_b,
+                reason,
+            } => format!(
+                "{a} is the same as {b}: {reason}. To part them: harness person-graph different \"{project_a}\" \"{thing_a}\" \"{project_b}\" \"{thing_b}\""
+            ),
+            Line::PersonWideUnsure {
+                words,
+                project_a,
+                thing_a,
+                project_b,
+                thing_b,
+                ..
+            } => format!(
+                "{words} To decide: harness person-graph same \"{project_a}\" \"{thing_a}\" \"{project_b}\" \"{thing_b}\", or different with the same four."
+            ),
             Line::SystemOneNotRun { project } => format!(
                 "The System One gate has not read {project}'s passages yet: map it with a System One model first."
             ),
@@ -4835,6 +4945,7 @@ fn perform(
                         source_pages,
                         extraction_pages,
                         joining,
+                        person_wide,
                         lost,
                         stopped,
                         summaries,
@@ -4925,6 +5036,9 @@ fn perform(
                     say(Line::Gate {
                         words: gate.words(),
                     });
+                    if let Some(words) = person_wide.note() {
+                        say(Line::PersonWide { words });
+                    }
                 }
             }
             said_cache(&app, say);
@@ -4973,6 +5087,76 @@ fn perform(
                     label: words,
                 });
                 say_gate(&p, g, say);
+            }
+        },
+        Action::PersonGraph { action } => match action {
+            None => {
+                let state = app.person_wide()?;
+                if state.feeds.is_empty() {
+                    say(Line::PersonWideEmpty);
+                }
+                for f in state.feeds {
+                    say(Line::PersonWideFeed {
+                        project: f.project_name,
+                        things: f.counts.nodes,
+                        links: f.counts.edges,
+                        quotes: f.counts.evidence,
+                    });
+                }
+                for j in state.joined {
+                    say(Line::PersonWideJoined {
+                        a: j.a.words(),
+                        b: j.b.words(),
+                        project_a: j.a.project_name,
+                        thing_a: j.a.id,
+                        project_b: j.b.project_name,
+                        thing_b: j.b.id,
+                        reason: j.reason,
+                    });
+                }
+                for u in state.unsure {
+                    say(Line::PersonWideUnsure {
+                        words: u.words(),
+                        probability: (u.probability * 1000.0).round() as u16,
+                        project_a: u.a.project_name,
+                        thing_a: u.a.id,
+                        project_b: u.b.project_name,
+                        thing_b: u.b.id,
+                    });
+                }
+            }
+            Some(PersonGraphAction::Same {
+                project_a,
+                thing_a,
+                project_b,
+                thing_b,
+            }) => {
+                let (pa, pb) = (find(&app, project_a)?, find(&app, project_b)?);
+                let reason =
+                    app.confirm_same((&pa.id, thing_a.trim()), (&pb.id, thing_b.trim()))?;
+                say(Line::PersonWideDecided {
+                    same: true,
+                    words: format!("Joined across your projects: {reason}."),
+                });
+            }
+            Some(PersonGraphAction::Different {
+                project_a,
+                thing_a,
+                project_b,
+                thing_b,
+            }) => {
+                let (pa, pb) = (find(&app, project_a)?, find(&app, project_b)?);
+                let ended = app.undo_same((&pa.id, thing_a.trim()), (&pb.id, thing_b.trim()))?;
+                say(Line::PersonWideDecided {
+                    same: false,
+                    words: if ended {
+                        "They are kept apart, and will not be put forward as the same again."
+                            .to_string()
+                    } else {
+                        "Nothing joined or listed those two; they will not be put forward as the same."
+                            .to_string()
+                    },
+                });
             }
         },
         Action::Cache { action } => match action {

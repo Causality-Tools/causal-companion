@@ -202,6 +202,16 @@ fn org_core(name: &str) -> String {
         .join(" ")
 }
 
+/// A name without a title before it or a company suffix after it ("Dr Helen Okafor" and "Helen
+/// Okafor", "Brackwater Ltd" and "Brackwater"), normalised: how names in two projects are met (S048).
+pub(crate) fn bare_name(name: &str) -> String {
+    normalise(name)
+        .split(' ')
+        .filter(|w| !HONORIFICS.contains(w) && !ORG_SUFFIXES.contains(w))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 impl Graph<'_> {
     /// Who is the same as whom: every node joined to `id` through `SAME_AS`, `id` included.
     pub fn identity(&self, id: &NodeId) -> Result<Vec<NodeId>> {

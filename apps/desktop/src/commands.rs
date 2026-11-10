@@ -1536,6 +1536,14 @@ async fn map_as(
                 if let cc_app::Joining::Ran(j) = &ran.joining {
                     notes.extend(j.failures.iter().map(|f| format!("A pair of events was not judged: {f}")));
                 }
+                // The same people and organisations across Shared projects (S048), when any were judged or wait.
+                if let Some(words) = ran.person_wide.note() {
+                    summary.push(' ');
+                    summary.push_str(&words);
+                }
+                if let cc_app::PersonWideFed::Fed { joining: cc_app::PersonWideJoining::Ran(j), .. } = &ran.person_wide {
+                    notes.extend(j.failures.iter().map(|f| format!("A pair across your Shared projects was not judged: {f}")));
+                }
                 notes.extend(x.drops.iter().map(|(key, n)| drop_note(key, *n)));
                 notes.extend(x.failures.iter().map(|f| {
                     let doc = paths.get(&f.doc_id).unwrap_or(&f.doc_id);

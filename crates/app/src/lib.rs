@@ -900,8 +900,10 @@ pub struct App {
 }
 
 /// Marks a project Shared or Private over `person`, and moves its saved replies with `cache`: into its
-/// own file when it becomes Private, back to the shared cache when it becomes Shared (ADR 0082). For a
-/// caller holding the person's file but not the app, such as the window's reader.
+/// own file when it becomes Private, back to the shared cache when it becomes Shared (ADR 0082). What
+/// it gave the person-wide graph is taken out when it becomes Private, before the mark is saved and
+/// again after, and put back when it becomes Shared, or at its next map (S048). For a caller holding
+/// the person's file but not the app, such as the window's reader.
 pub fn apply_sharing(
     person: &PersonStore,
     cache: &cc_models::ResponseCache,
@@ -914,10 +916,20 @@ pub fn apply_sharing(
         .find(|p| p.id == id)
         .ok_or_else(|| cc_store::StoreError::NoSuchProject(id.to_string()))?
         .private;
+    if sharing.is_private() {
+        person_wide::leave_person_wide(person, id)?;
+    }
     person.set_private(id, sharing.is_private())?;
     let moved = match (was, sharing.is_private()) {
-        (false, true) => cache.make_private(id)?,
-        (true, false) => cache.make_shared(id)?,
+        (false, true) => {
+            // Again, for a map that finished between the two.
+            person_wide::leave_person_wide(person, id)?;
+            cache.make_private(id)?
+        }
+        (true, false) => {
+            person_wide::rejoin_person_wide(person, id)?;
+            cache.make_shared(id)?
+        }
         _ => cc_models::CacheMoved::default(),
     };
     // A project marked Private contributes nothing from here on: what was shared on its wins rests
@@ -1516,10 +1528,11 @@ impl App {
         apply_sharing(&self.person, &self.cache, id, sharing)
     }
 
-    /// Deletes a project: its file, scratch folder and key, and the shared cache's entries only it
-    /// used (ADR 0082). Its wins hold nothing up from here on: what was shared on them rests on the
-    /// wins left, or is withdrawn (S102).
+    /// Deletes a project: its file, scratch folder and key, the shared cache's entries only it
+    /// used (ADR 0082), and what it gave the person-wide graph (S048). Its wins hold nothing up
+    /// from here on: what was shared on them rests on the wins left, or is withdrawn (S102).
     pub fn delete_project(&self, id: &str) -> Result<()> {
+        person_wide::leave_person_wide(&self.person, id)?;
         // A project another draws on keeps its row there, by name, so it shows as gone (S157).
         self.person.delete_project(id)?;
         self.cache.forget_project(id)?;
@@ -1782,6 +1795,11 @@ pub mod working;
 pub use working::{Backup, Keep, WorkingDocument};
 mod sharing;
 pub use sharing::Sharing;
+mod person_wide;
+pub use person_wide::{
+    PersonWideFed, PersonWideJoined, PersonWideJoining, PersonWideState, SharedFeed, SharedJoin,
+    SharedThing, SharedUnsure,
+};
 pub mod tailnet;
 pub use cc_egress::Tailnet;
 pub use cc_egress::tailnet::Library as TailnetLibrary;
