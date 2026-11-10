@@ -29,8 +29,8 @@ use cc_approvals::{Approval, ApprovalClass, ApprovalError, CallHash};
 use cc_catalogue::Catalogued;
 use cc_core::{Answer, Decision, Question, ToolClass};
 use cc_core::{
-    Ceiling, Effect, EffectId, EffectResult, Failure, Frame, HandleBook, Meter, ModelReply, Next,
-    Outcome, Role, Run, RunInput, RunLog, StepRecord, SubRun, Turn,
+    Ceiling, Effect, EffectId, EffectResult, Failure, FileChange, Frame, HandleBook, Meter,
+    ModelReply, Next, Outcome, Role, Run, RunInput, RunLog, StepRecord, SubRun, Turn,
 };
 use cc_tools::{ToolCall, ToolResult};
 use serde_json::Value;
@@ -236,6 +236,14 @@ pub trait Performer {
     /// Keeps a work-graph step. `book` maps the handles it used back to the keys of what they name. A
     /// failure to keep it ends the run: nothing is lost silently.
     fn record(&self, step: &StepRecord, book: &HandleBook) -> Result<(), Failure>;
+
+    /// The change the tool call `call` just made to a file, when it made one and the performer kept
+    /// it (S070): asked once, after the tool ran, and sent to the step list as [`Frame::Changed`], so
+    /// the change shows as a diff that can be undone.
+    fn changed(&self, call: EffectId) -> Option<FileChange> {
+        let _ = call;
+        None
+    }
 }
 
 /// What an approval card or dialog asks about.
@@ -581,6 +589,12 @@ where
                 done(match performer.tool(call, book, approval.as_ref()).await {
                     Ok(mut output) => {
                         output.meter = metered(output.meter, 0, t0);
+                        // A file the call changed shows on its step, as a diff (S070).
+                        if let Some(change) = performer.changed(id)
+                            && let Ok(mut f) = frames.lock()
+                        {
+                            (*f)(Frame::Changed { effect: id, change });
+                        }
                         EffectResult::Tool { id, output }
                     }
                     Err(failure) => EffectResult::Failed { id, failure },

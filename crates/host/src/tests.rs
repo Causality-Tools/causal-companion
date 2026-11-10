@@ -528,6 +528,85 @@ impl Performer for Approving {
     }
 }
 
+/// [`Approving`], whose tool changes a file each time it runs and keeps the change for the host.
+struct Changing(Approving);
+
+impl Performer for Changing {
+    async fn model(&self, call: ModelCall, tokens: TokenSink<'_>) -> Result<ModelReply, Failure> {
+        self.0.model(call, tokens).await
+    }
+
+    async fn tool(
+        &self,
+        call: ToolCall,
+        book: &HandleBook,
+        approval: Option<&Approval>,
+    ) -> Result<ToolResult, Failure> {
+        self.0.tool(call, book, approval).await
+    }
+
+    async fn ask(&self, request: AskRequest) -> Asked {
+        self.0.ask(request).await
+    }
+
+    fn record(&self, step: &StepRecord, book: &HandleBook) -> Result<(), Failure> {
+        self.0.record(step, book)
+    }
+
+    fn changed(&self, call: EffectId) -> Option<cc_core::FileChange> {
+        Some(cc_core::FileChange {
+            id: i64::from(call.0),
+            path: "notes/plan.md".into(),
+            before: None,
+            after: Some("ab".repeat(32)),
+            diff: "--- /dev/null\n+++ b/notes/plan.md\n@@ -0,0 +1,1 @@\n+plan\n".into(),
+        })
+    }
+}
+
+/// S070: a file a tool call changed is sent to the step list once the tool has run, on that call's
+/// effect, after the frame that named the call; a call that failed, or a performer that kept no
+/// change, sends none.
+#[test]
+fn a_file_a_tool_changed_is_sent_to_the_step_list_on_its_call() {
+    let p = Changing(Approving::new("allow", &[SEARCH, FROM_WEB]));
+    let mut frames = Vec::new();
+    let outcome = block_on(Host::new().run(asking_input(), &p, |f| frames.push(f), &Cancel::new()));
+    assert!(matches!(outcome, Outcome::Delivered { .. }), "{outcome:?}");
+    let called = frames
+        .iter()
+        .position(|f| matches!(f, Frame::ToolCalled { name, .. } if name == "web_search"))
+        .expect("the call was named");
+    let Frame::ToolCalled { effect, .. } = &frames[called] else {
+        unreachable!()
+    };
+    let changes: Vec<(usize, &Frame)> = frames
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| matches!(f, Frame::Changed { .. }))
+        .collect();
+    assert_eq!(changes.len(), 1, "one change, sent once");
+    let (at, Frame::Changed { effect: on, change }) = changes[0] else {
+        unreachable!()
+    };
+    assert!(at > called, "after the call was named");
+    assert_eq!(on, effect, "on the call that made it");
+    assert_eq!(change.path, "notes/plan.md");
+    assert_eq!(change.before, None);
+    assert!(change.diff.contains("+plan"));
+
+    // A call that never ran changed nothing: no frame.
+    let p = Changing(Approving::new("refuse", &[SEARCH, FROM_WEB]));
+    let mut frames = Vec::new();
+    block_on(Host::new().run(asking_input(), &p, |f| frames.push(f), &Cancel::new()));
+    assert!(!frames.iter().any(|f| matches!(f, Frame::Changed { .. })));
+    // A performer that keeps no change sends none.
+    let p = Approving::new("allow", &[SEARCH, FROM_WEB]);
+    let mut frames = Vec::new();
+    block_on(Host::new().run(asking_input(), &p, |f| frames.push(f), &Cancel::new()));
+    assert!(!frames.iter().any(|f| matches!(f, Frame::Changed { .. })));
+}
+
 const SEARCH: &str = r#"{"step":"call_tools","calls":[{"name":"web_search","args":{"query":"supplier news"},"why":"see what was reported"}]}"#;
 const FROM_WEB: &str = r#"{"step":"final_answer","claims":[{"text":"It was reported.","cites":["ev_2"]}],"caveats":[]}"#;
 

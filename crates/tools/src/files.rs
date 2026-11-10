@@ -1,0 +1,701 @@
+//! The file tools (Product/Tools/Built-in-Tools.md, "Files, the shell and code"; S070): `read_file`
+//! reads a file of the project's folder a page at a time, and `write_file` creates, changes or deletes
+//! one. Both take a path inside that folder and nothing else: an absolute path, one that climbs out
+//! with `..`, and one a link leads out by are each refused before anything is read or written.
+//!
+//! `read_file` is class (a). `write_file` is class (b), fixed here, and a call is raised to class (c)
+//! when it would overwrite or delete a file that is there and is not the agent's own
+//! ([`PlannedWrite::class`]): the person's. A class is only ever raised.
+//!
+//! A write is planned before it is made ([`plan_write`]): the plan holds the file's bytes before and
+//! after, their SHA-256 hashes and a unified line diff, so the caller can ask, keep what undoing it
+//! needs, and only then write ([`PlannedWrite::apply`]).
+
+use crate::{ApprovalClass, Meter, PAGE_LINES, ToolCall, ToolError, ToolResult, ToolSet, ToolSpec};
+use cc_catalogue::Entry;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::path::{Component, Path, PathBuf};
+
+/// The file reading tool's name.
+pub const READ_FILE: &str = "read_file";
+
+/// The file writing tool's name.
+pub const WRITE_FILE: &str = "write_file";
+
+/// The longest path a file tool takes, in characters.
+pub const FILE_PATH_MAX: usize = 1000;
+
+/// The most text one `write_file` call writes, in characters.
+pub const FILE_CONTENT_MAX: usize = 200_000;
+
+/// The largest file `read_file` reads, and the largest `write_file` overwrites or deletes, in bytes:
+/// what it replaces is kept whole so the change can be undone.
+pub const FILE_BYTES_MAX: u64 = 8 * 1024 * 1024;
+
+/// The most lines of a diff that are kept and shown; the rest are counted.
+pub const DIFF_LINES_MAX: usize = 400;
+
+/// `read_file`: a file of the project's folder, its text a page at a time, or a folder's entries.
+/// Class (a): it reads only inside the project, and nothing leaves this computer.
+pub fn read_file_tool() -> ToolSpec {
+    ToolSpec {
+        name: READ_FILE.into(),
+        schema: json!({
+            "type": "object",
+            "description": "Read a file in the project's folder: its text 20 lines a page, each line \
+                            after its number. Give a folder's path, or \".\", to list what it holds. \
+                            What it shows cannot be cited: to cite a document, read it with \
+                            read_document.",
+            "properties": {
+                "path": {
+                    "type": "string", "minLength": 1, "maxLength": FILE_PATH_MAX,
+                    "description": "The file's path inside the project's folder, such as \
+                                    notes/plan.md. Never an absolute path, and never one with \"..\"."
+                },
+                "page": {
+                    "type": "integer", "minimum": 1, "maximum": 100_000,
+                    "description": "Which page, from 1 (the first, if not given)."
+                }
+            },
+            "required": ["path"],
+            "additionalProperties": false
+        }),
+        class: ApprovalClass::A,
+        outward: false,
+    }
+}
+
+/// `write_file`: create or change a file of the project's folder, or delete one. Class (b); a call
+/// that overwrites or deletes a file of the person's is asked as class (c).
+pub fn write_file_tool() -> ToolSpec {
+    ToolSpec {
+        name: WRITE_FILE.into(),
+        schema: json!({
+            "type": "object",
+            "description": "Create or change a text file in the project's folder, or delete one. \
+                            The person is asked before each call; overwriting or deleting a file of \
+                            theirs is asked in a dialog. Give the file's whole new text as content, \
+                            or delete as true, never both.",
+            "properties": {
+                "path": {
+                    "type": "string", "minLength": 1, "maxLength": FILE_PATH_MAX,
+                    "description": "The file's path inside the project's folder, such as \
+                                    notes/plan.md. Never an absolute path, and never one with \"..\"."
+                },
+                "content": {
+                    "type": "string", "maxLength": FILE_CONTENT_MAX,
+                    "description": "The file's whole text after the write."
+                },
+                "delete": {
+                    "type": "boolean",
+                    "description": "True to delete the file."
+                }
+            },
+            "required": ["path"],
+            "additionalProperties": false
+        }),
+        class: ApprovalClass::B,
+        outward: false,
+    }
+}
+
+/// The file tools: `read_file` and `write_file`.
+pub fn file_tools() -> Vec<ToolSpec> {
+    vec![read_file_tool(), write_file_tool()]
+}
+
+/// A path inside the project's folder: as the person reads it, and the file it names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Confined {
+    /// The path within the folder, its parts joined by `/`; empty for the folder itself.
+    pub shown: String,
+    /// The file or folder it names, links resolved as far as it exists.
+    pub file: PathBuf,
+}
+
+fn bad(tool: &str, why: impl Into<String>) -> ToolError {
+    ToolError::BadArguments {
+        name: tool.to_string(),
+        why: why.into(),
+    }
+}
+
+fn failed(tool: &str, problem: &'static str, message: String, next: &str) -> ToolError {
+    ToolError::Failed {
+        name: tool.to_string(),
+        entry: Entry::new(problem, message, next),
+    }
+}
+
+/// The file `given` names inside `root`, for `tool`: refused when it is absolute, climbs with `..`, or
+/// is led out of the folder by a link at any part. Nothing outside `root` is read to decide it beyond
+/// where a link points.
+pub fn confined(root: &Path, given: &str, tool: &str) -> Result<Confined, ToolError> {
+    let given = given.trim();
+    if given.starts_with('~') {
+        return Err(bad(
+            tool,
+            "path must be inside the project's folder, not a home folder's",
+        ));
+    }
+    let mut parts: Vec<&std::ffi::OsStr> = Vec::new();
+    for part in Path::new(given).components() {
+        match part {
+            Component::Normal(name) => parts.push(name),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                return Err(bad(
+                    tool,
+                    "path must stay inside the project's folder: \"..\" is not allowed",
+                ));
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(bad(
+                    tool,
+                    "path must be inside the project's folder, not an absolute path",
+                ));
+            }
+        }
+    }
+    let home = root.canonicalize().map_err(|e| {
+        failed(
+            tool,
+            "tools/no-project-folder",
+            format!("The project's folder could not be opened ({e})."),
+            "Check the project's Working Folder is still there, then try again.",
+        )
+    })?;
+    let mut at = home.clone();
+    let mut rest = parts.iter();
+    for part in rest.by_ref() {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let leads_out = || bad(tool, "path follows a link out of the project's folder");
+                let real = at.canonicalize().map_err(|_| leads_out())?;
+                if !real.starts_with(&home) {
+                    return Err(leads_out());
+                }
+                at = real;
+            }
+            Ok(_) => {}
+            // Nothing is there yet: what follows is new, and a new name is no link.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => {
+                return Err(failed(
+                    tool,
+                    "tools/file-not-read",
+                    format!("{given} could not be looked at ({e})."),
+                    "Check the file can be read, then try again.",
+                ));
+            }
+        }
+    }
+    for part in rest {
+        at.push(part);
+    }
+    let shown = parts
+        .iter()
+        .map(|p| p.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/");
+    Ok(Confined { shown, file: at })
+}
+
+/// Free text with its braces doubled, so the core reads them as literal braces.
+fn escaped(s: &str) -> String {
+    s.replace('{', "{{").replace('}', "}}")
+}
+
+fn said(text: String) -> ToolResult {
+    ToolResult {
+        text: escaped(&text),
+        shown: Vec::new(),
+        meter: Meter::default(),
+    }
+}
+
+fn page_of(call: &ToolCall) -> usize {
+    call.args["page"]
+        .as_u64()
+        .and_then(|p| usize::try_from(p).ok())
+        .unwrap_or(1)
+        .max(1)
+}
+
+fn path_of(call: &ToolCall) -> Result<&str, ToolError> {
+    match call.args["path"].as_str().map(str::trim) {
+        Some(path) if !path.is_empty() => Ok(path),
+        _ => Err(bad(&call.name, "path must not be empty")),
+    }
+}
+
+/// Checks `call` against its own tool's schema, as the run's set would.
+fn checked(call: &ToolCall, spec: ToolSpec) -> Result<(), ToolError> {
+    ToolSet::new(vec![spec]).check(call).map(|_| ())
+}
+
+/// One page of `lines`, under `header` and over a footer naming the next page.
+fn paged(what: &str, lines: &[String], page: usize, noun: &str) -> ToolResult {
+    let pages = lines.len().div_ceil(PAGE_LINES).max(1);
+    if page > pages {
+        return said(format!(
+            "{what} has {pages} page{} here; page {page} is past its end.",
+            if pages == 1 { "" } else { "s" }
+        ));
+    }
+    let first = (page - 1) * PAGE_LINES;
+    let last = (first + PAGE_LINES).min(lines.len());
+    let mut text = format!("{what}, {noun} {}–{last} of {}:", first + 1, lines.len());
+    for line in &lines[first..last] {
+        text.push('\n');
+        text.push_str(line);
+    }
+    if page < pages {
+        text.push_str(&format!(
+            "\nPage {page} of {pages}; ask for page {} for more.",
+            page + 1
+        ));
+    }
+    said(text)
+}
+
+/// `read_file` over the project's folder `root`: a file's text, the page asked for, each line after
+/// its number; a folder's entries; or, in words, why there is nothing to show (no such file, not
+/// text, too large). It shows no handle: what it reads is not evidence an answer can cite.
+pub fn read_file(root: &Path, call: &ToolCall) -> Result<ToolResult, ToolError> {
+    checked(call, read_file_tool())?;
+    let at = confined(root, path_of(call)?, &call.name)?;
+    let name = if at.shown.is_empty() {
+        "the project's folder".to_string()
+    } else {
+        at.shown.clone()
+    };
+    let meta = match std::fs::metadata(&at.file) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(said(format!(
+                "No file at {name:?} in the project's folder; give a folder's path, or \".\", to list what it holds."
+            )));
+        }
+        Err(e) => return Err(not_read(&call.name, &name, &e)),
+    };
+    if meta.is_dir() {
+        let mut entries: Vec<String> = std::fs::read_dir(&at.file)
+            .map_err(|e| not_read(&call.name, &name, &e))?
+            .filter_map(|entry| entry.ok())
+            .map(|entry| {
+                let folder = entry.file_type().is_ok_and(|t| t.is_dir());
+                let mut line = entry.file_name().to_string_lossy().into_owned();
+                if folder {
+                    line.push('/');
+                }
+                line
+            })
+            .collect();
+        entries.sort();
+        if entries.is_empty() {
+            return Ok(said(format!("{name} is an empty folder.")));
+        }
+        return Ok(paged(
+            &format!("{name} (a folder)"),
+            &entries,
+            page_of(call),
+            "entries",
+        ));
+    }
+    if meta.len() > FILE_BYTES_MAX {
+        return Ok(said(format!(
+            "{name} is too large to read here ({} bytes).",
+            meta.len()
+        )));
+    }
+    let bytes = std::fs::read(&at.file).map_err(|e| not_read(&call.name, &name, &e))?;
+    let Ok(text) = String::from_utf8(bytes) else {
+        return Ok(said(format!(
+            "{name} is not text ({} bytes), so it cannot be shown here; a document is read with read_document.",
+            meta.len()
+        )));
+    };
+    let lines: Vec<String> = text
+        .lines()
+        .enumerate()
+        .map(|(i, line)| format!("{}: {line}", i + 1))
+        .collect();
+    if lines.is_empty() {
+        return Ok(said(format!("{name} is empty.")));
+    }
+    Ok(paged(&name, &lines, page_of(call), "lines"))
+}
+
+fn not_read(tool: &str, name: &str, e: &std::io::Error) -> ToolError {
+    failed(
+        tool,
+        "tools/file-not-read",
+        format!("{name} could not be read ({e})."),
+        "Check the file can be read, then try again.",
+    )
+}
+
+/// What a `write_file` call would do, read from the folder before anything is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedWrite {
+    /// The path within the project's folder, as the person reads it.
+    pub shown: String,
+    /// The file itself.
+    pub file: PathBuf,
+    /// The file's bytes now; none when no file is there.
+    pub before: Option<Vec<u8>>,
+    /// The file's bytes after the write; none when it deletes the file.
+    pub after: Option<Vec<u8>>,
+}
+
+/// A file's content hash: SHA-256, as hex.
+pub fn content_hash(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// What `call`, a `write_file`, would do in the project's folder `root`: refused, in words the model
+/// can act on, when its path is not inside the folder, it gives neither or both of `content` and
+/// `delete`, it names a folder, it deletes nothing, or the file it would replace is too large to keep.
+pub fn plan_write(root: &Path, call: &ToolCall) -> Result<PlannedWrite, ToolError> {
+    checked(call, write_file_tool())?;
+    let tool = call.name.as_str();
+    let at = confined(root, path_of(call)?, tool)?;
+    if at.shown.is_empty() {
+        return Err(bad(tool, "path must name a file, not the project's folder"));
+    }
+    let content = call.args["content"].as_str();
+    let delete = call.args["delete"].as_bool().unwrap_or(false);
+    let after = match (content, delete) {
+        (Some(_), true) => return Err(bad(tool, "give content or delete, not both")),
+        (None, false) => {
+            return Err(bad(
+                tool,
+                "give the file's whole text as content, or delete as true",
+            ));
+        }
+        (Some(text), false) => Some(text.as_bytes().to_vec()),
+        (None, true) => None,
+    };
+    let before = match std::fs::metadata(&at.file) {
+        Ok(meta) if meta.is_dir() => {
+            return Err(bad(tool, format!("{} is a folder, not a file", at.shown)));
+        }
+        Ok(meta) if meta.len() > FILE_BYTES_MAX => {
+            return Err(bad(
+                tool,
+                format!(
+                    "{} is too large to change here ({} bytes): what it holds could not be kept to undo the change",
+                    at.shown,
+                    meta.len()
+                ),
+            ));
+        }
+        Ok(_) => Some(std::fs::read(&at.file).map_err(|e| not_read(tool, &at.shown, &e))?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(not_read(tool, &at.shown, &e)),
+    };
+    if before.is_none() && after.is_none() {
+        return Err(bad(
+            tool,
+            format!("there is no file at {} to delete", at.shown),
+        ));
+    }
+    Ok(PlannedWrite {
+        shown: at.shown,
+        file: at.file,
+        before,
+        after,
+    })
+}
+
+impl PlannedWrite {
+    /// The class the call is asked as. `own` says the file as it is now is the agent's own: exactly
+    /// what its last write left. Class (b), `write_file`'s own, to create a file or change one of the
+    /// agent's own; raised to class (c) to overwrite or delete any other file that is there, which is
+    /// the person's. Never lower than the tool's class.
+    pub fn class(&self, own: bool) -> ApprovalClass {
+        let raised = if self.before.is_some() && !own {
+            ApprovalClass::C
+        } else {
+            ApprovalClass::B
+        };
+        write_file_tool().class.at_least(raised)
+    }
+
+    /// The hash of the file as it is now; none when no file is there.
+    pub fn before_hash(&self) -> Option<String> {
+        self.before.as_deref().map(content_hash)
+    }
+
+    /// The hash of the file after the write; none when it deletes the file.
+    pub fn after_hash(&self) -> Option<String> {
+        self.after.as_deref().map(content_hash)
+    }
+
+    /// Whether the write changes anything: false when the file already holds exactly this text.
+    pub fn changes(&self) -> bool {
+        self.before != self.after
+    }
+
+    /// What the call does to a file that is there, in a word: "overwrites" or "deletes".
+    pub fn does(&self) -> &'static str {
+        match self.after {
+            Some(_) => "overwrites",
+            None => "deletes",
+        }
+    }
+
+    /// The change as a unified line diff, at most [`DIFF_LINES_MAX`] lines of it. A file that is not
+    /// text is said to have changed, with its sizes.
+    pub fn diff(&self) -> String {
+        let text = |bytes: &Option<Vec<u8>>| match bytes {
+            Some(b) => std::str::from_utf8(b).ok().map(str::to_string),
+            None => Some(String::new()),
+        };
+        let size = |bytes: &Option<Vec<u8>>| bytes.as_ref().map_or(0, Vec::len);
+        match (text(&self.before), text(&self.after)) {
+            (Some(before), Some(after)) => {
+                let from = self.before.as_ref().map(|_| self.shown.as_str());
+                let to = self.after.as_ref().map(|_| self.shown.as_str());
+                unified_diff(from, to, &before, &after, DIFF_LINES_MAX)
+            }
+            _ => format!(
+                "{} is not text: {} bytes before, {} after.\n",
+                self.shown,
+                size(&self.before),
+                size(&self.after)
+            ),
+        }
+    }
+
+    /// Makes the write: the file's folders are made as needed, its text is written beside it and
+    /// moved into place, so a write that fails leaves the file as it was; a delete removes it.
+    pub fn apply(&self) -> Result<(), ToolError> {
+        let not_written = |e: std::io::Error| {
+            failed(
+                WRITE_FILE,
+                "tools/file-not-written",
+                format!(
+                    "{} could not be written ({e}), so it is as it was.",
+                    self.shown
+                ),
+                "Check the project's folder can be written, then try again.",
+            )
+        };
+        let Some(after) = &self.after else {
+            return std::fs::remove_file(&self.file).map_err(not_written);
+        };
+        if let Some(folder) = self.file.parent() {
+            std::fs::create_dir_all(folder).map_err(not_written)?;
+        }
+        let mut beside = self.file.as_os_str().to_owned();
+        beside.push(".writing");
+        let beside = PathBuf::from(beside);
+        std::fs::write(&beside, after).map_err(not_written)?;
+        std::fs::rename(&beside, &self.file).map_err(|e| {
+            let _ = std::fs::remove_file(&beside);
+            not_written(e)
+        })
+    }
+
+    /// What the model is told once the write is made.
+    pub fn output(&self) -> ToolResult {
+        let lines = |bytes: &Option<Vec<u8>>| {
+            bytes
+                .as_deref()
+                .map_or(0, |b| String::from_utf8_lossy(b).lines().count())
+        };
+        let n = |count: usize| match count {
+            1 => "1 line".to_string(),
+            n => format!("{n} lines"),
+        };
+        said(match (&self.before, &self.after) {
+            _ if !self.changes() => format!(
+                "{} already holds exactly that text; nothing was written.",
+                self.shown
+            ),
+            (None, _) => format!("Created {} ({}).", self.shown, n(lines(&self.after))),
+            (Some(_), None) => format!("Deleted {}.", self.shown),
+            (Some(_), Some(_)) => format!(
+                "Changed {} ({} before, {} now).",
+                self.shown,
+                n(lines(&self.before)),
+                n(lines(&self.after))
+            ),
+        })
+    }
+}
+
+/// One line of a diff: kept, removed or added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Op {
+    Keep,
+    Remove,
+    Add,
+}
+
+/// The most cells the line comparison's table may hold; past it, the lines between what the two
+/// texts share at their start and end are shown as all removed, then all added.
+const DIFF_CELLS_MAX: usize = 4_000_000;
+
+/// The lines around a change a diff shows.
+const CONTEXT: usize = 3;
+
+/// The lines of the two texts, each kept, removed or added: what the texts share at their start and
+/// end is kept, and between them the longest run of lines they share in order.
+fn line_ops<'t>(before: &[&'t str], after: &[&'t str]) -> Vec<(Op, &'t str)> {
+    let mut head = 0;
+    while head < before.len() && head < after.len() && before[head] == after[head] {
+        head += 1;
+    }
+    let mut tail = 0;
+    while tail < before.len() - head
+        && tail < after.len() - head
+        && before[before.len() - 1 - tail] == after[after.len() - 1 - tail]
+    {
+        tail += 1;
+    }
+    let a = &before[head..before.len() - tail];
+    let b = &after[head..after.len() - tail];
+    let mut ops: Vec<(Op, &str)> = before[..head].iter().map(|l| (Op::Keep, *l)).collect();
+    if a.len().saturating_mul(b.len()) > DIFF_CELLS_MAX {
+        ops.extend(a.iter().map(|l| (Op::Remove, *l)));
+        ops.extend(b.iter().map(|l| (Op::Add, *l)));
+    } else {
+        // shared[i][j]: the longest run of lines a[i..] and b[j..] share in order.
+        let width = b.len() + 1;
+        let mut shared = vec![0u32; (a.len() + 1) * width];
+        for i in (0..a.len()).rev() {
+            for j in (0..b.len()).rev() {
+                shared[i * width + j] = if a[i] == b[j] {
+                    shared[(i + 1) * width + j + 1] + 1
+                } else {
+                    shared[(i + 1) * width + j].max(shared[i * width + j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < a.len() && j < b.len() {
+            if a[i] == b[j] {
+                ops.push((Op::Keep, a[i]));
+                i += 1;
+                j += 1;
+            } else if shared[(i + 1) * width + j] >= shared[i * width + j + 1] {
+                ops.push((Op::Remove, a[i]));
+                i += 1;
+            } else {
+                ops.push((Op::Add, b[j]));
+                j += 1;
+            }
+        }
+        ops.extend(a[i..].iter().map(|l| (Op::Remove, *l)));
+        ops.extend(b[j..].iter().map(|l| (Op::Add, *l)));
+    }
+    ops.extend(before[before.len() - tail..].iter().map(|l| (Op::Keep, *l)));
+    ops
+}
+
+/// A unified line diff of `before` and `after`, three lines around each change, as `diff -u` writes
+/// it: `from` and `to` name the file on each side, none for a side with no file (`/dev/null`). At most
+/// `max_lines` lines of it are given, the rest counted in a last line. Two equal texts give nothing.
+pub fn unified_diff(
+    from: Option<&str>,
+    to: Option<&str>,
+    before: &str,
+    after: &str,
+    max_lines: usize,
+) -> String {
+    let a: Vec<&str> = before.split_inclusive('\n').collect();
+    let b: Vec<&str> = after.split_inclusive('\n').collect();
+    let ops = line_ops(&a, &b);
+    if ops.iter().all(|(op, _)| *op == Op::Keep) && from.is_some() == to.is_some() {
+        return String::new();
+    }
+    let side = |name: Option<&str>, mark: char| match name {
+        Some(name) => format!("{mark}/{name}"),
+        None => "/dev/null".to_string(),
+    };
+    let mut out = vec![
+        format!("--- {}", side(from, 'a')),
+        format!("+++ {}", side(to, 'b')),
+    ];
+    // The line each op stands at on each side, counted from 1.
+    let mut at = Vec::with_capacity(ops.len());
+    let (mut la, mut lb) = (1usize, 1usize);
+    for (op, _) in &ops {
+        at.push((la, lb));
+        match op {
+            Op::Keep => {
+                la += 1;
+                lb += 1;
+            }
+            Op::Remove => la += 1,
+            Op::Add => lb += 1,
+        }
+    }
+    let changed: Vec<usize> = ops
+        .iter()
+        .enumerate()
+        .filter(|(_, (op, _))| *op != Op::Keep)
+        .map(|(i, _)| i)
+        .collect();
+    let mut k = 0;
+    while k < changed.len() {
+        let start = changed[k].saturating_sub(CONTEXT);
+        let mut end = changed[k];
+        // Changes whose surroundings touch share a hunk.
+        while k + 1 < changed.len() && changed[k + 1] <= end + 2 * CONTEXT + 1 {
+            k += 1;
+            end = changed[k];
+        }
+        k += 1;
+        let end = (end + CONTEXT + 1).min(ops.len());
+        let hunk = &ops[start..end];
+        let count = |skip: Op| hunk.iter().filter(|(op, _)| *op != skip).count();
+        // The hunk's lines on each side: all but those added, and all but those removed.
+        let (len_a, len_b) = (count(Op::Add), count(Op::Remove));
+        let (mut first_a, mut first_b) = at[start];
+        // A side with no lines in the hunk is named by the line before it, as `diff -u` does.
+        if len_a == 0 {
+            first_a -= 1;
+        }
+        if len_b == 0 {
+            first_b -= 1;
+        }
+        out.push(format!("@@ -{first_a},{len_a} +{first_b},{len_b} @@"));
+        for (op, line) in hunk {
+            let mark = match op {
+                Op::Keep => ' ',
+                Op::Remove => '-',
+                Op::Add => '+',
+            };
+            match line.strip_suffix('\n') {
+                Some(text) => out.push(format!("{mark}{text}")),
+                None => {
+                    out.push(format!("{mark}{line}"));
+                    out.push("\\ No newline at end of file".to_string());
+                }
+            }
+        }
+    }
+    if out.len() > max_lines {
+        let more = out.len() - max_lines;
+        out.truncate(max_lines);
+        out.push(format!(
+            "… and {more} more line{} of this diff.",
+            if more == 1 { "" } else { "s" }
+        ));
+    }
+    let mut text = out.join("\n");
+    text.push('\n');
+    text
+}
+
+#[cfg(test)]
+mod tests;

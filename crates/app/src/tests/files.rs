@@ -1,0 +1,828 @@
+//! Story S070: read and write files in the project (E13-Files-Shell-and-Code.md). The folders are temp
+//! folders, the model a stub and the dialog a fake: nothing here leaves this computer.
+
+use super::*;
+use crate::confirm::{Confirm, Confirmation, Confirmed, Dialog};
+use crate::work::Routes;
+use cc_core::{EffectId, Frame, HandleBook, Outcome};
+use cc_graph::{WorkGraph, WorkKind};
+use cc_host::{AskRequest, Asked, Performer};
+use cc_tools::{READ_FILE, ToolCall, WRITE_FILE, content_hash};
+use futures_util::future::BoxFuture;
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+
+/// A dialog that answers as told and keeps what it showed.
+struct FakeDialog {
+    answer: Confirmed,
+    shown: Mutex<Vec<Confirmation>>,
+}
+
+impl FakeDialog {
+    fn answering(answer: Confirmed) -> Arc<Self> {
+        Arc::new(FakeDialog {
+            answer,
+            shown: Mutex::default(),
+        })
+    }
+
+    fn shown(&self) -> Vec<Confirmation> {
+        self.shown.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+}
+
+impl Confirm for FakeDialog {
+    fn confirm(&self, ask: Confirmation) -> BoxFuture<'static, Confirmed> {
+        self.shown
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(ask);
+        let answer = self.answer.clone();
+        Box::pin(async move { answer })
+    }
+}
+
+/// The person's own file in the project's folder, as they wrote it.
+const THEIRS: &str = "The quay lights fail in fog.\nThe pilot asked for beacons.\n";
+
+/// An app whose project's Working Folder holds one file of the person's, `theirs.md`.
+fn app_and_project(t: &TempDir) -> (App, cc_store::ProjectEntry, PathBuf) {
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let folder = t.path().join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("theirs.md"), THEIRS).expect("theirs");
+    app.new_project("Demo", &folder).expect("made");
+    let p = app.projects().expect("list").remove(0);
+    (app, p, folder)
+}
+
+/// The app's performer for run `ask-1`, offered the file tools, with `dialog` the shell's, if any. No
+/// tool is offered at class (c): `write_file` asks as its own class (b).
+fn performer(
+    app: &App,
+    project: &cc_store::ProjectEntry,
+    dialog: Option<Arc<dyn Confirm>>,
+) -> crate::work::AppPerformer {
+    performer_asking(app, project, dialog, &[WRITE_FILE])
+}
+
+fn performer_asking(
+    app: &App,
+    project: &cc_store::ProjectEntry,
+    dialog: Option<Arc<dyn Confirm>>,
+    asking: &[&str],
+) -> crate::work::AppPerformer {
+    crate::work::AppPerformer {
+        drawn: Mutex::new(Vec::new()),
+        store: Mutex::new(app.open_project(&project.id).expect("open")),
+        routes: Routes::default(),
+        project: project.id.clone(),
+        run: "ask-1".into(),
+        system_one: None,
+        routed: Mutex::new(None),
+        web: None,
+        pages: None,
+        approvals: app.approvals(),
+        asking: asking.iter().map(|t| t.to_string()).collect(),
+        embedding: app.embedding(),
+        levers: crate::Levers::default(),
+        readers: Default::default(),
+        lost: Default::default(),
+        work: Default::default(),
+        dialog: Dialog::new(dialog, Default::default()),
+    }
+}
+
+fn write(id: u32, args: Value) -> ToolCall {
+    ToolCall {
+        id: EffectId(id),
+        name: WRITE_FILE.into(),
+        args,
+    }
+}
+
+fn read(args: Value) -> ToolCall {
+    ToolCall {
+        id: EffectId(90),
+        name: READ_FILE.into(),
+        args,
+    }
+}
+
+/// The ask the host makes before `call` runs: at `write_file`'s own class, (b), as the core offers it.
+fn ask_for(call: &ToolCall) -> AskRequest {
+    AskRequest {
+        id: call.id,
+        tool: call.name.clone(),
+        args: call.args.clone(),
+        class: cc_approvals::ApprovalClass::B,
+        words: format!("Use {} with {}.", call.name, call.args),
+        receiver: call.receiver(),
+        call: call.hash(),
+    }
+}
+
+/// Runs `call` on the yes `dialog` gives it, as the host would: asked, then run with that approval.
+async fn run_in_dialog(
+    p: &crate::work::AppPerformer,
+    call: &ToolCall,
+) -> std::result::Result<cc_tools::ToolResult, cc_core::Failure> {
+    let Asked::Allowed(yes) = p.ask(ask_for(call)).await else {
+        panic!("the dialog allows it");
+    };
+    p.tool(call.clone(), &HandleBook::default(), Some(&yes))
+        .await
+}
+
+/// Runs `call` on a card's yes: an approval signed for exactly it, not given by the dialog.
+async fn run_on_a_card(
+    app: &App,
+    p: &crate::work::AppPerformer,
+    call: &ToolCall,
+) -> std::result::Result<cc_tools::ToolResult, cc_core::Failure> {
+    let yes = app.approve("ask-1", &call.hash());
+    p.tool(call.clone(), &HandleBook::default(), Some(&yes))
+        .await
+}
+
+fn nodes(p: &crate::work::AppPerformer, kind: WorkKind) -> Vec<cc_graph::WorkNode> {
+    let store = p.store.lock().expect("store");
+    WorkGraph::new(&store)
+        .and_then(|w| w.of_run("ask-1"))
+        .expect("nodes")
+        .into_iter()
+        .filter(|n| n.kind == kind)
+        .collect()
+}
+
+/// `read_file` never asks: it runs with no approval, reads only inside the Working Folder, and is no
+/// tool of a run that was not offered the file tools.
+#[tokio::test(flavor = "current_thread")]
+async fn read_file_runs_without_asking_and_only_inside_the_working_folder() {
+    let t = TempDir::new("app-files-read").expect("temp");
+    let (app, project, _folder) = app_and_project(&t);
+    std::fs::write(t.path().join("outside.txt"), "not the project's\n").expect("outside");
+    let p = performer(&app, &project, None);
+    let book = HandleBook::default();
+
+    let shown = p
+        .tool(read(json!({"path": "theirs.md"})), &book, None)
+        .await
+        .expect("read with no approval");
+    assert_eq!(
+        shown.text,
+        "theirs.md, lines 1–2 of 2:\n1: The quay lights fail in fog.\n2: The pilot asked for beacons."
+    );
+    assert!(
+        nodes(&p, WorkKind::Action).is_empty(),
+        "a read is no action"
+    );
+    assert!(
+        nodes(&p, WorkKind::Approval).is_empty(),
+        "and nothing was asked"
+    );
+
+    let outside = t.path().join("outside.txt");
+    for path in ["../outside.txt", &outside.to_string_lossy()] {
+        let told = p
+            .tool(read(json!({"path": path})), &book, None)
+            .await
+            .expect_err(path);
+        assert!(
+            told.message
+                .starts_with("read_file: path must be inside the project's folder")
+                || told
+                    .message
+                    .starts_with("read_file: path must stay inside the project's folder"),
+            "{}",
+            told.message
+        );
+        assert!(!told.message.contains("not the project's"));
+    }
+
+    // A run that was not offered the file tools has neither.
+    let without = performer_asking(&app, &project, None, &[]);
+    let told = without
+        .tool(read(json!({"path": "theirs.md"})), &book, None)
+        .await
+        .expect_err("not offered");
+    assert_eq!(
+        told.message,
+        "There is no tool called read_file; use one from the list you were given."
+    );
+}
+
+/// A write asks as `write_file`'s class (b) to create a file, which the dialog is not for; one that
+/// would overwrite or delete a file of the person's is asked as class (c), in the dialog, which names
+/// the file and says what the call does to it. The yes is kept at the class it was asked as.
+#[tokio::test(flavor = "current_thread")]
+async fn a_write_to_a_file_of_the_persons_is_asked_in_the_dialog_as_class_c() {
+    let t = TempDir::new("app-files-class").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    let dialog = FakeDialog::answering(Confirmed::Allowed);
+    let p = performer(&app, &project, Some(dialog.clone()));
+
+    // Creating a file is class (b): the dialog does not open, and with no card nobody answers.
+    let create = write(1, json!({"path": "notes/new.md", "content": "New.\n"}));
+    assert_eq!(p.ask(ask_for(&create)).await, Asked::NoApprover);
+    assert!(dialog.shown().is_empty(), "class (b) is not the dialog's");
+
+    let overwrite = write(2, json!({"path": "theirs.md", "content": "Replaced.\n"}));
+    assert!(matches!(
+        p.ask(ask_for(&overwrite)).await,
+        Asked::Allowed(_)
+    ));
+    let delete = write(3, json!({"path": "theirs.md", "delete": true}));
+    assert!(matches!(p.ask(ask_for(&delete)).await, Asked::Allowed(_)));
+    let shown = dialog.shown();
+    assert_eq!(shown.len(), 2);
+    assert_eq!(shown[0].title(), "Allow write_file?");
+    assert_eq!(
+        shown[0].receiver,
+        "theirs.md in the project's Working Folder: a file of yours, which this overwrites"
+    );
+    assert_eq!(
+        shown[1].receiver,
+        "theirs.md in the project's Working Folder: a file of yours, which this deletes"
+    );
+    let classes: Vec<String> = nodes(&p, WorkKind::Approval)
+        .iter()
+        .map(|n| n.props["class"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(classes, vec!["b", "c", "c"]);
+    // Asking wrote nothing.
+    assert_eq!(
+        std::fs::read_to_string(folder.join("theirs.md")).expect("theirs"),
+        THEIRS
+    );
+    assert!(!folder.join("notes").exists());
+}
+
+/// Nothing is written without the person's signed yes to exactly that call: none, another call's, or
+/// one used already each refuse. A card's yes creates a file, and never overwrites one of the
+/// person's: only the dialog's does.
+#[tokio::test(flavor = "current_thread")]
+async fn nothing_is_written_without_the_approval_its_class_needs() {
+    let t = TempDir::new("app-files-approval").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    let dialog = FakeDialog::answering(Confirmed::Allowed);
+    let p = performer(&app, &project, Some(dialog.clone()));
+    let book = HandleBook::default();
+    let new = folder.join("notes/new.md");
+
+    let create = write(1, json!({"path": "notes/new.md", "content": "New.\n"}));
+    let refused = p
+        .tool(create.clone(), &book, None)
+        .await
+        .expect_err("no approval");
+    assert_eq!(refused.problem, "approvals/check-failed");
+    assert!(!new.exists(), "nothing was written");
+
+    // A yes to another call does not run this one.
+    let other = write(
+        1,
+        json!({"path": "notes/new.md", "content": "Something else.\n"}),
+    );
+    let yes = app.approve("ask-1", &other.hash());
+    assert!(p.tool(create.clone(), &book, Some(&yes)).await.is_err());
+    assert!(!new.exists(), "nothing was written");
+
+    // A card's yes to exactly this call creates the file, once.
+    let yes = app.approve("ask-1", &create.hash());
+    let made = p
+        .tool(create.clone(), &book, Some(&yes))
+        .await
+        .expect("created");
+    assert_eq!(made.text, "Created notes/new.md (1 line).");
+    assert_eq!(std::fs::read_to_string(&new).expect("new"), "New.\n");
+    let again = write(1, json!({"path": "notes/new.md", "content": "New.\n"}));
+    assert!(
+        p.tool(again, &book, Some(&yes)).await.is_err(),
+        "a yes is used once"
+    );
+
+    // A card's yes never overwrites or deletes a file of the person's.
+    for args in [
+        json!({"path": "theirs.md", "content": "Replaced.\n"}),
+        json!({"path": "theirs.md", "delete": true}),
+    ] {
+        let refused = run_on_a_card(&app, &p, &write(2, args))
+            .await
+            .expect_err("only the dialog allows it");
+        assert_eq!(refused.problem, "approvals/not-in-dialog");
+        assert_eq!(
+            std::fs::read_to_string(folder.join("theirs.md")).expect("theirs"),
+            THEIRS
+        );
+    }
+    // The dialog's yes does.
+    let overwrite = write(3, json!({"path": "theirs.md", "content": "Replaced.\n"}));
+    let done = run_in_dialog(&p, &overwrite).await.expect("overwritten");
+    assert_eq!(done.text, "Changed theirs.md (2 lines before, 1 line now).");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("theirs.md")).expect("theirs"),
+        "Replaced.\n"
+    );
+    // "Don't allow" in the dialog signs nothing, so nothing runs.
+    let no = FakeDialog::answering(Confirmed::NotAllowed);
+    let q = performer(&app, &project, Some(no.clone()));
+    std::fs::write(folder.join("theirs.md"), THEIRS).expect("the person's again");
+    let asked = q.ask(ask_for(&overwrite)).await;
+    assert!(matches!(asked, Asked::Refused(_)), "{asked:?}");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("theirs.md")).expect("theirs"),
+        THEIRS
+    );
+}
+
+/// A file is the agent's own while it holds exactly what its last write left: changing it again is
+/// class (b). Once the person has edited it, it is theirs, and overwriting it is class (c).
+#[tokio::test(flavor = "current_thread")]
+async fn a_file_the_agent_wrote_is_its_own_until_the_person_edits_it() {
+    let t = TempDir::new("app-files-own").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    let dialog = FakeDialog::answering(Confirmed::Allowed);
+    let p = performer(&app, &project, Some(dialog.clone()));
+
+    let create = write(1, json!({"path": "draft.md", "content": "First.\n"}));
+    run_on_a_card(&app, &p, &create).await.expect("created");
+    let change = write(2, json!({"path": "draft.md", "content": "Second.\n"}));
+    assert_eq!(p.ask(ask_for(&change)).await, Asked::NoApprover);
+    assert!(dialog.shown().is_empty(), "its own file: class (b)");
+    run_on_a_card(&app, &p, &change).await.expect("changed");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("draft.md")).expect("draft"),
+        "Second.\n"
+    );
+
+    // The person edits it: it is theirs now.
+    std::fs::write(folder.join("draft.md"), "Second, with my notes.\n").expect("edited");
+    let third = write(3, json!({"path": "draft.md", "content": "Third.\n"}));
+    assert!(matches!(p.ask(ask_for(&third)).await, Asked::Allowed(_)));
+    assert_eq!(dialog.shown().len(), 1, "asked in the dialog");
+    let refused = run_on_a_card(&app, &p, &third)
+        .await
+        .expect_err("a card's yes does not overwrite the person's edit");
+    assert_eq!(refused.problem, "approvals/not-in-dialog");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("draft.md")).expect("draft"),
+        "Second, with my notes.\n"
+    );
+}
+
+/// Each change is kept with the file's SHA-256 before and after and its diff, handed to the step
+/// list once, and is a work-graph action with the same hashes that changed the file, under the yes
+/// it ran on.
+#[tokio::test(flavor = "current_thread")]
+async fn each_change_is_a_work_graph_action_with_its_hashes_and_a_diff() {
+    let t = TempDir::new("app-files-change").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    let dialog = FakeDialog::answering(Confirmed::Allowed);
+    let p = performer(&app, &project, Some(dialog.clone()));
+
+    let overwrite = write(
+        7,
+        json!({"path": "theirs.md", "content": "The quay lights fail in fog.\nThe pilot asked for two beacons.\n"}),
+    );
+    run_in_dialog(&p, &overwrite).await.expect("overwritten");
+    let before = content_hash(THEIRS.as_bytes());
+    let after = content_hash(b"The quay lights fail in fog.\nThe pilot asked for two beacons.\n");
+
+    let change = p.changed(EffectId(7)).expect("the change, for the step");
+    assert_eq!(change.path, "theirs.md");
+    assert_eq!(change.before.as_deref(), Some(before.as_str()));
+    assert_eq!(change.after.as_deref(), Some(after.as_str()));
+    assert_eq!(
+        change.diff,
+        "--- a/theirs.md\n+++ b/theirs.md\n@@ -1,2 +1,2 @@\n The quay lights fail in fog.\n-The pilot asked for beacons.\n+The pilot asked for two beacons.\n"
+    );
+    assert_eq!(p.changed(EffectId(7)), None, "handed over once");
+    assert_eq!(p.changed(EffectId(8)), None, "no other call changed a file");
+
+    let kept = app.file_changes(&project.id, Some("ask-1")).expect("kept");
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].id, change.id);
+    assert_eq!(kept[0].diff, change.diff);
+    assert!(!kept[0].undone);
+    assert!(
+        app.file_changes(&project.id, Some("ask-2"))
+            .expect("kept")
+            .is_empty()
+    );
+
+    let actions = nodes(&p, WorkKind::Action);
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    assert_eq!(actions[0].props["tool"], "write_file");
+    assert_eq!(actions[0].props["before"], before.as_str());
+    assert_eq!(actions[0].props["after"], after.as_str());
+    assert_eq!(actions[0].props["ran"], true);
+    let why = app
+        .why_changed(&project, &folder.join("theirs.md"))
+        .expect("why");
+    assert_eq!(why.changes.len(), 1, "the action changed the file");
+    assert_eq!(why.changes[0].action.id, actions[0].id);
+    assert_eq!(why.changes[0].approvals.len(), 1, "under the dialog's yes");
+    assert_eq!(why.changes[0].approvals[0].props["class"], "c");
+
+    // A write that changes nothing writes nothing and keeps no change.
+    let same = write(
+        9,
+        json!({"path": "theirs.md", "content": "The quay lights fail in fog.\nThe pilot asked for two beacons.\n"}),
+    );
+    let said = run_on_a_card(&app, &p, &same).await.expect("nothing to do");
+    assert_eq!(
+        said.text,
+        "theirs.md already holds exactly that text; nothing was written."
+    );
+    assert_eq!(p.changed(EffectId(9)), None);
+    assert_eq!(app.file_changes(&project.id, None).expect("kept").len(), 1);
+
+    // A path outside the folder is refused before anything is kept or written.
+    let out = write(10, json!({"path": "../escaped.md", "content": "x"}));
+    let told = run_on_a_card(&app, &p, &out).await.expect_err("refused");
+    assert_eq!(
+        told.message,
+        "write_file: path must stay inside the project's folder: \"..\" is not allowed."
+    );
+    assert!(!t.path().join("escaped.md").exists());
+    assert_eq!(app.file_changes(&project.id, None).expect("kept").len(), 1);
+}
+
+/// Undo puts a file back as it was before the agent's change: a file it created is removed, one it
+/// overwrote holds the person's bytes again, and one it deleted is back. A change is undone once, and
+/// the undo is kept as a change to the file too.
+#[tokio::test(flavor = "current_thread")]
+async fn undo_restores_a_create_an_overwrite_and_a_delete() {
+    let t = TempDir::new("app-files-undo").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    let dialog = FakeDialog::answering(Confirmed::Allowed);
+    let p = performer(&app, &project, Some(dialog.clone()));
+    let theirs = folder.join("theirs.md");
+
+    let create = write(1, json!({"path": "notes/new.md", "content": "New.\n"}));
+    run_on_a_card(&app, &p, &create).await.expect("created");
+    let created = p.changed(EffectId(1)).expect("change").id;
+    let undone = app.undo_change(&project.id, created).expect("undo");
+    assert!(undone.restored, "{}", undone.words);
+    assert_eq!(
+        undone.words,
+        "Undone: notes/new.md, which the agent created, was removed."
+    );
+    assert!(undone.change.undone);
+    assert!(!folder.join("notes/new.md").exists());
+
+    let overwrite = write(2, json!({"path": "theirs.md", "content": "Replaced.\n"}));
+    run_in_dialog(&p, &overwrite).await.expect("overwritten");
+    let overwrote = p.changed(EffectId(2)).expect("change").id;
+    assert_eq!(
+        std::fs::read_to_string(&theirs).expect("theirs"),
+        "Replaced.\n"
+    );
+    let undone = app.undo_change(&project.id, overwrote).expect("undo");
+    assert!(undone.restored, "{}", undone.words);
+    assert_eq!(
+        undone.words,
+        "Undone: theirs.md is as it was before the agent changed it."
+    );
+    assert_eq!(std::fs::read_to_string(&theirs).expect("theirs"), THEIRS);
+    assert!(!folder.join("theirs.md.restoring").exists());
+
+    // Undone once: asking again touches nothing and says so.
+    let again = app.undo_change(&project.id, overwrote).expect("undo");
+    assert!(!again.restored);
+    assert_eq!(again.words, "The change to theirs.md was already undone.");
+    assert_eq!(std::fs::read_to_string(&theirs).expect("theirs"), THEIRS);
+
+    let delete = write(3, json!({"path": "theirs.md", "delete": true}));
+    run_in_dialog(&p, &delete).await.expect("deleted");
+    let deleted = p.changed(EffectId(3)).expect("change").id;
+    assert!(!theirs.exists());
+    let undone = app.undo_change(&project.id, deleted).expect("undo");
+    assert!(undone.restored, "{}", undone.words);
+    assert_eq!(
+        undone.words,
+        "Undone: theirs.md is back as it was before the agent deleted it."
+    );
+    assert_eq!(std::fs::read_to_string(&theirs).expect("theirs"), THEIRS);
+
+    // Each write and each undo changed the file: "why did you change this file?" tells of all four.
+    let why = app.why_changed(&project, &theirs).expect("why");
+    let words: Vec<&str> = why
+        .changes
+        .iter()
+        .map(|c| c.action.words.as_str())
+        .collect();
+    assert_eq!(why.changes.len(), 4, "{words:?}");
+    assert_eq!(words[1], "Undid the agent's change to theirs.md");
+    assert_eq!(words[3], "Undid the agent's change to theirs.md");
+    let kept = app.file_changes(&project.id, None).expect("kept");
+    assert!(kept.iter().all(|c| c.undone), "{kept:?}");
+    // No change by that number: said, not guessed at.
+    let none = app
+        .undo_change(&project.id, 999)
+        .expect_err("no such change");
+    assert_eq!(none.entry().problem, "changes/no-such-change");
+}
+
+/// Undo never loses what a file holds now: one edited since the agent's write, one that has gone, and
+/// one that is there again after the agent deleted it are each left exactly as they are, and the
+/// person is told why.
+#[tokio::test(flavor = "current_thread")]
+async fn undo_is_refused_once_the_file_has_changed_since_and_says_so() {
+    let t = TempDir::new("app-files-undo-refused").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    let dialog = FakeDialog::answering(Confirmed::Allowed);
+    let p = performer(&app, &project, Some(dialog.clone()));
+    let theirs = folder.join("theirs.md");
+
+    let overwrite = write(1, json!({"path": "theirs.md", "content": "Replaced.\n"}));
+    run_in_dialog(&p, &overwrite).await.expect("overwritten");
+    let overwrote = p.changed(EffectId(1)).expect("change").id;
+    std::fs::write(&theirs, "Replaced.\nAnd a line of my own.\n").expect("edited since");
+    let refused = app.undo_change(&project.id, overwrote).expect("answered");
+    assert!(!refused.restored);
+    assert_eq!(
+        refused.words,
+        "theirs.md has changed since the agent wrote it, so it was not undone: undoing would lose what it holds now."
+    );
+    assert!(!refused.change.undone);
+    assert_eq!(
+        std::fs::read_to_string(&theirs).expect("theirs"),
+        "Replaced.\nAnd a line of my own.\n"
+    );
+    // Put back exactly as the agent left it, it can be undone after all.
+    std::fs::write(&theirs, "Replaced.\n").expect("as the agent left it");
+    assert!(
+        app.undo_change(&project.id, overwrote)
+            .expect("undo")
+            .restored
+    );
+    assert_eq!(std::fs::read_to_string(&theirs).expect("theirs"), THEIRS);
+
+    let create = write(2, json!({"path": "new.md", "content": "New.\n"}));
+    run_on_a_card(&app, &p, &create).await.expect("created");
+    let created = p.changed(EffectId(2)).expect("change").id;
+    std::fs::remove_file(folder.join("new.md")).expect("the person removed it");
+    let refused = app.undo_change(&project.id, created).expect("answered");
+    assert!(!refused.restored);
+    assert_eq!(
+        refused.words,
+        "new.md is no longer there, so the agent's change to it was not undone."
+    );
+
+    let delete = write(3, json!({"path": "theirs.md", "delete": true}));
+    run_in_dialog(&p, &delete).await.expect("deleted");
+    let deleted = p.changed(EffectId(3)).expect("change").id;
+    std::fs::write(&theirs, "Written afresh.\n").expect("there again");
+    let refused = app.undo_change(&project.id, deleted).expect("answered");
+    assert!(!refused.restored);
+    assert_eq!(
+        refused.words,
+        "theirs.md is there again since the agent deleted it, so it was not put back: that would overwrite what it holds now."
+    );
+    assert_eq!(
+        std::fs::read_to_string(&theirs).expect("theirs"),
+        "Written afresh.\n"
+    );
+}
+
+/// What the app's own ask did with the file tools: its outcome, its frames, what the dialog showed and
+/// what the model was told in its first chat.
+struct Asking {
+    app: App,
+    project: cc_store::ProjectEntry,
+    folder: PathBuf,
+    outcome: Outcome,
+    frames: Vec<Frame>,
+    shown: Vec<Confirmation>,
+    plan_prompt: String,
+}
+
+/// The app's own ask over a copy of the demo folder, mapped, with the file tools offered or not, on a
+/// signed allowlist or with the shell's dialog answering Allow. The model plans, asks for `write_file`
+/// with `args`, then answers.
+async fn ask_to_write(
+    t: &TempDir,
+    files: bool,
+    list: Option<cc_approvals::Allowlist>,
+    args: Value,
+) -> Asking {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let dialog = FakeDialog::answering(Confirmed::Allowed);
+    let app = app.with_confirm(dialog.clone());
+    let app = if files { app.with_file_tools() } else { app };
+    let app = match list {
+        Some(list) => app.with_allowlist(list),
+        None => app,
+    };
+    app.add_host(&stub.url(), true, |_| {}).await.expect("host");
+    let folder = demo_in(t, "folder");
+    app.new_project("Demo", &folder).expect("made");
+    let made = app.projects().expect("list").remove(0);
+    app.map(&made, |_| {}).expect("mapped");
+    let project = app.projects().expect("list").remove(0);
+    let routes = app.routes(app.ask_level(&project)).await.expect("routes");
+    let before = stub
+        .requests()
+        .iter()
+        .filter(|q| q.path == "/api/chat")
+        .count();
+    let call = json!({"step": "call_tools", "calls": [
+        {"name": "write_file", "args": args, "why": "keep the note the person asked for"}
+    ]});
+    for reply in [
+        r#"{"approach":"Write the note.","look_for":["the note"],"tools":["write_file"]}"#
+            .to_string(),
+        call.to_string(),
+        r#"{"step":"final_answer","claims":[],"caveats":["The note is written."]}"#.to_string(),
+    ] {
+        stub.script_chat(ChatScript::answer(&reply));
+    }
+    let mut frames = Vec::new();
+    let asked = app
+        .ask(
+            &project,
+            "Write a note of the storm damage.",
+            &routes,
+            |f| frames.push(f),
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("asked");
+    let plan_prompt = stub
+        .requests()
+        .iter()
+        .filter(|q| q.path == "/api/chat")
+        .nth(before)
+        .map(|q| String::from_utf8_lossy(&q.body).into_owned())
+        .unwrap_or_default();
+    Asking {
+        app,
+        project,
+        folder,
+        outcome: asked.outcome,
+        frames,
+        shown: dialog.shown(),
+        plan_prompt,
+    }
+}
+
+/// Through the app's own ask, with the file tools offered: a write over a file of the person's is
+/// asked in the shell's dialog, its yes writes the file, the step list is sent the change with its
+/// diff, and Undo then puts the person's file back byte for byte.
+#[tokio::test(flavor = "current_thread")]
+async fn a_question_offered_the_file_tools_asks_in_the_dialog_writes_and_can_be_undone() {
+    let t = TempDir::new("app-files-ask").expect("temp");
+    let ran = ask_to_write(
+        &t,
+        true,
+        None,
+        json!({"path": "04-harbour-cafe-notice.txt", "content": "Closed for repairs.\n"}),
+    )
+    .await;
+    assert!(
+        matches!(ran.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        ran.outcome
+    );
+    assert!(
+        ran.plan_prompt.contains("write_file"),
+        "offered in the plan"
+    );
+    assert!(ran.plan_prompt.contains("read_file"), "offered in the plan");
+    assert_eq!(ran.shown.len(), 1, "asked once, in the dialog");
+    assert_eq!(
+        ran.shown[0].receiver,
+        "04-harbour-cafe-notice.txt in the project's Working Folder: a file of yours, which this overwrites"
+    );
+    let file = ran.folder.join("04-harbour-cafe-notice.txt");
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("notice"),
+        "Closed for repairs.\n"
+    );
+    let changes: Vec<&cc_core::FileChange> = ran
+        .frames
+        .iter()
+        .filter_map(|f| match f {
+            Frame::Changed { change, .. } => Some(change),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(changes.len(), 1, "the step list is sent the change");
+    assert_eq!(changes[0].path, "04-harbour-cafe-notice.txt");
+    assert!(
+        changes[0].diff.contains("\n+Closed for repairs.\n"),
+        "{}",
+        changes[0].diff
+    );
+    let theirs = std::fs::read(demo_folder().join("04-harbour-cafe-notice.txt")).expect("sample");
+    let undone = ran
+        .app
+        .undo_change(&ran.project.id, changes[0].id)
+        .expect("undo");
+    assert!(undone.restored, "{}", undone.words);
+    assert_eq!(std::fs::read(&file).expect("notice"), theirs);
+}
+
+/// An app not opened with the file tools offers a question neither, and a model that asks for one
+/// anyway is corrected: nothing is asked and nothing is written.
+#[tokio::test(flavor = "current_thread")]
+async fn a_question_is_not_offered_the_file_tools_unless_the_app_was_opened_with_them() {
+    let t = TempDir::new("app-files-ask-off").expect("temp");
+    let ran = ask_to_write(
+        &t,
+        false,
+        None,
+        json!({"path": "note.md", "content": "A note.\n"}),
+    )
+    .await;
+    assert!(!ran.plan_prompt.contains("write_file"), "not offered");
+    assert!(!ran.plan_prompt.contains("read_file"), "not offered");
+    assert!(ran.shown.is_empty(), "nothing was asked");
+    assert!(!ran.folder.join("note.md").exists(), "nothing was written");
+    assert!(
+        !ran.frames
+            .iter()
+            .any(|f| matches!(f, Frame::Changed { .. })),
+        "no change"
+    );
+}
+
+/// With nobody present, on a signed allowlist: a write the list fixes in full creates its file on the
+/// list's yes; one that would overwrite a file of the person's is class (c), which no list allows, so
+/// the run pauses for the person and the file is as it was.
+#[tokio::test(flavor = "current_thread")]
+async fn an_unattended_run_creates_a_listed_file_and_never_overwrites_the_persons() {
+    let entry = |args: &Value| cc_approvals::AllowEntry {
+        tool: WRITE_FILE.into(),
+        host: cc_approvals::LOCAL_HOST.into(),
+        args: args.clone(),
+    };
+    let class = crate::tool_class(WRITE_FILE).expect("one of the app's own tools");
+    assert_eq!(class, cc_approvals::ApprovalClass::B);
+    assert_eq!(
+        crate::tool_class(READ_FILE),
+        Some(cc_approvals::ApprovalClass::A)
+    );
+
+    let t = TempDir::new("app-files-listed").expect("temp");
+    let create = json!({"path": "notes/storm.md", "content": "The roof leaked.\n"});
+    let mut list = cc_approvals::Allowlist::new();
+    list.add(entry(&create), class).expect("added");
+    let ran = ask_to_write(&t, true, Some(list), create).await;
+    assert!(
+        matches!(ran.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        ran.outcome
+    );
+    assert!(ran.shown.is_empty(), "no dialog opens with nobody present");
+    assert_eq!(
+        std::fs::read_to_string(ran.folder.join("notes/storm.md")).expect("created"),
+        "The roof leaked.\n"
+    );
+
+    let t = TempDir::new("app-files-listed-theirs").expect("temp");
+    let overwrite =
+        json!({"path": "04-harbour-cafe-notice.txt", "content": "Closed for repairs.\n"});
+    let mut list = cc_approvals::Allowlist::new();
+    list.add(entry(&overwrite), class).expect("added");
+    let ran = ask_to_write(&t, true, Some(list), overwrite).await;
+    let Outcome::NeedsApproval {
+        ref tool,
+        paused: Some(ref why),
+        ..
+    } = ran.outcome
+    else {
+        panic!("paused: {:?}", ran.outcome);
+    };
+    assert_eq!(tool, WRITE_FILE);
+    assert!(
+        why.contains("only you can allow it, in the app's own dialog"),
+        "{why}"
+    );
+    assert_eq!(
+        std::fs::read(ran.folder.join("04-harbour-cafe-notice.txt")).expect("notice"),
+        std::fs::read(demo_folder().join("04-harbour-cafe-notice.txt")).expect("sample"),
+        "the person's file is as it was"
+    );
+    assert!(
+        ran.app
+            .file_changes(&ran.project.id, None)
+            .expect("kept")
+            .is_empty()
+    );
+}

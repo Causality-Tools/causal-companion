@@ -257,6 +257,11 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
             ? commands.createDocument(project, a.run).then((r) => (r.status === "ok" ? r.data : r.error.message))
             : Promise.resolve(null)
         }
+        undoChange={(change) =>
+          commands
+            .undoFileChange(project, change)
+            .then((r) => (r.status === "ok" ? r.data : { restored: false, words: `${r.error.message} ${r.error.nextStep}`.trim() }))
+        }
         onEdit={running ? undefined : edit}
         onBranch={running ? undefined : branch}
         onStopImproving={stopImproving}

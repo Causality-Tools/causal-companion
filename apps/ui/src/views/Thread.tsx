@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { AnswerView, CitationView, Ending, Failure, ImprovedView, TurnFrame } from "../bindings";
+import type { AnswerView, CitationView, Ending, Failure, ImprovedView, TurnFrame, UndoneView } from "../bindings";
 import { Answer, type InsertInto } from "./Answer";
 import { FailureNotice } from "./FailureNotice";
 import { HowMade } from "./HowMade";
@@ -42,6 +42,8 @@ export type TurnEvents = {
   onAskAgainInFull: () => void;
   onApprove: (effect: number) => void;
   onDeny: (effect: number) => void;
+  /** Undoes a change the agent made to a file, by its number (S070). */
+  undoChange?: (change: number) => Promise<UndoneView>;
   /** Sends the question edited, after the turn's parent: a branch (S028). None while a question runs. */
   onEdit?: (question: string) => void;
   /** Shows the line through another of the turn's branches. */
@@ -109,7 +111,7 @@ export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
           </button>
         </nav>
       ) : null}
-      <StepList frames={turn.frames} onApprove={events.onApprove} onDeny={events.onDeny} />
+      <StepList frames={turn.frames} onApprove={events.onApprove} onDeny={events.onDeny} onUndo={events.undoChange} />
       {turn.answer ? (
         <>
           <Answer
@@ -168,6 +170,8 @@ export type ThreadProps = {
   insert?: InsertInto;
   /** Writing an answer as a Word document into the outputs folder (S086). */
   create?: (answer: AnswerView) => Promise<string | null>;
+  /** Undoes a change the agent made to a file, by its number (S070). */
+  undoChange?: (change: number) => Promise<UndoneView>;
   /** Sends a turn's question edited, as a branch; none while a question runs (S028). */
   onEdit?: (turn: number, question: string) => void;
   /** Shows the line through another branch of a turn. */
@@ -186,6 +190,7 @@ export function Thread({
   onDeny,
   insert,
   create,
+  undoChange,
   onEdit,
   onBranch,
   onStopImproving,
@@ -203,6 +208,7 @@ export function Thread({
           onDeny={(e) => onDeny(i, e)}
           insert={insert}
           create={create}
+          undoChange={undoChange}
           onEdit={onEdit ? (q) => onEdit(i, q) : undefined}
           onBranch={onBranch ? (to) => onBranch(i, to) : undefined}
           onStopImproving={onStopImproving ? () => onStopImproving(i) : undefined}

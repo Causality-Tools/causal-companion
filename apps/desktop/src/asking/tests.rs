@@ -773,3 +773,37 @@ fn an_unverified_reference_is_handed_to_the_window_beside_its_claim() {
     assert_eq!(sent[0]["unverifiedReferences"][0], mark);
     assert!(sent[1].get("unverifiedReferences").is_none(), "{sent}");
 }
+
+/// S070: a file a tool changed reaches the window on its call, with the number Undo takes, its hashes
+/// and its diff; a side with no file has no hash.
+#[test]
+fn a_changed_file_reaches_the_step_list_with_its_number_and_its_diff() {
+    let frame = Frame::Changed {
+        effect: cc_core::EffectId(6),
+        change: cc_core::FileChange {
+            id: 3,
+            path: "notes/plan.md".into(),
+            before: None,
+            after: Some("ab".repeat(32)),
+            diff: "--- /dev/null\n+++ b/notes/plan.md\n@@ -0,0 +1,1 @@\n+plan\n".into(),
+        },
+    };
+    let sent = turn_frame(frame, &Routes::default(), &Mutex::new(Vec::new()));
+    assert_eq!(
+        sent,
+        TurnFrame::Changed {
+            effect: 6,
+            change: cc_ipc::FileChangeView {
+                id: 3,
+                path: "notes/plan.md".into(),
+                before: None,
+                after: Some("ab".repeat(32)),
+                diff: "--- /dev/null\n+++ b/notes/plan.md\n@@ -0,0 +1,1 @@\n+plan\n".into(),
+            },
+        }
+    );
+    let json = serde_json::to_value(&sent).expect("json");
+    assert_eq!(json["kind"], "changed");
+    assert_eq!(json["change"]["id"], 3);
+    assert!(json["change"].get("before").is_none(), "{json}");
+}

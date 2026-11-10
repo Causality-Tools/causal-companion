@@ -4491,6 +4491,66 @@ fn a_moved_step_says_where_it_ran() {
     assert_eq!(frame_words(&frame, None), format!("  {words}"));
 }
 
+/// S070: a file a tool changed is printed under its step: what happened to it, the number `harness
+/// undo` takes, and its diff.
+#[test]
+fn a_changed_file_is_printed_with_its_number_and_its_diff() {
+    let change = |before: Option<&str>, after: Option<&str>| cc_core::Frame::Changed {
+        effect: cc_core::EffectId(4),
+        change: cc_core::FileChange {
+            id: 7,
+            path: "notes/plan.md".into(),
+            before: before.map(str::to_string),
+            after: after.map(str::to_string),
+            diff: "--- /dev/null\n+++ b/notes/plan.md\n@@ -0,0 +1,1 @@\n+plan\n".into(),
+        },
+    };
+    assert_eq!(
+        frame_words(&change(None, Some("ab")), None),
+        "  created notes/plan.md (change 7)\n    --- /dev/null\n    +++ b/notes/plan.md\n    @@ -0,0 +1,1 @@\n    +plan"
+    );
+    assert!(
+        frame_words(&change(Some("ab"), Some("cd")), None)
+            .starts_with("  changed notes/plan.md (change 7)\n")
+    );
+    assert!(
+        frame_words(&change(Some("ab"), None), None)
+            .starts_with("  deleted notes/plan.md (change 7)\n")
+    );
+}
+
+/// S070: `harness ask --files` offers the run the file tools, and `harness undo` takes a project and a
+/// change's number; a number the project keeps no change by is said, and is no success.
+#[test]
+fn ask_takes_files_and_undo_takes_a_change_by_its_number() {
+    let parsed =
+        Args::try_parse_from(["harness", "ask", "Demo", "Write it.", "--files"]).expect("parses");
+    assert!(matches!(
+        parsed.action,
+        Some(Action::Ask { files: true, .. })
+    ));
+    let parsed = Args::try_parse_from(["harness", "ask", "Demo", "Who?"]).expect("parses");
+    assert!(matches!(
+        parsed.action,
+        Some(Action::Ask { files: false, .. })
+    ));
+    let parsed = Args::try_parse_from(["harness", "undo", "Demo", "7"]).expect("parses");
+    assert!(matches!(
+        parsed.action,
+        Some(Action::Undo { ref project, change: 7 }) if project == "Demo"
+    ));
+
+    let (t, kc, _) = fixture("undo-none");
+    let r = harness(&["undo", "Demo", "7"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.err
+            .starts_with("This project keeps no change numbered 7."),
+        "{}",
+        r.err
+    );
+}
+
 /// S087: `harness revise` writes the agent's tracked change beside the Word file, saying where.
 #[test]
 fn revise_writes_a_tracked_change_beside_the_file() {

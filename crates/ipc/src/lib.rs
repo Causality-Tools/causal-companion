@@ -977,8 +977,41 @@ pub enum TurnFrame {
     /// about (S081).
     #[serde(rename_all = "camelCase")]
     Noted { words: String },
+    /// A tool call changed a file of the project (S070): the step shows the change as a diff, with
+    /// Undo.
+    #[serde(rename_all = "camelCase")]
+    Changed { effect: u32, change: FileChangeView },
     #[serde(rename_all = "camelCase")]
     Outcome { ending: Ending, words: String },
+}
+
+/// A change the agent made to a file of the project, as the step that made it shows it (S070).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FileChangeView {
+    /// The change, by its number in the project: what `undo_file_change` takes.
+    pub id: u32,
+    /// The file, by its path in the project's Working Folder.
+    pub path: String,
+    /// The file's SHA-256 before the change; absent when the change created it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub before: Option<String>,
+    /// The file's SHA-256 after the change; absent when the change deleted it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub after: Option<String>,
+    /// The change as a unified line diff.
+    pub diff: String,
+}
+
+/// What Undo on a change came to (S070): whether the file was put back, and the words to show, which
+/// say why when it was not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoneView {
+    pub restored: bool,
+    pub words: String,
 }
 
 /// One source of a claim: the document and span it rests on, with the snippet.

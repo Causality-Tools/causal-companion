@@ -414,8 +414,30 @@ pub enum Frame {
     /// A word on the step in progress, in the person's words: what was set aside to fit the model's
     /// context (S122), or that what a tool returned was flagged as addressing an AI (S081).
     Noted { words: String },
+    /// A tool call changed a file (S070): the change, for the step to show as a diff that can be
+    /// undone. Sent by the host, never asked by the core.
+    Changed {
+        effect: EffectId,
+        change: FileChange,
+    },
     /// The run's last frame; sent by the host with the outcome.
     Ended { ending: Ending, words: String },
+}
+
+/// A change a tool made to one file, as the host keeps it (S070): what the step list shows, and what
+/// undoing it is asked by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileChange {
+    /// The change, as the host kept it: what undoing it names.
+    pub id: i64,
+    /// The file, by its path in the project's folder.
+    pub path: String,
+    /// The file's SHA-256 before the change; none when the change created it.
+    pub before: Option<String>,
+    /// The file's SHA-256 after the change; none when the change deleted it.
+    pub after: Option<String>,
+    /// The change as a unified line diff.
+    pub diff: String,
 }
 
 /// A work-graph step: what ran, after which step, why, and what it used. The reason is never empty:

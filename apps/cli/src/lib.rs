@@ -120,6 +120,13 @@ enum Action {
         /// would come from Private material is blocked. Made with `harness allowlist add`.
         #[arg(long, value_name = "FILE")]
         allowlist: Option<PathBuf>,
+        /// Offer the run the file tools (S070): `read_file`, which reads a file of the project's Working
+        /// Folder, and `write_file`, which creates, changes or deletes one. Each write asks first, and
+        /// nobody is present in this command: a write runs only when the allowlist fixes it in full,
+        /// and one that would overwrite or delete a file of yours is never allowed from a list. Each
+        /// change is printed with its number and its diff; `harness undo` takes the number.
+        #[arg(long)]
+        files: bool,
         /// Whether a review after the answer may write one lesson for the project (S099): `off` (the
         /// default, until lessons are measured to help) or `on`. The lesson cites the run's steps, and
         /// one citing none, a step not taken, or a name or number no cited step shows is refused. On,
@@ -197,6 +204,15 @@ enum Action {
         project: String,
         /// The file, as a path, or relative to one of the project's folders.
         file: PathBuf,
+    },
+    /// Undo a change the agent made to a file of the project, by the number the change was printed with
+    /// (S070): the file is put back as it was only while it is still exactly what the change left; one
+    /// that has changed since is left alone, and why is said.
+    Undo {
+        /// The project's name or id.
+        project: String,
+        /// The change's number.
+        change: i64,
     },
     /// Change a paragraph of a Word file as the agent's tracked change, with a comment saying why: its text
     /// replaced (--text), or its formatting changed (--bold, --italic, --underline, --style). Or update a
@@ -1813,6 +1829,11 @@ enum Line {
         kept_in: Vec<String>,
         not_kept: Vec<String>,
     },
+    /// What undoing a change the agent made to a file came to (S070).
+    Undone {
+        restored: bool,
+        words: String,
+    },
     /// How many changes to a file its project's work graph records (S029).
     Why {
         file: String,
@@ -2816,6 +2837,7 @@ impl Line {
                 kept_words(&mut s, kept_in, not_kept);
                 s
             }
+            Line::Undone { words, .. } => words.clone(),
             Line::Why { file, changes } => match changes {
                 0 => format!("Nothing in this project's work graph changed {file}."),
                 1 => format!(
@@ -4004,6 +4026,20 @@ fn frame_words(frame: &Frame, model: Option<&str>) -> String {
         ),
         Frame::FromCache { .. } => "  answered from the cache".into(),
         Frame::Moved { words, .. } | Frame::Noted { words } => format!("  {words}"),
+        // A file a tool changed (S070): what happened to it, then its diff.
+        Frame::Changed { change, .. } => {
+            let did = match (&change.before, &change.after) {
+                (None, _) => "created",
+                (Some(_), None) => "deleted",
+                (Some(_), Some(_)) => "changed",
+            };
+            let mut words = format!("  {did} {} (change {})", change.path, change.id);
+            for line in change.diff.lines() {
+                words.push_str("\n    ");
+                words.push_str(line);
+            }
+            words
+        }
         Frame::Ended { words, .. } => words.clone(),
     }
 }
@@ -5209,9 +5245,15 @@ fn perform(
             chat,
             after,
             allowlist,
+            files,
             lessons,
             research,
         } => {
+            // The file tools, only when asked for (S070).
+            let app = match files {
+                true => app.with_file_tools(),
+                false => app,
+            };
             // On an allowlist the run has nobody present: refused before asking unless its signature holds.
             let app = match allowlist {
                 Some(file) => {
@@ -5337,6 +5379,19 @@ fn perform(
                 kept_in: updated.kept_in,
                 not_kept: updated.not_kept,
             });
+        }
+        Action::Undo { project, change } => {
+            let p = find(&app, project)?;
+            let undone = app.undo_change(&p.id, *change)?;
+            let restored = undone.restored;
+            say(Line::Undone {
+                restored,
+                words: undone.words,
+            });
+            // A change that was not undone is no success: the file is as it was, and why was said.
+            if !restored {
+                return Ok(EXIT_FAILED);
+            }
         }
         Action::Why { project, file } => {
             let p = find(&app, project)?;

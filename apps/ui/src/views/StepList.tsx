@@ -1,10 +1,13 @@
-import type { ApprovalClassView, Ending, TurnFrame, VerificationView } from "../bindings";
+import { useState } from "react";
+import type { ApprovalClassView, Ending, FileChangeView, TurnFrame, UndoneView, VerificationView } from "../bindings";
 import { toolWords } from "./toolWords";
 
 export type StepListProps = {
   frames: TurnFrame[];
   onApprove?: (effect: number) => void;
   onDeny?: (effect: number) => void;
+  /** Undoes a change the agent made to a file, by its number: what the core did, in its words (S070). */
+  onUndo?: (change: number) => Promise<UndoneView>;
 };
 
 type Row =
@@ -12,6 +15,7 @@ type Row =
   | { kind: "divider"; key: string; words: string }
   | { kind: "tool"; key: string; name: string; summary: string }
   | { kind: "approval"; key: string; effect: number; class: ApprovalClassView; words: string }
+  | { kind: "change"; key: string; change: FileChangeView }
   | { kind: "verified"; key: string; verification: VerificationView }
   | { kind: "outcome"; key: string; ending: Ending; words: string };
 
@@ -66,6 +70,8 @@ function rows(frames: TurnFrame[]): Row[] {
     else if (f.kind === "toolCall") out.push({ kind: "tool", key, name: f.name, summary: f.summary });
     else if (f.kind === "approvalNeeded")
       out.push({ kind: "approval", key, effect: f.effect, class: f.class, words: f.words });
+    // A file the step's tool changed (S070): its own row, with what changed and Undo.
+    else if (f.kind === "changed") out.push({ kind: "change", key, change: f.change });
     else if (f.kind === "verified") out.push({ kind: "verified", key, verification: f.verification });
     else out.push({ kind: "outcome", key, ending: f.ending, words: f.words });
   });
@@ -76,8 +82,72 @@ export function verdictWords(v: VerificationView): string {
   return `Sources checked: ${v.supported} of ${v.supported + v.unsupported} backed`;
 }
 
+/** A hash as a row shows it: its first twelve characters, as a commit's short hash is shown. */
+function shortHash(hash?: string | null): string {
+  return hash ? hash.slice(0, 12) : "no file";
+}
+
+/** What a line of a unified diff is, for its colour: added, removed, a hunk's header, or as it was. */
+function diffLine(line: string): string {
+  if (line.startsWith("+++") || line.startsWith("---")) return "diff-file";
+  if (line.startsWith("@@")) return "diff-hunk";
+  if (line.startsWith("+")) return "diff-added";
+  if (line.startsWith("-")) return "diff-removed";
+  return "diff-kept";
+}
+
+/**
+ * A file the agent changed (S070): what it did, the change as a diff with the file's hashes before and
+ * after, and Undo. The core decides whether the file can be put back; this row only shows its words.
+ */
+function ChangeRow({ change, onUndo }: { change: FileChangeView; onUndo?: (change: number) => Promise<UndoneView> }) {
+  const [undone, setUndone] = useState<UndoneView | null>(null);
+  const [asking, setAsking] = useState(false);
+  const did = change.before == null ? "Created" : change.after == null ? "Deleted" : "Changed";
+  const lines = change.diff.replace(/\n$/, "").split("\n");
+  const undo = () => {
+    if (!onUndo) return;
+    setAsking(true);
+    onUndo(change.id)
+      .then(setUndone)
+      .catch((e: unknown) => setUndone({ restored: false, words: `Undo could not be asked for: ${String(e)}` }))
+      .finally(() => setAsking(false));
+  };
+  return (
+    <li className="step change">
+      <span className="step-words">
+        {did} {change.path}
+      </span>
+      {onUndo && !undone?.restored ? (
+        <button type="button" className="link" disabled={asking} aria-label={`Undo the change to ${change.path}`} onClick={undo}>
+          Undo
+        </button>
+      ) : null}
+      {undone ? (
+        <span role="status" className={undone.restored ? "change-undone" : "change-undone refused"}>
+          {undone.words}
+        </span>
+      ) : null}
+      <details className="step-details">
+        <summary aria-label={`What changed in ${change.path}`}>What changed</summary>
+        <pre className="diff" aria-label={`Diff of ${change.path}`}>
+          {lines.map((line, i) => (
+            <span key={i} className={diffLine(line)}>
+              {line}
+              {"\n"}
+            </span>
+          ))}
+        </pre>
+        <span className="change-hashes">
+          SHA-256 before: {shortHash(change.before)} · after: {shortHash(change.after)}
+        </span>
+      </details>
+    </li>
+  );
+}
+
 /** A turn's step list, open while the turn runs and folded once it ends. */
-export function StepList({ frames, onApprove, onDeny }: StepListProps) {
+export function StepList({ frames, onApprove, onDeny, onUndo }: StepListProps) {
   const all = rows(frames);
   const outcome = all.find((r) => r.kind === "outcome");
   const steps = all.filter((r) => r.kind === "step");
@@ -154,6 +224,7 @@ export function StepList({ frames, onApprove, onDeny }: StepListProps) {
                 </button>
               </li>
             );
+          if (r.kind === "change") return <ChangeRow key={r.key} change={r.change} onUndo={onUndo} />;
           if (r.kind === "verified")
             return (
               <li key={r.key} className={r.verification.verified ? "step verified" : "step verified failed"}>

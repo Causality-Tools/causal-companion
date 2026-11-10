@@ -93,6 +93,7 @@ vi.mock("./bindings", () => ({
     addHost: vi.fn(),
     ask: vi.fn(),
     cancelAsk: vi.fn(),
+    undoFileChange: vi.fn(),
     lastAnswer: vi.fn(),
   },  events: {
     foldersDropped: { listen: vi.fn(() => Promise.resolve(() => undefined)) },

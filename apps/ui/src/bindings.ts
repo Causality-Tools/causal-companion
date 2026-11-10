@@ -196,6 +196,11 @@ export const commands = {
 	setGraphView: (project: string, choice: GraphViewChoice) => typedError<null, Failure>(__TAURI_INVOKE("set_graph_view", { project, choice })),
 	/**  Writes an answer as a Word document into the project's outputs folder, asking first (S086); none on No. */
 	createDocument: (project: string, run: string) => typedError<string | null, Failure>(__TAURI_INVOKE("create_document", { project, run })),
+	/**
+	 *  Undoes a change the agent made to a file of the project (S070): restored only while the file is
+	 *  still as the change left it, and said in words when it is not.
+	 */
+	undoFileChange: (project: string, change: number) => typedError<UndoneView, Failure>(__TAURI_INVOKE("undo_file_change", { project, change })),
 	/**  The fonts the Word editor ships, each with its licence and the licence's text, for Settings › About (S090). */
 	fontLicences: () => __TAURI_INVOKE<FontLicenceView[]>("font_licences"),
 	/**  What the project's search by meaning cannot reach yet, in words, or none (S019). */
@@ -898,6 +903,37 @@ export type Failure = {
 	problem: string,
 	message: string,
 	nextStep: string,
+};
+
+/**  A change the agent made to a file of the project, as the step that made it shows it (S070). */
+export type FileChangeView = FileChangeView_Serialize | FileChangeView_Deserialize;
+
+/**  A change the agent made to a file of the project, as the step that made it shows it (S070). */
+export type FileChangeView_Deserialize = {
+	/**  The change, by its number in the project: what `undo_file_change` takes. */
+	id: number,
+	/**  The file, by its path in the project's Working Folder. */
+	path: string,
+	/**  The file's SHA-256 before the change; absent when the change created it. */
+	before?: string | null,
+	/**  The file's SHA-256 after the change; absent when the change deleted it. */
+	after?: string | null,
+	/**  The change as a unified line diff. */
+	diff: string,
+};
+
+/**  A change the agent made to a file of the project, as the step that made it shows it (S070). */
+export type FileChangeView_Serialize = {
+	/**  The change, by its number in the project: what `undo_file_change` takes. */
+	id: number,
+	/**  The file, by its path in the project's Working Folder. */
+	path: string,
+	/**  The file's SHA-256 before the change; absent when the change created it. */
+	before?: string,
+	/**  The file's SHA-256 after the change; absent when the change deleted it. */
+	after?: string,
+	/**  The change as a unified line diff. */
+	diff: string,
 };
 
 /**  One file in the Working Folder, as the project pane lists it (S164). */
@@ -2009,7 +2045,12 @@ divider?: boolean | null } | { kind: "token"; effect: number; text: string } | {
  *  what a tool returned was flagged as addressing an AI with instructions, or could not be asked
  *  about (S081).
  */
-{ kind: "noted"; words: string } | { kind: "outcome"; ending: Ending; words: string };
+{ kind: "noted"; words: string } | 
+/**
+ *  A tool call changed a file of the project (S070): the step shows the change as a diff, with
+ *  Undo.
+ */
+{ kind: "changed"; effect: number; change: FileChangeView_Deserialize } | { kind: "outcome"; ending: Ending; words: string };
 
 /**  One frame of a turn, sent over the turn's channel as it happens. */
 export type TurnFrame_Serialize = { kind: "stepStarted"; step: number; words: string; role: string | null; 
@@ -2032,7 +2073,21 @@ divider?: boolean } | { kind: "token"; effect: number; text: string } | { kind: 
  *  what a tool returned was flagged as addressing an AI with instructions, or could not be asked
  *  about (S081).
  */
-{ kind: "noted"; words: string } | { kind: "outcome"; ending: Ending; words: string };
+{ kind: "noted"; words: string } | 
+/**
+ *  A tool call changed a file of the project (S070): the step shows the change as a diff, with
+ *  Undo.
+ */
+{ kind: "changed"; effect: number; change: FileChangeView_Serialize } | { kind: "outcome"; ending: Ending; words: string };
+
+/**
+ *  What Undo on a change came to (S070): whether the file was put back, and the words to show, which
+ *  say why when it was not.
+ */
+export type UndoneView = {
+	restored: boolean,
+	words: string,
+};
 
 /**  A document with pages the app couldn't read, as Sources lists it (S043). */
 export type UnreadView = {

@@ -4992,6 +4992,7 @@ mod allowlist;
 mod budget;
 mod curation;
 mod dialog;
+mod files;
 mod harness_page;
 mod improve;
 mod lessons;

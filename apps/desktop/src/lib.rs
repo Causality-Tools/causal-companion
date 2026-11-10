@@ -1258,6 +1258,18 @@ async fn codex_tree(
     commands::codex_tree(&core, project).await
 }
 
+/// Undoes a change the agent made to a file of the project (S070): restored only while the file is
+/// still as the change left it, and said in words when it is not.
+#[tauri::command]
+#[specta::specta]
+async fn undo_file_change(
+    project: String,
+    change: u32,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::UndoneView, Failure> {
+    commands::undo_file_change(&core, project, change).await
+}
+
 /// Writes an answer as a Word document into the project's outputs folder, asking first (S086); none on No.
 #[tauri::command]
 #[specta::specta]
@@ -1710,6 +1722,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             graph_view,
             set_graph_view,
             create_document,
+            undo_file_change,
             font_licences,
             meaning_behind,
             in_app_models_notice,

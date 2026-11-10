@@ -1,0 +1,341 @@
+//! Story S070 (the file tools): a path stays inside the project's folder, `read_file` is class (a) and
+//! pages a file's text, `write_file` is class (b) and raised to (c) for a file of the person's, and a
+//! planned write carries its hashes and a unified diff before anything is written.
+
+use super::*;
+use cc_core::EffectId;
+use cc_store::testing::TempDir;
+use serde_json::{Value, json};
+
+fn call(name: &str, args: Value) -> ToolCall {
+    ToolCall {
+        id: EffectId(1),
+        name: name.into(),
+        args,
+    }
+}
+
+fn write(root: &Path, rel: &str, text: &str) {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().expect("parent")).expect("dirs");
+    std::fs::write(p, text).expect("write");
+}
+
+fn why(e: ToolError) -> String {
+    e.correction()
+}
+
+/// The classes are fixed in code: reading never asks, writing asks each call, and neither tool
+/// carries anything off this computer.
+#[test]
+fn read_file_is_class_a_and_write_file_class_b() {
+    assert_eq!(read_file_tool().class, ApprovalClass::A);
+    assert_eq!(write_file_tool().class, ApprovalClass::B);
+    assert!(file_tools().iter().all(|t| !t.outward));
+    assert_eq!(
+        file_tools()
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        vec![READ_FILE, WRITE_FILE]
+    );
+}
+
+/// A path is refused when it is absolute, climbs with `..`, starts at a home folder, or is led out
+/// of the folder by a link; one inside it, through a link that stays inside, is taken.
+#[test]
+fn a_path_never_leaves_the_projects_folder() {
+    let t = TempDir::new("files-confined").expect("temp");
+    let root = t.path().join("project");
+    let outside = t.path().join("outside");
+    write(&root, "notes/plan.md", "plan\n");
+    write(&outside, "secret.txt", "secret\n");
+
+    let inside = confined(&root, "notes/./plan.md", READ_FILE).expect("inside");
+    assert_eq!(inside.shown, "notes/plan.md");
+    assert!(inside.file.ends_with("project/notes/plan.md"));
+    let new = confined(&root, "drafts/new/a.md", WRITE_FILE).expect("new");
+    assert_eq!(new.shown, "drafts/new/a.md");
+    assert!(new.file.ends_with("project/drafts/new/a.md"));
+
+    for (path, said) in [
+        ("../outside/secret.txt", "\"..\" is not allowed"),
+        ("notes/../../outside/secret.txt", "\"..\" is not allowed"),
+        ("/etc/hosts", "not an absolute path"),
+        ("~/secret.txt", "not a home folder's"),
+    ] {
+        let told = why(confined(&root, path, READ_FILE).expect_err(path));
+        assert!(told.contains(said), "{path}: {told}");
+    }
+    let absolute = outside.join("secret.txt");
+    let told = why(confined(&root, &absolute.to_string_lossy(), READ_FILE).expect_err("absolute"));
+    assert!(told.contains("not an absolute path"), "{told}");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(&outside, root.join("out")).expect("link to a folder outside");
+        symlink(outside.join("secret.txt"), root.join("leak.txt")).expect("link to a file outside");
+        symlink(root.join("notes"), root.join("also")).expect("link inside");
+        symlink(root.join("nowhere"), root.join("dangling")).expect("dangling");
+        for path in ["out/secret.txt", "out/new.txt", "leak.txt", "dangling"] {
+            let told = why(confined(&root, path, WRITE_FILE).expect_err(path));
+            assert_eq!(
+                told, "write_file: path follows a link out of the project's folder.",
+                "{path}"
+            );
+        }
+        let through = confined(&root, "also/plan.md", READ_FILE).expect("a link that stays inside");
+        assert!(through.file.ends_with("project/notes/plan.md"));
+        // The tools refuse the same paths: nothing outside is read, and nothing is written there.
+        let read = read_file(&root, &call(READ_FILE, json!({"path": "leak.txt"})));
+        assert!(read.is_err(), "{read:?}");
+        let planned = plan_write(
+            &root,
+            &call(WRITE_FILE, json!({"path": "out/new.txt", "content": "x"})),
+        );
+        assert!(planned.is_err(), "{planned:?}");
+        assert!(!outside.join("new.txt").exists());
+    }
+}
+
+/// `read_file` shows a file's text 20 lines a page, each line after its number, with braces kept
+/// literal; a folder's entries; and says in words when there is nothing to show.
+#[test]
+fn read_file_pages_a_files_text_and_lists_a_folder() {
+    let t = TempDir::new("files-read").expect("temp");
+    let root = t.path();
+    let long: String = (1..=45).map(|i| format!("Line {i}.\n")).collect();
+    write(root, "long.md", &long);
+    write(root, "notes/braces.txt", "fn main() { }\n");
+    std::fs::write(root.join("blob.bin"), [0xff, 0xfe, 0x00]).expect("blob");
+
+    let read = |args: Value| read_file(root, &call(READ_FILE, args)).expect("read");
+    let first = read(json!({"path": "long.md"}));
+    assert!(
+        first
+            .text
+            .starts_with("long.md, lines 1–20 of 45:\n1: Line 1.\n"),
+        "{}",
+        first.text
+    );
+    assert!(
+        first
+            .text
+            .ends_with("Page 1 of 3; ask for page 2 for more.")
+    );
+    assert!(first.shown.is_empty(), "nothing it shows can be cited");
+    let last = read(json!({"path": "long.md", "page": 3}));
+    assert!(
+        last.text
+            .starts_with("long.md, lines 41–45 of 45:\n41: Line 41.")
+    );
+    assert!(last.text.ends_with("45: Line 45."), "{}", last.text);
+    assert_eq!(
+        read(json!({"path": "long.md", "page": 4})).text,
+        "long.md has 3 pages here; page 4 is past its end."
+    );
+    assert_eq!(
+        read(json!({"path": "notes/braces.txt"})).text,
+        "notes/braces.txt, lines 1–1 of 1:\n1: fn main() {{ }}"
+    );
+    assert_eq!(
+        read(json!({"path": "."})).text,
+        "the project's folder (a folder), entries 1–3 of 3:\nblob.bin\nlong.md\nnotes/"
+    );
+    assert!(
+        read(json!({"path": "missing.md"}))
+            .text
+            .starts_with("No file at \"missing.md\" in the project's folder")
+    );
+    assert!(
+        read(json!({"path": "blob.bin"}))
+            .text
+            .starts_with("blob.bin is not text (3 bytes)")
+    );
+    // An argument the tool does not take is the model's to correct.
+    let told = why(read_file(
+        root,
+        &call(READ_FILE, json!({"path": "long.md", "lines": 5})),
+    )
+    .expect_err("closed arguments"));
+    assert_eq!(told, "read_file: lines is not an argument.");
+}
+
+/// A write is class (b) to create a file or to change one of the agent's own, and class (c) to
+/// overwrite or delete any other file that is there: the person's.
+#[test]
+fn write_file_is_raised_to_class_c_for_a_file_of_the_persons() {
+    let t = TempDir::new("files-class").expect("temp");
+    let root = t.path();
+    write(root, "theirs.md", "The person's words.\n");
+    let plan = |args: Value| plan_write(root, &call(WRITE_FILE, args)).expect("planned");
+
+    let create = plan(json!({"path": "new.md", "content": "New.\n"}));
+    assert_eq!(create.class(false), ApprovalClass::B);
+    assert_eq!(create.before_hash(), None);
+
+    let overwrite = plan(json!({"path": "theirs.md", "content": "Replaced.\n"}));
+    assert_eq!(overwrite.class(false), ApprovalClass::C);
+    assert_eq!(overwrite.does(), "overwrites");
+    let delete = plan(json!({"path": "theirs.md", "delete": true}));
+    assert_eq!(delete.class(false), ApprovalClass::C);
+    assert_eq!(delete.does(), "deletes");
+    assert_eq!(delete.after_hash(), None);
+
+    // The same file, when it is exactly what the agent's last write left, is the agent's own.
+    assert_eq!(overwrite.class(true), ApprovalClass::B);
+    assert_eq!(delete.class(true), ApprovalClass::B);
+    // Planning wrote nothing.
+    assert_eq!(
+        std::fs::read_to_string(root.join("theirs.md")).expect("theirs"),
+        "The person's words.\n"
+    );
+    assert!(!root.join("new.md").exists());
+}
+
+/// A call the tool cannot take is the model's to correct, before anything is asked or written.
+#[test]
+fn a_write_the_tool_cannot_take_is_corrected() {
+    let t = TempDir::new("files-bad").expect("temp");
+    let root = t.path();
+    write(root, "notes/plan.md", "plan\n");
+    let told = |args: Value| why(plan_write(root, &call(WRITE_FILE, args)).expect_err("refused"));
+    assert_eq!(
+        told(json!({"path": "a.md"})),
+        "write_file: give the file's whole text as content, or delete as true."
+    );
+    assert_eq!(
+        told(json!({"path": "a.md", "content": "x", "delete": true})),
+        "write_file: give content or delete, not both."
+    );
+    assert_eq!(
+        told(json!({"path": "a.md", "delete": true})),
+        "write_file: there is no file at a.md to delete."
+    );
+    assert_eq!(
+        told(json!({"path": "notes", "content": "x"})),
+        "write_file: notes is a folder, not a file."
+    );
+    assert_eq!(
+        told(json!({"path": ".", "content": "x"})),
+        "write_file: path must name a file, not the project's folder."
+    );
+    assert_eq!(
+        told(json!({"path": "a.md", "content": "x", "mode": "append"})),
+        "write_file: mode is not an argument."
+    );
+}
+
+/// A planned write carries the SHA-256 of the file before and after and a unified diff; applying it
+/// writes exactly that, making the folders it needs, and a delete removes the file.
+#[test]
+fn a_write_carries_its_hashes_and_a_diff_and_writes_exactly_that() {
+    let t = TempDir::new("files-write").expect("temp");
+    let root = t.path();
+    write(root, "plan.md", "one\ntwo\nthree\n");
+    let plan = |args: Value| plan_write(root, &call(WRITE_FILE, args)).expect("planned");
+
+    let change = plan(json!({"path": "plan.md", "content": "one\n2\nthree\n"}));
+    // SHA-256 of "one\ntwo\nthree\n" and of "one\n2\nthree\n".
+    assert_eq!(
+        change.before_hash().as_deref(),
+        Some(content_hash(b"one\ntwo\nthree\n").as_str())
+    );
+    assert_eq!(
+        content_hash(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(
+        change.after_hash().as_deref(),
+        Some(content_hash(b"one\n2\nthree\n").as_str())
+    );
+    assert_eq!(
+        change.diff(),
+        "--- a/plan.md\n+++ b/plan.md\n@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n"
+    );
+    assert!(change.changes());
+    change.apply().expect("written");
+    assert_eq!(
+        std::fs::read_to_string(root.join("plan.md")).expect("plan"),
+        "one\n2\nthree\n"
+    );
+    assert_eq!(
+        change.output().text,
+        "Changed plan.md (3 lines before, 3 lines now)."
+    );
+    assert!(
+        !root.join("plan.md.writing").exists(),
+        "nothing left beside it"
+    );
+
+    let create = plan(json!({"path": "drafts/new/a.md", "content": "alpha\nbeta"}));
+    assert_eq!(
+        create.diff(),
+        "--- /dev/null\n+++ b/drafts/new/a.md\n@@ -0,0 +1,2 @@\n+alpha\n+beta\n\\ No newline at end of file\n"
+    );
+    create.apply().expect("created");
+    assert_eq!(
+        std::fs::read_to_string(root.join("drafts/new/a.md")).expect("a"),
+        "alpha\nbeta"
+    );
+    assert_eq!(create.output().text, "Created drafts/new/a.md (2 lines).");
+
+    let same = plan(json!({"path": "plan.md", "content": "one\n2\nthree\n"}));
+    assert!(!same.changes());
+    assert_eq!(same.diff(), "");
+    assert_eq!(
+        same.output().text,
+        "plan.md already holds exactly that text; nothing was written."
+    );
+
+    let delete = plan(json!({"path": "plan.md", "delete": true}));
+    assert_eq!(
+        delete.diff(),
+        "--- a/plan.md\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-one\n-2\n-three\n"
+    );
+    delete.apply().expect("deleted");
+    assert!(!root.join("plan.md").exists());
+    assert_eq!(delete.output().text, "Deleted plan.md.");
+}
+
+/// The diff is `diff -u`'s: three lines around each change, changes far apart in hunks of their own,
+/// and a long one cut with what was left out counted.
+#[test]
+fn the_diff_is_unified_with_three_lines_around_each_change() {
+    let before: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+    let after = before
+        .replace("line 2\n", "line two\n")
+        .replace("line 18\n", "");
+    let diff = unified_diff(
+        Some("f.txt"),
+        Some("f.txt"),
+        &before,
+        &after,
+        DIFF_LINES_MAX,
+    );
+    assert_eq!(
+        diff,
+        "--- a/f.txt\n+++ b/f.txt\n\
+         @@ -1,5 +1,5 @@\n line 1\n-line 2\n+line two\n line 3\n line 4\n line 5\n\
+         @@ -15,6 +15,5 @@\n line 15\n line 16\n line 17\n-line 18\n line 19\n line 20\n"
+    );
+    assert_eq!(unified_diff(Some("f"), Some("f"), "a\n", "a\n", 10), "");
+    let cut = unified_diff(Some("f.txt"), Some("f.txt"), &before, "", 6);
+    assert_eq!(cut.lines().count(), 7);
+    assert!(
+        cut.ends_with("line 3\n… and 17 more lines of this diff.\n"),
+        "{cut}"
+    );
+    // A file that is not text is said to have changed, with its sizes.
+    let binary = PlannedWrite {
+        shown: "blob.bin".into(),
+        file: PathBuf::from("blob.bin"),
+        before: Some(vec![0xff, 0xfe]),
+        after: Some(b"text".to_vec()),
+    };
+    assert_eq!(
+        binary.diff(),
+        "blob.bin is not text: 2 bytes before, 4 after.\n"
+    );
+}

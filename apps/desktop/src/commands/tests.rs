@@ -3805,3 +3805,65 @@ fn the_window_and_the_core_name_the_persons_own_tracked_changes_alike() {
     );
     assert!(window.contains(&named), "the window names {named}");
 }
+
+/// S070: Undo on a change the agent made puts the file back as it was and says so; once the person
+/// has edited the file since, it is left as it is and the words say why; a number the project keeps
+/// no change by fails in words.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_the_agent_made_is_undone_from_the_window_or_says_why_not() {
+    let (t, core) = core("undo-file-change");
+    let folder = t.path().join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let file = folder.join("plan.md");
+    std::fs::write(&file, "The person's plan.\n").expect("plan");
+    let p = new_project(&core, "Demo".into(), folder.display().to_string())
+        .await
+        .expect("made");
+    let write = |text: &'static str| {
+        let id = p.id.clone();
+        core.call(move |app, _| {
+            let store = app.open_project(&id).map_err(fail)?;
+            cc_app::write_as_agent(&store, "ask-1", "plan.md", Some(text)).map_err(fail)
+        })
+    };
+
+    let first = write("The agent's plan.\n").await.expect("written");
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("plan"),
+        "The agent's plan.\n"
+    );
+    let id = u32::try_from(first.id).expect("a small number");
+    let undone = undo_file_change(&core, p.id.clone(), id)
+        .await
+        .expect("undo");
+    assert!(undone.restored, "{}", undone.words);
+    assert_eq!(
+        undone.words,
+        "Undone: plan.md is as it was before the agent changed it."
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("plan"),
+        "The person's plan.\n"
+    );
+
+    let second = write("The agent's plan, again.\n").await.expect("written");
+    std::fs::write(&file, "The agent's plan, again.\nWith my own line.\n").expect("edited");
+    let id = u32::try_from(second.id).expect("a small number");
+    let refused = undo_file_change(&core, p.id.clone(), id)
+        .await
+        .expect("answered");
+    assert!(!refused.restored);
+    assert_eq!(
+        refused.words,
+        "plan.md has changed since the agent wrote it, so it was not undone: undoing would lose what it holds now."
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("plan"),
+        "The agent's plan, again.\nWith my own line.\n"
+    );
+
+    let none = undo_file_change(&core, p.id.clone(), 999)
+        .await
+        .expect_err("no such change");
+    assert_eq!(none.problem, "changes/no-such-change");
+}

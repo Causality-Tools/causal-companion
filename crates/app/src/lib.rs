@@ -84,6 +84,8 @@ pub const MIGRATIONS: Migrations = (
         chat::STEP,
         // What each run cost, and each improve pass by the run it started from (S101).
         improve::STEP,
+        // Each change the agent's file tools made, with what undoing it needs (S070).
+        changes::STEP,
     ],
 );
 
@@ -888,6 +890,9 @@ pub struct App {
     /// The class a test offers one of the app's own tools at in its runs (S069): none unless a test offers
     /// one that asks, as no tool the app has yet does.
     offered_as: std::collections::BTreeMap<String, cc_core::ToolClass>,
+    /// Whether this app's runs are offered the file tools, `read_file` and `write_file` (S070): only
+    /// where it was opened with them ([`App::with_file_tools`]).
+    file_tools: bool,
     /// The keychain a search engine's API key is kept in and read from when a search runs (S079): the
     /// shell's; none where no keychain was handed over, and Brave is then skipped, saying so.
     search_keys: Option<std::sync::Arc<dyn Keychain>>,
@@ -1022,6 +1027,7 @@ impl App {
             confirm: None,
             allowlist: None,
             offered_as: Default::default(),
+            file_tools: false,
             search_keys: None,
             search_endpoints: Default::default(),
             reference_endpoints: Default::default(),
@@ -1052,6 +1058,20 @@ impl App {
     pub fn with_allowlist(mut self, list: cc_approvals::Allowlist) -> Self {
         self.allowlist = Some(std::sync::Arc::new(list));
         self
+    }
+
+    /// The app offering its runs the file tools (S070): `read_file`, which reads a file of the
+    /// project's Working Folder, and `write_file`, which creates, changes or deletes one and asks before
+    /// each call. No run is offered them otherwise: the window has no card yet to answer a class (b) ask
+    /// on, so only the `harness` command opens the app with them. Twins made after share it.
+    pub fn with_file_tools(mut self) -> Self {
+        self.file_tools = true;
+        self
+    }
+
+    /// Whether this app's runs are offered the file tools ([`App::with_file_tools`]).
+    pub(crate) fn file_tools(&self) -> bool {
+        self.file_tools
     }
 
     /// The allowlist the app's runs answer from, if it runs unattended.
@@ -1143,6 +1163,7 @@ impl App {
             confirm: self.confirm.clone(),
             allowlist: self.allowlist.clone(),
             offered_as: self.offered_as.clone(),
+            file_tools: self.file_tools,
             search_keys: self.search_keys.clone(),
             search_endpoints: self.search_endpoints.clone(),
             reference_endpoints: self.reference_endpoints.clone(),
@@ -1750,6 +1771,10 @@ pub fn folder(store: &ProjectStore) -> Result<Option<PathBuf>> {
 
 mod budget;
 pub use budget::{BudgetState, budget_state, set_budget};
+mod changes;
+#[cfg(any(test, feature = "test-support"))]
+pub use changes::write_as_agent;
+pub use changes::{KeptChange, Undone, changes_in, undo_in};
 mod chat;
 pub use chat::ProjectChat;
 mod allowlist;

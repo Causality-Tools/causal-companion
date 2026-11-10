@@ -63,6 +63,9 @@ struct State {
     approvals: BTreeMap<String, WorkId>,
     /// A write that failed outside a step's record, handed to the next one, which ends the run with it.
     failure: Option<Failure>,
+    /// The change each `write_file` call made, by its effect, until the host takes it for the step
+    /// list (S070).
+    changes: BTreeMap<EffectId, cc_core::FileChange>,
     /// What the run's first prompt held beside the person's question ([`Recorder::began`]).
     began: Option<Value>,
 }
@@ -77,6 +80,15 @@ struct Open {
 pub(crate) struct Before {
     path: Option<PathBuf>,
     hash: Option<String>,
+}
+
+impl Before {
+    /// The file at `path`, which the tool is about to change, as it is now; with no path, the tool
+    /// names no file that can be read, and nothing is hashed.
+    pub(crate) fn at(path: Option<PathBuf>) -> Before {
+        let hash = path.as_deref().and_then(hash_of);
+        Before { path, hash }
+    }
 }
 
 /// The person's yes that a document the app wrote ran under.
@@ -104,6 +116,16 @@ impl Recorder {
             st.failure
                 .get_or_insert_with(|| Failure::from(cc_catalogue::Catalogued::entry(&e)));
         }
+    }
+
+    /// A file the tool call `call` changed (S070), kept until the host takes it for the step list.
+    pub(crate) fn changed(&self, call: EffectId, change: cc_core::FileChange) {
+        self.lock().changes.insert(call, change);
+    }
+
+    /// The change the tool call `call` made, handed over once.
+    pub(crate) fn take_change(&self, call: EffectId) -> Option<cc_core::FileChange> {
+        self.lock().changes.remove(&call)
     }
 
     /// What the run began with beside the person's question (S100): how many items of material, and

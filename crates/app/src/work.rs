@@ -1675,6 +1675,11 @@ impl App {
         if pages.is_some() || held_back {
             research.push(cc_tools::read_page_tool());
         }
+        // The file tools, where the app was opened with them and the project has a Working Folder to
+        // work in (S070). They carry nothing off this computer, so a Private turn is offered them too.
+        if self.file_tools() && crate::folders::working_folder(&store)?.is_some() {
+            research.extend(cc_tools::file_tools());
+        }
         let tools = cc_tools::with_tools(&cc_tools::read_tool_set(), research);
         let offered = cc_tools::offers_at(&tools, level);
         let blocked = offered.blocked_words();
@@ -3457,9 +3462,11 @@ pub(crate) fn save_answer(store: &ProjectStore, report: &AnswerReport, last: boo
 
 /// Performs a run's effects: model calls through the routed models, read tools over the project's
 /// store, a web search through the gateway on the person's engines (S079), a web page read through it
-/// and kept in the project (S080), and step records into the
+/// and kept in the project (S080), a file of the Working Folder read or written where the run was
+/// offered the file tools, each write kept so it can be undone (S070), and step records into the
 /// project's file, each also kept in its work graph (S029). A class (c)
-/// call is asked in the shell's native dialog when it gave one (S067); any other tool that needs an
+/// call is asked in the shell's native dialog when it gave one (S067), and so is a write that would
+/// overwrite or delete a file of the person's; any other tool that needs an
 /// approval stops the run, its ask kept as nobody there to answer.
 pub(crate) struct AppPerformer {
     pub(crate) store: Mutex<ProjectStore>,
@@ -3681,6 +3688,84 @@ impl AppPerformer {
             }
         }
         Ok((text, meter))
+    }
+
+    /// The project's Working Folder, where the file tools work (S070): only for a run that was
+    /// offered them, which a run offered `write_file` was.
+    fn files_root(&self, tool: &str) -> std::result::Result<std::path::PathBuf, Failure> {
+        if !self.asking.contains(cc_tools::WRITE_FILE) {
+            return Err(corrected(cc_tools::ToolError::UnknownTool {
+                name: tool.to_string(),
+            }));
+        }
+        self.with_store(|store, _| crate::folders::working_folder(store))
+            .map_err(|e| failure(&e))?
+            .ok_or_else(|| {
+                Failure::from(Entry::new(
+                    "tools/no-project-folder",
+                    "This project has no Working Folder for the file tools to work in.",
+                    "Add a folder to the project, then ask again.",
+                ))
+            })
+    }
+
+    /// What a `write_file` call would do now, and whether the file it names is the agent's own; none
+    /// when the call cannot be taken.
+    fn planned_write(&self, call: &ToolCall) -> Option<(cc_tools::PlannedWrite, bool)> {
+        let root = self.files_root(&call.name).ok()?;
+        let planned = cc_tools::plan_write(&root, call).ok()?;
+        let own = self.with_store(|store, _| crate::changes::is_own(store, &planned.file));
+        Some((planned, own))
+    }
+
+    /// A `write_file` call that would overwrite or delete a file of the person's as it is now, and so
+    /// is asked as class (c) (S070); none for any other call.
+    fn raised_write(&self, call: &ToolCall) -> Option<cc_tools::PlannedWrite> {
+        if call.name != cc_tools::WRITE_FILE {
+            return None;
+        }
+        self.planned_write(call)
+            .filter(|(planned, own)| planned.class(*own).needs_native_dialog())
+            .map(|(planned, _)| planned)
+    }
+
+    /// One file read (S070): a file of the Working Folder, a page of its text at a time.
+    fn read_file(&self, call: &ToolCall) -> std::result::Result<ToolResult, Failure> {
+        let root = self.files_root(&call.name)?;
+        cc_tools::read_file(&root, call).map_err(corrected)
+    }
+
+    /// One file write (S070), as [`Performer::tool`] planned it and checked its approval: what it
+    /// replaces is kept in the project first, with its hashes and its diff, then the file is written;
+    /// the change is handed to the step list. A write that fails keeps nothing, and one that changes
+    /// nothing writes nothing. With no plan, the call could not be taken, and why is said; one that
+    /// could be planned only now was never judged for its class, so it does not run.
+    fn write_file(
+        &self,
+        call: &ToolCall,
+        planned: Option<cc_tools::PlannedWrite>,
+    ) -> std::result::Result<ToolResult, Failure> {
+        let Some(planned) = planned else {
+            let root = self.files_root(&call.name)?;
+            cc_tools::plan_write(&root, call).map_err(corrected)?;
+            return Err(Failure::from(Entry::new(
+                "tools/file-not-written",
+                "The file changed while the write was being checked, so nothing was written.",
+                "Ask again.",
+            )));
+        };
+        if !planned.changes() {
+            return Ok(planned.output());
+        }
+        let kept = self
+            .with_store(|store, _| crate::changes::keep(store, &self.run, &planned))
+            .map_err(|e| failure(&e))?;
+        if let Err(e) = planned.apply() {
+            let _ = self.with_store(|store, _| crate::changes::forget(store, kept.id));
+            return Err(corrected(e));
+        }
+        self.work.changed(call.id, kept.frame());
+        Ok(planned.output())
     }
 
     /// One web search (S079): only for a run that was offered it at a class that asks, so it never runs
@@ -4061,6 +4146,11 @@ impl Performer for AppPerformer {
         book: &HandleBook,
         approval: Option<&Approval>,
     ) -> std::result::Result<ToolResult, Failure> {
+        // What a `write_file` call would do, read once: the class it runs at is judged on this, and
+        // this is what is written, so nothing changes between the judging and the write (S070).
+        let write = (call.name == cc_tools::WRITE_FILE)
+            .then(|| self.planned_write(&call))
+            .flatten();
         // A tool whose class asks runs only with the person's signed yes to exactly this call in this
         // run, checked here once; any doubt refuses (ADR 0011).
         if self.asking.contains(&call.name) {
@@ -4072,8 +4162,13 @@ impl Performer for AppPerformer {
                 .unwrap_or_else(|p| p.into_inner())
                 .check(approval, &self.run, &call.hash(), crate::now_millis())
                 .map_err(refused)?;
-            // A class (c) call runs only on the yes its dialog gave, never on a card's (S067).
-            if self.dialog.asks_for(&call.name) && !self.dialog.took(approval) {
+            // A class (c) call runs only on the yes its dialog gave, never on a card's or a list's
+            // (S067): a tool offered at class (c), and a write raised to it because it overwrites or
+            // deletes a file of the person's (S070).
+            let raised = write
+                .as_ref()
+                .is_some_and(|(planned, own)| planned.class(*own).needs_native_dialog());
+            if (self.dialog.asks_for(&call.name) || raised) && !self.dialog.took(approval) {
                 return Err(refused(cc_approvals::ApprovalError::NotInDialog));
             }
         }
@@ -4114,9 +4209,18 @@ impl Performer for AppPerformer {
         // A tool whose class asks acts: the file it names is hashed before and after, and the call is
         // a work-graph action under the person's yes (S029).
         let acts = self.asking.contains(&call.name);
-        let before = acts
-            .then(|| self.with_store(|store, _| crate::work_graph::Recorder::before(store, &call)));
-        let result = if call.name == cc_tools::WEB_SEARCH {
+        let before = acts.then(|| match call.name == cc_tools::WRITE_FILE {
+            // The file a write names is the one inside the Working Folder, or none it may read.
+            true => crate::work_graph::Before::at(write.as_ref().map(|(p, _)| p.file.clone())),
+            false => self.with_store(|store, _| crate::work_graph::Recorder::before(store, &call)),
+        });
+        let result = if call.name == cc_tools::READ_FILE {
+            // A file of the Working Folder, read in place (S070).
+            self.read_file(&call)
+        } else if call.name == cc_tools::WRITE_FILE {
+            // A file of the Working Folder created, changed or deleted, the change kept (S070).
+            self.write_file(&call, write.map(|(planned, _)| planned))
+        } else if call.name == cc_tools::WEB_SEARCH {
             // A web search goes out through the gateway, never over the store (S079).
             self.web_search(&call).await
         } else if call.name == cc_tools::READ_PAGE {
@@ -4156,6 +4260,23 @@ impl Performer for AppPerformer {
             && let Some(web) = &self.web
         {
             request.receiver = web.receiver();
+        }
+        // A write that would overwrite or delete a file of the person's is asked as class (c), in the
+        // dialog, which says so (S070): the tool's class is only ever raised.
+        if request.tool == cc_tools::WRITE_FILE {
+            let call = ToolCall {
+                id: request.id,
+                name: request.tool.clone(),
+                args: request.args.clone(),
+            };
+            if let Some(planned) = self.raised_write(&call) {
+                request.class = request.class.at_least(cc_approvals::ApprovalClass::C);
+                request.receiver = format!(
+                    "{} in the project's Working Folder: a file of yours, which this {}",
+                    planned.shown,
+                    planned.does()
+                );
+            }
         }
         let answer = self.dialog.ask(&request, &self.run, &self.approvals).await;
         self.with_store(|store, _| self.work.asked(store, &self.run, &request, &answer));
@@ -4197,6 +4318,10 @@ impl Performer for AppPerformer {
                 words: e.entry().message,
             },
         }
+    }
+
+    fn changed(&self, call: cc_core::EffectId) -> Option<cc_core::FileChange> {
+        self.work.take_change(call)
     }
 
     fn record(&self, step: &StepRecord, book: &HandleBook) -> std::result::Result<(), Failure> {

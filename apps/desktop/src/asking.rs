@@ -242,6 +242,18 @@ fn turn_frame(f: Frame, routes: &Routes, used: &Mutex<Vec<AnswererView>>) -> Tur
             words,
         },
         Frame::Noted { words } => TurnFrame::Noted { words },
+        Frame::Changed { effect, change } => TurnFrame::Changed {
+            effect: effect.0,
+            change: cc_ipc::FileChangeView {
+                // A project keeps far fewer changes than this holds; one past it could not be undone
+                // by number, so it is never shown as another's.
+                id: u32::try_from(change.id).unwrap_or(u32::MAX),
+                path: change.path,
+                before: change.before,
+                after: change.after,
+                diff: change.diff,
+            },
+        },
         Frame::Ended { ending: e, words } => TurnFrame::Outcome {
             ending: ending(e),
             words,

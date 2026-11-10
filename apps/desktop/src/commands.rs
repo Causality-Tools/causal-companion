@@ -3452,6 +3452,25 @@ pub async fn set_graph_view(
     .await
 }
 
+// ---- S070 a change the agent made to a file, undone ----
+
+/// Undoes one change the agent made to a file of a project, by the number its step showed: the file is
+/// put back only while it is still exactly what the change left, and the words say why when it is not.
+pub async fn undo_file_change(
+    core: &Core,
+    project: String,
+    change: u32,
+) -> Result<cc_ipc::UndoneView, Failure> {
+    core.call(move |app, _| {
+        let undone = app.undo_change(&project, i64::from(change)).map_err(fail)?;
+        Ok(cc_ipc::UndoneView {
+            restored: undone.restored,
+            words: undone.words,
+        })
+    })
+    .await
+}
+
 // ---- S086 an answer written as Word into the project's outputs folder ----
 
 /// Writes the answer of `run` as a Word document into the project's outputs folder, on the person's yes in

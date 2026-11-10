@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
   caveatAnswer,
@@ -161,6 +161,63 @@ describe("the chat thread", () => {
     fireEvent.click(screen.getByRole("button", { name: "Don't allow" }));
     expect(onApprove).toHaveBeenCalledWith(7);
     expect(onDeny).toHaveBeenCalledWith(7);
+  });
+
+  it("shows a file the agent changed as a diff with its hashes, and Undo puts it back (S070)", async () => {
+    const change = {
+      id: 4,
+      path: "notes/plan.md",
+      before: "1f2e3d4c5b6a79880011223344556677",
+      after: "aabbccddeeff00112233445566778899",
+      diff: "--- a/notes/plan.md\n+++ b/notes/plan.md\n@@ -1,2 +1,2 @@\n The opening\n-moved to May.\n+moved to June.\n",
+    };
+    const onUndo = vi.fn(() => Promise.resolve({ restored: true, words: "Undone: notes/plan.md is as it was before the agent changed it." }));
+    const { container } = render(
+      <StepList
+        frames={[
+          { kind: "toolCall", effect: 6, name: "write_file", summary: '{"path":"notes/plan.md"}' },
+          { kind: "changed", effect: 6, change },
+        ]}
+        onUndo={onUndo}
+      />,
+    );
+    expect(screen.getByText("Changed notes/plan.md")).toBeTruthy();
+    const diff = screen.getByLabelText("Diff of notes/plan.md");
+    expect(diff.textContent).toBe(change.diff);
+    expect(diff.querySelector(".diff-removed")?.textContent).toBe("-moved to May.\n");
+    expect(diff.querySelector(".diff-added")?.textContent).toBe("+moved to June.\n");
+    expect(container.querySelector(".change-hashes")?.textContent).toBe("SHA-256 before: 1f2e3d4c5b6a · after: aabbccddeeff");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Undo the change to notes/plan.md" })));
+    expect(onUndo).toHaveBeenCalledWith(4);
+    expect(screen.getByRole("status").textContent).toBe("Undone: notes/plan.md is as it was before the agent changed it.");
+    expect(screen.queryByRole("button", { name: "Undo the change to notes/plan.md" })).toBeNull();
+  });
+
+  it("says why a change was not undone, and leaves Undo there (S070)", async () => {
+    const words = "notes/new.md has changed since the agent wrote it, so it was not undone: undoing would lose what it holds now.";
+    const onUndo = vi.fn(() => Promise.resolve({ restored: false, words }));
+    render(
+      <StepList
+        frames={[
+          { kind: "changed", effect: 6, change: { id: 5, path: "notes/new.md", after: "aabbccddeeff0011", diff: "--- /dev/null\n+++ b/notes/new.md\n@@ -0,0 +1,1 @@\n+New.\n" } },
+          { kind: "changed", effect: 7, change: { id: 6, path: "old.md", before: "0011223344556677", diff: "--- a/old.md\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-Old.\n" } },
+        ]}
+        onUndo={onUndo}
+      />,
+    );
+    // A file with no hash before was created; one with none after was deleted.
+    expect(screen.getByText("Created notes/new.md")).toBeTruthy();
+    expect(screen.getByText("Deleted old.md")).toBeTruthy();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Undo the change to notes/new.md" })));
+    expect(onUndo).toHaveBeenCalledWith(5);
+    expect(screen.getByRole("status").textContent).toBe(words);
+    expect(screen.getByRole("button", { name: "Undo the change to notes/new.md" })).toBeTruthy();
+  });
+
+  it("shows a change without Undo where nothing can undo it", () => {
+    render(<StepList frames={[{ kind: "changed", effect: 6, change: { id: 5, path: "notes/new.md", after: "aabb", diff: "+New.\n" } }]} />);
+    expect(screen.getByText("Created notes/new.md")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Undo the change to notes/new.md" })).toBeNull();
   });
 
   it("shows a class (c) call as asked in the dialog, with no buttons on its card", () => {

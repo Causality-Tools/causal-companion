@@ -31,8 +31,9 @@ pub use delivery::{
     name_warnings, names_in, strip_handles, strip_list_number, verify,
 };
 pub use effect::{
-    Answer, Decision, Effect, EffectId, EffectResult, Ending, Failure, Frame, Meter, ModelReply,
-    NO_REASON, Operation, Question, Role, Shown, StepRecord, ToolClass, ToolOutput, permille,
+    Answer, Decision, Effect, EffectId, EffectResult, Ending, Failure, FileChange, Frame, Meter,
+    ModelReply, NO_REASON, Operation, Question, Role, Shown, StepRecord, ToolClass, ToolOutput,
+    permille,
 };
 pub use error::CoreError;
 pub use handle::{BookRow, Handle, HandleBook, HandleKind, Written};

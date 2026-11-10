@@ -18,6 +18,7 @@ vi.mock("../bindings", () => ({
     createDocument: vi.fn(() =>
       Promise.resolve({ status: "ok", data: "Written to outputs/What are A and B.docx: 2 claims, each anchored to its sources." }),
     ),
+    undoFileChange: vi.fn(),
     addDroppedDocuments: vi.fn(() =>
       Promise.resolve({ status: "ok", data: ["notes.md is now one of Demo's documents: ask about it, and the answer can cite it."] }),
     ),
@@ -172,6 +173,56 @@ describe("a project's chat with branches (S028)", () => {
     await act(async () => fireEvent.click(await screen.findByRole("button", { name: "Create a Word document" })));
     expect(commands.createDocument).toHaveBeenCalledWith("p1", "ask-1");
     expect(screen.getByText("Written to outputs/What are A and B.docx: 2 claims, each anchored to its sources.")).toBeTruthy();
+  });
+});
+
+describe("a file the agent changed (S070)", () => {
+  beforeEach(() => {
+    vi.mocked(commands.chat).mockReset();
+    vi.mocked(commands.chat).mockResolvedValue({ status: "ok", data: line });
+    vi.mocked(commands.ask).mockReset();
+    vi.mocked(commands.improveEstimate).mockReset();
+    vi.mocked(commands.improveEstimate).mockResolvedValue({ status: "ok", data: { words: TIP, over: false } });
+    vi.mocked(commands.undoFileChange).mockReset();
+  });
+
+  it("is undone through the core, which says what it did", async () => {
+    vi.mocked(commands.undoFileChange).mockResolvedValue({
+      status: "ok",
+      data: { restored: true, words: "Undone: notes/plan.md, which the agent created, was removed." },
+    });
+    // The run sends the change on the turn's channel and has not ended yet.
+    vi.mocked(commands.ask).mockImplementation((_p, _q, _after, channel) => {
+      const send = (channel as { onmessage: ((f: unknown) => void) | null }).onmessage;
+      send?.({ kind: "changed", effect: 3, change: { id: 9, path: "notes/plan.md", after: "aabbccdd", diff: "+plan\n" } });
+      return new Promise(() => undefined);
+    });
+    chat();
+    await screen.findByText("And why was it moved?");
+    fireEvent.change(screen.getByLabelText("Your question"), { target: { value: "Write the plan." } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask" })));
+    await act(async () => fireEvent.click(await screen.findByRole("button", { name: "Undo the change to notes/plan.md" })));
+    expect(commands.undoFileChange).toHaveBeenCalledWith("p1", 9);
+    expect(await screen.findByText("Undone: notes/plan.md, which the agent created, was removed.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Undo the change to notes/plan.md" })).toBeNull();
+  });
+
+  it("shows the core's failure in its words when Undo cannot be done", async () => {
+    vi.mocked(commands.undoFileChange).mockResolvedValue({
+      status: "error",
+      error: { problem: "changes/no-such-change", message: "This project keeps no change numbered 9.", nextStep: "Undo a change from the step that made it." },
+    });
+    vi.mocked(commands.ask).mockImplementation((_p, _q, _after, channel) => {
+      const send = (channel as { onmessage: ((f: unknown) => void) | null }).onmessage;
+      send?.({ kind: "changed", effect: 3, change: { id: 9, path: "notes/plan.md", after: "aabbccdd", diff: "+plan\n" } });
+      return new Promise(() => undefined);
+    });
+    chat();
+    await screen.findByText("And why was it moved?");
+    fireEvent.change(screen.getByLabelText("Your question"), { target: { value: "Write the plan." } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask" })));
+    await act(async () => fireEvent.click(await screen.findByRole("button", { name: "Undo the change to notes/plan.md" })));
+    expect(await screen.findByText("This project keeps no change numbered 9. Undo a change from the step that made it.")).toBeTruthy();
   });
 });
 
