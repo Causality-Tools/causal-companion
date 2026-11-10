@@ -6986,3 +6986,179 @@ fn a_chat_turn_asked_from_the_command_line_says_what_it_remembered() {
     );
     assert!(lines[line].get("not_kept").is_none());
 }
+
+/// S107: `harness recover` on a new computer, which has the data folder and none of its keys. A wrong
+/// code says it doesn't match and changes nothing; the right one, read from standard input, restores the
+/// data with its key wrapped under the new computer's hardware, and a new code replaces it, printed this
+/// once. A computer that already unlocks the data recovers nothing.
+#[test]
+fn harness_recover_restores_the_data_on_a_new_computer_and_a_new_code_replaces_the_old() {
+    use cc_keychain::{DATA_KEY, DATA_KEY_WRAPPED, MockHardwareKey, recovery};
+    // The old computer's data, and the recovery code made for it as the app makes one.
+    let (t, old_kc, _) = fixture("recover");
+    let old = cc_keychain::unlock(&old_kc, None, DataDirState::HasData).expect("the old keys");
+    let old_code = recovery::new_code(&t.0, &old.data_key, &old.person_salt)
+        .expect("a code")
+        .groups()
+        .to_string();
+
+    // The new computer: an empty keychain and a hardware key of its own.
+    let (new_kc, hardware) = (MockKeychain::new(), MockHardwareKey::new());
+    let run_with = |args: &[&str], typed: &str| {
+        let typed = typed.to_string();
+        let read = move || Ok(typed.clone());
+        let env = Env {
+            keychain: &new_kc,
+            hardware: Some(&hardware),
+            default_data_dir: Some(t.0.clone()),
+            read_secret: &read,
+            parse_in_worker: false,
+            tailnet: None,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let argv = std::iter::once("harness").chain(args.iter().copied());
+        let code = run(argv, &env, &mut out, &mut err);
+        Ran {
+            code,
+            out: String::from_utf8(out).expect("utf-8"),
+            err: String::from_utf8(err).expect("utf-8"),
+        }
+    };
+    let r = run_with(&["projects"], "");
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(r.err.contains("Use your recovery code."), "{}", r.err);
+
+    // A wrong code: mistyped, then one that is well formed and another folder's.
+    let other = TempDir::new("recover-other");
+    let others = recovery::new_code(
+        &other.0,
+        &cc_keychain::Secret32::from_bytes([1; 32]),
+        &cc_keychain::Secret32::from_bytes([2; 32]),
+    )
+    .expect("another code")
+    .groups()
+    .to_string();
+    for wrong in ["not a code", others.as_str()] {
+        let r = run_with(&["recover"], wrong);
+        assert_eq!(r.code, EXIT_FAILED, "{wrong}");
+        assert!(r.err.contains("That code doesn't match."), "{}", r.err);
+        assert_eq!(r.out, "");
+    }
+    assert!(!new_kc.contains(DATA_KEY) && !new_kc.contains(DATA_KEY_WRAPPED));
+    assert!(
+        recovery::open(&t.0, &old_code).is_ok(),
+        "the old code still is the code"
+    );
+
+    // The right code, as a person types it, with the line's end.
+    let typed = format!("{}\n", old_code.to_lowercase());
+    let r = run_with(&["recover", "--json"], &typed);
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let lines = json_lines(&r.out);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["kind"], "recovered");
+    let new_code = lines[0]["code"].as_str().expect("the new code").to_string();
+    assert_eq!(
+        new_code.split('-').map(str::len).collect::<Vec<_>>(),
+        [5; 7],
+        "{new_code}"
+    );
+    assert_ne!(new_code, old_code);
+    // Wrapped under the new computer's hardware, and said so.
+    assert!(new_kc.contains(DATA_KEY_WRAPPED) && !new_kc.contains(DATA_KEY));
+    assert!(
+        lines[0]["protection"]
+            .as_str()
+            .is_some_and(|w| w.contains("wrapped by this computer's secure hardware")),
+        "{}",
+        r.out
+    );
+    // The new code replaced the old.
+    assert_eq!(
+        recovery::open(&t.0, &old_code),
+        Err(recovery::RecoveryError::WrongCode)
+    );
+    assert!(recovery::open(&t.0, &new_code).is_ok());
+
+    // The data is back on the new computer.
+    let r = run_with(&["projects"], "");
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(r.out.starts_with("Demo  ("), "{}", r.out);
+
+    // A computer that unlocks its data recovers nothing: the code is not even read, and stays the code.
+    let r = run_with(&["recover"], &new_code);
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.err.contains("This computer can already unlock your data"),
+        "{}",
+        r.err
+    );
+    assert!(recovery::open(&t.0, &new_code).is_ok());
+    let r = harness(&["recover"], &old_kc, Some(&t));
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(r.err.contains("nothing to recover"), "{}", r.err);
+}
+
+/// S107: in plain text the new code is printed once with what to do with it; a folder with no recovery
+/// file, a locked keychain and a folder with no data each say so in their own words.
+#[test]
+fn harness_recover_says_the_new_code_in_words_and_why_it_cannot_recover() {
+    use cc_keychain::recovery;
+    let (t, old_kc, _) = fixture("recover-words");
+    // No recovery file was ever made for this data: no code can open it.
+    let new_kc = MockKeychain::new();
+    let r = harness_given(
+        &["recover"],
+        &new_kc,
+        Some(&t),
+        "00000-00000-00000-00000-00000-00000-00000",
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(r.err.contains("That code doesn't match."), "{}", r.err);
+    let old = cc_keychain::unlock(&old_kc, None, DataDirState::HasData).expect("the old keys");
+    let spare = TempDir::new("recover-words-spare");
+    let well_formed = recovery::new_code(&spare.0, &old.data_key, &old.person_salt)
+        .expect("a code")
+        .groups()
+        .to_string();
+    let r = harness_given(&["recover"], &new_kc, Some(&t), &well_formed);
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.err.contains("the data folder has no recovery file"),
+        "{}",
+        r.err
+    );
+
+    // A locked keychain is the person's to unlock: no code is read.
+    let locked = MockKeychain::refusing("the keychain is locked");
+    let r = harness_given(&["recover"], &locked, Some(&t), &well_formed);
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(r.err.contains("the keychain is locked"), "{}", r.err);
+
+    // A folder with no data has nothing to recover into.
+    let empty = TempDir::new("recover-words-empty");
+    let r = harness_given(&["recover"], &new_kc, Some(&empty), &well_formed);
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(r.err.contains("There is no"), "{}", r.err);
+
+    // With its file there, the code restores the data and the new one is said in words, once.
+    let code = recovery::new_code(&t.0, &old.data_key, &old.person_salt)
+        .expect("a code")
+        .groups()
+        .to_string();
+    let r = harness_given(&["recover"], &new_kc, Some(&t), &code);
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(
+        r.out.starts_with("Your data is restored on this computer."),
+        "{}",
+        r.out
+    );
+    assert!(
+        r.out
+            .contains("Your new recovery code, shown only this once: "),
+        "{}",
+        r.out
+    );
+    assert!(r.out.contains("The code you typed no longer works."));
+    assert!(!r.out.contains(&code), "the old code is never printed");
+}

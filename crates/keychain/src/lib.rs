@@ -17,6 +17,10 @@
 //! before. [`Unlocked::protection`] says what guards the data key as it was just read, for Settings to say
 //! ([`Protection`]).
 //!
+//! [`recovery`] is the recovery code (S107): a second copy of the data key and the person file's salt,
+//! sealed under a key derived from a code the person keeps, in a file in the data folder. On a new
+//! computer the code reads them back and they are kept in its keychain, wrapped by its hardware.
+//!
 //! Only a composition root may depend on this crate (the gate's owner rule, `cargo xtask deps`): it unlocks
 //! the keys and hands them to the app in memory, so no other crate touches the keychain or a hardware key.
 //!
@@ -39,6 +43,8 @@ compile_error!(
 mod dev;
 #[cfg(feature = "dev-keychain")]
 pub use dev::DevKeychain;
+
+pub mod recovery;
 
 #[cfg(target_os = "macos")]
 mod macos;

@@ -519,6 +519,19 @@ pub struct KeyProtectionView {
     pub words: String,
 }
 
+/// What the window does about the recovery code when it opens (S107): a new code to show once, or the
+/// offer to type one where this computer cannot unlock the data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryView {
+    /// A recovery code just made, as 7 groups of 5 characters: shown once, for the person to keep. It is
+    /// handed over this once and kept nowhere.
+    pub code: Option<String>,
+    /// Whether to offer the person their recovery code's entry: this computer cannot unlock the data,
+    /// and the data folder has a recovery file a code can open.
+    pub entry: bool,
+}
+
 /// The saved model replies, as Settings › Model hosts shows them (S153).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

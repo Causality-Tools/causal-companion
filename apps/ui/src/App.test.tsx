@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle } from "react";
+import { forwardRef, StrictMode, useEffect, useImperativeHandle } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectSummary_Serialize } from "./bindings";
@@ -31,6 +31,9 @@ vi.mock("./bindings", () => ({
     meaningBehind: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     inAppModelsNotice: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     sandboxOff: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
+    recovery: vi.fn(() => Promise.resolve({ status: "ok", data: { code: null, entry: false } })),
+    recover: vi.fn(),
+    restartApp: vi.fn(() => Promise.resolve()),
     keyProtection: vi.fn(() =>
       Promise.resolve({
         status: "ok",
@@ -216,6 +219,103 @@ describe("the start screen (S164)", () => {
     vi.mocked(commands.appInfo).mockRejectedValue("the core is not answering");
     render(<App />);
     expect((await screen.findByRole("alert")).textContent).toContain("The app could not describe itself: the core is not answering");
+  });
+});
+
+describe("the recovery code (S107)", () => {
+  const shut = {
+    status: "error" as const,
+    error: { problem: "keychain/missing", message: "This computer can't unlock your data: its key is missing from the keychain.", nextStep: "Use your recovery code." },
+  };
+
+  it("shows a code the core just made once, in 7 groups of 5, and asks for nothing to be typed back", async () => {
+    vi.mocked(commands.recovery).mockResolvedValueOnce({ status: "ok", data: { code: "0A1B2-C3D4E-5F6G7-H8J9K-MNPQR-STVWX-YZ012", entry: false } });
+    render(<App />);
+    const sheet = await screen.findByRole("dialog", { name: "Your recovery code" });
+    const code = within(sheet).getByLabelText("Recovery code");
+    expect(code.textContent).toBe("0A1B2-C3D4E-5F6G7-H8J9K-MNPQR-STVWX-YZ012");
+    expect(code.textContent?.split("-").map((g) => g.length)).toEqual([5, 5, 5, 5, 5, 5, 5]);
+    expect(sheet.textContent).toContain("It is shown only this once");
+    // Nothing is typed back: the sheet has no field, only the button that puts it away.
+    expect(within(sheet).queryByRole("textbox")).toBeNull();
+    fireEvent.click(within(sheet).getByRole("button", { name: "I've kept it" }));
+    expect(screen.queryByRole("dialog", { name: "Your recovery code" })).toBeNull();
+    expect(document.body.textContent).not.toContain("0A1B2-C3D4E");
+    // The window asked the core once, and nothing starts again: this is a first run, not a recovery.
+    expect(commands.recovery).toHaveBeenCalledTimes(1);
+    expect(commands.restartApp).not.toHaveBeenCalled();
+  });
+
+  it("shows no code and no entry in everyday use, nor an entry the core did not offer", async () => {
+    const { unmount } = render(<App />);
+    await screen.findByRole("button", { name: /^Demo/ });
+    expect(screen.queryByRole("dialog", { name: "Your recovery code" })).toBeNull();
+    expect(screen.queryByRole("form", { name: "Use your recovery code" })).toBeNull();
+    unmount();
+    // The data cannot be unlocked, and the core does not offer the code's entry (a locked keychain, say).
+    vi.mocked(commands.listProjects).mockResolvedValue(shut);
+    render(<App />);
+    await screen.findByRole("alert");
+    expect(screen.queryByRole("form", { name: "Use your recovery code" })).toBeNull();
+  });
+
+  it("offers the code's entry where the core says to, says when a code doesn't match, and shows the new code once before the app starts again", async () => {
+    vi.mocked(commands.listProjects).mockResolvedValue(shut);
+    vi.mocked(commands.recovery).mockResolvedValueOnce({ status: "ok", data: { code: null, entry: true } });
+    render(<App />);
+    const form = await screen.findByRole("form", { name: "Use your recovery code" });
+    const field = within(form).getByLabelText("Recovery code");
+    const restore = within(form).getByRole("button", { name: "Restore my data" });
+    expect((restore as HTMLButtonElement).disabled).toBe(true);
+
+    // A wrong code: the core's words, shown where it was typed.
+    vi.mocked(commands.recover).mockResolvedValueOnce({
+      status: "error",
+      error: { problem: "recovery/wrong-code", message: "That code doesn't match.", nextStep: "Check it against the code you kept, group by group, and type it again." },
+    });
+    fireEvent.change(field, { target: { value: "wrong wrong wrong" } });
+    fireEvent.click(restore);
+    await waitFor(() => expect(within(form).getByRole("alert").textContent).toContain("That code doesn't match."));
+    expect(commands.recover).toHaveBeenLastCalledWith("wrong wrong wrong");
+    expect(screen.queryByRole("dialog", { name: "Your recovery code" })).toBeNull();
+
+    // The right code: the core restores the data and hands over the code that replaces it, shown once.
+    vi.mocked(commands.recover).mockResolvedValueOnce({ status: "ok", data: "ZZZZZ-YYYYY-XXXXX-WWWWW-VVVVV-TTTTT-SSSSS" });
+    fireEvent.change(field, { target: { value: "0a1b2 c3d4e 5f6g7 h8j9k mnpqr stvwx yz012" } });
+    fireEvent.click(restore);
+    const sheet = await screen.findByRole("dialog", { name: "Your recovery code" });
+    expect(commands.recover).toHaveBeenLastCalledWith("0a1b2 c3d4e 5f6g7 h8j9k mnpqr stvwx yz012");
+    expect(within(sheet).getByLabelText("Recovery code").textContent).toBe("ZZZZZ-YYYYY-XXXXX-WWWWW-VVVVV-TTTTT-SSSSS");
+    expect(sheet.textContent).toContain("the one you typed no longer works");
+    expect(screen.queryByRole("form", { name: "Use your recovery code" })).toBeNull();
+    expect(commands.restartApp).not.toHaveBeenCalled();
+    // Kept: the app starts again, to open the restored data.
+    fireEvent.click(within(sheet).getByRole("button", { name: "I've kept it: open my data" }));
+    expect(commands.restartApp).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog", { name: "Your recovery code" })).toBeNull();
+  });
+
+  it("keeps the code on show when the window asks twice, as a development build does, and only the first is handed it", async () => {
+    vi.mocked(commands.recovery).mockResolvedValueOnce({ status: "ok", data: { code: "0A1B2-C3D4E-5F6G7-H8J9K-MNPQR-STVWX-YZ012", entry: false } });
+    render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    );
+    const sheet = await screen.findByRole("dialog", { name: "Your recovery code" });
+    await waitFor(() => expect(commands.recovery).toHaveBeenCalledTimes(2));
+    await screen.findByRole("button", { name: /^Demo/ });
+    expect(within(sheet).getByLabelText("Recovery code").textContent).toBe("0A1B2-C3D4E-5F6G7-H8J9K-MNPQR-STVWX-YZ012");
+  });
+
+  it("says so when a new code could not be kept", async () => {
+    vi.mocked(commands.recovery).mockResolvedValueOnce({
+      status: "error",
+      error: { problem: "recovery/not-kept", message: "A new recovery code could not be kept (the disk is full).", nextStep: "Check the data folder can be written to and the disk is not full, then quit the app and open it again." },
+    });
+    render(<App />);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("A new recovery code could not be kept (the disk is full).");
   });
 });
 

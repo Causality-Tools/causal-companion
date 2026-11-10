@@ -9,6 +9,7 @@ import {
   type FileView,
   type LayoutView,
   type ProjectSummary,
+  type RecoveryView,
   type WorkingDocumentView,
 } from "./bindings";
 import { FailureNotice } from "./views/FailureNotice";
@@ -24,6 +25,7 @@ import { ProjectDocument } from "./views/ProjectDocument";
 import { ProjectGraph } from "./views/ProjectGraph";
 import { Memory } from "./views/Memory";
 import { ProjectSettingsSheet } from "./views/ProjectSettingsSheet";
+import { RecoveryCodeSheet, RecoveryEntry } from "./views/Recovery";
 import { Resizer } from "./views/Resizer";
 import { Sheet } from "./views/Sheet";
 import { Sources } from "./views/Sources";
@@ -93,6 +95,11 @@ export function App() {
   const [openFailure, setOpenFailure] = useState<Failure | null>(null);
   // What the core says about the in-app models this session, such as that they are off (S017).
   const [modelsNotice, setModelsNotice] = useState<string | null>(null);
+  // What the core says to do about the recovery code as the window opens (S107): a code to show once, or the
+  // offer to type one; and the new code a recovery gave, shown once before the app starts again.
+  const [recovery, setRecovery] = useState<RecoveryView | null>(null);
+  const [recoveryFailure, setRecoveryFailure] = useState<Failure | null>(null);
+  const [restored, setRestored] = useState<string | null>(null);
   const editor = useRef<WorkingEditorHandle>(null);
 
   const loadProjects = useCallback(() => {
@@ -130,6 +137,12 @@ export function App() {
           },
         }),
       );
+    // The recovery code (S107): the core hands over a new one once, or says to offer its entry. A later answer
+    // never takes away a code not yet put away: a development build asks twice, and only the first is handed it.
+    commands
+      .recovery()
+      .then((r) => (r.status === "ok" ? setRecovery((was) => (was?.code ? was : r.data)) : setRecoveryFailure(r.error)))
+      .catch(() => undefined);
     commands
       .windowLayout()
       .then((r) => r.status === "ok" && setLayout(r.data))
@@ -242,20 +255,38 @@ export function App() {
     </p>
   ) : null;
 
+  // The recovery code, shown once (S107): the one just made, or after a recovery the one that replaced it.
+  const shownCode = restored ?? recovery?.code ?? null;
+  const recoverySheet = shownCode ? (
+    <RecoveryCodeSheet
+      code={shownCode}
+      restored={restored !== null}
+      onKept={() => {
+        if (restored !== null) void commands.restartApp().catch(() => undefined);
+        setRestored(null);
+        setRecovery(null);
+      }}
+    />
+  ) : null;
+  const recoveryFailed = recoveryFailure ? <FailureNotice failure={recoveryFailure} /> : null;
+
   if (!current) {
     return (
       <div className="window" data-theme={dark ? "dark" : "light"}>
         {checkFailed}
+        {recoveryFailed}
         {described}
         <StartScreen
           version={info?.version}
           projects={projects}
           failure={projectsFailure}
+          recovery={recovery?.entry && restored === null ? <RecoveryEntry onRestored={setRestored} /> : null}
           onOpen={(id) => void leaveTo(id)}
           onNew={() => setMaking(true)}
           onSettings={() => void commands.openSettings().catch(() => undefined)}
         />
         {newProject}
+        {recoverySheet}
       </div>
     );
   }
@@ -308,6 +339,7 @@ export function App() {
         onSettings={() => void commands.openSettings().catch(() => undefined)}
       />
       {checkFailed}
+      {recoveryFailed}
       {described}
       <div className="panes">
         {layout.projectOpen ? (
@@ -480,6 +512,7 @@ export function App() {
         }
       />
       {newProject}
+      {recoverySheet}
       {projectSettingsOpen ? (
         <Sheet title={`${current.name}: settings`} onClose={() => setProjectSettingsOpen(false)}>
           <ProjectSettingsSheet

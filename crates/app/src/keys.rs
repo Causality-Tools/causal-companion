@@ -63,3 +63,13 @@ pub fn data_folder(root: impl Into<PathBuf>, if_missing: IfMissing) -> Result<Da
         Err(AppError::NoData(dir.root().to_path_buf()))
     }
 }
+
+/// Whether `keys` open the person's file in the data folder at `root`: asked by a composition root before
+/// it keeps keys read back with a recovery code (S107), so a code for other data changes nothing. A
+/// folder with no data is refused, and keys that do not open the file are the store's wrong key.
+pub fn opens_with(root: impl Into<PathBuf>, keys: &Keys) -> Result<()> {
+    let dir = DataDir::new(root);
+    data_folder(dir.root(), IfMissing::Refuse)?;
+    cc_store::PersonStore::open(&dir, &keys.data_key, &keys.person_salt)?;
+    Ok(())
+}

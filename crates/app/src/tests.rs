@@ -87,6 +87,26 @@ fn a_first_run_makes_the_data_and_its_log_and_a_later_run_reopens_it() {
     assert!(matches!(e, AppError::Store(_)), "{e:?}");
 }
 
+/// S107: before a composition root keeps keys read back with a recovery code, it asks whether they open
+/// the person's file, so a code for other data changes nothing.
+#[test]
+fn keys_are_checked_against_the_person_s_file_before_they_are_kept() {
+    let t = TempDir::new("app-opens-with").expect("temp");
+    let root = t.path().join("data");
+    let keys = Keys::generate();
+    assert!(
+        matches!(opens_with(&root, &keys), Err(AppError::NoData(_))),
+        "no data yet, and none is made"
+    );
+    assert!(!has_data(&root));
+    drop(App::open(&root, &keys, IfMissing::Create, HOLDER).expect("first run"));
+    opens_with(&root, &keys).expect("its own keys open it");
+    assert!(matches!(
+        opens_with(&root, &Keys::generate()),
+        Err(AppError::Store(cc_store::StoreError::WrongKey))
+    ));
+}
+
 #[test]
 fn the_log_key_is_derived_from_the_data_key_and_differs_from_it() {
     let a = log_key(&[1; 32]);

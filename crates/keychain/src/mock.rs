@@ -1,7 +1,7 @@
 //! A keychain in memory, and a stand-in for a hardware key, for tests and examples. Neither touches the
 //! real keychain or any hardware.
 
-use crate::{HardwareKey, Keychain, KeychainError, Result};
+use crate::{HardwareKey, Keychain, KeychainError, Protection, Result};
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 use zeroize::Zeroizing;
@@ -12,6 +12,7 @@ pub struct MockKeychain {
     items: Mutex<HashMap<String, Zeroizing<Vec<u8>>>>,
     refusal: Option<String>,
     keeps_all: bool,
+    plain_files: bool,
 }
 
 impl MockKeychain {
@@ -32,6 +33,15 @@ impl MockKeychain {
     pub fn never_deleting() -> Self {
         Self {
             keeps_all: true,
+            ..Self::default()
+        }
+    }
+
+    /// A keychain that says of itself what a development build's plain files do: nothing guards a key
+    /// kept here.
+    pub fn plain_files() -> Self {
+        Self {
+            plain_files: true,
             ..Self::default()
         }
     }
@@ -78,6 +88,14 @@ impl Keychain for MockKeychain {
         }
         self.items().remove(name);
         Ok(())
+    }
+
+    fn guards(&self) -> Protection {
+        if self.plain_files {
+            Protection::PlainFiles
+        } else {
+            Protection::KeychainAlone
+        }
     }
 }
 

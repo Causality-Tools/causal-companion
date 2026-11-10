@@ -8,6 +8,7 @@ pub mod core;
 pub mod jobs;
 pub mod keys;
 pub mod pickers;
+pub mod recovery;
 #[cfg(test)]
 mod testing;
 
@@ -862,6 +863,44 @@ async fn key_protection(
     keys::key_protection(&core, &guard).await
 }
 
+/// What the window does about the recovery code as it opens (S107): a code just made, to show once,
+/// or the offer to type one where this computer cannot unlock the data.
+#[tauri::command]
+#[specta::specta]
+async fn recovery(
+    core: tauri::State<'_, core::Core>,
+    guard: tauri::State<'_, keys::KeyGuard>,
+    root: tauri::State<'_, DataRoot>,
+) -> Result<cc_ipc::RecoveryView, Failure> {
+    recovery::recovery(&core, &guard, root.0.clone()).await
+}
+
+/// Restores the data with the recovery code the person typed, and gives the new code that replaces it,
+/// to show once (S107). Off the event loop: the recovery key takes a moment to derive.
+#[tauri::command(async)]
+#[specta::specta]
+fn recover(
+    code: String,
+    guard: tauri::State<'_, keys::KeyGuard>,
+    root: tauri::State<'_, DataRoot>,
+    unlocker: tauri::State<'_, recovery::Unlocker>,
+) -> Result<String, Failure> {
+    recovery::recover(
+        root.0.as_deref(),
+        &code,
+        unlocker.keychain.as_ref(),
+        unlocker.hardware.as_deref(),
+        &guard,
+    )
+}
+
+/// Starts the app again, so it opens the data a recovery code just restored (S107).
+#[tauri::command]
+#[specta::specta]
+fn restart_app(app: tauri::AppHandle) {
+    app.restart();
+}
+
 /// What the project's search by meaning cannot reach yet, in words, or none (S019).
 #[tauri::command]
 #[specta::specta]
@@ -1628,7 +1667,7 @@ async fn last_answer(
 fn open_data(
     app: &tauri::AppHandle,
     shell: SharedPickers,
-) -> (core::Core, DataRoot, keys::KeyGuard) {
+) -> (core::Core, DataRoot, keys::KeyGuard, recovery::Unlocker) {
     #[cfg(feature = "dev-keychain")]
     let (root, keychain): (Option<std::path::PathBuf>, Box<dyn cc_keychain::Keychain>) = {
         let root = std::env::var_os("CC_DATA_DIR").map(std::path::PathBuf::from);
@@ -1651,6 +1690,12 @@ fn open_data(
     };
     // The keychain is kept, so a search engine's API key is read from it when a search runs (S079).
     let keychain: Arc<dyn cc_keychain::Keychain> = Arc::from(keychain);
+    let hardware: Option<Arc<dyn cc_keychain::HardwareKey>> = hardware.map(Arc::from);
+    // Both are kept too for a recovery code's keys, which are put into them (S107).
+    let unlocker = recovery::Unlocker {
+        keychain: keychain.clone(),
+        hardware: hardware.clone(),
+    };
     let named = DataRoot(root.clone());
     let guard = keys::KeyGuard::default();
     let found = guard.clone();
@@ -1667,7 +1712,7 @@ fn open_data(
                 .with_search_keys(Arc::new(keys::SearchKeys::new(keychain.clone())))
         })
     });
-    (core, named, guard)
+    (core, named, guard, unlocker)
 }
 
 /// The app as the window runs it: a class (c) call is confirmed in the shell's own dialog, never by the
@@ -1801,6 +1846,9 @@ pub fn ipc() -> Builder<tauri::Wry> {
             in_app_models_notice,
             sandbox_off,
             key_protection,
+            recovery,
+            recover,
+            restart_app,
             embed_project,
             add_host,
             remeasure_host,
@@ -1958,10 +2006,11 @@ pub fn run() {
             ipc.mount_events(app);
             let shell: SharedPickers = Arc::new(TauriPickers(app.handle().clone()));
             app.manage::<SharedPickers>(shell.clone());
-            let (core, root, guard) = open_data(app.handle(), shell);
+            let (core, root, guard, unlocker) = open_data(app.handle(), shell);
             app.manage(core);
             app.manage(root);
             app.manage(guard);
+            app.manage(unlocker);
             // The person's editor settings, read before the window's first page loads.
             if let Some(core) = app.try_state::<core::Core>()
                 && let Ok(s) = tauri::async_runtime::block_on(commands::editor_settings(&core))

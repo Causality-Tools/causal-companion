@@ -6,20 +6,53 @@
 use cc_app::{App, IfMissing};
 use cc_catalogue::{Catalogued, Entry};
 use cc_ipc::{Failure, KeyProtectionView};
-use cc_keychain::{DataDirState, HardwareKey, Keychain, KeychainError, Protection};
+use cc_keychain::{DataDirState, HardwareKey, Keychain, KeychainError, Protection, Unlocked};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use crate::core::{Core, HOLDER};
 
-/// What protects the data key, as the shell found when it unlocked it: nothing until then.
+/// What the shell found when it unlocked the data key: what protects it, the keys themselves once the
+/// data opened with them (so a recovery code can wrap them, S107), and whether the data stayed shut for
+/// want of its key. Nothing until then.
 #[derive(Debug, Clone, Default)]
-pub struct KeyGuard(Arc<OnceLock<Protection>>);
+pub struct KeyGuard(Arc<Found>);
+
+#[derive(Debug, Default)]
+struct Found {
+    protection: OnceLock<Protection>,
+    unlocked: OnceLock<Unlocked>,
+    shut: OnceLock<()>,
+}
 
 impl KeyGuard {
     /// What protects the data key, once it has been unlocked.
     pub fn protection(&self) -> Option<Protection> {
-        self.0.get().copied()
+        self.0.protection.get().copied()
+    }
+
+    /// The keys the data opened with, in memory, for a recovery code to wrap; none where it did not open.
+    pub(crate) fn unlocked(&self) -> Option<&Unlocked> {
+        self.0.unlocked.get()
+    }
+
+    /// Whether the data stayed shut because this computer has no key that opens it: the keychain's is
+    /// missing or damaged, its hardware would not unwrap it, or the key it holds is another data folder's.
+    /// A recovery code mends each of these.
+    pub fn shut_for_want_of_its_key(&self) -> bool {
+        self.0.shut.get().is_some()
+    }
+}
+
+/// Whether a recovery code mends what the keychain said: its key is not here, or cannot be used. One
+/// that is locked or refused is opened by the person, and no code helps a computer with no keychain.
+fn a_code_mends(e: &KeychainError) -> bool {
+    match e {
+        KeychainError::Missing { .. }
+        | KeychainError::Damaged { .. }
+        | KeychainError::NoHardware
+        | KeychainError::Hardware { .. } => true,
+        KeychainError::Refused { .. } | KeychainError::NoKeychain => false,
     }
 }
 
@@ -40,14 +73,30 @@ pub fn open(
         cc_app::DataFolder::Empty => DataDirState::Empty,
         cc_app::DataFolder::HasData => DataDirState::HasData,
     };
-    let unlocked =
-        cc_keychain::unlock(keychain, hardware, state).map_err(|e| Failure::from(e.entry()))?;
-    let _ = guard.0.set(unlocked.protection);
+    let unlocked = cc_keychain::unlock(keychain, hardware, state).map_err(|e| {
+        if a_code_mends(&e) {
+            let _ = guard.0.shut.set(());
+        }
+        Failure::from(e.entry())
+    })?;
+    let _ = guard.0.protection.set(unlocked.protection);
     let keys = cc_app::Keys::new(
         *unlocked.data_key.as_bytes(),
         *unlocked.person_salt.as_bytes(),
     );
-    App::open(root, &keys, IfMissing::Create, HOLDER).map_err(crate::commands::open_failure)
+    match App::open(root, &keys, IfMissing::Create, HOLDER) {
+        Ok(app) => {
+            let _ = guard.0.unlocked.set(unlocked);
+            Ok(app)
+        }
+        Err(e) => {
+            // The keychain's key is another data folder's: this one came from another computer.
+            if matches!(e, cc_app::AppError::Store(cc_store::StoreError::WrongKey)) {
+                let _ = guard.0.shut.set(());
+            }
+            Err(crate::commands::open_failure(e))
+        }
+    }
 }
 
 /// The shell's keychain behind the port a search engine's API key is kept and read through (S079). Only

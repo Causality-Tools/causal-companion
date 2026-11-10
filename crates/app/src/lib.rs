@@ -1800,7 +1800,7 @@ pub use changes::{KeptChange, Undone, file_changes_in, undo_in};
 mod chat;
 pub use chat::ProjectChat;
 mod keys;
-pub use keys::{DataFolder, Keys, data_folder};
+pub use keys::{DataFolder, Keys, data_folder, opens_with};
 mod allowlist;
 pub use allowlist::{
     AddedEntry, AllowlistFile, KeptAllowlist, add_to_allowlist, allowlist_file, open_allowlist,

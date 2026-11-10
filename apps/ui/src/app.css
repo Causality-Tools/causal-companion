@@ -439,3 +439,12 @@ button { font: inherit; color: inherit; }
 button:disabled { opacity: 0.5; cursor: default; }
 .over-actions { display: flex; gap: 8px; }
 .web-address { display: flex; gap: 6px; } .web-address input { flex: 1; min-width: 0; font: inherit; font-size: 13px; }
+
+/* The recovery code (S107): shown once in a sheet, and its entry on the start screen */
+.recovery-code-sheet { display: flex; flex-direction: column; gap: 12px; }
+.recovery-code-sheet p { margin: 0; }
+.recovery-code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 18px; letter-spacing: 0.04em; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; text-align: center; overflow-wrap: anywhere; }
+.recovery-entry { display: flex; flex-direction: column; gap: 8px; max-width: 520px; margin: 12px 0 20px; }
+.recovery-entry label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
+.recovery-entry input { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 14px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); }
+.recovery-entry p { margin: 0; }

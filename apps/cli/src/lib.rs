@@ -157,6 +157,10 @@ enum Action {
         #[command(subcommand)]
         action: AllowlistAction,
     },
+    /// Get your data back on a new computer with the recovery code you kept (S107): the code is read
+    /// from standard input, its keys go into this computer's keychain, and a new code replaces it,
+    /// printed this once.
+    Recover,
     /// List a project's chat: each turn, with the turn it follows (S028).
     Chat {
         /// The project's name or id.
@@ -1067,6 +1071,14 @@ pub enum HarnessError {
         project: String,
         passes: &'static str,
     },
+    #[error("the recovery code could not be read from standard input: {0}")]
+    CodeNotRead(String),
+    #[error("this computer can already unlock the data in {0}")]
+    RecoveryNotNeeded(PathBuf),
+    #[error("the recovery file's keys do not open the data in {0}")]
+    RecoveryOtherData(PathBuf),
+    #[error(transparent)]
+    Recovery(#[from] cc_keychain::recovery::RecoveryError),
     #[error(transparent)]
     Keychain(#[from] KeychainError),
     #[error(transparent)]
@@ -1289,6 +1301,22 @@ impl Catalogued for HarnessError {
                 format!("The key could not be read from standard input ({why})."),
                 "Paste the key when asked, or pipe it in: `harness host key <id> < key-file`.",
             ),
+            HarnessError::CodeNotRead(why) => Entry::new(
+                "harness/code-not-read",
+                format!("The recovery code could not be read from standard input ({why})."),
+                "Type the code when asked, or pipe it in: `harness recover < code-file`.",
+            ),
+            HarnessError::RecoveryNotNeeded(_) => Entry::new(
+                "harness/recovery-not-needed",
+                "This computer can already unlock your data, so there is nothing to recover.",
+                "Carry on; keep your recovery code for a new computer.",
+            ),
+            HarnessError::RecoveryOtherData(_) => Entry::new(
+                "harness/recovery-other-data",
+                "That code opens the recovery file, but the keys in it do not open your data: the recovery file is another data folder's, or your data is damaged.",
+                "Copy the whole data folder again from your old computer or its backup, then try again.",
+            ),
+            HarnessError::Recovery(e) => e.entry(),
             HarnessError::Keychain(e) => e.entry(),
             HarnessError::Store(e) => e.entry(),
             HarnessError::Graph(e) => e.entry(),
@@ -1378,6 +1406,12 @@ enum Line {
         private: bool,
     },
     NoProjects,
+    /// The data restored with a recovery code, and the new code that replaces it, said this once (S107).
+    Recovered {
+        code: String,
+        /// What protects the data key on this computer now, in words.
+        protection: &'static str,
+    },
     /// A project another draws on (S157).
     Source {
         id: String,
@@ -2435,6 +2469,11 @@ impl Line {
             },
             Line::CacheLifeSet { days } => format!("Each saved model reply is now kept {days} days."),
             Line::NoProjects => "No projects yet.".into(),
+            Line::Recovered { code, protection } => format!(
+                "Your data is restored on this computer. {protection}\n\
+                 Your new recovery code, shown only this once: {code}\n\
+                 The code you typed no longer works. Write the new one down and keep it somewhere safe, away from this computer."
+            ),
             Line::Inspect {
                 name,
                 id,
@@ -4203,13 +4242,13 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    // A pasted or piped secret (a host's API key, a Tailscale auth key): one line of standard input, asked
+    // A pasted or piped secret (a host's API key, a Tailscale auth key, a recovery code): one line of standard input, asked
     // for on a terminal.
     let read_secret = || -> std::io::Result<String> {
         use std::io::{BufRead, IsTerminal};
         let stdin = std::io::stdin();
         if stdin.is_terminal() {
-            eprint!("Paste the key, then press Return: ");
+            eprint!("Paste the key or code, then press Return: ");
             std::io::stderr().flush()?;
         }
         let mut line = String::new();
@@ -4335,6 +4374,10 @@ fn perform(
     );
     if !creates && !cc_app::has_data(&root) {
         return Err(HarnessError::NoData(root));
+    }
+    // A recovery is for data this computer cannot open, so it runs before anything is opened (S107).
+    if let Action::Recover = action {
+        return recover(&root, env, say);
     }
     let app = App::open(&root, &unlock(&root, env)?, IfMissing::Create, HOLDER)?;
     let app = if env.parse_in_worker {
@@ -5453,6 +5496,7 @@ fn perform(
         }
         // Answered before the data folder is opened, above; the same here.
         Action::Allowlist { action } => return allowlist(action, env, say),
+        Action::Recover => return recover(&root, env, say),
         Action::Chat { project } => {
             let p = find(&app, project)?;
             for t in &app.chat(&p)?.chat.turns {
@@ -5642,6 +5686,57 @@ fn unlock(root: &Path, env: &Env<'_>) -> Result<cc_app::Keys, HarnessError> {
         *unlocked.data_key.as_bytes(),
         *unlocked.person_salt.as_bytes(),
     ))
+}
+
+/// `harness recover`: gets the data back on a computer that cannot unlock it, with the recovery code read
+/// from standard input (S107). The code opens the data folder's recovery file; the keys in it are seen to
+/// open the person's file, and only then are they kept in this computer's keychain, wrapped by its
+/// hardware key where it has one. A new code replaces the one typed and is printed this once. A computer
+/// that already unlocks the data recovers nothing, so its keys are never written over.
+fn recover(root: &Path, env: &Env<'_>, say: &mut dyn FnMut(Line)) -> Result<u8, HarnessError> {
+    use cc_keychain::recovery;
+    let opens = |data_key: &[u8; 32], person_salt: &[u8; 32]| {
+        cc_app::opens_with(root, &cc_app::Keys::new(*data_key, *person_salt))
+    };
+    let wrong_key = |e: &AppError| matches!(e, AppError::Store(StoreError::WrongKey));
+    match cc_keychain::unlock(env.keychain, env.hardware, DataDirState::HasData) {
+        Ok(here) => match opens(here.data_key.as_bytes(), here.person_salt.as_bytes()) {
+            Ok(()) => return Err(HarnessError::RecoveryNotNeeded(root.to_path_buf())),
+            // The keychain's keys are another data folder's: this one came from another computer.
+            Err(e) if wrong_key(&e) => {}
+            Err(e) => return Err(e.into()),
+        },
+        // The key is not here, or cannot be used: what a recovery code mends.
+        Err(
+            KeychainError::Missing { .. }
+            | KeychainError::Damaged { .. }
+            | KeychainError::NoHardware
+            | KeychainError::Hardware { .. },
+        ) => {}
+        // A locked keychain is opened by the person, and no code helps a computer with none.
+        Err(e @ (KeychainError::Refused { .. } | KeychainError::NoKeychain)) => {
+            return Err(e.into());
+        }
+    }
+    let typed = (env.read_secret)().map_err(|e| HarnessError::CodeNotRead(e.to_string()))?;
+    let recovered = recovery::open(root, &typed)?;
+    opens(
+        recovered.data_key.as_bytes(),
+        recovered.person_salt.as_bytes(),
+    )
+    .map_err(|e| {
+        if wrong_key(&e) {
+            HarnessError::RecoveryOtherData(root.to_path_buf())
+        } else {
+            e.into()
+        }
+    })?;
+    let (unlocked, code) = recovery::keep(root, &recovered, env.keychain, env.hardware)?;
+    say(Line::Recovered {
+        code: code.groups().to_string(),
+        protection: unlocked.protection.words(),
+    });
+    Ok(EXIT_OK)
 }
 
 /// The key allowlists are signed under: the keychain's approval key, made on first use, read here and

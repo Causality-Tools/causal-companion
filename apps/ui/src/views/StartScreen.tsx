@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { Failure, ProjectSummary } from "../bindings";
 import { FailureNotice } from "./FailureNotice";
 
@@ -9,8 +10,11 @@ export function StartScreen({
   onNew,
   onSettings,
   version,
+  recovery,
 }: {
   version?: string;
+  /** The recovery code's entry, where the core says to offer it (S107): under the failure it mends. */
+  recovery?: ReactNode;
   projects: ProjectSummary[];
   failure: Failure | null;
   onOpen: (id: string) => void;
@@ -32,6 +36,7 @@ export function StartScreen({
       <main className="start-main" aria-label="Recent projects">
         <h2>Recent projects</h2>
         {failure ? <FailureNotice failure={failure} /> : null}
+        {recovery}
         {projects.length === 0 && !failure ? <p className="empty">No projects yet. Make one to start.</p> : null}
         <ul className="project-cards">
           {projects.map((p) => (

@@ -222,6 +222,18 @@ export const commands = {
 	/**  What protects the data key on this computer, for Settings › Security (S106). */
 	keyProtection: () => typedError<KeyProtectionView, Failure>(__TAURI_INVOKE("key_protection")),
 	/**
+	 *  What the window does about the recovery code as it opens (S107): a code just made, to show once,
+	 *  or the offer to type one where this computer cannot unlock the data.
+	 */
+	recovery: () => typedError<RecoveryView_Serialize, Failure>(__TAURI_INVOKE("recovery")),
+	/**
+	 *  Restores the data with the recovery code the person typed, and gives the new code that replaces it,
+	 *  to show once (S107). Off the event loop: the recovery key takes a moment to derive.
+	 */
+	recover: (code: string) => typedError<string, Failure>(__TAURI_INVOKE("recover", { code })),
+	/**  Starts the app again, so it opens the data a recovery code just restored (S107). */
+	restartApp: () => __TAURI_INVOKE<void>("restart_app"),
+	/**
 	 *  Embeds the project's passages that wait for the meaning model, streaming progress over `on_frame`;
 	 *  returns the job's id at once, for `cancel_job` (S019).
 	 */
@@ -1856,6 +1868,46 @@ export type ReadingView = {
 /**  Sent once the app's window is ready. */
 export type Ready = {
 	version: string,
+};
+
+/**
+ *  What the window does about the recovery code when it opens (S107): a new code to show once, or the
+ *  offer to type one where this computer cannot unlock the data.
+ */
+export type RecoveryView = RecoveryView_Serialize | RecoveryView_Deserialize;
+
+/**
+ *  What the window does about the recovery code when it opens (S107): a new code to show once, or the
+ *  offer to type one where this computer cannot unlock the data.
+ */
+export type RecoveryView_Deserialize = {
+	/**
+	 *  A recovery code just made, as 7 groups of 5 characters: shown once, for the person to keep. It is
+	 *  handed over this once and kept nowhere.
+	 */
+	code?: string | null,
+	/**
+	 *  Whether to offer the person their recovery code's entry: this computer cannot unlock the data,
+	 *  and the data folder has a recovery file a code can open.
+	 */
+	entry: boolean,
+};
+
+/**
+ *  What the window does about the recovery code when it opens (S107): a new code to show once, or the
+ *  offer to type one where this computer cannot unlock the data.
+ */
+export type RecoveryView_Serialize = {
+	/**
+	 *  A recovery code just made, as 7 groups of 5 characters: shown once, for the person to keep. It is
+	 *  handed over this once and kept nowhere.
+	 */
+	code: string | null,
+	/**
+	 *  Whether to offer the person their recovery code's entry: this computer cannot unlock the data,
+	 *  and the data folder has a recovery file a code can open.
+	 */
+	entry: boolean,
 };
 
 /**  One thing a turn's question taught the person's profile (S104), as the thread shows it. */

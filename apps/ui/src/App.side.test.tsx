@@ -59,6 +59,9 @@ vi.mock("./bindings", () => ({
     meaningBehind: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     inAppModelsNotice: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     sandboxOff: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
+    recovery: vi.fn(() => Promise.resolve({ status: "ok", data: { code: null, entry: false } })),
+    recover: vi.fn(),
+    restartApp: vi.fn(() => Promise.resolve()),
     keyProtection: vi.fn(() =>
       Promise.resolve({
         status: "ok",

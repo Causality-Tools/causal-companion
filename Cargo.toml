@@ -40,3 +40,12 @@ quick-xml = "0.42"
 # `harness ask`. Optimised here so a development build runs as the app does.
 [profile.dev.package.sha2]
 opt-level = 3
+
+# The recovery key is derived with Argon2id over 64 MiB (cc-keychain, S107). Unoptimised, each derivation
+# takes about a second, and the tests of the recovery code make dozens. Optimised here, with the hash under
+# it, so a development build runs as the app does.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

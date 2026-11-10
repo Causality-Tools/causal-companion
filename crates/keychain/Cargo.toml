@@ -1,6 +1,6 @@
 [package]
 name = "cc-keychain"
-description = "The single owner of the system keychain: the data key, the person file's salt and the approval key."
+description = "The single owner of the system keychain: the data key, the person file's salt and the approval key; and the recovery code that wraps a second copy."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -22,6 +22,8 @@ cc-catalogue = { path = "../catalogue" }
 thiserror.workspace = true
 getrandom = "0.4"
 zeroize = { version = "1.9", features = ["derive"] }
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
+ring = "0.17"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7"

@@ -100,6 +100,11 @@ version = "0.5.3"
 criteria = "safe-to-deploy"
 notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
+[[exemptions.argon2]]
+version = "0.5.3"
+criteria = "safe-to-deploy"
+notes = "S107: Argon2id, which derives the recovery key from the recovery code (Product/Security/Data-at-Rest.md, Keys), under cc-keychain with its default features off. The RustCrypto project's own, MIT or Apache-2.0, on `blake2`, already here. Exempted, not audited."
+
 [[exemptions.arrayvec]]
 version = "0.7.8"
 criteria = "safe-to-deploy"
@@ -139,6 +144,11 @@ notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connecti
 [[exemptions.base64]]
 version = "0.23.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.base64ct]]
+version = "1.8.3"
+criteria = "safe-to-deploy"
+notes = "S107: under `argon2` 0.5.3, which derives the recovery key from the recovery code, under cc-keychain. The RustCrypto project's own, MIT or Apache-2.0. Exempted, not audited."
 
 [[exemptions.bitflags]]
 version = "2.13.2"
@@ -1311,6 +1321,11 @@ criteria = "safe-to-deploy"
 [[exemptions.parking_lot_core]]
 version = "0.9.12"
 criteria = "safe-to-deploy"
+
+[[exemptions.password-hash]]
+version = "0.5.0"
+criteria = "safe-to-deploy"
+notes = "S107: under `argon2` 0.5.3, which derives the recovery key from the recovery code, under cc-keychain; its password strings are not used. The RustCrypto project's own, MIT or Apache-2.0. Exempted, not audited."
 
 [[exemptions.paste]]
 version = "1.0.15"
