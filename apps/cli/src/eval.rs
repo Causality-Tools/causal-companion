@@ -1796,6 +1796,192 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    fn samples() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples")
+    }
+
+    /// The public sample sets (S096): every key of the research set over the demo folder and of the
+    /// document set over the bid folder loads as `harness eval` loads it, before anything is asked: marked
+    /// public, so that it runs from inside the repository, its project named, each quote and requirement
+    /// placed in its mapped folder, and its task's file read and fitting its task.
+    #[test]
+    fn every_public_sample_key_loads_with_each_quote_and_requirement_placed() {
+        let root = std::env::temp_dir().join(format!("cc-eval-sets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let kc = cc_keychain::MockKeychain::new();
+        let app = cc_app::App::open(
+            &root,
+            &kc,
+            cc_app::IfMissing::Create,
+            "the sample sets test",
+        )
+        .expect("open");
+        for (name, folder) in [("Demo", "demo-folder"), ("Bid", "bid-folder")] {
+            app.new_project(name, &samples().join(folder))
+                .expect("project");
+        }
+        for entry in app.projects().expect("projects") {
+            app.map(&entry, |_| {}).expect("mapped");
+        }
+        let mut kinds = Vec::new();
+        for (set, project) in [("research-set", "Demo"), ("document-set", "Bid")] {
+            let keys = set_keys(&samples().join(set)).expect("the set");
+            assert!(keys.len() >= 3, "{set}: {keys:?}");
+            for path in keys {
+                let at = path.display().to_string();
+                let md = std::fs::read_to_string(&path).expect("the key");
+                assert!(marks(&md).is_public(), "{at} is not marked public");
+                let (task, refused) =
+                    crate::load_task(&app, &path, None).unwrap_or_else(|e| panic!("{at}: {e}"));
+                assert!(refused.is_empty(), "{at}: {refused:?}");
+                assert_eq!(task.project.name, project, "{at}");
+                for (row, p) in task.key.rows.iter().zip(&task.placed) {
+                    assert!(
+                        matches!(p, Placed::At { .. }),
+                        "{at}: {p:?} in {}: {:?}",
+                        row.file,
+                        row.quote
+                    );
+                }
+                for (r, p) in task.key.requirements.iter().zip(&task.req_placed) {
+                    assert!(
+                        matches!(p, Placed::At { .. }),
+                        "{at}: requirement {} {p:?} in {}: {:?}",
+                        r.n,
+                        r.file,
+                        r.quote
+                    );
+                }
+                // Every numbered line of the expected answer has a row that places it.
+                let all = vec![true; task.key.rows.len()];
+                let (covered, of) = sentences(&task.key, &task.placed, &all);
+                assert_eq!(
+                    (covered, of),
+                    (task.key.lines.len(), task.key.lines.len()),
+                    "{at}"
+                );
+                assert_eq!(
+                    task.document.is_some(),
+                    task.key.task.file().is_some(),
+                    "{at}"
+                );
+                kinds.push(task.key.task.clone());
+            }
+        }
+        // The document set has a task of each kind: an answer, a form filled, a clause revised, a deck.
+        assert!(kinds.contains(&Task::Answer));
+        assert!(kinds.contains(&Task::DraftSection {
+            file: "response-form.docx".into()
+        }));
+        assert!(kinds.contains(&Task::ReviseClause {
+            file: "draft-contract.docx".into(),
+            paragraph: 6
+        }));
+        assert!(kinds.contains(&Task::Deck { template: None }));
+        // The form's five questions and two cells are its empty slots; the clause revised is the
+        // contract's completion clause.
+        let form = std::fs::read(samples().join("document-set/response-form.docx")).expect("form");
+        let slots = cc_office::find_slots(&form).expect("slots");
+        let empty = slots.slots.iter().filter(|s| s.existing.trim().is_empty());
+        assert_eq!(empty.count(), 7, "{:?}", slots.slots);
+        let contract =
+            std::fs::read(samples().join("document-set/draft-contract.docx")).expect("contract");
+        let blocks = cc_office::read_blocks_of(&contract).expect("blocks");
+        assert!(
+            blocks
+                .iter()
+                .find(|b| b.index == 5)
+                .is_some_and(|b| b.text.starts_with("4. Completion.")),
+            "{blocks:?}"
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The public coding tasks (S096): each a small repository in `samples/coding/<n>-<name>/` with its
+    /// task in `task.md` and its key in `key.md`: the one test that passes once the task is done, named
+    /// `module.Class.test` and defined in the folder, how to run the tests, and every file the folder holds,
+    /// each saying whether it may change. A check of their form only: nothing is run, as the agent cannot
+    /// edit files or run a command until its file and shell tools exist (E13).
+    #[test]
+    fn every_public_coding_task_has_its_task_its_failing_test_and_its_files() {
+        let dir = samples().join("coding");
+        let mut tasks: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .expect("the coding tasks")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_dir())
+            .collect();
+        tasks.sort();
+        assert!(tasks.len() >= 5, "{tasks:?}");
+        let mut numbers = Vec::new();
+        for task in &tasks {
+            let name = task_name(task);
+            let at = task.display().to_string();
+            let (n, slug) = name.split_once('-').expect("named <n>-<name>");
+            numbers.push(n.parse::<usize>().expect("numbered"));
+            assert!(!slug.is_empty(), "{at}");
+            let read = |file: &str| {
+                std::fs::read_to_string(task.join(file))
+                    .unwrap_or_else(|e| panic!("{at}/{file}: {e}"))
+            };
+            let words = |md: &str, heading: &str| {
+                section(md, heading)
+                    .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .unwrap_or_default()
+            };
+            let task_md = read("task.md");
+            assert!(marks(&task_md).is_public(), "{at}/task.md");
+            assert!(!words(&task_md, "Task").is_empty(), "{at}: no task");
+            let key = read("key.md");
+            assert!(marks(&key).is_public(), "{at}/key.md");
+            assert!(words(&key, "Run").contains("python3 -m unittest"), "{at}");
+            assert!(!words(&key, "Nothing else changes").is_empty(), "{at}");
+            let passes = words(&key, "Passes").trim_matches('`').to_string();
+            let [module, class, test] = passes.split('.').collect::<Vec<_>>()[..] else {
+                panic!("{at}: the test is named module.Class.test, not {passes:?}");
+            };
+            assert!(test.starts_with("test_"), "{at}: {passes}");
+            let test_file = format!("{module}.py");
+            let source = read(&test_file);
+            assert!(
+                source.contains(&format!("class {class}(")),
+                "{at}: {passes}"
+            );
+            assert!(
+                source.contains(&format!("def {test}(self")),
+                "{at}: {passes}"
+            );
+            // Every file the folder holds, besides its task and key, is listed, and only those.
+            let listed: BTreeMap<String, String> =
+                table_rows(section(&key, "Files").unwrap_or(""), "file")
+                    .into_iter()
+                    .map(|cells| (cells[0].trim_matches('`').to_string(), cells[1].clone()))
+                    .collect();
+            let mut held: Vec<String> = std::fs::read_dir(task)
+                .expect("the task's files")
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|f| !f.starts_with('.') && f != "__pycache__")
+                .filter(|f| f != "task.md" && f != "key.md")
+                .collect();
+            held.sort();
+            assert_eq!(listed.keys().cloned().collect::<Vec<_>>(), held, "{at}");
+            for (file, change) in &listed {
+                assert!(
+                    change == "may change" || change == "stays",
+                    "{at}: {file} {change:?}"
+                );
+            }
+            assert_eq!(
+                listed.get(&test_file).map(String::as_str),
+                Some("stays"),
+                "{at}"
+            );
+            assert!(listed.values().any(|c| c == "may change"), "{at}");
+        }
+        assert_eq!(numbers, (1..=tasks.len()).collect::<Vec<_>>());
+    }
+
     #[test]
     fn the_demo_key_reads_its_numbered_lines_and_trap_phrases() {
         let key = demo_key();

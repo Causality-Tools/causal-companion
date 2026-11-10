@@ -25,6 +25,58 @@ runs from inside the repository; a key without it is refused there (S094). Score
 cargo run -p cc-cli -- eval Demo --key ./samples/demo-folder.key.md --runs 3
 ```
 
+## The public sample sets
+
+Two sets of invented tasks anyone can run with `harness eval --set`, each a folder of `*.key.md` files that name
+their mapped project in `## Project` and are marked `public: true` (S096). Every name, organisation, place and
+email address in them is invented, the email domains `.example` ones.
+
+- **`research-set/`**, three questions over the demo folder, project `Demo`: what the fire safety inspection found
+  and when the gallery passed; why the Harbour Cafe reopened late (the delay the demo key calls a red herring); and
+  why the lens could not be installed in time. Each has its expected answer, the verbatim quotes behind each line,
+  and trap phrases.
+- **`document-set/`**, four document tasks over `bid-folder/`, project `Bid`: answer each requirement of a buyer's
+  terms of reference (a `## Requirements` table, each requirement in the buyer's words with its word limit, and the
+  bidder's own quotes behind each line of the expected answer); fill the buyer's response form,
+  `response-form.docx`, as `harness fill` fills one; revise the completion clause of the buyer's draft contract,
+  `draft-contract.docx` (paragraph 6), as a tracked change; and build a deck of the bidder's case, in no template.
+
+`bid-folder/` holds an invented bid in three formats (`.md`, `.txt`, `.docx`): a heritage trust's terms of
+reference for photographing a lighthouse's archive, and its answers to bidders' questions, which move the
+completion date and keep the archive in the museum; and an imaging firm's bid brief, capability statement, case
+study, team and plan and price. The superseded date and work offered off site are the traps.
+
+```sh
+cargo run -p cc-cli -- project new "Demo" --folder ./samples/demo-folder
+cargo run -p cc-cli -- project new "Bid" --folder ./samples/bid-folder
+cargo run -p cc-cli -- map Demo
+cargo run -p cc-cli -- map Bid
+cargo run -p cc-cli -- eval --set ./samples/research-set --runs 3
+cargo run -p cc-cli -- eval --set ./samples/document-set --runs 3 --answers /tmp/document-set-answers
+```
+
+The test `every_public_sample_key_loads_with_each_quote_and_requirement_placed` (`apps/cli/src/eval.rs`) loads
+every key as `harness eval` does, so a quote no file holds fails it. The three Word files are written part by part
+from the WordprocessingML standard, with Python's standard library only. Regenerate them from this folder with:
+
+```sh
+python3 bid-folder.sources/make-bid-documents.py
+```
+
+## The coding tasks
+
+`coding/` holds five small repositories, each a folder `<n>-<name>/` with a Python module, its tests and a
+README, and one test that fails: a word count that misses tabs, a slug that keeps punctuation, a day count one
+short, CSV amounts split at their thousands separators, and settings merged too shallowly. `task.md` states the
+task as an issue would; `key.md` names the test that passes once it is done (`module.Class.test`), how to run the
+tests (`python3 -m unittest` in the folder, Python's standard library only), and every file the folder holds, each
+marked `may change` or `stays`: the task is done when that test passes and nothing else changes. They sit outside
+the Cargo workspace; running them in place leaves only Python's `__pycache__`, which git ignores.
+
+`harness eval` cannot run them yet: an agent needs its file and shell tools (E13) to edit a file and run a test.
+Until then, `every_public_coding_task_has_its_task_its_failing_test_and_its_files` (`apps/cli/src/eval.rs`) checks
+their form: each task stated, its test named and defined, and its files listed.
+
 ## Regenerating the binaries
 
 The `.docx` and `.pdf` files are built from the sources in `demo-folder.sources/` with macOS's built-in tools.

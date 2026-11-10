@@ -6,3 +6,6 @@ node_modules/
 /.spike/
 /.dev-data/
 /apps/ui/dist-spike/
+
+# Python caches from running the coding samples (samples/coding/)
+__pycache__/
