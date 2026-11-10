@@ -547,6 +547,7 @@ dependencies = [
  "cc-catalogue",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
 ]
 
@@ -577,6 +578,7 @@ name = "cc-extract"
 version = "0.1.0"
 dependencies = [
  "cc-catalogue",
+ "cc-core",
  "cc-egress",
  "cc-graph",
  "cc-ingest",

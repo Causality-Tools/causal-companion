@@ -1,5 +1,5 @@
 //! Routing the task kind with a System One choice (S031): confident routing, a fallback below the
-//! line, shadow mode and no decision model.
+//! line, shadow mode, no decision model, and no acting without a calibrated line (S021).
 
 use std::collections::BTreeMap;
 
@@ -16,6 +16,15 @@ fn input(route: RouteMode) -> RunInput {
     );
     i.route = route;
     i
+}
+
+/// A line calibrated on invented labels that routes once the confidence passes `confidence`: forty
+/// tasks whose kind the person corrected, each with a doubt just over the line (S021).
+fn acting_above(confidence: u16) -> Calibrated {
+    let doubt = 1000 - confidence + MARGIN;
+    calibrate((0..MIN_KEPT).map(|_| (doubt, Label::Kept)))
+        .line
+        .expect("calibrated")
 }
 
 fn chose(kind: &str, confidence: f64) -> Decision {
@@ -82,7 +91,9 @@ fn route_record(log: &RunLog) -> StepRecord {
 #[test]
 fn a_confident_choice_routes_the_run_and_is_kept_with_its_probabilities() {
     let log = drive(
-        input(RouteMode::Act { line: 700 }),
+        input(RouteMode::Act {
+            line: acting_above(700),
+        }),
         chose("draft", 0.82),
         &[DRAFTED],
     );
@@ -115,7 +126,9 @@ fn a_confident_choice_routes_the_run_and_is_kept_with_its_probabilities() {
 #[test]
 fn below_the_line_the_kind_given_stands_and_with_a_plan_the_planner_chooses() {
     let log = drive(
-        input(RouteMode::Act { line: 900 }),
+        input(RouteMode::Act {
+            line: acting_above(900),
+        }),
         chose("draft", 0.82),
         &[ANSWERED],
     );
@@ -132,7 +145,9 @@ fn below_the_line_the_kind_given_stands_and_with_a_plan_the_planner_chooses() {
             .ends_with("below the line, so the kind given stands (answer)")
     );
 
-    let mut i = input(RouteMode::Act { line: 900 });
+    let mut i = input(RouteMode::Act {
+        line: acting_above(900),
+    });
     i.tools = vec![ToolOffer {
         name: "resolve".into(),
         description: "Finds a name.".into(),
@@ -179,7 +194,9 @@ fn in_shadow_or_with_no_model_the_decision_is_recorded_and_the_kind_given_stands
     );
 
     let log = drive(
-        input(RouteMode::Act { line: 700 }),
+        input(RouteMode::Act {
+            line: acting_above(700),
+        }),
         Decision::Absent,
         &[ANSWERED],
     );
@@ -206,4 +223,25 @@ fn probabilities_become_exact_thousandths() {
     assert_eq!(permille(1.7), 1000);
     assert_eq!(permille(-0.2), 0);
     assert_eq!(permille(f64::NAN), 0);
+}
+
+#[test]
+fn routing_cannot_act_on_a_line_no_labels_drew() {
+    let mut i = input(RouteMode::Act {
+        line: acting_above(700),
+    });
+    let json = serde_json::to_value(&i).expect("written");
+    assert_eq!(
+        serde_json::from_value::<RunInput>(json.clone()).ok(),
+        Some(i.clone())
+    );
+    let mut forged = json;
+    forged["route"]["line"] = serde_json::json!({"line": 300, "lowest_kept": 350, "kept": 1});
+    assert!(serde_json::from_value::<RunInput>(forged).is_err());
+    i.route = RouteMode::Shadow;
+    assert!(
+        route_record(&drive(i, chose("draft", 0.99), &[ANSWERED]))
+            .reason
+            .starts_with("shadow: ")
+    );
 }

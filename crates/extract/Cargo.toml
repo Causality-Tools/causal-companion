@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 cc-catalogue = { path = "../catalogue" }
+cc-core = { path = "../core" }
 cc-graph = { path = "../graph" }
 serde_json.workspace = true
 serde.workspace = true

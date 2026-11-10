@@ -1392,9 +1392,114 @@ fn with_a_system_one_host_map_says_how_many_same_events_were_joined() {
     // The gate asked System One of every passage; this stub answers only joining's question, so each
     // answer failed and counted as yes.
     assert!(
-        lines[lines.len() - 2].starts_with("The System One gate, in shadow, read 16 passages: it would skip 0 (0%), but skips none until it is calibrated."),
+        lines[lines.len() - 2].starts_with("The System One gate read 16 passages and set none aside, as it is learning from your decisions: of the passages you labelled, you kept 0 and set aside 0; it sets nothing aside until you have kept 40. 16 answers failed and counted as yes."),
         "{}",
         lines[lines.len() - 2]
+    );
+}
+
+#[test]
+fn system_one_lists_the_gates_passages_to_label_and_says_it_is_learning_from_them() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    script_probe(&stub);
+    let (_rt1, s1) = stub_host("pplx-decider-flash:4b");
+    s1.respond_json(
+        "/api/show",
+        200,
+        &serde_json::json!({"details": {}, "model_info": {}, "capabilities": ["decision"]}),
+    );
+    s1.respond_json(
+        "/v1/systemone",
+        200,
+        &serde_json::json!({"answers": {"worth": {"type": "noul", "noul": 0.3}}}),
+    );
+    let t = TempDir::new("system-one");
+    let kc = MockKeychain::new();
+    for url in [stub.url(), s1.url()] {
+        assert_eq!(harness(&["host", "add", &url], &kc, Some(&t)).code, EXIT_OK);
+    }
+    let folder = demo_folder();
+    assert_eq!(
+        harness(
+            &["project", "new", "Demo", "--folder", &folder],
+            &kc,
+            Some(&t)
+        )
+        .code,
+        EXIT_OK
+    );
+    let r = harness(&["system-one", "status", "Demo"], &kc, Some(&t));
+    assert_eq!(
+        r.out,
+        "The System One gate has not read Demo's passages yet: map it with a System One model first.\n"
+    );
+    stub.script_chat(ChatScript::answer(EXTRACTED));
+    for _ in 0..12 {
+        stub.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#));
+    }
+    assert_eq!(harness(&["map", "Demo"], &kc, Some(&t)).code, EXIT_OK);
+
+    let r = harness(&["system-one", "status", "Demo"], &kc, Some(&t));
+    assert_eq!(
+        r.out,
+        "The System One gate (pplx-decider-flash:4b) has answered 16 passages and set none aside, as it is learning from your decisions: of the passages you labelled, you kept 0 and set aside 0; it sets nothing aside until you have kept 40.\n"
+    );
+    let r = harness(
+        &["system-one", "review", "Demo", "--limit", "3", "--json"],
+        &kc,
+        Some(&t),
+    );
+    let listed = json_lines(&r.out);
+    assert_eq!(listed.len(), 3, "{}", r.out);
+    assert!(
+        listed
+            .iter()
+            .all(|l| l["kind"] == "to_label" && l["yes"] == 300 && l["would_set_aside"] == false)
+    );
+    let key = listed[0]["key"].as_str().expect("a key").to_string();
+    let r = harness(
+        &["system-one", "label", "Demo", &key, "kept"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(
+        r.out.starts_with(&format!(
+            "Labelled {key} kept.\nThe System One gate (pplx-decider-flash:4b) has answered 16 passages and set none aside, as it is learning from your decisions: of the passages you labelled, you kept 1 and set aside 0;"
+        )),
+        "{}",
+        r.out
+    );
+    let r = harness(&["system-one", "status", "Demo", "--json"], &kc, Some(&t));
+    let status = &json_lines(&r.out)[0];
+    assert_eq!(
+        (&status["state"], &status["kept"], &status["line"]),
+        (
+            &serde_json::json!("learning"),
+            &serde_json::json!(1),
+            &serde_json::Value::Null
+        )
+    );
+    // A labelled passage is not listed again, and a key no passage has labels nothing.
+    let r = harness(&["system-one", "review", "Demo", "--json"], &kc, Some(&t));
+    assert!(json_lines(&r.out).iter().all(|l| l["key"] != key.as_str()));
+    let r = harness(
+        &[
+            "system-one",
+            "label",
+            "Demo",
+            "0123456789abcdef",
+            "set-aside",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.err
+            .contains("No passage of Demo has the key 0123456789abcdef, so nothing was labelled."),
+        "{}",
+        r.err
     );
 }
 

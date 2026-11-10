@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use cc_catalogue::Catalogued;
 
+use crate::calibration::Calibrated;
 use crate::chat::History;
 use crate::delivery::{
     Delivery, Dropped, Verification, Warning, drop_unsupported, name_warnings, strip_handles,
@@ -163,9 +164,11 @@ pub enum RouteMode {
     /// like this until its line is calibrated on the person's own corrections.
     #[default]
     Shadow,
-    /// Route on the decision when its confidence reaches `line` (thousandths). Below the line the
-    /// planner chooses; with no plan step, the kind given stands.
-    Act { line: u16 },
+    /// Route on the decision when its doubt, 1000 less its confidence, is below a line calibrated on
+    /// the person's labels (S021): a kept label is a task whose kind the person corrected. Above the
+    /// line the planner chooses; with no plan step, the kind given stands. Only calibration makes a
+    /// line, so routing cannot act on an uncalibrated one.
+    Act { line: Calibrated },
 }
 
 /// A task kind's key in a decision or a plan.
@@ -1166,7 +1169,9 @@ impl Run {
             format!("the kind given stands ({})", kind_key(given))
         };
         let reason = match (self.input.route, chosen) {
-            (RouteMode::Act { line }, Some((kind, confidence))) if confidence >= line => {
+            (RouteMode::Act { line }, Some((kind, confidence)))
+                if line.below(1000u16.saturating_sub(confidence)) =>
+            {
                 self.kind = kind;
                 format!("{what}: routed as {}", kind_key(kind))
             }

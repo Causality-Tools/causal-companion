@@ -591,10 +591,20 @@ impl Performer for Router {
 
 const DRAFT: &str = r#"{"title":"The delay","sections":[{"heading":"Cause","claims":[{"text":"The supplier missed the delivery.","cites":["ev_1"]}]}],"caveats":[]}"#;
 
+/// A line calibrated on invented labels that routes once the confidence passes `confidence` (S021).
+fn acting_above(confidence: u16) -> cc_core::Calibrated {
+    let doubt = 1000 - confidence + cc_core::MARGIN;
+    cc_core::calibrate((0..cc_core::MIN_KEPT).map(|_| (doubt, cc_core::Label::Kept)))
+        .line
+        .expect("calibrated")
+}
+
 #[test]
 fn the_host_routes_through_the_performers_decision_model() {
     let mut i = input();
-    i.route = cc_core::RouteMode::Act { line: 800 };
+    i.route = cc_core::RouteMode::Act {
+        line: acting_above(800),
+    };
     let p = Router(Scripted::new(vec![Ok(DRAFT.into())]));
     let outcome = block_on(Host::new().run(i, &p, |_f| {}, &Cancel::new()));
     assert!(matches!(
@@ -616,7 +626,9 @@ fn the_host_routes_through_the_performers_decision_model() {
 #[test]
 fn with_no_decision_model_the_run_falls_back_to_the_kind_given() {
     let mut i = input();
-    i.route = cc_core::RouteMode::Act { line: 800 };
+    i.route = cc_core::RouteMode::Act {
+        line: acting_above(800),
+    };
     let p = Scripted::new(vec![Ok(GOOD.into())]);
     let (outcome, _, _) = run(&p, i, &Cancel::new());
     assert!(matches!(

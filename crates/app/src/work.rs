@@ -221,8 +221,9 @@ pub struct ExtractionRan {
 pub enum Gate {
     /// No System One model is set up, so every chunk was extracted unasked.
     NotRun,
-    /// It read the chunks in shadow: every chunk was extracted, and it says what it would skip.
-    Shadow(cc_extract::GateReport),
+    /// It read the chunks: learning from the person's labels until they draw its line (S021), then
+    /// saying what it would set aside. Every chunk is still extracted.
+    Ran(cc_extract::GateReport),
 }
 
 impl Gate {
@@ -233,7 +234,7 @@ impl Gate {
                 "The System One gate did not run: no System One model, so no passage was asked."
                     .to_string()
             }
-            Gate::Shadow(r) => r.words(),
+            Gate::Ran(r) => r.words(),
         }
     }
 }
@@ -662,8 +663,8 @@ impl App {
                     entry
                 })
         };
-        // The System One gate on each chunk, in shadow until calibrated (S127): every chunk is still
-        // extracted; it says what it would skip.
+        // The System One gate on each chunk (S127), its line drawn from the person's labels (S021):
+        // every chunk is still extracted; it says what it is learning, or what it would set aside.
         let gate = match routes
             .system_one()
             .and_then(|r| r.client.ollama().map(|c| (r, c)))
@@ -695,7 +696,7 @@ impl App {
                         _ => Err(system_one_unanswered("it gave no yes-or-no answer")),
                     }
                 };
-                Gate::Shadow(
+                Gate::Ran(
                     cc_extract::gate_chunks(&store, &r.model, &judge, stop)
                         .await
                         .map_err(|e| AppError::Work(e.entry()))?,

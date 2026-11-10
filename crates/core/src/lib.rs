@@ -9,6 +9,7 @@
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Harness/Agent-Loop.md,
 //! Product/Harness/Reading-and-Citations.md.
 
+mod calibration;
 mod chat;
 mod delivery;
 mod effect;
@@ -18,6 +19,10 @@ mod ledger;
 mod run;
 mod turn;
 
+pub use calibration::{
+    Calibrated, Calibration, LEARNING, Label, MARGIN, MIN_KEPT, SAMPLE_EVERY, Saving, Uncalibrated,
+    Way, calibrate, sampled, saving, way,
+};
 pub use chat::{Chat, ChatTurn, History, PastTurn};
 pub use delivery::{
     Claim, ClaimCheck, Delivery, DraftSection, Dropped, Judgement, Problem, Unsupported,

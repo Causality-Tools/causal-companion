@@ -62,6 +62,14 @@ pub const MIGRATIONS: Migrations = (
             problem TEXT,
             written_at TEXT NOT NULL DEFAULT (datetime('now'))
         );",
+        // The person's labels on the gate's passages (S021), by a hash of the passage's text, so a
+        // label holds while its text does: kept, or fine to set aside. The gate's line is drawn from
+        // them; it has no fixed line.
+        "CREATE TABLE chunk_label (
+            item TEXT PRIMARY KEY,
+            kept INTEGER NOT NULL CHECK (kept IN (0, 1)),
+            labelled_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );",
     ],
 );
 

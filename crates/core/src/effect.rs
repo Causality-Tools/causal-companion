@@ -154,7 +154,7 @@ impl Decision {
     }
 }
 
-fn thousandths(p: u16) -> String {
+pub(crate) fn thousandths(p: u16) -> String {
     format!("{}.{:03}", p / 1000, p % 1000)
 }
 

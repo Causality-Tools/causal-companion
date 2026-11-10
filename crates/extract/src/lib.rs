@@ -14,7 +14,10 @@ pub use folders::{
 };
 mod step;
 mod summary;
-pub use gate::{GATE_QUESTION, GateReport, gate_chunks};
+pub use gate::{
+    GATE_QUESTION, GatePassage, GateReport, GateState, gate_chunks, gate_models, gate_state,
+    label_passage, passage_item,
+};
 pub use summary::{
     Summarised, Summary, SummarySentence, summaries, summarise_document, summary_schema,
 };

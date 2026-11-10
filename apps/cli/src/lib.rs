@@ -207,6 +207,43 @@ enum Action {
         #[command(subcommand)]
         action: Option<CacheAction>,
     },
+    /// The System One gate's line, drawn from your own labels on its passages (S021): whether it is
+    /// learning from your decisions, how well it tells kept from set aside, what it would save, and the
+    /// passages to label.
+    #[command(name = "system-one")]
+    SystemOne {
+        #[command(subcommand)]
+        action: SystemOneAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SystemOneAction {
+    /// Whether the gate is learning from your decisions or calibrated on them: its line, how well it
+    /// tells what you kept from what you set aside, and the share it would set aside.
+    Status {
+        /// The project's name or id.
+        project: String,
+    },
+    /// The passages to label next, each with its key: what the gate would set aside first, then those
+    /// it scored lowest, whose labels draw its line.
+    Review {
+        /// The project's name or id.
+        project: String,
+        /// How many to list.
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
+    /// Label a passage by its key: kept (it holds something worth the map) or set-aside (fine to skip).
+    Label {
+        /// The project's name or id.
+        project: String,
+        /// The passage's key, from `harness system-one review`.
+        key: String,
+        /// kept or set-aside.
+        #[arg(value_parser = ["kept", "set-aside"])]
+        label: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1000,6 +1037,40 @@ enum Line {
     Gate {
         words: String,
     },
+    /// The System One gate's calibration on the person's labels (S021).
+    SystemOne {
+        model: String,
+        /// learning or calibrated.
+        state: &'static str,
+        kept: usize,
+        set_aside: usize,
+        /// In thousandths.
+        line: Option<u16>,
+        separation: Option<u16>,
+        below: Option<usize>,
+        answered: usize,
+        would_set_aside: usize,
+        sampled: usize,
+        words: String,
+    },
+    SystemOneNotRun {
+        project: String,
+    },
+    /// A passage to label (S021).
+    ToLabel {
+        key: String,
+        path: String,
+        chunk: String,
+        /// In thousandths.
+        yes: u16,
+        would_set_aside: bool,
+        text: String,
+    },
+    NothingToLabel,
+    Labelled {
+        key: String,
+        label: &'static str,
+    },
     SummaryFailed {
         path: String,
         why: String,
@@ -1733,7 +1804,31 @@ impl Line {
                 Some(a) => format!("{turn}. (after {a}) {question}"),
                 None => format!("{turn}. {question}"),
             },
-            Line::Summaries { words } | Line::Gate { words } => words.clone(),
+            Line::Summaries { words } | Line::Gate { words } | Line::SystemOne { words, .. } => {
+                words.clone()
+            }
+            Line::SystemOneNotRun { project } => format!(
+                "The System One gate has not read {project}'s passages yet: map it with a System One model first."
+            ),
+            Line::ToLabel {
+                key,
+                path,
+                yes,
+                would_set_aside,
+                text,
+                ..
+            } => format!(
+                "{key}  {}.{:03}  {path}{}: {text}",
+                yes / 1000,
+                yes % 1000,
+                if *would_set_aside {
+                    ", would set aside"
+                } else {
+                    ""
+                }
+            ),
+            Line::NothingToLabel => "Every passage the gate answered is labelled.".to_string(),
+            Line::Labelled { key, label } => format!("Labelled {key} {label}."),
             Line::SummaryFailed { path, why } => {
                 format!("  {path}: not summarised ({why}); it is tried again next time.")
             }
@@ -3215,6 +3310,52 @@ fn perform(
             }
             said_cache(&app, say);
         }
+        Action::SystemOne { action } => match action {
+            SystemOneAction::Status { project } => {
+                let p = find(&app, project)?;
+                say_gate(&p, app.system_one_gate(&p)?, say);
+            }
+            SystemOneAction::Review { project, limit } => {
+                let p = find(&app, project)?;
+                match app.system_one_gate(&p)? {
+                    None => say(Line::SystemOneNotRun { project: p.name }),
+                    Some(g) => {
+                        let todo = g.to_review(*limit);
+                        if todo.is_empty() {
+                            say(Line::NothingToLabel);
+                        }
+                        for t in todo {
+                            say(Line::ToLabel {
+                                key: t.item.clone(),
+                                path: t.path.clone(),
+                                chunk: t.chunk.clone(),
+                                yes: t.yes,
+                                would_set_aside: t.way == cc_core::Way::SetAside,
+                                text: excerpt(&t.text, 240),
+                            });
+                        }
+                    }
+                }
+            }
+            SystemOneAction::Label {
+                project,
+                key,
+                label,
+            } => {
+                let p = find(&app, project)?;
+                let (l, words) = if label == "kept" {
+                    (cc_core::Label::Kept, "kept")
+                } else {
+                    (cc_core::Label::SetAside, "set aside")
+                };
+                let g = app.label_passage(&p, key, l)?;
+                say(Line::Labelled {
+                    key: key.trim().to_string(),
+                    label: words,
+                });
+                say_gate(&p, g, say);
+            }
+        },
         Action::Cache { action } => match action {
             None => {
                 let size = app.cache().size().map_err(AppError::from)?;
@@ -4453,6 +4594,49 @@ fn doc_paths(
         .into_iter()
         .map(|d| (d.id, d.path))
         .collect())
+}
+
+/// The gate's calibration on the person's labels, or that it has not run (S021).
+fn say_gate(p: &ProjectEntry, gate: Option<cc_extract::GateState>, say: &mut dyn FnMut(Line)) {
+    let Some(g) = gate else {
+        say(Line::SystemOneNotRun {
+            project: p.name.clone(),
+        });
+        return;
+    };
+    let c = &g.calibration;
+    say(Line::SystemOne {
+        model: g.model.clone(),
+        state: if c.line.is_ok() {
+            "calibrated"
+        } else {
+            "learning"
+        },
+        kept: c.kept,
+        set_aside: c.set_aside,
+        line: c.line.as_ref().ok().map(cc_core::Calibrated::line),
+        separation: c.separation,
+        below: g.saving.map(|s| s.below),
+        answered: g.passages.len(),
+        would_set_aside: g.set_aside().count(),
+        sampled: g.sampled(),
+        words: format!(
+            "The System One gate ({}) has answered {} passages{}",
+            g.model,
+            g.passages.len(),
+            g.words()
+        ),
+    });
+}
+
+/// At most `chars` characters of a passage on one line.
+fn excerpt(text: &str, chars: usize) -> String {
+    let one: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= chars {
+        one
+    } else {
+        format!("{}…", one.chars().take(chars).collect::<String>())
+    }
 }
 
 fn say_host(h: &HostReport, say: &mut dyn FnMut(Line)) {
