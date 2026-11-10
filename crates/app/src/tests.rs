@@ -733,6 +733,93 @@ async fn a_role_moves_to_another_host_when_its_host_stops_answering() {
     assert!(none.message.contains(&next.address), "{}", none.message);
 }
 
+/// S131: a saved host whose name no lookup finds any more, as a tailnet name is while Tailscale is not
+/// running on this computer. Its address is given a name under `.invalid`, which never resolves; its id
+/// and measurements stay. Returns the name.
+fn lose_the_name_of(app: &App, stub: &StubServer) -> String {
+    let id = cc_models::host_id_for(&stub.url()).expect("id");
+    let port = cc_egress::HostPort::from_url(&stub.url())
+        .expect("port")
+        .port;
+    let name = format!("gone-{port}.invalid");
+    app.person()
+        .db()
+        .exec(
+            "UPDATE model_host SET base_url = ?1 WHERE id = ?2",
+            &[Val::from(format!("http://{name}:{port}")), Val::from(&id)],
+        )
+        .expect("renamed");
+    name
+}
+
+/// S131: a host whose name is no longer found hands its role on as one not answering does, and the step
+/// says the name was not found, not that the host is not answering.
+#[tokio::test(flavor = "current_thread")]
+async fn a_role_moves_on_when_its_hosts_name_is_not_found_and_the_step_says_so() {
+    use cc_host::Performer;
+    let t = TempDir::new("app-moves-name").expect("temp");
+    let (a, b, app, entry, routes) = two_hosts(&t).await;
+    let planner = routes.get(Role::Planner).expect("planner").host.clone();
+    let (gone, kept) = if planner == cc_models::host_id_for(&a.url()).expect("id") {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
+    let name = lose_the_name_of(&app, gone);
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    assert_eq!(
+        routes.get(Role::Planner).expect("planner").host,
+        planner,
+        "the role is still routed to the host by its id"
+    );
+    let next = routes.spread(Role::Planner)[1].clone();
+    let performer = crate::work::AppPerformer {
+        drawn: std::sync::Mutex::new(Vec::new()),
+        store: std::sync::Mutex::new(app.open_project(&entry.id).expect("open")),
+        routes: routes.clone(),
+        project: entry.id.clone(),
+        run: "ask-1".into(),
+        system_one: None,
+        routed: std::sync::Mutex::new(None),
+        approvals: app.approvals(),
+        asking: Default::default(),
+        embedding: app.embedding(),
+        readers: crate::work::HostSlots::of(&routes, Role::PartReader),
+        lost: Default::default(),
+    };
+    kept.script_chat(ChatScript::answer("first"));
+    kept.script_chat(ChatScript::answer("second"));
+    let call = |i: u32, prompt: &str| cc_host::ModelCall {
+        id: cc_core::EffectId(i),
+        role: cc_core::Role::Planner,
+        system: "Plan the turn.".into(),
+        prompt: prompt.into(),
+        schema: None,
+    };
+    let mut sink = |_: &str| {};
+    let moved = performer
+        .model(call(1, "one"), &mut sink)
+        .await
+        .expect("moved");
+    assert_eq!(moved.text, "first");
+    let words = format!(
+        "No computer called {name} was found, so this step ran on {} at {}.",
+        next.model, next.address
+    );
+    assert_eq!(moved.moved.as_deref(), Some(words.as_str()));
+    let again = performer
+        .model(call(2, "two"), &mut sink)
+        .await
+        .expect("straight there");
+    assert_eq!(
+        (again.text.as_str(), again.moved.as_deref()),
+        ("second", Some(words.as_str()))
+    );
+}
+
 /// S028: a project's chat keeps each turn with its parent; a later turn's run starts from its line's
 /// history; asking after an earlier turn makes a branch, and both lines stay.
 #[tokio::test(flavor = "current_thread")]
@@ -1125,6 +1212,95 @@ async fn a_host_that_stops_answering_stops_the_extraction_with_its_words_once() 
     assert_eq!(
         ran.joining.words(),
         "Same events not joined: the model host stopped answering first."
+    );
+}
+
+/// S131: a host whose name is no longer found while mapping is lost as one not answering is: its share
+/// stops at the one part it was on, and the other host reads the rest.
+#[tokio::test(flavor = "current_thread")]
+async fn a_host_whose_name_is_not_found_mid_extraction_stops_only_its_share() {
+    let t = TempDir::new("app-spread-name").expect("temp");
+    let (a, b, app, entry, _) = two_hosts(&t).await;
+    let name = lose_the_name_of(&app, &b);
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    assert_eq!(routes.extractors().len(), 2, "both hosts are still routed");
+    for _ in 0..DEMO_DOCS {
+        a.script_chat(ChatScript::answer(r#"{"entities":[],"relations":[]}"#).delayed(20));
+    }
+    let x = app
+        .extract(&entry, &routes, |_| {})
+        .await
+        .expect("extracted");
+    let Extraction::Ran(ran) = x else {
+        panic!("ran");
+    };
+    assert!(!ran.stopped, "the other host finished the share");
+    assert_eq!(ran.report.parts_done, DEMO_DOCS - 1);
+    assert_eq!(
+        ran.report.failures.len(),
+        1,
+        "the one part the lost host was on; none sent to it after"
+    );
+    assert!(
+        ran.report.failures[0]
+            .why
+            .contains(&format!("No computer called {name} was found.")),
+        "{}",
+        ran.report.failures[0].why
+    );
+    assert_eq!(ran.lost.map(|e| e.problem), Some("models/host-not-found"));
+    drop(b);
+}
+
+/// S131: with the only host's name not found, mapping stops, its parts kept for next time, and says the
+/// host could not be found rather than that it stopped answering.
+#[tokio::test(flavor = "current_thread")]
+async fn a_lone_host_whose_name_is_not_found_stops_the_extraction_saying_so() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let t = TempDir::new("app-lost-name").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    app.new_project("Demo", &demo_folder()).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    lose_the_name_of(&app, &stub);
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    let x = app
+        .extract(&entry, &routes, |_| {})
+        .await
+        .expect("stopped, not failed");
+    let Extraction::Ran(ran) = x else {
+        panic!("a chat model routes to the extractor");
+    };
+    assert!(ran.stopped);
+    assert_eq!(ran.report.parts_done, 0);
+    assert_eq!(
+        ran.lost.expect("the host was lost").problem,
+        "models/host-not-found"
+    );
+    assert_eq!(
+        ran.report.failures.len(),
+        1,
+        "only the part that found the name gone is a failure; the rest wait for next time"
+    );
+    assert_eq!(
+        ran.joining.words(),
+        "Same events not joined: the model host could not be found first."
     );
 }
 

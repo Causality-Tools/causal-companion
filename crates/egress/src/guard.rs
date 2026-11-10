@@ -16,6 +16,33 @@ pub(crate) const REFUSED_MARKER: &str = "egress guard refused a private address"
 /// name that is not found is told apart from a host that is not answering.
 pub(crate) const NOT_FOUND_MARKER: &str = "egress guard found no address for the name";
 
+/// Whether a failed lookup is the answer that the name has no address ([`NOT_FOUND_MARKER`]),
+/// rather than a lookup that could not be made just now: a resolver that timed out or failed, or
+/// no way to ask one. Only the system's own "no such name" answers count (`EAI_NONAME` and
+/// `EAI_NODATA` in each C library's words, Windows' `WSAHOST_NOT_FOUND` and `WSANO_DATA`); anything
+/// else stays the connection failure it was, so a dropped network is never read as a name not found.
+pub(crate) fn name_not_found(e: &std::io::Error) -> bool {
+    if cfg!(windows) && matches!(e.raw_os_error(), Some(11001 | 11004)) {
+        return true;
+    }
+    if e.raw_os_error().is_some() || e.kind() == std::io::ErrorKind::TimedOut {
+        return false;
+    }
+    let words = e.to_string().to_ascii_lowercase();
+    [
+        // macOS and the BSDs: EAI_NONAME, EAI_NODATA.
+        "nodename nor servname provided, or not known",
+        "no address associated with nodename",
+        // glibc: EAI_NONAME, EAI_NODATA.
+        "name or service not known",
+        "no address associated with hostname",
+        // musl: EAI_NONAME.
+        "name does not resolve",
+    ]
+    .iter()
+    .any(|w| words.contains(w))
+}
+
 /// What the mode check found: whether the target is a configured model host, or must be public.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Admission {
@@ -116,7 +143,8 @@ pub fn is_private_address(ip: IpAddr) -> bool {
 
 /// Whether every address a target reaches is this machine or a private network
 /// ([`is_private_address`]). A name is resolved here, where the app's lookups live; one public
-/// address among its answers makes it not private.
+/// address among its answers makes it not private. A name with no address is
+/// [`EgressError::NotFound`]; a lookup that could not be made just now is [`EgressError::Unreachable`].
 pub async fn resolves_privately(target: &HostPort) -> Result<bool, EgressError> {
     let local = |ip: IpAddr| ip.is_loopback() || is_private_address(ip);
     if let Some(ip) = target.ip() {
@@ -128,9 +156,19 @@ pub async fn resolves_privately(target: &HostPort) -> Result<bool, EgressError> 
     let not_found = || EgressError::NotFound {
         host: target.to_string(),
     };
+    // A lookup that could not be made just now is not a name not found ([`name_not_found`]).
     let addrs: Vec<SocketAddr> = tokio::net::lookup_host((target.host.as_str(), target.port))
         .await
-        .map_err(|_| not_found())?
+        .map_err(|e| {
+            if name_not_found(&e) {
+                not_found()
+            } else {
+                EgressError::Unreachable {
+                    host: target.to_string(),
+                    detail: e.to_string(),
+                }
+            }
+        })?
         .collect();
     if addrs.is_empty() {
         return Err(not_found());
@@ -159,9 +197,17 @@ impl reqwest::dns::Resolve for GuardedResolver {
                 );
                 Box::new(e) as Box<dyn std::error::Error + Send + Sync>
             };
+            // Only the answer that the name has none is marked; a lookup that could not be made
+            // just now goes on as the connection failure it is.
             let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
                 .await
-                .map_err(|e| not_found(e.to_string()))?
+                .map_err(|e| {
+                    if name_not_found(&e) {
+                        not_found(e.to_string())
+                    } else {
+                        Box::new(e) as Box<dyn std::error::Error + Send + Sync>
+                    }
+                })?
                 .collect();
             if addrs.is_empty() {
                 return Err(not_found("no addresses".into()));
@@ -396,6 +442,37 @@ mod tests {
             resolves_privately(&hp("no-such-host.invalid:80")).await,
             Err(EgressError::NotFound { .. })
         ));
+    }
+
+    #[test]
+    fn only_a_no_such_name_answer_is_a_name_not_found() {
+        use std::io::{Error, ErrorKind};
+        let lookup =
+            |detail: &str| Error::other(format!("failed to lookup address information: {detail}"));
+        for missing in [
+            "nodename nor servname provided, or not known",
+            "Name or service not known",
+            "No address associated with hostname",
+            "Name does not resolve",
+        ] {
+            assert!(name_not_found(&lookup(missing)), "{missing}");
+        }
+        // A resolver that could not answer just now, or no network to ask on, is not a name not found.
+        for passing in [
+            "Temporary failure in name resolution",
+            "temporary failure in name resolution",
+            "Non-recoverable failure in name resolution",
+        ] {
+            assert!(!name_not_found(&lookup(passing)), "{passing}");
+        }
+        assert!(!name_not_found(&Error::new(
+            ErrorKind::TimedOut,
+            "timed out"
+        )));
+        if !cfg!(windows) {
+            // EAI_SYSTEM carries the system's own error, such as the network being unreachable.
+            assert!(!name_not_found(&Error::from_raw_os_error(51)));
+        }
     }
 
     #[tokio::test]

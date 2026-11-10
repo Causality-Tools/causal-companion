@@ -626,8 +626,8 @@ impl App {
                 slots: r.abilities.as_ref().map_or(1, |a| a.parallel_slots.max(1)),
             })
             .collect();
-        // Each host that stops answering, by its place in `hosts`: its share stops there, and the
-        // others go on with theirs.
+        // Each host that stops answering, or whose name is no longer found (S131), by its place in
+        // `hosts`: its share stops there, and the others go on with theirs.
         let lost: Mutex<BTreeMap<usize, Entry>> = Mutex::new(BTreeMap::new());
         let is_lost = |i: usize| {
             lost.lock()
@@ -653,7 +653,7 @@ impl App {
                 .map(|r| r.reply.text)
                 .map_err(|e| {
                     let entry = e.entry();
-                    if entry.problem == HOST_UNREACHABLE {
+                    if entry.problem == HOST_UNREACHABLE || entry.problem == HOST_NOT_FOUND {
                         lost.lock()
                             .unwrap_or_else(|p| p.into_inner())
                             .entry(i)
@@ -873,8 +873,12 @@ impl App {
                 .retracted
                 .absorb(cc_extract::retract_missing(&store).map_err(extract_error)?);
         }
-        let joining = if stopped && lost.is_some() {
-            Joining::Skipped("the model host stopped answering first".into())
+        let joining = if let Some(lost) = lost.as_ref().filter(|_| stopped) {
+            Joining::Skipped(if lost.problem == HOST_NOT_FOUND {
+                "the model host could not be found first".into()
+            } else {
+                "the model host stopped answering first".into()
+            })
         } else if stopped {
             Joining::Skipped("the extraction was stopped first".into())
         } else {
@@ -1546,10 +1550,12 @@ fn system_one_unanswered(why: &str) -> Entry {
     )
 }
 
-/// Why a part was not sent to its model: the person stopped the job.
 /// The catalogue problem of a model host that is not answering.
 const HOST_UNREACHABLE: &str = "models/host-unreachable";
+/// The catalogue problem of a model host whose name no lookup found (S131).
+const HOST_NOT_FOUND: &str = "models/host-not-found";
 
+/// Why a part was not sent to its model: the person stopped the job.
 fn stopped_entry() -> Entry {
     Entry::new(
         "app/stopped",
@@ -2644,8 +2650,9 @@ pub(crate) struct AppPerformer {
     pub(crate) embedding: (crate::Embedding, std::path::PathBuf),
     /// The part reader's hosts' slots, in the order of [`Routes::spread`] (S013).
     pub(crate) readers: HostSlots,
-    /// The hosts that stopped answering in this run, by id: each later call goes past them (S014).
-    pub(crate) lost: Mutex<std::collections::BTreeSet<String>>,
+    /// The hosts lost in this run, by id: each later call goes past them (S014). A host whose name
+    /// was not found keeps that name, for the step to say so rather than that it stopped answering (S131).
+    pub(crate) lost: Mutex<BTreeMap<String, Option<String>>>,
 }
 
 /// Calls in flight on each of a role's hosts, none past the slots its host measured: a call takes the
@@ -2903,7 +2910,7 @@ impl Performer for AppPerformer {
             self.lost
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .contains(host)
+                .contains_key(host)
         };
         let mut last: Option<ModelsError> = None;
         loop {
@@ -2946,12 +2953,22 @@ impl Performer for AppPerformer {
                             "This step's prompt is longer than {} at {} reads well, so it ran on {} at {}.",
                             small.model, small.address, routed.model, routed.address
                         )),
-                        None => (routed.host != route.host && is_lost(&route.host)).then(|| {
-                            format!(
-                                "The model host {} is not answering, so this step ran on {} at {}.",
-                                route.address, routed.model, routed.address
-                            )
-                        }),
+                        None if routed.host != route.host => self
+                            .lost
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .get(&route.host)
+                            .map(|not_found| match not_found {
+                                Some(name) => format!(
+                                    "No computer called {name} was found, so this step ran on {} at {}.",
+                                    routed.model, routed.address
+                                ),
+                                None => format!(
+                                    "The model host {} is not answering, so this step ran on {} at {}.",
+                                    route.address, routed.model, routed.address
+                                ),
+                            }),
+                        None => None,
                     };
                     return Ok(ModelReply { text, meter, moved });
                 }
@@ -2963,10 +2980,15 @@ impl Performer for AppPerformer {
                     | ModelsError::TimedOut { .. }
                     | ModelsError::TooBigForMemory { .. }),
                 ) => {
+                    let not_found = match &e {
+                        ModelsError::HostNotFound { name } => Some(name.clone()),
+                        _ => None,
+                    };
                     self.lost
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
-                        .insert(routed.host.clone());
+                        .entry(routed.host.clone())
+                        .or_insert(not_found);
                     if let Some(t) = &taken {
                         self.readers.lose(t.host);
                     }

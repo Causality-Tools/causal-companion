@@ -1091,8 +1091,20 @@ async fn a_name_no_lookup_finds_says_to_start_tailscale_before_asking_anything()
         e.measure_failure(),
         "no computer called spark-1.invalid was found"
     );
-    let e = OpenAiClient::new(gw, host).version().await.unwrap_err();
+    let e = OpenAiClient::new(gw.clone(), host.clone())
+        .version()
+        .await
+        .unwrap_err();
     assert_eq!(e.entry().problem, "models/host-not-found");
+    // And its state now says it is not found, never that it is not answering.
+    let state = ModelClient::Ollama(OllamaClient::new(gw, host))
+        .state()
+        .await;
+    assert!(state.not_found && !state.answering);
+    assert_eq!(
+        state.words(),
+        "not found (No computer called spark-1.invalid was found.)"
+    );
 }
 
 // ---- S013 the person's pins, kept ----

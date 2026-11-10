@@ -17,6 +17,10 @@ pub struct HostState {
     /// the host was slow or failed inside. A caller showing the last state it read keeps it (S172).
     #[serde(default)]
     pub unread: bool,
+    /// No computer by the host's name was found (S131): a tailnet name while Tailscale is not
+    /// running here, say. Said as not found, never as not answering.
+    #[serde(default)]
+    pub not_found: bool,
     /// Requests running and waiting, where the server says.
     pub running: Option<u32>,
     pub waiting: Option<u32>,
@@ -34,6 +38,12 @@ impl HostState {
             return format!(
                 "not read just now ({})",
                 self.problem.as_deref().unwrap_or("no reply")
+            );
+        }
+        if self.not_found {
+            return format!(
+                "not found ({})",
+                self.problem.as_deref().unwrap_or("no computer by its name")
             );
         }
         if !self.answering {
@@ -104,6 +114,7 @@ impl ModelClient {
     pub async fn state(&self) -> HostState {
         let not = |e: ModelsError| HostState {
             problem: Some(cc_catalogue::Catalogued::entry(&e).message),
+            not_found: matches!(e, ModelsError::HostNotFound { .. }),
             ..HostState::default()
         };
         match self {
@@ -229,5 +240,14 @@ mod tests {
             ..HostState::default()
         };
         assert_eq!(down.words(), "not answering (The host is not answering.)");
+        let missing = HostState {
+            problem: Some("No computer called spark-1 was found.".into()),
+            not_found: true,
+            ..HostState::default()
+        };
+        assert_eq!(
+            missing.words(),
+            "not found (No computer called spark-1 was found.)"
+        );
     }
 }
