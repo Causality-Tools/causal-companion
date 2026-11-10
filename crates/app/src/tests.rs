@@ -3013,12 +3013,14 @@ async fn a_claim_still_not_stated_is_marked_and_a_withdrawn_one_becomes_a_caveat
     );
     let s = report.support.expect("ran");
     assert_eq!((s.claims, s.stated, s.withdrawn), (2, 1, 1));
+    assert!(s.ran());
 
     // With no model for the checker role, nothing is checked, and it says so.
     let mut report = two_claims();
     crate::support::check_answer(&mut report, None, &text_of, &|_| Vec::new())
         .await
         .expect("checked");
+    assert!(report.support.as_ref().is_some_and(|s| !s.ran()));
     assert_eq!(
         report.support.map(|s| s.words()).as_deref(),
         Some("Not checked fact by fact: there is no model for the checker role.")

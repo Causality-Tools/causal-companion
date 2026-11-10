@@ -563,20 +563,28 @@ pub fn refused_rows(key: &Key, placed: &[Placed]) -> Vec<String> {
         .collect()
 }
 
-/// A claim a key item may be credited to (S092): it cites a source, and the support check did not mark
-/// it as not stated by its sources, as an answer's claims are kept to write into a document.
-pub fn supported(claim: &CitedClaim) -> bool {
-    !claim.citations.is_empty() && claim.support.is_none()
+/// Whether the support check ran over an answer's claims (S092). When it did not, for want of a model
+/// for the checker role or because it failed, no claim is supported and nothing is credited.
+pub fn support_checked(answer: &AnswerReport) -> bool {
+    answer
+        .support
+        .as_ref()
+        .is_some_and(cc_app::SupportReport::ran)
+}
+
+/// The claims a key item may be credited to (S092): each cites a source, and the support check ran and
+/// did not mark it as not stated by its sources, as an answer's claims are kept to write into a document.
+pub fn supported_claims(answer: &AnswerReport) -> impl Iterator<Item = &CitedClaim> {
+    let checked = support_checked(answer);
+    answer
+        .claims
+        .iter()
+        .filter(move |c| checked && !c.citations.is_empty() && c.support.is_none())
 }
 
 /// The words of an answer's supported claims, for the meaning check.
 pub fn supported_texts(answer: &AnswerReport) -> Vec<String> {
-    answer
-        .claims
-        .iter()
-        .filter(|c| supported(c))
-        .map(|c| c.text.clone())
-        .collect()
+    supported_claims(answer).map(|c| c.text.clone()).collect()
 }
 
 /// Which rows an answer covers: some citation of a supported claim in the row's file overlapping its
@@ -585,10 +593,7 @@ pub fn covered(answer: &AnswerReport, placed: &[Placed]) -> Vec<bool> {
     placed
         .iter()
         .map(|p| match p {
-            Placed::At { doc_id, start, end } => answer
-                .claims
-                .iter()
-                .filter(|c| supported(c))
+            Placed::At { doc_id, start, end } => supported_claims(answer)
                 .flat_map(|c| c.citations.iter())
                 .any(|c| &c.doc_id == doc_id && c.start < *end && *start < c.end),
             Placed::FileNotRead | Placed::FileAbsent | Placed::QuoteNotFound => false,
@@ -676,8 +681,11 @@ pub struct TaskScore {
     /// Key lines made by meaning, when the check ran on every run.
     pub made: Option<f64>,
     pub requirements: usize,
-    /// Requirements answered, when the check ran on every run.
-    pub answered: Option<f64>,
+    /// Requirements a supported claim answers, when the requirement check ran on every run; none in a
+    /// run whose support check did not run.
+    pub requirements_supported: Option<f64>,
+    /// Runs whose support check did not run, so that nothing in them was credited.
+    pub support_unchecked: u32,
     pub unsupported: f64,
     pub invented: f64,
     /// What every run of the task spent on its own model calls.
@@ -698,7 +706,9 @@ pub struct SetTotals {
     /// Key lines made, when the meaning check ran on every run of every task with lines.
     pub made: Option<f64>,
     pub requirements: usize,
-    pub answered: Option<f64>,
+    /// Requirements a supported claim answers, when measured on every task with requirements.
+    pub requirements_supported: Option<f64>,
+    pub support_unchecked: u32,
     /// Unsupported claims and invented evidence, each task's mean a run added up.
     pub unsupported: f64,
     pub invented: f64,
@@ -734,7 +744,8 @@ pub fn set_totals(tasks: &[TaskScore]) -> SetTotals {
         lines: tasks.iter().map(|t| t.lines).sum(),
         made: sum_of(&|t| t.made, &|t| t.lines > 0),
         requirements: tasks.iter().map(|t| t.requirements).sum(),
-        answered: sum_of(&|t| t.answered, &|t| t.requirements > 0),
+        requirements_supported: sum_of(&|t| t.requirements_supported, &|t| t.requirements > 0),
+        support_unchecked: tasks.iter().map(|t| t.support_unchecked).sum(),
         unsupported: tasks.iter().map(|t| t.unsupported).sum(),
         invented: tasks.iter().map(|t| t.invented).sum(),
         spent,
@@ -907,9 +918,9 @@ pub struct Candidate {
 }
 
 /// An answer's claims as candidates: a claim is supported when it cites, the support check ran, and the
-/// check did not mark it as not stated by its sources.
+/// check did not mark it as not stated by its sources; unknown when the check did not run.
 pub fn candidates_of(answer: &AnswerReport) -> Vec<Candidate> {
-    let checked = answer.support.is_some();
+    let checked = support_checked(answer);
     answer
         .claims
         .iter()
@@ -921,6 +932,16 @@ pub fn candidates_of(answer: &AnswerReport) -> Vec<Candidate> {
                 supported: checked.then(|| cited && c.support.is_none()),
             }
         })
+        .collect()
+}
+
+/// The words of the candidates a key line may be made by (S092): the supported ones, such as a Word
+/// file's anchored claims while their anchors stand.
+pub fn supported_candidate_texts(candidates: &[Candidate]) -> Vec<String> {
+    candidates
+        .iter()
+        .filter(|c| c.supported == Some(true))
+        .map(|c| c.text.clone())
         .collect()
 }
 
@@ -1262,7 +1283,12 @@ mod tests {
             warnings: Vec::new(),
             reading: String::new(),
             routing: None,
-            support: None,
+            // The support check ran, and stated every claim.
+            support: Some(cc_app::SupportReport {
+                claims: claims.len(),
+                stated: claims.len(),
+                ..cc_app::SupportReport::default()
+            }),
         }
     }
 
@@ -1414,6 +1440,59 @@ mod tests {
     }
 
     #[test]
+    fn no_claim_is_supported_when_the_support_check_did_not_run() {
+        let mut answer = report(&[
+            ("Helen Okafor decided it.", &[("d", 0, 10)]),
+            ("The cases were late.", &[("e", 0, 10)]),
+        ]);
+        let placed = [Placed::At {
+            doc_id: "d".into(),
+            start: 2,
+            end: 8,
+        }];
+        let unchecked = |answer: &AnswerReport| {
+            assert!(!support_checked(answer));
+            assert_eq!(covered(answer, &placed), [false], "no row is credited");
+            assert!(supported_texts(answer).is_empty(), "no line is made");
+            assert!(
+                candidates_of(answer).iter().all(|c| c.supported.is_none()),
+                "a requirement's support is unknown"
+            );
+        };
+        for note in [
+            "Not checked fact by fact: there is no model for the checker role.",
+            "Not checked fact by fact: the check failed (the host is down).",
+        ] {
+            answer.support = Some(cc_app::SupportReport {
+                claims: 2,
+                note: Some(note.into()),
+                ..cc_app::SupportReport::default()
+            });
+            unchecked(&answer);
+        }
+        answer.support = None;
+        unchecked(&answer);
+        // A check that ran but could not correct a failing claim marks it; the rest are supported.
+        answer.claims[1].support = Some("Not stated by its sources.".into());
+        answer.support = Some(cc_app::SupportReport {
+            claims: 2,
+            stated: 1,
+            marked: 1,
+            facts: 2,
+            note: Some("The failing claims were not corrected (no answer).".into()),
+            ..cc_app::SupportReport::default()
+        });
+        assert!(support_checked(&answer));
+        assert_eq!(covered(&answer, &placed), [true]);
+        assert_eq!(supported_texts(&answer), ["Helen Okafor decided it."]);
+        let c = candidates_of(&answer);
+        assert_eq!(
+            c.iter().map(|c| c.supported).collect::<Vec<_>>(),
+            [Some(true), Some(false)]
+        );
+    }
+
+    #[test]
     fn invented_evidence_is_figures_found_nowhere_and_sources_never_shown() {
         use cc_core::{Claim, Dropped, Handle, Problem, Unsupported};
         let figures = FigureCheck {
@@ -1525,7 +1604,8 @@ mod tests {
             lines,
             made,
             requirements: 0,
-            answered: None,
+            requirements_supported: None,
+            support_unchecked: 0,
             unsupported: 0.5,
             invented: 0.0,
             spent: cc_core::Meter {
@@ -1546,7 +1626,7 @@ mod tests {
             (5, Some(4.0)),
             "a task without lines adds none"
         );
-        assert_eq!(t.answered, None);
+        assert_eq!(t.requirements_supported, None);
         assert_eq!(t.unsupported, 1.0);
         assert_eq!(
             (t.spent.calls, t.spent.tokens, t.spent.cached_tokens),
@@ -1555,6 +1635,30 @@ mod tests {
         assert_eq!(t.models, [route("Planner", "m")]);
         let unmeasured = set_totals(&[task(3, 2.0, 5, None, 1)]);
         assert_eq!(unmeasured.made, None, "not measured on every task");
+        // Requirements count only when a supported claim answers them; a run whose support check did not
+        // run is counted too.
+        let doc = |requirements, supported, unchecked| TaskScore {
+            requirements,
+            requirements_supported: supported,
+            support_unchecked: unchecked,
+            ..task(0, 0.0, 0, None, 1)
+        };
+        let t = set_totals(&[
+            task(3, 2.0, 5, Some(4.0), 6),
+            doc(4, Some(2.5), 1),
+            doc(3, Some(1.0), 0),
+        ]);
+        assert_eq!(
+            (
+                t.requirements,
+                t.requirements_supported,
+                t.support_unchecked
+            ),
+            (7, Some(3.5), 1),
+            "a task without requirements adds none"
+        );
+        let t = set_totals(&[doc(4, Some(2.5), 0), doc(3, None, 0)]);
+        assert_eq!(t.requirements_supported, None, "not measured on every task");
         assert_eq!(
             routes_words(&[
                 route("Planner", "m"),
@@ -1754,6 +1858,10 @@ mod tests {
             edited.iter().filter(|c| c.supported == Some(true)).count(),
             7
         );
+        // Its key lines are judged over those claims only, never its uncited paragraphs (S092).
+        let texts = supported_candidate_texts(&c);
+        assert_eq!(texts.len(), 7);
+        assert!(texts.iter().all(|t| anchored.iter().any(|a| &a.text == t)));
     }
 
     #[test]
@@ -1761,6 +1869,10 @@ mod tests {
         let c = candidates_of_docx(&fixture("structured.docx")).expect("candidates");
         assert!(!c.is_empty());
         assert!(c.iter().all(|c| !c.cited && c.supported == Some(false)));
+        assert!(
+            supported_candidate_texts(&c).is_empty(),
+            "no paragraph makes a key line"
+        );
         assert!(candidates_of_docx(b"not a zip").is_err());
     }
 }

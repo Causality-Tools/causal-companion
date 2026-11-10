@@ -317,13 +317,14 @@ passages it cites, then anywhere in the folder; one found nowhere was invented o
 one of its phrases, case ignored, and, when the row names a page, cites that page.\n\n\
 A document key adds a '## Requirements' table of rows '| n | requirement | file | quote | limit |': each \
 requirement in the buyer's documents, in their words, the quote that places it in the buyer's file, and any limit \
-the buyer set ('300 words'). A key may have requirements instead of supporting quotes. Each requirement is scored \
-answered (System One finds a claim that answers it, at 0.3; fully at 0.7), cited (a claim that answers it cites a \
-source), supported (such a claim passed the support check) and within its word limit. With --response <file.docx>, \
-nothing is asked: that Word file is scored, its anchored claims cited and supported while their anchors stand, its \
-other paragraphs cited by nothing.\n\n\
-A key item counts only when a supported claim carries it: one that cites a source and that the support check did \
-not mark as not stated by its sources. A row whose file no folder of the project holds, or whose read file does not \
+the buyer set ('300 words'). A key may have requirements instead of supporting quotes. A requirement scores when \
+a supported claim answers it (System One finds the claim answers it, at 0.3); beneath that score, it is said whether \
+any claim answers it (fully at 0.7), whether a cited claim does, and whether it is within its word limit. With \
+--response <file.docx>, nothing is asked: that Word file is scored, its anchored claims cited and supported while \
+their anchors stand, its other paragraphs cited by nothing, and its key lines judged over its supported claims.\n\n\
+A key item counts only when a supported claim carries it: one that cites a source, and that the support check ran \
+over and did not mark as not stated by its sources. A run whose support check did not run (no model for the \
+checker role, or the check failed) credits nothing, and says so. A row whose file no folder of the project holds, or whose read file does not \
 hold its quote, is refused when the key is loaded, naming each such row; a row whose file the folder holds but the \
 project could not read is said and not scored. Each run also counts the claims left unsupported and the evidence \
 invented (figures found nowhere, sources cited that the run was never shown), and what it spent: model calls, \
@@ -1254,6 +1255,9 @@ enum Line {
         figures: eval::FigureCheck,
         /// The support check fact by fact, when it ran (S038).
         support: Option<cc_app::SupportReport>,
+        /// The support check ran over the answer's claims; when it did not, no claim was supported and
+        /// nothing was credited (S092).
+        support_checked: bool,
         traps_hit: Vec<String>,
         traps: usize,
         covered: usize,
@@ -1304,7 +1308,8 @@ enum Line {
         figures_folder: Option<eval::Spread>,
         traps_hit: eval::Spread,
         traps: usize,
-        /// Requirements answered, fully, cited and supported, when the check ran on every run (S095).
+        /// Requirements a supported claim answers, the score (S092), and beneath it those any claim
+        /// answers, fully, and a cited claim answers (S095), when the check ran on every run.
         requirements: usize,
         answered: Option<eval::Spread>,
         fully: Option<eval::Spread>,
@@ -1324,6 +1329,8 @@ enum Line {
         cached_calls: eval::Spread,
         cached_tokens: eval::Spread,
         models: Vec<eval::Route>,
+        /// Runs whose support check did not run, so that nothing in them was credited (S092).
+        support_unchecked: u32,
     },
     /// A set's result (S092): each task's means, and the set's.
     EvalSetSummary {
@@ -1389,6 +1396,8 @@ enum Line {
         /// The passages scored: claims the app anchored, then paragraphs.
         passages: usize,
         anchored: usize,
+        /// The anchored claims whose anchors stand: the supported claims, which alone make a key line.
+        supported: usize,
         meaning: Result<eval::Meaning, String>,
         requirements: Option<Result<eval::Requirements, String>>,
         seconds: u64,
@@ -2038,6 +2047,7 @@ impl Line {
                 requirements,
                 figures,
                 support,
+                support_checked,
                 traps_hit,
                 traps,
                 covered,
@@ -2093,8 +2103,14 @@ impl Line {
                 }
                 s.push_str(&eval_measures_words(meaning, figures, traps_hit, *traps));
                 s.push_str(&requirements_words(requirements));
-                if let Some(sup) = support {
-                    s.push_str(&format!("\n  Support: {}", sup.words()));
+                match support {
+                    Some(sup) => s.push_str(&format!("\n  Support: {}", sup.words())),
+                    None => s.push_str("\n  Support: not checked."),
+                }
+                if !support_checked {
+                    s.push_str(
+                        " No claim counts as supported, so no row, key line or requirement is credited.",
+                    );
                 }
                 s.push_str(&format!(
                     "\n  Unsupported claims: {unsupported} ({left_out} left out by the verifier, {withdrawn} withdrawn when checked, {not_stated} marked not stated by their sources); invented evidence: {}",
@@ -2134,6 +2150,7 @@ impl Line {
                 cached_calls,
                 cached_tokens,
                 models,
+                support_unchecked,
             } => {
                 let mut s = format!(
                 "Across {}: sentences covered {:.1} of {sentences} on average (least {}, most {}, deviation {:.1}); rows {:.1} of {scoreable} (least {}, most {}, deviation {:.1}); claims {:.1} ({} to {}); {:.0} s a run ({} to {} s).",
@@ -2176,19 +2193,19 @@ impl Line {
                         traps_hit.mean, traps_hit.min, traps_hit.max
                     ));
                 }
-                if let (Some(a), Some(f), Some(c)) = (answered, fully, requirements_cited) {
+                if let (Some(su), Some(a), Some(f), Some(c)) =
+                    (requirements_supported, answered, fully, requirements_cited)
+                {
                     let sp = |x: &eval::Spread| {
                         format!("{:.1} (least {}, most {}, deviation {:.1})", x.mean, x.min, x.max, x.sd)
                     };
                     s.push_str(&format!(
-                        "\nRequirements answered {} of {requirements} on average; fully {}; cited {}",
+                        "\nRequirements answered by a supported claim {} of {requirements} on average; by any claim {}; fully {}; cited {}",
+                        sp(su),
                         sp(a),
                         sp(f),
                         sp(c)
                     ));
-                    if let Some(su) = requirements_supported {
-                        s.push_str(&format!("; supported {}", sp(su)));
-                    }
                     if let Some(co) = requirements_committed {
                         s.push_str(&format!("; committed {}", sp(co)));
                     }
@@ -2215,6 +2232,13 @@ impl Line {
                     tokens.max,
                     cached_tokens.mean
                 ));
+                if *support_unchecked > 0 {
+                    s.push_str(&format!(
+                        "\nThe support check did not run in {support_unchecked} of {}, so nothing in {} was credited.",
+                        plural(*runs as usize, "run", "runs"),
+                        if *support_unchecked == 1 { "it" } else { "them" }
+                    ));
+                }
                 if !models.is_empty() {
                     s.push_str(&format!("\nModels: {}.", eval::routes_words(models)));
                 }
@@ -2232,13 +2256,23 @@ impl Line {
                 if let Some(m) = t.made {
                     s.push_str(&format!("; key lines made {m:.1} of {}", t.lines));
                 }
-                if let Some(a) = t.answered {
-                    s.push_str(&format!("; requirements answered {a:.1} of {}", t.requirements));
+                if let Some(a) = t.requirements_supported {
+                    s.push_str(&format!(
+                        "; requirements answered by a supported claim {a:.1} of {}",
+                        t.requirements
+                    ));
                 }
                 s.push_str(&format!(
                     "; unsupported claims {:.1} and invented evidence {:.1} a run, added over the tasks.",
                     t.unsupported, t.invented
                 ));
+                if t.support_unchecked > 0 {
+                    s.push_str(&format!(
+                        "\nThe support check did not run in {} of them, so nothing in {} was credited.",
+                        plural(t.support_unchecked as usize, "run", "runs"),
+                        if t.support_unchecked == 1 { "it" } else { "them" }
+                    ));
+                }
                 s.push_str(&format!(
                     "\nSpent in all: {}, {} from the saved replies; {} tokens, {} on saved replies; {} s.",
                     plural(t.spent.calls as usize, "model call", "model calls"),
@@ -2255,9 +2289,9 @@ impl Line {
                     if let Some(m) = task.made {
                         s.push_str(&format!(", key lines made {m:.1} of {}", task.lines));
                     }
-                    if let Some(a) = task.answered {
+                    if let Some(a) = task.requirements_supported {
                         s.push_str(&format!(
-                            ", requirements answered {a:.1} of {}",
+                            ", requirements answered by a supported claim {a:.1} of {}",
                             task.requirements
                         ));
                     }
@@ -2461,19 +2495,23 @@ impl Line {
                 file,
                 passages,
                 anchored,
+                supported,
                 meaning,
                 requirements,
                 seconds,
             } => {
                 let mut s = format!(
-                    "Scored {file}: {}, {} of them claims the app anchored, {seconds} s.",
+                    "Scored {file}: {}, {} of them claims the app anchored, {supported} still standing, {seconds} s.",
                     plural(*passages, "passage", "passages"),
                     anchored
                 );
                 if let Ok(m) = meaning {
                     s.push_str(&format!(
-                        "\n  By meaning: {} of {} key lines made, {} stated.",
-                        m.made, m.lines, m.stated
+                        "\n  By meaning, over its {}: {} of {} key lines made, {} stated.",
+                        plural(*supported, "supported claim", "supported claims"),
+                        m.made,
+                        m.lines,
+                        m.stated
                     ));
                 }
                 s.push_str(&requirements_words(requirements));
@@ -2514,14 +2552,22 @@ fn requirements_words(r: &Option<Result<eval::Requirements, String>>) -> String 
         None => String::new(),
         Some(Err(why)) => format!("\n  Requirements: not checked ({why})"),
         Some(Ok(r)) => {
-            let mut s = format!(
-                "\n  Requirements: answered {} of {} ({} fully), cited {}",
-                r.answered, r.total, r.fully, r.cited
-            );
-            match r.supported {
-                Some(n) => s.push_str(&format!(", supported {n}")),
-                None => s.push_str(", supported not checked"),
-            }
+            // The score is the requirements a supported claim answers (S092); beneath it, those any claim
+            // answers and a cited claim answers (S095).
+            let mut s = match r.supported {
+                Some(n) => format!(
+                    "\n  Requirements answered by a supported claim: {n} of {}",
+                    r.total
+                ),
+                None => format!(
+                    "\n  Requirements answered by a supported claim: none of {}, the support check not having run",
+                    r.total
+                ),
+            };
+            s.push_str(&format!(
+                "; by any claim {} ({} fully), cited {}",
+                r.answered, r.fully, r.cited
+            ));
             match r.committed {
                 Some(n) => s.push_str(&format!(", committed {n}")),
                 None => s.push_str(", committed not checked"),
@@ -4171,13 +4217,15 @@ fn eval_task(
         };
         let bytes = std::fs::read(path).map_err(|e| unread(e.to_string()))?;
         let candidates = eval::candidates_of_docx(&bytes).map_err(|e| unread(e.to_string()))?;
-        let texts: Vec<String> = candidates.iter().map(|c| c.text.clone()).collect();
+        // A key line is made only by a supported claim (S092): one the app anchored whose anchor stands.
+        let texts = eval::supported_candidate_texts(&candidates);
         let meaning = lines_by_meaning(&rt, &judge, key, &texts);
         let requirements = check_requirements(&rt, &judge, key, &candidates);
         say(Line::EvalResponse {
             file: path.display().to_string(),
             passages: candidates.len(),
             anchored: candidates.iter().filter(|c| c.cited).count(),
+            supported: texts.len(),
             meaning,
             requirements,
             seconds: started.elapsed().as_secs(),
@@ -4200,6 +4248,7 @@ fn eval_task(
     let (mut cached_calls_n, mut cached_tokens_n) = (Vec::new(), Vec::new());
     let mut spent_all = cc_core::Meter::default();
     let mut seconds_all = 0;
+    let mut support_unchecked: u32 = 0;
     let traps_total = {
         let mut t: Vec<&str> = key.traps.iter().map(|t| t.trap.as_str()).collect();
         t.dedup();
@@ -4248,6 +4297,11 @@ fn eval_task(
         };
         let delivered = asked.answer.is_some();
         let answer = asked.answer.clone().unwrap_or(empty);
+        // Only a supported claim is credited, so nothing is when the support check did not run (S092).
+        let support_checked = !delivered || eval::support_checked(&answer);
+        if !support_checked {
+            support_unchecked += 1;
+        }
         let hits = eval::covered(&answer, placed);
         let rows: Vec<EvalRow> = key
             .rows
@@ -4281,9 +4335,8 @@ fn eval_task(
             answered_n.push(r.answered as f64);
             fully_n.push(r.fully as f64);
             req_cited_n.push(r.cited as f64);
-            if let Some(n) = r.supported {
-                req_supported_n.push(n as f64);
-            }
+            // The score: none when the support check did not run (S092).
+            req_supported_n.push(r.supported.unwrap_or(0) as f64);
             if let Some(n) = r.committed {
                 req_committed_n.push(n as f64);
             }
@@ -4335,6 +4388,7 @@ fn eval_task(
             requirements,
             figures,
             support: answer.support.clone(),
+            support_checked,
             traps: traps_total,
             traps_hit,
             covered,
@@ -4369,6 +4423,8 @@ fn eval_task(
     let every_run = |n: &[f64]| !key.requirements.is_empty() && n.len() == runs as usize;
     let made = meaning_every_run.then(|| eval::spread(&made_n));
     let answered = every_run(&answered_n).then(|| eval::spread(&answered_n));
+    let requirements_supported =
+        every_run(&req_supported_n).then(|| eval::spread(&req_supported_n));
     let sentences_covered = eval::spread(&sentences_n);
     let unsupported = eval::spread(&unsupported_n);
     let invented = eval::spread(&invented_n);
@@ -4393,7 +4449,7 @@ fn eval_task(
         answered,
         fully: every_run(&fully_n).then(|| eval::spread(&fully_n)),
         requirements_cited: every_run(&req_cited_n).then(|| eval::spread(&req_cited_n)),
-        requirements_supported: every_run(&req_supported_n).then(|| eval::spread(&req_supported_n)),
+        requirements_supported,
         requirements_committed: every_run(&req_committed_n).then(|| eval::spread(&req_committed_n)),
         unsupported,
         not_stated: eval::spread(&not_stated_n),
@@ -4403,6 +4459,7 @@ fn eval_task(
         cached_calls: eval::spread(&cached_calls_n),
         cached_tokens: eval::spread(&cached_tokens_n),
         models: models.clone(),
+        support_unchecked,
     });
     Ok(Some(eval::TaskScore {
         key: task.name.clone(),
@@ -4413,7 +4470,8 @@ fn eval_task(
         lines: key.lines.len(),
         made: made.filter(|_| !key.lines.is_empty()).map(|m| m.mean),
         requirements: key.requirements.len(),
-        answered: answered.map(|a| a.mean),
+        requirements_supported: requirements_supported.map(|a| a.mean),
+        support_unchecked,
         unsupported: unsupported.mean,
         invented: invented.mean,
         spent: spent_all,

@@ -1273,6 +1273,8 @@ fn eval_scores_each_run_against_the_key_and_gives_the_spread() {
     assert_eq!(lines[1]["all_calls"]["asked"], 0);
     assert_eq!(lines[1]["all_calls"]["answered"], 5, "the split's call too");
     assert_eq!(lines[1]["unsupported"], 0);
+    assert_eq!(lines[1]["support_checked"], true);
+    assert_eq!(lines[2]["support_unchecked"], 0);
     assert_eq!(lines[1]["invented"]["sources"], serde_json::json!([]));
     let planner = lines[1]["models"]
         .as_array()
@@ -1551,6 +1553,100 @@ fn eval_credits_no_row_to_a_claim_marked_not_stated_and_counts_a_source_never_sh
         .expect("the summary");
     assert_eq!(summary["invented"]["mean"], 1.0);
     assert_eq!(summary["unsupported"]["mean"], 2.0);
+}
+
+/// S092: only a supported claim is credited, so a run whose support check did not run credits nothing,
+/// and says so, in the run and in the summary.
+#[test]
+fn eval_credits_nothing_when_the_support_check_did_not_run() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("eval-unchecked");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
+    let key = t.0.join("key.md");
+    std::fs::write(&key, EVAL_KEY).expect("key");
+    let key = key.display().to_string();
+    // The checker's split fails, so no claim is checked fact by fact.
+    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    stub.script_chat(ChatScript::error(400, "the checker is down"));
+    let r = harness(
+        &["eval", "Demo", "--key", &key, "--runs", "1"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    for words in [
+        "Run 1 of 1: 0 of 3 sentences covered (0 of 3 rows), 2 claims, verified, ",
+        "  Support: Not checked fact by fact: the check failed (",
+        "No claim counts as supported, so no row, key line or requirement is credited.\n",
+        "\nThe support check did not run in 1 of 1 run, so nothing in it was credited.\n",
+    ] {
+        assert!(r.out.contains(words), "missing {words:?} in:\n{}", r.out);
+    }
+
+    // Asked again, the answer comes from the saved replies and the check fails again.
+    stub.script_chat(ChatScript::error(400, "the checker is down"));
+    let r = harness(
+        &["eval", "Demo", "--key", &key, "--runs", "1", "--json"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    let lines = json_lines(&r.out);
+    let run = lines
+        .iter()
+        .find(|l| l["kind"] == "eval_run")
+        .expect("the run");
+    assert_eq!(run["support_checked"], false, "{run}");
+    assert_eq!(run["covered"], 0, "the cited claims are not supported");
+    assert_eq!(run["rows"][0]["state"], "not_covered");
+    let summary = lines
+        .iter()
+        .find(|l| l["kind"] == "eval_summary")
+        .expect("the summary");
+    assert_eq!(summary["support_unchecked"], 1);
+    assert_eq!(summary["covered"]["mean"], 0.0);
+}
+
+/// S092: a requirement scores only when a supported claim answers it; any claim and a cited claim are said
+/// beneath that score.
+#[test]
+fn a_requirement_scores_only_when_a_supported_claim_answers_it() {
+    let req = |n: &str| eval::Requirement {
+        n: n.into(),
+        text: format!("Requirement {n}."),
+        file: "terms.md".into(),
+        quote: String::new(),
+        limit: None,
+    };
+    let cand = |text: &str, cited, supported| eval::Candidate {
+        text: text.into(),
+        cited,
+        supported,
+    };
+    let requirements = [req("1"), req("2"), req("3")];
+    let yes = vec![vec![0.9, 0.0], vec![0.0, 0.8], vec![0.0, 0.0]];
+    let checked = [
+        cand("A supported claim.", true, Some(true)),
+        cand("A claim marked not stated.", true, Some(false)),
+    ];
+    let r = eval::score_requirements("m".into(), &requirements, &checked, &yes, None);
+    assert_eq!(
+        requirements_words(&Some(Ok(r))),
+        "\n  Requirements answered by a supported claim: 1 of 3; by any claim 2 (2 fully), cited 2, committed not checked; not answered: 3"
+    );
+    let unchecked = [
+        cand("A cited claim.", true, None),
+        cand("Another.", true, None),
+    ];
+    let r = eval::score_requirements("m".into(), &requirements, &unchecked, &yes, None);
+    assert!(
+        requirements_words(&Some(Ok(r))).starts_with(
+            "\n  Requirements answered by a supported claim: none of 3, the support check not having run; by any claim 2"
+        )
+    );
 }
 
 #[test]

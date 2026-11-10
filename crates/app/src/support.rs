@@ -89,11 +89,15 @@ pub struct SupportReport {
 }
 
 impl SupportReport {
+    /// Whether the check ran over the claims: it neither found no model for the checker role nor failed
+    /// before checking a fact. One that ran in part marks each claim it could not clear.
+    pub fn ran(&self) -> bool {
+        self.note.is_none() || self.facts > 0
+    }
+
     /// The check in a sentence, for beside the verdict.
     pub fn words(&self) -> String {
-        if let Some(note) = &self.note
-            && self.facts == 0
-        {
+        if let (false, Some(note)) = (self.ran(), &self.note) {
             return note.clone();
         }
         let mut s = format!(
