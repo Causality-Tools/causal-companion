@@ -446,19 +446,145 @@ mod tests {
         let (embedding, models) = app.embedding();
         model_here(&models);
         let failed = || embedding.failed.lock().expect("lock").clone();
-        app.set_levers(crate::Levers {
+        let off = crate::Levers {
             meaning: false,
             ..crate::Levers::default()
-        });
+        };
         let found = app
-            .fused_passages(&store, &[], "When is the opening?", 5)
+            .fused_passages(&off, &store, &[], "When is the opening?", 5)
             .expect("search");
         assert_eq!(found.len(), 1, "found by its words");
         assert_eq!(failed(), None, "the meaning model was not asked");
-        app.set_levers(crate::Levers::default());
-        app.fused_passages(&store, &[], "When is the opening?", 5)
-            .expect("search");
+        app.fused_passages(
+            &crate::Levers::default(),
+            &store,
+            &[],
+            "When is the opening?",
+            5,
+        )
+        .expect("search");
         assert!(failed().is_some(), "on, the meaning model is asked");
+    }
+
+    /// S097: a run's own `search_project` follows the levers it was asked with: with System One's
+    /// reordering off, System One is not asked; with search by meaning off, the meaning model is not;
+    /// each on, it is; and either way the search finds the passage by its words.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_runs_search_project_follows_the_reordering_and_meaning_levers() {
+        use cc_host::Performer;
+        let t = TempDir::new("app-search-levers").expect("temp");
+        let app = App::open(
+            t.path().join("data"),
+            &MockKeychain::new(),
+            IfMissing::Create,
+            HOLDER,
+        )
+        .expect("open")
+        .with_model_worker(cc_sandbox::Launch {
+            program: "/usr/bin/false".into(),
+            args: Vec::new(),
+        });
+        let folder = t.path().join("folder");
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::fs::write(
+            folder.join("note.md"),
+            "# Note\n\nThe opening moved to May.",
+        )
+        .expect("note");
+        app.new_project("Demo", &folder).expect("made");
+        let entry = app.projects().expect("list").remove(0);
+        app.map(&entry, |_| {}).expect("mapped");
+        let (embedding, models) = app.embedding();
+        model_here(&models);
+        let failed = || embedding.failed.lock().expect("lock").clone();
+        let s1 = crate::tests::system_one_host(
+            "pplx-decider-flash:4b",
+            serde_json::json!({"answers": {"type": "noul", "noul": 0.7}}),
+        )
+        .await;
+        let asked = || {
+            s1.requests()
+                .iter()
+                .filter(|r| r.path == "/v1/systemone")
+                .count()
+        };
+        let client = cc_models::OllamaClient::new(
+            cc_egress::Gateway::new(
+                cc_egress::EgressConfig {
+                    model_hosts: vec![cc_egress::HostPort::from_url(&s1.url()).unwrap()],
+                    ..cc_egress::EgressConfig::default()
+                },
+                cc_egress::OutboundLog::memory().0,
+            )
+            .unwrap(),
+            cc_models::HostConfig {
+                id: "s1".into(),
+                base_url: s1.url(),
+                trusted_for_private: true,
+                api_key: None,
+            },
+        );
+        let performer = |levers: crate::Levers| crate::work::AppPerformer {
+            store: Mutex::new(app.open_project(&entry.id).expect("open")),
+            drawn: Mutex::new(Vec::new()),
+            routes: crate::Routes::default(),
+            project: entry.id.clone(),
+            run: "ask-1".into(),
+            system_one: Some(cc_models::OllamaSystemOne::new(
+                client.clone(),
+                "pplx-decider-flash:4b",
+            )),
+            routed: Mutex::new(None),
+            approvals: app.approvals(),
+            asking: Default::default(),
+            embedding: app.embedding(),
+            levers,
+            readers: Default::default(),
+            lost: Default::default(),
+        };
+        let call = cc_tools::ToolCall {
+            id: cc_core::EffectId(1),
+            name: "search_project".into(),
+            args: serde_json::json!({"query": "When is the opening?"}),
+        };
+        let book = cc_core::HandleBook::default();
+        let search = async |levers: crate::Levers| {
+            performer(levers)
+                .tool(call.clone(), &book, None)
+                .await
+                .expect("searched")
+                .text
+        };
+
+        // Both off: neither model is asked.
+        let shown = search(crate::Levers {
+            rerank: false,
+            meaning: false,
+            ..crate::Levers::default()
+        })
+        .await;
+        assert!(shown.contains("The opening moved to May."), "{shown}");
+        assert_eq!(asked(), 0, "System One was not asked");
+        assert_eq!(failed(), None, "the meaning model was not asked");
+        // Reordering on, meaning still off: System One reorders, the meaning model is still not asked.
+        let shown = search(crate::Levers {
+            meaning: false,
+            ..crate::Levers::default()
+        })
+        .await;
+        assert!(shown.contains("The opening moved to May."), "{shown}");
+        assert!(asked() > 0, "System One reordered the search");
+        assert_eq!(failed(), None, "the meaning model was not asked");
+        // Reordering off, meaning on: System One is not asked again, the meaning model is.
+        let before = asked();
+        let shown = search(crate::Levers {
+            rerank: false,
+            ..crate::Levers::default()
+        })
+        .await;
+        assert!(shown.contains("The opening moved to May."), "{shown}");
+        assert_eq!(asked(), before, "System One was not asked");
+        assert!(failed().is_some(), "the meaning model was asked");
     }
 
     #[test]

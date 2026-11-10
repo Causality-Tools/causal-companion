@@ -2339,6 +2339,12 @@ fn eval_pairs_with_a_lever_off_ask_arm_b_without_it() {
         "{}",
         read(2)
     );
+    // Said once: arm A's search was not reordered, with no System One, and says why; arm B's says only
+    // that its reordering was switched off, and never that System One reordered it.
+    assert!(read(1).contains("Search's own order: "), "{}", read(1));
+    assert!(!read(2).contains("Search's own order"), "{}", read(2));
+    assert!(!read(2).contains("reordered by System One"), "{}", read(2));
+    assert_eq!(read(2).matches("reordering").count(), 1, "{}", read(2));
 }
 
 /// S093: arm B must set something apart from arm A; a lever not known, paired runs without arm B, and noise

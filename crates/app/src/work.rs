@@ -1209,6 +1209,7 @@ impl App {
         // read whole (S126), then what search finds for it.
         let whole = self
             .read_whole(
+                &levers,
                 &store,
                 &project.id,
                 question,
@@ -1227,12 +1228,14 @@ impl App {
                 )
             })
         });
-        let found = self.fused_passages(&store, &drawn, question, RERANK_DEPTH)?;
+        let found = self.fused_passages(&levers, &store, &drawn, question, RERANK_DEPTH)?;
         let (passages, rerank_note) = rerank_as(&levers, s1.as_ref(), question, found).await;
         let (material, mut started) =
-            self.ask_material(&store, &drawn, question, &whole, &passages)?;
+            self.ask_material(&levers, &store, &drawn, question, &whole, &passages)?;
         drop(drawn);
-        started.reranked = rerank_note.is_none();
+        // Reordered unless System One could not, which is said, or its reordering was switched off, which
+        // the run's "Switched off for this run" names.
+        started.reranked = levers.rerank && rerank_note.is_none();
         started.rerank_note = rerank_note;
         // What the map does not hold yet, said beside the answer (S046).
         let unmapped = not_yet_mapped(&store)?;
@@ -1934,10 +1937,6 @@ impl StartedFrom {
 pub const RERANK_QUESTION: &str =
     "Does this passage answer the question, or hold the fact the question asks for?";
 
-/// What "How this answer was made" says when System One's choice of documents to read whole is switched
-/// off (S097).
-pub const READ_WHOLE_OFF: &str = "No document was read whole: System One's choice of documents to read whole was switched off for this run.";
-
 /// "a", "a and b", "a, b and c".
 fn and_words(items: &[&str]) -> String {
     match items {
@@ -1946,10 +1945,6 @@ fn and_words(items: &[&str]) -> String {
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
-
-/// What "How this answer was made" says of search's order with System One's reordering switched off (S097).
-pub const RERANK_OFF: &str =
-    "Search's own order: System One's reordering was switched off for this run.";
 
 /// How many of search's first passages System One reorders (an `assumption`): on the 17 judged
 /// searches the top 30 did as well as all 50 (MRR@10 0.664), the top 20 a little worse (0.654).
@@ -1960,7 +1955,8 @@ pub const RERANK_DEPTH: usize = 30;
 pub const RERANK_AT_ONCE: usize = 8;
 
 /// Search's passages in the order the levers say (S097): reordered by System One while its reordering
-/// is on, as [`rerank`] does; off, in search's own order, and said.
+/// is on, as [`rerank`] does, with why not when it could not be; off, in search's own order with no
+/// note, since the run's "Switched off for this run" names it.
 pub(crate) async fn rerank_as(
     levers: &crate::Levers,
     s1: Option<&OllamaSystemOne>,
@@ -1968,7 +1964,7 @@ pub(crate) async fn rerank_as(
     hits: Vec<cc_ingest::ChunkHit>,
 ) -> (Vec<cc_ingest::ChunkHit>, Option<String>) {
     if !levers.rerank {
-        return (hits, Some(RERANK_OFF.to_string()));
+        return (hits, None);
     }
     rerank(s1, question, hits).await
 }
@@ -2190,9 +2186,11 @@ impl App {
     /// The documents a question reads whole (S126): System One's model chosen for it scores each
     /// document's summary, and the best [`WHOLE_MAX`] at or above [`WHOLE_LINE`] are read, within
     /// `budget` characters together. System One failing, or absent, reads none and says so; it never
-    /// stops the question.
+    /// stops the question. With its choice switched off in `levers` (S097), none is read and nothing is
+    /// said here: the run's "Switched off for this run" names it.
     pub(crate) async fn read_whole(
         &self,
+        levers: &crate::Levers,
         store: &ProjectStore,
         project: &str,
         question: &str,
@@ -2208,11 +2206,8 @@ impl App {
             return Ok(ReadWhole::default());
         }
         // With System One's choice switched off (S097), none is read whole.
-        if !self.levers().read_whole {
-            return Ok(ReadWhole {
-                docs: Vec::new(),
-                note: Some(READ_WHOLE_OFF.to_string()),
-            });
+        if !levers.read_whole {
+            return Ok(ReadWhole::default());
         }
         let Some((r, client)) = routes
             .system_one()
@@ -2278,18 +2273,18 @@ impl App {
     /// of the passage it rests on, so a claim citing it cites that passage; then the documents chosen
     /// to be read whole, passage by passage (S126); then the passages that full-text and meaning
     /// search find for the question.
-    /// Search's first passages for a question, by words and meaning fused, `limit` of them.
+    /// Search's first passages for a question, by words and meaning fused, `limit` of them; by words
+    /// alone with search by meaning switched off in `levers` (S097).
     pub(crate) fn fused_passages(
         &self,
+        levers: &crate::Levers,
         store: &ProjectStore,
         drawn: &[cc_ingest::Drawn<'_>],
         question: &str,
         limit: usize,
     ) -> Result<Vec<cc_ingest::ChunkHit>> {
         let (embedding, models) = self.embedding();
-        // With search by meaning off (S097), by words alone.
-        let vector = self
-            .levers()
+        let vector = levers
             .meaning
             .then(|| crate::embedding::query_vector(&embedding, &models, question))
             .flatten();
@@ -2305,6 +2300,7 @@ impl App {
 
     pub(crate) fn ask_material(
         &self,
+        levers: &crate::Levers,
         store: &ProjectStore,
         drawn: &[cc_ingest::Drawn<'_>],
         question: &str,
@@ -2336,8 +2332,8 @@ impl App {
         };
         let mut material = Vec::new();
         let mut started = StartedFrom::default();
-        // With the summaries off (S097), the question starts from what is read whole and found alone.
-        let summaries_on = self.levers().summaries;
+        // With the summaries off in `levers` (S097), the question starts without any.
+        let summaries_on = levers.summaries;
         // What matters across the whole project first, then across each folder (S128).
         let mut folders =
             cc_extract::folder_summaries(store).map_err(|e| AppError::Work(e.entry()))?;

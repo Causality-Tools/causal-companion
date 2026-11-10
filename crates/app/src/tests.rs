@@ -1311,7 +1311,7 @@ async fn a_lone_host_whose_name_is_not_found_stops_the_extraction_saying_so() {
 // ---- System One: the model it may use, and joining the same events ----
 
 /// A host holding one System One decision model, answering `/v1/systemone` with `answers`.
-async fn system_one_host(model: &str, answers: serde_json::Value) -> StubServer {
+pub(crate) async fn system_one_host(model: &str, answers: serde_json::Value) -> StubServer {
     let stub = StubServer::ollama(model).await.expect("stub");
     stub.respond_json(
         "/api/show",
@@ -1803,7 +1803,13 @@ fn a_question_reads_a_project_drawn_on_and_names_it_in_its_citations_and_level()
     let drawn = crate::work::drawn_of(&files);
     let store = app.open_project(&reply.id).expect("store");
     let hits = app
-        .fused_passages(&store, &drawn, "Who decided to postpone the opening?", 10)
+        .fused_passages(
+            &crate::Levers::default(),
+            &store,
+            &drawn,
+            "Who decided to postpone the opening?",
+            10,
+        )
         .expect("search");
     let prefix = format!("{}/", company.id);
     assert!(
@@ -2569,12 +2575,19 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
     // Before any summary: the passages search finds, alone.
     let (material, started) = app
         .ask_material(
+            &crate::Levers::default(),
             &store,
             &[],
             "Who decided to postpone the opening?",
             &crate::work::ReadWhole::default(),
-            &app.fused_passages(&store, &[], "Who decided to postpone the opening?", 5)
-                .expect("search"),
+            &app.fused_passages(
+                &crate::Levers::default(),
+                &store,
+                &[],
+                "Who decided to postpone the opening?",
+                5,
+            )
+            .expect("search"),
         )
         .expect("material");
     assert_eq!((started.summaries, started.passages), (0, 5));
@@ -2609,12 +2622,19 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
         .expect("extracted");
     let (material, started) = app
         .ask_material(
+            &crate::Levers::default(),
             &store,
             &[],
             "Who decided to postpone the opening?",
             &crate::work::ReadWhole::default(),
-            &app.fused_passages(&store, &[], "Who decided to postpone the opening?", 5)
-                .expect("search"),
+            &app.fused_passages(
+                &crate::Levers::default(),
+                &store,
+                &[],
+                "Who decided to postpone the opening?",
+                5,
+            )
+            .expect("search"),
         )
         .expect("material");
     assert_eq!(
@@ -2664,7 +2684,14 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
     // S126: with no host serving the model measured for choosing, nothing is read whole, and it says so.
     let q = "Who decided to postpone the opening?";
     let none = app
-        .read_whole(&store, &entry.id, q, &routes, 1_000_000)
+        .read_whole(
+            &crate::Levers::default(),
+            &store,
+            &entry.id,
+            q,
+            &routes,
+            1_000_000,
+        )
         .await
         .expect("whole");
     assert!(none.docs.is_empty());
@@ -2688,13 +2715,29 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
         .await
         .expect("routes");
     let whole = app
-        .read_whole(&store, &entry.id, q, &routes, 1_000_000)
+        .read_whole(
+            &crate::Levers::default(),
+            &store,
+            &entry.id,
+            q,
+            &routes,
+            1_000_000,
+        )
         .await
         .expect("whole");
     assert_eq!(whole.docs.len(), crate::work::WHOLE_MAX);
-    let passages = app.fused_passages(&store, &[], q, 5).expect("search");
+    let passages = app
+        .fused_passages(&crate::Levers::default(), &store, &[], q, 5)
+        .expect("search");
     let (material, started) = app
-        .ask_material(&store, &[], "", &whole, &passages)
+        .ask_material(
+            &crate::Levers::default(),
+            &store,
+            &[],
+            "",
+            &whole,
+            &passages,
+        )
         .expect("material");
     assert_eq!(started.whole.len(), crate::work::WHOLE_MAX);
     let first = &started.whole[0];
@@ -2732,14 +2775,15 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
         sent["state"]
     );
 
-    // S097: with System One's choice of documents to read whole off, none is, System One is not asked,
-    // and it says so; with the summaries off, the question starts from search's passages alone, and
-    // "How this answer was made" names what was switched off.
-    app.set_levers(crate::Levers {
+    // S097: with System One's choice of documents to read whole off, none is and System One is not asked;
+    // with the summaries off, the question starts with no summary (here, the graph naming nothing of the
+    // question, from search's passages alone); and "How this answer was made" names what was switched off
+    // once, at its end.
+    let levers = crate::Levers {
         summaries: false,
         read_whole: false,
         ..crate::Levers::default()
-    });
+    };
     let asked = |s: &StubServer| {
         s.requests()
             .iter()
@@ -2748,14 +2792,14 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
     };
     let before = asked(&d1);
     let off = app
-        .read_whole(&store, &entry.id, q, &routes, 1_000_000)
+        .read_whole(&levers, &store, &entry.id, q, &routes, 1_000_000)
         .await
         .expect("whole");
     assert!(off.docs.is_empty());
-    assert_eq!(off.note.as_deref(), Some(crate::work::READ_WHOLE_OFF));
+    assert_eq!(off.note, None, "the switched-off line says it");
     assert_eq!(asked(&d1), before, "System One was not asked");
     let (material, mut started) = app
-        .ask_material(&store, &[], q, &off, &passages)
+        .ask_material(&levers, &store, &[], q, &off, &passages)
         .expect("material");
     assert!(
         material.iter().all(|m| !m.text.contains("(summary of ")),
@@ -2766,21 +2810,13 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
         (0, 0, 0)
     );
     assert_eq!(material.len(), passages.len());
-    started.switched_off = app.levers().off_words();
-    let words = started.words().expect("said");
-    assert!(
-        words.starts_with(&format!(
-            "Started from {} passages search found for the question. {}",
-            passages.len(),
-            crate::work::READ_WHOLE_OFF
-        )),
-        "{words}"
-    );
-    assert!(
-        words.ends_with(
-            "Switched off for this run: the summaries and System One's choice of documents to read whole."
-        ),
-        "{words}"
+    started.switched_off = levers.off_words();
+    assert_eq!(
+        started.words().expect("said"),
+        format!(
+            "Started from {} passages search found for the question. Switched off for this run: the summaries and System One's choice of documents to read whole.",
+            passages.len()
+        )
     );
 }
 
@@ -2883,8 +2919,8 @@ async fn without_system_one_search_keeps_its_own_order_and_says_why() {
     );
     assert_eq!(sent["state"], "Question: Who?\n\nPassage:\npassage a");
 
-    // S097: with System One's reordering off, search's own order stands, System One is not asked, and
-    // it says so.
+    // S097: with System One's reordering off, search's own order stands and System One is not asked;
+    // "How this answer was made" says it once, in the run's switched-off line.
     let before = s1.requests().len();
     let off = crate::Levers {
         rerank: false,
@@ -2894,8 +2930,21 @@ async fn without_system_one_search_keeps_its_own_order_and_says_why() {
         crate::work::rerank_as(&off, Some(&model), "Who?", vec![hit("b"), hit("a")]).await;
     let ids: Vec<String> = out.into_iter().map(|h| h.chunk.id).collect();
     assert_eq!(ids, [hit("b").chunk.id, hit("a").chunk.id]);
-    assert_eq!(note.as_deref(), Some(crate::work::RERANK_OFF));
+    assert_eq!(note, None, "the switched-off line says it");
     assert_eq!(s1.requests().len(), before, "System One was not asked");
+    let started = crate::work::StartedFrom {
+        passages: 2,
+        reranked: false,
+        rerank_note: note,
+        switched_off: off.off_words(),
+        ..Default::default()
+    };
+    assert_eq!(
+        started.words().as_deref(),
+        Some(
+            "Started from 2 passages search found for the question. Switched off for this run: System One's reordering of search."
+        )
+    );
     let (_, note) = crate::work::rerank_as(
         &crate::Levers::default(),
         Some(&model),
@@ -3542,6 +3591,7 @@ fn a_question_starts_from_what_each_project_drawn_on_knows_by_its_graph_and_code
     let question = "Why did Helen Okafor postpone the opening?";
     let (material, started) = app
         .ask_material(
+            &crate::Levers::default(),
             &store,
             &drawn,
             question,
@@ -3591,6 +3641,7 @@ fn a_question_starts_from_what_each_project_drawn_on_knows_by_its_graph_and_code
         .expect("dropped");
     let (material, started) = app
         .ask_material(
+            &crate::Levers::default(),
             &store,
             &drawn,
             question,
@@ -3943,6 +3994,7 @@ fn a_question_starts_from_the_graph_around_the_things_it_names() {
     .expect("decided");
     let (material, started) = app
         .ask_material(
+            &crate::Levers::default(),
             &store,
             &[],
             "Why did Helen Okafor postpone the opening?",
