@@ -175,7 +175,7 @@ pub(crate) fn citation_map(
 }
 
 /// `Ok(None)` when the part is some other custom XML; `Err` when it is the map and is malformed.
-fn parse_map(text: &str) -> Result<Option<Vec<Mapped>>, ()> {
+pub(crate) fn parse_map(text: &str) -> Result<Option<Vec<Mapped>>, ()> {
     let mut reader = NsReader::from_str(text);
     let mut is_map = None;
     let mut mapped = Vec::new();

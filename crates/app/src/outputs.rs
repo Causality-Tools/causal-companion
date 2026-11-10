@@ -1,8 +1,8 @@
 //! A document the agent writes (S086): an answer written as Word in a template, into the project's outputs
 //! folder in its Working Folder, with its casebook page `outputs/<run>.md` listing each claim and its sources.
 //! The file is mapped with the folder like any other, so what it says can be found again. Each document
-//! written, and each tracked change (S087), is an action in the work graph that changed its file, so "why
-//! did you change this file?" is answered from the record (S029).
+//! written, each tracked change (S087) and each update of a deck (S088) is an action in the work graph
+//! that changed its file, so "why did you change this file?" is answered from the record (S029).
 
 use crate::work::{Drafted, answer_draft, answer_in};
 use crate::{App, AppError, Result};
@@ -173,6 +173,65 @@ pub enum UpdateInto {
     Original,
 }
 
+impl UpdateInto {
+    /// The class of the write: a new file (b), or a change to a file the person already has (c).
+    fn class(self) -> &'static str {
+        match self {
+            UpdateInto::NewVersion => "b",
+            UpdateInto::Original => "c",
+        }
+    }
+}
+
+/// Writes a revised file: as `<name> (agent).<ext>` beside the original, under a name not taken, or into
+/// the original itself. Gives where it was written and, for the original, its hash before.
+fn write_revised(
+    path: &std::path::Path,
+    revised: &[u8],
+    ext: &str,
+    into: UpdateInto,
+) -> Result<(PathBuf, Option<String>)> {
+    let to = match into {
+        UpdateInto::Original => path.to_path_buf(),
+        UpdateInto::NewVersion => {
+            let dir = path.parent().unwrap_or(std::path::Path::new("."));
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "document".into());
+            (1..)
+                .map(|n| {
+                    dir.join(if n == 1 {
+                        format!("{stem} (agent).{ext}")
+                    } else {
+                        format!("{stem} (agent {n}).{ext}")
+                    })
+                })
+                .find(|p| !p.exists())
+                .unwrap_or_else(|| dir.join(format!("{stem} (agent).{ext}")))
+        }
+    };
+    let before = match into {
+        UpdateInto::Original => crate::work_graph::hash_of(&to),
+        UpdateInto::NewVersion => None,
+    };
+    std::fs::write(&to, revised).map_err(|e| couldnt(&to, &e))?;
+    Ok((to, before))
+}
+
+/// A deck updated (S088): where it was written, the slides added and changed as the new file numbers
+/// them, and the work graphs that keep the change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeckRevised {
+    pub path: PathBuf,
+    pub added: Vec<usize>,
+    pub changed: Vec<usize>,
+    /// The projects whose folders hold the file written, each keeping the change in its work graph (S029).
+    pub kept_in: Vec<String>,
+    /// Each project holding the file that could not keep it, with why, such as being open elsewhere.
+    pub not_kept: Vec<String>,
+}
+
 /// What an update changes in a paragraph (S087).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DocumentChange<'a> {
@@ -245,40 +304,13 @@ impl App {
                 (done.bytes, done.held_by)
             }
         };
-        let to = match into {
-            UpdateInto::Original => path.to_path_buf(),
-            UpdateInto::NewVersion => {
-                let dir = path.parent().unwrap_or(std::path::Path::new("."));
-                let stem = path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "document".into());
-                (1..)
-                    .map(|n| {
-                        dir.join(if n == 1 {
-                            format!("{stem} (agent).docx")
-                        } else {
-                            format!("{stem} (agent {n}).docx")
-                        })
-                    })
-                    .find(|p| !p.exists())
-                    .unwrap_or_else(|| dir.join(format!("{stem} (agent).docx")))
-            }
-        };
-        let before = match into {
-            UpdateInto::Original => crate::work_graph::hash_of(&to),
-            UpdateInto::NewVersion => None,
-        };
-        std::fs::write(&to, &revised).map_err(|e| couldnt(&to, &e))?;
+        let (to, before) = write_revised(path, &revised, "docx", into)?;
         let name = |p: &std::path::Path| {
             p.file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default()
         };
-        let class = match into {
-            UpdateInto::NewVersion => "b",
-            UpdateInto::Original => "c",
-        };
+        let class = into.class();
         let (kept_in, not_kept) = self.keep_change(
             &to,
             &match change {
@@ -297,6 +329,80 @@ impl App {
         Ok(Updated {
             path: to,
             held_by,
+            kept_in,
+            not_kept,
+        })
+    }
+
+    /// Updates a deck (S088): slides added in the deck's own layout and shapes' text replaced in place,
+    /// every other part of the file kept as it is, each change listed in its slide's notes under the
+    /// agent's name and the time, with why and the sources it stands on. Written as `<name> (agent).pptx`
+    /// beside the original (a name not taken), or into the original with [`UpdateInto::Original`]. Gives
+    /// where it was written, the slides added and changed as the new file numbers them, and the projects
+    /// whose folders hold that file, each keeping the change in its work graph (S029). `approved` is what
+    /// the person said yes to, kept as the change's approval (class b, or c into the original).
+    pub fn update_deck(
+        &self,
+        path: &std::path::Path,
+        update: &cc_office::DeckUpdate,
+        into: UpdateInto,
+        approved: Option<&str>,
+    ) -> Result<DeckRevised> {
+        if update.add.is_empty() && update.replace.is_empty() {
+            return Err(AppError::Work(Entry::new(
+                "app/no-deck-change",
+                "No change to the deck was asked for, so nothing was written.",
+                "Say which slide to add, or which shape's text to replace.",
+            )));
+        }
+        let bytes = std::fs::read(path).map_err(|_| AppError::DocumentGone(path.to_path_buf()))?;
+        let revision = cc_office::Revision::agent(crate::utc_now_iso());
+        let done = cc_office::update_pptx(&bytes, update, &revision)
+            .map_err(|e| AppError::Work(e.entry()))?;
+        let (to, before) = write_revised(path, &done.bytes, "pptx", into)?;
+        let slides = |numbers: &[usize]| {
+            let numbers: Vec<String> = numbers.iter().map(usize::to_string).collect();
+            format!(
+                "slide{} {}",
+                if numbers.len() == 1 { "" } else { "s" },
+                numbers.join(", ")
+            )
+        };
+        let mut did = Vec::new();
+        if !done.added.is_empty() {
+            did.push(format!("added {}", slides(&done.added)));
+        }
+        if !done.changed.is_empty() {
+            did.push(format!("replaced text on {}", slides(&done.changed)));
+        }
+        let mut whys: Vec<&str> = update
+            .add
+            .iter()
+            .map(|a| a.because.why.trim())
+            .chain(update.replace.iter().map(|c| c.because.why.trim()))
+            .filter(|w| !w.is_empty())
+            .collect();
+        whys.dedup();
+        let (kept_in, not_kept) = self.keep_change(
+            &to,
+            &format!(
+                "Updated the deck {}: {}",
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                did.join("; ")
+            ),
+            &whys.join("; "),
+            before,
+            approved.map(|allowed| crate::work_graph::Approved {
+                class: into.class(),
+                allowed,
+            }),
+        );
+        Ok(DeckRevised {
+            path: to,
+            added: done.added,
+            changed: done.changed,
             kept_in,
             not_kept,
         })

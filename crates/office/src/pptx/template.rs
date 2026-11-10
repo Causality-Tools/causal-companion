@@ -16,8 +16,8 @@ use zip::ZipArchive;
 use super::parts::{P, R, notes_master, theme};
 use super::write::{LayoutUse, MAIN, PROPS_TYPE, build, free_name, relative_link};
 use crate::docx::package::{
-    Rel, Types, describe, external_allowed, fresh_id, parse_rels, rebuild, refuse_active_content,
-    rels_part_for, rels_xml, resolve, stale_maps, strip_external,
+    Changed, Rel, Types, describe, external_allowed, fresh_id, parse_rels, rebuild,
+    refuse_active_content, rels_part_for, rels_xml, resolve, stale_maps, strip_external,
 };
 use crate::docx::read::{attributes, in_ns, part};
 use crate::docx::write::{
@@ -75,49 +75,7 @@ pub(crate) fn write_in_template(
     let mut pres_rels = parse_rels(&text(&mut zip, &pres_rels_name)?).map_err(bad)?;
 
     // The master's layouts, and the two the deck uses.
-    let master = pres_rels
-        .iter()
-        .find(|r| r.ty.ends_with("/relationships/slideMaster"))
-        .map(|r| resolve(&main, &r.target))
-        .ok_or(OfficeError::TemplateUnreadable)?;
-    let master_rels = parse_rels(&text(&mut zip, &rels_part_for(&master))?).map_err(bad)?;
-    let mut layouts = Vec::new();
-    for r in master_rels
-        .iter()
-        .filter(|r| r.ty.ends_with("/relationships/slideLayout"))
-    {
-        let name = resolve(&master, &r.target);
-        let xml = text(&mut zip, &name)?;
-        layouts.push(layout(&name, &xml).map_err(bad)?);
-    }
-    let pick = |ty: &str, name: &str| {
-        layouts
-            .iter()
-            .find(|l| l.ty.as_deref() == Some(ty))
-            .or_else(|| layouts.iter().find(|l| l.name.as_deref() == Some(name)))
-    };
-    let content = pick("obj", "Title and Content")
-        .or_else(|| pick("tx", "Title and Text"))
-        .or_else(|| {
-            layouts
-                .iter()
-                .find(|l| l.title.is_some() && l.body.is_some())
-        })
-        .ok_or(OfficeError::TemplateUnreadable)?;
-    let title = pick("title", "Title Slide").unwrap_or(content);
-    let title_use = LayoutUse {
-        part: title.part.clone(),
-        title: title.title.clone().ok_or(OfficeError::TemplateUnreadable)?,
-        body: None,
-    };
-    let content_use = LayoutUse {
-        part: content.part.clone(),
-        title: content
-            .title
-            .clone()
-            .ok_or(OfficeError::TemplateUnreadable)?,
-        body: content.body.clone(),
-    };
+    let (title_use, content_use) = deck_layouts(&mut zip, &main, &pres_rels).map_err(bad)?;
 
     // The template's own slides go, with every part only they used, and any older citation map.
     let mut removed: BTreeSet<String> = pres_rels
@@ -146,44 +104,8 @@ pub(crate) fn write_in_template(
         .collect();
 
     // A notes master: the template's, or a plain one with its own theme.
-    let mut notes_master_id = None;
-    let notes_master_part = match pres_rels
-        .iter()
-        .find(|r| r.ty.ends_with("/relationships/notesMaster"))
-    {
-        Some(r) => resolve(&main, &r.target),
-        None => {
-            let nm = free_name("ppt/notesMasters/notesMaster", &taken, &BTreeSet::new());
-            let th = free_name("ppt/theme/theme", &taken, &BTreeSet::new());
-            changed.insert(nm.clone(), notes_master().into_bytes());
-            changed.insert(
-                rels_part_for(&nm),
-                rels_xml(&[Rel::new(
-                    "rId1",
-                    &format!("{OFFICE_REL}/theme"),
-                    &relative_link(&nm, &th),
-                )])
-                .into_bytes(),
-            );
-            changed.insert(th.clone(), theme("Plain notes").into_bytes());
-            types.set(
-                &nm,
-                "application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml",
-            );
-            types.set(
-                &th,
-                "application/vnd.openxmlformats-officedocument.theme+xml",
-            );
-            let id = fresh_id(&pres_rels);
-            pres_rels.push(Rel::new(
-                &id,
-                &format!("{OFFICE_REL}/notesMaster"),
-                &relative_link(&main, &nm),
-            ));
-            notes_master_id = Some(id);
-            nm
-        }
-    };
+    let (notes_master_part, notes_master_id) =
+        notes_master_for(&mut pres_rels, &main, &taken, &mut changed, &mut types);
     let mut taken_now = taken.clone();
     taken_now.extend(changed.keys().cloned());
     let built = build(
@@ -246,6 +168,103 @@ pub(crate) fn write_in_template(
         plain_styles: Vec::new(),
         stripped,
     })
+}
+
+/// The two layouts new slides use, from the deck's first master: its Title Slide and its Title and
+/// Content, found by layout type, which does not change with the language, then by name.
+pub(crate) fn deck_layouts(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+    main: &str,
+    pres_rels: &[Rel],
+) -> Result<(LayoutUse, LayoutUse), ()> {
+    let mut text = |name: &str| part(zip, name).map_err(|_| ())?.ok_or(());
+    let master = pres_rels
+        .iter()
+        .find(|r| r.ty.ends_with("/relationships/slideMaster"))
+        .map(|r| resolve(main, &r.target))
+        .ok_or(())?;
+    let master_rels = parse_rels(&text(&rels_part_for(&master))?)?;
+    let mut layouts = Vec::new();
+    for r in master_rels
+        .iter()
+        .filter(|r| r.ty.ends_with("/relationships/slideLayout"))
+    {
+        let name = resolve(&master, &r.target);
+        let xml = text(&name)?;
+        layouts.push(layout(&name, &xml)?);
+    }
+    let pick = |ty: &str, name: &str| {
+        layouts
+            .iter()
+            .find(|l| l.ty.as_deref() == Some(ty))
+            .or_else(|| layouts.iter().find(|l| l.name.as_deref() == Some(name)))
+    };
+    let content = pick("obj", "Title and Content")
+        .or_else(|| pick("tx", "Title and Text"))
+        .or_else(|| {
+            layouts
+                .iter()
+                .find(|l| l.title.is_some() && l.body.is_some())
+        })
+        .ok_or(())?;
+    let title = pick("title", "Title Slide").unwrap_or(content);
+    Ok((
+        LayoutUse {
+            part: title.part.clone(),
+            title: title.title.clone().ok_or(())?,
+            body: None,
+        },
+        LayoutUse {
+            part: content.part.clone(),
+            title: content.title.clone().ok_or(())?,
+            body: content.body.clone(),
+        },
+    ))
+}
+
+/// The deck's notes master, or a plain one with its own theme, written into `changed` and entered in
+/// the presentation's relationships; with the new relationship's id when one was added.
+pub(crate) fn notes_master_for(
+    pres_rels: &mut Vec<Rel>,
+    main: &str,
+    taken: &BTreeSet<String>,
+    changed: &mut Changed,
+    types: &mut Types,
+) -> (String, Option<String>) {
+    if let Some(r) = pres_rels
+        .iter()
+        .find(|r| r.ty.ends_with("/relationships/notesMaster"))
+    {
+        return (resolve(main, &r.target), None);
+    }
+    let nm = free_name("ppt/notesMasters/notesMaster", taken, &BTreeSet::new());
+    let th = free_name("ppt/theme/theme", taken, &BTreeSet::new());
+    changed.insert(nm.clone(), notes_master().into_bytes());
+    changed.insert(
+        rels_part_for(&nm),
+        rels_xml(&[Rel::new(
+            "rId1",
+            &format!("{OFFICE_REL}/theme"),
+            &relative_link(&nm, &th),
+        )])
+        .into_bytes(),
+    );
+    changed.insert(th.clone(), theme("Plain notes").into_bytes());
+    types.set(
+        &nm,
+        "application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml",
+    );
+    types.set(
+        &th,
+        "application/vnd.openxmlformats-officedocument.theme+xml",
+    );
+    let id = fresh_id(pres_rels);
+    pres_rels.push(Rel::new(
+        &id,
+        &format!("{OFFICE_REL}/notesMaster"),
+        &relative_link(main, &nm),
+    ));
+    (nm, Some(id))
 }
 
 /// Adds to `removed` every part that only removed parts point at, and the relationships of every
@@ -348,11 +367,11 @@ fn layout(part: &str, xml: &str) -> Result<Layout, ()> {
 
 /// The presentation part with its slide list replaced by `ids` (and a notes master list added when
 /// one was added), every other byte as it was.
-fn with_slides(xml: &str, ids: &str, notes_master: Option<&str>) -> Result<String, ()> {
+pub(crate) fn with_slides(xml: &str, ids: &str, notes_master: Option<&str>) -> Result<String, ()> {
     let mut reader = NsReader::from_str(xml);
     let mut depth = 0usize;
     let (mut list, mut after_masters, mut after_lists) = (None, None, None);
-    let mut list_start = None;
+    let (mut list_start, mut after_root) = (None, None);
     loop {
         let before = usize::try_from(reader.buffer_position()).map_err(|_| ())?;
         let (is_p, event) = match reader.read_resolved_event() {
@@ -368,6 +387,9 @@ fn with_slides(xml: &str, ids: &str, notes_master: Option<&str>) -> Result<Strin
                         || !e.attributes_raw().contains(&format!(r#"xmlns:r="{R}""#)))
                 {
                     return Err(());
+                }
+                if depth == 0 {
+                    after_root = Some(after);
                 }
                 if is_p && depth == 1 && e.local_name().into_inner() == "sldIdLst" {
                     list_start = Some(before);
@@ -397,7 +419,8 @@ fn with_slides(xml: &str, ids: &str, notes_master: Option<&str>) -> Result<Strin
             _ => {}
         }
     }
-    let after_masters = after_masters.ok_or(())?;
+    // A deck with no master list of its own takes the lists first, where the schema has them.
+    let after_masters = after_masters.or(after_root).ok_or(())?;
     let new_list = if ids.is_empty() {
         String::new()
     } else {

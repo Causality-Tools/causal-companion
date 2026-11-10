@@ -30,7 +30,10 @@ pub use docx::{
     office_date, plan_insert, read_anchored_claims, read_anchors, read_blocks_of, read_markup,
     replace_paragraph_tracked, stated_limit, write_docx, write_docx_reporting,
 };
-pub use pptx::{SlideText, deck_text, read_deck_anchors, write_pptx, write_pptx_reporting};
+pub use pptx::{
+    DeckUpdate, DeckUpdated, ShapeChange, ShapeTarget, SlideAdd, SlideText, deck_text,
+    read_deck_anchors, update_pptx, write_pptx, write_pptx_reporting,
+};
 
 /// A document the agent writes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,6 +201,20 @@ pub enum OfficeError {
     FormattingUnchanged { target: String },
     #[error("the text of {target} is inside tracked changes by {author}")]
     FormattingHeld { target: String, author: String },
+    #[error("the deck has no slide {slide}")]
+    SlideNotFound {
+        slide: usize,
+        /// How many slides the deck has.
+        slides: usize,
+    },
+    #[error("slide {slide} has no {target} holding text")]
+    ShapeNotFound { slide: usize, target: String },
+    #[error("slide {slide} has more than one {target}")]
+    ShapeUnclear { slide: usize, target: String },
+    #[error("the deck has no layout with a title and a body")]
+    DeckHasNoLayout,
+    #[error("the deck holds macros, embedded controls or programs")]
+    DeckCanRunCode,
 }
 
 impl Catalogued for OfficeError {
@@ -281,6 +298,42 @@ impl Catalogued for OfficeError {
                     "The change was not made: what it would change in {target} is inside tracked changes by {author}, and the agent never alters anyone else's changes."
                 ),
                 "Accept or reject their changes in Word, then ask again.",
+            ),
+            OfficeError::SlideNotFound { slide, slides } => Entry::new(
+                "office/slide-not-found",
+                format!(
+                    "The change was not made: the deck has no slide {slide}. It has {}.",
+                    match slides {
+                        0 => "no slides".to_string(),
+                        1 => "one slide".to_string(),
+                        n => format!("{n} slides"),
+                    }
+                ),
+                "The deck may have changed since it was read. Ask again and the agent will read it afresh.",
+            ),
+            OfficeError::ShapeNotFound { slide, target } => Entry::new(
+                "office/shape-not-found",
+                format!(
+                    "The change was not made: on slide {slide}, {target} was not found, or holds no text."
+                ),
+                "The deck may have changed since it was read. Ask again and the agent will read it afresh.",
+            ),
+            OfficeError::ShapeUnclear { slide, target } => Entry::new(
+                "office/shape-unclear",
+                format!(
+                    "The change was not made: slide {slide} has more than one shape numbered as {target}, so the agent cannot tell which one to change."
+                ),
+                "Ask for the slide's title or its body instead, or open the deck in PowerPoint and save it, which numbers its shapes afresh.",
+            ),
+            OfficeError::DeckHasNoLayout => Entry::new(
+                "office/deck-has-no-layout",
+                "No slide was added: this deck has no layout with a title and a body that the app can read. The agent uses only a deck's own layouts and never adds one.",
+                "Add the slide in PowerPoint, or ask for a change to a slide the deck already has.",
+            ),
+            OfficeError::DeckCanRunCode => Entry::new(
+                "office/deck-can-run-code",
+                "This deck holds macros, embedded controls or programs, so it was not changed: the app never writes a file that can run code.",
+                "Save a copy in PowerPoint as a PowerPoint Presentation (.pptx) without them, and ask again.",
             ),
         }
     }

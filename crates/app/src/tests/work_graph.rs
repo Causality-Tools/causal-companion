@@ -471,6 +471,103 @@ fn a_tracked_change_is_kept_in_the_project_that_holds_the_file() {
     assert!(outside.kept_in.is_empty());
 }
 
+/// S088: a deck is updated as `<name> (agent).pptx` beside the original, which is left as it was, and
+/// into the original only as the person said; the change is kept in the work graph of the project whose
+/// folder holds it, under their yes (class b beside it, c into it). A change that is refused, and an
+/// update that asks for nothing, write no file.
+#[test]
+fn a_deck_is_updated_beside_the_original_and_the_change_is_kept() {
+    let t = TempDir::new("app-work-deck").expect("temp");
+    let (app, entry, folder) = app_with_folder(&t);
+    let original = folder.join("plan.pptx");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/pptx/deck.pptx"),
+        &original,
+    )
+    .expect("copy");
+    let before = std::fs::read(&original).expect("bytes");
+    let change = |slide: usize, text: &str, why: &str| cc_office::DeckUpdate {
+        add: Vec::new(),
+        replace: vec![cc_office::ShapeChange {
+            slide,
+            shape: cc_office::ShapeTarget::Body,
+            paragraphs: vec![cc_office::Paragraph::plain(text)],
+            because: why.into(),
+        }],
+    };
+    let shown = "Replace the body of slide 1 of plan.pptx, written beside it?";
+    let beside = app
+        .update_deck(
+            &original,
+            &change(1, "Three days on site.", "The plan added a day."),
+            crate::UpdateInto::NewVersion,
+            Some(shown),
+        )
+        .expect("updated");
+    assert_eq!(beside.path, folder.join("plan (agent).pptx"));
+    assert_eq!((&beside.added, &beside.changed), (&Vec::new(), &vec![1]));
+    assert_eq!(beside.kept_in, ["Demo"]);
+    assert_eq!(
+        std::fs::read(&original).expect("bytes"),
+        before,
+        "the original is untouched"
+    );
+    let slides = cc_office::deck_text(&std::fs::read(&beside.path).expect("bytes")).expect("deck");
+    assert!(slides[0].text.contains("Three days on site."));
+    assert!(slides[0].text.contains(
+        "replaced the text of the body. Before: \"Two days on site, then a written report. \
+         Travel & hotel are booked by the team.\" Why: The plan added a day."
+    ));
+    let c = &app.why_changed(&entry, &beside.path).expect("why").changes[0];
+    assert_eq!(
+        c.action.words,
+        "Updated the deck plan.pptx: replaced text on slide 1"
+    );
+    assert_eq!(c.reason.as_str(), "The plan added a day.");
+    assert_eq!(c.approvals[0].props["class"], "b");
+    assert_eq!(c.approvals[0].props["allowed"], shown);
+    assert_eq!(c.action.props["before"], serde_json::Value::Null);
+
+    // What cannot be done writes nothing: a slide the deck does not have, a slide added to a deck with
+    // no layout, and an update that asks for nothing.
+    let refused = app
+        .update_deck(
+            &original,
+            &change(7, "Nowhere.", ""),
+            crate::UpdateInto::NewVersion,
+            None,
+        )
+        .expect_err("no such slide");
+    assert_eq!(refused.entry().problem, "office/slide-not-found");
+    let nothing = app
+        .update_deck(
+            &original,
+            &cc_office::DeckUpdate::default(),
+            crate::UpdateInto::NewVersion,
+            None,
+        )
+        .expect_err("nothing asked");
+    assert_eq!(nothing.entry().problem, "app/no-deck-change");
+    assert!(!folder.join("plan (agent 2).pptx").exists());
+    assert_eq!(std::fs::read(&original).expect("bytes"), before);
+
+    let hash = hash_of(&original);
+    let into = app
+        .update_deck(
+            &original,
+            &change(1, "Into it.", ""),
+            crate::UpdateInto::Original,
+            Some("Replace the body of slide 1 of plan.pptx in the file itself?"),
+        )
+        .expect("into");
+    assert_eq!(into.path, original);
+    let c = &app.why_changed(&entry, &into.path).expect("why").changes[0];
+    assert_eq!(c.reason.as_str(), cc_graph::NO_REASON);
+    assert_eq!(c.approvals[0].props["class"], "c");
+    assert_eq!(c.action.props["before"].as_str(), hash.as_deref());
+    assert_ne!(c.action.props["before"], c.action.props["after"]);
+}
+
 /// S029: the app's own performer, not a stand-in, keeps an asking tool's work: its ask, answered by
 /// nobody, as an unattended approval; no action when the approval check refuses the call; and, run on the
 /// person's yes, an action led to by the step that asked for it, with the file it names hashed before

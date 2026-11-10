@@ -18,16 +18,17 @@ use crate::docx::write::{
     MAP_PART, MAP_RELS_PART, OFFICE_REL, Written, app_props, core_props, map_props, map_rels,
 };
 use crate::docx::xml::{CITATIONS_NS, attribute_safe, esc, text_hash, writable};
-use crate::{DeckDraft, OfficeError, Span};
+use crate::{DeckDraft, OfficeError, Paragraph, Span};
 
 pub(crate) const MAIN: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml";
 const PML: &str = "application/vnd.openxmlformats-officedocument.presentationml";
 pub(crate) const SLIDE_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
-const NOTES_TYPE: &str =
+pub(crate) const NOTES_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml";
-const TAGS_TYPE: &str = "application/vnd.openxmlformats-officedocument.presentationml.tags+xml";
+pub(crate) const TAGS_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.presentationml.tags+xml";
 pub(crate) const PROPS_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.customXmlProperties+xml";
 
@@ -320,32 +321,48 @@ pub(crate) fn free_name(prefix: &str, taken: &BTreeSet<String>, used: &BTreeSet<
         .unwrap_or_default()
 }
 
-/// The deck's slides, notes and tags, and the citation map. `taken` names parts already in the
-/// package, so new ones never collide with them.
-pub(crate) fn build(
-    draft: &DeckDraft,
-    title_layout: &LayoutUse,
-    content_layout: &LayoutUse,
-    notes_master: &str,
-    taken: &BTreeSet<String>,
-) -> Built {
-    let mut out = Built {
-        parts: BTreeMap::new(),
-        types: Vec::new(),
-        slides: Vec::new(),
-        map: String::new(),
-    };
-    let mut used: BTreeSet<String> = BTreeSet::new();
-    let mut map = String::new();
-    let mut key = 0usize;
-    let mut slide = |layout: &LayoutUse,
-                     title: &str,
-                     body: Option<String>,
-                     tag: Option<usize>,
-                     notes: Vec<String>,
-                     out: &mut Built| {
-        let name = free_name("ppt/slides/slide", taken, &used);
-        used.insert(name.clone());
+/// Slides being written into a package: the new parts so far, and the names they took. `taken` names
+/// parts already in the package, so new ones never collide with them.
+pub(crate) struct Slides<'a> {
+    pub(crate) taken: &'a BTreeSet<String>,
+    pub(crate) used: BTreeSet<String>,
+    pub(crate) notes_master: &'a str,
+    pub(crate) out: Built,
+}
+
+impl<'a> Slides<'a> {
+    pub(crate) fn new(taken: &'a BTreeSet<String>, notes_master: &'a str) -> Self {
+        Self {
+            taken,
+            used: BTreeSet::new(),
+            notes_master,
+            out: Built {
+                parts: BTreeMap::new(),
+                types: Vec::new(),
+                slides: Vec::new(),
+                map: String::new(),
+            },
+        }
+    }
+
+    /// A part name not taken, kept as used.
+    pub(crate) fn name(&mut self, prefix: &str) -> String {
+        let name = free_name(prefix, self.taken, &self.used);
+        self.used.insert(name.clone());
+        name
+    }
+
+    /// One slide in `layout`: its title, its body in the layout's body placeholder (tagged with `tag`,
+    /// the key of a shape holding claims), and its notes. Gives the slide's part.
+    pub(crate) fn add(
+        &mut self,
+        layout: &LayoutUse,
+        title: &str,
+        body: Option<String>,
+        tag: Option<&str>,
+        notes: &[String],
+    ) -> String {
+        let name = self.name("ppt/slides/slide");
         let mut rels = vec![Rel::new(
             "rId1",
             &format!("{OFFICE_REL}/slideLayout"),
@@ -354,17 +371,11 @@ pub(crate) fn build(
         let mut shapes = shape(2, "Title 1", &layout.title, None, &paragraph_runs(title));
         if let (Some(ph), Some(body)) = (&layout.body, body) {
             let tags = tag.map(|k| {
-                let tag_name = free_name("ppt/tags/tag", taken, &used);
-                used.insert(tag_name.clone());
-                out.parts.insert(
-                    tag_name.clone(),
-                    format!(
-                        r#"{XML_DECL}<p:tagLst {}><p:tag name="CC_SHAPE" val="{k}"/></p:tagLst>"#,
-                        ns()
-                    )
-                    .into_bytes(),
-                );
-                out.types.push((tag_name.clone(), TAGS_TYPE.into()));
+                let tag_name = self.name("ppt/tags/tag");
+                self.out
+                    .parts
+                    .insert(tag_name.clone(), tags_part(k).into_bytes());
+                self.out.types.push((tag_name.clone(), TAGS_TYPE.into()));
                 rels.push(Rel::new(
                     "rId3",
                     &format!("{OFFICE_REL}/tags"),
@@ -381,45 +392,22 @@ pub(crate) fn build(
             ));
         }
         if !notes.is_empty() {
-            let notes_name = free_name("ppt/notesSlides/notesSlide", taken, &used);
-            used.insert(notes_name.clone());
+            let notes_name = self.name("ppt/notesSlides/notesSlide");
             rels.push(Rel::new(
                 "rId2",
                 &format!("{OFFICE_REL}/notesSlide"),
                 &relative_link(&name, &notes_name),
             ));
-            let paras: String = notes
-                .iter()
-                .map(|n| paragraph(&[Span::Plain(n.clone())]))
-                .collect();
-            out.parts.insert(
-                notes_name.clone(),
-                format!(
-                    r#"{XML_DECL}<p:notes {}><p:cSld><p:spTree>{TREE_START}{}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>"#,
-                    ns(),
-                    shape(2, "Notes Placeholder 1", r#"<p:ph type="body" idx="1"/>"#, None, &paras)
-                )
-                .into_bytes(),
-            );
-            out.parts.insert(
+            self.out
+                .parts
+                .insert(notes_name.clone(), notes_slide(notes).into_bytes());
+            self.out.parts.insert(
                 rels_part_for(&notes_name),
-                rels_xml(&[
-                    Rel::new(
-                        "rId1",
-                        &format!("{OFFICE_REL}/notesMaster"),
-                        &relative_link(&notes_name, notes_master),
-                    ),
-                    Rel::new(
-                        "rId2",
-                        &format!("{OFFICE_REL}/slide"),
-                        &relative_link(&notes_name, &name),
-                    ),
-                ])
-                .into_bytes(),
+                notes_rels(&notes_name, self.notes_master, &name).into_bytes(),
             );
-            out.types.push((notes_name, NOTES_TYPE.into()));
+            self.out.types.push((notes_name, NOTES_TYPE.into()));
         }
-        out.parts.insert(
+        self.out.parts.insert(
             name.clone(),
             format!(
                 r#"{XML_DECL}<p:sld {}><p:cSld><p:spTree>{TREE_START}{shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>"#,
@@ -427,13 +415,118 @@ pub(crate) fn build(
             )
             .into_bytes(),
         );
-        out.parts
+        self.out
+            .parts
             .insert(rels_part_for(&name), rels_xml(&rels).into_bytes());
-        out.types.push((name.clone(), SLIDE_TYPE.into()));
-        out.slides.push(name);
-    };
+        self.out.types.push((name.clone(), SLIDE_TYPE.into()));
+        self.out.slides.push(name.clone());
+        name
+    }
+}
+
+/// A tags part naming its shape's key.
+pub(crate) fn tags_part(key: &str) -> String {
+    format!(
+        r#"{XML_DECL}<p:tagLst {}><p:tag name="CC_SHAPE" val="{}"/></p:tagLst>"#,
+        ns(),
+        esc(key)
+    )
+}
+
+/// A notes page holding these lines, a paragraph each.
+pub(crate) fn notes_slide(lines: &[String]) -> String {
+    let paras: String = lines
+        .iter()
+        .map(|n| paragraph(&[Span::Plain(n.clone())]))
+        .collect();
+    format!(
+        r#"{XML_DECL}<p:notes {}><p:cSld><p:spTree>{TREE_START}{}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>"#,
+        ns(),
+        notes_body(&paras)
+    )
+}
+
+/// A notes page's body placeholder holding `paragraphs`.
+pub(crate) fn notes_body(paragraphs: &str) -> String {
+    shape(
+        2,
+        "Notes Placeholder 1",
+        r#"<p:ph type="body" idx="1"/>"#,
+        None,
+        paragraphs,
+    )
+}
+
+/// A notes page's relationships: its notes master and its slide.
+pub(crate) fn notes_rels(notes: &str, notes_master: &str, slide: &str) -> String {
+    rels_xml(&[
+        Rel::new(
+            "rId1",
+            &format!("{OFFICE_REL}/notesMaster"),
+            &relative_link(notes, notes_master),
+        ),
+        Rel::new(
+            "rId2",
+            &format!("{OFFICE_REL}/slide"),
+            &relative_link(notes, slide),
+        ),
+    ])
+}
+
+/// The claims in a shape's paragraphs: their entries for the citation map under the shape's key, and
+/// a line for the notes naming each claim's sources.
+pub(crate) fn claims(paragraphs: &[Paragraph], key: &str) -> (String, Vec<String>) {
+    let (mut map, mut sources) = (String::new(), Vec::new());
+    for span in paragraphs.iter().flat_map(|p| &p.spans) {
+        if let Span::Claim { text, anchor } = span {
+            let text = writable(text);
+            let claim = text.trim();
+            let _ = write!(
+                map,
+                r#"<anchor id="{}" shape="{}" text-hash="{}" length="{}">"#,
+                esc(&anchor.id),
+                esc(key),
+                text_hash(claim),
+                claim.chars().count()
+            );
+            let mut spans = Vec::new();
+            for e in &anchor.evidence {
+                let _ = write!(
+                    map,
+                    r#"<evidence doc="{}" start="{}" end="{}" snippet-hash="{}"/>"#,
+                    esc(&e.doc),
+                    e.start,
+                    e.end,
+                    esc(&e.snippet_hash)
+                );
+                spans.push(source_words(e));
+            }
+            map.push_str("</anchor>");
+            sources.push(format!("{claim} ({})", spans.join("; ")));
+        }
+    }
+    (map, sources)
+}
+
+/// `notes.docx, characters 10 to 40`, as the notes name a source.
+pub(crate) fn source_words(e: &crate::EvidenceRef) -> String {
+    format!("{}, characters {} to {}", e.doc, e.start, e.end)
+}
+
+/// The deck's slides, notes and tags, and the citation map. `taken` names parts already in the
+/// package, so new ones never collide with them.
+pub(crate) fn build(
+    draft: &DeckDraft,
+    title_layout: &LayoutUse,
+    content_layout: &LayoutUse,
+    notes_master: &str,
+    taken: &BTreeSet<String>,
+) -> Built {
+    let mut slides = Slides::new(taken, notes_master);
+    let mut map = String::new();
+    let mut key = 0usize;
     if !draft.title.trim().is_empty() {
-        slide(title_layout, &draft.title, None, None, Vec::new(), &mut out);
+        slides.add(title_layout, &draft.title, None, None, &[]);
     }
     for s in &draft.slides {
         let mut notes: Vec<String> = s
@@ -442,54 +535,42 @@ pub(crate) fn build(
             .flat_map(|n| n.lines())
             .map(str::to_string)
             .collect();
-        let mut sources = Vec::new();
         let has_claims = s.bullets.iter().any(|b| b.anchors().next().is_some());
         let tag = has_claims.then(|| {
             key += 1;
-            key
+            key.to_string()
         });
-        for b in &s.bullets {
-            for span in &b.spans {
-                if let Span::Claim { text, anchor } = span {
-                    let text = writable(text);
-                    let claim = text.trim();
-                    let _ = write!(
-                        map,
-                        r#"<anchor id="{}" shape="{}" text-hash="{}" length="{}">"#,
-                        esc(&anchor.id),
-                        tag.unwrap_or(0),
-                        text_hash(claim),
-                        claim.chars().count()
-                    );
-                    let mut spans = Vec::new();
-                    for e in &anchor.evidence {
-                        let _ = write!(
-                            map,
-                            r#"<evidence doc="{}" start="{}" end="{}" snippet-hash="{}"/>"#,
-                            esc(&e.doc),
-                            e.start,
-                            e.end,
-                            esc(&e.snippet_hash)
-                        );
-                        spans.push(format!("{}, characters {} to {}", e.doc, e.start, e.end));
-                    }
-                    map.push_str("</anchor>");
-                    sources.push(format!("{claim} ({})", spans.join("; ")));
-                }
-            }
-        }
+        let (entries, sources) = claims(&s.bullets, tag.as_deref().unwrap_or("0"));
+        map.push_str(&entries);
         if !sources.is_empty() {
             notes.push("Sources:".into());
             notes.extend(sources);
         }
-        let body: String = s.bullets.iter().map(|b| paragraph(&b.spans)).collect();
-        let body = if body.is_empty() {
-            "<a:p/>".to_string()
-        } else {
-            body
-        };
-        slide(content_layout, &s.title, Some(body), tag, notes, &mut out);
+        slides.add(
+            content_layout,
+            &s.title,
+            Some(body_paragraphs(&s.bullets)),
+            tag.as_deref(),
+            &notes,
+        );
     }
+    let mut out = slides.out;
+    out.map = citations(&map, &draft.run, &draft.harness);
+    out
+}
+
+/// A body's paragraphs, one for each bullet; an empty one when there are none.
+pub(crate) fn body_paragraphs(bullets: &[Paragraph]) -> String {
+    let body: String = bullets.iter().map(|b| paragraph(&b.spans)).collect();
+    if body.is_empty() {
+        "<a:p/>".to_string()
+    } else {
+        body
+    }
+}
+
+/// The citation map: its anchors, with the run and the harness's hash that wrote them.
+pub(crate) fn citations(anchors: &str, run: &Option<String>, harness: &Option<String>) -> String {
     let provenance = |name: &str, value: &Option<String>| {
         value.as_ref().map_or(String::new(), |v| {
             let v: String = v
@@ -499,12 +580,11 @@ pub(crate) fn build(
             format!(r#" {name}="{}""#, esc(&v))
         })
     };
-    out.map = format!(
-        r#"{XML_DECL}<citations xmlns="{CITATIONS_NS}" version="1"{}{}>{map}</citations>"#,
-        provenance("run", &draft.run),
-        provenance("harness", &draft.harness)
-    );
-    out
+    format!(
+        r#"{XML_DECL}<citations xmlns="{CITATIONS_NS}" version="1"{}{}>{anchors}</citations>"#,
+        provenance("run", run),
+        provenance("harness", harness)
+    )
 }
 
 /// A target for `to` from the part `from`, both full part names.

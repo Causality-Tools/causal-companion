@@ -4656,6 +4656,144 @@ fn revise_writes_a_tracked_formatting_change_beside_the_file() {
     assert_ne!(std::fs::read(&file).expect("bytes"), before);
 }
 
+/// S088: `harness revise --slide` replaces a shape's text in a deck and `--add-after` adds a slide in the
+/// deck's own layout, written beside the deck with the change in the slide's notes; a deck with no layout
+/// gets no slide, a paragraph is not asked of a deck's slide, and nothing is written for a change refused.
+#[test]
+fn revise_updates_a_deck_beside_the_file() {
+    let (t, kc, _) = fixture("revise-deck");
+    let work = t.0.join("work");
+    std::fs::create_dir_all(&work).expect("work");
+    let file = work.join("plan.pptx");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/pptx/deck.pptx"),
+        &file,
+    )
+    .expect("copy");
+    let before = std::fs::read(&file).expect("bytes");
+    let path = file.display().to_string();
+    let beside = work.join("plan (agent).pptx");
+    // The sample has no layout: no slide is added, and none is invented.
+    let refused = harness(
+        &[
+            "revise",
+            &path,
+            "--add-after",
+            "1",
+            "--title",
+            "Costs",
+            "--text",
+            "Four weeks.",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_ne!(refused.code, EXIT_OK);
+    assert!(
+        refused.err.contains("this deck has no layout"),
+        "{}",
+        refused.err
+    );
+    for wrong in [
+        vec!["--paragraph", "1", "--slide", "1", "--text", "New."],
+        vec!["--slide", "1", "--shape", "footer", "--text", "New."],
+        vec!["--slide", "1", "--bold", "on"],
+        vec!["--add-after", "1", "--text", "No title."],
+    ] {
+        let mut args = vec!["revise", path.as_str()];
+        args.extend(wrong);
+        assert_ne!(harness(&args, &kc, Some(&t)).code, EXIT_OK, "{args:?}");
+    }
+    assert!(!beside.exists(), "nothing is written for a change refused");
+    let r = harness(
+        &[
+            "revise",
+            &path,
+            "--slide",
+            "1",
+            "--text",
+            "Three days on site.\nThen a written report.",
+            "--why",
+            "The plan added a day.",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        format!(
+            "Text replaced in place on slide 1 by Causal Companion, each change listed in its slide's notes and the rest of the deck kept as it was: written to {}.\n",
+            beside.display()
+        )
+    );
+    assert_eq!(
+        std::fs::read(&file).expect("bytes"),
+        before,
+        "the original is untouched"
+    );
+    let slides = cc_office::deck_text(&std::fs::read(&beside).expect("bytes")).expect("deck");
+    assert!(
+        slides[0].text.contains(
+            "## Slide 1: Mobilisation plan\nThree days on site.\nThen a written report.\nDay one: interviews"
+        ) && slides[0]
+            .text
+            .contains("replaced the text of the body.")
+            && slides[0].text.contains("Why: The plan added a day."),
+        "{}",
+        slides[0].text
+    );
+    // A deck with layouts of its own takes a slide in them; --into-original changes the file itself.
+    let own = work.join("own.pptx");
+    let draft = cc_office::DeckDraft {
+        title: "The plan".into(),
+        slides: vec![cc_office::SlideDraft {
+            title: "Dates".into(),
+            bullets: vec![cc_office::Paragraph::plain("Two days on site.")],
+            notes: None,
+        }],
+        run: None,
+        harness: None,
+    };
+    std::fs::write(&own, cc_office::write_pptx(&draft, None).expect("a deck")).expect("write");
+    let r = harness(
+        &[
+            "revise",
+            &own.display().to_string(),
+            "--add-after",
+            "1",
+            "--title",
+            "Costs",
+            "--text",
+            "Four weeks.",
+            "--into-original",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        format!(
+            "Slide 2 added in the deck's own layout by Causal Companion, each change listed in its slide's notes and the rest of the deck kept as it was: written to {}.\n",
+            own.display()
+        )
+    );
+    let slides = cc_office::deck_text(&std::fs::read(&own).expect("bytes")).expect("deck");
+    let titles: Vec<&str> = slides
+        .iter()
+        .map(|s| s.text.lines().next().unwrap_or(""))
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "## Slide 1: The plan",
+            "## Slide 2: Costs",
+            "## Slide 3: Dates"
+        ]
+    );
+}
+
 /// S029: `harness why` says each recorded change to a file, the person's yes it ran under, the steps that
 /// led to it back to the plan, and the decision a step came from, each by its node and from the work graph
 /// alone; a file nothing changed says so.

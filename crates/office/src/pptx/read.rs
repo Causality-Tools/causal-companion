@@ -191,7 +191,7 @@ fn tagged_shapes(xml: &str) -> Result<Vec<(String, Vec<String>)>, ()> {
 }
 
 /// The `CC_SHAPE` tag's value in a tags part, if it has one.
-fn shape_key(xml: &str) -> Result<Option<String>, ()> {
+pub(crate) fn shape_key(xml: &str) -> Result<Option<String>, ()> {
     let mut reader = NsReader::from_str(xml);
     loop {
         match reader.read_resolved_event().map_err(|_| ())? {

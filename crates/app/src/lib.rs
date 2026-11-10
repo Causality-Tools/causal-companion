@@ -1721,7 +1721,7 @@ pub use cc_approvals::{AllowEntry, Allowlist, ApprovalClass, LOCAL_HOST, place a
 pub mod confirm;
 pub use confirm::{Confirm, Confirmation, Confirmed};
 mod outputs;
-pub use outputs::{Created, DocumentChange, UpdateInto, Updated};
+pub use outputs::{Created, DeckRevised, DocumentChange, UpdateInto, Updated};
 pub(crate) mod work;
 mod work_graph;
 /// How a project's documents are read into the graph (S046): one combined pass, or two.

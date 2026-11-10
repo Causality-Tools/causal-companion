@@ -191,18 +191,55 @@ enum Action {
         file: PathBuf,
     },
     /// Change a paragraph of a Word file as the agent's tracked change, with a comment saying why: its text
-    /// replaced (--text), or its formatting changed (--bold, --italic, --underline, --style). Written as
-    /// `<name> (agent).docx` beside it, or with --into-original into the file itself (S087).
+    /// replaced (--text), or its formatting changed (--bold, --italic, --underline, --style). Or update a
+    /// deck: a shape's text replaced in place (--slide, --shape, --text), or a slide added in the deck's
+    /// own layout (--add-after, --title, --text), the change listed in the slide's notes with why. Written
+    /// as `<name> (agent).docx` or `.pptx` beside it, or with --into-original into the file itself (S087,
+    /// S088).
     Revise {
-        /// The Word file.
+        /// The Word file, or the deck.
         file: PathBuf,
-        /// The paragraph to change, counting from 1 in reading order, tables included.
-        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
-        paragraph: u32,
-        /// Its new text: the paragraph is replaced, as a tracked deletion and insertion.
+        /// In a Word file: the paragraph to change, counting from 1 in reading order, tables included.
         #[arg(
             long,
-            required_unless_present_any = ["bold", "italic", "underline", "style"],
+            value_parser = clap::value_parser!(u32).range(1..),
+            required_unless_present_any = ["slide", "add_after"],
+            conflicts_with_all = ["slide", "add_after"]
+        )]
+        paragraph: Option<u32>,
+        /// In a deck: the slide whose shape's text is replaced, counting from 1.
+        #[arg(
+            long,
+            value_parser = clap::value_parser!(u32).range(1..),
+            conflicts_with_all = ["add_after", "bold", "italic", "underline", "style"]
+        )]
+        slide: Option<u32>,
+        /// In a deck: the shape of --slide to change: its title, its body, or a shape by its id.
+        #[arg(
+            long,
+            value_name = "title|body|ID",
+            requires = "slide",
+            default_value = "body",
+            value_parser = deck_shape
+        )]
+        shape: cc_office::ShapeTarget,
+        /// In a deck: add a slide after this one (0 puts it first), in the deck's own Title and Content
+        /// layout, with --title as its title and each line of --text a paragraph of its body.
+        #[arg(
+            long,
+            value_name = "SLIDE",
+            requires = "title",
+            conflicts_with_all = ["bold", "italic", "underline", "style"]
+        )]
+        add_after: Option<u32>,
+        /// In a deck: the title of the slide --add-after adds.
+        #[arg(long, requires = "add_after")]
+        title: Option<String>,
+        /// Its new text: the paragraph is replaced, as a tracked deletion and insertion. In a deck, the
+        /// shape's new text or the new slide's body, each line a paragraph.
+        #[arg(
+            long,
+            required_unless_present_any = ["bold", "italic", "underline", "style", "add_after"],
             conflicts_with_all = ["bold", "italic", "underline", "style"]
         )]
         text: Option<String>,
@@ -219,7 +256,7 @@ enum Action {
         /// formatting change. A style the document does not have is refused.
         #[arg(long, value_name = "NAME")]
         style: Option<String>,
-        /// Why, written as a comment on the change.
+        /// Why, written as a comment on the change; in a deck, in the slide's notes.
         #[arg(long, default_value = "")]
         why: String,
         /// Write into the file itself rather than a new version beside it.
@@ -407,6 +444,35 @@ fn role_words(key: &str) -> String {
 
 /// Says how many model calls the command asked of a host and answered from the cache, and, once, why
 /// the cache could not be read when it could not (S153).
+/// The shape of a slide `harness revise --shape` names: its title, its body, or a shape by its id.
+fn deck_shape(value: &str) -> std::result::Result<cc_office::ShapeTarget, String> {
+    match value {
+        "title" => Ok(cc_office::ShapeTarget::Title),
+        "body" => Ok(cc_office::ShapeTarget::Body),
+        id => id
+            .parse()
+            .map(cc_office::ShapeTarget::Id)
+            .map_err(|_| "give title, body, or a shape's id, a number".to_string()),
+    }
+}
+
+/// Adds to a line about a file changed the projects whose work graph keeps the change, and any that
+/// could not, with why.
+fn kept_words(s: &mut String, kept_in: &[String], not_kept: &[String]) {
+    if !kept_in.is_empty() {
+        s.push_str(&format!(
+            " Kept in the work graph of {}, so `harness why` can say why it changed.",
+            kept_in.join(", ")
+        ));
+    }
+    for n in not_kept {
+        s.push_str(&format!(" Not kept in the work graph of {n}"));
+        if !s.ends_with('.') {
+            s.push('.');
+        }
+    }
+}
+
 fn said_cache(app: &App, say: &mut dyn FnMut(Line)) {
     let counts = app.cache().counts();
     if counts.asked + counts.answered > 0 {
@@ -1652,6 +1718,16 @@ enum Line {
         kept_in: Vec<String>,
         not_kept: Vec<String>,
     },
+    /// A deck updated, and where it was written (S088), with the projects whose work graph keeps the
+    /// change (S029).
+    DeckRevised {
+        /// The slides added and the slides whose text was replaced, as the new file numbers them.
+        added: Vec<usize>,
+        changed: Vec<usize>,
+        to: String,
+        kept_in: Vec<String>,
+        not_kept: Vec<String>,
+    },
     /// How many changes to a file its project's work graph records (S029).
     Why {
         file: String,
@@ -2609,18 +2685,40 @@ impl Line {
                         held_by.join(", ")
                     ));
                 }
-                if !kept_in.is_empty() {
-                    s.push_str(&format!(
-                        " Kept in the work graph of {}, so `harness why` can say why it changed.",
-                        kept_in.join(", ")
-                    ));
+                kept_words(&mut s, kept_in, not_kept);
+                s
+            }
+            Line::DeckRevised {
+                added,
+                changed,
+                to,
+                kept_in,
+                not_kept,
+            } => {
+                let slides = |numbers: &[usize]| {
+                    let numbers: Vec<String> = numbers.iter().map(usize::to_string).collect();
+                    format!(
+                        "slide{} {}",
+                        if numbers.len() == 1 { "" } else { "s" },
+                        numbers.join(", ")
+                    )
+                };
+                let mut did = Vec::new();
+                if !added.is_empty() {
+                    did.push(format!("{} added in the deck's own layout", slides(added)));
                 }
-                for n in not_kept {
-                    s.push_str(&format!(" Not kept in the work graph of {n}"));
-                    if !s.ends_with('.') {
-                        s.push('.');
-                    }
+                if !changed.is_empty() {
+                    did.push(format!("text replaced in place on {}", slides(changed)));
                 }
+                let did = did.join("; ");
+                let mut s = format!(
+                    "{}{} by Causal Companion, each change listed in its slide's notes and the rest of the deck kept as it was: written to {to}.",
+                    did.chars()
+                        .next()
+                        .map_or(String::new(), |c| c.to_uppercase().collect()),
+                    did.chars().skip(1).collect::<String>()
+                );
+                kept_words(&mut s, kept_in, not_kept);
                 s
             }
             Line::Why { file, changes } => match changes {
@@ -4918,6 +5016,10 @@ fn perform(
         Action::Revise {
             file,
             paragraph,
+            slide,
+            shape,
+            add_after,
+            title,
             text,
             bold,
             italic,
@@ -4930,6 +5032,49 @@ fn perform(
                 cc_app::UpdateInto::Original
             } else {
                 cc_app::UpdateInto::NewVersion
+            };
+            // A deck: a slide added, or a shape's text replaced, each line of the text a paragraph.
+            let Some(paragraph) = paragraph else {
+                let paragraphs: Vec<cc_office::Paragraph> = text
+                    .as_deref()
+                    .unwrap_or("")
+                    .lines()
+                    .map(cc_office::Paragraph::plain)
+                    .collect();
+                let update = match (add_after, slide) {
+                    (Some(after), _) => cc_office::DeckUpdate {
+                        add: vec![cc_office::SlideAdd {
+                            after: *after as usize,
+                            slide: cc_office::SlideDraft {
+                                title: title.clone().unwrap_or_default(),
+                                bullets: paragraphs,
+                                notes: None,
+                            },
+                            because: why.as_str().into(),
+                        }],
+                        replace: Vec::new(),
+                    },
+                    (None, Some(slide)) => cc_office::DeckUpdate {
+                        add: Vec::new(),
+                        replace: vec![cc_office::ShapeChange {
+                            slide: *slide as usize,
+                            shape: shape.clone(),
+                            paragraphs,
+                            because: why.as_str().into(),
+                        }],
+                    },
+                    (None, None) => cc_office::DeckUpdate::default(),
+                };
+                // The builder's own command asks nothing, so the change is kept with no approval (S029).
+                let updated = app.update_deck(file, &update, into, None)?;
+                say(Line::DeckRevised {
+                    added: updated.added,
+                    changed: updated.changed,
+                    to: updated.path.display().to_string(),
+                    kept_in: updated.kept_in,
+                    not_kept: updated.not_kept,
+                });
+                return Ok(EXIT_OK);
             };
             let target = cc_office::ParagraphTarget::Index(*paragraph as usize - 1);
             let on = |v: &Option<String>| v.as_deref().map(|v| v == "on");
