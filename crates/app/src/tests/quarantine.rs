@@ -56,6 +56,7 @@ fn own_lesson() -> Lesson {
         outcome: "w9000".into(),
         beside: Vec::new(),
         quarantined: false,
+        unrecorded: false,
     }
 }
 

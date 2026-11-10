@@ -628,6 +628,7 @@ fn past_the_cap_a_lesson_waits_and_nothing_is_cut() {
         outcome: format!("w{}", 100 + i),
         beside: Vec::new(),
         quarantined: false,
+        unrecorded: false,
     };
     let full: Vec<Lesson> = (0..10).map(filler).collect();
     let before = used(&full);
@@ -821,6 +822,7 @@ fn a_lesson_learned_beside_untrusted_text_is_quarantined_and_one_from_the_person
         outcome: format!("w{}", 100 + i),
         beside: Vec::new(),
         quarantined: false,
+        unrecorded: false,
     };
     let full: Vec<Lesson> = (0..10).map(filler).collect();
     match judge(&reply, &beside(&[Untrusted::Web]), &full, &[]) {
@@ -959,10 +961,38 @@ fn a_lesson_with_no_record_of_its_runs_context_is_quarantined() {
     assert_eq!(held.len(), 1);
     assert!(held[0].lesson.quarantined);
     assert_eq!(held[0].lesson.beside, vec![]);
+    assert!(held[0].lesson.unrecorded);
     assert_eq!(
         held[0].lesson.source_words(),
         "what its run had in view was not kept"
     );
+
+    // Kept at review, it may steer a run, and still nothing says it came from the person's words
+    // alone: it reads as before, in the list and to the run.
+    let kept = lessons.review("0123456789ab", true).expect("kept");
+    assert!(!kept.quarantined && kept.unrecorded);
+    assert_eq!(lessons.for_run().expect("for a run"), vec![kept.clone()]);
+    assert_eq!(lessons.held().expect("held")[0].lesson, kept);
+    assert_eq!(kept.source_words(), "what its run had in view was not kept");
+
+    // A lesson written saying so is read back the same; one whose run kept nothing untrusted in
+    // view is told apart from it.
+    let mut again = kept.clone();
+    again.id = "ba9876543210".into();
+    again.lesson = "another rule, because of why".into();
+    again.outcome = "w9".into();
+    lessons.add(&again, false).expect("added");
+    let mut own = again.clone();
+    own.id = "00ba98765432".into();
+    own.lesson = "a third rule, because of why".into();
+    own.outcome = "w12".into();
+    own.unrecorded = false;
+    lessons.add(&own, false).expect("added");
+    assert_eq!(
+        lessons.for_run().expect("for a run"),
+        vec![kept, again, own.clone()]
+    );
+    assert_eq!(own.source_words(), "drawn only from your own words");
 }
 
 /// S100: the review is never shown a lesson in quarantine, so it cannot write one again as its own;

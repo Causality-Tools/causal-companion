@@ -2032,39 +2032,35 @@ fn lesson_view(held: cc_app::HeldLesson) -> cc_ipc::LessonView {
 }
 
 /// Memory's list (S100): each project that holds a lesson, those waiting for review first in each. A
-/// project that cannot be opened just now is listed saying why, since it may hold some.
+/// project that cannot be opened just now, or whose lessons cannot be read, is listed saying why,
+/// since it may hold some: one project's fault never hides the others' lessons.
 fn memory_view(
     projects: Vec<ProjectEntry>,
     open: impl Fn(&str) -> std::result::Result<ProjectStore, StoreError>,
 ) -> Result<cc_ipc::MemoryView, Failure> {
     let mut listed = Vec::new();
     for p in projects {
-        let view = match open(&p.id) {
-            Ok(store) => {
-                let lessons = cc_app::lessons_in(&store).map_err(fail)?;
-                if lessons.held.is_empty() {
-                    continue;
-                }
-                cc_ipc::ProjectLessonsView {
-                    project: p.id,
-                    name: p.name,
-                    lessons: lessons.held.into_iter().map(lesson_view).collect(),
-                    usage: lessons.usage,
-                    unavailable: None,
-                }
-            }
-            Err(e) => cc_ipc::ProjectLessonsView {
-                project: p.id,
-                name: p.name,
-                lessons: Vec::new(),
-                usage: String::new(),
-                unavailable: Some(match &e {
-                    StoreError::ProjectInUse { holder } => format!("Open in {holder}."),
-                    other => other.entry().message,
-                }),
-            },
+        let read = match open(&p.id) {
+            Ok(store) => cc_app::lessons_in(&store).map_err(|e| fail(e).message),
+            Err(StoreError::ProjectInUse { holder }) => Err(format!("Open in {holder}.")),
+            Err(other) => Err(other.entry().message),
         };
-        listed.push(view);
+        let (lessons, usage, unavailable) = match read {
+            Ok(lessons) if lessons.held.is_empty() => continue,
+            Ok(lessons) => (
+                lessons.held.into_iter().map(lesson_view).collect(),
+                lessons.usage,
+                None,
+            ),
+            Err(why) => (Vec::new(), String::new(), Some(why)),
+        };
+        listed.push(cc_ipc::ProjectLessonsView {
+            project: p.id,
+            name: p.name,
+            lessons,
+            usage,
+            unavailable,
+        });
     }
     Ok(cc_ipc::MemoryView {
         note: MEMORY_NOTE.to_string(),

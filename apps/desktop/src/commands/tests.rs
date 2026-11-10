@@ -2548,6 +2548,7 @@ async fn lesson_in(
             outcome: format!("w-{id}"),
             quarantined: !beside.is_empty(),
             beside,
+            unrecorded: false,
         };
         lessons.add(&lesson, waiting).map_err(fail)?;
         Ok(id)
@@ -2704,4 +2705,88 @@ async fn memory_lists_the_lessons_waiting_for_review_and_the_person_keeps_or_dis
         "That project is not in your list any more."
     );
     drop(empty);
+}
+
+/// S100: a project whose lessons cannot be read is listed saying why, and the other projects'
+/// lessons are still listed and reviewed. A lesson written before its run's context was kept says
+/// so, waiting and once kept: nothing shows it was drawn from the person's own words.
+#[tokio::test(flavor = "multi_thread")]
+async fn memory_lists_the_rest_when_one_projects_lessons_cannot_be_read() {
+    let (t, core) = core("cmd-memory-unreadable");
+    let p = new_project(&core, "Demo".into(), demo_folder())
+        .await
+        .expect("made");
+    let broken = new_project(&core, "Other".into(), demo_in(&t, "other"))
+        .await
+        .expect("made");
+    lesson_in(
+        &core,
+        &broken.id,
+        "search before reading, because the answer names where to look",
+        &[],
+        false,
+    )
+    .await;
+    // Rows as no review writes them: one naming a source the app does not know, and in the other
+    // project one with no record of what its run had in view.
+    let write = |project: &str, sql: &'static str| {
+        let project = project.to_string();
+        core.call(move |app, _| {
+            let store = app.open_project(&project).map_err(fail)?;
+            cc_learning::Lessons::new(&store).map_err(fail)?;
+            store.db().exec(sql, &[]).map_err(fail)?;
+            Ok(())
+        })
+    };
+    write(
+        &broken.id,
+        "UPDATE lesson SET beside = '[\"moon\"]', quarantined = 1",
+    )
+    .await
+    .expect("written");
+    write(
+        &p.id,
+        "INSERT INTO lesson (id, cue, lesson, evidence, confidence, run, outcome)
+         VALUES ('0123456789ab', 'a kind of question', 'a rule, because of why', '[\"w1\"]',
+                 'low', 'ask-0', 'w3')",
+    )
+    .await
+    .expect("written");
+
+    let listed = lessons(&core).await.expect("listed");
+    let of = |view: &cc_ipc::MemoryView, id: &str| {
+        view.projects
+            .iter()
+            .find(|v| v.project == id)
+            .cloned()
+            .expect("listed")
+    };
+    assert_eq!(listed.projects.len(), 2);
+    let other = of(&listed, &broken.id);
+    assert_eq!(other.name, "Other");
+    assert_eq!(other.lessons, vec![]);
+    assert_eq!(
+        other.unavailable.as_deref(),
+        Some("One of this project's lessons could not be read (the source moon is none it knows).")
+    );
+    let demo = of(&listed, &p.id);
+    assert_eq!(demo.unavailable, None);
+    assert_eq!(demo.lessons.len(), 1);
+    assert!(demo.lessons[0].quarantined);
+    assert_eq!(
+        demo.lessons[0].source,
+        "What its run had in view was not kept."
+    );
+
+    // The review of the readable project's lesson lands, the other project still listed as it is.
+    let kept = review_lesson(&core, p.id.clone(), "0123456789ab".into(), true)
+        .await
+        .expect("kept");
+    assert_eq!(of(&kept, &broken.id), other);
+    let demo = of(&kept, &p.id);
+    assert_eq!(demo.lessons[0].standing, "Kept.");
+    assert_eq!(
+        demo.lessons[0].source,
+        "What its run had in view was not kept."
+    );
 }

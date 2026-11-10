@@ -30,9 +30,10 @@ pub const MIGRATIONS: Migrations = (
             waiting INTEGER NOT NULL DEFAULT 0 CHECK (waiting IN (0, 1)),
             at TEXT NOT NULL DEFAULT (datetime('now'))
         );",
-        // Quarantine (S100). A lesson written before its run's context was kept is held in
-        // quarantine: nothing says it was drawn from the person's words alone.
-        "ALTER TABLE lesson ADD COLUMN beside TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(beside));
+        // Quarantine (S100). A lesson written before its run's context was kept has none (`beside`
+        // is null) and is held in quarantine: nothing says it was drawn from the person's words
+        // alone, before the person keeps it or after.
+        "ALTER TABLE lesson ADD COLUMN beside TEXT CHECK (beside IS NULL OR json_valid(beside));
         ALTER TABLE lesson ADD COLUMN quarantined INTEGER NOT NULL DEFAULT 1 CHECK (quarantined IN (0, 1));
         ALTER TABLE lesson ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1));",
     ],
@@ -138,6 +139,11 @@ pub struct Lesson {
     pub beside: Vec<Untrusted>,
     /// Whether it waits for the person's review (S100): it steers no run until they keep it.
     pub quarantined: bool,
+    /// Whether what its run had in view was never kept, as for a lesson written before runs kept it:
+    /// `beside` is then empty and says nothing of where the lesson was drawn from, kept at review or
+    /// not.
+    #[serde(default)]
+    pub unrecorded: bool,
 }
 
 impl Lesson {
@@ -158,17 +164,15 @@ impl Lesson {
         line_of(&self.cue, &self.lesson)
     }
 
-    /// Where the lesson was drawn from, in words: the person's own words alone, or the untrusted text
-    /// its run had in view.
+    /// Where the lesson was drawn from, in words: the person's own words alone, the untrusted text
+    /// its run had in view, or that this was not kept, which keeping the lesson at review does not
+    /// change.
     pub fn source_words(&self) -> String {
+        if self.unrecorded {
+            return "what its run had in view was not kept".to_string();
+        }
         beside_words(&self.beside).map_or_else(
-            || {
-                if self.quarantined {
-                    "what its run had in view was not kept".to_string()
-                } else {
-                    "drawn only from your own words".to_string()
-                }
-            },
+            || "drawn only from your own words".to_string(),
             |beside| format!("learned with {beside} in view"),
         )
     }
@@ -335,9 +339,16 @@ impl<'s> Lessons<'s> {
     pub fn add(&self, lesson: &Lesson, waiting: bool) -> Result<()> {
         let evidence = serde_json::to_string(&lesson.evidence)
             .map_err(|e| LearningError::Unreadable(e.to_string()))?;
-        let beside: Vec<&str> = lesson.beside.iter().map(|u| u.key()).collect();
-        let beside =
-            serde_json::to_string(&beside).map_err(|e| LearningError::Unreadable(e.to_string()))?;
+        let beside = match lesson.unrecorded {
+            true => None,
+            false => {
+                let beside: Vec<&str> = lesson.beside.iter().map(|u| u.key()).collect();
+                Some(
+                    serde_json::to_string(&beside)
+                        .map_err(|e| LearningError::Unreadable(e.to_string()))?,
+                )
+            }
+        };
         self.store.db().exec(
             "INSERT INTO lesson
                 (id, cue, lesson, evidence, confidence, run, outcome, waiting, beside, quarantined)
@@ -390,6 +401,7 @@ impl<'s> Lessons<'s> {
 
 fn lesson_from(r: &Row) -> Result<Lesson> {
     let confidence = r.text(4)?;
+    let beside = r.opt_text(7)?;
     Ok(Lesson {
         id: r.text(0)?.to_string(),
         cue: r.text(1)?.to_string(),
@@ -401,7 +413,7 @@ fn lesson_from(r: &Row) -> Result<Lesson> {
         })?,
         run: r.text(5)?.to_string(),
         outcome: r.text(6)?.to_string(),
-        beside: serde_json::from_str::<Vec<String>>(r.text(7)?)
+        beside: serde_json::from_str::<Vec<String>>(beside.unwrap_or("[]"))
             .map_err(|e| LearningError::Unreadable(e.to_string()))?
             .iter()
             .map(|key| {
@@ -411,5 +423,6 @@ fn lesson_from(r: &Row) -> Result<Lesson> {
             })
             .collect::<Result<_>>()?,
         quarantined: r.bool(8)?,
+        unrecorded: beside.is_none(),
     })
 }

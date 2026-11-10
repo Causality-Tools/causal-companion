@@ -560,6 +560,7 @@ async fn past_the_cap_a_lesson_waits_and_the_kept_are_untouched() {
             outcome: format!("w{}", 9_000 + i),
             beside: Vec::new(),
             quarantined: false,
+            unrecorded: false,
         })
         .collect();
     {

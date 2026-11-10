@@ -280,6 +280,7 @@ pub fn judge(reply: &Value, trail: &Trail, kept: &[Lesson], waiting: &[Lesson]) 
         outcome: trail.outcome.clone(),
         beside: trail.beside.clone(),
         quarantined: !trail.beside.is_empty(),
+        unrecorded: false,
     };
     let held = || kept.iter().chain(waiting);
     if held().any(|l| l.outcome == lesson.outcome) {
