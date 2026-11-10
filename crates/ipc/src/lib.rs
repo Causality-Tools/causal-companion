@@ -934,6 +934,60 @@ pub struct ChatTurnView {
     #[specta(optional)]
     pub answer: Option<AnswerView>,
     pub siblings: Vec<u32>,
+    /// The improve pass started from this turn's answer, when one was (S101): what it came to, with
+    /// the chosen output to show beside the answer, never in its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub improved: Option<ImprovedView>,
+}
+
+/// What ticking "Improve the harness with this task" would cost (S101), for the tip beside the box.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ImproveEstimateView {
+    /// The estimate from the last answer's meter, with where the pass stops, in a sentence or two.
+    pub words: String,
+    /// Whether a pass from the last answer would be over its budget, and so would not start.
+    pub over: bool,
+}
+
+/// One stage of an improve pass as it happens (S101), in words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ImproveFrame {
+    pub words: String,
+}
+
+/// One editor's lane of an improve pass (S101): who, and what came of its candidate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ImproveLaneView {
+    /// "The procedure editor" or "The practice editor".
+    pub editor: String,
+    pub words: String,
+}
+
+/// An improve pass as the thread shows it under the answer it started from (S101).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ImprovedView {
+    /// The run of the answer it started from.
+    pub run: String,
+    /// `running`, `chosen`, `kept_first`, `refused`, `over_budget`, `stopped` or `failed`.
+    pub ending: String,
+    /// What it came to, in the person's words.
+    pub words: String,
+    /// What it spent, in words: "12 model calls, 48,000 tokens and about 3 minutes".
+    pub spent: String,
+    pub lanes: Vec<ImproveLaneView>,
+    /// Each answer left out of the blind pool, and why.
+    pub out: Vec<String>,
+    /// The selector's reasons for its choice.
+    pub reasons: Vec<String>,
+    /// The chosen output, when a candidate's was chosen: shown beside the first answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub chosen: Option<AnswerView>,
 }
 
 /// One check behind an answer (files opened, sensitivity, internet access, sources) and its result.

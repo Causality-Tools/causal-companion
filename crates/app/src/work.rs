@@ -81,6 +81,27 @@ pub struct Routes {
 }
 
 impl Routes {
+    /// The same routes, every call asking its host afresh: for a test whose second run of a task must
+    /// be answered by the host, where the response cache would replay the first.
+    #[cfg(test)]
+    pub(crate) fn uncached(&self) -> Routes {
+        let fresh = |r: &Routed| Routed {
+            client: r.client.clone().uncached(),
+            ..r.clone()
+        };
+        Routes {
+            roles: self.roles.iter().map(|(k, r)| (*k, fresh(r))).collect(),
+            system_one: self.system_one.as_ref().map(fresh),
+            untrusted: self.untrusted.clone(),
+            unmeasured: self.unmeasured.clone(),
+            spread: self
+                .spread
+                .iter()
+                .map(|(k, rs)| (*k, rs.iter().map(fresh).collect()))
+                .collect(),
+        }
+    }
+
     /// Every host extraction spreads across: the extractor's route, then the others that fit.
     pub fn extractors(&self) -> Vec<&Routed> {
         self.spread(Role::Extractor)
@@ -381,6 +402,15 @@ pub struct AnswerReport {
     /// The hash of the harness tree the run ran on (S030); none for an answer kept before it was recorded.
     #[serde(default)]
     pub harness: Option<String>,
+}
+
+/// How a question is asked: afresh, in the project's chat after a turn (none for a new line), or as a
+/// probe of an improve pass, which starts from the line of the chat its first answer did and is no turn
+/// of it (S101).
+enum How<'a> {
+    Afresh,
+    InChat(Option<u32>),
+    Probe(&'a crate::improve::Probe),
 }
 
 /// What asking gave: the outcome, and for a delivery the answer resolved to its sources.
@@ -1148,7 +1178,26 @@ impl App {
         cancel: &Cancel,
     ) -> Result<Asked> {
         Ok(self
-            .ask_with(project, question, routes, None, frames, cancel)
+            .ask_with(project, question, routes, How::Afresh, frames, cancel)
+            .await?
+            .0)
+    }
+
+    /// Asks a question again as a probe of an improve pass (S101): once, on the harness, under the
+    /// budget and the run id the probe gives, starting from the same line of the chat as the answer it
+    /// is measured against. A probe is kept in no chat and never becomes the project's last answer; its
+    /// answer is kept by its own run, so it can be shown beside the first.
+    pub(crate) async fn ask_probe(
+        &self,
+        project: &ProjectEntry,
+        question: &str,
+        routes: &Routes,
+        probe: &crate::improve::Probe,
+        frames: impl FnMut(Frame) + Send,
+        cancel: &Cancel,
+    ) -> Result<Asked> {
+        Ok(self
+            .ask_with(project, question, routes, How::Probe(probe), frames, cancel)
             .await?
             .0)
     }
@@ -1168,7 +1217,14 @@ impl App {
         cancel: &Cancel,
     ) -> Result<(Asked, u32)> {
         let (asked, turn) = self
-            .ask_with(project, question, routes, Some(after), frames, cancel)
+            .ask_with(
+                project,
+                question,
+                routes,
+                How::InChat(after),
+                frames,
+                cancel,
+            )
             .await?;
         Ok((asked, turn.unwrap_or(0)))
     }
@@ -1178,10 +1234,16 @@ impl App {
         project: &ProjectEntry,
         question: &str,
         routes: &Routes,
-        in_chat: Option<Option<u32>>,
+        how: How<'_>,
         frames: impl FnMut(Frame) + Send,
         cancel: &Cancel,
     ) -> Result<(Asked, Option<u32>)> {
+        // The line of the chat it starts from, if any, and the probe it is, if it is one.
+        let (in_chat, probe) = match how {
+            How::Afresh => (None, None),
+            How::InChat(after) => (Some(after), None),
+            How::Probe(probe) => (probe.after, Some(probe)),
+        };
         let Some(planner) = routes.get(Role::Planner) else {
             return Err(routes.missing(Role::Planner).into());
         };
@@ -1263,8 +1325,15 @@ impl App {
             (index, draft)
         };
         let mut input = RunInput::new(TaskKind::Answer, question);
-        // The harness it works by: the pinned core and the base of the modules switched on (S030).
-        input.harness = crate::modules::harness_of(&store)?;
+        // The harness it works by: the pinned core and the base of the modules switched on (S030). A
+        // probe of an improve pass runs on its candidate's harness, under what the pass has left (S101).
+        input.harness = match probe {
+            Some(p) => {
+                input.budget = p.budget;
+                p.harness.clone()
+            }
+            None => crate::modules::harness_of(&store)?,
+        };
         // The tools at the turn's level: an outward one asks with its exact text from a Confidential
         // turn and is not offered to a Private one, saying so (S068).
         let level = turn_level(self.ask_level(project));
@@ -1398,7 +1467,10 @@ impl App {
             input.orientation.is_some(),
             !input.history.is_empty(),
         );
-        let run_id = format!("ask-{}", now_secs());
+        let run_id = match probe {
+            Some(p) => p.run.clone(),
+            None => format!("ask-{}", now_secs()),
+        };
         let kind = input.task.kind;
         let performer = AppPerformer {
             store: Mutex::new(store),
@@ -1482,8 +1554,9 @@ impl App {
             .into_inner()
             .unwrap_or_else(|p| p.into_inner());
         let drawn = drawn_of(&drawn_files);
-        // The turn kept in the chat, with the run its answer is saved under (S028).
-        let turn = match chat {
+        // The turn kept in the chat, with the run its answer is saved under (S028). A probe starts from
+        // the chat's line and is no turn of it.
+        let turn = match chat.filter(|_| probe.is_none()) {
             Some((mut chat, after)) => {
                 let run = run_of(&log);
                 let id = chat.chat.record(after, &run, &outcome);
@@ -1559,12 +1632,14 @@ impl App {
                 )
                 .await?;
                 place_citations(&store, &drawn, &mut report.claims);
-                save_last_answer(&store, &report)?;
+                save_answer(&store, &report, probe.is_none())?;
                 Some(report)
             }
             _ => None,
         };
         let spent = log.spent();
+        // What the run cost, kept by its run: what an improve pass on it is estimated from (S101).
+        crate::improve::keep_cost(&store, &run_id, &spent)?;
         Ok((
             Asked {
                 outcome,
@@ -2903,7 +2978,14 @@ pub(crate) fn answer_in(store: &ProjectStore, run: &str) -> Result<Option<Answer
         .and_then(|t| serde_json::from_str(t).ok()))
 }
 
+#[cfg(test)]
 pub(crate) fn save_last_answer(store: &ProjectStore, report: &AnswerReport) -> Result<()> {
+    save_answer(store, report, true)
+}
+
+/// Keeps a delivered answer by its run, and as the project's last answer when `last`: a probe's answer
+/// is kept by its run alone, so it never takes the place of the answer the person was given (S101).
+pub(crate) fn save_answer(store: &ProjectStore, report: &AnswerReport, last: bool) -> Result<()> {
     let json = serde_json::to_string(report).map_err(|e| {
         AppError::Work(Entry::new(
             "app/answer-not-saved",
@@ -2911,15 +2993,17 @@ pub(crate) fn save_last_answer(store: &ProjectStore, report: &AnswerReport) -> R
             "Ask again.",
         ))
     })?;
-    store.db().exec(
-        "INSERT INTO last_answer (id, run, answer, saved_at) VALUES (1, ?1, ?2, ?3)
-         ON CONFLICT(id) DO UPDATE SET run = excluded.run, answer = excluded.answer, saved_at = excluded.saved_at",
-        &[
-            Val::from(report.run.clone()),
-            Val::from(json.clone()),
-            Val::Int(i64::try_from(now_secs()).unwrap_or(0)),
-        ],
-    )?;
+    if last {
+        store.db().exec(
+            "INSERT INTO last_answer (id, run, answer, saved_at) VALUES (1, ?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET run = excluded.run, answer = excluded.answer, saved_at = excluded.saved_at",
+            &[
+                Val::from(report.run.clone()),
+                Val::from(json.clone()),
+                Val::Int(i64::try_from(now_secs()).unwrap_or(0)),
+            ],
+        )?;
+    }
     // Kept by its run too, so it can be put into the Working Document later in the thread (S166).
     store.db().exec(
         "INSERT INTO answer (run, answer, saved_at) VALUES (?1, ?2, ?3)

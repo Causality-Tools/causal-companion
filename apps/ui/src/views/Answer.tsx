@@ -10,6 +10,8 @@ export type InsertInto = {
 };
 
 export type AnswerProps = {
+  /** What the region is called; "Answer" unless it is drawn beside another, as a pass's chosen output is (S101). */
+  label?: string;
   answer: AnswerView;
   onOpenCitation: (citation: CitationView) => void;
   onAskAgainInFull: () => void;
@@ -20,7 +22,7 @@ export type AnswerProps = {
 };
 
 /** The delivery: each claim with its numbered sources, unbacked claims marked, caveats and the verdict. */
-export function Answer({ answer, onOpenCitation, onAskAgainInFull, insert, create }: AnswerProps) {
+export function Answer({ label = "Answer", answer, onOpenCitation, onAskAgainInFull, insert, create }: AnswerProps) {
   const first = firstNumbers(answer.claims);
   const { unsupported, verified } = answer.verification;
   const [said, setSaid] = useState<string | null>(null);
@@ -44,7 +46,7 @@ export function Answer({ answer, onOpenCitation, onAskAgainInFull, insert, creat
       .finally(() => setPutting(false));
   };
   return (
-    <section className="answer" aria-label="Answer">
+    <section className="answer" aria-label={label}>
       <p className="claims">
         {answer.claims.map((claim, i) => (
           <span key={i} className={claim.supported ? "claim" : "claim unbacked"}>

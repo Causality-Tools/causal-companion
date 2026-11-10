@@ -459,3 +459,237 @@ async fn a_review_follows_the_answer_asks_nothing_while_off_and_a_new_question_s
         cc_app::Reviewed::None
     );
 }
+
+/// S101: the improve box. The tip's estimate comes from the last answer's meter; the pass is a job of
+/// its own, streaming its stages, and what it came to is handed to the window with the chosen output,
+/// which the project's chat then shows beside the first answer, never in its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_improve_pass_streams_its_stages_and_hands_back_the_chosen_output_beside_the_first() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("ask-improve").expect("temp");
+    let core = core(&t);
+    let (project, _) = mapped_with_a_model(&core, &stub).await;
+
+    // Before any answer the tip says where the pass stops, and promises no figure.
+    let tip = improve_estimate(&core, project.clone())
+        .await
+        .expect("estimate");
+    assert!(!tip.over);
+    assert!(
+        tip.words.contains("once it is given") && tip.words.contains("stops at 160 model calls"),
+        "{}",
+        tip.words
+    );
+
+    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let asked = ask(
+        &core,
+        project.clone(),
+        "What led to the delay, and who decided it?".into(),
+        None,
+        Cancel::new(),
+        |_| {},
+    )
+    .await
+    .expect("asked");
+    let first = asked.answer.expect("an answer");
+    let tip = improve_estimate(&core, project.clone())
+        .await
+        .expect("estimate");
+    assert!(
+        tip.words.starts_with("About 10 model calls, ")
+            && tip
+                .words
+                .contains("twice what the last answer cost (5 model calls, "),
+        "{}",
+        tip.words
+    );
+
+    // The procedure editor proposes a change and the practice editor none; the candidate's run is the
+    // first's over again, its edit reaching no prompt yet, so only the check after it asks the host; and
+    // the selector chooses the candidate's label.
+    stub.script_chat(ChatScript::answer(
+        r#"{"edits":[{"path":"approach.md","text":"Look a person up in the map before reading."}],"because":[{"step":"S1","note":"the plan chose where to start"}]}"#,
+    ));
+    stub.script_chat(ChatScript::answer(r#"{"edits":[],"because":[]}"#));
+    stub.script_chat(ChatScript::error(500, "no check"));
+    let candidate = cc_app::PoolEntrant::Candidate(cc_app::Editor::Procedure);
+    let label = cc_app::pool_order(vec![cc_app::PoolEntrant::Base, candidate], &first.run)
+        .iter()
+        .position(|w| *w == candidate)
+        .map(|i| ["A", "B"][i])
+        .expect("in the pool");
+    stub.script_chat(ChatScript::answer(&format!(
+        r#"{{"choice":"{label}","reasons":[{{"text":"Its lookup found the link.","steps":["{label}:1"]}}]}}"#
+    )));
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let sink = frames.clone();
+    let passes = Passes::default();
+    let (id, cancel) = passes.start(&project);
+    let pass = improve(
+        &core,
+        project.clone(),
+        first.run.clone(),
+        cancel,
+        move |f| sink.lock().expect("frames").push(f.words),
+    )
+    .await
+    .expect("a pass");
+    passes.end(&project, id);
+    assert!(!passes.cancel(&project), "an ended pass is forgotten");
+
+    let frames = frames.lock().expect("frames").clone();
+    for words in [
+        "Asking the procedure editor what it would change",
+        "Asking the practice editor what it would change",
+        "Running the task on the procedure editor's candidate",
+        "Choosing blind among 2 answers",
+    ] {
+        assert!(
+            frames.iter().any(|w| w == words),
+            "{words:?} not in {frames:?}"
+        );
+    }
+    assert_eq!(pass.run, first.run);
+    assert_eq!(pass.ending, "chosen");
+    assert_eq!(
+        pass.words,
+        "The answer made on the procedure editor's candidate was chosen, blind, with the first answer in the pool. It is shown beside the first, which stands as it was given."
+    );
+    assert_eq!(
+        pass.lanes
+            .iter()
+            .map(|l| (l.editor.as_str(), l.words.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "The procedure editor",
+                "Its run answered: Verified: each of the 2 claims cites a source the run was shown."
+            ),
+            ("The practice editor", "It proposed no change."),
+        ]
+    );
+    assert_eq!(
+        pass.out,
+        [
+            "The practice editor's candidate: its editor proposed no change, so there was nothing to run."
+        ]
+    );
+    assert_eq!(
+        pass.reasons,
+        [format!("Its lookup found the link. ({label}:1)")]
+    );
+    assert!(pass.spent.contains("model calls"), "{}", pass.spent);
+    let chosen = pass.chosen.clone().expect("the chosen output");
+    assert_eq!(chosen.run, format!("{}-improve-procedure", first.run));
+    assert_ne!(chosen.run, first.run);
+
+    // The chat shows the turn's answer as it was given, with the pass and its chosen output beside it.
+    let line = chat(&core, project.clone(), None).await.expect("chat");
+    assert_eq!(line.len(), 1, "the candidate's run is no turn of the chat");
+    let shown = line[0].answer.clone().expect("the first answer");
+    assert_eq!(shown.run, first.run);
+    assert_eq!(shown.claims, first.claims);
+    assert_eq!(line[0].improved, Some(pass));
+    let last = last_answer(&core, project.clone())
+        .await
+        .expect("last")
+        .expect("an answer");
+    assert_eq!(
+        last.run, first.run,
+        "the first answer is still the last answer"
+    );
+}
+
+/// S101: the pass has its own Stop, which is not the question's: stopping the pass leaves a question
+/// running, and stopping the question leaves the pass. A new question stops every pass still running.
+#[test]
+fn a_pass_has_its_own_stop_and_a_new_question_stops_it() {
+    let (asks, passes) = (Asks::default(), Passes::default());
+    let asking = asks.start("p1");
+    let (_, improving) = passes.start("p1");
+    assert!(passes.cancel("p1"));
+    assert!(improving.is_cancelled());
+    assert!(!asking.is_cancelled(), "the question runs on");
+
+    let (id, improving) = passes.start("p1");
+    assert!(asks.cancel("p1"));
+    assert!(asking.is_cancelled());
+    assert!(!improving.is_cancelled(), "the pass runs on");
+    assert!(!passes.cancel("p2"), "no pass runs there");
+
+    // A new question stops every pass, whichever project it is on, and the reviews with them.
+    let (_, other) = passes.start("p2");
+    let after_answer = AfterAnswer {
+        reviews: Reviews::default(),
+        passes,
+    };
+    let reviewing = after_answer.reviews.switch();
+    after_answer.stop();
+    assert!(improving.is_cancelled() && other.is_cancelled());
+    assert!(reviewing.is_cancelled());
+    let passes = after_answer.passes;
+
+    // A second pass on a project stops the first, and the first's ending does not forget the second.
+    let (second, later) = passes.start("p1");
+    passes.end("p1", id);
+    assert!(
+        passes.cancel("p1"),
+        "the later pass is still the one running"
+    );
+    assert!(later.is_cancelled());
+    passes.end("p1", second);
+    assert!(!passes.cancel("p1"));
+}
+
+/// S101: a pass the person stops ends saying so, and the first result stands: nothing is chosen, and
+/// the chat shows the answer as it was given with the stopped pass beside it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_pass_ends_saying_so_and_the_first_result_stands() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("ask-improve-stop").expect("temp");
+    let core = core(&t);
+    let (project, _) = mapped_with_a_model(&core, &stub).await;
+    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let asked = ask(
+        &core,
+        project.clone(),
+        "What led to the delay, and who decided it?".into(),
+        None,
+        Cancel::new(),
+        |_| {},
+    )
+    .await
+    .expect("asked");
+    let first = asked.answer.expect("an answer");
+
+    // The first editor's model has fallen silent; the pass's own Stop ends it within the second.
+    stub.script_chat(ChatScript::answer(r#"{"edits":[],"because":[]}"#).hanging_after(0));
+    let passes = Arc::new(Passes::default());
+    let (_, cancel) = passes.start(&project);
+    let improving = {
+        let (core, project, run) = (core.clone(), project.clone(), first.run.clone());
+        tokio::spawn(async move { improve(&core, project, run, cancel, |_| {}).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!improving.is_finished(), "the pass is waiting on its model");
+    assert!(passes.cancel(&project));
+    let pass = tokio::time::timeout(std::time::Duration::from_secs(10), improving)
+        .await
+        .expect("stopped, not held")
+        .expect("joined")
+        .expect("a pass");
+    assert_eq!(pass.ending, "stopped");
+    assert_eq!(pass.words, "The pass was stopped. The first result stands.");
+    assert_eq!(pass.chosen, None);
+    let line = chat(&core, project.clone(), None).await.expect("chat");
+    assert_eq!(
+        line[0].answer.as_ref().map(|a| a.run.as_str()),
+        Some(first.run.as_str())
+    );
+    assert_eq!(line[0].improved, Some(pass));
+}

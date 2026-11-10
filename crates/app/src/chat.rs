@@ -29,6 +29,15 @@ impl ProjectChat {
         self.runs.get(&turn).map(String::as_str)
     }
 
+    /// The turn whose answer is saved under `run`, the newest if several are.
+    pub fn turn_of_run(&self, run: &str) -> Option<u32> {
+        self.runs
+            .iter()
+            .filter(|(_, r)| r.as_str() == run)
+            .map(|(turn, _)| *turn)
+            .max()
+    }
+
     /// The newest turn of the chat, on whichever line it is.
     pub fn latest(&self) -> Option<u32> {
         self.chat.turns.iter().map(|t| t.id).max()

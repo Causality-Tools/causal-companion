@@ -1326,10 +1326,11 @@ async fn ask(
     on_frame: Channel<TurnFrame>,
     core: tauri::State<'_, core::Core>,
     asks: tauri::State<'_, Arc<asking::Asks>>,
-    reviews: tauri::State<'_, Arc<asking::Reviews>>,
+    after_answer: tauri::State<'_, Arc<asking::AfterAnswer>>,
 ) -> Result<AskResult, Failure> {
-    // A new question stops the review of an earlier answer (S099).
-    reviews.stop();
+    // A new question stops the review of an earlier answer (S099), and any improve pass still running
+    // (S101): both work on the asker's thread, and a question never waits for them.
+    after_answer.stop();
     let cancel = asks.start(&project);
     let answer = asking::ask(&core, project.clone(), question, after, cancel, move |f| {
         let _ = on_frame.send(f);
@@ -1343,12 +1344,58 @@ async fn ask(
         ..
     }) = &answer
     {
-        let (core, run, cancel) = (core.inner().clone(), shown.run.clone(), reviews.switch());
+        let (core, run, cancel) = (
+            core.inner().clone(),
+            shown.run.clone(),
+            after_answer.reviews.switch(),
+        );
         tauri::async_runtime::spawn(async move {
             let _ = asking::review(&core, project, run, cancel).await;
         });
     }
     answer
+}
+
+/// What ticking "Improve the harness with this task" would cost, for the tip beside the box (S101).
+#[tauri::command]
+#[specta::specta]
+async fn improve_estimate(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::ImproveEstimateView, Failure> {
+    asking::improve_estimate(&core, project).await
+}
+
+/// Runs the improve pass on a delivered answer, by its run, streaming each stage over `on_frame`
+/// (S101): a job of its own, with its own Stop and its own budget. Returns what it came to, with the
+/// chosen output to show beside the first answer.
+#[tauri::command]
+#[specta::specta]
+async fn improve(
+    project: String,
+    run: String,
+    on_frame: Channel<cc_ipc::ImproveFrame>,
+    core: tauri::State<'_, core::Core>,
+    after_answer: tauri::State<'_, Arc<asking::AfterAnswer>>,
+) -> Result<cc_ipc::ImprovedView, Failure> {
+    let passes = &after_answer.passes;
+    let (id, cancel) = passes.start(&project);
+    let pass = asking::improve(&core, project.clone(), run, cancel, move |f| {
+        let _ = on_frame.send(f);
+    })
+    .await;
+    passes.end(&project, id);
+    pass
+}
+
+/// Stops the improve pass running on a project; the first result stands. False if none runs (S101).
+#[tauri::command]
+#[specta::specta]
+fn cancel_improve(
+    project: String,
+    after_answer: tauri::State<'_, Arc<asking::AfterAnswer>>,
+) -> bool {
+    after_answer.passes.cancel(&project)
 }
 
 /// Stops the question running on a project; its run ends "Stopped" within a second. False if none runs.
@@ -1565,6 +1612,9 @@ pub fn ipc() -> Builder<tauri::Wry> {
             set_editor_settings,
             ask,
             cancel_ask,
+            improve_estimate,
+            improve,
+            cancel_improve,
             last_answer
         ])
         .events(collect_events![
@@ -1681,7 +1731,7 @@ pub fn run() {
         .manage(drops.clone())
         .manage(unsaved.clone())
         .manage(Arc::new(asking::Asks::default()))
-        .manage(Arc::new(asking::Reviews::default()))
+        .manage(Arc::new(asking::AfterAnswer::default()))
         .manage(editor.clone())
         .invoke_handler(ipc.invoke_handler())
         .setup(move |app| {

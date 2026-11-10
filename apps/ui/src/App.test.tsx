@@ -60,6 +60,9 @@ vi.mock("./bindings", () => ({
     setUnsaved: vi.fn(() => Promise.resolve(null)),
     lessons: vi.fn(() => Promise.resolve({ status: "ok", data: { note: "", projects: [] } })),
     reviewLesson: vi.fn(),
+    improveEstimate: vi.fn(() => Promise.resolve({ status: "ok", data: { words: "", over: false } })),
+    improve: vi.fn(),
+    cancelImprove: vi.fn(),
   },
   events: {
     foldersDropped: { listen: vi.fn(() => Promise.resolve(() => undefined)) },

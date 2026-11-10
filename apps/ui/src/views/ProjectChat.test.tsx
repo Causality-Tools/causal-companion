@@ -12,6 +12,9 @@ vi.mock("../bindings", () => ({
     ask: vi.fn(),
     lastAnswer: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     cancelAsk: vi.fn(),
+    improveEstimate: vi.fn(),
+    improve: vi.fn(),
+    cancelImprove: vi.fn(),
     createDocument: vi.fn(() =>
       Promise.resolve({ status: "ok", data: "Written to outputs/What are A and B.docx: 2 claims, each anchored to its sources." }),
     ),
@@ -37,6 +40,32 @@ const line = [
   { id: 2, parent: 1, question: "And why was it moved?", siblings: [2, 3] },
 ];
 
+const TIP =
+  "About 10 model calls, 534 tokens and under a minute more: twice what the last answer cost (5 model calls, 267 tokens and under a minute), a run for each of 2 candidates. The pass has its own budget and stops at 160 model calls, 1,600,000 tokens or about 120 minutes.";
+
+const answerOf = (run: string, claim: string) => ({
+  run,
+  claims: [{ text: claim, citations: [], supported: true }],
+  caveats: [],
+  verification: { verified: true, supported: 1, unsupported: 0 },
+});
+
+const passOf = (over: object = {}) => ({
+  run: "ask-4",
+  ending: "chosen",
+  words:
+    "The answer made on the procedure editor's candidate was chosen, blind, with the first answer in the pool. It is shown beside the first, which stands as it was given.",
+  spent: "7 model calls, 367 tokens and under a minute",
+  lanes: [
+    { editor: "The procedure editor", words: "Its run answered: Verified: each of the 1 claims cites a source the run was shown." },
+    { editor: "The practice editor", words: "It proposed no change." },
+  ],
+  out: ["The practice editor's candidate: its editor proposed no change, so there was nothing to run."],
+  reasons: ["Its lookup found the link. (B:1)"],
+  chosen: answerOf("ask-4-improve-procedure", "Helen Okafor set the opening date herself."),
+  ...over,
+});
+
 const chat = () =>
   render(<ProjectChat project="p1" name="Demo" lastQuestion={null} onAsked={() => undefined} onOpenCitation={() => undefined} />);
 
@@ -46,6 +75,11 @@ describe("a project's chat with branches (S028)", () => {
     vi.mocked(commands.ask).mockReset();
     vi.mocked(commands.chat).mockResolvedValue({ status: "ok", data: line });
     vi.mocked(commands.ask).mockResolvedValue({ status: "ok", data: { turn: 4, ending: "delivered", words: "Answered.", answer: null } });
+    vi.mocked(commands.improveEstimate).mockReset();
+    vi.mocked(commands.improveEstimate).mockResolvedValue({ status: "ok", data: { words: TIP, over: false } });
+    vi.mocked(commands.improve).mockReset();
+    vi.mocked(commands.cancelImprove).mockReset();
+    vi.mocked(commands.cancelAsk).mockReset();
   });
 
   it("reopens the line of its newest turn and asks the next question after it", async () => {
@@ -133,5 +167,140 @@ describe("a project's chat with branches (S028)", () => {
     await act(async () => fireEvent.click(await screen.findByRole("button", { name: "Create a Word document" })));
     expect(commands.createDocument).toHaveBeenCalledWith("p1", "ask-1");
     expect(screen.getByText("Written to outputs/What are A and B.docx: 2 claims, each anchored to its sources.")).toBeTruthy();
+  });
+});
+
+describe("the improve box (S101)", () => {
+  beforeEach(() => {
+    vi.mocked(commands.chat).mockReset();
+    // The line through a turn just asked ends in that turn, as the core hands it back.
+    vi.mocked(commands.chat).mockImplementation((_, through) =>
+      Promise.resolve({
+        status: "ok",
+        data: through ? [...line, { id: through, parent: 2, question: "Who decided it?", siblings: [through] }] : line,
+      }),
+    );
+    vi.mocked(commands.ask).mockReset();
+    vi.mocked(commands.ask).mockResolvedValue({
+      status: "ok",
+      data: { turn: 4, ending: "delivered", words: "Done.", answer: answerOf("ask-4", "Helen Okafor decided the opening date.") },
+    } as never);
+    vi.mocked(commands.improveEstimate).mockReset();
+    vi.mocked(commands.improveEstimate).mockResolvedValue({ status: "ok", data: { words: TIP, over: false } });
+    vi.mocked(commands.improve).mockReset();
+    vi.mocked(commands.cancelImprove).mockReset();
+    vi.mocked(commands.cancelAsk).mockReset();
+  });
+
+  const box = () => screen.getByRole("checkbox", { name: "Improve the harness with this task" }) as HTMLInputElement;
+  const ask = async (q: string) => {
+    fireEvent.change(screen.getByLabelText("Your question"), { target: { value: q } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask" })));
+  };
+
+  it("shows the estimated cost, from the core, once the box is ticked", async () => {
+    chat();
+    await screen.findByText("And why was it moved?");
+    expect(commands.improveEstimate).toHaveBeenCalledWith("p1");
+    expect(box().checked).toBe(false);
+    expect(screen.queryByRole("note", { name: "What improving would cost" })).toBeNull();
+    await act(async () => fireEvent.click(box()));
+    expect(screen.getByRole("note", { name: "What improving would cost" }).textContent).toBe(TIP);
+    // The tip rides on the box too, so it is read before ticking.
+    expect(box().closest("label")?.getAttribute("title")).toBe(TIP);
+    await act(async () => fireEvent.click(box()));
+    expect(screen.queryByRole("note", { name: "What improving would cost" })).toBeNull();
+  });
+
+  it("answers as usual, then runs the pass with its own Stop and shows the chosen output beside the first", async () => {
+    let finish: (r: unknown) => void = () => undefined;
+    let stage: ((f: { words: string }) => void) | null = null;
+    vi.mocked(commands.improve).mockImplementation((_p, _r, channel) => {
+      stage = (f) => (channel as unknown as { onmessage: (f: { words: string }) => void }).onmessage(f);
+      return new Promise((resolve) => {
+        finish = resolve as (r: unknown) => void;
+      }) as never;
+    });
+    chat();
+    await screen.findByText("And why was it moved?");
+    await act(async () => fireEvent.click(box()));
+    await ask("Who decided it?");
+
+    // The answer is there first; the pass started on its run, and only after the ask came back.
+    const turn = await screen.findByRole("article", { name: "Turn: Who decided it?" });
+    await waitFor(() => expect(commands.improve).toHaveBeenCalledWith("p1", "ask-4", expect.anything()));
+    expect(within(within(turn).getByRole("region", { name: "Answer" })).getByText("Helen Okafor decided the opening date.")).toBeTruthy();
+    expect(vi.mocked(commands.ask).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(commands.improve).mock.invocationCallOrder[0]);
+    // The box was for that question: it is unticked for the next.
+    expect(box().checked).toBe(false);
+
+    // The pass's stages, with a Stop of its own: it stops the pass, not a question.
+    await act(async () => stage?.({ words: "Running the task on the procedure editor's candidate" }));
+    const status = within(turn).getByRole("status", { name: "Improving the harness" });
+    expect(status.textContent).toContain("Running the task on the procedure editor's candidate.");
+    fireEvent.click(within(status).getByRole("button", { name: "Stop improving" }));
+    expect(commands.cancelImprove).toHaveBeenCalledWith("p1");
+    expect(commands.cancelAsk).not.toHaveBeenCalled();
+
+    // What it chose is beside the first answer, which is still there as it was given.
+    await act(async () => finish({ status: "ok", data: passOf() }));
+    expect(within(turn).queryByRole("status", { name: "Improving the harness" })).toBeNull();
+    const pass = within(turn).getByRole("region", { name: "Improve pass" });
+    expect(within(pass).getByText(/was chosen, blind, with the first answer in the pool/)).toBeTruthy();
+    expect(
+      within(within(pass).getByRole("region", { name: "Answer after improving" })).getByText("Helen Okafor set the opening date herself."),
+    ).toBeTruthy();
+    const first = within(turn).getByRole("region", { name: "Answer" });
+    expect(within(first).getByText("Helen Okafor decided the opening date.")).toBeTruthy();
+    expect(within(first).queryByText("Helen Okafor set the opening date herself.")).toBeNull();
+    expect(within(pass).getByText("The practice editor: It proposed no change.")).toBeTruthy();
+    expect(within(pass).getByText("Its lookup found the link. (B:1)")).toBeTruthy();
+    expect(within(pass).getByText("The pass spent 7 model calls, 367 tokens and under a minute.")).toBeTruthy();
+  });
+
+  it("starts no pass when the box is not ticked, or when no answer was delivered", async () => {
+    chat();
+    await screen.findByText("And why was it moved?");
+    await ask("Who decided it?");
+    const turn = await screen.findByRole("article", { name: "Turn: Who decided it?" });
+    expect(within(await within(turn).findByRole("region", { name: "Answer" })).getByText("Helen Okafor decided the opening date.")).toBeTruthy();
+    await waitFor(() => expect(commands.chat).toHaveBeenLastCalledWith("p1", 4));
+    expect(commands.improve).not.toHaveBeenCalled();
+
+    vi.mocked(commands.ask).mockResolvedValue({
+      status: "ok",
+      data: { turn: 5, ending: "stopped", words: "Stopped.", answer: null },
+    } as never);
+    await act(async () => fireEvent.click(box()));
+    await ask("And then?");
+    await waitFor(() => expect(commands.ask).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(commands.chat).toHaveBeenLastCalledWith("p1", 5));
+    expect(commands.improve).not.toHaveBeenCalled();
+    expect(box().checked).toBe(false);
+  });
+
+  it("shows a pass that kept the first answer with nothing beside it, and a kept pass when the chat reopens", async () => {
+    vi.mocked(commands.chat).mockResolvedValue({
+      status: "ok",
+      data: [
+        {
+          id: 1,
+          question: "Who decided it?",
+          siblings: [1],
+          answer: answerOf("ask-4", "Helen Okafor decided the opening date."),
+          improved: passOf({
+            ending: "kept_first",
+            words: "The first answer was chosen, blind, over the candidates: the harness as it is did best, and the first result stands.",
+            chosen: undefined,
+          }),
+        },
+      ],
+    } as never);
+    chat();
+    const turn = await screen.findByRole("article", { name: "Turn: Who decided it?" });
+    const pass = within(turn).getByRole("region", { name: "Improve pass" });
+    expect(within(pass).getByText(/the harness as it is did best, and the first result stands/)).toBeTruthy();
+    expect(within(pass).queryByRole("region", { name: "Answer after improving" })).toBeNull();
+    expect(within(within(turn).getByRole("region", { name: "Answer" })).getByText("Helen Okafor decided the opening date.")).toBeTruthy();
   });
 });

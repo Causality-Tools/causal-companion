@@ -237,6 +237,15 @@ button { font: inherit; color: inherit; }
 .ask button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 14px; cursor: pointer; }
 .ask button[type="submit"] { background: var(--accent); border-color: var(--accent); color: #ffffff; }
 .ask button:disabled { opacity: 0.5; cursor: default; }
+/* The improve box sits under the composer's row, with its tip under it when ticked (S101). */
+.ask { flex-wrap: wrap; }
+.ask .improve-box { flex-basis: 100%; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.ask .improve-estimate { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--muted); }
+.ask .improve-estimate.over { color: var(--warn, var(--text)); }
+.improving { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.improved { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.improved .improved-ending { margin: 0 0 6px; font-size: 13px; }
+.improved details { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
 .turn-ending { margin: 0; color: var(--muted); }
 .turn-ending.failed, .turn-ending.overBudget, .turn-ending.needsApproval { color: var(--fail); }
 .host-measure { align-self: flex-start; margin-top: 4px; }

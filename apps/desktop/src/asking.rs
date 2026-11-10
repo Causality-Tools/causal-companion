@@ -78,6 +78,86 @@ impl Reviews {
     }
 }
 
+/// The improve passes running now (S101), each under a Stop of its own: the pass's switch is not the
+/// question's, so stopping one never stops the other. A pass runs on the asker's thread after the
+/// answer it started from, so a new question stops every pass still running rather than wait for it.
+#[derive(Debug, Default)]
+pub struct Passes(Mutex<RunningPasses>);
+
+/// The passes running, by project, each with its number, and the last number given.
+#[derive(Debug, Default)]
+struct RunningPasses {
+    last: u64,
+    by_project: HashMap<String, (u64, Cancel)>,
+}
+
+impl Passes {
+    /// Registers a pass on `project`: its number and the `Cancel` it runs under. A pass already
+    /// running there is stopped, as one project runs one pass at a time.
+    pub fn start(&self, project: &str) -> (u64, Cancel) {
+        let mut passes = self.lock();
+        passes.last += 1;
+        let (id, cancel) = (passes.last, Cancel::new());
+        if let Some((_, earlier)) = passes
+            .by_project
+            .insert(project.to_string(), (id, cancel.clone()))
+        {
+            earlier.cancel();
+        }
+        (id, cancel)
+    }
+
+    /// Stops the pass running on `project`. False if none is running.
+    pub fn cancel(&self, project: &str) -> bool {
+        match self.lock().by_project.get(project) {
+            Some((_, c)) => {
+                c.cancel();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Stops every pass running, as a new question does.
+    pub fn stop_all(&self) {
+        for (_, c) in self.lock().by_project.values() {
+            c.cancel();
+        }
+    }
+
+    /// Forgets the pass numbered `id` once it has ended, unless a later pass took its place.
+    pub fn end(&self, project: &str, id: u64) {
+        let mut passes = self.lock();
+        if passes
+            .by_project
+            .get(project)
+            .is_some_and(|(n, _)| *n == id)
+        {
+            passes.by_project.remove(project);
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, RunningPasses> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+/// The work that follows an answer on the asker's thread, which a new question stops rather than wait
+/// for: the review of its run (S099) and any improve pass (S101).
+#[derive(Debug, Default)]
+pub struct AfterAnswer {
+    pub reviews: Reviews,
+    pub passes: Passes,
+}
+
+impl AfterAnswer {
+    /// Stops every review and every pass still running, as a new question does.
+    pub fn stop(&self) {
+        self.reviews.stop();
+        self.passes.stop_all();
+    }
+}
+
 fn ending(e: cc_core::Ending) -> Ending {
     match e {
         cc_core::Ending::Delivered => Ending::Delivered,
@@ -344,6 +424,108 @@ pub async fn review(
     .await
 }
 
+/// What ticking "Improve the harness with this task" would cost (S101), for the tip beside the box: from
+/// the meter of the project's last answer, with the pass's own budget.
+pub async fn improve_estimate(
+    core: &Core,
+    project: String,
+) -> Result<cc_ipc::ImproveEstimateView, Failure> {
+    core.call(move |app, _| {
+        let entry = entry_of(app, &project)?;
+        let estimate = app.improve_estimate(&entry).map_err(fail)?;
+        Ok(cc_ipc::ImproveEstimateView {
+            words: estimate.words,
+            over: estimate.over,
+        })
+    })
+    .await
+}
+
+/// An improve pass as the thread shows it: what it came to, each editor's lane, what was left out of the
+/// pool and why, the selector's reasons, and the chosen output when a candidate's was chosen.
+fn improved_view(
+    app: &cc_app::App,
+    entry: &cc_store::ProjectEntry,
+    pass: cc_app::Improved,
+) -> Result<cc_ipc::ImprovedView, Failure> {
+    let chosen = app.improved_answer(entry, &pass).map_err(fail)?.map(|r| {
+        let reading = words_only(&r.reading);
+        answer_view(r, reading, Vec::new())
+    });
+    let capital = |words: &str| {
+        let mut c = words.chars();
+        c.next()
+            .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+            .unwrap_or_default()
+    };
+    Ok(cc_ipc::ImprovedView {
+        run: pass.run,
+        ending: serde_json::to_value(pass.ending)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default(),
+        words: pass.words,
+        spent: cc_app::improve_cost_words(&pass.spent),
+        lanes: pass
+            .lanes
+            .iter()
+            .map(|l| cc_ipc::ImproveLaneView {
+                editor: capital(l.editor.words()),
+                words: l.words.clone(),
+            })
+            .collect(),
+        out: pass
+            .pool
+            .iter()
+            .flat_map(|p| &p.out)
+            .map(|o| {
+                format!(
+                    "{}: {}.",
+                    capital(&o.who.words()),
+                    o.why.trim_end_matches('.')
+                )
+            })
+            .collect(),
+        reasons: pass
+            .reasons
+            .iter()
+            .map(|r| format!("{} ({})", r.text.trim(), r.steps.join(", ")))
+            .collect(),
+        chosen,
+    })
+}
+
+/// Runs the improve pass on the delivered answer of `run` (S101), on the asker's thread, under `cancel`,
+/// the pass's own Stop, sending each stage to `send` as it happens. What it came to is kept by the run
+/// and returned with the chosen output, which the thread shows beside the first answer.
+pub async fn improve(
+    core: &Core,
+    project: String,
+    run: String,
+    cancel: Cancel,
+    send: impl Fn(cc_ipc::ImproveFrame) + Send + Sync + 'static,
+) -> Result<cc_ipc::ImprovedView, Failure> {
+    core.ask_call(move |app, rt| {
+        let entry = entry_of(app, &project)?;
+        let routes = rt.block_on(app.chat_routes(&entry)).map_err(fail)?;
+        let pass = rt
+            .block_on(app.improve(
+                &entry,
+                &run,
+                &routes,
+                |words| {
+                    send(cc_ipc::ImproveFrame {
+                        words: words.to_string(),
+                    })
+                },
+                &cancel,
+            ))
+            .map_err(fail)?;
+        improved_view(app, &entry, pass)
+    })
+    .await
+}
+
 /// The project's chat on the line through `through` to its newest turn, or, with none, the line of the
 /// chat's newest turn: each turn's question, its answer when delivered, and its branches (S028). Empty
 /// before the first question.
@@ -370,12 +552,21 @@ pub async fn chat(
                 }),
                 None => None,
             };
+            // The improve pass started from this turn's answer, when one was (S101).
+            let improved = match chat.run_of(t.id) {
+                Some(run) => match app.improved(&entry, run).map_err(fail)? {
+                    Some(pass) => Some(improved_view(app, &entry, pass)?),
+                    None => None,
+                },
+                None => None,
+            };
             out.push(cc_ipc::ChatTurnView {
                 id: t.id,
                 parent: t.parent,
                 question: t.turn.task.clone(),
                 answer,
                 siblings: chat.siblings(t.id),
+                improved,
             });
         }
         Ok(out)

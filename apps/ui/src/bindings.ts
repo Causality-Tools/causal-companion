@@ -255,6 +255,16 @@ export const commands = {
 	ask: (project: string, question: string, after: number | null, onFrame: Channel<TurnFrame_Deserialize>) => typedError<AskResult_Serialize, Failure>(__TAURI_INVOKE("ask", { project, question, after, onFrame })),
 	/**  Stops the question running on a project; its run ends "Stopped" within a second. False if none runs. */
 	cancelAsk: (project: string) => __TAURI_INVOKE<boolean>("cancel_ask", { project }),
+	/**  What ticking "Improve the harness with this task" would cost, for the tip beside the box (S101). */
+	improveEstimate: (project: string) => typedError<ImproveEstimateView, Failure>(__TAURI_INVOKE("improve_estimate", { project })),
+	/**
+	 *  Runs the improve pass on a delivered answer, by its run, streaming each stage over `on_frame`
+	 *  (S101): a job of its own, with its own Stop and its own budget. Returns what it came to, with the
+	 *  chosen output to show beside the first answer.
+	 */
+	improve: (project: string, run: string, onFrame: Channel<ImproveFrame>) => typedError<ImprovedView_Serialize, Failure>(__TAURI_INVOKE("improve", { project, run, onFrame })),
+	/**  Stops the improve pass running on a project; the first result stands. False if none runs (S101). */
+	cancelImprove: (project: string) => __TAURI_INVOKE<boolean>("cancel_improve", { project }),
 	/**  The project's last delivered answer, for reopening it. */
 	lastAnswer: (project: string) => typedError<AnswerView_Serialize | null, Failure>(__TAURI_INVOKE("last_answer", { project })),
 };
@@ -399,6 +409,11 @@ export type ChatTurnView_Deserialize = {
 	question: string,
 	answer?: AnswerView_Deserialize | null,
 	siblings: number[],
+	/**
+	 *  The improve pass started from this turn's answer, when one was (S101): what it came to, with
+	 *  the chosen output to show beside the answer, never in its place.
+	 */
+	improved?: ImprovedView_Deserialize | null,
 };
 
 /**
@@ -411,6 +426,11 @@ export type ChatTurnView_Serialize = {
 	question: string,
 	answer?: AnswerView_Serialize,
 	siblings: number[],
+	/**
+	 *  The improve pass started from this turn's answer, when one was (S101): what it came to, with
+	 *  the chosen output to show beside the answer, never in its place.
+	 */
+	improved?: ImprovedView_Serialize,
 };
 
 /**  One check behind an answer (files opened, sensitivity, internet access, sources) and its result. */
@@ -975,6 +995,67 @@ export type HostView_Serialize = {
 	/**  The host can pull a model onto itself: an Ollama host, never an SGLang or vLLM server (S015). */
 	canPull?: boolean,
 	models: ModelView_Serialize[],
+};
+
+/**  What ticking "Improve the harness with this task" would cost (S101), for the tip beside the box. */
+export type ImproveEstimateView = {
+	/**  The estimate from the last answer's meter, with where the pass stops, in a sentence or two. */
+	words: string,
+	/**  Whether a pass from the last answer would be over its budget, and so would not start. */
+	over: boolean,
+};
+
+/**  One stage of an improve pass as it happens (S101), in words. */
+export type ImproveFrame = {
+	words: string,
+};
+
+/**  One editor's lane of an improve pass (S101): who, and what came of its candidate. */
+export type ImproveLaneView = {
+	/**  "The procedure editor" or "The practice editor". */
+	editor: string,
+	words: string,
+};
+
+/**  An improve pass as the thread shows it under the answer it started from (S101). */
+export type ImprovedView = ImprovedView_Serialize | ImprovedView_Deserialize;
+
+/**  An improve pass as the thread shows it under the answer it started from (S101). */
+export type ImprovedView_Deserialize = {
+	/**  The run of the answer it started from. */
+	run: string,
+	/**  `running`, `chosen`, `kept_first`, `refused`, `over_budget`, `stopped` or `failed`. */
+	ending: string,
+	/**  What it came to, in the person's words. */
+	words: string,
+	/**  What it spent, in words: "12 model calls, 48,000 tokens and about 3 minutes". */
+	spent: string,
+	lanes: ImproveLaneView[],
+	/**  Each answer left out of the blind pool, and why. */
+	out: string[],
+	/**  The selector's reasons for its choice. */
+	reasons: string[],
+	/**  The chosen output, when a candidate's was chosen: shown beside the first answer. */
+	chosen?: AnswerView_Deserialize | null,
+};
+
+/**  An improve pass as the thread shows it under the answer it started from (S101). */
+export type ImprovedView_Serialize = {
+	/**  The run of the answer it started from. */
+	run: string,
+	/**  `running`, `chosen`, `kept_first`, `refused`, `over_budget`, `stopped` or `failed`. */
+	ending: string,
+	/**  What it came to, in the person's words. */
+	words: string,
+	/**  What it spent, in words: "12 model calls, 48,000 tokens and about 3 minutes". */
+	spent: string,
+	lanes: ImproveLaneView[],
+	/**  Each answer left out of the blind pool, and why. */
+	out: string[],
+	/**  The selector's reasons for its choice. */
+	reasons: string[],
+	/**  The chosen output, when a candidate's was chosen: shown beside the first answer. */
+	chosen?: AnswerView_Serialize,
 };
 
 /**

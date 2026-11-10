@@ -9,11 +9,22 @@
 //! quarantine, and a run reads only the lessons of [`Lessons::for_run`], so it steers nothing until the
 //! person keeps it at review ([`Lessons::review`]).
 //!
+//! The improve pass (S101): what it would cost and may spend, the two editors' input and their
+//! proposals checked ([`judge_proposal`]), the blind pool ([`blind_pool`]) and the selector's choice
+//! checked ([`judge_choice`]). The composition root makes the calls and runs each candidate.
+//!
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Harness/Learning.md.
 
+mod improve;
 mod lesson;
 mod review;
 
+pub use improve::{
+    BUDGET_TIMES, Because, CANDIDATES, Candidate, Chosen, Claim, EDITOR, EDITS_CAP, Editor,
+    Entrant, Labelled, Out, Output, Pool, Proposed, Ran, Reason, SELECTOR, Source, Trajectory, Who,
+    blind_pool, budget_words, choice_schema, cost_words, editor_prompt, estimate, estimate_words,
+    judge_choice, judge_proposal, over, pass_budget, proposal_schema, selector_prompt, shuffled,
+};
 pub use lesson::{
     Confidence, Held, LESSONS_CAP, Lesson, Lessons, MIGRATIONS, Untrusted, beside_of, beside_words,
     lesson_id, usage_words, used,

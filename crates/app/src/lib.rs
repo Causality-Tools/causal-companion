@@ -82,6 +82,8 @@ pub const MIGRATIONS: Migrations = (
         working::PENDING_STEP,
         // The project's chat, its turns with their parents (S028).
         chat::STEP,
+        // What each run cost, and each improve pass by the run it started from (S101).
+        improve::STEP,
     ],
 );
 
@@ -869,6 +871,10 @@ pub struct App {
     /// The host each project's last question was asked on, by project id, so its chat's later turns go
     /// there while it answers (S013).
     pub(crate) answered_on: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
+    /// The improve passes running in this process, each by its project and the run it started from
+    /// (S101), shared with every twin: a pass kept as running that is not among them was cut short by a
+    /// restart, and is never started again.
+    pub(crate) improving: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
     /// The levers this app's questions are asked with (S035, S097): every one on, as the person's questions
     /// run, unless an eval switches one off to measure what it adds.
     levers: std::sync::Mutex<Levers>,
@@ -988,6 +994,7 @@ impl App {
             parser: std::sync::Arc::new(cc_ingest::InProcess),
             cache,
             answered_on: Default::default(),
+            improving: Default::default(),
             levers: std::sync::Mutex::new(Levers::default()),
             pull_registry: None,
             confirm: None,
@@ -1107,6 +1114,7 @@ impl App {
             parser: self.parser.clone(),
             cache: self.cache.clone(),
             answered_on: Default::default(),
+            improving: self.improving.clone(),
             levers: std::sync::Mutex::new(self.levers()),
             pull_registry: self.pull_registry.clone(),
             confirm: self.confirm.clone(),
@@ -1767,6 +1775,10 @@ pub use cc_egress::tailnet::Library as TailnetLibrary;
 pub use tailnet::TailnetReport;
 mod sources;
 pub use sources::{Source, draw_on_in, draw_on_warning_in, mapped_on, private_warning, sources_of};
+mod improve;
+pub use cc_learning::cost_words as improve_cost_words;
+pub use cc_learning::{Editor, Who as PoolEntrant, shuffled as pool_order};
+pub use improve::{ImproveEnding, ImproveEstimate, Improved, Lane, LaneState};
 mod review;
 pub use cc_learning::{Confidence, Held as HeldLesson, Lesson, Untrusted};
 pub use review::{ProjectLessons, Reviewed, lessons_in, review_lesson};

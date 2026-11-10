@@ -1,8 +1,9 @@
 import { useState } from "react";
-import type { AnswerView, CitationView, Ending, Failure, TurnFrame } from "../bindings";
+import type { AnswerView, CitationView, Ending, Failure, ImprovedView, TurnFrame } from "../bindings";
 import { Answer, type InsertInto } from "./Answer";
 import { FailureNotice } from "./FailureNotice";
 import { HowMade } from "./HowMade";
+import { Improved } from "./Improved";
 import { StepList } from "./StepList";
 
 /** One turn as the thread draws it: the person's question, the step list, the delivery once there is one. */
@@ -20,6 +21,10 @@ export type TurnView = {
   parent?: number | null;
   /** The turns sharing its parent, itself among them: its branches. */
   siblings?: number[];
+  /** The stage its improve pass is at, in the core's words, while one runs (S101). */
+  improving?: string | null;
+  /** What its improve pass came to, with the chosen output to draw beside the answer (S101). */
+  improved?: ImprovedView | null;
 };
 
 export type TurnEvents = {
@@ -35,6 +40,8 @@ export type TurnEvents = {
   onEdit?: (question: string) => void;
   /** Shows the line through another of the turn's branches. */
   onBranch?: (turn: number) => void;
+  /** Stops the turn's improve pass: its own Stop, not the question's (S101). */
+  onStopImproving?: () => void;
 };
 
 export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
@@ -110,6 +117,17 @@ export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
           />
         </>
       ) : null}
+      {turn.improving != null ? (
+        <p role="status" className="improving" aria-label="Improving the harness">
+          Improving the harness with this task. {turn.improving}
+          {events.onStopImproving ? (
+            <button type="button" onClick={events.onStopImproving}>
+              Stop improving
+            </button>
+          ) : null}
+        </p>
+      ) : null}
+      {turn.improved ? <Improved pass={turn.improved} onOpenCitation={events.onOpenCitation} /> : null}
       {turn.ending && turn.ending.ending !== "delivered" ? (
         <p role="status" className={`turn-ending ${turn.ending.ending}`}>
           {turn.ending.words}
@@ -136,6 +154,8 @@ export type ThreadProps = {
   onEdit?: (turn: number, question: string) => void;
   /** Shows the line through another branch of a turn. */
   onBranch?: (turn: number, to: number) => void;
+  /** Stops a turn's improve pass (S101). */
+  onStopImproving?: (turn: number) => void;
 };
 
 /** The chat thread: each turn in order, or the empty state. */
@@ -150,6 +170,7 @@ export function Thread({
   create,
   onEdit,
   onBranch,
+  onStopImproving,
 }: ThreadProps) {
   if (turns.length === 0) return <p className="empty thread-empty">{empty}</p>;
   return (
@@ -166,6 +187,7 @@ export function Thread({
           create={create}
           onEdit={onEdit ? (q) => onEdit(i, q) : undefined}
           onBranch={onBranch ? (to) => onBranch(i, to) : undefined}
+          onStopImproving={onStopImproving ? () => onStopImproving(i) : undefined}
         />
       ))}
     </div>

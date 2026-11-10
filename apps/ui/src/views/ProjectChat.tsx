@@ -1,5 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Channel, commands, events, type CitationView, type Failure, type TurnFrame } from "../bindings";
+import {
+  Channel,
+  commands,
+  events,
+  type CitationView,
+  type Failure,
+  type ImproveEstimateView,
+  type ImproveFrame,
+  type TurnFrame,
+} from "../bindings";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 import { Thread, type TurnView } from "./Thread";
@@ -21,6 +30,10 @@ export type ProjectChatProps = {
  * it, streamed and delivered. Editing an earlier question sends it after that turn's parent, a branch; both
  * lines stay, and a turn with branches moves between them. A project asked before chats were kept reopens
  * its last answer.
+ *
+ * By the composer, "Improve the harness with this task" (S101), with what a pass would cost from the last
+ * answer's meter. Ticked, the question is answered as usual; then the core's improve pass starts on that
+ * answer, with a Stop of its own, and what it chose is drawn beside the answer, never in its place.
  */
 export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitation, insert }: ProjectChatProps) {
   const [turns, setTurns] = useState<TurnView[]>([]);
@@ -28,6 +41,8 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
   const [running, setRunning] = useState(false);
   const [reopenFailure, setReopenFailure] = useState<Failure | null>(null);
   const [added, setAdded] = useState<string[]>([]);
+  const [improve, setImprove] = useState(false);
+  const [estimate, setEstimate] = useState<ImproveEstimateView | null>(null);
   const composer = useRef<HTMLFormElement | null>(null);
 
   // A file dropped from the Finder onto the composer becomes one of the project's documents (S028): the core
@@ -65,6 +80,7 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
           frames: [],
           answer: t.answer ?? null,
           siblings: t.siblings,
+          improved: t.improved ?? null,
         }),
       );
     });
@@ -90,11 +106,48 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
     // The question the window remembers is read once, when the project's chat opens.
   }, [project]);
 
+  // What ticking the box would cost, from the core: read when the chat opens and after each answer.
+  const readEstimate = () =>
+    commands
+      .improveEstimate(project)
+      .then((r) => setEstimate(r.status === "ok" ? r.data : null))
+      .catch(() => setEstimate(null));
+  useEffect(() => {
+    setImprove(false);
+    setEstimate(null);
+    void readEstimate();
+    // Read again for each project.
+  }, [project]);
+
+  const updateRun = (run: string, change: (t: TurnView) => TurnView) =>
+    setTurns((ts) => ts.map((t) => (t.answer?.run === run ? change(t) : t)));
+
+  /** Starts the core's improve pass on the answer of `run`; each stage is drawn under that answer. */
+  const improveOn = (run: string) => {
+    updateRun(run, (t) => ({ ...t, improving: "Starting.", improved: null }));
+    const channel = new Channel<ImproveFrame>();
+    channel.onmessage = (f) => updateRun(run, (t) => ({ ...t, improving: `${f.words}.` }));
+    commands
+      .improve(project, run, channel)
+      .then((r) =>
+        updateRun(run, (t) =>
+          r.status === "ok" ? { ...t, improving: null, improved: r.data } : { ...t, improving: null, failure: r.error },
+        ),
+      )
+      .catch((err: unknown) =>
+        updateRun(run, (t) => ({ ...t, improving: null, failure: notAnswering("The improve pass could not be run", err) })),
+      )
+      .finally(() => void readEstimate());
+  };
+
   const updateLast = (change: (t: TurnView) => TurnView) =>
     setTurns((ts) => ts.map((t, i) => (i === ts.length - 1 ? change(t) : t)));
 
   /** Asks `q` after the turn `after`, the shown line cut to `before` turns first. */
   const send = (q: string, after: number | null, before: TurnView[]) => {
+    // The box is for this question: read now, and unticked for the next.
+    const improving = improve;
+    setImprove(false);
     setRunning(true);
     onAsked(q);
     setTurns([...before, { question: q, frames: [], answer: null, parent: after }]);
@@ -111,13 +164,19 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
           ending: { ending: r.data.ending, words: r.data.words },
         }));
         // Its branches, now that it is one of them; the steps just watched stay.
-        return line(r.data.turn).then((shown) => {
-          if (shown === null || shown.length === 0) return;
-          setTurns((ts) => {
-            const last = ts[ts.length - 1];
-            return shown.map((t) => (t.id === r.data.turn && last ? { ...last, siblings: t.siblings } : t));
+        return line(r.data.turn)
+          .then((shown) => {
+            if (shown === null || shown.length === 0) return;
+            setTurns((ts) => {
+              const last = ts[ts.length - 1];
+              return shown.map((t) => (t.id === r.data.turn && last ? { ...last, siblings: t.siblings } : t));
+            });
+          })
+          .then(() => {
+            // The answer is in the person's hands; the pass starts only now, and only on a delivery.
+            if (improving && r.data.answer) improveOn(r.data.answer.run);
+            else void readEstimate();
           });
-        });
       })
       .catch((err: unknown) => updateLast((t) => ({ ...t, failure: notAnswering("The question could not be asked", err) })))
       .finally(() => setRunning(false));
@@ -137,6 +196,7 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
       .catch((e: unknown) => setReopenFailure(notAnswering("The branch could not be shown", e)));
   };
   const stop = () => void commands.cancelAsk(project);
+  const stopImproving = () => void commands.cancelImprove(project);
   const ignore = () => undefined;
 
   return (
@@ -157,6 +217,7 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
         }
         onEdit={running ? undefined : edit}
         onBranch={running ? undefined : branch}
+        onStopImproving={stopImproving}
       />
       {added.length > 0 ? (
         <ul className="added-documents" role="status" aria-label="Documents added">
@@ -181,6 +242,15 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
         <button type="submit" disabled={running || question.trim() === ""}>
           Ask
         </button>
+        <label className="improve-box" title={estimate?.words}>
+          <input type="checkbox" checked={improve} disabled={running} onChange={(e) => setImprove(e.target.checked)} />
+          Improve the harness with this task
+        </label>
+        {improve && estimate ? (
+          <p role="note" className={estimate.over ? "improve-estimate over" : "improve-estimate"} aria-label="What improving would cost">
+            {estimate.words}
+          </p>
+        ) : null}
       </form>
     </div>
   );
