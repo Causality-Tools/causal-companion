@@ -181,7 +181,7 @@ pub(crate) fn is_own(store: &ProjectStore, file: &Path) -> bool {
 }
 
 /// The changes kept in a project, oldest first: those of `run`, or all of them.
-pub fn changes_in(store: &ProjectStore, run: Option<&str>) -> Result<Vec<KeptChange>> {
+pub fn file_changes_in(store: &ProjectStore, run: Option<&str>) -> Result<Vec<KeptChange>> {
     store.migrate(crate::MIGRATIONS)?;
     let rows = match run {
         Some(run) => store.db().rows(
@@ -334,7 +334,7 @@ pub fn write_as_agent(
 impl App {
     /// The changes the agent's file tools made in a project, oldest first: those of `run`, or all.
     pub fn file_changes(&self, project: &str, run: Option<&str>) -> Result<Vec<KeptChange>> {
-        changes_in(&self.open_project(project)?, run)
+        file_changes_in(&self.open_project(project)?, run)
     }
 
     /// Undoes one change the agent made to a file of a project ([`undo_in`]): restored only while the

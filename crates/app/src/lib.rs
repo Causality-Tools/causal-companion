@@ -1774,7 +1774,7 @@ pub use budget::{BudgetState, budget_state, set_budget};
 mod changes;
 #[cfg(any(test, feature = "test-support"))]
 pub use changes::write_as_agent;
-pub use changes::{KeptChange, Undone, changes_in, undo_in};
+pub use changes::{KeptChange, Undone, file_changes_in, undo_in};
 mod chat;
 pub use chat::ProjectChat;
 mod allowlist;
