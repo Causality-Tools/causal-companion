@@ -56,10 +56,11 @@ function theirSpansIn(
 }
 
 /**
- * The refusal for a command that types, pastes, cuts or deletes where the selection sits in
- * another author's tracked text, or null. It answers `can` and saves the command its work; the
- * store's own check is the rule, and decides every case this one leaves (a selection over several
- * paragraphs, the edge of their text, any other command).
+ * The refusal for a command that types, pastes, cuts, deletes or puts in a break where the
+ * selection sits in another author's tracked text, or null. It answers `can` and saves the
+ * command its work; the store's own check is the rule, and decides every case this one leaves
+ * (a selection over several paragraphs, the edge of their text, any other command, and the keys
+ * that reach the surface without a command: Tab, Enter and the breaks).
  */
 export function theirTrackedTextRefusal(
   command: EditorCommand,
@@ -72,7 +73,8 @@ export function theirTrackedTextRefusal(
     command.type !== 'paste' &&
     command.type !== 'pasteWithoutFormatting' &&
     command.type !== 'deleteText' &&
-    command.type !== 'cut'
+    command.type !== 'cut' &&
+    command.type !== 'insertBreak'
   )
     return null;
   const { anchor, head } = surface.state().selection;

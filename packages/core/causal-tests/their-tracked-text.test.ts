@@ -1,7 +1,8 @@
 // Causal Companion (ADR 0087, S090): another party's tracked text is not editable. A host that names the
-// person's own authors (`contentLockPolicy.ownTrackedAuthors`) has every edit that would change the text of
-// anyone else's tracked insertion or deletion refused, with why and a `theirTrackedText` event, whichever way
-// the edit came; beside their text, and in a document's own text, the person edits as before. Run on the app's
+// person's own authors (`contentLockPolicy.ownTrackedAuthors`) has every edit that would change what is in
+// anyone else's tracked insertion or deletion (its letters, a tab, a break, a picture) refused, with why and a
+// `theirTrackedText` event, whichever way the edit came; beside their text, at either edge of it, and in a
+// document's own text, the person edits as before. Run on the app's
 // spike fixture, `samples/docx/editor-spike/structured-marked.docx`, whose "Requirements" section holds the
 // other side's tracked replacement of a heading. This file is ours.
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
@@ -11,10 +12,12 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, test } from 'node:test';
-import { strFromU8, unzipSync } from 'fflate';
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { createDocxEditor, type DocxEditorInstance } from '../src/editor/docx-editor.ts';
 import type { ContentLockPolicy } from '../src/store/package/ooxml-edit.ts';
 import { THEIR_TRACKED_TEXT_REASON } from '../src/editor/their-tracked-text.ts';
+import { readOoxmlPart } from '../src/store/package/ooxml-tree.ts';
+import { theirTrackedTextKept } from '../src/store/store/their-tracked-text.ts';
 
 // The app's build names its samples (`scripts/editor-build.mjs --check`), and then the file must be there; run
 // from the fork inside the app's repository it is found two folders up; in the fork alone these tests are skipped.
@@ -80,15 +83,45 @@ function caretIn(editor: DocxEditorInstance, words: string) {
   caret(editor, paragraphId, start + 3);
 }
 
-/** Their tracked changes as the saved file holds them: `ins|del`, author, text. */
+/** What a tracked change holds, read from its XML: its letters, a tab as `\t`, a break as `\n` and its type, a picture. */
+function contentOf(inner: string): string {
+  const parts = inner.matchAll(/<w:(?:t|delText)(?:\s[^>]*)?>([^<]*)<|<w:(tab|br|cr|drawing)\b([^>]*)>/g);
+  return [...parts]
+    .map((m) => {
+      if (m[2] === undefined) return m[1];
+      if (m[2] === 'tab') return '\t';
+      if (m[2] === 'drawing') return '[picture]';
+      return /w:type="page"/.test(m[3]!) ? '\n(page)' : '\n';
+    })
+    .join('');
+}
+
+/** Their tracked changes as the saved file holds them: `ins|del`, author, what is in it. */
 async function theirsSaved(editor: DocxEditorInstance): Promise<string[]> {
-  const saved = await editor.save();
-  const xml = strFromU8(unzipSync(new Uint8Array(saved as ArrayBuffer))['word/document.xml']!);
+  const xml = await savedXml(editor);
   return [...xml.matchAll(/<w:(ins|del) [^>]*w:author="([^"]*)"[^>]*>(.*?)<\/w:\1>/g)].map(
-    (m) => `${m[1]}|${m[2]}|${[...m[3]!.matchAll(/<w:(?:t|delText)[^>]*>([^<]*)</g)].map((t) => t[1]).join('')}`
+    (m) => `${m[1]}|${m[2]}|${contentOf(m[3]!)}`
   );
 }
+async function savedXml(editor: DocxEditorInstance): Promise<string> {
+  const saved = await editor.save();
+  return strFromU8(unzipSync(new Uint8Array(saved as ArrayBuffer))['word/document.xml']!);
+}
 const AS_SENT = [`del|${THEIRS}|${DELETED}`, `ins|${THEIRS}|${INSERTED}`];
+
+// The marked document with a tab and a line break of theirs inside their insertion.
+const WITH_ATOMS = `ins|${THEIRS}|This paragraph is \treplaced by the other side,\n as a tracked change.`;
+function markedWithAtoms(): Uint8Array {
+  const files = unzipSync(new Uint8Array(readFileSync(MARKED)));
+  const xml = strFromU8(files['word/document.xml']!);
+  const t = '<w:t xml:space="preserve">';
+  const changed = xml.replace(
+    `${t}${INSERTED}</w:t>`,
+    `${t}This paragraph is </w:t><w:tab/>${t}replaced by the other side,</w:t><w:br/>${t} as a tracked change.</w:t>`
+  );
+  assert.notEqual(changed, xml, 'their insertion is where the fixture has it');
+  return zipSync({ ...files, 'word/document.xml': strToU8(changed) });
+}
 
 const refused = (r: { ok: boolean; code?: string; reason?: string }, what: string) => {
   assert.equal(r.ok, false, `${what} is refused`);
@@ -118,14 +151,21 @@ describe("another party's tracked text, in the spike's marked document", { skip 
       refused(editor.exec({ type: 'insertText', text: 'typed over' }), 'typing over a selection');
       assert.equal(said(), 6, 'one event for each refused edit');
 
+      // A break is no letter, and is theirs to put in all the same.
+      caretIn(editor, 'replaced by the other side');
+      refused(editor.can({ type: 'insertBreak', kind: 'line' }), 'can break the line');
+      refused(editor.exec({ type: 'insertBreak', kind: 'line' }), 'a line break');
+      refused(editor.exec({ type: 'insertBreak', kind: 'page' }), 'a page break');
+      assert.equal(said(), 8);
+
       assert.equal(text(), before, 'nothing was written');
       assert.equal(editor.snapshot().canUndo, false, 'and nothing to undo');
       assert.deepEqual(await theirsSaved(editor), AS_SENT, 'the saved file holds their changes as they sent them');
     });
   });
 
-  test('the keyboard is refused as a command is: a key, Backspace, Delete, Enter', () => {
-    withMarked(OURS, ({ editor, said, text }) => {
+  test('the keyboard is refused as a command is: a key, Backspace, Delete, Enter, Tab, a line break, a page break', async () => {
+    await withMarked(OURS, async ({ editor, said, text }) => {
       const before = text();
       const surface = editor.surface!;
       const keys: [string, () => void][] = [
@@ -134,6 +174,10 @@ describe("another party's tracked text, in the spike's marked document", { skip 
         ['Delete', () => surface.deleteForward()],
         ['Enter', () => surface.splitParagraph()],
         ['a word deleted', () => surface.deleteWordBackward()],
+        // What surface-input.ts calls for Tab, Shift+Enter and Ctrl or Cmd+Enter: none of them adds a letter.
+        ['Tab', () => surface.insertTab()],
+        ['a line break', () => surface.insertLineBreak()],
+        ['a page break', () => surface.insertPageBreak()],
       ];
       keys.forEach(([what, press], i) => {
         caretIn(editor, 'replaced by the other side');
@@ -142,6 +186,72 @@ describe("another party's tracked text, in the spike's marked document", { skip 
         assert.equal(said(), i + 1, `${what} is said`);
         assert.equal(editor.snapshot().lastRejection, THEIR_TRACKED_TEXT_REASON, `${what} says why`);
       });
+      assert.equal(editor.snapshot().canUndo, false, 'nothing to undo');
+      assert.deepEqual(await theirsSaved(editor), AS_SENT, 'the saved file holds their changes as they sent them');
+    });
+  });
+
+  test('a tab and a break of theirs are kept as their letters are, and are formatted with them', async () => {
+    await withMarked(
+      OURS,
+      async ({ editor, said, text }) => {
+        const sent = [AS_SENT[0], WITH_ATOMS];
+        assert.deepEqual(await theirsSaved(editor), sent, 'the tab and the break are in their insertion');
+        const before = text();
+        const surface = editor.surface!;
+        const after = select(editor, 'replaced by the other side,');
+
+        caret(editor, after.paragraphId, after.start);
+        surface.deleteBackward();
+        assert.equal(said(), 1, 'Backspace over their tab is refused');
+        caret(editor, after.paragraphId, after.end);
+        surface.deleteForward();
+        assert.equal(said(), 2, 'Delete over their break is refused');
+        // The tab and the break alone, selected: nothing of theirs is a letter here.
+        const tab = { anchor: { paragraphId: after.paragraphId, offset: after.start - 1 }, head: { paragraphId: after.paragraphId, offset: after.start } };
+        assert.equal(editor.exec({ type: 'setSelection', range: tab }).ok, true);
+        refused(editor.exec({ type: 'deleteText' }), 'deleting their tab');
+        refused(editor.exec({ type: 'insertText', text: ' ' }), 'typing over their tab');
+        assert.equal(said(), 4);
+        assert.equal(text(), before, 'nothing was written');
+        assert.equal(editor.snapshot().canUndo, false, 'and nothing to undo');
+        assert.deepEqual(await theirsSaved(editor), sent);
+
+        // Bold over all of it: their runs are split and marked, what they hold is the same.
+        const whole = select(editor, 'This paragraph is');
+        const range = { anchor: { paragraphId: whole.paragraphId, offset: whole.start }, head: { paragraphId: whole.paragraphId, offset: after.end + 1 } };
+        assert.equal(editor.exec({ type: 'setSelection', range }).ok, true);
+        assert.deepEqual(editor.exec({ type: 'toggleMark', mark: 'bold' }), { ok: true, changed: true });
+        assert.equal(said(), 4, 'formatting is not refused');
+        assert.deepEqual(await theirsSaved(editor), sent, 'and their insertion holds what it held');
+      },
+      markedWithAtoms()
+    );
+  });
+
+  test('at either edge of their insertion the person writes text of their own', async () => {
+    await withMarked(OURS, async ({ editor, said, text }) => {
+      const theirs = select(editor, INSERTED);
+      const edits: [string, number, () => unknown][] = [
+        ['typing after it', theirs.end, () => editor.exec({ type: 'insertText', text: ' Mine.' })],
+        ['a tab after it', theirs.end, () => editor.surface!.insertTab()],
+        ['typing before it', theirs.start, () => editor.exec({ type: 'insertText', text: 'Mine: ' })],
+      ];
+      for (const [what, offset, edit] of edits) {
+        const before = text();
+        caret(editor, theirs.paragraphId, offset);
+        assert.equal(editor.can({ type: 'insertText', text: 'x' }).ok, true, `${what}: can`);
+        edit();
+        assert.notEqual(text(), before, `${what} is written`);
+        assert.deepEqual(await theirsSaved(editor), AS_SENT, `${what} is not in their change`);
+      }
+      assert.equal(said(), 0, 'nothing was refused');
+      const xml = await savedXml(editor);
+      assert.ok(
+        xml.includes('<w:r><w:t xml:space="preserve">Mine: </w:t></w:r><w:ins ') &&
+          xml.includes('</w:ins><w:r><w:tab/><w:t xml:space="preserve"> Mine.</w:t></w:r>'),
+        "before and after their insertion, in runs of the person's own"
+      );
     });
   });
 
@@ -185,10 +295,12 @@ describe("another party's tracked text, in the spike's marked document", { skip 
       assert.ok(text().includes(`Mine: ${DELETED}${INSERTED}`), 'beside their change, not in it');
       // Formatting their words changes no text of theirs.
       select(editor, 'replaced by the other side');
-      assert.equal(editor.exec({ type: 'toggleMark', mark: 'bold' }).ok, true, 'bold over their words');
+      assert.deepEqual(editor.exec({ type: 'toggleMark', mark: 'bold' }), { ok: true, changed: true }, 'bold over their words');
 
       assert.equal(said(), 0, 'nothing was refused');
       assert.deepEqual(await theirsSaved(editor), AS_SENT, 'their changes are saved as they sent them');
+      const bold = /<w:ins [^>]*>.*?<w:r><w:rPr><w:b\/>(?:<w:bCs\/>)?<\/w:rPr><w:t[^>]*>replaced by the other side<\/w:t><\/w:r>.*?<\/w:ins>/;
+      assert.match(await savedXml(editor), bold, 'and their words are bold in the saved file, inside their insertion');
       while (editor.snapshot().canUndo) assert.equal(editor.exec({ type: 'undo' }).ok, true);
       assert.equal(text(), before, 'every edit undone');
     });
@@ -218,5 +330,44 @@ describe("another party's tracked text, in the spike's marked document", { skip 
       refused(editor.exec({ type: 'insertText', text: 'x' }), 'typing');
       assert.equal(said(), 1);
     });
+  });
+});
+
+// The store's rule itself, on parts read from XML: what counts as theirs and what does not.
+describe("what another party's tracked change holds", () => {
+  const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  const part = (inner: string) => {
+    const xml = `<w:document xmlns:w="${W}"><w:body><w:p><w:r><w:t>Mine </w:t></w:r><w:ins w:id="1" w:author="Them">${inner}</w:ins><w:r><w:t> mine</w:t></w:r></w:p></w:body></w:document>`;
+    const read = readOoxmlPart(xml, { name: 'word/document.xml', contentType: 'application/xml' });
+    assert.equal(read.ok, true, inner);
+    if (!read.ok) throw new Error(read.reason);
+    return read.part;
+  };
+  const kept = (before: string, after: string) => theirTrackedTextKept(part(before), part(after), ['You']);
+  const PICTURE = '<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"/></w:drawing></w:r>';
+
+  test('a tab, a break, a picture or a note mark added to it or taken from it changes it', () => {
+    const atoms = ['<w:r><w:tab/></w:r>', '<w:r><w:br/></w:r>', '<w:r><w:br w:type="page"/></w:r>', '<w:r><w:cr/></w:r>', PICTURE, '<w:r><w:footnoteReference w:id="2"/></w:r>', '<w:r><w:sym w:font="Symbol" w:char="F0B7"/></w:r>'];
+    for (const atom of atoms) {
+      const plain = '<w:r><w:t>their words</w:t></w:r>';
+      assert.equal(kept(plain, plain + atom), false, `added: ${atom}`);
+      assert.equal(kept(plain + atom, plain), false, `taken: ${atom}`);
+      assert.equal(kept(plain + atom, atom + plain), false, `moved: ${atom}`);
+      assert.equal(kept(plain + atom, plain + atom), true, `as it was: ${atom}`);
+    }
+    assert.equal(kept('<w:r><w:br/></w:r>', '<w:r><w:br w:type="page"/></w:r>'), false, 'a line break made a page break');
+  });
+
+  test('formatting, a split run, a comment and a bookmark on it leave it as it was', () => {
+    const before = '<w:r><w:t>their </w:t><w:tab/><w:t>words</w:t></w:r>';
+    const same = [
+      '<w:r><w:rPr><w:b/></w:rPr><w:t>their </w:t><w:tab/><w:t>words</w:t></w:r>',
+      '<w:r><w:t>the</w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>ir </w:t><w:tab/></w:r><w:r><w:t>words</w:t></w:r>',
+      '<w:commentRangeStart w:id="7"/><w:r><w:t>their </w:t><w:tab/><w:t>words</w:t></w:r><w:commentRangeEnd w:id="7"/><w:r><w:commentReference w:id="7"/></w:r>',
+      '<w:bookmarkStart w:id="8" w:name="here"/><w:r><w:t>their </w:t><w:tab/><w:t>words</w:t></w:r><w:bookmarkEnd w:id="8"/>',
+    ];
+    for (const after of same) assert.equal(kept(before, after), true, after);
+    assert.equal(kept(before, '<w:r><w:t>their words</w:t></w:r>'), false, 'the tab gone');
+    assert.equal(kept(before, '<w:r><w:t>their </w:t><w:tab/><w:t>word</w:t></w:r>'), false, 'a letter gone');
   });
 });
