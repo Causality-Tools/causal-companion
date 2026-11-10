@@ -1,7 +1,7 @@
 //! The egress gateway: egress modes, the SSRF guard, the outbound log and the proxy for sandboxed code.
 //! The only crate that opens a socket.
 //!
-//! Every call goes through [`Gateway::send`] or [`Gateway::stream`], which in order:
+//! Every call goes through [`Gateway::send`], [`Gateway::stream`] or [`Gateway::stream_one`], which in order:
 //! 1. reads the address and finds its exact `host:port`;
 //! 2. checks the egress mode allows a call of that [`Purpose`] there ([`guard::admit`]);
 //! 3. for anything but a configured model host, or a configured search host reached to search,
@@ -10,7 +10,9 @@
 //! 4. writes the decision to the [`OutboundLog`], refusing the call if it cannot;
 //! 5. makes the call. A redirect (GET and HEAD only) goes back through steps 1 to 4, and once it leaves
 //!    the scheme, host and port the call was sent to it carries no credential header: a host's API key
-//!    or a search engine's goes only where the caller sent it.
+//!    or a search engine's goes only where the caller sent it. [`Gateway::stream_one`] makes one hop and
+//!    hands a redirect back, for a caller that judges each hop itself before following it (a page read
+//!    asks the next host's `robots.txt` first).
 //!
 //! A model host whose name this computer's own lookup does not find is reached through the app's own
 //! tailnet connection ([`tailnet`], S130), when the app has joined one: the same five steps, the log
@@ -60,6 +62,10 @@ pub const READ_TIMEOUT: Duration = Duration::from_secs(600);
 /// SGLang's and vLLM's server (uvicorn) closes one, so no call goes out on a connection the host
 /// is closing just then (S172).
 pub const POOL_IDLE: Duration = Duration::from_secs(3);
+
+/// The name the app's client gives itself, with its version, in every call's `User-Agent`: generic, with
+/// nothing of the person or their computer. A `robots.txt` group that names it is the app's own.
+pub const PRODUCT: &str = "causal-companion";
 
 /// What may leave this computer. Ordered from narrowest to widest, so the narrower of two
 /// settings (app, project, chat, task) is the smaller: `a.min(b)`.
@@ -253,6 +259,10 @@ pub(crate) struct Settings {
     /// The model hosts the person has agreed may be sent Private material over plain HTTP through the
     /// app's own tailnet connection (S132), each by exact host and port.
     pub(crate) private_through_tailnet: Vec<HostPort>,
+    /// Test support only: stand-in hosts on this machine that a test reads as public ones
+    /// ([`testing`]). The field does not exist in the app as it is built.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) stand_ins: Vec<HostPort>,
 }
 
 /// One outbound call. Its `Debug` hides the value of a header that carries a credential: `Authorization`
@@ -676,7 +686,7 @@ impl Gateway {
 
     /// Makes a call and reads the whole response, within [`Purpose::timeout`] and the body limit.
     pub async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, EgressError> {
-        let (host, mut answer) = self.execute(&req, false).await?;
+        let (host, mut answer) = self.execute(&req, false, true).await?;
         let limit = self.inner.body_limit.load(Ordering::Relaxed);
         let too_large = || EgressError::TooLarge {
             host: host.to_string(),
@@ -702,7 +712,22 @@ impl Gateway {
 
     /// Makes a call and streams the response body.
     pub async fn stream(&self, req: OutboundRequest) -> Result<StreamingResponse, EgressError> {
-        let (_, answer) = self.execute(&req, true).await?;
+        self.streamed(req, true).await
+    }
+
+    /// Makes one hop of a call and streams what it answered: a redirect comes back as it is, with its
+    /// `Location` among the headers, and is not followed. For a caller that must judge each hop itself
+    /// before it goes there; the hop it then makes is a call of its own, admitted and logged like any.
+    pub async fn stream_one(&self, req: OutboundRequest) -> Result<StreamingResponse, EgressError> {
+        self.streamed(req, false).await
+    }
+
+    async fn streamed(
+        &self,
+        req: OutboundRequest,
+        follow: bool,
+    ) -> Result<StreamingResponse, EgressError> {
+        let (_, answer) = self.execute(&req, true, follow).await?;
         Ok(StreamingResponse {
             status: answer.status,
             headers: answer.headers,
@@ -710,11 +735,13 @@ impl Gateway {
         })
     }
 
-    /// The decision, the log entry and the call, following redirects through the guard again.
+    /// The decision, the log entry and the call, following redirects through the guard again; with
+    /// `follow` off, the first hop's answer is the call's, a redirect included.
     async fn execute(
         &self,
         req: &OutboundRequest,
         streaming: bool,
+        follow: bool,
     ) -> Result<(HostPort, Answer), EgressError> {
         let mut url = parse_url(&req.url)?;
         // A credential header goes to the scheme, host and port the call was sent to and no other: once
@@ -737,7 +764,8 @@ impl Gateway {
                         .await?
                 }
             };
-            let follows = (300..400).contains(&resp.status)
+            let follows = follow
+                && (300..400).contains(&resp.status)
                 && matches!(req.method, Method::Get | Method::Head);
             let location = resp.header("location").map(str::to_string);
             match location {
@@ -788,17 +816,18 @@ impl Gateway {
         url: &url::Url,
         target: &HostPort,
     ) -> Result<Route, EgressError> {
-        let Settings {
-            cfg,
-            search_hosts,
-            private_through_tailnet,
-        } = self.settings();
-        let decided = match guard::admit_among(&cfg, &search_hosts, req.purpose, target) {
-            Ok(Admission::NeedsPublic) => guard::check_public(target)
-                .await
-                .map(|_| Admission::NeedsPublic),
-            other => other,
-        };
+        let settings = self.settings();
+        let decided =
+            match guard::admit_among(&settings.cfg, &settings.search_hosts, req.purpose, target) {
+                // A test's stand-in for a public host is taken as one; the app as built has none.
+                Ok(Admission::NeedsPublic) if stands_in(&settings, target) => {
+                    Ok(Admission::NeedsPublic)
+                }
+                Ok(Admission::NeedsPublic) => guard::check_public(target)
+                    .await
+                    .map(|_| Admission::NeedsPublic),
+                other => other,
+            };
         let route = match &decided {
             Ok(Admission::ModelHost) => self.route(target).await,
             _ => Route::Direct,
@@ -811,7 +840,7 @@ impl Gateway {
                 if req.private
                     && url.scheme() == "http"
                     && matches!(route, Route::Tailnet(_))
-                    && !private_through_tailnet.contains(target) =>
+                    && !settings.private_through_tailnet.contains(target) =>
             {
                 Err(EgressError::PrivateThroughPreview {
                     host: target.to_string(),
@@ -1087,6 +1116,17 @@ fn header_value(name: &str, value: &str) -> Result<reqwest::header::HeaderValue,
         })?;
     value.set_sensitive(is_secret_header(name));
     Ok(value)
+}
+
+/// Whether `target` is a test's stand-in for a public host: never, in the app as it is built.
+#[cfg(any(test, feature = "test-support"))]
+fn stands_in(settings: &Settings, target: &HostPort) -> bool {
+    settings.stand_ins.contains(target)
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn stands_in(_: &Settings, _: &HostPort) -> bool {
+    false
 }
 
 impl EgressError {

@@ -14,12 +14,13 @@ mod schema;
 mod web;
 
 pub use read::{
-    Meaning, READ_TOOLS, dispatch, dispatch_across, dispatch_ordered, dispatch_with, name_asked,
-    ordered, read_tool_set, read_tools,
+    Meaning, READ_TOOLS, dispatch, dispatch_across, dispatch_ordered, dispatch_with,
+    document_shown, name_asked, ordered, read_tool_set, read_tools,
 };
 
 pub use web::{
-    QUERY_MAX, SEARCH_ENGINES, WEB_SEARCH, search_query, web_search_tool, web_tools, with_web_tools,
+    ADDRESS_MAX, QUERY_MAX, READ_PAGE, SEARCH_ENGINES, WEB_SEARCH, page_address, page_asked,
+    read_page_tool, search_query, web_search_tool, web_tools, with_tools, with_web_tools,
 };
 
 use cc_catalogue::{Catalogued, Entry};
@@ -516,10 +517,10 @@ mod tests {
         assert_eq!(spec.name, WEB_SEARCH);
         assert_eq!(spec.class, ApprovalClass::B);
         assert!(spec.outward);
-        assert_eq!(web_tools(), vec![spec.clone()]);
+        assert_eq!(web_tools(), vec![spec.clone(), read_page_tool()]);
 
         let set = with_web_tools(&read_tool_set());
-        assert_eq!(set.specs().len(), 9);
+        assert_eq!(set.specs().len(), 10);
         assert_eq!(set.specs()[8], spec, "after the read tools");
         assert!(
             set.check(&call(
@@ -585,6 +586,88 @@ mod tests {
             .host(),
             SEARCH_ENGINES,
             "never the host a call names"
+        );
+    }
+
+    /// S080: `read_page` is a class (b) outward tool whose arguments are the page's address and which
+    /// page of its text; it reaches the host its address names, and that address is who receives it.
+    #[test]
+    fn read_page_is_class_b_outward_and_takes_an_address_and_a_page() {
+        let spec = read_page_tool();
+        assert_eq!(spec.name, READ_PAGE);
+        assert_eq!(spec.class, ApprovalClass::B);
+        assert!(spec.outward);
+        let set = with_tools(&read_tool_set(), vec![spec.clone()]);
+        assert_eq!(set.specs().len(), 9);
+        assert_eq!(set.specs()[8], spec, "after the read tools");
+        assert!(set.get(WEB_SEARCH).is_none(), "offered without the search");
+        let address = "https://ports.example.org/lighting?part=2";
+        assert!(
+            set.check(&call(READ_PAGE, json!({"url": address, "page": 2})))
+                .is_ok()
+        );
+        let correction = |args: Value| {
+            set.check(&call(READ_PAGE, args))
+                .expect_err("refused")
+                .correction()
+        };
+        assert_eq!(correction(json!({})), "read_page: url is missing.");
+        assert_eq!(
+            correction(json!({"url": "x".repeat(ADDRESS_MAX + 1)})),
+            "read_page: url must be at most 2000 characters."
+        );
+        assert_eq!(
+            correction(json!({"url": address, "page": 0})),
+            "read_page: page must be at least 1."
+        );
+        assert_eq!(
+            correction(json!({"url": address, "query": "lighting"})),
+            "read_page: query is not an argument."
+        );
+        assert_eq!(
+            page_address(&call(READ_PAGE, json!({"url": format!("  {address}\n")}))).ok(),
+            Some(address)
+        );
+        assert_eq!(
+            page_address(&call(READ_PAGE, json!({"url": " \t "})))
+                .expect_err("refused")
+                .correction(),
+            "read_page: url must not be empty."
+        );
+        assert_eq!(page_asked(&call(READ_PAGE, json!({"url": address}))), 1);
+        assert_eq!(
+            page_asked(&call(READ_PAGE, json!({"url": address, "page": 3}))),
+            3
+        );
+
+        // It asks as class (b) from a Public turn, as class (c) from a Confidential one, and is not
+        // offered to a Private one (S068).
+        let class_at = |level| {
+            offers_at(&set, level)
+                .offers
+                .iter()
+                .find(|o| o.name == READ_PAGE)
+                .map(|o| o.class)
+        };
+        assert_eq!(class_at(TurnLevel::Public), Some(ToolClass::B));
+        assert_eq!(class_at(TurnLevel::Confidential), Some(ToolClass::C));
+        assert_eq!(class_at(TurnLevel::Private), None);
+        assert_eq!(
+            offers_at(&with_web_tools(&read_tool_set()), TurnLevel::Private).blocked_words(),
+            Some(
+                "Nothing left this computer: web_search, read_page were not offered, because this \
+                 question reads Private material."
+                    .to_string()
+            )
+        );
+
+        // The host an unattended run's allowlist binds it to, and who the dialog names as receiving it.
+        let read = call(READ_PAGE, json!({"url": address}));
+        assert_eq!(read.host(), "ports.example.org");
+        assert_eq!(read.receiver(), address);
+        assert_eq!(
+            call(READ_PAGE, json!({"url": "http://Ports.Example.org:8080/a"})).host(),
+            "ports.example.org:8080"
         );
     }
 

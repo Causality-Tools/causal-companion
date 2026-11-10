@@ -162,8 +162,33 @@ fn count(n: usize, what: &str) -> String {
 pub(crate) fn source_body(row: &SourceRow) -> String {
     let d = &row.document;
     let mut out = format!("# {}\n\n", d.path);
+    // A page read from the web leads with where it came from (S080).
+    if let Some(from) = &d.fetched {
+        out.push_str(
+            "- Read during research: a page read from the web and kept in the project, not a file of \
+             its folders. It is Public, and its words are the web's.\n",
+        );
+        out.push_str(&format!("- Address: {}\n", d.path));
+        if !from.host.is_empty() {
+            out.push_str(&format!("- Host: {}\n", from.host));
+        }
+        if !from.at_words.is_empty() {
+            out.push_str(&format!("- Fetched: {}.\n", from.at_words));
+        }
+        match &from.query {
+            Some(q) => out.push_str(&format!("- Found by the search: \"{q}\".\n")),
+            None => out.push_str("- Found by: no search; its address was given.\n"),
+        }
+        for other in &from.also_at {
+            out.push_str(&format!(
+                "- Also read, with the same content, at: {other}\n"
+            ));
+        }
+    }
     let kind = if d.kind.is_empty() {
         "a file with no extension".to_string()
+    } else if d.fetched.is_some() && d.kind.contains('/') {
+        format!("a file of type {}", d.kind)
     } else {
         format!("a .{} file", d.kind)
     };
@@ -223,6 +248,13 @@ pub(crate) fn source_body(row: &SourceRow) -> String {
         }
     }
     out.push_str("\n## Taken into the map\n\n");
+    if d.fetched.is_some() {
+        // The map extracts the folders' files; a page read is cited from its text alone.
+        out.push_str(
+            "Nothing: a page read during research is cited, not extracted into the map.\n",
+        );
+        return out;
+    }
     match &row.extracted {
         Some(x) if !x.nodes.is_empty() || !x.links.is_empty() => {
             listed(&mut out, "node", &x.nodes);
@@ -261,31 +293,37 @@ pub(crate) fn extraction_body(row: &ExtractionRow) -> String {
 }
 
 impl Codex<'_> {
+    /// Writes one document's source page and gives its path; every other source page is left as it
+    /// is. For a document kept between maps, such as a page read from the web (S080).
+    pub fn write_source(&self, run: &str, row: &SourceRow) -> Result<String> {
+        let d = &row.document;
+        let path = source_path(&d.id);
+        self.write(
+            Writer::Sources,
+            &Page {
+                path: path.clone(),
+                title: d.path.clone(),
+                description: format!(
+                    "What {} is, whether it was read, and what the map took from it.",
+                    d.path
+                ),
+                body_md: source_body(row),
+                written_by_run: run.to_string(),
+                as_of: String::new(),
+                basis: Basis::Document(d.id.clone()),
+                written_at: String::new(),
+                stale: None,
+            },
+        )?;
+        Ok(path)
+    }
+
     /// Writes a source page for every row, including documents that were not read, and deletes the
     /// source pages of documents no longer listed. Returns how many pages it wrote.
     pub fn write_sources(&self, run: &str, rows: &[SourceRow]) -> Result<usize> {
         let mut keep = Vec::new();
         for row in rows {
-            let d = &row.document;
-            let path = source_path(&d.id);
-            self.write(
-                Writer::Sources,
-                &Page {
-                    path: path.clone(),
-                    title: d.path.clone(),
-                    description: format!(
-                        "What {} is, whether it was read, and what the map took from it.",
-                        d.path
-                    ),
-                    body_md: source_body(row),
-                    written_by_run: run.to_string(),
-                    as_of: String::new(),
-                    basis: Basis::Document(d.id.clone()),
-                    written_at: String::new(),
-                    stale: None,
-                },
-            )?;
-            keep.push(path);
+            keep.push(self.write_source(run, row)?);
         }
         self.clear(Writer::Sources, &keep)?;
         Ok(keep.len())

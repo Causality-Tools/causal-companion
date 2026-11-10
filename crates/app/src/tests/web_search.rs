@@ -95,6 +95,7 @@ fn performer(app: &App, project: &cc_store::ProjectEntry) -> crate::work::AppPer
         system_one: None,
         routed: Mutex::new(None),
         web,
+        pages: None,
         approvals: app.approvals(),
         asking: [WEB_SEARCH.to_string()].into_iter().collect(),
         embedding: app.embedding(),
@@ -826,7 +827,7 @@ async fn without_web_search_on_or_from_a_private_project_the_search_is_not_offer
     assert!(ran.searches.is_empty());
     assert!(
         ran.caveats.iter().any(|c| c
-            == "Nothing left this computer: web_search was not offered, because this question reads Private material."),
+            == "Nothing left this computer: web_search, read_page were not offered, because this question reads Private material."),
         "{:?}",
         ran.caveats
     );
@@ -861,7 +862,7 @@ async fn a_private_question_looks_up_no_engine_and_is_not_told_to_add_one() {
     );
     assert!(
         ran.caveats.iter().any(|c| c
-            == "Nothing left this computer: web_search was not offered, because this question reads Private material."),
+            == "Nothing left this computer: web_search, read_page were not offered, because this question reads Private material."),
         "{:?}",
         ran.caveats
     );

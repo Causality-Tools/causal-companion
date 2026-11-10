@@ -225,6 +225,33 @@ pub fn dispatch(
     dispatch_with(store, book, call, None)
 }
 
+/// A document of the project as `read_document` shows it, for a tool that kept the document itself
+/// (`read_page`, S080): `page` of its text, 20 lines a page, each sentence after its quote handle, which
+/// an answer can cite. The footer names `read_document` for the next page: once kept, a page read from
+/// the web is read like any document, with no call and nothing to ask.
+pub fn document_shown(
+    store: &ProjectStore,
+    book: &HandleBook,
+    doc: &Document,
+    page: usize,
+) -> Result<ToolOutput, ToolError> {
+    let call = ToolCall {
+        id: cc_core::EffectId(0),
+        name: "read_document".into(),
+        args: json!({ "path": doc.path, "page": page.max(1) }),
+    };
+    Cx {
+        store,
+        drawn: &[],
+        scope: None,
+        book,
+        call: &call,
+        meaning: None,
+        order: None,
+    }
+    .document_pages(doc)
+}
+
 /// A query's vector by meaning, with the model that made it, or none when meaning search is not
 /// ready (no model, or the chunks not embedded by it).
 pub type Meaning<'a> = &'a dyn Fn(&str) -> Option<(String, Vec<f32>)>;
@@ -1233,7 +1260,11 @@ impl<'a> Cx<'a> {
                 )),
             );
         };
-        let doc = &doc;
+        self.document_pages(&doc)
+    }
+
+    /// A document's text, the page asked for: each sentence after its quote handle.
+    fn document_pages(&self, doc: &Document) -> Out {
         let parsed =
             cc_ingest::parsed_across(self.store, self.drawn, &doc.id).map_err(|e| self.fail(&e))?;
         let Some(parsed) = parsed else {

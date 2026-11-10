@@ -393,7 +393,7 @@ pub struct Asked {
     pub spent: Meter,
 }
 
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -804,7 +804,9 @@ impl App {
         // document; what finished is kept.
         let progress = Mutex::new(progress);
         let mut pending = std::collections::VecDeque::new();
-        for doc in cc_ingest::documents(&store)? {
+        // The folders' documents: a page read from the web is cited, never extracted or summarised
+        // by the map (S080).
+        for doc in cc_ingest::folder_documents(&store)? {
             if cc_ingest::parsed(&store, &doc.id)?.is_some() {
                 pending.push_back(doc);
             }
@@ -861,7 +863,7 @@ impl App {
         let left_by_extraction = !queue.lock().unwrap_or_else(|p| p.into_inner()).is_empty();
         if !stop() && !left_by_extraction {
             let mut again = std::collections::VecDeque::new();
-            for doc in cc_ingest::documents(&store)? {
+            for doc in cc_ingest::folder_documents(&store)? {
                 if cc_ingest::parsed(&store, &doc.id)?.is_some() {
                     again.push_back(doc);
                 }
@@ -1276,16 +1278,27 @@ impl App {
             true => (None, None),
             false => self.web_search_for(question)?,
         };
-        let held_back = private && self.gateway().config().mode == cc_egress::Mode::WebOn;
-        let tools = match web.is_some() || held_back {
-            true => cc_tools::with_web_tools(&cc_tools::read_tool_set()),
-            false => cc_tools::read_tool_set(),
+        // A page is read from the web under the same mode, and needs no engine (S080); a Private turn
+        // is not offered that either.
+        let pages = match private {
+            true => None,
+            false => self.page_reading(&project.id),
         };
+        let held_back = private && self.gateway().config().mode == cc_egress::Mode::WebOn;
+        let mut research = Vec::new();
+        if web.is_some() || held_back {
+            research.push(cc_tools::web_search_tool());
+        }
+        if pages.is_some() || held_back {
+            research.push(cc_tools::read_page_tool());
+        }
+        let tools = cc_tools::with_tools(&cc_tools::read_tool_set(), research);
         let offered = cc_tools::offers_at(&tools, level);
         let blocked = offered.blocked_words();
         input.tools = offered.offers;
-        // The run holds a search only when it was offered one.
+        // The run holds a search, or a page read, only when it was offered one.
         let web = web.filter(|_| input.tools.iter().any(|t| t.name == cc_tools::WEB_SEARCH));
+        let pages = pages.filter(|_| input.tools.iter().any(|t| t.name == cc_tools::READ_PAGE));
         // A test's tool offered at another class (S069); none in the person's runs.
         for offer in &mut input.tools {
             if let Some(class) = self.offered_as.get(&offer.name) {
@@ -1385,6 +1398,7 @@ impl App {
             }),
             routed: Mutex::new(None),
             web,
+            pages,
             approvals: self.approvals(),
             asking: input
                 .tools
@@ -1419,6 +1433,11 @@ impl App {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
+        // A page the run read and kept is searched by meaning too once its passages are embedded, as a
+        // file dropped into the chat is (S080); with no meaning model here there is nothing to do.
+        if performer.pages.as_ref().is_some_and(|p| p.kept_any()) {
+            let _ = self.embed_project(project, |_, _| {}, &|| false);
+        }
         let store = performer
             .store
             .into_inner()
@@ -2295,7 +2314,7 @@ pub(crate) fn whole_state(question: &str, path: &str, sentences: &[&str]) -> Str
 pub(crate) fn not_yet_mapped(store: &ProjectStore) -> Result<Option<String>> {
     let estimate =
         cc_extract::estimate(store, &crate::modules::ontology_of(store)?).map_err(extract_error)?;
-    let parsed: Vec<String> = cc_ingest::documents(store)?
+    let parsed: Vec<String> = cc_ingest::folder_documents(store)?
         .into_iter()
         .filter_map(|d| match cc_ingest::parsed(store, &d.id) {
             Ok(Some(_)) => Some(Ok(d.id)),
@@ -2739,9 +2758,10 @@ pub(crate) fn resolve(
     let paths: BTreeMap<String, String> = cc_ingest::documents_across(store, drawn)?
         .into_iter()
         .map(|d| {
+            // A page read from the web is in no folder: it is named by its address alone (S080).
             let path = match cc_ingest::unqualify(&d.id).0 {
-                None => crate::folders::shown_path(&own, &d.path),
-                Some(_) => d.path,
+                None if d.fetched.is_none() => crate::folders::shown_path(&own, &d.path),
+                _ => d.path,
             };
             (d.id, path)
         })
@@ -2893,7 +2913,8 @@ pub(crate) fn save_last_answer(store: &ProjectStore, report: &AnswerReport) -> R
 }
 
 /// Performs a run's effects: model calls through the routed models, read tools over the project's
-/// store, a web search through the gateway on the person's engines (S079), and step records into the
+/// store, a web search through the gateway on the person's engines (S079), a web page read through it
+/// and kept in the project (S080), and step records into the
 /// project's file, each also kept in its work graph (S029). A class (c)
 /// call is asked in the shell's native dialog when it gave one (S067); any other tool that needs an
 /// approval stops the run, its ask kept as nobody there to answer.
@@ -2910,6 +2931,8 @@ pub(crate) struct AppPerformer {
     pub(crate) routed: Mutex<Option<Decision>>,
     /// What the run searches the web with, when `web_search` was offered to it (S079).
     pub(crate) web: Option<crate::search::WebSearch>,
+    /// What the run reads web pages with, when `read_page` was offered to it (S080).
+    pub(crate) pages: Option<crate::pages::PageReading>,
     /// The app's approvals, which check each asking tool's approval once before it runs.
     pub(crate) approvals: std::sync::Arc<Mutex<Approvals>>,
     /// The offered tools whose class asks.
@@ -3135,9 +3158,123 @@ impl AppPerformer {
             .map_err(corrected)?;
         // A query of white space alone is the model's to correct too: no engine is asked for nothing.
         let query = cc_tools::search_query(call).map_err(corrected)?;
-        web.run(&self.project, query, self.system_one.as_ref())
+        let (result, addresses) = web
+            .run(&self.project, query, self.system_one.as_ref())
             .await
-            .map_err(|e| failure(&e))
+            .map_err(|e| failure(&e))?;
+        // A page read at one of these addresses is kept with the query that found it (S080).
+        if let Some(pages) = &self.pages {
+            pages.found(query, &addresses);
+        }
+        Ok(result)
+    }
+
+    /// One page read (S080): only for a run that was offered it at a class that asks, so it never runs
+    /// without the approval [`Performer::tool`] checked. A page fetched under 7 days ago is shown from
+    /// the project with no call. Otherwise it is fetched through the gateway as a page read, at its
+    /// host's pace and by its `robots.txt`; read by the app's parser; and kept as a Public document of
+    /// the project, its source page written. Its text comes back a page at a time, each sentence after
+    /// a quote handle the answer can cite. A page not read says why, and nothing of it is kept.
+    async fn read_page(
+        &self,
+        call: &ToolCall,
+        book: &HandleBook,
+    ) -> std::result::Result<ToolResult, Failure> {
+        use crate::pages::Shown;
+        let Some(pages) = self
+            .pages
+            .as_ref()
+            .filter(|_| self.asking.contains(cc_tools::READ_PAGE))
+        else {
+            return Err(corrected(cc_tools::ToolError::UnknownTool {
+                name: call.name.clone(),
+            }));
+        };
+        cc_tools::ToolSet::new(vec![cc_tools::read_page_tool()])
+            .check(call)
+            .map_err(corrected)?;
+        let given = cc_tools::page_address(call).map_err(corrected)?;
+        let address = cc_research::page_address(given).map_err(|e| failure(&e))?;
+        // Read once: under 7 days old, it is the project's to show.
+        let kept = self
+            .with_store(|store, _| cc_ingest::fetched_fresh(store, &address, pages.now))
+            .map_err(|e| failure(&e))?;
+        let (doc, how) = match kept {
+            Some(doc) => (doc, Shown::AsKept),
+            None => {
+                let page = cc_research::PageRead {
+                    gateway: &pages.gateway,
+                    pace: &pages.pace,
+                    project: Some(&self.project),
+                    now: pages.now,
+                    max_bytes: pages.max_bytes,
+                }
+                .read(&address)
+                .await
+                .map_err(|e| failure(&e))?;
+                let query = pages
+                    .query_for(&page.asked)
+                    .or_else(|| pages.query_for(&page.address));
+                let (doc, how) = self
+                    .with_store(|store, _| {
+                        cc_ingest::keep_fetched(
+                            store,
+                            pages.parser.as_ref(),
+                            &pages.scratch,
+                            &cc_ingest::FetchedPage {
+                                asked: &page.asked,
+                                address: &page.address,
+                                host: &page.host,
+                                kind: &page.kind,
+                                query: query.as_deref(),
+                                at: pages.now,
+                            },
+                            page.body,
+                            &cc_ingest::Caps::default(),
+                        )
+                    })
+                    .map_err(|e| failure(&e))?;
+                if how != cc_ingest::Kept::Same {
+                    pages.mark_kept();
+                }
+                // Its source page leads with where it came from, as soon as it is kept.
+                self.with_store(|store, _| {
+                    let codex = Codex::new(store)?.at(crate::utc_now_iso());
+                    let row = cc_codex::gather_source(store, doc.clone())?;
+                    codex.write_source(&self.run, &row)
+                })
+                .map_err(|e| failure(&e))?;
+                (doc, Shown::Fetched(how))
+            }
+        };
+        if cc_ingest::DocState::Unreadable == doc.state {
+            return Err(crate::pages::could_not_read(&doc));
+        }
+        // A page of its text past the end is the model's to correct, as this tool's own argument.
+        let shown = self
+            .with_store(|store, _| {
+                cc_tools::document_shown(store, book, &doc, cc_tools::page_asked(call))
+            })
+            .map_err(|e| {
+                corrected(match e {
+                    cc_tools::ToolError::BadArguments { why, .. } => {
+                        cc_tools::ToolError::BadArguments {
+                            name: call.name.clone(),
+                            why,
+                        }
+                    }
+                    other => other,
+                })
+            })?;
+        Ok(ToolResult {
+            text: format!(
+                "{}\n{}",
+                crate::search::literal(&crate::pages::lead(&address, &doc, &how)),
+                shown.text
+            ),
+            shown: shown.shown,
+            meter: shown.meter,
+        })
     }
 
     fn with_store<T>(&self, f: impl FnOnce(&ProjectStore, &[cc_ingest::Drawn<'_>]) -> T) -> T {
@@ -3433,6 +3570,9 @@ impl Performer for AppPerformer {
         let result = if call.name == cc_tools::WEB_SEARCH {
             // A web search goes out through the gateway, never over the store (S079).
             self.web_search(&call).await
+        } else if call.name == cc_tools::READ_PAGE {
+            // A page is read through the gateway and kept in the store (S080).
+            self.read_page(&call, book).await
         } else {
             self.with_store(|store, drawn| {
                 cc_tools::dispatch_across(

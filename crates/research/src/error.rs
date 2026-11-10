@@ -1,10 +1,10 @@
-//! Every way a search can fail, each with its catalogue entry.
+//! Every way a search or a page read can fail, each with its catalogue entry.
 
 use cc_catalogue::{Catalogued, Entry};
 use cc_egress::EgressError;
 use std::fmt;
 
-/// Why a search gave nothing, or a search engine's key was not kept.
+/// Why a search gave nothing, a search engine's key was not kept, or a page was not read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResearchError {
     /// The query held nothing to search for: empty, or white space alone. No engine was asked.
@@ -22,6 +22,10 @@ pub enum ResearchError {
     BadKey { why: &'static str },
     /// The keychain would not keep, give or remove the key.
     Keychain { reason: String },
+    /// What was given as a page's address is not a web address a page can be read at.
+    NotAPage { address: String },
+    /// A page was not read, and why; nothing of it was kept.
+    NotRead { address: String, why: crate::Unread },
 }
 
 impl Catalogued for ResearchError {
@@ -62,6 +66,18 @@ impl Catalogued for ResearchError {
                     "That is not an API key a search engine gives ({why}), so it was not kept."
                 ),
                 "Copy the key from your Brave Search API dashboard and paste it whole.",
+            ),
+            Self::NotAPage { address } => Entry::new(
+                "research/not-a-page",
+                format!(
+                    "{address} is not a web address a page can be read at, so nothing was read."
+                ),
+                "Give the page's whole address, starting http:// or https://.",
+            ),
+            Self::NotRead { address, why } => Entry::new(
+                "research/not-read",
+                format!("Not read: {address}, because {}.", why.words()),
+                "Read another page that covers the same, or add the page to the project as a file.",
             ),
             Self::Keychain { reason } => Entry::new(
                 "research/keychain",

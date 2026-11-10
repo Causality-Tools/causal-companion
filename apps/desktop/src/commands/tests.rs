@@ -2462,3 +2462,61 @@ async fn the_tab_is_handed_the_warning_for_a_host_through_the_apps_own_connectio
     assert!(hosts[0].trusted_for_private);
     assert_eq!(hosts[0].preview_warning, None);
 }
+
+/// S080: a citation of a page read from the web opens the kept page at its span: the document's text
+/// is the page as the project holds it, titled with its address, and the span's characters are the
+/// sentence cited. It has no file to open, and says so in a page's words.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cited_web_page_opens_as_the_kept_page_at_its_span_and_has_no_file() {
+    let (t, core) = core("cmd-web-page");
+    let (p, _) = mapped(&core).await;
+    let address = "https://ports.example.org/lights";
+    let sentence = "Leading lights are a pair of beacons that mark a channel.";
+    let (id, scratch) = (p.id.clone(), t.path().join("scratch"));
+    let doc = core
+        .call(move |app, _| {
+            let store = app.open_project(&id).map_err(fail)?;
+            let (doc, _) = cc_ingest::keep_fetched(
+                &store,
+                &cc_ingest::InProcess,
+                &scratch,
+                &cc_ingest::FetchedPage {
+                    asked: address,
+                    address,
+                    host: "ports.example.org",
+                    kind: "html",
+                    query: Some("harbour lighting"),
+                    at: 1_794_319_320,
+                },
+                format!("<h1>Leading lights</h1><p>{sentence}</p>").into_bytes(),
+                &cc_ingest::Caps::default(),
+            )
+            .map_err(fail)?;
+            Ok(doc)
+        })
+        .await
+        .expect("kept");
+
+    let text = document_text(&core, p.id.clone(), doc.id.clone())
+        .await
+        .expect("the kept page");
+    assert_eq!(text.title, address);
+    let start = text.text.find(sentence).expect("the sentence");
+    let at: String = text
+        .text
+        .chars()
+        .skip(start)
+        .take(sentence.chars().count())
+        .collect();
+    assert_eq!(at, sentence, "the span opens on the sentence cited");
+    assert_eq!(text.pages.len(), 1);
+
+    let no_file = document_file(&core, p.id.clone(), doc.id)
+        .await
+        .unwrap_err();
+    assert_eq!(no_file.problem, "desktop/web-page-has-no-file");
+    assert_eq!(
+        no_file.message,
+        "https://ports.example.org/lights is a web page read during research: it is kept in the project, not as a file."
+    );
+}

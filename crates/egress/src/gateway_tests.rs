@@ -557,3 +557,104 @@ async fn a_gateway_with_its_own_pool_shares_the_settings_and_log_but_no_connecti
     assert_eq!(entries.len(), 3, "one log");
     assert_eq!(verify_chain(&entries), Ok(()));
 }
+
+/// Test support (S080): a stub told to stand in for a public host is read as one, the call judged by
+/// the mode and logged as a page read to a public address; the same stub on a gateway not told so, and
+/// any other private address, stay refused.
+#[tokio::test]
+async fn a_stand_in_for_a_public_host_is_read_as_one_and_nothing_else_is() {
+    let stub = StubServer::start().await.unwrap();
+    stub.respond("/page", 200, "text/html", "<p>Tide tables</p>");
+    let (gw, sink) = gateway(Mode::WebOn, vec![]);
+    let page = || OutboundRequest::get(format!("{}/page", stub.url()), Purpose::PageRead);
+
+    let err = gw.send(page()).await.unwrap_err();
+    assert!(matches!(err, EgressError::PrivateAddress { .. }), "{err:?}");
+    assert!(stub.requests().is_empty(), "not reached until told");
+
+    gw.stand_in_for_public(stub.host_port());
+    let resp = gw.send(page()).await.expect("read");
+    assert_eq!(resp.text(), "<p>Tide tables</p>");
+    let sent = &stub.requests()[0];
+    assert_eq!(
+        sent.header("user-agent"),
+        Some(format!("{PRODUCT}/{}", env!("CARGO_PKG_VERSION")).as_str()),
+        "the client names itself generically"
+    );
+    // Another port on this machine is no stand-in, and the mode is still judged.
+    let other = format!(
+        "http://127.0.0.1:{}/page",
+        stub.host_port().port.wrapping_add(1)
+    );
+    let err = gw
+        .send(OutboundRequest::get(other, Purpose::PageRead))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, EgressError::PrivateAddress { .. }), "{err:?}");
+    gw.set_mode(Mode::Standard);
+    let err = gw.send(page()).await.unwrap_err();
+    assert!(matches!(err, EgressError::BlockedByMode { .. }), "{err:?}");
+
+    let shape: Vec<(Decision, String)> = sink
+        .entries()
+        .iter()
+        .map(|e| (e.decision, e.reason.clone()))
+        .collect();
+    assert_eq!(
+        shape,
+        vec![
+            (Decision::Blocked, "egress/private-address".to_string()),
+            (Decision::Allowed, "public address".to_string()),
+            (Decision::Blocked, "egress/private-address".to_string()),
+            (Decision::Blocked, "egress/blocked-by-mode".to_string()),
+        ]
+    );
+    assert_eq!(stub.requests().len(), 1, "only the allowed read went out");
+}
+
+/// One hop of a call hands a redirect back unfollowed, with where it points; `stream` follows it.
+#[tokio::test]
+async fn one_hop_hands_a_redirect_back_and_stream_follows_it() {
+    let stub = StubServer::start().await.unwrap();
+    stub.redirect("/old", "/new");
+    stub.respond("/new", 200, "text/plain", "moved here");
+    let (gw, sink) = gateway(Mode::WebOn, vec![]);
+    gw.stand_in_for_public(stub.host_port());
+    let old = || OutboundRequest::get(format!("{}/old", stub.url()), Purpose::PageRead);
+
+    let hop = gw.stream_one(old()).await.expect("one hop");
+    assert_eq!(hop.status, 302);
+    let location = hop
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("location"))
+        .map(|(_, v)| v.as_str());
+    assert_eq!(location, Some("/new"));
+    assert_eq!(stub.requests().len(), 1, "the redirect was not followed");
+    assert_eq!(sink.entries().len(), 1, "one hop, one entry");
+
+    let followed = gw.stream(old()).await.expect("followed");
+    assert_eq!(followed.status, 200);
+    assert_eq!(&followed.collect().await.expect("body")[..], b"moved here");
+    assert_eq!(stub.requests().len(), 3);
+}
+
+/// A held path is answered after its hold and counted while it is held: two requests that reach the
+/// stub together are seen together.
+#[tokio::test]
+async fn a_held_path_counts_the_requests_it_holds_at_once() {
+    let stub = StubServer::start().await.unwrap();
+    stub.respond("/slow", 200, "text/plain", "ok");
+    stub.hold("/slow", 50);
+    let (gw, _) = gateway(Mode::WebOn, vec![]);
+    gw.stand_in_for_public(stub.host_port());
+    let slow = || {
+        gw.send(OutboundRequest::get(
+            format!("{}/slow", stub.url()),
+            Purpose::PageRead,
+        ))
+    };
+    let (a, b) = futures_util::future::join(slow(), slow()).await;
+    assert!(a.is_ok() && b.is_ok());
+    assert_eq!(stub.max_in_flight(), 2);
+}

@@ -1067,3 +1067,121 @@ fn the_search_for_runs_passes_over_the_harness_pages() {
             .is_empty()
     );
 }
+
+/// S080: a page read from the web has a source page that leads with where it came from (its address,
+/// host, when it was fetched and the search that found it) and says it was read during research; it
+/// is written as soon as the page is kept, leaving every other source page as it is. The case index
+/// counts it as a page read, never as a document the map has yet to extract.
+#[test]
+fn a_page_read_from_the_web_has_a_source_page_that_leads_with_where_it_came_from() {
+    let (_f, _t, store) = mapped("codex-fetched");
+    let codex = Codex::new(&store).expect("codex").at(WHEN);
+    codex
+        .write_sources("run_map", &gather_sources(&store).expect("rows"))
+        .expect("sources");
+    let before = codex.list().expect("list").len();
+    let scratch = cc_store::testing::TempDir::new("codex-scratch").expect("scratch");
+    let address = "https://ports.example.org/lights";
+    let keep = |asked: &str, query: Option<&str>| {
+        cc_ingest::keep_fetched(
+            &store,
+            &cc_ingest::InProcess,
+            scratch.path(),
+            &cc_ingest::FetchedPage {
+                asked,
+                address: asked,
+                host: "ports.example.org",
+                kind: "html",
+                query,
+                at: 1_794_319_320,
+            },
+            b"<p>Leading lights mark the channel.</p>".to_vec(),
+            &cc_ingest::Caps::default(),
+        )
+        .expect("kept")
+        .0
+    };
+    let doc = keep(address, Some("harbour lighting"));
+    let path = codex
+        .write_source("ask-1", &gather_source(&store, doc.clone()).expect("row"))
+        .expect("written");
+    assert_eq!(path, format!("documents/{}/source.md", doc.id));
+    let page = codex.page(&path).expect("read").expect("page");
+    assert_eq!(page.title, address);
+    assert_eq!(page.written_by_run, "ask-1");
+    assert_eq!(
+        page.body_md,
+        "# https://ports.example.org/lights\n\n\
+         - Read during research: a page read from the web and kept in the project, not a file of its \
+         folders. It is Public, and its words are the web's.\n\
+         - Address: https://ports.example.org/lights\n\
+         - Host: ports.example.org\n\
+         - Fetched: 2026-11-10 14:02 UTC.\n\
+         - Found by the search: \"harbour lighting\".\n\
+         - Kind: a .html file.\n- Date: none stated.\n\
+         - Size: 32 characters of text, 1 page.\n- Read: in full.\n\n## Taken into the map\n\n\
+         Nothing: a page read during research is cited, not extracted into the map.\n"
+    );
+    assert_eq!(
+        codex.list().expect("list").len(),
+        before + 1,
+        "every other source page is as it was"
+    );
+
+    // The same content at another address, given with no search: said on its page.
+    let again = keep("https://mirror.example.net/lights", None);
+    let body = crate::writer::source_body(&gather_source(&store, again).expect("row"));
+    assert!(
+        body.contains(
+            "- Also read, with the same content, at: https://mirror.example.net/lights\n"
+        ),
+        "{body}"
+    );
+    let unsearched = keep_other(&store, &scratch);
+    assert!(
+        crate::writer::source_body(&gather_source(&store, unsearched).expect("row"))
+            .contains("- Found by: no search; its address was given.\n")
+    );
+
+    // The next map's source pages keep the page's, and the case index counts it apart.
+    let rows = gather_sources(&store).expect("rows");
+    codex.write_sources("run_map_2", &rows).expect("sources");
+    assert!(codex.page(&path).expect("read").is_some());
+    let facts = gather_case_facts(&store).expect("facts");
+    assert_eq!(facts.pages_read, 2);
+    assert_eq!(facts.documents_listed, 2, "the folder's own");
+    assert!(
+        facts
+            .never_extracted
+            .iter()
+            .all(|p| !p.starts_with("https://")),
+        "{:?}",
+        facts.never_extracted
+    );
+    let index = codex.index(&facts).expect("index");
+    assert!(
+        index.contains("- Web pages read during research: 2, kept as documents;"),
+        "{index}"
+    );
+}
+
+/// Another page, read at an address given with no search.
+fn keep_other(store: &ProjectStore, scratch: &cc_store::testing::TempDir) -> cc_ingest::Document {
+    cc_ingest::keep_fetched(
+        store,
+        &cc_ingest::InProcess,
+        scratch.path(),
+        &cc_ingest::FetchedPage {
+            asked: "https://ports.example.org/tides",
+            address: "https://ports.example.org/tides",
+            host: "ports.example.org",
+            kind: "html",
+            query: None,
+            at: 1_794_319_320,
+        },
+        b"<p>High water at noon.</p>".to_vec(),
+        &cc_ingest::Caps::default(),
+    )
+    .expect("kept")
+    .0
+}

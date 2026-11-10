@@ -759,8 +759,8 @@ fn already_done(
         .is_empty())
 }
 
-/// Estimates what extracting every document not yet extracted would take, as the project is read: in
-/// two passes each part is two calls, and is read twice.
+/// Estimates what extracting every document of the project's folders not yet extracted would take, as
+/// the project is read: in two passes each part is two calls, and is read twice.
 pub fn estimate(store: &ProjectStore, ontology: &Ontology) -> Result<Estimate, ExtractError> {
     estimate_as(store, ontology, passes(store)?)
 }
@@ -795,7 +795,8 @@ pub fn estimate_as(
         ],
     };
     let mut e = Estimate::default();
-    for doc in cc_ingest::documents(store)? {
+    // The folders' documents: a page read from the web is cited, never extracted (S080).
+    for doc in cc_ingest::folder_documents(store)? {
         let Some(parsed) = cc_ingest::parsed(store, &doc.id)? else {
             continue;
         };
@@ -820,7 +821,8 @@ pub fn estimate_as(
     Ok(e)
 }
 
-/// Extracts every document in the project (see [`extract_document`]).
+/// Extracts every document in the project's folders (see [`extract_document`]); a page read from the
+/// web is none of them (S080).
 pub async fn extract_all(
     store: &ProjectStore,
     ontology: &Ontology,
@@ -828,7 +830,7 @@ pub async fn extract_all(
     mut progress: impl FnMut(&ExtractProgress<'_>),
 ) -> Result<ExtractReport, ExtractError> {
     let mut report = ExtractReport::default();
-    for doc in cc_ingest::documents(store)? {
+    for doc in cc_ingest::folder_documents(store)? {
         if cc_ingest::parsed(store, &doc.id)?.is_some() {
             let r = extract_document(store, &doc.id, ontology, &call, &mut progress).await?;
             report.absorb(r);
@@ -1318,5 +1320,42 @@ mod tests {
             .unwrap();
         assert_eq!((r.parts_done, r.parts_cut, r.failures.len()), (0, 1, 1));
         assert_eq!(r.failures[0].why, "The model wrote past its limit.");
+    }
+
+    /// S080: a page read from the web is cited, never extracted: the estimate counts none of its parts
+    /// and extracting everything makes no call for it.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_page_read_from_the_web_is_not_estimated_or_extracted() {
+        let (_data, store) = cc_store::testing::temp_project("fetched-not-extracted").unwrap();
+        let scratch = cc_store::testing::TempDir::new("extract-scratch").unwrap();
+        let (doc, _) = cc_ingest::keep_fetched(
+            &store,
+            &cc_ingest::InProcess,
+            scratch.path(),
+            &cc_ingest::FetchedPage {
+                asked: "https://ports.example.org/lights",
+                address: "https://ports.example.org/lights",
+                host: "ports.example.org",
+                kind: "html",
+                query: None,
+                at: 1_794_319_320,
+            },
+            b"<p>Ada Byron decided to delay the launch.</p>".to_vec(),
+            &cc_ingest::Caps::default(),
+        )
+        .unwrap();
+        assert!(cc_ingest::parsed(&store, &doc.id).unwrap().is_some());
+        let e = estimate(&store, &Ontology::base()).unwrap();
+        assert_eq!((e.documents, e.calls), (0, 0));
+        let asked = std::cell::Cell::new(0);
+        let call = async |_s: &str, _u: &str, _schema: &Value| {
+            asked.set(asked.get() + 1);
+            Ok::<_, Entry>(r#"{"entities":[],"relations":[]}"#.to_string())
+        };
+        let r = extract_all(&store, &Ontology::base(), &call, |_| {})
+            .await
+            .unwrap();
+        assert_eq!(asked.get(), 0, "no model call for the page");
+        assert_eq!(r.parts_done, 0);
     }
 }

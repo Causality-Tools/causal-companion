@@ -13,10 +13,24 @@ use crate::{CaseFacts, Codex, Extracted, Result, SourceRow};
 /// One source row per document the project lists, in path order, with the size of its text and the
 /// nodes and links whose evidence cites it.
 pub fn gather_sources(store: &ProjectStore) -> Result<Vec<SourceRow>> {
+    gather_rows(store, cc_ingest::documents(store)?)
+}
+
+/// The source row of one document, as [`gather_sources`] gathers each: for a page written as soon as
+/// its document is kept, such as a page read from the web (S080).
+pub fn gather_source(store: &ProjectStore, document: cc_ingest::Document) -> Result<SourceRow> {
+    let mut rows = gather_rows(store, vec![document])?;
+    Ok(rows.remove(0))
+}
+
+fn gather_rows(
+    store: &ProjectStore,
+    documents: Vec<cc_ingest::Document>,
+) -> Result<Vec<SourceRow>> {
     let graph = Graph::new(store)?;
     let mut names: HashMap<NodeId, String> = HashMap::new();
     let mut rows = Vec::new();
-    for document in cc_ingest::documents(store)? {
+    for document in documents {
         let parsed = cc_ingest::parsed(store, &document.id)?;
         let facts = graph.cited_by_document(&document.id)?;
         for n in &facts.nodes {
@@ -75,6 +89,11 @@ pub fn gather_case_facts(store: &ProjectStore) -> Result<CaseFacts> {
         .collect();
     let mut facts = CaseFacts::default();
     for d in cc_ingest::documents(store)? {
+        // A page read from the web is counted as one, and is none of the map's to extract (S080).
+        if d.fetched.is_some() {
+            facts.pages_read += 1;
+            continue;
+        }
         facts.documents_listed += 1;
         match d.state {
             DocState::Parsed => facts.documents_read += 1,

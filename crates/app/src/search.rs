@@ -83,13 +83,14 @@ impl WebSearch {
     }
 
     /// Runs one search for `project` and lays its results out for the model: ordered by System One
-    /// against the task where there is one, every result kept.
+    /// against the task where there is one, every result kept. Beside them, the addresses it found, so
+    /// a page read at one is kept with the query that found it (S080).
     pub(crate) async fn run<M: cc_models::DecisionModel>(
         &self,
         project: &str,
         query: &str,
         system_one: Option<&M>,
-    ) -> std::result::Result<ToolResult, cc_research::ResearchError> {
+    ) -> std::result::Result<(ToolResult, Vec<String>), cc_research::ResearchError> {
         let found = self.search(project).run(query).await?;
         let task = format!("{}\nSearch query: {}", self.task.trim(), query.trim());
         let Searched {
@@ -98,16 +99,20 @@ impl WebSearch {
             notes,
         } = found;
         let (results, how) = cc_research::order(system_one, &task, results).await;
-        Ok(ToolResult {
-            text: laid_out(query, &results, &answered, &notes, &how),
-            shown: Vec::new(),
-            meter: Default::default(),
-        })
+        let addresses = results.iter().map(|r| r.url.clone()).collect();
+        Ok((
+            ToolResult {
+                text: laid_out(query, &results, &answered, &notes, &how),
+                shown: Vec::new(),
+                meter: Default::default(),
+            },
+            addresses,
+        ))
     }
 }
 
 /// Text as a tool's output holds it: a brace doubled, so nothing in a result reads as a handle's place.
-fn literal(text: &str) -> String {
+pub(crate) fn literal(text: &str) -> String {
     text.replace('{', "{{").replace('}', "}}")
 }
 

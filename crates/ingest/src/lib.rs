@@ -5,11 +5,15 @@
 //! (`.docx`), email (`.eml`), PDF, Excel (`.xlsx`) and PowerPoint (`.pptx`), a span a page, a sheet or a
 //! slide. Any other format is listed as not read yet, never dropped quietly. The app reads each file in
 //! the parser worker (S042), a process of its own in the sandbox with no network ([`ParserWorker`]); a
-//! [`Parser`] in process reads for tests and for tools that map a folder of their own.
+//! [`Parser`] in process reads for tests and for tools that map a folder of their own. A page read from
+//! the web is kept as a document too, of origin "fetched" ([`keep_fetched`], S080): read by the same
+//! parser under the same caps, cited like a file, and never the map's to mark missing, extract or
+//! summarise.
 //!
 //! Specified on the Causal Companion wiki: Product/Knowledge/Ingest.md.
 
 mod chunk;
+mod fetched;
 mod parse;
 mod pdf;
 mod sheet;
@@ -17,6 +21,10 @@ mod vtt;
 mod worker;
 
 pub use chunk::{Headings, MAX_CHUNK_CHARS, chunk_text};
+pub use fetched::{
+    FETCHED, Fetched, FetchedPage, Kept, PUBLIC, READ_AGAIN_SECS, fetched_fresh, fetched_since,
+    keep_fetched,
+};
 pub use parse::{ParseOut, parse_date};
 pub use vtt::Cue;
 pub use worker::{PARSE_MODE, ParseFn, ParserWorker, serve_parse, serve_parser_if_asked};
@@ -97,6 +105,18 @@ pub const MIGRATIONS: Migrations = (
             one INTEGER PRIMARY KEY CHECK (one = 1),
             model TEXT NOT NULL CHECK (length(trim(model)) > 0)
         );",
+        // Each address a page was read from the web at (S080): the document its content is kept as (of
+        // origin 'fetched', its path the first address it was read at), the host, when it was fetched
+        // (seconds since 1970) and the search that found it. A page read from the web is Public.
+        "CREATE TABLE fetched_page (
+            url TEXT PRIMARY KEY CHECK (length(trim(url)) > 0),
+            doc_id TEXT NOT NULL REFERENCES document (id),
+            host TEXT NOT NULL CHECK (length(trim(host)) > 0),
+            fetched_at INTEGER NOT NULL CHECK (fetched_at >= 0),
+            query TEXT,
+            level TEXT NOT NULL DEFAULT 'public' CHECK (level = 'public')
+        );
+        CREATE INDEX fetched_page_doc ON fetched_page (doc_id);",
     ],
 );
 
@@ -406,6 +426,9 @@ pub struct Document {
     /// Something about how it was read that its source page says: "1 table nested more than two deep is read
     /// flattened into its cell" (S152).
     pub note: Option<String>,
+    /// Where it came from, when it is a page read from the web (S080): its path is then its address,
+    /// and it is Public. None for a folder's file.
+    pub fetched: Option<Fetched>,
 }
 
 /// One page's place in the parsed text, in characters. Text and Markdown are one page.
@@ -802,9 +825,10 @@ pub fn map_roots_with(
             path: rel,
         });
     }
+    // A page read from the web is in no folder: it is never the map's to mark missing (S080).
     for r in db.rows(
-        "SELECT path FROM document WHERE state <> 'missing' ORDER BY path",
-        &[],
+        "SELECT path FROM document WHERE state <> 'missing' AND origin <> ?1 ORDER BY path",
+        &[FETCHED.into()],
     )? {
         let path = r.text(0)?;
         if seen.contains(path) || unread.iter().any(|root| root.holds(path, roots)) {
@@ -1081,7 +1105,7 @@ fn record(
         sha,
         size,
         DocState::Unreadable,
-        Some(problem),
+        Some(problem.entry().message),
         None,
         &[],
         None,
@@ -1116,7 +1140,7 @@ fn record_parsed(
         sha,
         size,
         state,
-        problem,
+        problem.map(|p| p.entry().message),
         Some(parsed),
         chunks,
         date,
@@ -1124,6 +1148,7 @@ fn record_parsed(
     )
 }
 
+/// Writes a folder's file as a document: its row, its text and its chunks, in one transaction.
 #[allow(clippy::too_many_arguments)]
 fn write_doc(
     store: &ProjectStore,
@@ -1133,82 +1158,106 @@ fn write_doc(
     sha: &str,
     size: u64,
     state: DocState,
-    problem: Option<&FileProblem>,
+    words: Option<String>,
     parsed: Option<&Parsed>,
     chunks: &[(usize, usize, String)],
     date: Option<String>,
     note: Option<&str>,
 ) -> Result<()> {
-    let words = problem.map(|p| p.entry().message);
-    store.db().tx(|tx| -> std::result::Result<(), StoreError> {
-        tx.exec(
-            "INSERT INTO document (id, path, kind, sha256, bytes, state, problem, doc_date, reader, note)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT (id) DO UPDATE SET sha256 = excluded.sha256, bytes = excluded.bytes,
-                 kind = excluded.kind, state = excluded.state, problem = excluded.problem,
-                 doc_date = excluded.doc_date, reader = excluded.reader, note = excluded.note, stated = NULL,
-                 mapped_at = datetime('now')",
-            &[
-                id.into(),
-                rel.into(),
-                kind.into(),
-                sha.into(),
-                Val::Int(i64::try_from(size).unwrap_or(i64::MAX)),
-                state.as_str().into(),
-                words.clone().into(),
-                date.clone().into(),
-                Val::Int(parse::reader_version(kind)),
-                note.into(),
-            ],
-        )?;
-        tx.exec("DELETE FROM chunk WHERE doc_id = ?", &[id.into()])?;
-        tx.exec("DELETE FROM parsed_document WHERE doc_id = ?", &[id.into()])?;
-        if let Some(p) = parsed {
-            let pages = serde_json::Value::Array(
-                p.pages
-                    .iter()
-                    .map(|s| {
-                        let mut page = serde_json::json!({ "number": s.number, "start": s.start, "end": s.end });
-                        match &s.kind {
-                            PageKind::Page => {}
-                            PageKind::Sheet(name) => {
-                                page["kind"] = "sheet".into();
-                                page["name"] = name.as_str().into();
-                            }
-                            PageKind::Slide => page["kind"] = "slide".into(),
-                            PageKind::Transcript(cues) => {
-                                page["kind"] = "transcript".into();
-                                page["cues"] = cues
-                                    .iter()
-                                    .map(|c| serde_json::json!([c.at, c.seconds, c.speaker]))
-                                    .collect();
-                            }
-                        }
-                        page
-                    })
-                    .collect(),
-            )
-            .to_string();
-            tx.exec(
-                "INSERT INTO parsed_document (doc_id, text, pages) VALUES (?, ?, ?)",
-                &[id.into(), p.text.as_str().into(), pages.into()],
-            )?;
-            for (seq, (start, end, body)) in chunks.iter().enumerate() {
-                tx.exec(
-                    "INSERT INTO chunk (id, doc_id, seq, start_char, end_char, text) VALUES (?, ?, ?, ?, ?, ?)",
-                    &[
-                        format!("{id}.{seq}").into(),
-                        id.into(),
-                        seq.into(),
-                        (*start).into(),
-                        (*end).into(),
-                        body.as_str().into(),
-                    ],
-                )?;
-            }
-        }
-        Ok(())
+    store.db().tx(|tx| {
+        write_doc_in(
+            tx, id, rel, kind, sha, size, state, words, parsed, chunks, date, note, "folder",
+        )
     })?;
+    Ok(())
+}
+
+/// A document's row, text and chunks, written inside a transaction the caller holds: `words` is why it
+/// was not read or read in part, and `origin` where it came from (`folder`, or [`FETCHED`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_doc_in(
+    tx: &cc_store::Tx<'_>,
+    id: &str,
+    rel: &str,
+    kind: &str,
+    sha: &str,
+    size: u64,
+    state: DocState,
+    words: Option<String>,
+    parsed: Option<&Parsed>,
+    chunks: &[(usize, usize, String)],
+    date: Option<String>,
+    note: Option<&str>,
+    origin: &str,
+) -> std::result::Result<(), StoreError> {
+    tx.exec(
+        "INSERT INTO document (id, path, kind, sha256, bytes, state, problem, doc_date, reader, note, origin)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET sha256 = excluded.sha256, bytes = excluded.bytes,
+             kind = excluded.kind, state = excluded.state, problem = excluded.problem,
+             doc_date = excluded.doc_date, reader = excluded.reader, note = excluded.note, stated = NULL,
+             origin = excluded.origin, mapped_at = datetime('now')",
+        &[
+            id.into(),
+            rel.into(),
+            kind.into(),
+            sha.into(),
+            Val::Int(i64::try_from(size).unwrap_or(i64::MAX)),
+            state.as_str().into(),
+            words.clone().into(),
+            date.clone().into(),
+            Val::Int(parse::reader_version(kind)),
+            note.into(),
+            origin.into(),
+        ],
+    )?;
+    tx.exec("DELETE FROM chunk WHERE doc_id = ?", &[id.into()])?;
+    tx.exec("DELETE FROM parsed_document WHERE doc_id = ?", &[id.into()])?;
+    if let Some(p) = parsed {
+        let pages = serde_json::Value::Array(
+            p.pages
+                .iter()
+                .map(|s| {
+                    let mut page =
+                        serde_json::json!({ "number": s.number, "start": s.start, "end": s.end });
+                    match &s.kind {
+                        PageKind::Page => {}
+                        PageKind::Sheet(name) => {
+                            page["kind"] = "sheet".into();
+                            page["name"] = name.as_str().into();
+                        }
+                        PageKind::Slide => page["kind"] = "slide".into(),
+                        PageKind::Transcript(cues) => {
+                            page["kind"] = "transcript".into();
+                            page["cues"] = cues
+                                .iter()
+                                .map(|c| serde_json::json!([c.at, c.seconds, c.speaker]))
+                                .collect();
+                        }
+                    }
+                    page
+                })
+                .collect(),
+        )
+        .to_string();
+        tx.exec(
+            "INSERT INTO parsed_document (doc_id, text, pages) VALUES (?, ?, ?)",
+            &[id.into(), p.text.as_str().into(), pages.into()],
+        )?;
+        for (seq, (start, end, body)) in chunks.iter().enumerate() {
+            tx.exec(
+                "INSERT INTO chunk (id, doc_id, seq, start_char, end_char, text) VALUES (?, ?, ?, ?, ?, ?)",
+                &[
+                    format!("{id}.{seq}").into(),
+                    id.into(),
+                    seq.into(),
+                    (*start).into(),
+                    (*end).into(),
+                    body.as_str().into(),
+                ],
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -1255,17 +1304,31 @@ fn restate(store: &ProjectStore, id: &str) -> Result<()> {
 /// Every document the project lists, by path.
 pub fn documents(store: &ProjectStore) -> Result<Vec<Document>> {
     store.migrate(MIGRATIONS)?;
-    store
-        .db()
-        .rows(
-            "SELECT id, path, kind, sha256, state, problem, doc_date, doc_status, note FROM document
-             WHERE excluded_at IS NULL ORDER BY path",
-            &[],
-        )?
-        .iter()
+    let rows = store.db().rows(
+        "SELECT id, path, kind, sha256, state, problem, doc_date, doc_status, note, origin FROM document
+         WHERE excluded_at IS NULL ORDER BY path",
+        &[],
+    )?;
+    // Where each page read from the web came from, looked up only when the project holds one.
+    let mut from = match rows.iter().any(|r| r.text(9).is_ok_and(|o| o == FETCHED)) {
+        true => fetched::fetched_by_document(store)?,
+        false => Default::default(),
+    };
+    rows.iter()
         .map(|r| {
+            let id = r.text(0)?.to_string();
+            let fetched = match r.text(9)? == FETCHED {
+                true => Some(from.remove(&id).unwrap_or_else(|| Fetched {
+                    host: String::new(),
+                    at: 0,
+                    at_words: String::new(),
+                    query: None,
+                    also_at: Vec::new(),
+                })),
+                false => None,
+            };
             Ok(Document {
-                id: r.text(0)?.to_string(),
+                id,
                 path: r.text(1)?.to_string(),
                 kind: r.text(2)?.to_string(),
                 sha256: r.text(3)?.to_string(),
@@ -1274,9 +1337,20 @@ pub fn documents(store: &ProjectStore) -> Result<Vec<Document>> {
                 date: r.opt_text(6)?.map(str::to_string),
                 status: r.opt_text(7)?.map(str::to_string),
                 note: r.opt_text(8)?.map(str::to_string),
+                fetched,
             })
         })
         .collect()
+}
+
+/// The documents the project's folders hold: every document but the pages read from the web (S080).
+/// These are what the map extracts, summarises and counts as its own; a page read is cited like them
+/// and is none of the map's.
+pub fn folder_documents(store: &ProjectStore) -> Result<Vec<Document>> {
+    Ok(documents(store)?
+        .into_iter()
+        .filter(|d| d.fetched.is_none())
+        .collect())
 }
 
 /// A document by its path in the project, or by the end of its path (`minutes.docx`, `notes/memo.md`)

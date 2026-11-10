@@ -46,6 +46,8 @@ pub enum CommandError {
     DropGone,
     /// A search engine the app does not know of.
     NoSuchSearchEngine(String),
+    /// A document that is a page read from the web has no file to open (S080): its address.
+    WebPageHasNoFile(String),
 }
 
 impl Catalogued for CommandError {
@@ -85,6 +87,13 @@ impl Catalogued for CommandError {
                 "desktop/no-such-document",
                 "That document is not in this project any more.",
                 "Map the project's folder again, then open it from a new citation.",
+            ),
+            CommandError::WebPageHasNoFile(address) => Entry::new(
+                "desktop/web-page-has-no-file",
+                format!(
+                    "{address} is a web page read during research: it is kept in the project, not as a file."
+                ),
+                "Read it here from its citation, or open its address in your browser.",
             ),
             CommandError::NotAWordFile(name) => Entry::new(
                 "desktop/not-a-word-file",
@@ -2136,6 +2145,10 @@ pub async fn document_file(core: &Core, project: String, doc: String) -> Result<
             .into_iter()
             .find(|d| d.id == id)
             .ok_or_else(|| fail(CommandError::NoSuchDocument(doc.clone())))?;
+        // A page read from the web is kept in the project's file, in no folder (S080).
+        if listed.fetched.is_some() {
+            return Err(fail(CommandError::WebPageHasNoFile(listed.path)));
+        }
         let file = cc_app::folders::file_in(&store, &listed.path)
             .map_err(fail)?
             .filter(|f| f.is_file())

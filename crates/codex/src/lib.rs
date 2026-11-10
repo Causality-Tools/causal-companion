@@ -14,7 +14,7 @@ mod harness;
 mod writer;
 
 pub use blocks::{Block, blocks};
-pub use gather::{gather_case_facts, gather_sources};
+pub use gather::{gather_case_facts, gather_source, gather_sources};
 pub use harness::{DroppedClaim, HARNESS_PATH, HarnessRows, ReadBehind, ToolReads, harness_body};
 pub use writer::{Extracted, ExtractionRow, SourceRow, SourceSummary, Writer};
 
@@ -198,6 +198,8 @@ pub struct CaseFacts {
     pub documents_read_in_part: usize,
     pub documents_missing: usize,
     pub documents_excluded: usize,
+    /// Pages read from the web, kept as documents beside the folders' (S080).
+    pub pages_read: usize,
     /// Files no parser read, each with why.
     pub not_read: Vec<String>,
     /// Documents never extracted into the map.
@@ -462,6 +464,14 @@ impl<'s> Codex<'s> {
             facts.documents_missing,
             facts.documents_excluded,
         ));
+        // Pages read from the web are documents too, searched and cited with the rest (S080).
+        if facts.pages_read > 0 {
+            out.push_str(&format!(
+                "- Web pages read during research: {}, kept as documents; search_project finds their \
+                 passages and read_document reads one by its address.\n",
+                facts.pages_read
+            ));
+        }
         match (facts.graph_nodes, facts.graph_edges) {
             (Some(n), Some(e)) => out.push_str(&format!("- Map: {n} things, {e} links.\n")),
             _ => out.push_str("- The map has not been built yet.\n"),

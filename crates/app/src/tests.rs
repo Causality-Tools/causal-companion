@@ -818,6 +818,7 @@ async fn part_reads_spread_across_two_hosts_within_each_hosts_slots() {
         system_one: None,
         routed: std::sync::Mutex::new(None),
         web: None,
+        pages: None,
         approvals: app.approvals(),
         asking: Default::default(),
         embedding: app.embedding(),
@@ -929,6 +930,7 @@ async fn a_role_moves_to_another_host_when_its_host_stops_answering() {
         system_one: None,
         routed: std::sync::Mutex::new(None),
         web: None,
+        pages: None,
         approvals: app.approvals(),
         asking: Default::default(),
         embedding: app.embedding(),
@@ -1028,6 +1030,7 @@ async fn a_role_moves_on_when_its_hosts_name_is_not_found_and_the_step_says_so()
         system_one: None,
         routed: std::sync::Mutex::new(None),
         web: None,
+        pages: None,
         approvals: app.approvals(),
         asking: Default::default(),
         embedding: app.embedding(),
@@ -1245,6 +1248,7 @@ async fn a_prompt_past_its_models_context_is_never_sent_to_it() {
         system_one: None,
         routed: std::sync::Mutex::new(None),
         web: None,
+        pages: None,
         approvals: app.approvals(),
         asking: Default::default(),
         embedding: app.embedding(),
@@ -1777,6 +1781,7 @@ async fn an_asking_tool_needs_a_valid_approval_and_runs_once_on_it() {
         system_one: None,
         routed: std::sync::Mutex::new(None),
         web: None,
+        pages: None,
         approvals: app.approvals(),
         asking: ["resolve".to_string()].into_iter().collect(),
         embedding: app.embedding(),
@@ -4537,6 +4542,7 @@ mod allowlist;
 mod dialog;
 mod harness_page;
 mod lessons;
+mod read_page;
 mod tailnet;
 mod web_search;
 mod work_graph;

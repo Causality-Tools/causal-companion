@@ -9,17 +9,35 @@
 //! - A stand-in for the tailnet library ([`StandInTailnet`]) with somewhere to keep a node's keys
 //!   ([`MemoryKeys`]): nodes that are signed in when the test says the person did, peers that are
 //!   stub servers here, and the ways the real library fails.
+//! - A path held a moment before it is answered ([`StubServer::hold`]), counted while it is held, so
+//!   a test can see how many requests a host had at once ([`StubServer::max_in_flight`]).
 //!
 //! It is reached through the [`crate::Gateway`] like any host: add [`StubServer::host_port`] as a
-//! configured model host, or the SSRF guard refuses 127.0.0.1.
+//! configured model host, or the SSRF guard refuses 127.0.0.1. A test that reads a page or downloads
+//! from a stub, as the app does from a public host, tells the gateway the stub stands in for one
+//! ([`crate::Gateway::stand_in_for_public`]): the guard then takes that exact host and port as public,
+//! and judges the mode, logs and makes the call as it would. Only a build with this module has it.
 
-use crate::HostPort;
+use crate::{Gateway, HostPort};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+
+impl Gateway {
+    /// Test support: takes `host`, a stand-in on this machine, as the public host a test reads a page
+    /// or downloads from. The mode is still judged, the call logged and every other private address
+    /// refused; a model call or a search to it is judged as before.
+    pub fn stand_in_for_public(&self, host: HostPort) {
+        if let Ok(mut c) = self.inner.cfg.write()
+            && !c.stand_ins.contains(&host)
+        {
+            c.stand_ins.push(host);
+        }
+    }
+}
 
 /// A canned response.
 #[derive(Debug, Clone)]
@@ -226,7 +244,9 @@ struct State {
     requests: Vec<Recorded>,
     /// Paths answered by closing the connection without a reply.
     hang_ups: std::collections::HashSet<String>,
-    /// Chat answers being sent now, and the most there have been at once.
+    /// Paths whose answer is held this long first, and counted in flight while it is.
+    held: HashMap<String, std::time::Duration>,
+    /// Chat answers and held answers being sent now, and the most there have been at once.
     in_flight: usize,
     max_in_flight: usize,
 }
@@ -353,7 +373,16 @@ impl StubServer {
         self.with_state(|s| s.canned.insert(path.to_string(), canned));
     }
 
-    /// The most chat answers the stub was sending at once.
+    /// Holds every answer at `path` for `millis` before it is sent, and counts it in flight while it is
+    /// held, so requests that reach the stub together are seen together ([`Self::max_in_flight`]).
+    pub fn hold(&self, path: &str, millis: u64) {
+        self.with_state(|s| {
+            s.held
+                .insert(path.to_string(), std::time::Duration::from_millis(millis))
+        });
+    }
+
+    /// The most chat answers and held answers the stub was sending at once.
     pub fn max_in_flight(&self) -> usize {
         self.with_state(|s| s.max_in_flight)
     }
@@ -431,7 +460,7 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
         body.extend_from_slice(&chunk[..n]);
     }
 
-    let (canned, chat, model) = {
+    let (canned, chat, model, held) = {
         let mut st = match state.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
@@ -453,10 +482,11 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
         } else {
             None
         };
-        (canned, chat, st.chat_model.clone())
+        let held = st.held.get(&path).copied();
+        (canned, chat, st.chat_model.clone(), held)
     };
 
-    let scripted = matches!(chat, Some(Some(_)));
+    let scripted = matches!(chat, Some(Some(_))) || held.is_some();
     if scripted {
         let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
         st.in_flight += 1;
@@ -465,6 +495,9 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
     if let Some(Some(script)) = &chat
         && let Some(d) = script.delay
     {
+        tokio::time::sleep(d).await;
+    }
+    if let Some(d) = held {
         tokio::time::sleep(d).await;
     }
     let sent = answer(&mut socket, canned, chat, &path, &model).await;

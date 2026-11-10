@@ -875,6 +875,9 @@ pub struct App {
     /// Where the public search engines are reached (S079): their own addresses unless a test names its
     /// stubs.
     search_endpoints: cc_research::Endpoints,
+    /// The pace every page read keeps (S080): one request at a time to a host, and what each host's
+    /// `robots.txt` asked, kept a day. Shared with twins, so two runs take turns at a host too.
+    page_pace: std::sync::Arc<cc_research::Pace>,
 }
 
 /// Marks a project Shared or Private over `person`, and moves its saved replies with `cache`: into its
@@ -979,6 +982,7 @@ impl App {
             offered_as: Default::default(),
             search_keys: None,
             search_endpoints: Default::default(),
+            page_pace: Default::default(),
         };
         // A search engine the person runs is admitted for searches from the start (S079).
         app.admit_search_host()?;
@@ -1097,6 +1101,7 @@ impl App {
             offered_as: self.offered_as.clone(),
             search_keys: self.search_keys.clone(),
             search_endpoints: self.search_endpoints.clone(),
+            page_pace: self.page_pace.clone(),
         })
     }
 
@@ -1710,6 +1715,7 @@ pub mod folders;
 pub use folders::Folder;
 pub mod draft;
 pub mod modules;
+mod pages;
 mod search;
 pub use cc_research::Engine as SearchEngine;
 pub use search::{EngineLine, SearchEngines};

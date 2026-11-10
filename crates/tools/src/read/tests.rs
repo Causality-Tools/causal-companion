@@ -985,3 +985,71 @@ fn a_walk_from_a_project_drawn_on_runs_in_its_graph_and_names_it() {
         out.shown
     );
 }
+
+/// S080: a page read from the web and kept in the project is shown as `read_document` shows a file:
+/// its address, each sentence after a quote handle whose span slices back out of the kept text, and a
+/// footer that names `read_document` for the next page; `read_document` and `search_project` then
+/// reach it by its address and its words, and give each sentence the same key.
+#[test]
+fn a_kept_page_is_shown_like_a_document_and_read_and_searched_like_one() {
+    let mut fx = fixture("tools-page");
+    let scratch = TempDir::new("tools-page-scratch").expect("scratch");
+    let address = "https://ports.example.org/lights";
+    let html: String = (1..=30)
+        .map(|i| format!("<p>Beacon {i} marks the channel.</p>"))
+        .collect();
+    let (doc, _) = cc_ingest::keep_fetched(
+        &fx.store,
+        &cc_ingest::InProcess,
+        scratch.path(),
+        &cc_ingest::FetchedPage {
+            asked: address,
+            address,
+            host: "ports.example.org",
+            kind: "html",
+            query: Some("harbour lighting"),
+            at: 1_794_319_320,
+        },
+        html.into_bytes(),
+        &cc_ingest::Caps::default(),
+    )
+    .expect("kept");
+
+    let out = document_shown(&fx.store, &fx.book, &doc, 1).expect("shown");
+    let lines: Vec<&str> = out.text.lines().collect();
+    assert_eq!(lines[0], format!("{address}, lines 1–20 of 30:"));
+    assert_eq!(lines[1], "{0} Beacon 1 marks the channel.");
+    assert_eq!(
+        lines[21],
+        "Page 1 of 2; call read_document with page 2 for the next."
+    );
+    assert_eq!(out.shown.len(), 20);
+    assert!(out.shown.iter().all(|s| s.kind == HandleKind::Evidence));
+    assert_eq!(out.shown[0].key, format!("span:{}:0:27", doc.id));
+    fx.spans_slice_back(&out);
+    let last = document_shown(&fx.store, &fx.book, &doc, 2).expect("shown");
+    assert_eq!(
+        last.text.lines().next(),
+        Some(format!("{address}, lines 21–30 of 30:").as_str())
+    );
+    assert_eq!(
+        document_shown(&fx.store, &fx.book, &doc, 3)
+            .expect_err("past the end")
+            .correction(),
+        "read_document: page 3 is past the end; there are 2 pages."
+    );
+
+    // Kept, it is one of the project's documents: read by its address, found by its words.
+    let (read, _) = fx.ok("read_document", json!({"path": address, "page": 2}));
+    assert_eq!(read.text, last.text);
+    assert_eq!(read.shown, last.shown);
+    let (found, _) = fx.ok("search_project", json!({"query": "Beacon 7 channel"}));
+    assert!(
+        found
+            .shown
+            .iter()
+            .any(|s| out.shown.iter().any(|o| o.key == s.key)),
+        "a sentence has one key however it is reached"
+    );
+    assert!(found.text.contains(address), "{}", found.text);
+}
