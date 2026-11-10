@@ -31,7 +31,7 @@ vi.mock("./bindings", () => ({
     meaningBehind: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     inAppModelsNotice: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     sandboxOff: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
-    recovery: vi.fn(() => Promise.resolve({ status: "ok", data: { code: null, entry: false } })),
+    recovery: vi.fn(() => Promise.resolve({ status: "ok", data: { code: null, entry: false, replacesKey: false } })),
     recover: vi.fn(),
     restartApp: vi.fn(() => Promise.resolve()),
     keyProtection: vi.fn(() =>
@@ -229,7 +229,7 @@ describe("the recovery code (S107)", () => {
   };
 
   it("shows a code the core just made once, in 7 groups of 5, and asks for nothing to be typed back", async () => {
-    vi.mocked(commands.recovery).mockResolvedValueOnce({ status: "ok", data: { code: "0A1B2-C3D4E-5F6G7-H8J9K-MNPQR-STVWX-YZ012", entry: false } });
+    vi.mocked(commands.recovery).mockResolvedValueOnce({ status: "ok", data: { code: "0A1B2-C3D4E-5F6G7-H8J9K-MNPQR-STVWX-YZ012", entry: false, replacesKey: false } });
     render(<App />);
     const sheet = await screen.findByRole("dialog", { name: "Your recovery code" });
     const code = within(sheet).getByLabelText("Recovery code");
@@ -261,7 +261,7 @@ describe("the recovery code (S107)", () => {
 
   it("offers the code's entry where the core says to, says when a code doesn't match, and shows the new code once before the app starts again", async () => {
     vi.mocked(commands.listProjects).mockResolvedValue(shut);
-    vi.mocked(commands.recovery).mockResolvedValueOnce({ status: "ok", data: { code: null, entry: true } });
+    vi.mocked(commands.recovery).mockResolvedValueOnce({ status: "ok", data: { code: null, entry: true, replacesKey: false } });
     render(<App />);
     const form = await screen.findByRole("form", { name: "Use your recovery code" });
     const field = within(form).getByLabelText("Recovery code");
@@ -295,8 +295,62 @@ describe("the recovery code (S107)", () => {
     expect(screen.queryByRole("dialog", { name: "Your recovery code" })).toBeNull();
   });
 
+  it("puts the code away only by its own button: Escape does nothing and the sheet has no Close, at first run and after a recovery", async () => {
+    // First run: the only time this code is shown.
+    vi.mocked(commands.recovery).mockResolvedValueOnce({ status: "ok", data: { code: "0A1B2-C3D4E-5F6G7-H8J9K-MNPQR-STVWX-YZ012", entry: false, replacesKey: false } });
+    const { unmount } = render(<App />);
+    let sheet = await screen.findByRole("dialog", { name: "Your recovery code" });
+    expect(within(sheet).queryByRole("button", { name: /Close/ })).toBeNull();
+    expect(within(sheet).getAllByRole("button").map((b) => b.textContent)).toEqual(["I've kept it"]);
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(sheet, { key: "Escape" });
+    sheet = screen.getByRole("dialog", { name: "Your recovery code" });
+    expect(within(sheet).getByLabelText("Recovery code").textContent).toBe("0A1B2-C3D4E-5F6G7-H8J9K-MNPQR-STVWX-YZ012");
+    unmount();
+
+    // After a recovery the typed code no longer works, so the new one stays up and the app does not start again.
+    vi.mocked(commands.listProjects).mockResolvedValue(shut);
+    vi.mocked(commands.recovery).mockResolvedValueOnce({ status: "ok", data: { code: null, entry: true, replacesKey: false } });
+    vi.mocked(commands.recover).mockResolvedValueOnce({ status: "ok", data: "ZZZZZ-YYYYY-XXXXX-WWWWW-VVVVV-TTTTT-SSSSS" });
+    render(<App />);
+    const form = await screen.findByRole("form", { name: "Use your recovery code" });
+    fireEvent.change(within(form).getByLabelText("Recovery code"), { target: { value: "0a1b2 c3d4e 5f6g7 h8j9k mnpqr stvwx yz012" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Restore my data" }));
+    sheet = await screen.findByRole("dialog", { name: "Your recovery code" });
+    expect(within(sheet).queryByRole("button", { name: /Close/ })).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(within(screen.getByRole("dialog", { name: "Your recovery code" })).getByLabelText("Recovery code").textContent).toBe(
+      "ZZZZZ-YYYYY-XXXXX-WWWWW-VVVVV-TTTTT-SSSSS",
+    );
+    expect(commands.restartApp).not.toHaveBeenCalled();
+  });
+
+  it("says beside the code's entry that this computer's key will be replaced, only where the core says it holds one to other data", async () => {
+    const wrongKey = {
+      status: "error" as const,
+      error: { problem: "store/wrong-key", message: "This computer's key does not open this data.", nextStep: "Use your recovery code." },
+    };
+    vi.mocked(commands.listProjects).mockResolvedValue(wrongKey);
+    vi.mocked(commands.recovery).mockResolvedValueOnce({ status: "ok", data: { code: null, entry: true, replacesKey: true } });
+    const { unmount } = render(<App />);
+    let form = await screen.findByRole("form", { name: "Use your recovery code" });
+    const note = within(form).getByRole("note");
+    expect(note.textContent).toContain("This computer already holds a key, and it opens other data");
+    expect(note.textContent).toContain("Restoring replaces it");
+    // Said before anything is restored: the core has not been asked to recover.
+    expect(commands.recover).not.toHaveBeenCalled();
+    unmount();
+
+    // A computer with no key of its own has nothing to replace, and is told nothing of it.
+    vi.mocked(commands.listProjects).mockResolvedValue(shut);
+    vi.mocked(commands.recovery).mockResolvedValueOnce({ status: "ok", data: { code: null, entry: true, replacesKey: false } });
+    render(<App />);
+    form = await screen.findByRole("form", { name: "Use your recovery code" });
+    expect(within(form).queryByRole("note")).toBeNull();
+  });
+
   it("keeps the code on show when the window asks twice, as a development build does, and only the first is handed it", async () => {
-    vi.mocked(commands.recovery).mockResolvedValueOnce({ status: "ok", data: { code: "0A1B2-C3D4E-5F6G7-H8J9K-MNPQR-STVWX-YZ012", entry: false } });
+    vi.mocked(commands.recovery).mockResolvedValueOnce({ status: "ok", data: { code: "0A1B2-C3D4E-5F6G7-H8J9K-MNPQR-STVWX-YZ012", entry: false, replacesKey: false } });
     render(
       <StrictMode>
         <App />

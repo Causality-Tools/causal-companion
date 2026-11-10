@@ -22,7 +22,16 @@ pub struct KeyGuard(Arc<Found>);
 struct Found {
     protection: OnceLock<Protection>,
     unlocked: OnceLock<Unlocked>,
-    shut: OnceLock<()>,
+    shut: OnceLock<Shut>,
+}
+
+/// Why the data stayed shut, where a recovery code mends it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shut {
+    /// The keychain's key is missing or damaged, or its hardware would not unwrap it.
+    NoKey,
+    /// The keychain's key works, and is another data folder's.
+    AnotherKey,
 }
 
 impl KeyGuard {
@@ -41,6 +50,13 @@ impl KeyGuard {
     /// A recovery code mends each of these.
     pub fn shut_for_want_of_its_key(&self) -> bool {
         self.0.shut.get().is_some()
+    }
+
+    /// Whether the data stayed shut because the keychain's key, which works, is another data folder's.
+    /// A recovery replaces that key, so whatever it opens stays shut after it: the window says so
+    /// before the person restores.
+    pub fn holds_another_data_s_key(&self) -> bool {
+        self.0.shut.get() == Some(&Shut::AnotherKey)
     }
 }
 
@@ -75,7 +91,7 @@ pub fn open(
     };
     let unlocked = cc_keychain::unlock(keychain, hardware, state).map_err(|e| {
         if a_code_mends(&e) {
-            let _ = guard.0.shut.set(());
+            let _ = guard.0.shut.set(Shut::NoKey);
         }
         Failure::from(e.entry())
     })?;
@@ -92,7 +108,7 @@ pub fn open(
         Err(e) => {
             // The keychain's key is another data folder's: this one came from another computer.
             if matches!(e, cc_app::AppError::Store(cc_store::StoreError::WrongKey)) {
-                let _ = guard.0.shut.set(());
+                let _ = guard.0.shut.set(Shut::AnotherKey);
             }
             Err(crate::commands::open_failure(e))
         }

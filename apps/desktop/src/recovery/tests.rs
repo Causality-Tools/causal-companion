@@ -87,7 +87,10 @@ async fn a_first_run_hands_the_window_a_recovery_code_once() {
         .expect("asked");
     let code = first.code.expect("a first run is owed a code");
     assert!(seven_groups_of_five(&code), "{code}");
-    assert!(!first.entry, "the data is open: no code is asked for");
+    assert!(
+        !first.entry && !first.replaces_key,
+        "the data is open: no code is asked for"
+    );
     assert!(recovery::kept(&root), "its file is in the data folder");
 
     // The code wraps the keys the keychain holds: it is the backup of exactly them.
@@ -105,7 +108,8 @@ async fn a_first_run_hands_the_window_a_recovery_code_once() {
         again,
         RecoveryView {
             code: None,
-            entry: false
+            entry: false,
+            replaces_key: false,
         }
     );
     drop(core);
@@ -119,7 +123,8 @@ async fn a_first_run_hands_the_window_a_recovery_code_once() {
         later,
         RecoveryView {
             code: None,
-            entry: false
+            entry: false,
+            replaces_key: false,
         }
     );
     assert_eq!(
@@ -165,7 +170,8 @@ async fn a_development_build_s_plain_file_keys_are_given_no_code() {
         asked,
         RecoveryView {
             code: None,
-            entry: false
+            entry: false,
+            replaces_key: false,
         }
     );
     assert!(!recovery::kept(&root));
@@ -205,7 +211,8 @@ async fn on_a_new_computer_the_code_restores_the_data_and_a_new_code_replaces_it
         asked,
         RecoveryView {
             code: None,
-            entry: true
+            entry: true,
+            replaces_key: false,
         },
         "the window offers the code's entry, and is handed no code"
     );
@@ -270,7 +277,8 @@ async fn on_a_new_computer_the_code_restores_the_data_and_a_new_code_replaces_it
         asked,
         RecoveryView {
             code: None,
-            entry: false
+            entry: false,
+            replaces_key: false,
         }
     );
     // A computer that unlocks its data recovers nothing: its keys are never written over.
@@ -282,7 +290,9 @@ async fn on_a_new_computer_the_code_restores_the_data_and_a_new_code_replaces_it
 }
 
 /// A new computer the app already ran on has keys of its own, which do not open data copied from the
-/// old one: the code's entry is offered there too, and the code restores the data.
+/// old one: the code's entry is offered there too, and the code restores the data. The computer has one
+/// keychain item for the data key, so the restored key takes the place of its own, and the window is
+/// told so before the person restores: the folder its own key opened stays shut afterwards.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_computer_holding_another_folder_s_keys_is_offered_the_code_too() {
     let t = TempDir::new("recovery-other-keys").expect("temp");
@@ -309,12 +319,39 @@ async fn a_computer_holding_another_folder_s_keys_is_offered_the_code_too() {
     let asked = recovery(&core, &guard, Some(root.clone()))
         .await
         .expect("asked");
-    assert!(asked.entry && asked.code.is_none());
+    assert_eq!(
+        asked,
+        RecoveryView {
+            code: None,
+            entry: true,
+            replaces_key: true,
+        },
+        "the entry is offered, and says the key this computer holds is replaced"
+    );
+    // Asking changes nothing: the key is replaced only when the person restores.
+    assert_eq!(new_kc.get(DATA_KEY).expect("get").expect("kept"), its_own);
     new.recover(&root, &code, &guard).expect("restored");
     assert_ne!(new_kc.get(DATA_KEY).expect("get").expect("kept"), its_own);
     drop(core);
-    let (core, _) = new.launch(&root);
+    let (core, guard) = new.launch(&root);
     list_projects(&core).await.expect("the data opens");
+    let asked = recovery(&core, &guard, Some(root.clone()))
+        .await
+        .expect("asked");
+    assert!(!asked.entry && !asked.replaces_key);
+    drop(core);
+
+    // What the window said would happen: the folder its own key opened is shut now. It was opened
+    // with the window never asking, so it has no recovery file, and no code's entry is offered.
+    let (core, guard) = new.launch(&t.path().join("its-own"));
+    let shut = list_projects(&core)
+        .await
+        .expect_err("its key was replaced");
+    assert_eq!(shut.problem, "store/wrong-key");
+    let asked = recovery(&core, &guard, Some(t.path().join("its-own")))
+        .await
+        .expect("asked");
+    assert!(!asked.entry && !asked.replaces_key);
 }
 
 /// The code's entry is offered only where a code would mend it: not where the keychain is locked, and

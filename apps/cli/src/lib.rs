@@ -159,8 +159,12 @@ enum Action {
     },
     /// Get your data back on a new computer with the recovery code you kept (S107): the code is read
     /// from standard input, its keys go into this computer's keychain, and a new code replaces it,
-    /// printed this once.
-    Recover,
+    /// printed this once. Where the keychain already holds a key to other data, it asks for --yes first.
+    Recover {
+        /// Yes: replace the key this computer's keychain holds, which opens other data, not this folder.
+        #[arg(long)]
+        yes: bool,
+    },
     /// List a project's chat: each turn, with the turn it follows (S028).
     Chat {
         /// The project's name or id.
@@ -1077,6 +1081,9 @@ pub enum HarnessError {
     RecoveryNotNeeded(PathBuf),
     #[error("the recovery file's keys do not open the data in {0}")]
     RecoveryOtherData(PathBuf),
+    /// The keychain's key works and is other data's: a recovery would replace it, so it asks first.
+    #[error("recovering the data in {0} would replace the key this computer holds to other data")]
+    RecoveryReplacesKey(PathBuf),
     #[error(transparent)]
     Recovery(#[from] cc_keychain::recovery::RecoveryError),
     #[error(transparent)]
@@ -1315,6 +1322,11 @@ impl Catalogued for HarnessError {
                 "harness/recovery-other-data",
                 "That code opens the recovery file, but the keys in it do not open your data: the recovery file is another data folder's, or your data is damaged.",
                 "Copy the whole data folder again from your old computer or its backup, then try again.",
+            ),
+            HarnessError::RecoveryReplacesKey(_) => Entry::new(
+                "harness/recovery-replaces-key",
+                "This computer's keychain already holds a key, and it opens other data, not this data folder. A recovery replaces it: the data it opens, in the app or in another data folder, could then be opened only with that data's own recovery code. Nothing was changed.",
+                "If nothing on this computer needs that key, or you have that data's recovery code, run `harness recover --yes`.",
             ),
             HarnessError::Recovery(e) => e.entry(),
             HarnessError::Keychain(e) => e.entry(),
@@ -4376,8 +4388,8 @@ fn perform(
         return Err(HarnessError::NoData(root));
     }
     // A recovery is for data this computer cannot open, so it runs before anything is opened (S107).
-    if let Action::Recover = action {
-        return recover(&root, env, say);
+    if let Action::Recover { yes } = action {
+        return recover(&root, *yes, env, say);
     }
     let app = App::open(&root, &unlock(&root, env)?, IfMissing::Create, HOLDER)?;
     let app = if env.parse_in_worker {
@@ -5496,7 +5508,7 @@ fn perform(
         }
         // Answered before the data folder is opened, above; the same here.
         Action::Allowlist { action } => return allowlist(action, env, say),
-        Action::Recover => return recover(&root, env, say),
+        Action::Recover { yes } => return recover(&root, *yes, env, say),
         Action::Chat { project } => {
             let p = find(&app, project)?;
             for t in &app.chat(&p)?.chat.turns {
@@ -5692,8 +5704,16 @@ fn unlock(root: &Path, env: &Env<'_>) -> Result<cc_app::Keys, HarnessError> {
 /// from standard input (S107). The code opens the data folder's recovery file; the keys in it are seen to
 /// open the person's file, and only then are they kept in this computer's keychain, wrapped by its
 /// hardware key where it has one. A new code replaces the one typed and is printed this once. A computer
-/// that already unlocks the data recovers nothing, so its keys are never written over.
-fn recover(root: &Path, env: &Env<'_>, say: &mut dyn FnMut(Line)) -> Result<u8, HarnessError> {
+/// that already unlocks the data recovers nothing, so its keys are never written over. A computer has one
+/// keychain item for the data key, shared by the app and every data folder `harness` is pointed at: where
+/// it holds a key that works and is other data's, the recovery would leave that data shut, so it goes
+/// ahead only with `replace` (the command's --yes), and says so before the code is read.
+fn recover(
+    root: &Path,
+    replace: bool,
+    env: &Env<'_>,
+    say: &mut dyn FnMut(Line),
+) -> Result<u8, HarnessError> {
     use cc_keychain::recovery;
     let opens = |data_key: &[u8; 32], person_salt: &[u8; 32]| {
         cc_app::opens_with(root, &cc_app::Keys::new(*data_key, *person_salt))
@@ -5703,7 +5723,10 @@ fn recover(root: &Path, env: &Env<'_>, say: &mut dyn FnMut(Line)) -> Result<u8, 
         Ok(here) => match opens(here.data_key.as_bytes(), here.person_salt.as_bytes()) {
             Ok(()) => return Err(HarnessError::RecoveryNotNeeded(root.to_path_buf())),
             // The keychain's keys are another data folder's: this one came from another computer.
-            Err(e) if wrong_key(&e) => {}
+            Err(e) if wrong_key(&e) && replace => {}
+            Err(e) if wrong_key(&e) => {
+                return Err(HarnessError::RecoveryReplacesKey(root.to_path_buf()));
+            }
             Err(e) => return Err(e.into()),
         },
         // The key is not here, or cannot be used: what a recovery code mends.

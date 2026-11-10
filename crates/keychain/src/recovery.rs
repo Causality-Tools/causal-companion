@@ -7,7 +7,8 @@
 //! - The recovery key is derived from the code with Argon2id (RFC 9106's second recommended setting)
 //!   and a salt of the file's own, and is never
 //!   stored. It seals a second copy of the data key and the person file's salt (ChaCha20-Poly1305) into
-//!   the recovery file, [`FILE`], kept in the data folder so it travels with the data it opens.
+//!   the recovery file, [`FILE`], kept in the data folder so it travels with the data it opens. The file
+//!   ends with a checksum of its own bytes, so one damaged in a copy is told from a code that does not match.
 //! - [`new_code`] makes a code and its file, and replaces an older file only once the new one, read back
 //!   from the disk, is seen to open under the new code: from then on the old code opens nothing.
 //! - [`open`] reads the keys back with a typed code; [`keep`] puts them into this computer's keychain,
@@ -44,7 +45,8 @@ pub enum RecoveryError {
     /// The data folder holds no recovery file, so no code can open it.
     #[error("the data folder has no recovery file")]
     NoFile,
-    /// The recovery file is not one this app wrote, or is cut short.
+    /// The recovery file is not one this app wrote, is cut short, or its bytes have changed since it was
+    /// written: its own checksum does not hold.
     #[error("the recovery file is damaged")]
     Damaged,
     /// The recovery file could not be read.
@@ -234,15 +236,31 @@ fn group_check(group: usize, four: &[u8; CARRIED]) -> u8 {
 /// What the whole code's check hashes first, so it is no other use's hash of the code.
 const CHECKSUM_OF: &[u8] = b"causal companion recovery code checksum v1";
 
-// The recovery file: what it is, the salt the recovery key is derived with, the nonce, then the data key
-// and the person file's salt sealed with their tag. What comes before the nonce is authenticated too.
+// The recovery file: what it is, the salt the recovery key is derived with, the nonce, the data key and
+// the person file's salt sealed with their tag, then a checksum of all before it. What comes before the
+// nonce is authenticated too. The checksum keeps nothing shut (anyone can work it out): it tells a file
+// whose bytes changed, in a copy or on a failing disk, from a code that does not match.
 const MAGIC: &[u8; 4] = b"CCRK";
 const VERSION: u8 = 1;
 const SALT_BYTES: usize = 16;
 const NONCE_BYTES: usize = 12;
 const HEADER: usize = MAGIC.len() + 1 + SALT_BYTES;
 const SEALED: usize = 64 + 16;
-const FILE_BYTES: usize = HEADER + NONCE_BYTES + SEALED;
+const CHECK_BYTES: usize = 8;
+const CHECKED: usize = HEADER + NONCE_BYTES + SEALED;
+const FILE_BYTES: usize = CHECKED + CHECK_BYTES;
+/// What the file's checksum hashes first, so it is no other use's hash of those bytes.
+const FILE_CHECK_OF: &[u8] = b"causal companion recovery file checksum v1";
+
+/// The recovery file's checksum: the first bytes of a SHA-256 over what the file holds before it.
+fn file_check(checked: &[u8]) -> [u8; CHECK_BYTES] {
+    let mut hashed = ring::digest::Context::new(&ring::digest::SHA256);
+    hashed.update(FILE_CHECK_OF);
+    hashed.update(checked);
+    let mut check = [0u8; CHECK_BYTES];
+    check.copy_from_slice(&hashed.finish().as_ref()[..CHECK_BYTES]);
+    check
+}
 
 // Argon2id at RFC 9106's second recommended setting (ADR 0013): 64 MiB, three passes, four lanes. The
 // code is 128 random bits, so the stretching is a margin, not what keeps the file closed.
@@ -299,6 +317,8 @@ fn seal(code: &RecoveryCode, data_key: &Secret32, person_salt: &Secret32) -> Vec
         .unwrap_or_else(|_| unreachable!("64 bytes are within the cipher's limit"));
     out.extend_from_slice(&nonce);
     out.extend_from_slice(&sealed);
+    let check = file_check(&out);
+    out.extend_from_slice(&check);
     out
 }
 
@@ -309,10 +329,16 @@ pub struct Recovered {
     pub person_salt: Secret32,
 }
 
-/// The two keys in a recovery file's `bytes`, if `code` is the one that sealed them.
+/// The two keys in a recovery file's `bytes`, if `code` is the one that sealed them. A file whose bytes
+/// are not as they were written is damaged, said before anything is derived from the code; one that is
+/// whole and does not open is another code's.
 fn unseal(code: &RecoveryCode, bytes: &[u8]) -> Result<Recovered> {
     if bytes.len() != FILE_BYTES || &bytes[..MAGIC.len()] != MAGIC || bytes[MAGIC.len()] != VERSION
     {
+        return Err(RecoveryError::Damaged);
+    }
+    let (bytes, check) = bytes.split_at(CHECKED);
+    if file_check(bytes) != check {
         return Err(RecoveryError::Damaged);
     }
     let (header, rest) = bytes.split_at(HEADER);

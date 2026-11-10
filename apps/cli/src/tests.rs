@@ -7099,6 +7099,53 @@ fn harness_recover_restores_the_data_on_a_new_computer_and_a_new_code_replaces_t
     assert!(r.err.contains("nothing to recover"), "{}", r.err);
 }
 
+/// S107: a computer has one keychain item for the data key, whichever data folder is opened. Where it
+/// holds a key that works and opens other data, `harness recover` on a copied folder would leave that
+/// data shut: it says so before the code is read and changes nothing, and goes ahead only with --yes.
+#[test]
+fn harness_recover_asks_before_replacing_a_key_that_opens_other_data() {
+    use cc_keychain::{DATA_KEY, recovery};
+    // A data folder copied from another computer, with its recovery file and the code kept for it.
+    let (copied, old_kc, _) = fixture("recover-replace");
+    let old = cc_keychain::unlock(&old_kc, None, DataDirState::HasData).expect("the old keys");
+    let code = recovery::new_code(&copied.0, &old.data_key, &old.person_salt)
+        .expect("a code")
+        .groups()
+        .to_string();
+    // This computer: data of its own, opened by the key its keychain holds.
+    let (own, kc, _) = fixture("recover-replace-own");
+    let own_key = kc.get(DATA_KEY).expect("get").expect("its own key");
+
+    let r = harness_given(&["recover"], &kc, Some(&copied), &code);
+    assert_eq!(r.code, EXIT_FAILED);
+    assert_eq!(r.out, "");
+    assert!(
+        r.err
+            .contains("already holds a key, and it opens other data")
+            && r.err.contains("Nothing was changed.")
+            && r.err.contains("`harness recover --yes`"),
+        "{}",
+        r.err
+    );
+    assert_eq!(kc.get(DATA_KEY).expect("get").expect("kept"), own_key);
+    assert!(
+        recovery::open(&copied.0, &code).is_ok(),
+        "the code is still the code"
+    );
+    let r = harness(&["projects"], &kc, Some(&own));
+    assert_eq!(r.code, EXIT_OK, "its own data still opens: {}", r.err);
+
+    // With the person's yes the copied folder's key takes the keychain's place.
+    let r = harness_given(&["recover", "--yes"], &kc, Some(&copied), &code);
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_ne!(kc.get(DATA_KEY).expect("get").expect("kept"), own_key);
+    let r = harness(&["projects"], &kc, Some(&copied));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    // What the yes was asked for: this computer's own data no longer opens with its keychain.
+    let r = harness(&["projects"], &kc, Some(&own));
+    assert_eq!(r.code, EXIT_FAILED, "{}", r.out);
+}
+
 /// S107: in plain text the new code is printed once with what to do with it; a folder with no recovery
 /// file, a locked keychain and a folder with no data each say so in their own words.
 #[test]

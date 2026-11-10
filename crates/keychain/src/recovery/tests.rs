@@ -207,18 +207,42 @@ fn a_folder_with_no_recovery_file_or_a_damaged_one_says_so() {
     let bytes = std::fs::read(file(&folder.0)).expect("the file");
     std::fs::write(file(&folder.0), &bytes[..bytes.len() - 1]).expect("cut short");
     assert_eq!(open(&folder.0, &code.groups()), Err(RecoveryError::Damaged));
-    // One byte changed anywhere, the salt or the sealed keys, and the code opens nothing.
-    for at in [6, bytes.len() - 20] {
+    // One byte changed anywhere (the salt, the nonce, the sealed keys or the checksum itself) is a
+    // damaged file, told from a code that does not match: the right code and a wrong one both hear it.
+    let other = RecoveryCode::random();
+    for at in [0, 4, 6, HEADER + 3, bytes.len() - 20, bytes.len() - 1] {
         let mut changed = bytes.clone();
         changed[at] ^= 1;
         std::fs::write(file(&folder.0), &changed).expect("changed");
         assert_eq!(
             open(&folder.0, &code.groups()),
-            Err(RecoveryError::WrongCode)
+            Err(RecoveryError::Damaged),
+            "byte {at}"
+        );
+        assert_eq!(
+            open(&folder.0, &other.groups()),
+            Err(RecoveryError::Damaged),
+            "byte {at}, another code"
         );
     }
+    // A file that is not a recovery file at all.
+    std::fs::write(file(&folder.0), b"not a recovery file").expect("other bytes");
+    assert_eq!(open(&folder.0, &code.groups()), Err(RecoveryError::Damaged));
+    // The whole file, as written, opens again; and a whole file under another code is a wrong code.
+    std::fs::write(file(&folder.0), &bytes).expect("whole again");
+    assert!(open(&folder.0, &code.groups()).is_ok());
+    assert_eq!(
+        open(&folder.0, &other.groups()),
+        Err(RecoveryError::WrongCode)
+    );
     assert_eq!(RecoveryError::NoFile.entry().problem, "recovery/no-file");
-    assert_eq!(RecoveryError::Damaged.entry().problem, "recovery/damaged");
+    let said = RecoveryError::Damaged.entry();
+    assert_eq!(said.problem, "recovery/damaged");
+    assert_eq!(
+        said.words(),
+        "The recovery file in the data folder is damaged, so no code can open it. Copy the whole data \
+         folder again from your old computer or its backup, then try again."
+    );
 }
 
 /// The second criterion, with two keychains and two hardware keys as two computers: on the new one the

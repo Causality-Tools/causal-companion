@@ -280,7 +280,7 @@ export function App() {
           version={info?.version}
           projects={projects}
           failure={projectsFailure}
-          recovery={recovery?.entry && restored === null ? <RecoveryEntry onRestored={setRestored} /> : null}
+          recovery={recovery?.entry && restored === null ? <RecoveryEntry replacesKey={recovery.replacesKey} onRestored={setRestored} /> : null}
           onOpen={(id) => void leaveTo(id)}
           onNew={() => setMaking(true)}
           onSettings={() => void commands.openSettings().catch(() => undefined)}

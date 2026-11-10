@@ -530,6 +530,9 @@ pub struct RecoveryView {
     /// Whether to offer the person their recovery code's entry: this computer cannot unlock the data,
     /// and the data folder has a recovery file a code can open.
     pub entry: bool,
+    /// Whether restoring replaces a key this computer already holds: the keychain's key works and is
+    /// another data folder's, so whatever it opens stays shut afterwards. The entry says so first.
+    pub replaces_key: bool,
 }
 
 /// The saved model replies, as Settings › Model hosts shows them (S153).

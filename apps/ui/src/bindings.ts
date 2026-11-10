@@ -1891,6 +1891,11 @@ export type RecoveryView_Deserialize = {
 	 *  and the data folder has a recovery file a code can open.
 	 */
 	entry: boolean,
+	/**
+	 *  Whether restoring replaces a key this computer already holds: the keychain's key works and is
+	 *  another data folder's, so whatever it opens stays shut afterwards. The entry says so first.
+	 */
+	replacesKey: boolean,
 };
 
 /**
@@ -1908,6 +1913,11 @@ export type RecoveryView_Serialize = {
 	 *  and the data folder has a recovery file a code can open.
 	 */
 	entry: boolean,
+	/**
+	 *  Whether restoring replaces a key this computer already holds: the keychain's key works and is
+	 *  another data folder's, so whatever it opens stays shut afterwards. The entry says so first.
+	 */
+	replacesKey: boolean,
 };
 
 /**  One thing a turn's question taught the person's profile (S104), as the thread shows it. */

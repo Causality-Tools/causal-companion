@@ -9,6 +9,9 @@
 //!   offers the code's entry. A typed code that opens the file, and whose keys open the person's file, is
 //!   kept in this computer's keychain (wrapped by its hardware where it has one), and a new code replaces
 //!   it; the app then starts again to open the data.
+//! - A computer has one keychain item for the data key. Where it holds a key that works and is another
+//!   data folder's, a recovery replaces it, and whatever that key opens stays shut afterwards: the window
+//!   is told, and says so beside the code's entry, before the person restores.
 
 use cc_catalogue::{Catalogued, Entry};
 use cc_ipc::{Failure, RecoveryView};
@@ -42,13 +45,19 @@ pub async fn recovery(
         Ok(code) => Ok(RecoveryView {
             code: code?,
             entry: false,
+            replaces_key: false,
         }),
         // The data did not open. The failure is said where the person meets it; here, only whether
         // their recovery code would mend it.
-        Err(_) => Ok(RecoveryView {
-            code: None,
-            entry: guard.shut_for_want_of_its_key() && root.is_some_and(|r| recovery::kept(&r)),
-        }),
+        Err(_) => {
+            let entry =
+                guard.shut_for_want_of_its_key() && root.is_some_and(|r| recovery::kept(&r));
+            Ok(RecoveryView {
+                code: None,
+                entry,
+                replaces_key: entry && guard.holds_another_data_s_key(),
+            })
+        }
     }
 }
 
