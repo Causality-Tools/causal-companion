@@ -886,8 +886,9 @@ pub fn work_tree_of(path: &std::path::Path) -> Option<std::path::PathBuf> {
 }
 
 /// The fields whose words a private eval's log keeps (S094): the line's kind, the set's name and the arm,
-/// the roles, models and hosts, the harness's own states, marks and outcomes, and the numbers by which
-/// key lines, rows and requirements are known.
+/// the roles, models and hosts, the harness's own states and marks, how each run ended in one word, and
+/// the numbers by which key lines, rows and requirements are known. A run's `outcome` sentence is not
+/// among them: a failed run's quotes the failure, whose words may be a host's reply or the model's.
 const SCORE_WORDS: [&str; 16] = [
     "kind",
     "set",
@@ -899,7 +900,7 @@ const SCORE_WORDS: [&str; 16] = [
     "state",
     "measure",
     "mark",
-    "outcome",
+    "ending",
     "sentence",
     "n",
     "not_made",
@@ -2057,7 +2058,8 @@ mod tests {
     }
 
     /// S094: a private eval's log line keeps its numbers, yes-or-no answers and the harness's own words,
-    /// every list of other words as its count, and names its key by its place in the set.
+    /// every list of other words as its count, and names its key by its place in the set. A failed run
+    /// keeps how it ended in one word, never the failure's sentence, which may quote the host's reply.
     #[test]
     fn a_private_logs_line_keeps_its_scores_and_none_of_its_words() {
         let mut line = serde_json::json!({
@@ -2079,7 +2081,9 @@ mod tests {
             "invented": {"figures": ["£4m", "40%"], "sources": []},
             "spent": {"calls": 4, "tokens": 168},
             "models": [{"role": "Planner", "model": "m", "host": "h:1"}],
-            "outcome": "delivered",
+            "outcome": "The model host h:1 refused the request (status 400: no room for Who set the opening date?).",
+            "ending": "failed",
+            "delivered": false,
         });
         scores_only(&mut line, 2);
         assert_eq!(
@@ -2101,7 +2105,8 @@ mod tests {
                 "invented": {"figures": 2, "sources": 0},
                 "spent": {"calls": 4, "tokens": 168},
                 "models": [{"role": "Planner", "model": "m", "host": "h:1"}],
-                "outcome": "delivered",
+                "ending": "failed",
+                "delivered": false,
             })
         );
         let mut summary = serde_json::json!({

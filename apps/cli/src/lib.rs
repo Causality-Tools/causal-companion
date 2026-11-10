@@ -367,7 +367,8 @@ for a public sample, with nothing private in it, as samples/demo-folder.key.md i
 public is refused when it lies inside a git repository, where it could be committed, before anything is asked; so \
 is a folder for --answers inside one, unless every key is public; and the results are never kept inside one. A key \
 marked 'private: true', or a project kept Private, keeps the log to its scores: the numbers, the set's name, each \
-task by its number in the set, the models and hosts, and no question, quote, file, name, claim or figure.";
+task by its number in the set, the models and hosts, and how each run ended in one word; no question, quote, file, \
+name, claim or figure, and none of a failed run's message, which may quote what a host or model said.";
 
 #[derive(Debug, Subcommand)]
 enum HostAction {
@@ -1362,7 +1363,12 @@ enum Line {
         seconds: u64,
         names_found: Vec<String>,
         names_missing: Vec<String>,
+        /// How the run ended, in a sentence. A failed run's holds the failure's own words, which may
+        /// quote a host's reply or the model's, so a private eval's log leaves it out for `ending` (S094).
         outcome: String,
+        /// How the run ended, in one word: `delivered`, `over_budget`, `stopped`, `failed` or
+        /// `needs_approval`.
+        ending: cc_core::Ending,
         delivered: bool,
         /// Claims left unsupported: left out by the verifier, withdrawn when checked against their
         /// sources, or marked as not stated by them (S092).
@@ -2194,6 +2200,7 @@ impl Line {
                 names_found,
                 names_missing,
                 outcome,
+                ending: _,
                 delivered,
                 unsupported,
                 withdrawn,
@@ -4878,6 +4885,7 @@ fn eval_task(
                 .collect(),
             names_found: found,
             outcome: asked.outcome.words(),
+            ending: asked.outcome.ending(),
             delivered,
             unsupported,
             withdrawn,

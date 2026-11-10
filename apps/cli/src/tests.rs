@@ -1739,6 +1739,64 @@ fn eval_of_a_private_key_keeps_its_scores_and_no_question_or_quote_in_its_log() 
     assert_eq!(log["private"], true);
 }
 
+/// S094: a private key's run that fails keeps how it ended in one word in the log, never the failure's
+/// sentence, which quotes the host's reply.
+#[test]
+fn a_private_keys_failed_run_keeps_no_words_of_the_hosts_reply_in_its_log() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("eval-private-failed");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
+    let key = t.0.join("opening.key.md");
+    std::fs::write(
+        &key,
+        format!("private: true\n\n## Project\n\nDemo\n\n{EVAL_KEY}"),
+    )
+    .expect("key");
+    // The host refuses the plan, its reply echoing the question and a quote.
+    let said = "no room for Who set the opening date? Helen Okafor holds delegated authority";
+    stub.script_chat(ChatScript::error(400, said));
+    let r = harness(
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            &key.display().to_string(),
+            "--runs",
+            "1",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    assert!(r.out.contains("Run 1 of 1: no answer ("), "{}", r.out);
+    let kept = r
+        .out
+        .lines()
+        .find_map(|l| l.strip_prefix("The results are kept in "))
+        .and_then(|l| l.split_once(", their scores only"))
+        .map(|(path, _)| path.to_string())
+        .unwrap_or_else(|| panic!("the log's place, scores only:\n{}", r.out));
+    let text = std::fs::read_to_string(&kept).expect("the log");
+    for w in [
+        "no room",
+        "Who set the opening date",
+        "Helen Okafor",
+        "delegated",
+        "refused",
+    ] {
+        assert!(!text.contains(w), "{w:?} is in the private log:\n{text}");
+    }
+    let log: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+    let run = log["lines"]
+        .as_array()
+        .and_then(|l| l.iter().find(|l| l["kind"] == "eval_run"))
+        .unwrap_or_else(|| panic!("no eval_run in {text}"));
+    assert_eq!(run["ending"], "failed");
+    assert_eq!(run["delivered"], false);
+    assert!(run.get("outcome").is_none(), "{text}");
+}
+
 /// S092: a key row counts only when a supported claim carries it. A claim the support check marks as not
 /// stated by its sources carries none, and a claim citing what the run was never shown is invented
 /// evidence.
