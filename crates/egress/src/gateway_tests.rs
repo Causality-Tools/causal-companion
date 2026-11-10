@@ -219,6 +219,26 @@ async fn a_closed_port_is_reported_as_not_answering() {
 }
 
 #[tokio::test]
+async fn a_model_host_whose_name_is_not_found_is_told_apart_from_one_not_answering() {
+    // A model host by name (a tailnet name, say) that no lookup finds: `.invalid` never resolves.
+    let hp = HostPort::new("no-such-host.invalid", 31434);
+    let (gw, _) = gateway(Mode::Standard, vec![hp.clone()]);
+    let err = gw
+        .send(OutboundRequest::get(
+            format!("http://{hp}/api/version"),
+            Purpose::ModelCall,
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err,
+        EgressError::NotFound {
+            host: hp.to_string()
+        }
+    );
+}
+
+#[tokio::test]
 async fn a_body_over_the_limit_is_refused_not_cut() {
     let stub = StubServer::start().await.unwrap();
     stub.respond("/big", 200, "text/plain", vec![b'x'; 3 * 1024 * 1024]);

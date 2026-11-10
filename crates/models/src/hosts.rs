@@ -7,7 +7,7 @@ use crate::{
     OllamaClient, OpenAiClient, Pool, Probe, ResponseCache, Role, is_remote_model,
     normalise_base_url, probe,
 };
-use cc_egress::{Gateway, HostPort};
+use cc_egress::{EgressError, Gateway, HostPort};
 use cc_store::{Migrations, PersonStore, Val};
 use serde::{Deserialize, Serialize};
 
@@ -114,7 +114,7 @@ pub fn host_id_for(url: &str) -> Result<String, ModelsError> {
 /// whether to ask is decided by [`plain_http_risk_resolved`], which resolves it.
 pub fn plain_http_risk(url: &str) -> Result<Option<ModelsError>, ModelsError> {
     let hp = HostPort::from_url(url)?;
-    if url.trim().to_ascii_lowercase().starts_with("https://") || hp.is_loopback() {
+    if is_https(url) || hp.is_loopback() {
         return Ok(None);
     }
     let private = match hp.ip() {
@@ -137,15 +137,37 @@ pub fn plain_http_risk(url: &str) -> Result<Option<ModelsError>, ModelsError> {
 /// name that does not resolve is asked about too.
 pub async fn plain_http_risk_resolved(url: &str) -> Result<Option<ModelsError>, ModelsError> {
     let hp = HostPort::from_url(url)?;
-    if url.trim().to_ascii_lowercase().starts_with("https://") {
+    if is_https(url) {
         return Ok(None);
     }
     let private = cc_egress::guard::resolves_privately(&hp)
         .await
         .unwrap_or(false);
-    Ok((!private).then(|| ModelsError::PlainHttpRisk {
+    Ok(plain_http_risk_of(&hp, private))
+}
+
+/// [`plain_http_risk_resolved`] for adding a host: a name no lookup finds (a tailnet name while
+/// Tailscale is not running here, say) is [`ModelsError::HostNotFound`], before anything is asked.
+async fn plain_http_risk_to_add(url: &str) -> Result<Option<ModelsError>, ModelsError> {
+    let hp = HostPort::from_url(url)?;
+    let private = match cc_egress::guard::resolves_privately(&hp).await {
+        Err(EgressError::NotFound { .. }) => return Err(crate::not_found(url)),
+        found => found.unwrap_or(false),
+    };
+    if is_https(url) {
+        return Ok(None);
+    }
+    Ok(plain_http_risk_of(&hp, private))
+}
+
+fn is_https(url: &str) -> bool {
+    url.trim().to_ascii_lowercase().starts_with("https://")
+}
+
+fn plain_http_risk_of(hp: &HostPort, private: bool) -> Option<ModelsError> {
+    (!private).then(|| ModelsError::PlainHttpRisk {
         address: hp.to_string(),
-    }))
+    })
 }
 
 fn now_secs() -> i64 {
@@ -420,7 +442,7 @@ impl<'s> Hosts<'s> {
         api_key: Option<ApiKey>,
     ) -> Result<HostView, ModelsError> {
         let base_url = normalise_base_url(url);
-        let risk = plain_http_risk_resolved(&base_url).await?;
+        let risk = plain_http_risk_to_add(&base_url).await?;
         if let Some(risk) = risk.clone()
             && !accept_plain_http
         {

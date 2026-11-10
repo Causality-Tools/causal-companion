@@ -283,9 +283,13 @@ other paragraphs cited by nothing.";
 
 #[derive(Debug, Subcommand)]
 enum HostAction {
-    /// Add an Ollama host by its address, and measure each chat model on it.
+    /// Add a model host (Ollama, SGLang or vLLM) by its address or its name on your network, and
+    /// measure each chat model on it.
     Add {
-        /// The host's address, such as http://localhost:11434.
+        /// The host's address, such as localhost:11434, or its name and port on your network or
+        /// tailnet, such as spark-1:31434 (found through the Tailscale app on this computer). An
+        /// address with no http:// or https:// is plain HTTP; the name is kept, never the address
+        /// it finds.
         url: String,
         /// Add a plain-HTTP host the app cannot place on your private network.
         #[arg(long)]

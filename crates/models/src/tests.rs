@@ -977,6 +977,124 @@ fn an_address_given_with_v1_is_the_servers_address() {
     }
 }
 
+// ---- S131 a host by its tailnet name ----
+
+#[test]
+fn a_bare_name_and_port_is_taken_as_plain_http_and_kept_by_its_name() {
+    for (given, kept) in [
+        ("spark-1:31434", "http://spark-1:31434"),
+        (" spark-1:31434/ ", "http://spark-1:31434"),
+        ("spark-1:8888/v1", "http://spark-1:8888"),
+        (
+            "spark-1.tail-net.ts.net:31434",
+            "http://spark-1.tail-net.ts.net:31434",
+        ),
+        ("localhost:11434", "http://localhost:11434"),
+        ("100.64.0.7:31434", "http://100.64.0.7:31434"),
+    ] {
+        assert_eq!(normalise_base_url(given), kept, "{given}");
+    }
+    let kept = normalise_base_url("spark-1:31434");
+    assert_eq!(host_id_for(&kept).unwrap(), "spark-1-31434");
+    assert_eq!(
+        HostPort::from_url(&kept).unwrap(),
+        HostPort::new("spark-1", 31434),
+        "allowed by its name, not an address"
+    );
+    // A tailnet name looks local, so nothing is said about plain HTTP before it is looked up.
+    assert!(plain_http_risk(&kept).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_host_added_by_its_bare_name_is_kept_by_name_and_looked_up_again_at_each_start() {
+    let stub = StubServer::ollama("stub:1b").await.unwrap();
+    let port = stub.host_port().port;
+    let (_t, store) = person();
+    let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let hosts = Hosts::open(&store, gw.clone()).unwrap();
+
+    // A name that resolves privately is added without a word about plain HTTP.
+    let view = hosts
+        .add(&format!("localhost:{port}"), false, None)
+        .await
+        .unwrap();
+    let address = format!("http://localhost:{port}");
+    assert_eq!(view.id, format!("localhost-{port}"));
+    assert_eq!(view.base_url, address, "shown by its name");
+    assert_eq!(view.version.as_deref(), Some("0.40.13"));
+    assert_eq!(
+        hosts.configs().unwrap()[0].base_url,
+        address,
+        "kept by its name"
+    );
+    let by_name = HostPort::new("localhost", port);
+    assert_eq!(gw.config().model_hosts, vec![by_name.clone()]);
+
+    // At the next start the name is allowed again, never an address it once had, and the host
+    // is reached by looking the name up again.
+    let gw2 = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let again = Hosts::open(&store, gw2.clone()).unwrap();
+    assert_eq!(gw2.config().model_hosts, vec![by_name]);
+    let listed = again.list().await.unwrap();
+    assert_eq!(listed[0].base_url, address);
+    assert_eq!(listed[0].version.as_deref(), Some("0.40.13"));
+    assert_eq!(listed[0].problem, None);
+}
+
+#[tokio::test]
+async fn a_name_no_lookup_finds_says_to_start_tailscale_before_asking_anything() {
+    let (_t, store) = person();
+    let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let hosts = Hosts::open(&store, gw.clone()).unwrap();
+
+    // `.invalid` never resolves: a tailnet name while Tailscale is not running here looks the same.
+    let e = hosts
+        .add("spark-1.invalid:31434", false, None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e,
+        ModelsError::HostNotFound {
+            name: "spark-1.invalid".into()
+        }
+    );
+    assert_eq!(e.entry().problem, "models/host-not-found");
+    assert_eq!(
+        e.entry().words(),
+        "No computer called spark-1.invalid was found. Start Tailscale on this computer, or check the name."
+    );
+    assert!(hosts.configs().unwrap().is_empty(), "not kept");
+    assert!(gw.config().model_hosts.is_empty(), "not allowed");
+
+    // A saved host whose name stops resolving says the same, not that it is not answering.
+    let base = "http://spark-1.invalid:31434".to_string();
+    let gw = Gateway::new(
+        EgressConfig {
+            mode: Mode::Standard,
+            model_hosts: vec![HostPort::from_url(&base).unwrap()],
+        },
+        OutboundLog::memory().0,
+    )
+    .unwrap();
+    let host = HostConfig {
+        id: "spark-1-invalid-31434".into(),
+        base_url: base,
+        trusted_for_private: false,
+        api_key: None,
+    };
+    let e = OllamaClient::new(gw.clone(), host.clone())
+        .version()
+        .await
+        .unwrap_err();
+    assert_eq!(e.entry().problem, "models/host-not-found");
+    assert_eq!(
+        e.measure_failure(),
+        "no computer called spark-1.invalid was found"
+    );
+    let e = OpenAiClient::new(gw, host).version().await.unwrap_err();
+    assert_eq!(e.entry().problem, "models/host-not-found");
+}
+
 // ---- S013 the person's pins, kept ----
 
 #[tokio::test]

@@ -2955,9 +2955,11 @@ impl Performer for AppPerformer {
                     };
                     return Ok(ModelReply { text, meter, moved });
                 }
-                // A host that stops answering, or cannot hold the model, hands the role on (S014).
+                // A host that stops answering, is no longer found by its name, or cannot hold the model, hands
+                // the role on (S014, S131).
                 Err(
                     e @ (ModelsError::HostUnreachable { .. }
+                    | ModelsError::HostNotFound { .. }
                     | ModelsError::TimedOut { .. }
                     | ModelsError::TooBigForMemory { .. }),
                 ) => {

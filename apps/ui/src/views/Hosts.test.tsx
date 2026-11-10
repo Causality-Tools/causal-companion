@@ -81,6 +81,37 @@ describe("the model hosts", () => {
     expect(within(form).queryByRole("alert")).toBeNull();
   });
 
+  it("takes a host's tailnet name and port as typed, with no scheme, and shows a name not found in place", async () => {
+    vi.mocked(commands.addHost)
+      .mockResolvedValueOnce({
+        status: "error",
+        error: {
+          problem: "models/host-not-found",
+          message: "No computer called spark-1 was found.",
+          nextStep: "Start Tailscale on this computer, or check the name.",
+        },
+      })
+      .mockResolvedValueOnce({ status: "ok", data: { ...remote, id: "spark-1-31434", baseUrl: "http://spark-1:31434" } });
+    render(<Hosts />);
+    const form = screen.getByRole("form", { name: "Add a model host" });
+    const address = within(form).getByLabelText("Address") as HTMLInputElement;
+    // A name or address with no scheme is not a web address to the browser, but is to the core.
+    for (const bare of ["4090-box:31434", "100.64.0.7:31434"]) {
+      fireEvent.change(address, { target: { value: bare } });
+      expect(address.checkValidity(), bare).toBe(true);
+    }
+    fireEvent.change(address, { target: { value: "spark-1:31434" } });
+    fireEvent.submit(form);
+    expect(commands.addHost).toHaveBeenLastCalledWith("spark-1:31434", false, null);
+    const alert = await within(form).findByRole("alert");
+    expect(alert.textContent).toContain("No computer called spark-1 was found.");
+    expect(alert.textContent).toContain("Start Tailscale on this computer, or check the name.");
+    expect(within(form).queryByRole("checkbox")).toBeNull();
+    vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [{ ...remote, id: "spark-1-31434", baseUrl: "http://spark-1:31434" }] });
+    fireEvent.submit(form);
+    expect(await screen.findByText("http://spark-1:31434")).toBeTruthy();
+  });
+
   it("shows any other refusal in place without asking about plain HTTP", async () => {
     vi.mocked(commands.addHost).mockResolvedValue({
       status: "error",

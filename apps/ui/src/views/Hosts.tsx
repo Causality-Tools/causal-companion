@@ -458,7 +458,16 @@ export function Hosts({ seen = true }: { seen?: boolean }) {
       <form className="host-add" aria-label="Add a model host" onSubmit={add}>
         <label>
           Address
-          <input type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="http://localhost:11434" required />
+          <input
+            type="text"
+            inputMode="url"
+            autoCapitalize="off"
+            spellCheck={false}
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="localhost:11434, or a tailnet name such as spark-1:31434"
+            required
+          />
         </label>
         <label>
           API key <span className="muted">(only for a server started with one)</span>

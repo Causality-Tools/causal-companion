@@ -319,6 +319,7 @@ impl OpenAiClient {
                     last_answered: crate::seen::ago(&self.host.id),
                 }
             }
+            EgressError::NotFound { .. } => crate::not_found(&self.base),
             other => ModelsError::Egress(other),
         }
     }

@@ -931,6 +931,55 @@ fn host_failures_print_their_catalogue_words() {
 }
 
 #[test]
+fn a_host_is_added_by_its_bare_name_and_a_name_not_found_says_to_start_tailscale() {
+    let t = TempDir::new("hostname");
+    let kc = MockKeychain::new();
+
+    // `.invalid` never resolves, as a tailnet name does not while Tailscale is stopped.
+    let r = harness(&["host", "add", "spark-1.invalid:31434"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_FAILED);
+    assert_eq!(
+        r.err,
+        "No computer called spark-1.invalid was found.\nStart Tailscale on this computer, or check the name.\n"
+    );
+    let r = harness(
+        &["host", "add", "spark-1.invalid:31434", "--json"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(json_lines(&r.out)[0]["problem"], "models/host-not-found");
+
+    // A name and port with no scheme is plain HTTP to that name, kept and shown by its name.
+    let (_rt, stub) = stub_host("stub:1b");
+    script_probe(&stub);
+    let port = stub.host_port().port;
+    let r = harness(
+        &["host", "add", &format!("localhost:{port}")],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out.lines().next(),
+        Some(
+            format!("Ollama 0.40.13 answers at http://localhost:{port}, holding 1 model.").as_str()
+        )
+    );
+    let r = harness(&["host", "list"], &kc, Some(&t));
+    assert!(
+        r.out.starts_with(&format!(
+            "localhost-{port}  http://localhost:{port}  (on this computer)"
+        )),
+        "{}",
+        r.out
+    );
+
+    let r = harness(&["host", "add", "--help"], &kc, None);
+    assert_eq!(r.code, EXIT_OK);
+    assert!(r.out.contains("such as spark-1:31434"), "{}", r.out);
+}
+
+#[test]
 fn project_and_map_failures_print_their_catalogue_words() {
     let t = TempDir::new("projfail");
     let kc = MockKeychain::new();

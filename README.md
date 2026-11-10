@@ -78,6 +78,8 @@ the keychain; choose **Always Allow**.
    ever sent a project's documents. A host on this computer is trusted when it is added; tick the box for
    another only if you control that machine.
    - A host on your private network (a home or office network, or a tailnet) may use plain HTTP.
+   - A host on your tailnet can be added by its name and port, such as `spark-1:31434`, while the Tailscale app
+     runs on this computer; the app keeps the name and looks it up again on every connection.
    - For a host anywhere else, the window asks you to say yes to plain HTTP first.
 3. **Make a project.** Choose **New project** in the left rail. Give it a name, type the folder's full path, and
    choose **Make the project**. There is no folder dialog yet.
@@ -104,6 +106,7 @@ the other. The app and `harness` are separate programs, so macOS also asks `harn
 ```sh
 npm run harness -- host add http://localhost:11434                       # a host on this computer
 npm run harness -- host add http://my-gpu-box:11434 --trust-private      # a host you control on your network
+npm run harness -- host add spark-1:31434                                # a host by its tailnet name
 npm run harness -- host add http://my-spark:8888 --api-key-stdin < key   # an SGLang or vLLM server with an API key
 npm run harness -- host pin planner <host-id> <model>                    # this role always goes to that model
 npm run harness -- host effort <host-id> <model> medium                  # how hard an SGLang or vLLM model thinks

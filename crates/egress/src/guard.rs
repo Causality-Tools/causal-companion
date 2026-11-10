@@ -12,6 +12,10 @@ use std::sync::{Arc, RwLock};
 /// Marker carried by the connection's lookup error when it refuses a private address.
 pub(crate) const REFUSED_MARKER: &str = "egress guard refused a private address";
 
+/// Marker carried by the connection's lookup error when the name has no address at all, so a
+/// name that is not found is told apart from a host that is not answering.
+pub(crate) const NOT_FOUND_MARKER: &str = "egress guard found no address for the name";
+
 /// What the mode check found: whether the target is a configured model host, or must be public.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Admission {
@@ -148,8 +152,20 @@ impl reqwest::dns::Resolve for GuardedResolver {
             .map(|c| c.model_hosts.iter().any(|h| h.host == host))
             .unwrap_or(false);
         Box::pin(async move {
-            let addrs: Vec<SocketAddr> =
-                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            let not_found = |why: String| {
+                let e = std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("{NOT_FOUND_MARKER} ({why})"),
+                );
+                Box::new(e) as Box<dyn std::error::Error + Send + Sync>
+            };
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| not_found(e.to_string()))?
+                .collect();
+            if addrs.is_empty() {
+                return Err(not_found("no addresses".into()));
+            }
             if !model_host_name && addrs.iter().any(|a| !is_public(a.ip())) {
                 let refused =
                     std::io::Error::new(std::io::ErrorKind::PermissionDenied, REFUSED_MARKER);

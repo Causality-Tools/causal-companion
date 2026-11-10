@@ -601,6 +601,8 @@ impl Gateway {
             let detail = chain(&e);
             if detail.contains(guard::REFUSED_MARKER) {
                 EgressError::PrivateAddress { host }
+            } else if detail.contains(guard::NOT_FOUND_MARKER) {
+                EgressError::NotFound { host }
             } else if e.is_timeout() {
                 EgressError::TimedOut { host }
             } else if e.is_connect() {

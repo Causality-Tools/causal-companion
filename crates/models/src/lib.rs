@@ -138,12 +138,23 @@ impl std::fmt::Debug for ApiKey {
 
 /// A host's address as the app keeps it: trimmed, without a trailing slash, and without the `/v1`
 /// an OpenAI-compatible server's address is often given with, since the clients add their paths.
+/// An address given without its scheme, such as a tailnet name and port (`spark-1:31434`), is
+/// taken as plain HTTP (`http://spark-1:31434`); the name is kept, never its address, so it is
+/// looked up again on every connection.
 pub fn normalise_base_url(url: &str) -> String {
     let url = url.trim().trim_end_matches('/');
-    url.strip_suffix("/v1")
-        .unwrap_or(url)
-        .trim_end_matches('/')
-        .to_string()
+    let url = url.strip_suffix("/v1").unwrap_or(url).trim_end_matches('/');
+    if url.contains("://") {
+        url.to_string()
+    } else {
+        format!("http://{url}")
+    }
+}
+
+/// A host whose name no lookup found, named as the person gave it.
+pub(crate) fn not_found(base: &str) -> ModelsError {
+    let name = HostPort::from_url(base).map_or_else(|_| base.to_string(), |hp| hp.host);
+    ModelsError::HostNotFound { name }
 }
 
 /// A 401 in the person's words: the server needs a key it was not given, or refused the one it was.
@@ -672,6 +683,7 @@ impl OllamaClient {
                     last_answered: seen::ago(&self.host.id),
                 }
             }
+            EgressError::NotFound { .. } => not_found(&self.base),
             other => ModelsError::Egress(other),
         }
     }

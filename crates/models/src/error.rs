@@ -15,6 +15,9 @@ pub enum ModelsError {
         address: String,
         last_answered: Option<u64>,
     },
+    /// No computer by the host's name was found: a tailnet name while Tailscale is not running
+    /// on this computer, say, or a name mistyped.
+    HostNotFound { name: String },
     /// Something answered, but not as Ollama does.
     NotOllama { address: String },
     /// The model is not on the host; the role that uses it, where the call named one.
@@ -150,6 +153,11 @@ impl Catalogued for ModelsError {
                     None => format!("The model host {host} is not answering at {address}."),
                 },
                 "Check it is running and that this computer can reach it.",
+            ),
+            Self::HostNotFound { name } => Entry::new(
+                "models/host-not-found",
+                format!("No computer called {name} was found."),
+                "Start Tailscale on this computer, or check the name.",
             ),
             Self::NotOllama { address } => Entry::new(
                 "models/not-ollama",
