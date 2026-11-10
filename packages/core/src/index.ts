@@ -244,3 +244,6 @@ export type {
   ChromePrintOptions,
   ResolvedChromePrintSettings,
 } from './editor/chrome-print.ts';
+
+// ─── Causal Companion (ADR 0087, S178): our own review module, from the open core alone ───
+export { CAUSAL_REVIEW_MODULE_ID, createCausalReviewModule } from './causal/review-module.ts';

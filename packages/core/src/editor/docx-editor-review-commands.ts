@@ -12,6 +12,7 @@ import type {
 } from '../contracts/modules.ts';
 
 import { partOfNodeId, storyScopeOfNodeId } from './surface-scope.ts';
+import { decidingTrackedChanges } from '../store/store/their-tracked-text.ts';
 import { planRevisionBatch, type RevisionBatchResult } from '../store/store/revision-batch.ts';
 import {
   invalidRevisionAuthorInput,
@@ -568,7 +569,9 @@ export function createReviewCommands(deps: ReviewCommandDependencies) {
     );
     if (kept) return kept;
     let applied: { committed: boolean; reason?: unknown } | undefined;
-    const refused = deps.surface()!.commitReviewOps((historyToken) => {
+    // Changed for Causal Companion (ADR 0087, S178): the person's own decision on another
+    // author's change passes the host's `ownTrackedAuthors` lock.
+    const refused = deps.surface()!.commitReviewOps((historyToken) => decidingTrackedChanges(() => {
       const session = deps.surface()!.session;
       const part = partOfNodeId(session, revisionSiteNodeIdsOf(item)[0]);
       if (part && outsideStories(part)) {
@@ -598,7 +601,7 @@ export function createReviewCommands(deps: ReviewCommandDependencies) {
           historyToken,
         });
       return applied;
-    }, 'revision-resolve');
+    }), 'revision-resolve');
     if (!applied?.committed)
       return reviewWriteRefusal(
         refused ?? (typeof applied?.reason === 'string' ? applied.reason : null),
@@ -671,10 +674,11 @@ export function createReviewCommands(deps: ReviewCommandDependencies) {
     if (command.type !== 'resolveAllReviewChanges') return null;
     const { groups, partOps, result } = bulkPlan(command, true);
     let applied: { committed: boolean; reason?: unknown } | undefined;
-    const refused = surface.commitReviewOps((historyToken) => {
+    // Changed for Causal Companion (ADR 0087, S178): as for one decision, above.
+    const refused = surface.commitReviewOps((historyToken) => decidingTrackedChanges(() => {
       applied = surface.session.applyTreeOpsAtomic(groups, { partOps, historyToken });
       return applied;
-    }, 'revision-resolve');
+    }), 'revision-resolve');
     if (!applied?.committed) return reviewWriteRefusal(refused, 'the revisions were refused');
     deps.activate(null);
     deps.resolved?.({

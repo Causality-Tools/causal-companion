@@ -61,9 +61,12 @@ export interface ContentLockPolicy {
    * Changed for Causal Companion (ADR 0087, S090): the authors the person writes tracked changes
    * as. When set, an empty list included, what a tracked insertion or deletion by any other
    * author holds (its letters, a tab, a break, a picture) cannot be changed: a write that would
-   * change it, an accept or a reject of it included, is refused whole (`their-tracked-text`),
-   * and the editor says so with its `theirTrackedText` event. Formatting inside it and text
-   * beside it pass. Absent, upstream's behaviour: such an edit is written into their change.
+   * change it is refused whole (`their-tracked-text`), and the editor says so with its
+   * `theirTrackedText` event. Formatting inside it and text beside it pass, as does an edit
+   * made in suggesting mode, which is written beside their text as a tracked change of the
+   * person's own, theirs left in pieces around it; and the person's own accept or reject of a
+   * change, through the review commands, takes it away (S178). Absent, upstream's behaviour:
+   * such an edit is written into their change.
    */
   readonly ownTrackedAuthors?: readonly string[];
 }

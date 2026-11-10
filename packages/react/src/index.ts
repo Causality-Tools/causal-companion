@@ -699,3 +699,14 @@ export {
   DocxEditorUnsupportedElement,
   type DocxEditorUnsupportedElementProps,
 } from './editor/DocxEditorUnsupportedElement';
+
+// Causal Companion (ADR 0087, S178): our own review rail, written from the open core's contract alone.
+export {
+  ReviewRail,
+  REVIEW_CANNOT_DECIDE,
+  reviewChangeWords,
+  reviewRefusalWords,
+  type ReviewRailPending,
+  type ReviewRailProps,
+  type ReviewRailUnresolved,
+} from './causal/ReviewRail';

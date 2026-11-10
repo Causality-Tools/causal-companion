@@ -59,8 +59,9 @@ function theirSpansIn(
  * The refusal for a command that types, pastes, cuts, deletes or puts in a break where the
  * selection sits in another author's tracked text, or null. It answers `can` and saves the
  * command its work; the store's own check is the rule, and decides every case this one leaves
- * (a selection over several paragraphs, the edge of their text, any other command, and the keys
- * that reach the surface without a command: Tab, Enter and the breaks).
+ * (a selection over several paragraphs, the edge of their text, any other command, the keys
+ * that reach the surface without a command: Tab, Enter and the breaks, and every edit made in
+ * suggesting mode, which is written beside their text and not into it).
  */
 export function theirTrackedTextRefusal(
   command: EditorCommand,
@@ -68,6 +69,9 @@ export function theirTrackedTextRefusal(
   own: readonly string[] | undefined
 ): Exclude<ExecResult, { ok: true }> | null {
   if (!own) return null;
+  // In suggesting mode an edit inside their change is written beside it, as a tracked change of
+  // the person's own (S178): the store decides, on what the edit would leave.
+  if (surface.editingMode() === 'suggest') return null;
   if (
     command.type !== 'insertText' &&
     command.type !== 'paste' &&
