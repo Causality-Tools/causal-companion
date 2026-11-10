@@ -560,6 +560,11 @@ export type ClaimView_Deserialize = {
 	text: string,
 	citations: CitationView_Deserialize[],
 	supported: boolean,
+	/**
+	 *  The scholarly references the claim gives that were not verified, each as it is shown: "Reference
+	 *  not verified", the reference and why (S083). Absent when it gives none, or each was verified.
+	 */
+	unverifiedReferences?: string[] | null,
 };
 
 /**  One claim of an answer, its sources, and whether the verifier backed it. */
@@ -567,6 +572,11 @@ export type ClaimView_Serialize = {
 	text: string,
 	citations: CitationView_Serialize[],
 	supported: boolean,
+	/**
+	 *  The scholarly references the claim gives that were not verified, each as it is shown: "Reference
+	 *  not verified", the reference and why (S083). Absent when it gives none, or each was verified.
+	 */
+	unverifiedReferences?: string[],
 };
 
 /**  One block of a Codex page's body. */

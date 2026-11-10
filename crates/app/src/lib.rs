@@ -894,6 +894,9 @@ pub struct App {
     /// Where the public search engines are reached (S079): their own addresses unless a test names its
     /// stubs.
     search_endpoints: cc_research::Endpoints,
+    /// Where Crossref and OpenAlex are reached to check a reference (S083): their own addresses unless
+    /// a test names its stubs.
+    reference_endpoints: cc_research::ReferenceEndpoints,
     /// The pace every page read keeps (S080): one request at a time to a host, and what each host's
     /// `robots.txt` asked, kept a day. Shared with twins, so two runs take turns at a host too.
     page_pace: std::sync::Arc<cc_research::Pace>,
@@ -1021,6 +1024,7 @@ impl App {
             offered_as: Default::default(),
             search_keys: None,
             search_endpoints: Default::default(),
+            reference_endpoints: Default::default(),
             page_pace: Default::default(),
         };
         // A search engine the person runs is admitted for searches from the start (S079).
@@ -1141,6 +1145,7 @@ impl App {
             offered_as: self.offered_as.clone(),
             search_keys: self.search_keys.clone(),
             search_endpoints: self.search_endpoints.clone(),
+            reference_endpoints: self.reference_endpoints.clone(),
             page_pace: self.page_pace.clone(),
         })
     }
@@ -1789,6 +1794,8 @@ mod inquiry;
 pub use inquiry::{ResearchPage, Researched};
 pub mod modules;
 mod pages;
+mod references;
+pub use references::{CHECK_REFERENCES, LOOKED_UP_MAX};
 mod search;
 pub use cc_research::Engine as SearchEngine;
 pub use search::{EngineLine, SearchEngines};

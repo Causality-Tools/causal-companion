@@ -740,3 +740,36 @@ async fn a_stopped_pass_ends_saying_so_and_the_first_result_stands() {
     );
     assert_eq!(line[0].improved, Some(pass));
 }
+
+/// S083: a reference that was not verified reaches the window beside its claim, in the words the app
+/// gave; a claim with none carries nothing.
+#[test]
+fn an_unverified_reference_is_handed_to_the_window_beside_its_claim() {
+    let mark =
+        "Reference not verified: \"Tarn et al. (2019)\": it gives no title or DOI to look up.";
+    let report: AnswerReport = serde_json::from_value(serde_json::json!({
+        "run": "ask-1",
+        "question": "What moves the night tide?",
+        "claims": [
+            {"text": "The tide turns later at night, as Tarn et al. (2019) measured.", "citations": [],
+             "references": [mark]},
+            {"text": "The harbour is small.", "citations": []}
+        ],
+        "caveats": [],
+        "verified": true,
+        "supported": 2,
+        "unsupported": 0,
+        "verdict": "Verified.",
+        "reading": "Read in full."
+    }))
+    .expect("an answer");
+    let view = answer_view(report, words_only("Read in full."), Vec::new());
+    assert_eq!(
+        view.claims[0].unverified_references,
+        Some(vec![mark.to_string()])
+    );
+    assert_eq!(view.claims[1].unverified_references, None);
+    let sent = serde_json::to_value(&view.claims).expect("json");
+    assert_eq!(sent[0]["unverifiedReferences"][0], mark);
+    assert!(sent[1].get("unverifiedReferences").is_none(), "{sent}");
+}

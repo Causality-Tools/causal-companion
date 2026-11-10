@@ -209,6 +209,32 @@ describe("the chat thread", () => {
     fireEvent.click(within(alert).getByRole("button", { name: "Ask again with that read in full" }));
     expect(ev.onAskAgainInFull).toHaveBeenCalledTimes(1);
   });
+
+  it("shows a reference the core could not verify as not verified, beside its claim and in its words (S083)", () => {
+    const ev = events();
+    const words = 'Reference not verified: "Tarn et al. (2019)": it gives no title or DOI to look up.';
+    const answer = {
+      ...verifiedAnswer,
+      claims: [{ ...verifiedAnswer.claims[0], unverifiedReferences: [words] }, verifiedAnswer.claims[1]],
+    };
+    render(<Turn turn={{ question, frames: doneFrames, answer }} {...ev} />);
+    const region = screen.getByRole("region", { name: "Answer" });
+    const tags = within(region).getAllByText("Reference not verified");
+    expect(tags).toHaveLength(1);
+    expect(tags[0].closest(".claim")?.textContent).toContain(verifiedAnswer.claims[0].text);
+    const list = within(region).getByLabelText("References not verified");
+    expect(list.textContent).toContain("1 reference could not be verified.");
+    expect(within(list).getByText(words)).toBeTruthy();
+    // The verdict on the sources stands as it was: a reference is checked beside it, never folded into it.
+    expect(within(region).getByText("Sources checked: 2 of 2 backed")).toBeTruthy();
+  });
+
+  it("shows no reference mark on an answer whose claims carry none", () => {
+    render(<Turn turn={{ question, frames: doneFrames, answer: verifiedAnswer }} {...events()} />);
+    const region = screen.getByRole("region", { name: "Answer" });
+    expect(within(region).queryByText("Reference not verified")).toBeNull();
+    expect(within(region).queryByLabelText("References not verified")).toBeNull();
+  });
 });
 
 describe("how this answer was made", () => {

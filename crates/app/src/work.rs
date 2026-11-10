@@ -376,6 +376,10 @@ pub struct CitedClaim {
     /// Why the claim is marked as not stated by its sources, when the support check found so (S038).
     #[serde(default)]
     pub support: Option<String>,
+    /// The scholarly references the claim gives that were not verified, each as it is shown: "Reference
+    /// not verified", the reference and why (S083). Empty when it gives none, or each was verified.
+    #[serde(default)]
+    pub references: Vec<String>,
 }
 
 /// An answer as the person reads it: each claim with its sources resolved to document spans, the
@@ -1920,6 +1924,11 @@ impl App {
                         e.entry().message
                     ));
                 }
+                // Each scholarly reference the answer gives, checked against Crossref, then OpenAlex,
+                // and marked beside its claim when it is not verified (S083). A probe of an improve
+                // pass has nobody to ask, so it looks nothing up.
+                self.check_references(&project.id, private, probe.is_none(), &mut report)
+                    .await;
                 // A research run's page (S082), from its log and this checked answer. It is a record of
                 // rows already kept, so one that could not be written never costs the person their
                 // answer: it is said beside it.
@@ -2017,6 +2026,8 @@ pub fn answer_draft(answer: &AnswerReport, harness: &str) -> (cc_office::Documen
     let mut caveats = answer.caveats.clone();
     let mut unanchored = 0;
     for c in &answer.claims {
+        // A reference that was not verified is said in the document too, among its caveats (S083).
+        caveats.extend(c.references.iter().cloned());
         let evidence = evidence_refs(c);
         if evidence.is_empty() {
             unanchored += 1;
@@ -3309,6 +3320,7 @@ pub(crate) fn resolve(
             text: claim.text.clone(),
             citations,
             support: None,
+            references: Vec::new(),
         });
     }
     Ok(out)

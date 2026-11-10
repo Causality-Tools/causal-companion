@@ -4383,6 +4383,7 @@ fn answer_of(run: &str, claims: &[&str]) -> cc_app::AnswerReport {
                 text: t.to_string(),
                 citations: vec![cite()],
                 support: None,
+                references: Vec::new(),
             })
             .collect(),
         caveats: vec![],

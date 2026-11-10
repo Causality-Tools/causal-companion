@@ -5,7 +5,9 @@
 //! relevance to the task, never dropping one. The engines with an API or an open endpoint are
 //! [`Engine::API`]; the scraped ones are listed, off and labelled, and this crate has no code that runs
 //! them (ADR 0018). [`PageRead`] fetches one page through the gateway as a page read: one request at a
-//! time to a host ([`Pace`]), after the host's `robots.txt` allows it ([`Robots`]).
+//! time to a host ([`Pace`]), after the host's `robots.txt` allows it ([`Robots`]). A scholarly reference a
+//! text writes out is found by [`references_in`] and checked against Crossref, then OpenAlex, by
+//! [`check`] (S083).
 //!
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Experience/Research-and-Web.md.
 
@@ -14,6 +16,7 @@ mod error;
 mod key;
 mod order;
 mod pages;
+mod references;
 mod robots;
 mod search;
 
@@ -23,6 +26,10 @@ pub use key::{BRAVE_KEY, has_brave_key, set_brave_key};
 pub use order::{LEVELS, ORDER_MAX, Ordered, order};
 pub use pages::{
     PAGE_MAX_BYTES, Pace, Page, PageRead, ROBOTS_KEPT_SECS, Unread, page_address, page_host,
+};
+pub use references::{
+    Checked, Fetched, GatewayLookup, Lookup, NOT_VERIFIED, Reference, ReferenceEndpoints, Source,
+    check, references_in,
 };
 pub use robots::Robots;
 pub use search::{Search, Searched};

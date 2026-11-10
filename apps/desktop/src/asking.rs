@@ -295,6 +295,8 @@ pub fn answer_view(
                 // Only claims that stood reach the answer; a dropped claim became a caveat. One the
                 // support check marked as not stated by its sources is shown as not backed (S038).
                 supported: c.support.is_none(),
+                // A reference that was not verified is said beside its claim (S083).
+                unverified_references: (!c.references.is_empty()).then_some(c.references),
             })
             .collect(),
         caveats: r.caveats,

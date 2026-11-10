@@ -21,10 +21,13 @@ export type AnswerProps = {
   create?: (answer: AnswerView) => Promise<string | null>;
 };
 
-/** The delivery: each claim with its numbered sources, unbacked claims marked, caveats and the verdict. */
+/** The delivery: each claim with its numbered sources, unbacked claims and unverified references marked,
+ * caveats and the verdict. */
 export function Answer({ label = "Answer", answer, onOpenCitation, onAskAgainInFull, insert, create }: AnswerProps) {
   const first = firstNumbers(answer.claims);
   const { unsupported, verified } = answer.verification;
+  // Each reference the core could not verify, in its words: tagged beside its claim and listed whole (S083).
+  const unverified = answer.claims.flatMap((c) => c.unverifiedReferences ?? []);
   const [said, setSaid] = useState<string | null>(null);
   const [putting, setPutting] = useState(false);
   const [created, setCreated] = useState<string | null>(null);
@@ -63,7 +66,12 @@ export function Answer({ label = "Answer", answer, onOpenCitation, onAskAgainInF
                 [{citeNumber(c, first[i] + j)}]
               </button>
             ))}
-            {claim.supported ? null : <span className="tag">not backed</span>}{" "}
+            {claim.supported ? null : <span className="tag">not backed</span>}
+            {claim.unverifiedReferences?.map((words, k) => (
+              <span key={`r${k}`} className="tag" title={words}>
+                Reference not verified
+              </span>
+            ))}{" "}
           </span>
         ))}
       </p>
@@ -88,6 +96,18 @@ export function Answer({ label = "Answer", answer, onOpenCitation, onAskAgainInF
               Ask again with that read in full
             </button>
           ) : null}
+        </div>
+      ) : null}
+      {unverified.length > 0 ? (
+        <div className="caveats references" aria-label="References not verified">
+          <p className="caveats-head">
+            {unverified.length === 1 ? "1 reference could not be verified." : `${unverified.length} references could not be verified.`}
+          </p>
+          <ul>
+            {unverified.map((words, i) => (
+              <li key={i}>{words}</li>
+            ))}
+          </ul>
         </div>
       ) : null}
       <p className={verified ? "verdict" : "verdict failed"}>

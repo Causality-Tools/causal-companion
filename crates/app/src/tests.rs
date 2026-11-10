@@ -3247,11 +3247,13 @@ fn two_claims() -> AnswerReport {
                 text: "A is 15.".into(),
                 citations: vec![cite(1, 0, 8)],
                 support: None,
+                references: Vec::new(),
             },
             crate::CitedClaim {
                 text: "B is 17.".into(),
                 citations: vec![cite(2, 9, 17)],
                 support: None,
+                references: Vec::new(),
             },
         ],
         caveats: vec![],
@@ -3737,6 +3739,7 @@ fn each_citation_names_its_cell_or_page() {
             cite("meeting.vtt", "the first of May"),
         ],
         support: None,
+        references: Vec::new(),
     }];
     crate::work::place_citations(&store, &[], &mut claims);
     let places: Vec<Option<&str>> = claims[0]
@@ -4702,6 +4705,7 @@ mod lessons;
 mod person_wide;
 mod quarantine;
 mod read_page;
+mod references;
 mod research;
 mod tailnet;
 mod triage;

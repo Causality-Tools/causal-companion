@@ -221,7 +221,7 @@ impl Default for Endpoints {
 }
 
 /// `base` with `path` after it and `pairs` as its query, each value encoded.
-fn address(base: &str, path: &str, pairs: &[(&str, &str)]) -> String {
+pub(crate) fn address(base: &str, path: &str, pairs: &[(&str, &str)]) -> String {
     let joined = format!("{}{path}", base.trim_end_matches('/'));
     match url::Url::parse(&joined) {
         Ok(mut url) => {
@@ -233,7 +233,7 @@ fn address(base: &str, path: &str, pairs: &[(&str, &str)]) -> String {
     }
 }
 
-fn get(url: String) -> OutboundRequest {
+pub(crate) fn get(url: String) -> OutboundRequest {
     let mut req = OutboundRequest::get(url, Purpose::Search);
     req.headers
         .push(("accept".into(), "application/json".into()));
@@ -300,7 +300,7 @@ pub(crate) fn wikidata_request(base: &str, query: &str) -> OutboundRequest {
 /// Text as a result shows it: markup taken out (engines mark the matched words), the common entities
 /// read, runs of white space made one space. Markup is a `<` followed at once by a letter, `/` or `!`
 /// and closed by a `>`; any other `<` is the text's own (`a < b`, `<5 mm`) and is kept with what follows.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('<') {

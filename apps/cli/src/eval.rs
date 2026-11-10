@@ -2362,6 +2362,7 @@ mod tests {
                         })
                         .collect(),
                     support: None,
+                    references: Vec::new(),
                 })
                 .collect(),
             caveats: Vec::new(),
