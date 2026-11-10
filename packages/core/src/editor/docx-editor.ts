@@ -1,5 +1,6 @@
 import { createUnsupportedElementState } from './unsupported-element-state.ts';
 import { createEditorEvents } from './editor-events.ts';
+import { createTheirTrackedTextNotice } from './their-tracked-text.ts';
 import { createEditorDiagnostics, reportEditorFontError } from './editor-diagnostics.ts';
 import { surfaceFieldResultsScope } from './field-results-scope.ts';
 import { createReviewDialogs } from './review-dialogs.ts';
@@ -570,6 +571,8 @@ export function createDocxEditor(config: DocxEditorConfig): DocxEditorInstance {
   }
 
   const events = createEditorEvents(snapshotNow, () => container?.ownerDocument ?? null);
+  // Changed for Causal Companion (ADR 0087, S090): one event for each refused edit of another author's tracked text.
+  const theirTrackedText = createTheirTrackedTextNotice(() => events.emitTheirTrackedText());
   const { emitError, emitDocumentChange, emitSelectionChange } = events;
   const diagnostics = createEditorDiagnostics({
     modules,
@@ -718,6 +721,7 @@ export function createDocxEditor(config: DocxEditorConfig): DocxEditorInstance {
     diagnostics.openMounting();
     teardownSurface();
     let publishedReviewFilterState = reviewAuthorVisibility.stateKey;
+    const surfaceHooks = diagnostics.surfaceHooks(suggesting, () => surface);
     const result = mountPaginatedSurface(container, bytes, {
       ...displaySurfaceOptions(),
       ...views.surfaceOptions(),
@@ -730,7 +734,12 @@ export function createDocxEditor(config: DocxEditorConfig): DocxEditorInstance {
       // review-module display mode; with one registered the surface keeps the layout
       // default (`all-markup`), which is what the review rail annotates.
       revisionDisplayMode: reviewEnabled ? reviewDisplayMode : 'proposed',
-      ...diagnostics.surfaceHooks(suggesting, () => surface),
+      ...surfaceHooks,
+      // Changed for Causal Companion (ADR 0087, S090): a refused edit of another author's tracked text is said.
+      onRejection: (reason: string) => {
+        surfaceHooks.onRejection(reason);
+        theirTrackedText.refused(reason);
+      },
       ...preparedOpen.takePreparedOpen(bytes),
       ...(modules.collaboration ? { collaborationModel: modules.collaboration } : {}),
       onHostMoved: followHost,
@@ -2582,6 +2591,8 @@ export function createDocxEditor(config: DocxEditorConfig): DocxEditorInstance {
     },
   });
   diagnostics.attach(editor, suggesting);
+  // Changed for Causal Companion (ADR 0087, S090).
+  theirTrackedText.attach(editor);
   // Host calls read and write saved field results in this editor's mode.
   const instance = fieldScope.methods(editor);
   registerEditorHost(instance, () => container);

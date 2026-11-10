@@ -50,7 +50,10 @@ export function contentLockPolicyOf(
   policy: ContentLockPolicy | undefined
 ): ContentLockPolicy | undefined {
   if (!policy) return undefined;
-  const kept: Record<string, true> = {};
+  const kept: Record<string, true | readonly string[]> = {};
   for (const flag of CONTENT_LOCK_POLICY_FLAGS) if (policy[flag] === true) kept[flag] = true;
+  // Changed for Causal Companion (ADR 0087, S090): the person's own tracked authors, copied and frozen.
+  if (Array.isArray(policy.ownTrackedAuthors))
+    kept.ownTrackedAuthors = Object.freeze(policy.ownTrackedAuthors.map(String));
   return Object.keys(kept).length > 0 ? Object.freeze(kept as ContentLockPolicy) : undefined;
 }

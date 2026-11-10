@@ -116,6 +116,8 @@ const STORE_EDIT_CODES: Readonly<
   >
 > = {
   locked: 'edit.protected-content',
+  // Changed for Causal Companion (ADR 0087, S090).
+  'their-tracked-text': 'edit.protected-content',
   bound: 'edit.protected-content',
   'drawing-locked': 'edit.protected-content',
   'not-adjacent-siblings': 'edit.cross-structure-join',

@@ -32,6 +32,8 @@ export function createEditorEvents(
     hostChange: new Set(),
     // Changed for Causal Companion (ADR 0087, S180).
     pastedPlain: new Set(),
+    // Changed for Causal Companion (ADR 0087, S090).
+    theirTrackedText: new Set(),
   };
   /**
    * Report a new host document. Every attach, move, heal and detach also re-publishes the
@@ -115,6 +117,12 @@ export function createEditorEvents(
     emitPastedPlain(event: PastedPlain) {
       dispatch(() => {
         for (const handler of [...handlers.pastedPlain]) handler(event);
+      });
+    },
+    // Changed for Causal Companion (ADR 0087, S090): an edit of another author's tracked text was refused.
+    emitTheirTrackedText() {
+      dispatch(() => {
+        for (const handler of [...handlers.theirTrackedText]) handler();
       });
     },
     emitDiagnostic(event: EditorDiagnostic) {

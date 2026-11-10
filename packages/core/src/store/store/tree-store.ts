@@ -48,6 +48,7 @@ import {
 } from './tree-store-revision-counter.ts';
 import { applyTreeOp } from './tree-ops.ts';
 import { contentLockPolicyOf } from './content-lock-policy.ts';
+import { THEIR_TRACKED_TEXT, theirTrackedTextKept } from './their-tracked-text.ts';
 import type { ImpactClass, TreeDocOp, TreeOpRejection } from './tree-op-types.ts';
 
 /** A selection the caller wants restored when an entry is undone or redone. */
@@ -720,6 +721,18 @@ export class TreeDocumentStore {
       };
     }
     if (applied === 0) return { ok: true, change: null };
+
+    // Changed for Causal Companion (ADR 0087, S090): another author's tracked text stays as it
+    // is. Asked here, on the trees about to be published, so every lane answers alike and a
+    // refusal leaves nothing behind: no revision, no history entry, no notification.
+    const ownTrackedAuthors = this.contentLockPolicy?.ownTrackedAuthors;
+    if (ownTrackedAuthors) {
+      for (const name of touched) {
+        const previous = before.parts.get(name);
+        if (previous && !theirTrackedTextKept(previous, working.parts.get(name), ownTrackedAuthors))
+          return { ok: false, reason: THEIR_TRACKED_TEXT };
+      }
+    }
 
     const selectionAfter = selectionAfterExplicit ? explicitSelectionAfter : opCaret;
 

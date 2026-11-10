@@ -79,6 +79,12 @@ export interface EditorEvents {
    */
   pastedPlain: (event: PastedPlain) => void;
   /**
+   * Changed for Causal Companion (ADR 0087, S090): an edit was refused because it would have changed another
+   * author's tracked text (`contentLockPolicy.ownTrackedAuthors`). Once for each refused edit, however it came:
+   * a key, the clipboard, a drag or a command. Nothing was written.
+   */
+  theirTrackedText: () => void;
+  /**
    * The editor's pages are now in another document: it was attached for the first time, moved
    * into another element or window, detached (`document` is `null`), or found its element
    * moved to another window by the host. Custom chrome that listens on the editor's document

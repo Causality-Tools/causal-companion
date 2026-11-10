@@ -57,6 +57,15 @@ export type OoxmlEditResult =
 export interface ContentLockPolicy {
   /** Let run formatting pass a content lock; text and removal stay refused. Default `false`. */
   readonly allowFormattingInLockedContent?: boolean;
+  /**
+   * Changed for Causal Companion (ADR 0087, S090): the authors the person writes tracked changes
+   * as. When set, an empty list included, the text of a tracked insertion or deletion by any
+   * other author cannot be changed: a write that would change it, an accept or a reject of it
+   * included, is refused whole (`their-tracked-text`), and the editor says so with its
+   * `theirTrackedText` event. Formatting inside it and text beside it pass. Absent, upstream's
+   * behaviour: such an edit is written into their change.
+   */
+  readonly ownTrackedAuthors?: readonly string[];
 }
 
 /**

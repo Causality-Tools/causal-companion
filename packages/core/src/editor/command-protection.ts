@@ -15,6 +15,11 @@ import { contentLockPolicyOf } from '../store/store/content-lock-policy.ts';
 import { COMMENTS_PROTECTION_REASON, READ_ONLY_PROTECTION_REASON } from './opening-editing-mode.ts';
 import { insertOwnerOf } from './content-control-prompt-landing.ts';
 import { insertableText } from './clipboard-plain-text.ts';
+import {
+  THEIR_TRACKED_TEXT,
+  THEIR_TRACKED_TEXT_REASON,
+  theirTrackedTextRefusal,
+} from './their-tracked-text.ts';
 
 const formFieldIdentities = new WeakMap<PaginatedSurface, () => string | null>();
 
@@ -58,6 +63,14 @@ export function commandProtectionRefusal(
     command.type === 'toggleDocumentProtection'
   )
     return null;
+  // Changed for Causal Companion (ADR 0087, S090): another author's tracked text is not typed
+  // into, pasted over, cut or deleted, when the host named the person's own authors.
+  const theirs = theirTrackedTextRefusal(
+    command,
+    surface,
+    contentLockPolicies.get(surface)?.ownTrackedAuthors
+  );
+  if (theirs) return theirs;
   const settings = settingsPartOf(surface.session.currentPackage());
   const protection = readDocumentProtection(settings?.root);
   if (!protection.enforced) return null;
@@ -168,6 +181,8 @@ export function writeRejectionReason(
   reason: string,
   root: Parameters<typeof readDocumentProtection>[0]
 ): string {
+  // Changed for Causal Companion (ADR 0087, S090): the store kept another author's tracked text.
+  if (reason === THEIR_TRACKED_TEXT) return THEIR_TRACKED_TEXT_REASON;
   if (reason !== 'locked') return reason;
   const protection = readDocumentProtection(root);
   if (!protection.enforced) return 'this content is locked';

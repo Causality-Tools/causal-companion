@@ -82,6 +82,12 @@ export type TreeOpRejection =
    * distinguished by which operation was refused.
    */
   | 'locked'
+  /**
+   * Changed for Causal Companion (ADR 0087, S090): the transaction would have changed the text of
+   * a tracked insertion or deletion by an author the host did not name as the person's own
+   * (`ContentLockPolicy.ownTrackedAuthors`). Nothing was applied.
+   */
+  | 'their-tracked-text'
   /** The control declares `w:dataBinding`; its value belongs to a custom XML part. */
   | 'bound'
   /** The value offered is not one this control's type accepts. */

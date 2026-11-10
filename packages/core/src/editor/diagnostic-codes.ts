@@ -17,6 +17,7 @@ import type { TreeBindingRejection } from '@docx-editor.dev/core/binding';
 import { reviewDiagnosticCode, storeEditDiagnosticCode } from '@docx-editor.dev/core/automation';
 import { BINDING_CAUSES } from '../automation/diagnostic-context.ts';
 import { FORMS_WRITE_REASON, TRACKED_CHANGES_AUTHOR_REASON } from './command-protection.ts';
+import { THEIR_TRACKED_TEXT_REASON } from './their-tracked-text.ts';
 import {
   COMMENTS_PROTECTION_REASON,
   FORMS_PROTECTION_SUGGESTING_REASON,
@@ -82,6 +83,8 @@ const EDIT_SENTENCES: ReadonlyMap<string, EditDiagnosticCode> = new Map([
   [READ_ONLY_PROTECTION_REASON, 'edit.read-only'],
   [COMMENTS_PROTECTION_REASON, 'edit.protected-content'],
   [FORMS_WRITE_REASON, 'edit.protected-content'],
+  // Changed for Causal Companion (ADR 0087, S090).
+  [THEIR_TRACKED_TEXT_REASON, 'edit.protected-content'],
   [FORMS_PROTECTION_SUGGESTING_REASON, 'edit.protected-content'],
   [SUGGESTING_AUTHOR_REASON, 'edit.suggesting-needs-author'],
   [TRACKED_CHANGES_AUTHOR_REASON, 'edit.suggesting-needs-author'],
