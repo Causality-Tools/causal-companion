@@ -1303,13 +1303,17 @@ pub struct Floor {
     pub floor: Measures,
 }
 
-/// The set a key's floor is kept under (S093): the name of the folder holding the key, so that a key asked
-/// alone and as a task of its set share one floor.
+/// The set a key's floor is kept under (S093): the name of the folder holding the key and the first eight
+/// characters of the SHA-256 of that folder's full path, `keys-1a2b3c4d`, so that a key asked alone and as a
+/// task of its set share one floor, and two folders of the same name elsewhere keep theirs apart.
 pub fn floor_set(key: &std::path::Path) -> String {
     let key = key.canonicalize().unwrap_or_else(|_| key.to_path_buf());
-    key.parent()
-        .and_then(|p| p.file_name())
-        .map_or_else(|| "keys".to_string(), |n| n.to_string_lossy().into_owned())
+    let folder = key.parent().unwrap_or(std::path::Path::new(""));
+    let name = folder
+        .file_name()
+        .map_or_else(|| "keys".to_string(), |n| n.to_string_lossy().into_owned());
+    let at = cc_app::working::stamp_of(folder.to_string_lossy().as_bytes());
+    format!("{name}-{}", &at[..8])
 }
 
 /// Where a task's noise floor is kept (S093): `<data>/eval-log/noise/<set>/<task>.json`; or why not, when
@@ -2243,9 +2247,18 @@ mod tests {
                 .expect_err("inside the repository")
                 .starts_with("the data folder is inside the repository")
         );
+        let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let set = floor_set(&here.join("Cargo.toml"));
+        assert!(set.starts_with("cli-") && set.len() == 12, "{set}");
         assert_eq!(
-            floor_set(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")),
-            "cli"
+            set,
+            floor_set(&here.join("src/../Cargo.toml")),
+            "one folder"
+        );
+        assert_ne!(
+            floor_set(&here.join("src/lib.rs")),
+            floor_set(&here.join("src/bin/src/x.key.md")),
+            "two folders of one name"
         );
 
         let floor = Floor {

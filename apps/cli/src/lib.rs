@@ -354,11 +354,13 @@ A key may name its mapped project in a '## Project' section, whose first line is
 The results are kept as JSON in the data folder's eval-log folder, <date>-<set or key>.json, whose place is said; \
 never in a repository.\n\n\
 Paired runs and the noise floor (S093). --noise asks each task twice on the same harness and keeps each measure's \
-difference between the two runs as the task's noise floor, in eval-log/noise/<the key's folder>/<task>.json, until \
-the key's file changes; a run that gave no answer, or whose support check did not run, keeps none. --pairs N \
---arm-b follow-up=off asks each task N times on arm A, as the other options set it, and N times on arm B, \
-alternately, and gives each arm's mean and spread, and the difference of the means, marked within or beyond the \
-task's floor, or saying that no floor is stored. In paired and noise runs every run asks the roles under test \
+difference between the two runs as the task's noise floor, in eval-log/noise/<the key's folder>-<a short hash of \
+its path>/<task>.json, so that a key asked alone and in its set share one floor, until the key's file changes; a \
+run that gave no answer, or whose support check did not run, keeps none. --pairs N --arm-b follow-up=off asks each \
+task N times on arm A, as the other options set it, and N times on arm B, alternately, and gives each arm's mean \
+and spread, and the difference of the means, marked within or beyond the task's floor, or saying that no floor is \
+stored or that the key has changed since; and says when the floor was measured on other models or another arm. \
+In paired and noise runs every run asks the roles under test \
 again, the first too, so that no run is a replay of an earlier one.";
 
 #[derive(Debug, Subcommand)]
@@ -1411,6 +1413,9 @@ enum Line {
         /// The floor's models and hosts, when they are not those the arms went to.
         #[serde(skip_serializing_if = "Option::is_none")]
         floor_models: Option<Vec<eval::Route>>,
+        /// The arm the floor was measured on, when it is not arm A.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        floor_arm: Option<eval::Arm>,
     },
     /// Where an eval's results were kept (S092).
     EvalLog {
@@ -2445,6 +2450,7 @@ impl Line {
                 compared,
                 floor,
                 floor_models,
+                floor_arm,
             } => {
                 let mut s = format!(
                     "Arm B ({}) against arm A ({}) on {key}, ",
@@ -2497,6 +2503,13 @@ impl Line {
                     s.push_str(&format!(
                         "\nThe floor was measured on other models: {}.",
                         eval::routes_words(models)
+                    ));
+                }
+                if let Some(measured) = floor_arm {
+                    s.push_str(&format!(
+                        "\nThe floor was measured with {}, not with arm A's {}.",
+                        measured.words(),
+                        a.words()
                     ));
                 }
                 s
@@ -2742,7 +2755,6 @@ impl Line {
     }
 }
 
-/// The requirement check of one response, in words (S095).
 /// The head of a run's line: "Run 2 of 4", and its arm in a paired eval (S093): "Run 2 of 4, arm B".
 fn run_head(run: u32, of: u32, arm: Option<&str>) -> String {
     match arm {
@@ -2760,6 +2772,7 @@ fn measure_value(name: &str, v: f64) -> String {
     }
 }
 
+/// The requirement check of one response, in words (S095).
 fn requirements_words(r: &Option<Result<eval::Requirements, String>>) -> String {
     match r {
         None => String::new(),
@@ -4836,6 +4849,8 @@ fn eval_task(
                         runs: t.measures.clone(),
                         floor: floor.clone(),
                     };
+                    // A floor that cannot be written is said, and the set's other tasks and its results
+                    // still go on.
                     path.parent()
                         .map_or(Ok(()), std::fs::create_dir_all)
                         .and_then(|()| {
@@ -4844,11 +4859,8 @@ fn eval_task(
                                 serde_json::to_string_pretty(&stored).unwrap_or_default(),
                             )
                         })
-                        .map_err(|e| HarnessError::NotWritten {
-                            path: path.clone(),
-                            why: e.to_string(),
-                        })?;
-                    Ok(path.display().to_string())
+                        .map(|()| path.display().to_string())
+                        .map_err(|e| format!("it could not be written to {} ({e})", path.display()))
                 }
             };
             say(Line::EvalNoise {
@@ -4876,6 +4888,7 @@ fn eval_task(
                 .ok()
                 .filter(|f| f.models != models)
                 .map(|f| f.models.clone());
+            let floor_arm = floor.as_ref().ok().map(|f| f.arm).filter(|a| *a != arm);
             say(Line::EvalPairs {
                 key: task.name.clone(),
                 a: arm,
@@ -4883,6 +4896,7 @@ fn eval_task(
                 compared,
                 floor: floor.map(|f| f.date),
                 floor_models,
+                floor_arm,
             });
         }
     }

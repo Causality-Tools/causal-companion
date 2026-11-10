@@ -1610,21 +1610,44 @@ fn eval_credits_nothing_when_the_support_check_did_not_run() {
     assert_eq!(summary["covered"]["mean"], 0.0);
 }
 
-/// One claim of [`EVAL_ANSWER`]'s two, covering one row of [`EVAL_KEY`] where it covers two; and its split.
-const EVAL_ONE_CLAIM: &str = r#"{"step":"final_answer","claims":[
-  {"text":"The exhibition was to open on 14 March.","cites":["N2"]}],"caveats":[]}"#;
+/// One claim of [`EVAL_ANSWER`]'s two, covering one row of [`EVAL_KEY`] where it covers two, naming what it
+/// did not find: with the follow-up on, the run is sent to look for it (S035). And its split.
+const EVAL_GAP: &str = r#"{"step":"final_answer","claims":[
+  {"text":"The exhibition was to open on 14 March.","cites":["N2"]}],"caveats":[],
+  "gaps":[{"part":1,"words":"who set the opening date."}]}"#;
 const EVAL_ONE_SPLIT: &str = r#"{"claims":[{"n":1,"facts":[]}]}"#;
 
-/// Scripts one run of [`EVAL_KEY`]'s question: both claims, or one.
-fn script_eval_run(stub: &StubServer, both: bool) {
-    let (answer, split) = if both {
-        (EVAL_ANSWER, EVAL_SPLIT)
-    } else {
-        (EVAL_ONE_CLAIM, EVAL_ONE_SPLIT)
-    };
-    for reply in [PLAN, ROUND_1, ROUND_2, answer, split] {
+/// The follow-up's words to the planner, sent only on a run that follows up what its answer named missing.
+const FOLLOW_UP_WORDS: &str = "Before you answer, look for what you say is missing";
+
+/// Scripts one run of [`EVAL_KEY`]'s question answered with both claims.
+fn script_eval_run(stub: &StubServer) {
+    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
         stub.script_chat(ChatScript::answer(reply));
     }
+}
+
+/// Scripts one run of [`EVAL_KEY`]'s question whose first answer, [`EVAL_GAP`], names what it did not find.
+/// Asked with the follow-up on, the run is sent to look and answers again with both claims, one more call;
+/// asked with it off, the first answer stands. The replies are the same up to where the lever acts, so a
+/// difference between two arms is the lever's.
+fn script_arm_run(stub: &StubServer, follow_up: bool) {
+    let rest: &[&str] = if follow_up {
+        &[EVAL_ANSWER, EVAL_SPLIT]
+    } else {
+        &[EVAL_ONE_SPLIT]
+    };
+    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_GAP].iter().chain(rest) {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+}
+
+/// How many of the planner's prompts so far carried the follow-up's words.
+fn follow_ups(stub: &StubServer) -> usize {
+    stub.requests()
+        .iter()
+        .filter(|r| r.path == "/api/chat" && r.json().to_string().contains(FOLLOW_UP_WORDS))
+        .count()
 }
 
 /// S093: `--noise` asks a task twice on the same harness and keeps each measure's difference as its floor,
@@ -1640,15 +1663,18 @@ fn eval_noise_keeps_a_floor_that_paired_runs_mark_each_difference_against() {
     std::fs::create_dir_all(&keys).expect("keys");
     let key = keys.join("opening.key.md");
     std::fs::write(&key, EVAL_KEY).expect("key");
+    let floor_file = t.0.join(format!(
+        "eval-log/noise/{}/opening.json",
+        eval::floor_set(&key)
+    ));
     let key = key.display().to_string();
-    let floor_file = t.0.join("eval-log/noise/keys/opening.json");
 
     // A run whose support check did not run is no sample of the harness, so no floor is kept.
     for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     stub.script_chat(ChatScript::error(400, "the checker is down"));
-    script_eval_run(&stub, true);
+    script_eval_run(&stub);
     let r = harness(&["eval", "Demo", "--key", &key, "--noise"], &kc, Some(&t));
     assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
     assert!(
@@ -1659,8 +1685,8 @@ fn eval_noise_keeps_a_floor_that_paired_runs_mark_each_difference_against() {
     assert!(!floor_file.exists(), "no floor kept");
 
     // Paired runs with no floor stored say so, and mark nothing.
-    script_eval_run(&stub, true);
-    script_eval_run(&stub, false);
+    script_arm_run(&stub, true);
+    script_arm_run(&stub, false);
     let r = harness(
         &[
             "eval",
@@ -1689,8 +1715,8 @@ fn eval_noise_keeps_a_floor_that_paired_runs_mark_each_difference_against() {
     }
 
     // Two runs of the same harness: the floor, kept against the key's file.
-    script_eval_run(&stub, true);
-    script_eval_run(&stub, true);
+    script_eval_run(&stub);
+    script_eval_run(&stub);
     let r = harness(&["eval", "Demo", "--key", &key, "--noise"], &kc, Some(&t));
     assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
     for words in [
@@ -1717,10 +1743,12 @@ fn eval_noise_keeps_a_floor_that_paired_runs_mark_each_difference_against() {
     assert_eq!(kept["arm"]["follow_up"], true);
 
     // Paired runs read it: the arms' difference in rows is beyond a floor of none, in unsupported claims
-    // within it; each JSON line carries its arm, and each difference its mark.
-    for both in [true, false, true, false] {
-        script_eval_run(&stub, both);
+    // within it; each JSON line carries its arm, and each difference its mark. Each run is asked with its
+    // arm's lever: arm A's runs follow up what their first answer named missing, arm B's do not.
+    for follow_up in [true, false, true, false] {
+        script_arm_run(&stub, follow_up);
     }
+    let followed_before = follow_ups(&stub);
     let r = harness(
         &[
             "eval",
@@ -1755,6 +1783,20 @@ fn eval_noise_keeps_a_floor_that_paired_runs_mark_each_difference_against() {
         })
         .collect();
     assert_eq!(runs, [("A", 2), ("B", 1), ("A", 2), ("B", 1)]);
+    assert_eq!(
+        follow_ups(&stub) - followed_before,
+        2,
+        "arm A's two runs followed up, arm B's two did not"
+    );
+    let calls: Vec<u64> = of("eval_run")
+        .iter()
+        .map(|l| l["spent"]["calls"].as_u64().unwrap_or(0))
+        .collect();
+    assert_eq!(
+        (calls[0], calls[2]),
+        (calls[1] + 1, calls[3] + 1),
+        "each arm A run asked once more than its arm B run: {calls:?}"
+    );
     let summaries = of("eval_summary");
     assert_eq!(summaries.len(), 2);
     assert_eq!(summaries[0]["arm"], "A");
@@ -1781,8 +1823,8 @@ fn eval_noise_keeps_a_floor_that_paired_runs_mark_each_difference_against() {
     assert!(pairs.get("floor_models").is_none(), "the same models");
 
     // The same question in words.
-    for both in [true, false, true, false] {
-        script_eval_run(&stub, both);
+    for follow_up in [true, false, true, false] {
+        script_arm_run(&stub, follow_up);
     }
     let r = harness(
         &[
@@ -1805,6 +1847,117 @@ fn eval_noise_keeps_a_floor_that_paired_runs_mark_each_difference_against() {
     ] {
         assert!(r.out.contains(&words), "missing {words:?} in:\n{}", r.out);
     }
+}
+
+/// S093: a floor that cannot be written is said and the set goes on; a key asked alone and as a task of its
+/// set share one floor; paired runs say when the floor was measured on other models or with another arm,
+/// mark nothing once the key has changed, and read no floor kept for another folder of the same name.
+#[test]
+fn a_floor_is_shared_by_a_key_and_its_set_and_said_when_it_does_not_fit() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("eval-floor-fit");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
+    let key_text = format!("## Project\n\nDemo\n\n{EVAL_KEY}");
+    let noise = t.0.join("eval-log").join("noise");
+    let pairs = |args: &[&str]| {
+        script_arm_run(&stub, true);
+        script_arm_run(&stub, false);
+        let mut all = vec!["eval"];
+        all.extend_from_slice(args);
+        all.extend_from_slice(&["--pairs", "1", "--arm-b", "follow-up=off"]);
+        let r = harness(&all, &kc, Some(&t));
+        assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+        r.out
+    };
+
+    // A floor that cannot be written is said; the set's next task is still asked, and its results kept.
+    let blocked = t.0.join("blocked");
+    std::fs::create_dir_all(&blocked).expect("blocked");
+    for task in ["a-who", "b-who"] {
+        std::fs::write(blocked.join(format!("{task}.key.md")), &key_text).expect("key");
+    }
+    let in_the_way = noise.join(eval::floor_set(&blocked.join("a-who.key.md")));
+    std::fs::create_dir_all(&noise).expect("noise");
+    std::fs::write(&in_the_way, "a file where the floor's folder goes").expect("in the way");
+    for _ in 0..4 {
+        script_eval_run(&stub);
+    }
+    let r = harness(
+        &["eval", "--set", &blocked.display().to_string(), "--noise"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    for task in ["a-who", "b-who"] {
+        let words = format!(
+            "\nIt was not kept: it could not be written to {} (",
+            in_the_way.join(format!("{task}.json")).display()
+        );
+        assert!(r.out.contains(&words), "missing {words:?} in:\n{}", r.out);
+    }
+    assert!(
+        r.out.contains("Task 2 of 2 in the set blocked.")
+            && r.out.contains("\nThe results are kept in "),
+        "{}",
+        r.out
+    );
+
+    // A floor kept from the key asked alone is the one its set's paired runs read.
+    let keys = t.0.join("keys");
+    std::fs::create_dir_all(&keys).expect("keys");
+    let key_file = keys.join("opening.key.md");
+    std::fs::write(&key_file, &key_text).expect("key");
+    let floor_file = noise.join(eval::floor_set(&key_file)).join("opening.json");
+    let key = key_file.display().to_string();
+    script_eval_run(&stub);
+    script_eval_run(&stub);
+    let r = harness(&["eval", "--key", &key, "--noise"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    let text = std::fs::read_to_string(&floor_file).expect("the floor");
+    let mut kept: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+    let measured = kept["date"].as_str().expect("its date").to_string();
+    let read_against = format!(
+        "on opening, each difference read against the noise floor measured on {measured}:\n"
+    );
+    let out = pairs(&["--set", &keys.display().to_string()]);
+    assert!(out.contains(&read_against), "{out}");
+    assert!(!out.contains("\nThe floor was measured "), "{out}");
+
+    // A floor measured on other models, or with another arm, is read and said so.
+    kept["models"][0]["model"] = "another-model".into();
+    kept["arm"]["follow_up"] = false.into();
+    std::fs::write(&floor_file, kept.to_string()).expect("the floor");
+    let out = pairs(&["--key", &key]);
+    for words in [
+        read_against.as_str(),
+        "\nThe floor was measured on other models: ",
+        "another-model",
+        "\nThe floor was measured with follow-up off, not with arm A's follow-up on.",
+    ] {
+        assert!(out.contains(words), "missing {words:?} in:\n{out}");
+    }
+
+    // Another folder of the same name, holding the same key, has no floor of its own.
+    let elsewhere = t.0.join("elsewhere").join("keys");
+    std::fs::create_dir_all(&elsewhere).expect("elsewhere");
+    std::fs::write(elsewhere.join("opening.key.md"), &key_text).expect("key");
+    let out = pairs(&["--set", &elsewhere.display().to_string()]);
+    assert!(
+        out.contains("on opening, no difference marked: no noise floor is stored for the task; "),
+        "{out}"
+    );
+
+    // Once the key's file changes, its floor is not read and nothing is marked.
+    std::fs::write(&key_file, format!("{key_text}\n")).expect("changed");
+    let out = pairs(&["--key", &key]);
+    assert!(
+        out.contains(&format!(
+            "on opening, no difference marked: the key has changed since its noise floor was measured on {measured}; "
+        )),
+        "{out}"
+    );
+    assert!(!out.contains(" the floor of "), "{out}");
 }
 
 /// S093: arm B must set something apart from arm A; a lever not known, paired runs without arm B, and noise
