@@ -1,5 +1,6 @@
 //! The gate with a scripted judge: answers kept and never asked again, learning until the person's
-//! labels draw its line, what it would set aside and sample, a failed answer counted as yes, and a stop.
+//! labels draw its line, what it sets aside and samples, kept for extraction only under that line, an
+//! answer standing only for its text, a failed answer counted as yes, and a stop.
 
 use super::*;
 use cc_core::{Label, Uncalibrated, Way};
@@ -199,7 +200,7 @@ async fn labels_draw_the_line_and_no_passage_kept_is_set_aside() {
         .words();
     assert!(
         words.starts_with(&format!(
-            "The System One gate read 60 passages; it is calibrated on your decisions: its line is 0.150, 0.050 below the lowest of the 40 passages you kept; it scores a kept one above a set-aside one 100% of the time; 10 of the 10 you set aside are below it. Below its line are 15 passages (25%): it would set aside {}, listed for your review, and send {} the slow way as the 1 in 20 sample;",
+            "The System One gate read 60 passages; it is calibrated on your decisions: its line is 0.150, 0.050 below the lowest of the 40 passages you kept; it scores a kept one above a set-aside one 100% of the time; 10 of the 10 you set aside are below it. Below its line are 15 passages (25%): it sets aside {}, listed for your review, and sends {} the slow way as the 1 in 20 sample. Extraction reads only the passages that pass; a document read in full before stays as it was read.",
             s.set_aside().count(),
             s.sampled()
         )),
@@ -334,4 +335,152 @@ async fn a_stop_asks_nothing_more() {
         .await
         .unwrap();
     assert_eq!(r.asked, 0);
+}
+
+/// Labels notes 20 to 59 kept and 0 to 9 fine to set aside, as the person might.
+fn label_notes(store: &ProjectStore, state: &GateState) {
+    for p in &state.passages {
+        let i = (note_yes(&p.text) * 100.0).round() as u16;
+        let label = match i {
+            20.. => Some(Label::Kept),
+            0..10 => Some(Label::SetAside),
+            _ => None,
+        };
+        if let Some(l) = label {
+            assert!(label_passage(store, &p.item, l).unwrap());
+        }
+    }
+}
+
+/// S127: what extraction leaves unread is kept only under a line the person's labels drew, and is
+/// exactly what the line sets aside: nothing kept, nothing at or above it, and not the 1 in 20 sample.
+/// With no line, or no gate, nothing is.
+#[tokio::test(flavor = "current_thread")]
+async fn what_is_set_aside_for_extraction_is_kept_only_under_a_calibrated_line() {
+    let (_f, _d, store) = notes();
+    let judge = async |text: &str| Ok::<_, Entry>(note_yes(text));
+    let shadow = gate_chunks(&store, "m", &judge, &|| false).await.unwrap();
+    assert!(shadow.state.calibration.line.is_err());
+    assert!(
+        set_aside(&store, None).unwrap().is_empty(),
+        "learning: nothing is set aside"
+    );
+
+    // Labels alone set nothing aside: the gate does, when it next runs.
+    label_notes(&store, &shadow.state);
+    assert!(set_aside(&store, None).unwrap().is_empty());
+    let acting = gate_chunks(&store, "m", &judge, &|| false).await.unwrap();
+    assert_eq!(acting.asked, 0, "no passage is asked again");
+    let kept = set_aside(&store, None).unwrap();
+    let mut listed: Vec<&str> = kept.iter().map(|s| s.chunk.as_str()).collect();
+    let mut expected: Vec<&str> = acting.state.set_aside().map(|p| p.chunk.as_str()).collect();
+    listed.sort();
+    expected.sort();
+    assert_eq!(listed, expected);
+    assert_eq!(kept.len() + acting.state.sampled(), 15, "below 0.150");
+    assert!(
+        acting.state.sampled() >= 1,
+        "one of the fifteen is the sample"
+    );
+    for s in &kept {
+        assert_eq!((s.model.as_str(), s.line), ("m", 150));
+        assert!(s.yes < 150);
+        let p = acting
+            .state
+            .passages
+            .iter()
+            .find(|p| p.chunk == s.chunk)
+            .unwrap();
+        assert_ne!(p.label, Some(Label::Kept));
+        assert_eq!(s.item, p.item);
+    }
+    // One document's alone.
+    let doc = cc_ingest::document_by_path(&store, "note-03.md")
+        .unwrap()
+        .unwrap();
+    let its = set_aside(&store, Some(&doc.id)).unwrap();
+    assert!(its.len() <= 1 && its.iter().all(|s| s.doc_id == doc.id));
+
+    // The person keeps a note the gate gave 0.000: no line keeps it, so the gate goes back to
+    // learning and sets nothing aside when it next runs.
+    let lowest = &acting.state.passages[0];
+    assert_eq!(lowest.yes, 0);
+    assert!(label_passage(&store, &lowest.item, Label::Kept).unwrap());
+    let learning = gate_chunks(&store, "m", &judge, &|| false).await.unwrap();
+    assert!(learning.state.calibration.line.is_err());
+    assert!(set_aside(&store, None).unwrap().is_empty());
+
+    // With the line back, and then no gate at all (no System One model), nothing is set aside.
+    assert!(label_passage(&store, &lowest.item, Label::SetAside).unwrap());
+    gate_chunks(&store, "m", &judge, &|| false).await.unwrap();
+    assert!(!set_aside(&store, None).unwrap().is_empty());
+    gate_not_run(&store).unwrap();
+    assert!(set_aside(&store, None).unwrap().is_empty());
+}
+
+/// S127: an answer stands only for the text it was given on. A document read again keeps its
+/// passages' numbers; its new text is asked, never set aside or scored on the old text's answer.
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_stands_only_for_the_text_it_was_given_on() {
+    let (folder, _d, store) = project();
+    let low = async |_t: &str| Ok::<_, Entry>(0.1);
+    let r = gate_chunks(&store, "m", &low, &|| false).await.unwrap();
+    assert_eq!((r.asked, r.total), (3, 3));
+    // The document read last holds the highest number, which its new passage takes again.
+    let last = store
+        .db()
+        .rows(
+            "SELECT d.path FROM chunk c JOIN document d ON d.id = c.doc_id ORDER BY c.n DESC LIMIT 1",
+            &[],
+        )
+        .unwrap()[0]
+        .text(0)
+        .unwrap()
+        .to_string();
+    std::fs::write(
+        folder.path().join(&last),
+        "Omar Reyes agreed the budget on 3 June.",
+    )
+    .unwrap();
+    map_folder(folder.path(), &store, |_| {}).unwrap();
+    let under_old_answers = store
+        .db()
+        .rows(
+            "SELECT 1 FROM chunk_gate g JOIN chunk c ON c.n = g.chunk_n",
+            &[],
+        )
+        .unwrap()
+        .len();
+    assert!(
+        under_old_answers >= 1,
+        "a passage read again has a number an old answer is kept under"
+    );
+    let before = gate_state(&store, "m").unwrap();
+    assert!(
+        before.passages.len() == 2 && before.passages.iter().all(|p| p.path != last),
+        "the new passage carries no old answer: {:?}",
+        before.passages
+    );
+    let asked = std::cell::RefCell::new(Vec::new());
+    let high = async |t: &str| {
+        asked.borrow_mut().push(t.to_string());
+        Ok::<_, Entry>(0.9)
+    };
+    let again = gate_chunks(&store, "m", &high, &|| false).await.unwrap();
+    assert_eq!((again.asked, again.already, again.total), (1, 2, 3));
+    assert_eq!(*asked.borrow(), ["Omar Reyes agreed the budget on 3 June."]);
+    for p in &again.state.passages {
+        assert_eq!(p.yes, if p.path == last { 900 } else { 100 });
+    }
+
+    // An answer kept before answers named their text is asked again, once.
+    store
+        .db()
+        .exec("UPDATE chunk_gate SET item = NULL", &[])
+        .unwrap();
+    assert!(gate_state(&store, "m").unwrap().passages.is_empty());
+    let once = gate_chunks(&store, "m", &high, &|| false).await.unwrap();
+    assert_eq!((once.asked, once.already), (3, 0));
+    let never = gate_chunks(&store, "m", &high, &|| false).await.unwrap();
+    assert_eq!((never.asked, never.already), (0, 3));
 }

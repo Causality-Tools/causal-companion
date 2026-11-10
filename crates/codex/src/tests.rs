@@ -258,8 +258,11 @@ fn source_and_extraction_pages_are_written_from_rows_and_an_unreadable_file_gets
         nodes_written: 2,
         links_written: 1,
         dropped,
+        set_aside: None,
     };
-    codex.write_extraction("run_x", &[row]).expect("extraction");
+    codex
+        .write_extraction("run_x", std::slice::from_ref(&row))
+        .expect("extraction");
     let page = codex
         .page(&format!("documents/{memo}/extraction.md"))
         .expect("read")
@@ -270,6 +273,44 @@ fn source_and_extraction_pages_are_written_from_rows_and_an_unreadable_file_gets
          - Dropped: 3 items, by reason:\n  - quote not found: 2\n  - type not allowed: 1\n"
     );
     assert_eq!(page.written_by_run, "run_x");
+
+    // S127: the passages set aside before extraction are counted, with the reason.
+    let body = |set_aside: usize| {
+        let row = ExtractionRow {
+            set_aside: Some(crate::SetAsideRow {
+                set_aside,
+                passages: 7,
+                model: "decider:4b".into(),
+                line: "0.150".into(),
+            }),
+            ..row.clone()
+        };
+        codex.write_extraction("run_y", &[row]).expect("extraction");
+        codex
+            .page(&format!("documents/{memo}/extraction.md"))
+            .expect("read")
+            .expect("page")
+            .body_md
+    };
+    assert!(
+        body(2).ends_with(
+            "  - type not allowed: 1\n- Set aside by System One: 2 of 7 passages, not read into the map, as decider:4b scored each under its line of 0.150, drawn from your labels. They stay searchable, by words and by meaning.\n"
+        ),
+        "{}",
+        body(2)
+    );
+    assert!(
+        body(1).ends_with(
+            "- Set aside by System One: 1 of 7 passages, not read into the map, as decider:4b scored it under its line of 0.150, drawn from your labels. It stays searchable, by words and by meaning.\n"
+        ),
+        "{}",
+        body(1)
+    );
+    assert!(
+        body(0).ends_with("- Set aside by System One: none of 7 passages.\n"),
+        "{}",
+        body(0)
+    );
 }
 
 /// S152: a Word file with a table nested more than two deep says on its source page that it was flattened.

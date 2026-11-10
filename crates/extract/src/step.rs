@@ -82,6 +82,19 @@ pub const MIGRATIONS: Migrations = (
             only_row INTEGER PRIMARY KEY CHECK (only_row = 1),
             passes TEXT NOT NULL CHECK (passes IN ('one', 'two'))
         );",
+        // What a label names for the text a gate answer was given on (S127): an answer kept under a
+        // number another text now has is no answer to it. None, from before it was kept, is asked
+        // again.
+        "ALTER TABLE chunk_gate ADD COLUMN item TEXT;",
+        // The passages the gate set aside when it last ran (S127), under a line drawn from the
+        // person's labels: extraction leaves them unread. Written afresh each time the gate runs.
+        "CREATE TABLE gate_set_aside (
+            chunk_id TEXT PRIMARY KEY,
+            item TEXT NOT NULL,
+            model TEXT NOT NULL,
+            yes INTEGER NOT NULL CHECK (yes >= 0 AND yes <= 1000),
+            line INTEGER NOT NULL CHECK (line >= 0 AND line <= 1000)
+        );",
     ],
 );
 
@@ -253,6 +266,13 @@ pub struct ExtractReport {
     pub retracted: cc_graph::Retracted,
     /// What documents left out of the evidence held up, taken out of the graph (S174).
     pub left_out: LeftOut,
+    /// The chunks of the documents read, and those of them the System One gate set aside, which the
+    /// reading left out (S127).
+    pub passages: usize,
+    pub set_aside: usize,
+    /// A reading recorded before was forgotten, as the document is read otherwise now: its text
+    /// changed, or what the gate sets aside did.
+    pub reading_changed: bool,
 }
 
 impl ExtractReport {
@@ -270,6 +290,9 @@ impl ExtractReport {
         self.parts_empty += other.parts_empty;
         self.parts_cut += other.parts_cut;
         self.retracted.absorb(other.retracted);
+        self.passages += other.passages;
+        self.set_aside += other.set_aside;
+        self.reading_changed |= other.reading_changed;
         self.identities_linked += other.identities_linked;
         self.identities_unsure = other.identities_unsure;
     }
@@ -353,8 +376,7 @@ struct Part {
     chunks: usize,
 }
 
-fn parts(text: &str, chunks: &[Chunk]) -> Vec<Part> {
-    let chars: Vec<char> = text.chars().collect();
+fn parts(chars: &[char], chunks: &[Chunk]) -> Vec<Part> {
     let slice = |s: usize, e: usize| {
         chars[s.min(chars.len())..e.min(chars.len())]
             .iter()
@@ -386,11 +408,75 @@ fn parts(text: &str, chunks: &[Chunk]) -> Vec<Part> {
 
 /// A document's parts as its project is read: runs of whole chunks for one pass, as before the switch
 /// was built, and parts by characters for two.
-fn parts_of(text: &str, chunks: &[Chunk], passes: Passes) -> Vec<Part> {
+fn parts_of(chars: &[char], chunks: &[Chunk], passes: Passes) -> Vec<Part> {
     match passes {
-        Passes::One => parts(text, chunks),
-        Passes::Two => parts_by_chars(text, chunks),
+        Passes::One => parts(chars, chunks),
+        Passes::Two => parts_by_chars(chars, chunks),
     }
+}
+
+/// A document as it is read now (S127): its parts, the chunks they are made of, and how many of its
+/// chunks the gate set aside and the reading leaves out.
+struct Reading {
+    parts: Vec<Part>,
+    passing: Vec<Chunk>,
+    set_aside: usize,
+}
+
+/// How a document is read: whole, unless the gate set some of its chunks aside. Then only the chunks
+/// that pass are read, each run of them between two set aside grouped into parts as a whole document's
+/// chunks are, so a part never holds a chunk set aside and never bridges one. A document every part of
+/// which was read whole before stays as it was read (an `assumption`): reading it again would spend
+/// calls to save none. A chunk whose text is not the one the gate answered on passes.
+fn reading(
+    store: &ProjectStore,
+    doc_id: &str,
+    text: &str,
+    chunks: Vec<Chunk>,
+    passes: Passes,
+    version: &str,
+) -> Result<Reading, StoreError> {
+    let chars: Vec<char> = text.chars().collect();
+    let whole = parts_of(&chars, &chunks, passes);
+    let aside: std::collections::BTreeSet<String> = crate::gate::set_aside(store, Some(doc_id))?
+        .into_iter()
+        .map(|s| s.chunk)
+        .collect();
+    let mut read_whole = aside.is_empty();
+    if !read_whole {
+        read_whole = true;
+        for p in &whole {
+            if !already_done(store, doc_id, &text_hash(&p.text), version)? {
+                read_whole = false;
+                break;
+            }
+        }
+    }
+    if read_whole {
+        return Ok(Reading {
+            parts: whole,
+            passing: chunks,
+            set_aside: 0,
+        });
+    }
+    let mut parts = Vec::new();
+    let mut passing: Vec<Chunk> = Vec::new();
+    let mut run = 0;
+    let total = chunks.len();
+    for c in chunks {
+        if aside.contains(&c.id) {
+            parts.extend(parts_of(&chars, &passing[run..], passes));
+            run = passing.len();
+        } else {
+            passing.push(c);
+        }
+    }
+    parts.extend(parts_of(&chars, &passing[run..], passes));
+    Ok(Reading {
+        parts,
+        set_aside: total - passing.len(),
+        passing,
+    })
 }
 
 /// The chunks a stretch of the text takes in, whole or in part.
@@ -404,8 +490,7 @@ fn chunks_in(chunks: &[Chunk], start: usize, end: usize) -> usize {
 /// A document's parts when its project is read in two passes (S046): each of at most [`PART_CHARS`]
 /// characters, ending where a chunk ends, so never inside a sentence; each after the first starting
 /// about [`OVERLAP_CHARS`] before the one before it ended ([`overlap_start`]).
-fn parts_by_chars(text: &str, chunks: &[Chunk]) -> Vec<Part> {
-    let chars: Vec<char> = text.chars().collect();
+fn parts_by_chars(chars: &[char], chunks: &[Chunk]) -> Vec<Part> {
     let (Some(first), Some(last)) = (chunks.first(), chunks.last()) else {
         return Vec::new();
     };
@@ -433,7 +518,7 @@ fn parts_by_chars(text: &str, chunks: &[Chunk]) -> Vec<Part> {
             .unwrap_or(start + PART_CHARS);
         out.push(piece(start, end));
         before = end;
-        start = overlap_start(&chars, end, start + 1);
+        start = overlap_start(chars, end, start + 1);
     }
     out
 }
@@ -775,7 +860,7 @@ pub fn parts_owed(
     let version = version_of(ontology, passes);
     let chunks = cc_ingest::chunks(store, doc_id)?;
     let mut failed = Vec::new();
-    for p in parts_of(&parsed.text, &chunks, passes) {
+    for p in reading(store, doc_id, &parsed.text, chunks, passes, &version)?.parts {
         let rows = store.db().rows(
             "SELECT outcome, problem FROM extract_part WHERE doc_id = ? AND text_hash = ? AND version = ?",
             &[doc_id.into(), text_hash(&p.text).into(), version.as_str().into()],
@@ -794,7 +879,8 @@ pub fn parts_owed(
 }
 
 /// Estimates what extracting every document of the project's folders not yet extracted would take, as
-/// the project is read: in two passes each part is two calls, and is read twice.
+/// the project is read: in two passes each part is two calls, and is read twice. A chunk the System One
+/// gate set aside is not read, so it is not counted (S127).
 pub fn estimate(store: &ProjectStore, ontology: &Ontology) -> Result<Estimate, ExtractError> {
     estimate_as(store, ontology, passes(store)?)
 }
@@ -836,7 +922,7 @@ pub fn estimate_as(
         };
         let chunks = cc_ingest::chunks(store, &doc.id)?;
         let mut pending = 0;
-        for p in parts_of(&parsed.text, &chunks, passes) {
+        for p in reading(store, &doc.id, &parsed.text, chunks, passes, &version)?.parts {
             if !already_done(store, &doc.id, &text_hash(&p.text), &version)? {
                 pending += 1;
                 e.calls += prompt_chars.len();
@@ -874,7 +960,9 @@ pub async fn extract_all(
 }
 
 /// Extracts one document: each part not yet extracted under this prompt and schema goes to the model,
-/// its answer is validated against the part's own text, and what holds is written to the graph.
+/// its answer is validated against the part's own text, and what holds is written to the graph. Only
+/// the chunks the System One gate did not set aside are read (S127), which is every chunk until the
+/// person's labels draw its line.
 pub async fn extract_document(
     store: &ProjectStore,
     doc_id: &str,
@@ -909,8 +997,16 @@ pub async fn extract_document_as(
         .into_iter()
         .find(|d| d.id == doc_id)
         .and_then(|d| d.date);
-    let all = parts_of(&parsed.text, &chunks, passes);
-    let mut report = ExtractReport::default();
+    let Reading {
+        parts: all,
+        passing: chunks,
+        set_aside,
+    } = reading(store, doc_id, &parsed.text, chunks, passes, &version)?;
+    let mut report = ExtractReport {
+        passages: chunks.len() + set_aside,
+        set_aside,
+        ..ExtractReport::default()
+    };
     for (i, part) in all.iter().enumerate() {
         let hash = text_hash(&part.text);
         // What this part adds is recorded as its own, so a later reading of it can take it back.
@@ -1037,7 +1133,7 @@ pub async fn extract_document_as(
             .map(|p| part_key(&text_hash(&p.text), &version))
             .collect();
         report.retracted = graph.retract_stale(doc_id, &current)?;
-        forget_other_readings(store, doc_id, &current)?;
+        report.reading_changed = forget_other_readings(store, doc_id, &current)? > 0;
     }
     let linking_from = graph.stats()?;
     let identity = graph.link_identities()?;
@@ -1056,7 +1152,7 @@ fn forget_other_readings(
     store: &ProjectStore,
     doc_id: &str,
     current: &[String],
-) -> Result<(), StoreError> {
+) -> Result<usize, StoreError> {
     let mut args: Vec<cc_store::Val> = vec![doc_id.into()];
     args.extend(current.iter().map(|p| cc_store::Val::from(p.as_str())));
     let not_current = if current.is_empty() {
@@ -1070,8 +1166,7 @@ fn forget_other_readings(
     store.db().exec(
         &format!("DELETE FROM extract_part WHERE doc_id = ?{not_current}"),
         &args,
-    )?;
-    Ok(())
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1113,6 +1208,10 @@ fn record(
 mod tests {
     use super::*;
 
+    fn chars_of(text: &str) -> Vec<char> {
+        text.chars().collect()
+    }
+
     #[test]
     fn parts_hold_whole_chunks_overlap_by_one_and_cover_the_text() {
         let text = "A sentence that runs on for a while. ".repeat(1_000);
@@ -1128,7 +1227,7 @@ mod tests {
                 heading: None,
             })
             .collect();
-        let ps = parts(&text, &chunks);
+        let ps = parts(&chars_of(&text), &chunks);
         assert!(ps.len() >= 4);
         for w in ps.windows(2) {
             assert!(w[1].start < w[0].end, "parts overlap");
@@ -1169,7 +1268,7 @@ mod tests {
         let text = sentence.repeat(1_000);
         let chunks = chunked(&text);
         let chars: Vec<char> = text.chars().collect();
-        let ps = parts_by_chars(&text, &chunks);
+        let ps = parts_by_chars(&chars_of(&text), &chunks);
         assert!(ps.len() >= 4, "{} parts", ps.len());
         for w in ps.windows(2) {
             let shared = w[0].end - w[1].start;
@@ -1200,10 +1299,16 @@ mod tests {
         );
         // One pass is cut as before: whole chunks, the next part starting with the last chunk of the one
         // before, far more than 800 characters here.
-        let one = parts(&text, &chunks);
+        let one = parts(&chars_of(&text), &chunks);
         assert!(one.windows(2).all(|w| w[0].end - w[1].start > 1_000));
-        assert_eq!(parts_of(&text, &chunks, Passes::One).len(), one.len());
-        assert_eq!(parts_of(&text, &chunks, Passes::Two).len(), ps.len());
+        assert_eq!(
+            parts_of(&chars_of(&text), &chunks, Passes::One).len(),
+            one.len()
+        );
+        assert_eq!(
+            parts_of(&chars_of(&text), &chunks, Passes::Two).len(),
+            ps.len()
+        );
     }
 
     /// S046: the shared stretch starts at a paragraph when one begins near 800 characters back, and a
@@ -1217,7 +1322,7 @@ mod tests {
         let text = paragraph.repeat(60);
         let chunks = chunked(&text);
         let chars: Vec<char> = text.chars().collect();
-        let ps = parts_by_chars(&text, &chunks);
+        let ps = parts_by_chars(&chars_of(&text), &chunks);
         assert!(ps.len() >= 2);
         for w in ps.windows(2) {
             let s = w[1].start;
@@ -1229,10 +1334,10 @@ mod tests {
             assert!((w[0].end - s).abs_diff(OVERLAP_CHARS) <= OVERLAP_CHARS / 2);
         }
         let short = "Ada Byron decided to delay the launch.";
-        let ps = parts_by_chars(short, &chunked(short));
+        let ps = parts_by_chars(&chars_of(short), &chunked(short));
         assert_eq!(ps.len(), 1);
         assert_eq!(ps[0].text, short);
-        assert!(parts_by_chars("", &[]).is_empty());
+        assert!(parts_by_chars(&[], &[]).is_empty());
     }
 
     /// S046: a part read in two passes is halved between the chunks that meet nearest its middle.
@@ -1240,7 +1345,7 @@ mod tests {
     fn a_part_read_in_two_passes_is_halved_between_two_chunks_near_its_middle() {
         let text = "A sentence that runs on for a while. ".repeat(300);
         let chunks = chunked(&text);
-        let ps = parts_by_chars(&text, &chunks);
+        let ps = parts_by_chars(&chars_of(&text), &chunks);
         let part = &ps[0];
         let [a, b] = halves_by_chars(part, &chunks, &text);
         assert_eq!((a.start, b.end), (part.start, part.end));

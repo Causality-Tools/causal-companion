@@ -4993,6 +4993,7 @@ mod budget;
 mod curation;
 mod dialog;
 mod files;
+mod gate;
 mod harness_page;
 mod improve;
 mod lessons;

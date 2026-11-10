@@ -1,8 +1,9 @@
 //! The System One gate (S127): each chunk asked once, "anything here worth the graph?", its answer kept
 //! by model. Its line is drawn from the person's labels on its passages (S021, through
 //! [`cc_core::calibrate`]): kept, or fine to set aside. Until it has one it is learning from the
-//! person's decisions and sets nothing aside; with one, a passage below it would be set aside, but for
-//! the 1 in 20 sampled, and is listed for review. A failed answer counts as yes.
+//! person's decisions and sets nothing aside; with one, a passage below it is set aside, but for the
+//! 1 in 20 sampled, and is listed for review: extraction reads only the passages that pass. A failed
+//! answer counts as yes, and an answer stands only for the text it was given on.
 //!
 //! The gate reads the folders' passages, the ones extraction reads. A page read from the web (S080) is
 //! cited, never extracted, so its passages are not asked and are never among those offered for a label.
@@ -77,7 +78,7 @@ pub struct GateState {
 }
 
 impl GateState {
-    /// The passages it would set aside, for the person's review.
+    /// The passages it sets aside when it next runs, for the person's review.
     pub fn set_aside(&self) -> impl Iterator<Item = &GatePassage> {
         self.passages.iter().filter(|p| p.way == Way::SetAside)
     }
@@ -108,7 +109,7 @@ impl GateState {
         match self.saving {
             None => format!(" and set none aside, as it is {calibrated}."),
             Some(s) => format!(
-                "; it is {calibrated}. Below its line are {} passages ({}%): it would set aside {}, listed for your review, and send {} the slow way as the 1 in 20 sample; extraction still reads them all until it reads only the passages that pass.",
+                "; it is {calibrated}. Below its line are {} passages ({}%): it sets aside {}, listed for your review, and sends {} the slow way as the 1 in 20 sample. Extraction reads only the passages that pass; a document read in full before stays as it was read.",
                 s.below,
                 s.percent(),
                 self.set_aside().count(),
@@ -143,7 +144,7 @@ pub fn gate_state(store: &ProjectStore, model: &str) -> Result<GateState, cc_sto
     // The folders' passages alone: an answer kept under a number a page read's passage now has is not
     // that passage's.
     let rows = store.db().rows(
-        "SELECT d.path, c.id, g.yes, c.text FROM chunk_gate g
+        "SELECT d.path, c.id, g.yes, c.text, g.item FROM chunk_gate g
          JOIN chunk c ON c.n = g.chunk_n JOIN document d ON d.id = c.doc_id
          WHERE g.model = ?1 AND d.origin <> ?2 ORDER BY g.yes, d.path, c.seq",
         &[Val::from(model), Val::from(cc_ingest::FETCHED)],
@@ -152,6 +153,11 @@ pub fn gate_state(store: &ProjectStore, model: &str) -> Result<GateState, cc_sto
     for r in &rows {
         let text = r.text(3)?.to_string();
         let item = passage_item(&text);
+        // An answer stands for the text it was given on: one kept under a number another text now
+        // has (a document read again) is no answer to that text, which is asked at the next map.
+        if r.opt_text(4)? != Some(item.as_str()) {
+            continue;
+        }
         passages.push(GatePassage {
             label: labels.get(&item).copied(),
             path: r.text(0)?.to_string(),
@@ -237,9 +243,95 @@ pub fn label_passage(
     Ok(known)
 }
 
+/// A passage the gate set aside when it last ran: extraction leaves it unread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetAside {
+    /// The chunk, and the document it is in.
+    pub chunk: String,
+    pub doc_id: String,
+    /// What a label names for its text ([`passage_item`]).
+    pub item: String,
+    /// The model that answered, its probability of yes and the line it was under, in thousandths.
+    pub model: String,
+    pub yes: u16,
+    pub line: u16,
+}
+
+/// Keeps what the gate sets aside as it now stands, in place of what it set aside before: only under
+/// a line calibration drew ([`cc_core::Calibrated`]), and only the passages [`way`] sets aside, so
+/// with no line nothing is kept and every passage is read, and the 1 in 20 sample is read still.
+fn keep_set_aside(store: &ProjectStore, state: &GateState) -> Result<(), cc_store::StoreError> {
+    store.db().tx(|tx| {
+        tx.exec("DELETE FROM gate_set_aside", &[])?;
+        let Ok(line) = &state.calibration.line else {
+            return Ok(());
+        };
+        for p in &state.passages {
+            if way(Some(line), &format!("chunk gate {}", p.item), p.yes) != Way::SetAside {
+                continue;
+            }
+            tx.exec(
+                "INSERT OR REPLACE INTO gate_set_aside (chunk_id, item, model, yes, line)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                &[
+                    Val::from(p.chunk.as_str()),
+                    Val::from(p.item.as_str()),
+                    Val::from(state.model.as_str()),
+                    Val::Int(i64::from(p.yes)),
+                    Val::Int(i64::from(line.line())),
+                ],
+            )?;
+        }
+        Ok(())
+    })
+}
+
+/// The gate did not run (no System One model): nothing is set aside any more, so every passage is
+/// read.
+pub fn gate_not_run(store: &ProjectStore) -> Result<(), cc_store::StoreError> {
+    store.migrate(MIGRATIONS)?;
+    store.db().exec("DELETE FROM gate_set_aside", &[])?;
+    Ok(())
+}
+
+/// The passages the gate set aside when it last ran, of one document or of every one, by document and
+/// place. One whose text has changed since is not among them: it was not asked.
+pub fn set_aside(
+    store: &ProjectStore,
+    doc_id: Option<&str>,
+) -> Result<Vec<SetAside>, cc_store::StoreError> {
+    store.migrate(MIGRATIONS)?;
+    let rows = store.db().rows(
+        "SELECT c.id, c.doc_id, s.item, s.model, s.yes, s.line, c.text FROM gate_set_aside s
+         JOIN chunk c ON c.id = s.chunk_id
+         WHERE ?1 IS NULL OR c.doc_id = ?1 ORDER BY c.doc_id, c.seq",
+        &[doc_id.map_or(Val::Null, Val::from)],
+    )?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in &rows {
+        let item = r.text(2)?;
+        if passage_item(r.text(6)?) != item {
+            continue;
+        }
+        let thousandths = |i: usize| -> Result<u16, cc_store::StoreError> {
+            Ok(u16::try_from(r.int(i)?).unwrap_or(1000).min(1000))
+        };
+        out.push(SetAside {
+            chunk: r.text(0)?.to_string(),
+            doc_id: r.text(1)?.to_string(),
+            item: item.to_string(),
+            model: r.text(3)?.to_string(),
+            yes: thousandths(4)?,
+            line: thousandths(5)?,
+        });
+    }
+    Ok(out)
+}
+
 /// Asks `judge` for the probability of yes on each chunk of the folders' documents `model` has not
-/// answered, asking `stop` before each; keeps each answer, then says what the person's labels make of
-/// the gate. A page read from the web is none of the folders': no passage of one is asked (S080).
+/// answered on its text, asking `stop` before each; keeps each answer, then says what the person's
+/// labels make of the gate and keeps what it sets aside, for extraction to leave unread. A page read
+/// from the web is none of the folders': no passage of one is asked (S080).
 pub async fn gate_chunks(
     store: &ProjectStore,
     model: &str,
@@ -247,26 +339,31 @@ pub async fn gate_chunks(
     stop: &dyn Fn() -> bool,
 ) -> Result<GateReport, cc_store::StoreError> {
     store.migrate(MIGRATIONS)?;
-    let todo = store.db().rows(
-        "SELECT c.n, c.text FROM chunk c JOIN document d ON d.id = c.doc_id
-         WHERE d.origin <> ?2
-           AND NOT EXISTS (SELECT 1 FROM chunk_gate g WHERE g.chunk_n = c.n AND g.model = ?1)
-         ORDER BY c.n",
+    let chunks = store.db().rows(
+        "SELECT c.n, c.text, g.item FROM chunk c JOIN document d ON d.id = c.doc_id
+         LEFT JOIN chunk_gate g ON g.chunk_n = c.n AND g.model = ?1
+         WHERE d.origin <> ?2 ORDER BY c.n",
         &[Val::from(model), Val::from(cc_ingest::FETCHED)],
     )?;
     let (mut asked, mut failed) = (0, 0);
-    for row in &todo {
+    for row in &chunks {
+        // Answered before, on this text: never asked again.
+        let item = passage_item(row.text(1)?);
+        if row.opt_text(2)? == Some(item.as_str()) {
+            continue;
+        }
         if stop() {
             break;
         }
         match judge(row.text(1)?).await {
             Ok(yes) => {
                 store.db().exec(
-                    "INSERT OR REPLACE INTO chunk_gate (chunk_n, model, yes) VALUES (?1, ?2, ?3)",
+                    "INSERT OR REPLACE INTO chunk_gate (chunk_n, model, yes, item) VALUES (?1, ?2, ?3, ?4)",
                     &[
                         Val::Int(row.int(0)?),
                         Val::from(model),
                         Val::Real(yes.clamp(0.0, 1.0)),
+                        Val::from(item.as_str()),
                     ],
                 )?;
                 asked += 1;
@@ -275,6 +372,7 @@ pub async fn gate_chunks(
         }
     }
     let state = gate_state(store, model)?;
+    keep_set_aside(store, &state)?;
     let answered = state.passages.len();
     Ok(GateReport {
         asked,

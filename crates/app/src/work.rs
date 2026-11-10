@@ -279,12 +279,24 @@ pub struct ExtractionRan {
 pub enum Gate {
     /// No System One model is set up, so every chunk was extracted unasked.
     NotRun,
-    /// It read the chunks: learning from the person's labels until they draw its line (S021), then
-    /// saying what it would set aside. Every chunk is still extracted.
+    /// It read the chunks: learning from the person's labels until they draw its line (S021), every
+    /// chunk extracted; then setting aside what is below it, which extraction leaves unread.
     Ran(cc_extract::GateReport),
 }
 
 impl Gate {
+    /// The model and the line, in thousandths, the gate acted under; none while it is learning or
+    /// when it did not run.
+    pub fn line(&self) -> Option<(&str, u16)> {
+        match self {
+            Gate::Ran(r) => {
+                let line = r.state.calibration.line.as_ref().ok()?;
+                Some((r.state.model.as_str(), line.line()))
+            }
+            Gate::NotRun => None,
+        }
+    }
+
     /// In the person's words.
     pub fn words(&self) -> String {
         match self {
@@ -816,6 +828,52 @@ impl App {
             Some(passes) => passes,
             None => cc_extract::passes(&store).map_err(extract_error)?,
         };
+        // The System One gate on each chunk (S127), before the estimate, which counts what will be
+        // read. Its line is drawn from the person's labels (S021): until they draw it, it is learning
+        // and every chunk is read; then extraction leaves unread what it sets aside.
+        let gate = match routes
+            .system_one()
+            .and_then(|r| r.client.ollama().map(|c| (r, c)))
+        {
+            Some((r, c)) => {
+                let s1 = OllamaSystemOne::new(
+                    c.clone().for_project(Some(project.id.clone())),
+                    r.model.clone(),
+                );
+                let qs: BTreeMap<String, cc_models::Question> = [(
+                    "worth".to_string(),
+                    cc_models::Question::Noul {
+                        instructions: cc_extract::GATE_QUESTION.to_string(),
+                    },
+                )]
+                .into_iter()
+                .collect();
+                let judge = async |text: &str| -> std::result::Result<f64, Entry> {
+                    match s1
+                        .decide(text, &qs)
+                        .await
+                        .map_err(|e| e.entry())?
+                        .get("worth")
+                    {
+                        Some(Answer::Noul { yes, .. }) => Ok(*yes),
+                        Some(Answer::TooLong) => {
+                            Err(system_one_unanswered("the passage is longer than it reads"))
+                        }
+                        _ => Err(system_one_unanswered("it gave no yes-or-no answer")),
+                    }
+                };
+                Gate::Ran(
+                    cc_extract::gate_chunks(&store, &r.model, &judge, stop)
+                        .await
+                        .map_err(|e| AppError::Work(e.entry()))?,
+                )
+            }
+            None => {
+                // No System One model: nothing is set aside, so every chunk is read.
+                cc_extract::gate_not_run(&store).map_err(|e| AppError::Work(e.entry()))?;
+                Gate::NotRun
+            }
+        };
         let estimate = cc_extract::estimate_as(&store, &ontology, passes).map_err(extract_error)?;
         // Every host the extractor's work spreads across (ADR 0064), the first pick first.
         let extractors = routes.extractors();
@@ -882,47 +940,6 @@ impl App {
                 system.chars().count() + user.chars().count() + answer.reply.text.chars().count();
             count(&answer.reply.usage, chars)?;
             Ok(answer.reply.text)
-        };
-        // The System One gate on each chunk (S127), its line drawn from the person's labels (S021):
-        // every chunk is still extracted; it says what it is learning, or what it would set aside.
-        let gate = match routes
-            .system_one()
-            .and_then(|r| r.client.ollama().map(|c| (r, c)))
-        {
-            Some((r, c)) => {
-                let s1 = OllamaSystemOne::new(
-                    c.clone().for_project(Some(project.id.clone())),
-                    r.model.clone(),
-                );
-                let qs: BTreeMap<String, cc_models::Question> = [(
-                    "worth".to_string(),
-                    cc_models::Question::Noul {
-                        instructions: cc_extract::GATE_QUESTION.to_string(),
-                    },
-                )]
-                .into_iter()
-                .collect();
-                let judge = async |text: &str| -> std::result::Result<f64, Entry> {
-                    match s1
-                        .decide(text, &qs)
-                        .await
-                        .map_err(|e| e.entry())?
-                        .get("worth")
-                    {
-                        Some(Answer::Noul { yes, .. }) => Ok(*yes),
-                        Some(Answer::TooLong) => {
-                            Err(system_one_unanswered("the passage is longer than it reads"))
-                        }
-                        _ => Err(system_one_unanswered("it gave no yes-or-no answer")),
-                    }
-                };
-                Gate::Ran(
-                    cc_extract::gate_chunks(&store, &r.model, &judge, stop)
-                        .await
-                        .map_err(|e| AppError::Work(e.entry()))?,
-                )
-            }
-            None => Gate::NotRun,
         };
         let run = format!("map-{}", now_secs());
         // What a document left out of the evidence, such as the Working Document, held up leaves the graph
@@ -1191,7 +1208,14 @@ impl App {
         summarised.failed.sort();
         for (doc, r) in finished.into_inner().unwrap_or_else(|p| p.into_inner()) {
             let r = r.map_err(extract_error)?;
-            if r.parts_done > 0 {
+            // A document read this time, or one whose reading changed with what the gate sets aside,
+            // has its page written: the passages set aside are counted on it (S127). So has one with
+            // every passage set aside and no page yet, which no part will ever write.
+            let unread_and_unsaid = r.set_aside > 0
+                && !Codex::new(&store)
+                    .and_then(|c| c.has_extraction_page(&doc.id))
+                    .map_err(codex_error)?;
+            if r.parts_done > 0 || r.reading_changed || unread_and_unsaid {
                 rows.push(ExtractionRow {
                     doc_id: doc.id.clone(),
                     path: doc.path.clone(),
@@ -1202,6 +1226,12 @@ impl App {
                         .iter()
                         .map(|(k, v)| (cc_extract::drop_words(k).to_string(), *v))
                         .collect(),
+                    set_aside: gate.line().map(|(model, line)| cc_codex::SetAsideRow {
+                        set_aside: r.set_aside,
+                        passages: r.passages,
+                        model: model.to_string(),
+                        line: format!("{}.{:03}", line / 1000, line % 1000),
+                    }),
                 });
             }
             absorb(&mut report, r);
@@ -2319,6 +2349,9 @@ fn absorb(total: &mut ExtractReport, r: ExtractReport) {
     total.parts_empty += r.parts_empty;
     total.parts_cut += r.parts_cut;
     total.retracted.absorb(r.retracted);
+    total.passages += r.passages;
+    total.set_aside += r.set_aside;
+    total.reading_changed |= r.reading_changed;
 }
 
 fn extract_error(e: cc_extract::ExtractError) -> AppError {
