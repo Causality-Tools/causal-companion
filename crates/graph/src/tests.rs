@@ -1846,10 +1846,10 @@ async fn a_join_stands_until_the_new_rule_answers_and_an_unsure_answer_undoes_an
 #[tokio::test(flavor = "current_thread")]
 async fn a_pair_judged_before_versions_were_kept_is_judged_again() {
     let (_t, s) = project("rule-change-before");
-    // The file as it was before versions were kept: every migration but the last.
+    // The file as it was before versions were kept: every migration before the sixth, which keeps
+    // them.
     let (owner, steps) = MIGRATIONS;
-    s.migrate((owner, &steps[..steps.len() - 1]))
-        .expect("the older schema");
+    s.migrate((owner, &steps[..5])).expect("the older schema");
     let old = Graph {
         store: &s,
         ontology: Ontology::base(),

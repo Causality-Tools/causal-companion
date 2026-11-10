@@ -1629,7 +1629,7 @@ pub const LEVERS: [(&str, &str, &str); 11] = [
 pub const LEVERS_WAITING: [(&str, &str); 3] = [
     (
         "chapters",
-        "chapters and digests are not built yet (S052, in the Codex's epic)",
+        "a map writes chapters and their digests (S052), but no run reads a chapter's text yet: a run meets them only in the case index, which orientation switches",
     ),
     (
         "seed-skills",

@@ -7,12 +7,14 @@
 //! - Every edge has a [`Reason`], which cannot be built empty; the table refuses an empty one too. A
 //!   non-deterministic edge cites evidence: a verbatim span of a document, content-addressed.
 //! - The graph is read only through typed walks, each in one read transaction (one snapshot).
+//! - Chapters (`chapters`, S052) hold every link and event in one stable part each, with a derived text.
 //! - The person-wide graph (`person_wide`, S048) is the one part kept in the person's file: what each
 //!   Shared project's graph holds, copied with the project it came from, and the same-as links across
 //!   projects.
 //!
 //! Specified on the Causal Companion wiki: Product/Knowledge/Causal-Graph.md, Product/Code-Layout.md.
 
+mod chapters;
 mod events;
 mod identity;
 mod ontology;
@@ -20,6 +22,10 @@ mod person_wide;
 mod shape;
 mod work;
 
+pub use chapters::{
+    CHAPTER_MAX_CHARS, ChapterHandles, ChapterHit, ChapterSummary, ChapterSync, ChapterText,
+    THREAD_LINKS, chapter_handle,
+};
 pub use events::{
     DEFAULT_LINE, DEFAULT_PAIR_CAP, DIFFERENT_LINE, DecidedBy, EVENT_QUESTION, EventIdentityReport,
     EventPair, Judgement, MAX_JUDGED_PER_RUN, UnsurePair, joining_rule,
@@ -134,6 +140,32 @@ pub const MIGRATIONS: Migrations = (
             SELECT 1 FROM graph_edge e WHERE e.type = 'SAME_AS'
               AND ((e.from_id = a AND e.to_id = b) OR (e.from_id = b AND e.to_id = a))
               AND e.reason LIKE 'judged the same event by %');",
+        // The project's stable parts (S052): each link and each event in exactly one chapter, under a
+        // number it keeps; the chapters' text, derived from them, with its full-text index.
+        "CREATE TABLE chapter (
+            n INTEGER PRIMARY KEY CHECK (n > 0),
+            version INTEGER NOT NULL CHECK (version > 0),
+            home TEXT NOT NULL,
+            continues INTEGER
+        );
+        CREATE TABLE chapter_member (
+            member TEXT PRIMARY KEY CHECK (length(member) > 2),
+            chapter INTEGER NOT NULL REFERENCES chapter (n),
+            ord INTEGER NOT NULL CHECK (ord > 0),
+            chars INTEGER NOT NULL DEFAULT 0 CHECK (chars >= 0),
+            gone INTEGER NOT NULL DEFAULT 0 CHECK (gone IN (0, 1)),
+            UNIQUE (chapter, ord)
+        );
+        CREATE TABLE chapter_text (
+            chapter INTEGER PRIMARY KEY REFERENCES chapter (n),
+            fingerprint TEXT NOT NULL,
+            body TEXT NOT NULL,
+            summary TEXT NOT NULL CHECK (json_valid(summary)),
+            handles TEXT NOT NULL CHECK (json_valid(handles))
+        );
+        CREATE VIRTUAL TABLE chapter_fts USING fts5(
+            chapter UNINDEXED, words, tokenize = 'unicode61 remove_diacritics 2'
+        );",
     ],
 );
 

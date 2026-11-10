@@ -68,6 +68,10 @@ pub async fn mapped_with_a_model(core: &Core, stub: &StubServer) -> (String, Vec
     stub.script_chat(ChatScript::answer(
         r#"{"sentences":[{"text":"The demo tells one story.","rests_on":["S1"]}]}"#,
     ));
+    // Then the digest of the one chapter the decision and its event make (S052).
+    stub.script_chat(ChatScript::answer(
+        r#"{"summary":"The director decided the new opening date [c1.2]."}"#,
+    ));
     let frames = Arc::new(Mutex::new(Vec::new()));
     let sink = frames.clone();
     map_project(

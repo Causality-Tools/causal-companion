@@ -5030,6 +5030,7 @@ fn perform(
                         summaries,
                         gate,
                         folders,
+                        chapters,
                         ..
                     } = *ran;
                     let paths = doc_paths(&app, &p)?;
@@ -5112,6 +5113,12 @@ fn perform(
                         linked,
                         unsure,
                     });
+                    // The project's chapters and their digests (S052).
+                    if let Some(chapters) = &chapters {
+                        say(Line::Summaries {
+                            words: chapters.words(),
+                        });
+                    }
                     say(Line::Gate {
                         words: gate.words(),
                     });

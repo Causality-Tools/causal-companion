@@ -77,7 +77,8 @@ fn gather_rows(
 }
 
 /// The case index's facts that live in rows the Codex can read: documents by state, what was not
-/// read and why, documents never extracted (no extraction page), and the map's counts. The caller
+/// read and why, documents never extracted (no extraction page), the map's counts and its chapters,
+/// each with its size. The caller
 /// adds what only it knows (the brief, runs, checks, the last output), for example
 /// `CaseFacts { brief, latest_runs, ..gather_case_facts(store)? }`.
 pub fn gather_case_facts(store: &ProjectStore) -> Result<CaseFacts> {
@@ -115,5 +116,11 @@ pub fn gather_case_facts(store: &ProjectStore) -> Result<CaseFacts> {
         facts.graph_nodes = Some(stats.nodes);
         facts.graph_edges = Some(stats.edges);
     }
+    // The project's parts, each with its size (S052), as last brought up to the map.
+    facts.chapters = Graph::new(store)?
+        .chapters()?
+        .iter()
+        .map(crate::digest::index_line)
+        .collect();
     Ok(facts)
 }

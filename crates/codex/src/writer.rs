@@ -164,7 +164,7 @@ fn listed(out: &mut String, what: &str, lines: &[String]) {
     }
 }
 
-fn count(n: usize, what: &str) -> String {
+pub(crate) fn count(n: usize, what: &str) -> String {
     if n == 1 {
         format!("1 {what}")
     } else {

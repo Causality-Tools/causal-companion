@@ -638,7 +638,8 @@ async fn a_project_switched_to_two_passes_asks_its_host_twice_a_part_each_held_t
         .expect("routes");
     assert_eq!(app.passes(&entry).expect("passes"), Passes::One);
 
-    // What the stub is asked to extract, by the lists each call's schema holds.
+    // What the stub is asked to extract, by the lists each call's schema holds. The call for the
+    // chapter's digest (S052), which holds neither list, is not one.
     let asked = |from: usize| -> Vec<(bool, bool)> {
         stub.requests()[from..]
             .iter()
@@ -652,6 +653,7 @@ async fn a_project_switched_to_two_passes_asks_its_host_twice_a_part_each_held_t
                     lists["relations"].is_object(),
                 )
             })
+            .filter(|(things, links)| *things || *links)
             .collect()
     };
     let calls_estimated = std::cell::Cell::new(0);
@@ -5008,6 +5010,7 @@ async fn a_model_is_pulled_onto_an_ollama_host_and_measured_after() {
 mod adopt;
 mod allowlist;
 mod budget;
+mod chapters;
 mod commands;
 mod curation;
 mod dialog;

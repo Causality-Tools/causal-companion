@@ -9,12 +9,14 @@
 //! Specified on the Causal Companion wiki: Product/Knowledge/Codex.md.
 
 mod blocks;
+mod digest;
 mod gather;
 mod harness;
 mod inquiry;
 mod writer;
 
 pub use blocks::{Block, blocks};
+pub use digest::{DigestWritten, digest_path};
 pub use gather::{gather_case_facts, gather_source, gather_sources};
 pub use harness::{DroppedClaim, HARNESS_PATH, HarnessRows, ReadBehind, ToolReads, harness_body};
 pub use inquiry::{Inquiry, NotDone, Taken, inquiry_body, inquiry_path, series_of};
@@ -25,7 +27,7 @@ use cc_graph::{Graph, GraphError};
 use cc_ingest::IngestError;
 use cc_store::{Migrations, ProjectStore, Row, StoreError, Val};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// The Codex's own migrations. Append a step; never edit one.
 pub const MIGRATIONS: Migrations = (
@@ -112,6 +114,8 @@ pub enum Basis {
     Document(String),
     /// What the case index is built from: the documents, the map and the other pages.
     Index,
+    /// One chapter's text (S052), by the chapter's number: what its digest was written from.
+    Chapter(i64),
 }
 
 impl Basis {
@@ -121,15 +125,19 @@ impl Basis {
             Basis::Graph => "graph".into(),
             Basis::Document(id) => format!("document:{id}"),
             Basis::Index => "index".into(),
+            Basis::Chapter(n) => format!("chapter:{n}"),
         }
     }
     fn parse(s: &str) -> Self {
         match s {
             "graph" => Basis::Graph,
             "index" => Basis::Index,
-            s => s
-                .strip_prefix("document:")
-                .map_or(Basis::None, |id| Basis::Document(id.to_string())),
+            s => match s.strip_prefix("chapter:").map(str::parse) {
+                Some(Ok(n)) => Basis::Chapter(n),
+                _ => s
+                    .strip_prefix("document:")
+                    .map_or(Basis::None, |id| Basis::Document(id.to_string())),
+            },
         }
     }
 }
@@ -247,7 +255,9 @@ impl<'s> Codex<'s> {
 
     /// Writes a page as `by`, replacing any at its path, and indexes it for search. A writer may write
     /// only under its own prefix ([`Writer::owns`]). A page with a [`Basis`] has its `as_of` set to the
-    /// fingerprint of those rows now, so a later read can say when they have changed.
+    /// fingerprint of those rows now, so a later read can say when they have changed. A chapter's
+    /// digest carries the fingerprint of the text it was written from instead: a model's call lies
+    /// between reading that text and writing the page.
     pub fn write(&self, by: Writer, page: &Page) -> Result<()> {
         check_path(&page.path)?;
         if !by.owns(&page.path) {
@@ -258,6 +268,7 @@ impl<'s> Codex<'s> {
         }
         let as_of = match page.basis {
             Basis::None => page.as_of.clone(),
+            Basis::Chapter(_) if !page.as_of.trim().is_empty() => page.as_of.clone(),
             ref basis => Marks::new(self.store).mark(basis)?.unwrap_or_default(),
         };
         let written_at = self.written_at.clone().unwrap_or_default();
@@ -642,6 +653,7 @@ struct Marks<'s> {
     store: &'s ProjectStore,
     graph: Option<String>,
     documents: Option<HashMap<String, String>>,
+    chapters: Option<BTreeMap<i64, String>>,
 }
 
 impl<'s> Marks<'s> {
@@ -650,7 +662,16 @@ impl<'s> Marks<'s> {
             store,
             graph: None,
             documents: None,
+            chapters: None,
         }
+    }
+
+    /// Each chapter's fingerprint as the map now makes its text, whatever was last rendered.
+    fn chapter(&mut self, n: i64) -> Result<Option<String>> {
+        if self.chapters.is_none() {
+            self.chapters = Some(Graph::new(self.store)?.chapter_fingerprints()?);
+        }
+        Ok(self.chapters.as_ref().and_then(|c| c.get(&n).cloned()))
     }
 
     fn graph(&mut self) -> Result<String> {
@@ -691,6 +712,7 @@ impl<'s> Marks<'s> {
         match basis {
             Basis::None => return Ok(None),
             Basis::Graph => return self.graph().map(Some),
+            Basis::Chapter(n) => return self.chapter(*n),
             Basis::Document(id) => {
                 let Some(row) = self.documents()?.get(id).cloned() else {
                     return Ok(None);
@@ -742,6 +764,10 @@ impl<'s> Marks<'s> {
             (Basis::Document(_), Some(_)) => Some(
                 "Its document, or what the map took from it, has changed since this page was written.",
             ),
+            (Basis::Chapter(_), None) => Some("Its chapter is no longer one of the project's."),
+            (Basis::Chapter(_), Some(_)) => {
+                Some("Its chapter has changed since this digest was written.")
+            }
             (Basis::Index, _) => Some(
                 "The project's documents, map or pages have changed since this index was built.",
             ),

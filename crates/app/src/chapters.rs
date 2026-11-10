@@ -1,0 +1,165 @@
+//! Chapters and their digests at a map's end (S052): the map's links and events are brought into
+//! their chapters, and each chapter whose text changed has its digest written again by the map's
+//! chat model. A chapter whose text is as it was makes no call. A digest a stop, a lost host or the
+//! month's budget kept from its call stays owed, and is served stale, until a later map writes it.
+
+use cc_catalogue::Entry;
+use cc_codex::Codex;
+use cc_graph::Graph;
+use cc_store::ProjectStore;
+use serde_json::Value;
+
+use crate::Result;
+use crate::work::{codex_error, graph_error};
+
+/// What the model is told when it writes a chapter's digest.
+pub(crate) const DIGEST_INSTRUCTIONS: &str = "You write the digest of one chapter of a project's map, so that someone planning a question about the project knows what the chapter holds and whether to read it.
+
+The chapter is given as JSON lines, one event or one link each, every line under its handle in \"id\", such as c3.12. A link has the two things it joins, its type, the reason it holds and the passages it quotes.
+
+In two to four plain sentences say what the chapter covers and when, who and what is at its centre, and how its steps connect. Name a link or an event by its handle in square brackets, such as [c3.12], where that helps a reader find it; use only handles the chapter gives.
+
+Say only what the chapter's lines say. A digest is a map, never evidence: add no fact, no judgement and no conclusion of your own.";
+
+/// What a map did to the project's chapters and their digests.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChapterReport {
+    /// The chapters that hold something.
+    pub chapters: usize,
+    /// Links and events placed this time; none of them was placed before, and none placed moved.
+    pub placed: usize,
+    /// Digests written, each because its chapter's text changed or it had none.
+    pub written: usize,
+    /// Chapters whose text is as it was when their digest was written: no call was made.
+    pub unchanged: usize,
+    /// Chapters whose digest could not be written, with why; tried again next time.
+    pub failed: Vec<(i64, String)>,
+    /// Chapters whose digest waits for a later map: this one was stopped, lost its host or reached
+    /// the month's budget first.
+    pub waiting: usize,
+    /// Handles the digests named that their chapter does not hold, taken out.
+    pub handles_dropped: usize,
+}
+
+impl ChapterReport {
+    pub fn words(&self) -> String {
+        if self.chapters == 0 {
+            return "Chapters: none, as the map holds no link or event.".into();
+        }
+        let mut s = format!(
+            "Chapters: {}, {} newly placed. Digests: {} written, {} unchanged",
+            self.chapters,
+            match self.placed {
+                1 => "1 link or event".to_string(),
+                n => format!("{n} links and events"),
+            },
+            self.written,
+            self.unchanged
+        );
+        if !self.failed.is_empty() {
+            s.push_str(&format!(", {} not written", self.failed.len()));
+        }
+        if self.waiting > 0 {
+            s.push_str(&format!(", {} waiting for a later map", self.waiting));
+        }
+        s.push('.');
+        // Each digest not written is named with why, and tried again next time.
+        for (n, why) in &self.failed {
+            s.push_str(&format!(
+                " Chapter {n}'s digest was not written: {why} It is tried again next time."
+            ));
+        }
+        if self.handles_dropped > 0 {
+            s.push_str(&format!(
+                " {} a digest named {} not in its chapter and {} taken out.",
+                match self.handles_dropped {
+                    1 => "1 handle".to_string(),
+                    n => format!("{n} handles"),
+                },
+                if self.handles_dropped == 1 {
+                    "is"
+                } else {
+                    "are"
+                },
+                if self.handles_dropped == 1 {
+                    "was"
+                } else {
+                    "were"
+                }
+            ));
+        }
+        s
+    }
+}
+
+/// The reply a digest's call is held to. A reply too short to say what a chapter holds does not fit,
+/// so it is asked for once more and, failing again, is not kept among the saved replies: the next
+/// map asks afresh.
+fn digest_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "required": ["summary"],
+        "properties": {"summary": {"type": "string", "minLength": 20}}
+    })
+}
+
+/// Brings the chapters up to the map and writes each digest that is owed, lowest chapter first.
+/// `call` asks the map's chat model (instructions, the chapter, the reply's schema) and gives its
+/// reply; `may_ask` is asked before each call, and once it says no the digests left wait. A digest
+/// whose call or reply fails is counted, not fatal: the chapter stays owed.
+pub(crate) async fn chapters_after_map(
+    store: &ProjectStore,
+    codex: &Codex<'_>,
+    run: &str,
+    model: &str,
+    call: impl AsyncFn(&str, &str, &Value) -> std::result::Result<String, Entry>,
+    may_ask: &dyn Fn() -> Result<bool>,
+) -> Result<ChapterReport> {
+    let graph = Graph::new(store).map_err(graph_error)?;
+    let sync = graph.sync_chapters().map_err(graph_error)?;
+    codex.clear_digests().map_err(codex_error)?;
+    let chapters = graph.chapters().map_err(graph_error)?.len();
+    let due = codex.digests_due().map_err(codex_error)?;
+    let mut report = ChapterReport {
+        chapters,
+        placed: sync.placed,
+        unchanged: chapters - due.len(),
+        ..ChapterReport::default()
+    };
+    let schema = digest_schema();
+    for (i, chapter) in due.iter().enumerate() {
+        if !may_ask()? {
+            report.waiting = due.len() - i;
+            break;
+        }
+        let n = chapter.summary.n;
+        let user = format!(
+            "CHAPTER {n}: {} (JSON lines, one event or one link each):\n{}\nWrite this chapter's digest.",
+            chapter.summary.title, chapter.body
+        );
+        let sentences = match call(DIGEST_INSTRUCTIONS, &user, &schema).await {
+            Ok(reply) => serde_json::from_str::<Value>(&reply)
+                .ok()
+                .and_then(|v| v["summary"].as_str().map(str::to_string))
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| "The model's reply held no digest.".to_string()),
+            // A call a stop or a lost host kept from being made is not a failure: it waits.
+            Err(e) if e.problem == crate::work::STOPPED => {
+                report.waiting = due.len() - i;
+                break;
+            }
+            Err(e) => Err(e.message),
+        };
+        match sentences {
+            Ok(s) => {
+                let written = codex
+                    .write_digest(run, chapter, &s, model)
+                    .map_err(codex_error)?;
+                report.written += 1;
+                report.handles_dropped += written.handles_dropped;
+            }
+            Err(why) => report.failed.push((n, why)),
+        }
+    }
+    Ok(report)
+}

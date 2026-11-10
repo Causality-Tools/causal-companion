@@ -1531,6 +1531,11 @@ async fn map_as(
                 }));
                 summary.push(' ');
                 summary.push_str(&ran.joining.words());
+                // The project's chapters and their digests (S052).
+                if let Some(chapters) = &ran.chapters {
+                    summary.push(' ');
+                    summary.push_str(&chapters.words());
+                }
                 summary.push(' ');
                 summary.push_str(&ran.gate.words());
                 if let cc_app::Joining::Ran(j) = &ran.joining {

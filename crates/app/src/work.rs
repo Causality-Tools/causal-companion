@@ -272,6 +272,9 @@ pub struct ExtractionRan {
     /// The documents the month's budget held back, by path (S047): a map the app started on its own
     /// leaves them unread once its budget is reached, and a map the person starts reads them.
     pub waiting: Vec<String>,
+    /// The project's chapters brought up to the map, and their digests (S052); none when the map
+    /// was stopped first.
+    pub chapters: Option<crate::ChapterReport>,
 }
 
 /// What the System One gate on each chunk did (S127).
@@ -827,10 +830,11 @@ impl App {
         let past_budget = || -> Result<bool> {
             Ok(own && cc_extract::budget_reached(&store, &month).map_err(extract_error)?)
         };
-        let passes = match reads {
-            Some(passes) => passes,
-            None => cc_extract::passes(&store).map_err(extract_error)?,
-        };
+        let set = cc_extract::passes(&store).map_err(extract_error)?;
+        let passes = reads.unwrap_or(set);
+        // Read otherwise this once, as an eval's arm reads it (S046): the reading is put back
+        // afterwards, so the chapters' digests are not written from it (S052).
+        let read_otherwise = passes != set;
         // The System One gate on each chunk (S127), before the estimate, which counts what will be
         // read. Its line is drawn from the person's labels (S021): until they draw it, it is learning
         // and every chunk is read; then extraction leaves unread what it sets aside.
@@ -1247,18 +1251,21 @@ impl App {
         let before = report.failures.len();
         report.failures.retain(|f| f.why != stop_words);
         stopped |= report.failures.len() < before;
-        let lost = lost
-            .into_inner()
+        // The first host lost while documents were read; the hosts are still asked for the chapters'
+        // digests below, so what is known of them stays where each call reads it.
+        let lost_reading = lost
+            .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .into_values()
-            .next();
+            .values()
+            .next()
+            .cloned();
         // What documents no longer in the folder held up leaves the answer path (S137).
         if !stopped {
             report
                 .retracted
                 .absorb(cc_extract::retract_missing(&store).map_err(extract_error)?);
         }
-        let joining = if let Some(lost) = lost.as_ref().filter(|_| stopped) {
+        let joining = if let Some(lost) = lost_reading.as_ref().filter(|_| stopped) {
             Joining::Skipped(if lost.problem == HOST_NOT_FOUND {
                 "the model host could not be found first".into()
             } else {
@@ -1308,6 +1315,32 @@ impl App {
         }
         let source_pages = codex.write_sources(&run, &sources).map_err(codex_error)?;
         let extraction_pages = codex.write_extraction(&run, &rows).map_err(codex_error)?;
+        // The project's stable parts (S052): what the map now holds is brought into its chapters, and
+        // each chapter whose text changed has its digest written again, before the index lists them.
+        // Not after a stop, which left documents unread; and a digest waits, as a folder's summary
+        // does, while the month's budget holds a document back or once it is reached, and while the
+        // project is read otherwise than it is set.
+        let chapters = if stopped {
+            None
+        } else {
+            let call = async |system: &str, user: &str, schema: &Value| {
+                call_on(0, system, user, schema).await
+            };
+            let may_ask = || -> Result<bool> {
+                Ok(!read_otherwise && !stop() && !is_lost(0) && !held_back && !past_budget()?)
+            };
+            Some(
+                crate::chapters::chapters_after_map(
+                    &store,
+                    &codex,
+                    &run,
+                    &hosts[0].model,
+                    call,
+                    &may_ask,
+                )
+                .await?,
+            )
+        };
         let facts = cc_codex::CaseFacts {
             latest_runs: vec![RunLine {
                 kind: "map".into(),
@@ -1336,13 +1369,14 @@ impl App {
             source_pages,
             extraction_pages,
             stopped,
-            lost,
+            lost: lost_reading,
             joining,
             person_wide,
             summaries: summarised,
             gate,
             folders,
             waiting,
+            chapters,
         })))
     }
 
@@ -2364,9 +2398,12 @@ pub(crate) fn tokens_counted(usage: &cc_models::Usage, chars: usize) -> u64 {
     }
 }
 
+/// The problem type of a call that was not made, as the map was stopped or its host lost.
+pub(crate) const STOPPED: &str = "app/stopped";
+
 fn stopped_entry() -> Entry {
     Entry::new(
-        "app/stopped",
+        STOPPED,
         "Stopped before this part was read.",
         "Map again to go on from here.",
     )

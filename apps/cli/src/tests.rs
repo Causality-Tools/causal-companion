@@ -692,6 +692,10 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
     stub.script_chat(ChatScript::answer(
         r#"{"sentences":[{"text":"The demo tells one story.","rests_on":["S1"]}]}"#,
     ));
+    // Then the digest of the one chapter the decision and its event make (S052).
+    stub.script_chat(ChatScript::answer(
+        r#"{"summary":"The director decided the new opening date [c1.2]."}"#,
+    ));
     let r = harness(&["map", "demo"], &kc, Some(&t));
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
     let lines: Vec<&str> = r.out.lines().collect();
@@ -729,6 +733,10 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
         "Codex: 13 source pages, 13 extraction pages and the case index written."
     );
     assert_eq!(lines[34], "Same events not joined: no System One model.");
+    assert_eq!(
+        lines[35],
+        "Chapters: 1, 2 links and events newly placed. Digests: 1 written, 0 unchanged."
+    );
 
     let r = harness(&["map", "Demo", "--json"], &kc, Some(&t));
     let lines = json_lines(&r.out);
@@ -2415,7 +2423,8 @@ const LINKS: &str = r#"{"relations":[
   {"from":"Helen Okafor","type":"DECIDED","to":"Exhibition opening","reason":"She holds the authority to set the opening date.","quote":"holds delegated authority to set and change the opening date"}]}"#;
 
 /// [`mapped_demo`] with every call of its map answered: each document extracted in one pass and
-/// summarised, and the folder's summary written, so a later map of it asks nothing.
+/// summarised, the folder's summary and its one chapter's digest written, so a later map of it asks
+/// nothing.
 fn wholly_mapped_demo(stub: &StubServer, t: &TempDir, kc: &MockKeychain) {
     script_probe(stub);
     assert_eq!(
@@ -2449,6 +2458,10 @@ fn wholly_mapped_demo(stub: &StubServer, t: &TempDir, kc: &MockKeychain) {
     }
     stub.script_chat(ChatScript::answer(
         r#"{"sentences":[{"text":"The demo tells one story.","rests_on":["S1"]}]}"#,
+    ));
+    // And the digest of the one chapter its decision and event make (S052).
+    stub.script_chat(ChatScript::answer(
+        r#"{"summary":"The director decided the new opening date [c1.2]."}"#,
     ));
     let r = harness(&["map", "Demo"], kc, Some(t));
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
@@ -3390,7 +3403,7 @@ fn paired_runs_refuse_an_arm_b_that_changes_nothing_or_names_no_lever() {
         ),
         (
             "chapters=off",
-            "chapters cannot be switched yet: chapters and digests are not built yet (S052, in the Codex's epic)",
+            "chapters cannot be switched yet: a map writes chapters and their digests (S052), but no run reads a chapter's text yet: a run meets them only in the case index, which orientation switches",
         ),
         (
             "targeted-reading=on",
@@ -3628,11 +3641,17 @@ fn with_a_system_one_host_map_says_how_many_same_events_were_joined() {
         "{}",
         r.out
     );
+    // Before it, the gate's line and the chapters' (S052); before those, the joining's.
     assert_eq!(
-        lines[lines.len() - 3],
+        lines[lines.len() - 4],
         format!(
             "Same events joined: 0 linked and 0 left for you to decide, of 0 pairs judged; 0 decided by System One (pplx-decider-flash:4b at {address}), 0 by the chat model."
         )
+    );
+    assert!(
+        lines[lines.len() - 3].starts_with("Chapters: 1, 2 links and events newly placed. "),
+        "{}",
+        r.out
     );
     // The gate asked System One of every passage; this stub answers only joining's question, so each
     // answer failed and counted as yes.
