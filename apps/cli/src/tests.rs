@@ -1489,6 +1489,256 @@ fn eval_runs_every_task_of_a_set_with_a_summary_for_each_and_the_set() {
     );
 }
 
+/// S094: a key that is not a public sample is refused inside a git repository, in plain words and before
+/// anything is asked; so is a set's, naming each such key, and a folder for answers inside one. Marked
+/// public, the key runs there and its answers may be written there.
+#[test]
+fn eval_refuses_a_key_inside_a_repository_unless_it_is_marked_public() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("eval-in-repo");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
+    let repo = t.0.join("work");
+    std::fs::create_dir_all(repo.join(".git")).expect("a repository");
+    let real_repo = std::fs::canonicalize(&repo).expect("its real path");
+    let set = repo.join("keys");
+    std::fs::create_dir_all(&set).expect("keys");
+    let key = set.join("opening.key.md");
+    std::fs::write(&key, format!("## Project\n\nDemo\n\n{EVAL_KEY}")).expect("key");
+    let next = "Keep a private key outside every repository. A public sample, with nothing private in it, carries the line `public: true` above its first section.\n";
+
+    let r = harness(
+        &["eval", "Demo", "--key", &key.display().to_string()],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED, "{}", r.out);
+    assert_eq!(
+        r.err,
+        format!(
+            "The answer key {} is inside the repository {}, where it could be committed, and is not marked public.\n{next}",
+            key.display(),
+            real_repo.display()
+        )
+    );
+    assert!(r.out.is_empty(), "nothing asked: {}", r.out);
+    assert!(!t.0.join("eval-log").exists(), "no result kept");
+
+    // A set's keys not marked public are each named; marked both public and private, a key is private.
+    std::fs::write(
+        set.join("delay.key.md"),
+        format!("public: true\n\n## Project\n\nDemo\n\n{EVAL_KEY}"),
+    )
+    .expect("key");
+    std::fs::write(
+        set.join("when.key.md"),
+        format!("public: true\nprivate: true\n\n## Project\n\nDemo\n\n{EVAL_KEY}"),
+    )
+    .expect("key");
+    let r = harness(
+        &["eval", "--set", &set.display().to_string()],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED, "{}", r.out);
+    assert_eq!(
+        r.err,
+        format!(
+            "The set {} is inside the repository {}, where it could be committed, and its keys opening.key.md and when.key.md are not marked public.\n{next}",
+            set.display(),
+            real_repo.display()
+        )
+    );
+    assert!(r.out.is_empty(), "nothing asked: {}", r.out);
+
+    // Answers are not written inside a repository unless every key is public.
+    let outside = t.0.join("outside.key.md");
+    std::fs::write(&outside, EVAL_KEY).expect("key");
+    let answers = repo.join("answers");
+    let r = harness(
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            &outside.display().to_string(),
+            "--answers",
+            &answers.display().to_string(),
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED, "{}", r.out);
+    assert_eq!(
+        r.err,
+        format!(
+            "The folder for answers {} is inside the repository {}, where the answers could be committed.\nName a folder outside every repository for --answers; only a public sample's answers are written inside one.\n",
+            answers.display(),
+            real_repo.display()
+        )
+    );
+    assert!(!answers.exists(), "nothing written");
+
+    // A public sample runs from inside the repository, its answers written there.
+    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let public = set.join("delay.key.md").display().to_string();
+    let r = harness(
+        &[
+            "eval",
+            "--key",
+            &public,
+            "--runs",
+            "1",
+            "--answers",
+            &answers.display().to_string(),
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    assert!(
+        r.out.contains("Run 1 of 1: 2 of 3 sentences covered"),
+        "{}",
+        r.out
+    );
+    assert!(answers.join("run-1.txt").exists(), "{}", r.out);
+}
+
+/// S094: a key marked private, or a project kept Private, keeps the eval's log to its scores: no question,
+/// quote, file or name, each task by its number in the set; the printed lines still name the set and
+/// each task's place in it.
+#[test]
+fn eval_of_a_private_key_keeps_its_scores_and_no_question_or_quote_in_its_log() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("eval-private");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
+    let set = t.0.join("trial");
+    std::fs::create_dir_all(&set).expect("set");
+    let key = set.join("opening.key.md");
+    std::fs::write(
+        &key,
+        format!("private: true\n\n## Project\n\nDemo\n\n{EVAL_KEY}"),
+    )
+    .expect("key");
+    let words = [
+        "Who set the opening date",
+        "holds delegated authority",
+        "opens to the public",
+        "14 March",
+        "Helen Okafor",
+        "Fen Whitlock",
+        "01-exhibition-plan",
+        "09-steering-group-minutes",
+        "locked.pdf",
+        "opening",
+        "Demo",
+    ];
+    let log_of = |out: &str| -> (String, serde_json::Value) {
+        let kept = out
+            .lines()
+            .find_map(|l| l.strip_prefix("The results are kept in "))
+            .and_then(|l| l.split_once(", their scores only"))
+            .map(|(path, _)| path.to_string())
+            .unwrap_or_else(|| panic!("the log's place, scores only:\n{out}"));
+        let text = std::fs::read_to_string(&kept).expect("the log");
+        let log = serde_json::from_str(&text).expect("JSON");
+        (text, log)
+    };
+
+    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let r = harness(
+        &["eval", "--set", &set.display().to_string(), "--runs", "1"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    for said in [
+        format!(
+            "Task 1 of 1 in the set trial. Evaluating Demo against {}: Who set the opening date?\n",
+            key.display()
+        ),
+        "Run 1 of 1: 2 of 3 sentences covered".into(),
+        ", their scores only, with no question, quote or name, since a key of the set is marked private.\n".into(),
+    ] {
+        assert!(r.out.contains(&said), "missing {said:?} in:\n{}", r.out);
+    }
+    let (text, log) = log_of(&r.out);
+    for w in words {
+        assert!(!text.contains(w), "{w:?} is in the private log:\n{text}");
+    }
+    assert_eq!(log["set"], "trial");
+    assert_eq!(log["private"], true);
+    let lines = log["lines"].as_array().expect("lines");
+    let of = |kind: &str| {
+        lines
+            .iter()
+            .find(|l| l["kind"] == kind)
+            .unwrap_or_else(|| panic!("no {kind} in {text}"))
+    };
+    let start = of("eval_start");
+    assert_eq!(
+        (&start["task"], &start["tasks"], &start["key"]),
+        (&1.into(), &1.into(), &"task 1".into())
+    );
+    assert_eq!(
+        (&start["rows"], &start["scoreable"]),
+        (&4.into(), &3.into())
+    );
+    let run = of("eval_run");
+    assert_eq!(run["covered"], 2);
+    assert_eq!(run["sentences_covered"], 2);
+    assert_eq!(run["names_missing"], 1, "a list of names as its count");
+    assert_eq!(run["rows"][3]["state"], "file_not_read");
+    let planner = run["models"]
+        .as_array()
+        .and_then(|m| m.iter().find(|r| r["role"] == Role::Planner.words()))
+        .expect("the planner's route");
+    assert_eq!(planner["model"], "qwen3.8:27b");
+    assert_eq!(of("eval_summary")["key"], "task 1");
+    assert_eq!(of("eval_summary")["covered"]["mean"], 2.0);
+    let summary = of("eval_set_summary");
+    assert_eq!(summary["set"], "trial");
+    assert_eq!(summary["tasks"][0]["key"], "task 1");
+    assert_eq!(summary["totals"]["sentences"], 3);
+
+    // Unmarked, the key of a project kept Private is scores only too, named by its name alone.
+    let r = harness(&["project", "sharing", "Demo", "private"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let alone = t.0.join("opening.key.md");
+    std::fs::write(&alone, EVAL_KEY).expect("key");
+    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let r = harness(
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            &alone.display().to_string(),
+            "--runs",
+            "1",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    assert!(
+        r.out.contains(", their scores only, with no question, quote or name, since the project Demo is Private.\n"),
+        "{}",
+        r.out
+    );
+    let (text, log) = log_of(&r.out);
+    for w in words.iter().filter(|w| **w != "opening") {
+        assert!(!text.contains(w), "{w:?} is in the private log:\n{text}");
+    }
+    assert_eq!(log["key"], "opening", "its name, never its path");
+    assert_eq!(log["private"], true);
+}
+
 /// S092: a key row counts only when a supported claim carries it. A claim the support check marks as not
 /// stated by its sources carries none, and a claim citing what the run was never shown is invented
 /// evidence.

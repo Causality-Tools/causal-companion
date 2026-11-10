@@ -18,7 +18,8 @@ meeting; a volunteers' newsletter gets the decision wrong and is corrected; a ca
 
 `demo-folder.key.md` is the answer key: the expected answer and the verbatim quotes behind each sentence. Rows
 that share a sentence number are alternatives (the primary document, or the minutes and the Director's correction
-that restate it). Score answers against it with:
+that restate it). Its line `public: true` marks it a public sample, with nothing private in it, which `harness eval`
+runs from inside the repository; a key without it is refused there (S094). Score answers against it with:
 
 ```sh
 cargo run -p cc-cli -- eval Demo --key ./samples/demo-folder.key.md --runs 3

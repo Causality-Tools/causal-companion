@@ -38,6 +38,11 @@
 //! difference between two runs of the same harness ([`floor_of`]), kept per task against its key's hash
 //! ([`Floor`]); two arms, the levers each sets ([`Arm`]), compared measure by measure ([`compare`]), each
 //! difference marked within or beyond the floor ([`mark`]).
+//!
+//! **Private sets stay out of repositories** (S094): a key says what it is in its [`Marks`], a line
+//! `public: true` or `private: true` above its first section. A key, or a folder for answers, inside a git
+//! work tree ([`work_tree_of`]) is refused unless the key is a public sample; and a private eval's log
+//! keeps its scores only ([`scores_only`]).
 
 use cc_app::figures::{Figure, claim_figures, figures, holds};
 use cc_app::{AnswerReport, CitedClaim};
@@ -820,10 +825,136 @@ pub fn log_path(
     Ok(path)
 }
 
+/// What a key says of itself (S094), in lines above its first section: `public: true` marks a public
+/// sample, with nothing private in it, which may sit in a repository; `private: true` keeps the key's
+/// words out of the eval's log, its scores only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Marks {
+    pub public: bool,
+    pub private: bool,
+}
+
+impl Marks {
+    /// Marked public and not also private.
+    pub fn is_public(self) -> bool {
+        self.public && !self.private
+    }
+}
+
+/// Reads a key's [`Marks`]: each line above its first `## ` section, front matter included, that reads
+/// `public: true` or `private: true` (`yes` too, case and backticks ignored).
+pub fn marks(md: &str) -> Marks {
+    let mut marks = Marks::default();
+    for line in md
+        .lines()
+        .take_while(|l| !l.trim_start().starts_with("## "))
+    {
+        let line = line.trim().trim_matches('`').trim();
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let yes = matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "yes");
+        match name.trim().to_ascii_lowercase().as_str() {
+            "public" => marks.public |= yes,
+            "private" => marks.private |= yes,
+            _ => {}
+        }
+    }
+    marks
+}
+
+/// The git work tree a path lies in, or none (S094): the nearest folder at or above it that holds a
+/// `.git` folder, or the `.git` file of a worktree or submodule. A relative path is taken from the
+/// current folder, and links are resolved as far as the path exists, so that a link into a repository
+/// is found there.
+pub fn work_tree_of(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    let real = abs
+        .ancestors()
+        .find_map(|a| {
+            let rest = abs.strip_prefix(a).ok()?;
+            std::fs::canonicalize(a).ok().map(|c| c.join(rest))
+        })
+        .unwrap_or_else(|| abs.clone());
+    real.ancestors()
+        .find(|a| a.join(".git").exists())
+        .map(std::path::Path::to_path_buf)
+}
+
+/// The fields whose words a private eval's log keeps (S094): the line's kind, the set's name and the arm,
+/// the roles, models and hosts, the harness's own states, marks and outcomes, and the numbers by which
+/// key lines, rows and requirements are known.
+const SCORE_WORDS: [&str; 16] = [
+    "kind",
+    "set",
+    "arm",
+    "role",
+    "roles",
+    "model",
+    "host",
+    "state",
+    "measure",
+    "mark",
+    "outcome",
+    "sentence",
+    "n",
+    "not_made",
+    "not_answered",
+    "best",
+];
+
+/// A private eval's log line, its scores only (S094): every number and yes or no is kept, and words only
+/// in the fields [`SCORE_WORDS`] names; every other list of words becomes how many it held, and every
+/// other word is left out, the question, quotes, files, names, claims, figures and trap phrases among
+/// them. The key a line names is given as `task <n>`, its place in the set; a set's summary gives each of
+/// its tasks so.
+pub fn scores_only(line: &mut serde_json::Value, task: usize) {
+    use serde_json::Value;
+    fn strip(v: &mut Value, words: bool, task: usize) {
+        match v {
+            Value::Array(items) => {
+                if !words && items.iter().all(Value::is_string) {
+                    *v = Value::from(items.len());
+                } else {
+                    items.retain(|i| words || !i.is_string());
+                    for i in items {
+                        strip(i, words, task);
+                    }
+                }
+            }
+            Value::Object(fields) => {
+                fields.retain(|k, f| {
+                    !f.is_string() || k == "key" || SCORE_WORDS.contains(&k.as_str())
+                });
+                for (k, f) in fields.iter_mut() {
+                    if k == "key" && f.is_string() {
+                        *f = Value::from(format!("task {task}"));
+                    } else {
+                        strip(f, SCORE_WORDS.contains(&k.as_str()), task);
+                    }
+                }
+            }
+            Value::String(_) | Value::Number(_) | Value::Bool(_) | Value::Null => {}
+        }
+    }
+    strip(line, false, task);
+    if line["kind"] == "eval_set_summary"
+        && let Some(tasks) = line.get_mut("tasks").and_then(Value::as_array_mut)
+    {
+        for (i, t) in tasks.iter_mut().enumerate() {
+            t["key"] = Value::from(format!("task {}", i + 1));
+        }
+    }
+}
+
 /// The data folder's `eval-log` folder, or why results cannot be kept there: a data folder inside a
 /// repository, since results are never committed.
 fn eval_log_dir(data: &std::path::Path) -> Result<std::path::PathBuf, String> {
-    if let Some(repo) = data.ancestors().find(|a| a.join(".git").exists()) {
+    if let Some(repo) = work_tree_of(data) {
         return Err(format!(
             "the data folder is inside the repository {}, and results are never committed",
             repo.display()
@@ -1836,6 +1967,162 @@ mod tests {
             .expect_err("inside a repository");
         assert!(refused.contains("never committed"), "{refused}");
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// S094: a key's marks are read from the lines above its first section, and nowhere else.
+    #[test]
+    fn a_keys_marks_are_read_above_its_first_section() {
+        let public = Marks {
+            public: true,
+            private: false,
+        };
+        assert_eq!(
+            marks("# A key\n\npublic: true\n\n## Question\n\nQ?\n"),
+            public
+        );
+        assert_eq!(marks("`Public: True`\n## Question\nQ?\n"), public);
+        assert_eq!(
+            marks("---\nprivate: yes\n---\n# A key\n\n## Question\n\nQ?\n"),
+            Marks {
+                public: false,
+                private: true
+            }
+        );
+        assert_eq!(
+            marks("# A key\n\n## Question\n\npublic: true\n"),
+            Marks::default(),
+            "a line in a section is the key's own text"
+        );
+        assert_eq!(
+            marks("Public: true to its word\nprivate: no\n"),
+            Marks::default()
+        );
+        assert!(public.is_public());
+        assert!(
+            !Marks {
+                public: true,
+                private: true
+            }
+            .is_public(),
+            "private wins"
+        );
+        assert_eq!(
+            marks(
+                &std::fs::read_to_string(
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../samples/demo-folder.key.md"),
+                )
+                .expect("the demo key")
+            ),
+            public,
+            "the demo key is a public sample"
+        );
+    }
+
+    /// S094: a path lies in a work tree when a folder at or above it holds `.git`, a folder or a worktree's
+    /// file, found through links; a path that does not exist yet is placed by the folders above it.
+    #[test]
+    fn a_work_tree_is_found_above_a_path_and_through_its_links() {
+        let root = std::env::temp_dir().join(format!("cc-work-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in ["outside", "repo/.git", "repo/keys", "worktree"] {
+            std::fs::create_dir_all(root.join(dir)).expect("dir");
+        }
+        std::fs::write(root.join("worktree/.git"), "gitdir: elsewhere\n").expect("a worktree");
+        let real = |p: &str| std::fs::canonicalize(root.join(p)).expect("real");
+        assert_eq!(work_tree_of(&root.join("outside/k.key.md")), None);
+        assert_eq!(
+            work_tree_of(&root.join("repo/keys/k.key.md")),
+            Some(real("repo"))
+        );
+        assert_eq!(
+            work_tree_of(&root.join("repo/keys/not/yet/made")),
+            Some(real("repo"))
+        );
+        assert_eq!(
+            work_tree_of(&root.join("worktree/k.md")),
+            Some(real("worktree"))
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("repo/keys"), root.join("outside/link"))
+                .expect("a link");
+            assert_eq!(
+                work_tree_of(&root.join("outside/link/k.key.md")),
+                Some(real("repo")),
+                "a link into a repository is followed"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// S094: a private eval's log line keeps its numbers, yes-or-no answers and the harness's own words,
+    /// every list of other words as its count, and names its key by its place in the set.
+    #[test]
+    fn a_private_logs_line_keeps_its_scores_and_none_of_its_words() {
+        let mut line = serde_json::json!({
+            "kind": "eval_run",
+            "set": "trial",
+            "key": "/somewhere/opening.key.md",
+            "project": "Demo",
+            "question": "Who set the opening date?",
+            "covered": 2,
+            "verified": true,
+            "arm": "A",
+            "names_missing": ["Fen Whitlock"],
+            "traps_hit": [],
+            "not_scoreable": ["4 (locked.pdf: the project did not read it)"],
+            "rows": [{"sentence": "1", "file": "01-plan.md", "state": "covered"}],
+            "meaning": {"Ok": {"model": "m at h", "made": 1, "not_made": ["2"], "best": [["1", 0.8], ["2", 0.1]]}},
+            "requirements": {"Err": "no model answered: the quote was"},
+            "support": {"note": "the check stopped at the claim Helen decided", "facts": 3},
+            "invented": {"figures": ["£4m", "40%"], "sources": []},
+            "spent": {"calls": 4, "tokens": 168},
+            "models": [{"role": "Planner", "model": "m", "host": "h:1"}],
+            "outcome": "delivered",
+        });
+        scores_only(&mut line, 2);
+        assert_eq!(
+            line,
+            serde_json::json!({
+                "kind": "eval_run",
+                "set": "trial",
+                "key": "task 2",
+                "covered": 2,
+                "verified": true,
+                "arm": "A",
+                "names_missing": 1,
+                "traps_hit": 0,
+                "not_scoreable": 1,
+                "rows": [{"sentence": "1", "state": "covered"}],
+                "meaning": {"Ok": {"model": "m at h", "made": 1, "not_made": ["2"], "best": [["1", 0.8], ["2", 0.1]]}},
+                "requirements": {},
+                "support": {"facts": 3},
+                "invented": {"figures": 2, "sources": 0},
+                "spent": {"calls": 4, "tokens": 168},
+                "models": [{"role": "Planner", "model": "m", "host": "h:1"}],
+                "outcome": "delivered",
+            })
+        );
+        let mut summary = serde_json::json!({
+            "kind": "eval_set_summary",
+            "set": "trial",
+            "tasks": [
+                {"key": "opening", "project": "Demo", "runs": 1},
+                {"key": "delay", "project": "Demo", "runs": 1},
+            ],
+            "totals": {"tasks": 2},
+        });
+        scores_only(&mut summary, 2);
+        assert_eq!(
+            summary,
+            serde_json::json!({
+                "kind": "eval_set_summary",
+                "set": "trial",
+                "tasks": [{"key": "task 1", "runs": 1}, {"key": "task 2", "runs": 1}],
+                "totals": {"tasks": 2},
+            })
+        );
     }
 
     #[test]

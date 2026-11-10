@@ -361,7 +361,13 @@ task N times on arm A, as the other options set it, and N times on arm B, altern
 and spread, and the difference of the means, marked within or beyond the task's floor, or saying that no floor is \
 stored or that the key has changed since; and says when the floor was measured on other models or another arm. \
 In paired and noise runs every run asks the roles under test \
-again, the first too, so that no run is a replay of an earlier one.";
+again, the first too, so that no run is a replay of an earlier one.\n\n\
+Private keys stay out of repositories (S094). A key marks itself in a line above its first section: 'public: true' \
+for a public sample, with nothing private in it, as samples/demo-folder.key.md is. A key, or a set's key, not marked \
+public is refused when it lies inside a git repository, where it could be committed, before anything is asked; so \
+is a folder for --answers inside one, unless every key is public; and the results are never kept inside one. A key \
+marked 'private: true', or a project kept Private, keeps the log to its scores: the numbers, the set's name, each \
+task by its number in the set, the models and hosts, and no question, quote, file, name, claim or figure.";
 
 #[derive(Debug, Subcommand)]
 enum HostAction {
@@ -689,6 +695,15 @@ pub enum HarnessError {
         set: bool,
         rows: Vec<String>,
     },
+    #[error("{path} is inside the repository {repo} and is not marked public")]
+    KeyInRepository {
+        path: PathBuf,
+        repo: PathBuf,
+        /// A set's keys not marked public, by file name; none for one key.
+        keys: Option<Vec<String>>,
+    },
+    #[error("the folder for answers {path} is inside the repository {repo}")]
+    AnswersInRepository { path: PathBuf, repo: PathBuf },
     #[error("the template {path} could not be read: {why}")]
     TemplateUnread { path: PathBuf, why: String },
     #[error("the response {path} could not be read as a Word file: {why}")]
@@ -776,6 +791,37 @@ impl Catalogued for HarnessError {
                     rows.join("; ")
                 ),
                 "Correct each row's file or quote to one the folder holds, then run the eval again.",
+            ),
+            HarnessError::KeyInRepository { path, repo, keys } => Entry::new(
+                "harness/key-in-repository",
+                match keys {
+                    None => format!(
+                        "The answer key {} is inside the repository {}, where it could be committed, and is not marked public.",
+                        path.display(),
+                        repo.display()
+                    ),
+                    Some(keys) => format!(
+                        "The set {} is inside the repository {}, where it could be committed, and {} {} not marked public.",
+                        path.display(),
+                        repo.display(),
+                        if keys.len() == 1 {
+                            format!("its key {}", keys[0])
+                        } else {
+                            format!("its keys {}", and_list(keys))
+                        },
+                        if keys.len() == 1 { "is" } else { "are" }
+                    ),
+                },
+                "Keep a private key outside every repository. A public sample, with nothing private in it, carries the line `public: true` above its first section.",
+            ),
+            HarnessError::AnswersInRepository { path, repo } => Entry::new(
+                "harness/answers-in-repository",
+                format!(
+                    "The folder for answers {} is inside the repository {}, where the answers could be committed.",
+                    path.display(),
+                    repo.display()
+                ),
+                "Name a folder outside every repository for --answers; only a public sample's answers are written inside one.",
             ),
             HarnessError::NothingToDraft => Entry::new(
                 "harness/nothing-to-draft",
@@ -1417,9 +1463,12 @@ enum Line {
         #[serde(skip_serializing_if = "Option::is_none")]
         floor_arm: Option<eval::Arm>,
     },
-    /// Where an eval's results were kept (S092).
+    /// Where an eval's results were kept (S092); and, for a private eval, why its log holds its scores
+    /// only (S094).
     EvalLog {
         path: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        scores_only: Option<String>,
     },
     /// Why an eval's results were not kept.
     EvalLogNotKept {
@@ -2514,7 +2563,16 @@ impl Line {
                 }
                 s
             }
-            Line::EvalLog { path } => format!("The results are kept in {path}."),
+            Line::EvalLog {
+                path,
+                scores_only: None,
+            } => format!("The results are kept in {path}."),
+            Line::EvalLog {
+                path,
+                scores_only: Some(why),
+            } => format!(
+                "The results are kept in {path}, their scores only, with no question, quote or name, since {why}."
+            ),
             Line::EvalLogNotKept { words } => format!("The results were not kept: {words}."),
             Line::Slots {
                 file,
@@ -4296,6 +4354,18 @@ fn run_eval(
             (dir.to_path_buf(), true, keys, None)
         }
     };
+    // A key that is not a public sample is never run from inside a repository, nor are answers written
+    // into one, where they could be committed (S094).
+    let marks = guard_keys(&target, set, &paths)?;
+    if let Some(dir) = opts.answers
+        && !marks.iter().all(|m| m.is_public())
+        && let Some(repo) = eval::work_tree_of(dir)
+    {
+        return Err(HarnessError::AnswersInRepository {
+            path: dir.to_path_buf(),
+            repo,
+        });
+    }
     let mut tasks = Vec::new();
     let mut refused = Vec::new();
     for path in &paths {
@@ -4317,14 +4387,33 @@ fn run_eval(
         });
     }
     let name = eval::task_name(&target);
+    // A private eval's log keeps its scores only (S094): a key marked private, or a project asked as
+    // Private, with why.
+    let scores_only: Option<String> = if marks.iter().any(|m| m.private) {
+        Some(if set {
+            "a key of the set is marked private".into()
+        } else {
+            "the key is marked private".into()
+        })
+    } else {
+        tasks
+            .iter()
+            .find(|t| app.ask_level(&t.project) == cc_models::Sensitivity::Private)
+            .map(|t| format!("the project {} is Private", t.project.name))
+    };
     let mut log: Vec<serde_json::Value> = Vec::new();
     // Each arm's task scores: one arm, or two in a paired eval (S093).
     let mut scores: Vec<Vec<eval::TaskScore>> = Vec::new();
+    // The task the lines are of, by its place in the set, which a private log names it by.
+    let task_now = std::cell::Cell::new(1usize);
     {
         let mut kept = |line: Line| {
             if !matches!(line, Line::EvalAsking { .. })
-                && let Ok(v) = serde_json::to_value(&line)
+                && let Ok(mut v) = serde_json::to_value(&line)
             {
+                if scores_only.is_some() {
+                    eval::scores_only(&mut v, task_now.get());
+                }
                 log.push(v);
             }
             say(line);
@@ -4338,6 +4427,7 @@ fn run_eval(
         }
         let of_n = tasks.len();
         for (i, task) in tasks.iter().enumerate() {
+            task_now.set(i + 1);
             let place = set.then(|| (name.as_str(), i + 1, of_n));
             let arms = eval_task(app, task, &opts, place, json, &mut kept)?;
             for (n, score) in arms.into_iter().enumerate() {
@@ -4362,9 +4452,15 @@ fn run_eval(
     let date = today();
     match eval::log_path(app.data_dir().root(), &date, &name) {
         Ok(path) => {
+            // A private log names its key by its name alone, never its path (S094).
+            let key = match &scores_only {
+                Some(_) => name.clone(),
+                None => target.display().to_string(),
+            };
             let body = serde_json::json!({
                 "set": set.then(|| name.clone()),
-                "key": (!set).then(|| target.display().to_string()),
+                "key": (!set).then_some(key),
+                "private": scores_only.is_some(),
                 "date": date,
                 "lines": log,
             });
@@ -4383,11 +4479,47 @@ fn run_eval(
             })?;
             say(Line::EvalLog {
                 path: path.display().to_string(),
+                scores_only,
             });
         }
         Err(words) => say(Line::EvalLogNotKept { words }),
     }
     Ok(EXIT_OK)
+}
+
+/// Each key's marks, read before anything else is done (S094); refused when a key not marked public lies
+/// inside a git work tree, where it could be committed, naming the key, or the set and each such key. A key
+/// that cannot be read is left to its loading to say so.
+fn guard_keys(
+    target: &std::path::Path,
+    set: bool,
+    paths: &[PathBuf],
+) -> Result<Vec<eval::Marks>, HarnessError> {
+    let mut marks = Vec::new();
+    let mut repo: Option<PathBuf> = None;
+    let mut unmarked = Vec::new();
+    for path in paths {
+        let Ok(md) = std::fs::read_to_string(path) else {
+            marks.push(eval::Marks::default());
+            continue;
+        };
+        let m = eval::marks(&md);
+        if !m.is_public()
+            && let Some(tree) = eval::work_tree_of(path)
+        {
+            repo.get_or_insert(tree);
+            unmarked.push(file_name(path));
+        }
+        marks.push(m);
+    }
+    match repo {
+        Some(repo) => Err(HarnessError::KeyInRepository {
+            path: target.to_path_buf(),
+            repo,
+            keys: set.then_some(unmarked),
+        }),
+        None => Ok(marks),
+    }
 }
 
 /// Today, `YYYY-MM-DD`, in UTC.

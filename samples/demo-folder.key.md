@@ -1,5 +1,7 @@
 # Answer key: the demo folder
 
+public: true
+
 The expected answer to the demo question over `samples/demo-folder/`, with the verbatim quotes behind each
 sentence. Every quote appears word for word in the file's extracted text (for `.docx` as `textutil -convert txt`
 gives it, for `.pdf` as PDFKit gives it, and as the app reads both). `harness eval` scores answers against it
