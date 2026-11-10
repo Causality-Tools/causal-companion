@@ -604,6 +604,7 @@ async fn part_reads_spread_across_two_hosts_within_each_hosts_slots() {
         readers: crate::work::HostSlots::of(&routes, Role::PartReader),
         lost: Default::default(),
         work: Default::default(),
+        dialog: Default::default(),
     };
     assert_eq!(performer.readers.total(), 4);
     let p = &performer;
@@ -713,6 +714,7 @@ async fn a_role_moves_to_another_host_when_its_host_stops_answering() {
         readers: crate::work::HostSlots::of(&routes, Role::PartReader),
         lost: Default::default(),
         work: Default::default(),
+        dialog: Default::default(),
     };
     kept.script_chat(ChatScript::answer("first"));
     kept.script_chat(ChatScript::answer("second"));
@@ -810,6 +812,7 @@ async fn a_role_moves_on_when_its_hosts_name_is_not_found_and_the_step_says_so()
         readers: crate::work::HostSlots::of(&routes, Role::PartReader),
         lost: Default::default(),
         work: Default::default(),
+        dialog: Default::default(),
     };
     kept.script_chat(ChatScript::answer("first"));
     kept.script_chat(ChatScript::answer("second"));
@@ -1025,6 +1028,7 @@ async fn a_prompt_past_its_models_context_is_never_sent_to_it() {
         readers: crate::work::HostSlots::of(&routes, Role::PartReader),
         lost: Default::default(),
         work: Default::default(),
+        dialog: Default::default(),
     };
     let chats = |s: &StubServer| {
         s.requests()
@@ -1555,6 +1559,7 @@ async fn an_asking_tool_needs_a_valid_approval_and_runs_once_on_it() {
         readers: Default::default(),
         lost: Default::default(),
         work: Default::default(),
+        dialog: Default::default(),
     };
     let call = cc_tools::ToolCall {
         id: cc_core::EffectId(1),
@@ -4297,4 +4302,5 @@ async fn a_model_is_pulled_onto_an_ollama_host_and_measured_after() {
 
 // ---- The work graph (S029) ----
 
+mod dialog;
 mod work_graph;

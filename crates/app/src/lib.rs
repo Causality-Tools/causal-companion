@@ -833,6 +833,9 @@ pub struct App {
     levers: std::sync::Mutex<Levers>,
     /// Where a pull's offer is read (S015): Ollama's registry unless a test serves one from its stub host.
     pull_registry: Option<String>,
+    /// The shell's native dialog, where a class (c) call is confirmed (S067); none in the headless command,
+    /// whose runs then stop needing approval.
+    confirm: Option<std::sync::Arc<dyn Confirm>>,
 }
 
 /// Marks a project Shared or Private over `person`, and moves its saved replies with `cache`: into its
@@ -928,7 +931,20 @@ impl App {
             answered_on: Default::default(),
             levers: std::sync::Mutex::new(Levers::default()),
             pull_registry: None,
+            confirm: None,
         })
+    }
+
+    /// The app confirming each class (c) call in `confirm`, the shell's native dialog (S067): only its yes
+    /// makes the approval such a call runs on. Twins made after share it.
+    pub fn with_confirm(mut self, confirm: std::sync::Arc<dyn Confirm>) -> Self {
+        self.confirm = Some(confirm);
+        self
+    }
+
+    /// The shell's native dialog, if it gave one.
+    pub(crate) fn confirm(&self) -> Option<std::sync::Arc<dyn Confirm>> {
+        self.confirm.clone()
     }
 
     /// The app reading a pull's offer from `registry`, a configured model host that serves the registry's
@@ -978,6 +994,7 @@ impl App {
             answered_on: Default::default(),
             levers: std::sync::Mutex::new(self.levers()),
             pull_registry: self.pull_registry.clone(),
+            confirm: self.confirm.clone(),
         })
     }
 
@@ -1020,7 +1037,8 @@ impl App {
     }
 
     /// The person's yes to one call in one run, signed for [`cc_approvals::LIFETIME_MILLIS`]: what an
-    /// approval card sends back. The run checks it once, before the tool runs.
+    /// approval card sends back. The run checks it once, before the tool runs. A class (c) call never
+    /// runs on it: only the shell's native dialog allows one ([`App::with_confirm`], S067).
     pub fn approve(&self, run: &str, call: &cc_approvals::CallHash) -> cc_approvals::Approval {
         let now = now_millis();
         self.approvals
@@ -1524,6 +1542,8 @@ pub fn folder(store: &ProjectStore) -> Result<Option<PathBuf>> {
 
 mod chat;
 pub use chat::ProjectChat;
+pub mod confirm;
+pub use confirm::{Confirm, Confirmation, Confirmed};
 mod outputs;
 pub use outputs::{Created, UpdateInto, Updated};
 pub(crate) mod work;

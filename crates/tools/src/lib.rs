@@ -147,6 +147,52 @@ impl ToolCall {
         h.update(text.as_bytes());
         CallHash::from_digest(h.finalize().into())
     }
+
+    /// Who or what receives this call, as the native dialog names it (S067): the first argument of
+    /// [`RECEIVER_ARGS`] it carries, as given (a list joined), or, when it names none, whatever the tool
+    /// reaches, said as such. Never guessed beyond what the call says.
+    pub fn receiver(&self) -> String {
+        RECEIVER_ARGS
+            .iter()
+            .find_map(|a| named(self.args.get(*a)?))
+            .unwrap_or_else(|| {
+                format!(
+                    "whatever {} reaches (the call names no receiver)",
+                    self.name
+                )
+            })
+    }
+}
+
+/// The arguments that name who or what receives a call, in the order looked for: who it is sent to, the
+/// place it reaches, then the file it changes (S067).
+pub const RECEIVER_ARGS: &[&str] = &[
+    "to",
+    "recipient",
+    "recipients",
+    "url",
+    "host",
+    "address",
+    "path",
+    "file",
+    "document",
+];
+
+/// An argument's receiver as given: a string, or a list of them joined; nothing for a blank or another kind.
+fn named(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Value::Array(items) => {
+            let names: Vec<&str> = items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            (!names.is_empty()).then(|| names.join(", "))
+        }
+        _ => None,
+    }
 }
 
 fn canonical(v: &Value, out: &mut String) {
@@ -399,6 +445,26 @@ mod tests {
         assert_eq!(a.hash(), b.hash());
         assert_ne!(a.hash(), c.hash());
         assert_ne!(a.hash(), d.hash());
+    }
+
+    /// S067: the dialog names who or what receives a call as the call gives it: who it is sent to before
+    /// the place it reaches, a list joined; with none named, it says so rather than guess.
+    #[test]
+    fn a_calls_receiver_is_what_its_arguments_name() {
+        let sent = call(
+            "send_message",
+            json!({"body": "The draft", "to": ["a@example.org", " b@example.org "], "url": "https://example.org"}),
+        );
+        assert_eq!(sent.receiver(), "a@example.org, b@example.org");
+        let fetched = call("read_page", json!({"url": "https://example.org/notice"}));
+        assert_eq!(fetched.receiver(), "https://example.org/notice");
+        let removed = call("delete_file", json!({"path": "notes/old.md", "to": " "}));
+        assert_eq!(removed.receiver(), "notes/old.md");
+        let searched = call("web_search", json!({"q": "the lenders' notice"}));
+        assert_eq!(
+            searched.receiver(),
+            "whatever web_search reaches (the call names no receiver)"
+        );
     }
 
     #[test]

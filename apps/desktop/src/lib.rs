@@ -323,6 +323,26 @@ impl pickers::Pickers for TauriPickers {
         matches!(answer, MessageDialogResult::Custom(ref l) if l == "Delete")
     }
 
+    fn destructive(&self, title: &str, words: &str) -> bool {
+        use tauri_plugin_dialog::{
+            DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+        };
+        // "Don't allow" first, so it is the default; only the Allow button allows (S067).
+        let [dont, allow] = cc_app::confirm::BUTTONS;
+        let answer = self
+            .0
+            .dialog()
+            .message(words)
+            .title(title)
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                dont.into(),
+                allow.into(),
+            ))
+            .blocking_show_with_result();
+        matches!(answer, MessageDialogResult::Custom(ref l) if l == allow)
+    }
+
     fn ask(&self, title: &str, words: &str, yes: &str) -> bool {
         use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
         let answer = self
@@ -1236,8 +1256,9 @@ async fn last_answer(
 }
 
 /// Opens the data folder for the window: the app's own with the system keychain, or, in a `dev-keychain`
-/// build, the folder named by `CC_DATA_DIR` with keys in plain files there (refused without it).
-fn open_data(app: &tauri::AppHandle) -> (core::Core, DataRoot) {
+/// build, the folder named by `CC_DATA_DIR` with keys in plain files there (refused without it). A class
+/// (c) call is confirmed in `shell`'s native dialog (S067).
+fn open_data(app: &tauri::AppHandle, shell: SharedPickers) -> (core::Core, DataRoot) {
     #[cfg(feature = "dev-keychain")]
     let (root, keychain): (Option<std::path::PathBuf>, Box<dyn cc_keychain::Keychain>) = {
         let root = std::env::var_os("CC_DATA_DIR").map(std::path::PathBuf::from);
@@ -1264,6 +1285,8 @@ fn open_data(app: &tauri::AppHandle) -> (core::Core, DataRoot) {
             cc_app::IfMissing::Create,
             core::HOLDER,
         )
+        // A class (c) call is confirmed in the shell's own dialog, never by the window (S067).
+        .map(|a| a.with_confirm(Arc::new(pickers::ShellConfirm(shell))))
         .map_err(commands::open_failure)
     });
     (core, named)
@@ -1514,8 +1537,9 @@ pub fn run() {
         .invoke_handler(ipc.invoke_handler())
         .setup(move |app| {
             ipc.mount_events(app);
-            app.manage::<SharedPickers>(Arc::new(TauriPickers(app.handle().clone())));
-            let (core, root) = open_data(app.handle());
+            let shell: SharedPickers = Arc::new(TauriPickers(app.handle().clone()));
+            app.manage::<SharedPickers>(shell.clone());
+            let (core, root) = open_data(app.handle(), shell);
             app.manage(core);
             app.manage(root);
             // The person's editor settings, read before the window's first page loads.

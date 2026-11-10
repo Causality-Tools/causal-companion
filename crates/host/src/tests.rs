@@ -507,6 +507,11 @@ fn an_allowed_call_runs_with_its_signed_approval_checked() {
     );
     let asked = p.asked.lock().map(|a| a.clone()).unwrap_or_default();
     assert_eq!(asked[0].class, cc_approvals::ApprovalClass::B);
+    // The ask names who or what receives the call, as its arguments say (S067): here, none.
+    assert_eq!(
+        asked[0].receiver,
+        "whatever web_search reaches (the call names no receiver)"
+    );
     assert!(
         frames
             .iter()

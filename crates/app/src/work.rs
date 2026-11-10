@@ -1282,6 +1282,15 @@ impl App {
                 .filter(|t| t.class.asks())
                 .map(|t| t.name.clone())
                 .collect(),
+            dialog: crate::confirm::Dialog::new(
+                self.confirm(),
+                input
+                    .tools
+                    .iter()
+                    .filter(|t| t.class == cc_core::ToolClass::C)
+                    .map(|t| t.name.clone())
+                    .collect(),
+            ),
             embedding: self.embedding(),
             levers,
             readers: HostSlots::of(routes, Role::PartReader),
@@ -2746,9 +2755,9 @@ pub(crate) fn save_last_answer(store: &ProjectStore, report: &AnswerReport) -> R
 }
 
 /// Performs a run's effects: model calls through the routed models, read tools over the project's
-/// store, and step records into the project's file, each also kept in its work graph (S029). Nothing
-/// here asks the person: a tool that needs an approval stops the run, its ask kept as nobody there to
-/// answer.
+/// store, and step records into the project's file, each also kept in its work graph (S029). A class (c)
+/// call is asked in the shell's native dialog when it gave one (S067); any other tool that needs an
+/// approval stops the run, its ask kept as nobody there to answer.
 pub(crate) struct AppPerformer {
     pub(crate) store: Mutex<ProjectStore>,
     /// The projects the asking one draws on, read only (S158).
@@ -2764,6 +2773,8 @@ pub(crate) struct AppPerformer {
     pub(crate) approvals: std::sync::Arc<Mutex<Approvals>>,
     /// The offered tools whose class asks.
     pub(crate) asking: std::collections::BTreeSet<String>,
+    /// The shell's native dialog and the run's class (c) tools, which run only on its yes (S067).
+    pub(crate) dialog: crate::confirm::Dialog,
     /// The app's embedding model and where its files are, so a search finds by meaning too.
     pub(crate) embedding: (crate::Embedding, std::path::PathBuf),
     /// The levers the run was asked with (S097): search by meaning and System One's reordering of
@@ -3211,6 +3222,10 @@ impl Performer for AppPerformer {
                 .unwrap_or_else(|p| p.into_inner())
                 .check(approval, &self.run, &call.hash(), crate::now_millis())
                 .map_err(refused)?;
+            // A class (c) call runs only on the yes its dialog gave, never on a card's (S067).
+            if self.dialog.asks_for(&call.name) && !self.dialog.took(approval) {
+                return Err(refused(cc_approvals::ApprovalError::NotInDialog));
+            }
         }
         let (embedding, models) = &self.embedding;
         let by_meaning = self.levers.meaning;
@@ -3279,10 +3294,10 @@ impl Performer for AppPerformer {
         result
     }
 
-    /// Nobody is asked here: a tool that needs an approval stops the run. The ask is kept in the work
-    /// graph as nobody being there to answer (S029).
+    /// A class (c) call is asked in the shell's native dialog (S067), whose yes alone is signed; any other
+    /// ask has nobody to answer it here, so the run stops. The answer is kept in the work graph (S029).
     async fn ask(&self, request: cc_host::AskRequest) -> cc_host::Asked {
-        let answer = cc_host::Asked::NoApprover;
+        let answer = self.dialog.ask(&request, &self.run, &self.approvals).await;
         self.with_store(|store, _| self.work.asked(store, &self.run, &request, &answer));
         answer
     }

@@ -238,6 +238,9 @@ pub struct AskRequest {
     pub class: ApprovalClass,
     /// The plain action and the exact arguments, as the card shows them.
     pub words: String,
+    /// Who or what receives the call, as its arguments name it (`ToolCall::receiver`): the native dialog
+    /// names it (S067).
+    pub receiver: String,
     /// The hash an approval must bind to.
     pub call: CallHash,
 }
@@ -577,18 +580,19 @@ where
             words,
         } => {
             let id = *id;
+            let asked = ToolCall {
+                id,
+                name: tool.clone(),
+                args: args.clone(),
+            };
             let request = AskRequest {
                 id,
                 tool: tool.clone(),
                 args: args.clone(),
                 class: approval_class(*class),
                 words: words.clone(),
-                call: ToolCall {
-                    id,
-                    name: tool.clone(),
-                    args: args.clone(),
-                }
-                .hash(),
+                receiver: asked.receiver(),
+                call: asked.hash(),
             };
             Some(Box::pin(async move {
                 match performer.ask(request).await {

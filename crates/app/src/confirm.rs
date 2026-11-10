@@ -1,0 +1,150 @@
+//! The native dialog a class (c) call is confirmed in (S067, ADR 0011, ADR 0033): the shell draws it, with
+//! the plain action, the exact text and who or what receives it, "Don't allow" its default. Only its yes
+//! makes the approval, so script in the window can never allow a step that cannot be taken back: an
+//! approval made any other way, such as [`crate::App::approve`] for a card, does not run a class (c) call.
+//! The shell hands the app its dialog as a [`Confirm`]; with none, as in the headless command, nobody is
+//! there to answer and the run stops needing approval.
+
+use cc_approvals::{Approval, Approvals};
+use cc_host::{AskRequest, Asked};
+use futures_util::future::BoxFuture;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
+
+/// The dialog's yes.
+pub const ALLOW: &str = "Allow";
+/// The dialog's no: its default, so Return refuses.
+pub const DONT_ALLOW: &str = "Don't allow";
+/// The dialog's buttons, in order: the first, "Don't allow", is the default.
+pub const BUTTONS: [&str; 2] = [DONT_ALLOW, ALLOW];
+
+/// What the model is told when the person chose "Don't allow", or closed the dialog without allowing.
+pub const NOT_ALLOWED: &str = "Don't allow, chosen in the app's own dialog";
+
+/// What the native dialog shows for one call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Confirmation {
+    /// The tool, by name.
+    pub tool: String,
+    /// The plain action, as the step says it.
+    pub action: String,
+    /// The exact arguments the call runs with, laid out to read.
+    pub text: String,
+    /// Who or what receives it, as the call's arguments name it.
+    pub receiver: String,
+}
+
+impl Confirmation {
+    /// The dialog for an ask: its words, its exact arguments and its receiver.
+    pub fn of(request: &AskRequest) -> Self {
+        Confirmation {
+            tool: request.tool.clone(),
+            action: request.words.clone(),
+            text: serde_json::to_string_pretty(&request.args)
+                .unwrap_or_else(|_| request.args.to_string()),
+            receiver: request.receiver.clone(),
+        }
+    }
+
+    /// The dialog's title.
+    pub fn title(&self) -> String {
+        format!("Allow {}?", self.tool)
+    }
+
+    /// What the dialog says under its title: the action, the exact text, then who receives it.
+    pub fn words(&self) -> String {
+        format!(
+            "{}\n\nExactly what it runs with:\n{}\n\nWho or what receives it: {}\n\nThis cannot be taken back once done, so only this dialog can allow it.",
+            self.action.trim(),
+            self.text,
+            self.receiver
+        )
+    }
+}
+
+/// The person's answer in the dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Confirmed {
+    /// "Allow".
+    Allowed,
+    /// "Don't allow", or the dialog closed without "Allow", as Escape does.
+    NotAllowed,
+    /// The dialog could not be shown or answered, with why: a deny.
+    Failed(String),
+}
+
+/// The dialog's answer, to come once the person gives it.
+pub type Answering = BoxFuture<'static, Confirmed>;
+
+/// The shell's native dialog for a class (c) call. It answers once the person does; a dialog that cannot
+/// be shown answers [`Confirmed::Failed`].
+pub trait Confirm: Send + Sync {
+    fn confirm(&self, ask: Confirmation) -> Answering;
+}
+
+/// The dialog as one run holds it: the shell's, if any, the run's class (c) tools, and the approvals its
+/// yes gave, the only ones a class (c) call runs on.
+#[derive(Default)]
+pub(crate) struct Dialog {
+    confirm: Option<Arc<dyn Confirm>>,
+    tools: BTreeSet<String>,
+    given: Mutex<BTreeSet<u64>>,
+}
+
+impl Dialog {
+    pub(crate) fn new(confirm: Option<Arc<dyn Confirm>>, tools: BTreeSet<String>) -> Self {
+        Dialog {
+            confirm,
+            tools,
+            given: Mutex::default(),
+        }
+    }
+
+    /// Asks the person in the dialog, for a class (c) call when the shell gave one: its yes is signed for
+    /// exactly this call in `run`, through the app's approvals; "Don't allow", Escape or an error refuse,
+    /// in words the model is told. Any other ask, or one with no dialog, has nobody to answer it here.
+    pub(crate) async fn ask(
+        &self,
+        request: &AskRequest,
+        run: &str,
+        approvals: &Mutex<Approvals>,
+    ) -> Asked {
+        let Some(confirm) = self
+            .confirm
+            .as_ref()
+            .filter(|_| request.class.needs_native_dialog())
+        else {
+            return Asked::NoApprover;
+        };
+        match confirm.confirm(Confirmation::of(request)).await {
+            Confirmed::Allowed => {
+                let approval = approvals.lock().unwrap_or_else(|p| p.into_inner()).grant(
+                    run,
+                    &request.call,
+                    crate::now_millis() + cc_approvals::LIFETIME_MILLIS,
+                );
+                self.lock().insert(approval.id);
+                Asked::Allowed(approval)
+            }
+            Confirmed::NotAllowed => Asked::Refused(NOT_ALLOWED.into()),
+            Confirmed::Failed(why) => Asked::Refused(format!(
+                "The app's dialog could not be shown ({}), so it was refused",
+                why.trim()
+            )),
+        }
+    }
+
+    /// Whether `tool` is one of the run's class (c) tools, which run only on the dialog's yes.
+    pub(crate) fn asks_for(&self, tool: &str) -> bool {
+        self.tools.contains(tool)
+    }
+
+    /// Takes `approval` as one this run's dialog gave; false for any other, such as a card's.
+    pub(crate) fn took(&self, approval: &Approval) -> bool {
+        self.lock().remove(&approval.id)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeSet<u64>> {
+        self.given.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}

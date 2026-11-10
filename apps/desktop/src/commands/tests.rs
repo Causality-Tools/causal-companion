@@ -2003,3 +2003,124 @@ async fn the_core_answers_while_a_pull_goes_on_and_a_pull_stopped_at_once_asks_n
         "a pull stopped before it began asks the host nothing"
     );
 }
+
+/// What the dialog shows for a class (c) call, as the core lays it out (S067).
+fn destructive_ask() -> cc_app::Confirmation {
+    cc_app::Confirmation {
+        tool: "send_message".into(),
+        action: r#"Use send_message with {"body":"The draft, as agreed.","to":"b@example.org"}."#
+            .into(),
+        text: "{\n  \"body\": \"The draft, as agreed.\",\n  \"to\": \"b@example.org\"\n}".into(),
+        receiver: "b@example.org".into(),
+    }
+}
+
+/// Pickers whose dialog stops before it answers.
+struct BrokenDialog;
+
+impl crate::pickers::Pickers for BrokenDialog {
+    fn folder(&self, _: &str) -> Option<PathBuf> {
+        None
+    }
+    fn word_file(&self, _: &str, _: &Path) -> Option<PathBuf> {
+        None
+    }
+    fn backup_warning(&self, _: &str) -> crate::pickers::BackupAnswer {
+        crate::pickers::BackupAnswer::Cancel
+    }
+    fn ask(&self, _: &str, _: &str, _: &str) -> bool {
+        false
+    }
+    fn unsaved(&self, _: &str) -> cc_ipc::UnsavedAnswer {
+        cc_ipc::UnsavedAnswer::Cancel
+    }
+    fn confirm_delete(&self, _: &str, _: &str) -> bool {
+        false
+    }
+    fn destructive(&self, _: &str, _: &str) -> bool {
+        panic!("the dialog stopped")
+    }
+}
+
+/// S067: the shell's dialog for a class (c) call shows the plain action, the exact text and the receiver;
+/// only its Allow allows, and "Don't allow", closing it (as Escape does) or a dialog that stops each deny.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shells_dialog_shows_the_call_and_only_its_allow_allows() {
+    use cc_app::{Confirm, Confirmed};
+    let shown = destructive_ask();
+    let yes = Arc::new(crate::pickers::testing::FakePickers {
+        yes: true,
+        ..Default::default()
+    });
+    let allowed = crate::pickers::ShellConfirm(yes.clone())
+        .confirm(shown.clone())
+        .await;
+    assert_eq!(allowed, Confirmed::Allowed);
+    let asked = yes.asked.lock().expect("lock").clone();
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].starts_with("Allow send_message? | Use send_message with"));
+    assert!(
+        asked[0].contains("\"body\": \"The draft, as agreed.\""),
+        "{}",
+        asked[0]
+    );
+    assert!(
+        asked[0].contains("Who or what receives it: b@example.org"),
+        "{}",
+        asked[0]
+    );
+    assert_eq!(cc_app::confirm::BUTTONS[0], "Don't allow", "the default");
+
+    let no = Arc::new(crate::pickers::testing::FakePickers::default());
+    let refused = crate::pickers::ShellConfirm(no)
+        .confirm(shown.clone())
+        .await;
+    assert_eq!(refused, Confirmed::NotAllowed);
+
+    let broken = crate::pickers::ShellConfirm(Arc::new(BrokenDialog))
+        .confirm(shown)
+        .await;
+    assert_eq!(
+        broken,
+        Confirmed::Failed("it stopped before an answer".into())
+    );
+}
+
+/// S067: a command from the window alone cannot create a class (c) approval. The window's whole surface,
+/// every command and type its bindings carry, has no command that approves, allows, confirms or answers an
+/// ask, and no type that carries an approval's call hash, signature or expiry; its capability grants no
+/// dialog of its own. The only yes a class (c) call runs on is made in the core, behind the shell's dialog.
+#[test]
+fn a_window_command_cannot_create_a_class_c_approval() {
+    let fresh = std::env::temp_dir().join(format!("cc-surface-{}.ts", std::process::id()));
+    crate::write_bindings(&fresh).expect("bindings");
+    let ts = std::fs::read_to_string(&fresh).expect("read");
+    let _ = std::fs::remove_file(&fresh);
+    let commands: Vec<&str> = ts
+        .split("__TAURI_INVOKE")
+        .skip(1)
+        .filter_map(|rest| rest.split_once("(\"")?.1.split('"').next())
+        .collect();
+    assert!(commands.len() > 50, "every command read: {commands:?}");
+    for c in &commands {
+        for word in ["approv", "allow", "confirm", "grant", "answer_ask"] {
+            assert!(!c.contains(word), "{c} could answer an ask");
+        }
+    }
+    for field in [
+        "signature",
+        "callHash",
+        "call_hash",
+        "expiresAt",
+        "expires_at",
+    ] {
+        assert!(
+            !ts.contains(field),
+            "the window could carry an approval's {field}"
+        );
+    }
+    let cap: serde_json::Value =
+        serde_json::from_str(include_str!("../../capabilities/main.json")).expect("capability");
+    let perms = cap["permissions"].to_string();
+    assert!(!perms.contains("dialog"), "{perms}");
+}

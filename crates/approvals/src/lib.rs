@@ -111,6 +111,9 @@ pub enum ApprovalError {
     AlreadyUsed,
     #[error("the approval could not be checked")]
     CheckFailed,
+    /// A class (c) call's approval that the shell's native dialog did not give (S067).
+    #[error("the approval was not given in the app's own dialog")]
+    NotInDialog,
 }
 
 impl Catalogued for ApprovalError {
@@ -146,6 +149,11 @@ impl Catalogued for ApprovalError {
                 "approvals/check-failed",
                 "The step did not run: its approval could not be checked.",
                 "Ask again. If it keeps happening, restart the app.",
+            ),
+            ApprovalError::NotInDialog => Entry::new(
+                "approvals/not-in-dialog",
+                "The step did not run: a step that cannot be undone is allowed only in the app's own dialog, and this approval came from elsewhere.",
+                again,
             ),
         }
     }
@@ -338,5 +346,8 @@ mod tests {
             e.words(),
             "The step did not run: your approval was more than five minutes old. The agent will ask again if it still needs to do this."
         );
+        let elsewhere = ApprovalError::NotInDialog.entry();
+        assert_eq!(elsewhere.problem, "approvals/not-in-dialog");
+        assert!(elsewhere.message.contains("only in the app's own dialog"));
     }
 }

@@ -471,6 +471,7 @@ async fn the_apps_own_performer_keeps_an_asking_tools_action_under_its_yes() {
         readers: Default::default(),
         lost: Default::default(),
         work: Default::default(),
+        dialog: Default::default(),
     };
     let book = HandleBook::new();
     let call = ToolCall {
@@ -498,6 +499,7 @@ async fn the_apps_own_performer_keeps_an_asking_tools_action_under_its_yes() {
         args: call.args.clone(),
         class: cc_approvals::ApprovalClass::B,
         words: "Read notes.md".into(),
+        receiver: call.receiver(),
         call: call.hash(),
     };
     assert_eq!(performer.ask(request.clone()).await, Asked::NoApprover);
@@ -722,6 +724,7 @@ fn the_work_graph_never_leaves_its_own_project() {
         readers: Default::default(),
         lost: Default::default(),
         work: Default::default(),
+        dialog: Default::default(),
     };
     let drawn_span = format!("span:{}/doc:0:8", company.id);
     let mut book = HandleBook::new();
@@ -948,6 +951,7 @@ async fn a_readings_sub_runs_spread_across_the_pool_and_an_abandoned_one_stays_i
         readers: crate::work::HostSlots::of(&routes, cc_models::Role::PartReader),
         lost: Default::default(),
         work: Default::default(),
+        dialog: Default::default(),
     };
     let (outcome, log) = Host::new()
         .run_logged(input, &performer, |_| {}, &cc_host::Cancel::new())

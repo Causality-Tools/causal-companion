@@ -144,6 +144,24 @@ describe("the chat thread", () => {
     expect(onDeny).toHaveBeenCalledWith(7);
   });
 
+  it("shows a class (c) call as asked in the dialog, with no buttons on its card", () => {
+    const onApprove = vi.fn();
+    const onDeny = vi.fn();
+    const { container } = render(
+      <StepList
+        frames={[{ kind: "approvalNeeded", effect: 9, tool: "send_message", class: "C", words: "Send the draft to the lender?" }]}
+        onApprove={onApprove}
+        onDeny={onDeny}
+      />,
+    );
+    expect(screen.getByText("Asked in a dialog: Send the draft to the lender?")).toBeTruthy();
+    expect(container.querySelector(".step.approval")?.querySelectorAll("button")).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Don't allow" })).toBeNull();
+    expect(onApprove).not.toHaveBeenCalled();
+    expect(onDeny).not.toHaveBeenCalled();
+  });
+
   it("delivers a verified answer with two numbered citations and a calm verdict", () => {
     const ev = events();
     render(<Turn turn={{ question, frames: doneFrames, answer: verifiedAnswer }} {...ev} />);

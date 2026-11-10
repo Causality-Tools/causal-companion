@@ -542,6 +542,7 @@ mod tests {
             readers: Default::default(),
             lost: Default::default(),
             work: Default::default(),
+            dialog: Default::default(),
         };
         let call = cc_tools::ToolCall {
             id: cc_core::EffectId(1),

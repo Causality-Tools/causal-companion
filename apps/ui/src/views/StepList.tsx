@@ -1,4 +1,4 @@
-import type { Ending, TurnFrame, VerificationView } from "../bindings";
+import type { ApprovalClassView, Ending, TurnFrame, VerificationView } from "../bindings";
 import { toolWords } from "./toolWords";
 
 export type StepListProps = {
@@ -11,7 +11,7 @@ type Row =
   | { kind: "step"; key: string; words: string; who: string; tokens: number; cached: boolean; moved?: string; noted?: string[] }
   | { kind: "divider"; key: string; words: string }
   | { kind: "tool"; key: string; name: string; summary: string }
-  | { kind: "approval"; key: string; effect: number; words: string }
+  | { kind: "approval"; key: string; effect: number; class: ApprovalClassView; words: string }
   | { kind: "verified"; key: string; verification: VerificationView }
   | { kind: "outcome"; key: string; ending: Ending; words: string };
 
@@ -63,7 +63,8 @@ function rows(frames: TurnFrame[]): Row[] {
       if (step?.kind === "step") out[at] = { ...step, noted: [...(step.noted ?? []), f.words] };
     }
     else if (f.kind === "toolCall") out.push({ kind: "tool", key, name: f.name, summary: f.summary });
-    else if (f.kind === "approvalNeeded") out.push({ kind: "approval", key, effect: f.effect, words: f.words });
+    else if (f.kind === "approvalNeeded")
+      out.push({ kind: "approval", key, effect: f.effect, class: f.class, words: f.words });
     else if (f.kind === "verified") out.push({ kind: "verified", key, verification: f.verification });
     else out.push({ kind: "outcome", key, ending: f.ending, words: f.words });
   });
@@ -130,6 +131,14 @@ export function StepList({ frames, onApprove, onDeny }: StepListProps) {
                     {r.name} {r.summary}
                   </code>
                 </details>
+              </li>
+            );
+          // A class (c) call is asked in the shell's own dialog, which alone can allow it (S067): its row
+          // has no buttons, so nothing in the window answers it.
+          if (r.kind === "approval" && r.class === "C")
+            return (
+              <li key={r.key} className="step approval dialog">
+                <p>Asked in a dialog: {r.words}</p>
               </li>
             );
           if (r.kind === "approval")

@@ -20,6 +20,36 @@ pub trait Pickers: Send + Sync + 'static {
     fn unsaved(&self, name: &str) -> cc_ipc::UnsavedAnswer;
     /// A deletion asked about, Cancel the default; whether the person chose Delete (S167).
     fn confirm_delete(&self, title: &str, words: &str) -> bool;
+    /// A call that cannot be taken back, asked about (S067): its buttons [`cc_app::confirm::BUTTONS`],
+    /// "Don't allow" the default; whether the person chose Allow. Closed any other way, it is a no.
+    fn destructive(&self, title: &str, words: &str) -> bool;
+}
+
+/// The shell's native dialog, as the app confirms a class (c) call in it (S067): drawn by the system off
+/// the async runtime's threads, its words the plain action, the exact text and who receives it. The
+/// window's script can neither open it (its capability grants no dialog) nor answer it, and no window
+/// command makes the approval: only this dialog's Allow does, inside the core.
+pub struct ShellConfirm(pub std::sync::Arc<dyn Pickers>);
+
+impl cc_app::Confirm for ShellConfirm {
+    fn confirm(&self, ask: cc_app::Confirmation) -> cc_app::confirm::Answering {
+        let pickers = self.0.clone();
+        Box::pin(async move {
+            let shown = tokio::task::spawn_blocking(move || {
+                pickers.destructive(&ask.title(), &ask.words())
+            })
+            .await;
+            match shown {
+                Ok(true) => cc_app::Confirmed::Allowed,
+                Ok(false) => cc_app::Confirmed::NotAllowed,
+                Err(e) => cc_app::Confirmed::Failed(if e.is_panic() {
+                    "it stopped before an answer".into()
+                } else {
+                    "it was closed before an answer".into()
+                }),
+            }
+        })
+    }
 }
 
 /// The unsaved-changes question's buttons, in order: the first is the default.
@@ -153,6 +183,13 @@ pub mod testing {
             self.yes
         }
         fn confirm_delete(&self, title: &str, words: &str) -> bool {
+            self.asked
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(format!("{title} | {words}"));
+            self.yes
+        }
+        fn destructive(&self, title: &str, words: &str) -> bool {
             self.asked
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
