@@ -625,6 +625,51 @@ async fn a_model_call_goes_through_the_connection_and_the_log_says_so() {
     assert_eq!(f.sink.entries().last().unwrap().reason, THROUGH);
 }
 
+/// A host's key goes to the host the call was sent to and no other, through the connection as on the
+/// other way out: a redirect to another model host of the tailnet is followed without it.
+#[tokio::test]
+async fn a_redirect_through_the_connection_to_another_host_is_followed_without_the_first_hosts_key()
+{
+    const OTHER: &str = "spark-2.invalid";
+    let (f, first) = joined(roomy()).await;
+    let second = StubServer::start().await.unwrap();
+    f.lib.peer(OTHER, PEER_PORT, &second.host_port());
+    f.gw.allow_model_host(HostPort::new(OTHER, PEER_PORT));
+    first.redirect(
+        "/v1/models",
+        &format!("http://{OTHER}:{PEER_PORT}/v1/models"),
+    );
+    second.respond("/v1/models", 200, "application/json", "{}");
+
+    let mut req = OutboundRequest::get(
+        format!("http://{PEER}:{PEER_PORT}/v1/models"),
+        Purpose::ModelCall,
+    );
+    req.headers
+        .push(("Authorization".into(), "Bearer invented-host-key".into()));
+    assert_eq!(f.gw.send(req).await.unwrap().status, 200);
+    assert_eq!(
+        first.requests()[0].header("authorization"),
+        Some("Bearer invented-host-key")
+    );
+    assert_eq!(second.requests().len(), 1);
+    assert_eq!(second.requests()[0].header("authorization"), None);
+    // Both hops went through the connection, each with its own entry.
+    let entries = f.sink.entries();
+    let hops: Vec<&str> = entries
+        .iter()
+        .filter(|e| e.purpose == Purpose::ModelCall)
+        .map(|e| e.host.as_str())
+        .collect();
+    assert_eq!(hops, ["spark-1.invalid:31434", "spark-2.invalid:31434"]);
+    assert!(
+        entries
+            .iter()
+            .filter(|e| e.purpose == Purpose::ModelCall)
+            .all(|e| e.decision == Decision::Allowed && e.reason == THROUGH)
+    );
+}
+
 #[tokio::test]
 async fn a_host_this_computer_finds_itself_is_never_sent_through_the_connection() {
     let (f, _peer) = joined(roomy()).await;
