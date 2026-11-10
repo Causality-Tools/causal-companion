@@ -270,7 +270,18 @@ impl OpenAiClient {
         req: &ChatRequest,
         schema: &Value,
     ) -> Result<StructuredReply, ModelsError> {
-        structured(req, schema, async |r: &ChatRequest| {
+        self.chat_json_fitting(req, schema, &crate::fits_as_is)
+            .await
+    }
+
+    /// [`OpenAiClient::chat_json`] with a further check on an answer that fits the schema.
+    pub async fn chat_json_fitting(
+        &self,
+        req: &ChatRequest,
+        schema: &Value,
+        fits: crate::Fits<'_>,
+    ) -> Result<StructuredReply, ModelsError> {
+        structured(req, schema, fits, async |r: &ChatRequest| {
             self.chat_reply(r).await
         })
         .await

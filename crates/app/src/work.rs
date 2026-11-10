@@ -273,7 +273,7 @@ pub struct ExtractionRan {
     /// leaves them unread once its budget is reached, and a map the person starts reads them.
     pub waiting: Vec<String>,
     /// The project's chapters brought up to the map, and their digests (S052); none when the map
-    /// was stopped first.
+    /// was stopped first, or read the project otherwise than it is set, which leaves them alone.
     pub chapters: Option<crate::ChapterReport>,
 }
 
@@ -833,7 +833,7 @@ impl App {
         let set = cc_extract::passes(&store).map_err(extract_error)?;
         let passes = reads.unwrap_or(set);
         // Read otherwise this once, as an eval's arm reads it (S046): the reading is put back
-        // afterwards, so the chapters' digests are not written from it (S052).
+        // afterwards, so it places nothing in the chapters and no digest is written from it (S052).
         let read_otherwise = passes != set;
         // The System One gate on each chunk (S127), before the estimate, which counts what will be
         // read. Its line is drawn from the person's labels (S021): until they draw it, it is learning
@@ -920,7 +920,12 @@ impl App {
                 .unwrap_or_else(|p| p.into_inner())
                 .contains_key(&i)
         };
-        let call_on = async |i: usize, system: &str, user: &str, schema: &Value| {
+        // One call on a host, its reply held to `schema` and to what `fits` adds to it.
+        let call_fitting = async |i: usize,
+                                  system: &str,
+                                  user: &str,
+                                  schema: &Value,
+                                  fits: cc_models::Fits<'_>| {
             if stop() || is_lost(i) {
                 return Err(stopped_entry());
             }
@@ -933,20 +938,27 @@ impl App {
                 think: false,
                 num_ctx: h.num_ctx,
             };
-            let answer = h.client.chat_json(&req, schema).await.map_err(|e| {
-                let entry = e.entry();
-                if entry.problem == HOST_UNREACHABLE || entry.problem == HOST_NOT_FOUND {
-                    lost.lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .entry(i)
-                        .or_insert_with(|| entry.clone());
-                }
-                entry
-            })?;
+            let answer = h
+                .client
+                .chat_json_fitting(&req, schema, fits)
+                .await
+                .map_err(|e| {
+                    let entry = e.entry();
+                    if entry.problem == HOST_UNREACHABLE || entry.problem == HOST_NOT_FOUND {
+                        lost.lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .entry(i)
+                            .or_insert_with(|| entry.clone());
+                    }
+                    entry
+                })?;
             let chars =
                 system.chars().count() + user.chars().count() + answer.reply.text.chars().count();
             count(&answer.reply.usage, chars)?;
             Ok(answer.reply.text)
+        };
+        let call_on = async |i: usize, system: &str, user: &str, schema: &Value| {
+            call_fitting(i, system, user, schema, &|_| Vec::new()).await
         };
         let run = format!("map-{}", now_secs());
         // What a document left out of the evidence, such as the Working Document, held up leaves the graph
@@ -1317,18 +1329,19 @@ impl App {
         let extraction_pages = codex.write_extraction(&run, &rows).map_err(codex_error)?;
         // The project's stable parts (S052): what the map now holds is brought into its chapters, and
         // each chapter whose text changed has its digest written again, before the index lists them.
-        // Not after a stop, which left documents unread; and a digest waits, as a folder's summary
-        // does, while the month's budget holds a document back or once it is reached, and while the
-        // project is read otherwise than it is set.
-        let chapters = if stopped {
+        // Not after a stop, which left documents unread, nor while the project is read otherwise
+        // than it is set: a place once given is kept for good, and that reading is put back. A
+        // digest waits, as a folder's summary does, while the month's budget holds a document back
+        // or once it is reached.
+        let chapters = if stopped || read_otherwise {
             None
         } else {
-            let call = async |system: &str, user: &str, schema: &Value| {
-                call_on(0, system, user, schema).await
-            };
-            let may_ask = || -> Result<bool> {
-                Ok(!read_otherwise && !stop() && !is_lost(0) && !held_back && !past_budget()?)
-            };
+            let call =
+                async |system: &str, user: &str, schema: &Value, fits: cc_models::Fits<'_>| {
+                    call_fitting(0, system, user, schema, fits).await
+                };
+            let may_ask =
+                || -> Result<bool> { Ok(!stop() && !is_lost(0) && !held_back && !past_budget()?) };
             Some(
                 crate::chapters::chapters_after_map(
                     &store,

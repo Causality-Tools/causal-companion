@@ -271,10 +271,41 @@ async fn a_digest_waits_once_a_map_started_on_its_own_has_reached_the_months_bud
     assert_eq!(digest_page(&app, &entry).stale, None);
 }
 
-/// A project read otherwise than it is set, as an eval's arm reads it, is put back afterwards: its
-/// chapters follow the reading, but no digest is written from it.
+/// Every place given in the project's chapters, as (member, chapter, number, gone), and how many
+/// chapters there are.
+fn places(app: &App, entry: &ProjectEntry) -> (Vec<(String, i64, i64, bool)>, i64) {
+    let store = app.open_project(&entry.id).expect("open");
+    let members = store
+        .db()
+        .rows(
+            "SELECT member, chapter, ord, gone FROM chapter_member ORDER BY chapter, ord",
+            &[],
+        )
+        .expect("members")
+        .iter()
+        .map(|r| {
+            (
+                r.text(0).expect("member").to_string(),
+                r.int(1).expect("chapter"),
+                r.int(2).expect("ord"),
+                r.bool(3).expect("gone"),
+            )
+        })
+        .collect();
+    let chapters = store
+        .db()
+        .rows("SELECT count(*) FROM chapter", &[])
+        .expect("chapters")[0]
+        .int(0)
+        .expect("count");
+    (members, chapters)
+}
+
+/// A project read otherwise than it is set, as an eval's arm reads it, is put back afterwards: the
+/// reading places nothing in the chapters, no digest is written from it, and nothing of it is left
+/// once the project is read as set again.
 #[tokio::test(flavor = "current_thread")]
-async fn a_reading_that_is_put_back_afterwards_writes_no_digest() {
+async fn a_reading_that_is_put_back_afterwards_leaves_the_chapters_as_they_were() {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
     let t = TempDir::new("app-chapters-otherwise").expect("temp");
     let (app, entry, _folder) = memo_project(&t, &stub).await;
@@ -295,6 +326,9 @@ async fn a_reading_that_is_put_back_afterwards_writes_no_digest() {
         1
     );
 
+    let before = places(&app, &entry);
+    assert_eq!((before.0.len(), before.1), (2, 1));
+
     // Read in two passes this once, the second finding another link between the same two.
     stub.script_chat(ChatScript::answer(
         r#"{"entities":[{"type":"PERSON","name":"Ada Byron","quote":"Ada Byron"},{"type":"EVENT","name":"the delay","quote":"decided to delay the launch"}]}"#,
@@ -310,13 +344,16 @@ async fn a_reading_that_is_put_back_afterwards_writes_no_digest() {
     else {
         panic!("a chat model routes to the extractor");
     };
-    let chapters = otherwise.chapters.expect("chapters");
     assert_eq!(
-        (chapters.placed, chapters.written, chapters.waiting),
-        (1, 0, 1),
-        "{chapters:?}"
+        otherwise.report.edges_added, 1,
+        "the reading found its link"
     );
+    // The chapters are left alone: the link only this reading holds is given no place, so no number
+    // is spent on it and no chapter is opened for it.
+    assert_eq!(otherwise.chapters, None);
+    assert_eq!(places(&app, &entry), before);
     assert_eq!(digests_asked(&stub).len(), 1, "no digest is asked for");
+    // The digest is judged against the map as it now is, so it is served stale meanwhile.
     assert_eq!(digest_page(&app, &entry).stale.as_deref(), Some(STALE));
 
     // Read as it is set again, from the saved replies: the link placed first is back under its
@@ -332,4 +369,103 @@ async fn a_reading_that_is_put_back_afterwards_writes_no_digest() {
     );
     assert_eq!(digests_asked(&stub).len(), 1);
     assert_eq!(digest_page(&app, &entry).stale, None);
+    // Nothing of the other reading is left: no place marked gone, no number spent, no chapter more.
+    assert_eq!(places(&app, &entry), before);
+}
+
+/// A reply can fit the schema, which counts characters, and still hold no digest: spaces alone, or
+/// only handles the chapter does not hold, which are taken out. It is held to the same rule as a
+/// reply too short: asked once more, counted as not written, and never kept among the saved replies,
+/// so the map still reaches its end and the next one asks afresh.
+#[tokio::test(flavor = "current_thread")]
+async fn a_reply_that_fits_the_schema_and_holds_no_digest_is_counted_and_asked_afresh_next_time() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("app-chapters-no-digest").expect("temp");
+    let (app, entry, _folder) = memo_project(&t, &stub).await;
+    let strays = r#"{"summary":"[c9.1] [c9.2] [c9.3] [c9.4]"}"#;
+    let spaces = r#"{"summary":"                              "}"#;
+    for answer in [MEMO, SUMMARY, WHOLE, strays, spaces] {
+        stub.script_chat(ChatScript::answer(answer));
+    }
+    let ran = extracted(&app, &entry).await;
+    let chapters = ran.chapters.expect("chapters");
+    assert_eq!(
+        (chapters.chapters, chapters.placed, chapters.written),
+        (1, 2, 0)
+    );
+    assert_eq!(
+        chapters.words(),
+        "Chapters: 1, 2 links and events newly placed. Digests: 0 written, 0 unchanged, 1 not \
+         written. Chapter 1's digest was not written: The model qwen3.8:27b twice gave an answer \
+         that does not fit what was asked (`summary` should say in plain sentences what the chapter \
+         holds, naming only handles the chapter gives). It is tried again next time."
+    );
+    // The second ask told the model what was wrong with the first.
+    let asked = digests_asked(&stub);
+    assert_eq!(asked.len(), 2);
+    assert!(
+        asked[1].contains("naming only handles the chapter gives"),
+        "{}",
+        asked[1]
+    );
+    // The map reached its end: the index is written and lists the chapter, which has no digest yet.
+    let store = app.open_project(&entry.id).expect("open");
+    let codex = cc_codex::Codex::new(&store).expect("codex");
+    let index = codex.page("index.md").expect("read").expect("index");
+    assert!(
+        index.body_md.contains("### Chapters\n\n- `c1` the delay: "),
+        "{}",
+        index.body_md
+    );
+    assert!(codex.page("chapters/c1.md").expect("read").is_none());
+    drop(store);
+
+    // Neither reply was kept: the next map asks the model again, and writes what it gives.
+    stub.script_chat(ChatScript::answer(
+        r#"{"summary":"Ada Byron decided the delay [c1.2]."}"#,
+    ));
+    let next = extracted(&app, &entry).await;
+    assert_eq!(
+        next.chapters.expect("chapters"),
+        ChapterReport {
+            chapters: 1,
+            written: 1,
+            ..ChapterReport::default()
+        }
+    );
+    assert_eq!(digests_asked(&stub).len(), 3, "asked afresh, not replayed");
+    assert_eq!(digest_page(&app, &entry).stale, None);
+}
+
+/// Sentences that leave nothing to write, should a call ever hand them on, are a digest not written:
+/// the chapter stays owed and the others are still written.
+#[tokio::test(flavor = "current_thread")]
+async fn sentences_that_leave_nothing_to_write_are_counted_not_fatal() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("app-chapters-nothing").expect("temp");
+    let (app, entry, _folder) = memo_project(&t, &stub).await;
+    let store = app.open_project(&entry.id).expect("open");
+    Graph::new(&store)
+        .expect("graph")
+        .add_node(cc_graph::NewNode::new("EVENT", "The delay").occurred_at("2026-03-01"))
+        .expect("event");
+    let codex = cc_codex::Codex::new(&store).expect("codex");
+    // A call that does not hold its reply to the further check.
+    let call = async |_: &str, _: &str, _: &serde_json::Value, _: cc_models::Fits<'_>| {
+        Ok::<_, cc_catalogue::Entry>(r#"{"summary":"[c9.1] [c9.2] [c9.3] [c9.4]"}"#.to_string())
+    };
+    let report =
+        crate::chapters::chapters_after_map(&store, &codex, "map-1", "a-model", call, &|| Ok(true))
+            .await
+            .expect("not fatal");
+    assert_eq!(
+        report,
+        ChapterReport {
+            chapters: 1,
+            placed: 1,
+            failed: vec![(1, "The model's reply held no digest.".to_string())],
+            ..ChapterReport::default()
+        }
+    );
+    assert!(codex.page("chapters/c1.md").expect("read").is_none());
 }

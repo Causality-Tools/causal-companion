@@ -1,7 +1,8 @@
 //! Chapters and their digests at a map's end (S052): the map's links and events are brought into
 //! their chapters, and each chapter whose text changed has its digest written again by the map's
 //! chat model. A chapter whose text is as it was makes no call. A digest a stop, a lost host or the
-//! month's budget kept from its call stays owed, and is served stale, until a later map writes it.
+//! month's budget kept from its call stays owed, and is served stale, until a later map writes it; so
+//! does one whose reply held no digest, which is never kept among the saved replies.
 
 use cc_catalogue::Entry;
 use cc_codex::Codex;
@@ -20,6 +21,8 @@ The chapter is given as JSON lines, one event or one link each, every line under
 In two to four plain sentences say what the chapter covers and when, who and what is at its centre, and how its steps connect. Name a link or an event by its handle in square brackets, such as [c3.12], where that helps a reader find it; use only handles the chapter gives.
 
 Say only what the chapter's lines say. A digest is a map, never evidence: add no fact, no judgement and no conclusion of your own.";
+
+const NO_DIGEST: &str = "The model's reply held no digest.";
 
 /// What a map did to the project's chapters and their digests.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -99,20 +102,27 @@ fn digest_schema() -> Value {
     serde_json::json!({
         "type": "object",
         "required": ["summary"],
-        "properties": {"summary": {"type": "string", "minLength": 20}}
+        "properties": {"summary": {"type": "string", "minLength": cc_codex::DIGEST_MIN_CHARS}}
     })
 }
 
+/// What a reply that fits the schema is told when it still holds no digest: the schema counts
+/// characters, so spaces alone fit it, and so do handles the chapter does not hold, which are taken
+/// out. Such a reply is held to the same rule as one too short: asked once more, never kept.
+const SAYS_TOO_LITTLE: &str = "`summary` should say in plain sentences what the chapter holds, \
+     naming only handles the chapter gives";
+
 /// Brings the chapters up to the map and writes each digest that is owed, lowest chapter first.
-/// `call` asks the map's chat model (instructions, the chapter, the reply's schema) and gives its
-/// reply; `may_ask` is asked before each call, and once it says no the digests left wait. A digest
-/// whose call or reply fails is counted, not fatal: the chapter stays owed.
+/// `call` asks the map's chat model (instructions, the chapter, the reply's schema, and what else a
+/// reply that fits it must pass) and gives its reply; `may_ask` is asked before each call, and once
+/// it says no the digests left wait. A digest whose call or reply fails is counted, not fatal: the
+/// chapter stays owed.
 pub(crate) async fn chapters_after_map(
     store: &ProjectStore,
     codex: &Codex<'_>,
     run: &str,
     model: &str,
-    call: impl AsyncFn(&str, &str, &Value) -> std::result::Result<String, Entry>,
+    call: impl AsyncFn(&str, &str, &Value, cc_models::Fits<'_>) -> std::result::Result<String, Entry>,
     may_ask: &dyn Fn() -> Result<bool>,
 ) -> Result<ChapterReport> {
     let graph = Graph::new(store).map_err(graph_error)?;
@@ -137,12 +147,17 @@ pub(crate) async fn chapters_after_map(
             "CHAPTER {n}: {} (JSON lines, one event or one link each):\n{}\nWrite this chapter's digest.",
             chapter.summary.title, chapter.body
         );
-        let sentences = match call(DIGEST_INSTRUCTIONS, &user, &schema).await {
+        let says_enough = |v: &Value| -> Vec<String> {
+            match v["summary"].as_str() {
+                Some(s) if cc_codex::digest_says_enough(s, chapter) => Vec::new(),
+                _ => vec![SAYS_TOO_LITTLE.to_string()],
+            }
+        };
+        let sentences = match call(DIGEST_INSTRUCTIONS, &user, &schema, &says_enough).await {
             Ok(reply) => serde_json::from_str::<Value>(&reply)
                 .ok()
                 .and_then(|v| v["summary"].as_str().map(str::to_string))
-                .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| "The model's reply held no digest.".to_string()),
+                .ok_or_else(|| NO_DIGEST.to_string()),
             // A call a stop or a lost host kept from being made is not a failure: it waits.
             Err(e) if e.problem == crate::work::STOPPED => {
                 report.waiting = due.len() - i;
@@ -150,14 +165,17 @@ pub(crate) async fn chapters_after_map(
             }
             Err(e) => Err(e.message),
         };
-        match sentences {
-            Ok(s) => {
-                let written = codex
-                    .write_digest(run, chapter, &s, model)
-                    .map_err(codex_error)?;
+        match sentences.map(|s| codex.write_digest(run, chapter, &s, model)) {
+            Ok(Ok(written)) => {
                 report.written += 1;
                 report.handles_dropped += written.handles_dropped;
             }
+            // Sentences that leave nothing to write are a reply that failed, as any other: the
+            // chapter stays owed and the map goes on to its index.
+            Ok(Err(cc_codex::CodexError::EmptyField(_))) => {
+                report.failed.push((n, NO_DIGEST.to_string()));
+            }
+            Ok(Err(e)) => return Err(codex_error(e)),
             Err(why) => report.failed.push((n, why)),
         }
     }

@@ -507,7 +507,18 @@ impl OllamaClient {
         req: &ChatRequest,
         schema: &Value,
     ) -> Result<StructuredReply, ModelsError> {
-        structured(req, schema, async |r: &ChatRequest| {
+        self.chat_json_fitting(req, schema, &fits_as_is).await
+    }
+
+    /// [`OllamaClient::chat_json`] with a further check on an answer that fits the schema: what
+    /// `fits` finds wrong is told to the model on its one retry, as the validator's words are.
+    pub async fn chat_json_fitting(
+        &self,
+        req: &ChatRequest,
+        schema: &Value,
+        fits: Fits<'_>,
+    ) -> Result<StructuredReply, ModelsError> {
+        structured(req, schema, fits, async |r: &ChatRequest| {
             self.chat_reply(r).await
         })
         .await
@@ -767,12 +778,22 @@ fn memory_sizes(said: &str) -> Option<(String, String)> {
     Some((needs, free))
 }
 
+/// A further check on a structured answer that fits its schema, for what a schema cannot say: what
+/// is wrong with the answer, in plain words ready to send to the model; empty when it will do.
+pub type Fits<'a> = &'a (dyn Fn(&Value) -> Vec<String> + Sync);
+
+/// The check that finds nothing wrong: the schema alone decides.
+pub(crate) fn fits_as_is(_: &Value) -> Vec<String> {
+    Vec::new()
+}
+
 /// A chat whose answer must fit `schema`, whichever server answers: the schema goes with the request,
-/// an answer that is not JSON or does not fit is asked again once with the validator's words, and a
-/// second miss fails.
+/// an answer that is not JSON, does not fit or does not pass `fits` is asked again once with the
+/// validator's words, and a second miss fails.
 pub(crate) async fn structured(
     req: &ChatRequest,
     schema: &Value,
+    fits: Fits<'_>,
     chat: impl AsyncFn(&ChatRequest) -> Result<ChatReply, ModelsError>,
 ) -> Result<StructuredReply, ModelsError> {
     let mut req = ChatRequest {
@@ -784,7 +805,10 @@ pub(crate) async fn structured(
         let reply = chat(&req).await?;
         let problems = match serde_json::from_str::<Value>(reply.text.trim()) {
             Ok(value) => {
-                let p = schema::check(&value, schema);
+                let mut p = schema::check(&value, schema);
+                if p.is_empty() {
+                    p = fits(&value);
+                }
                 if p.is_empty() {
                     return Ok(StructuredReply {
                         value,

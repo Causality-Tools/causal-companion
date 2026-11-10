@@ -238,17 +238,32 @@ impl ModelClient {
         req: &ChatRequest,
         schema: &Value,
     ) -> Result<StructuredReply, ModelsError> {
+        self.chat_json_fitting(req, schema, &crate::fits_as_is)
+            .await
+    }
+
+    /// [`ModelClient::chat_json`] with a further check on an answer that fits the schema, for what a
+    /// schema cannot say: what `fits` finds wrong is told to the model on its one retry. An answer
+    /// it never passes is not kept, and a kept one it does not pass is not replayed: the call is
+    /// asked again.
+    pub async fn chat_json_fitting(
+        &self,
+        req: &ChatRequest,
+        schema: &Value,
+        fits: crate::Fits<'_>,
+    ) -> Result<StructuredReply, ModelsError> {
         let sent = ChatRequest {
             format: Some(schema.clone()),
             ..req.clone()
         };
         let Some((cache, key)) = self.cached("structured", &self.sent_body(&sent), &req.model)
         else {
-            return self.chat_json_uncached(req, schema).await;
+            return self.chat_json_uncached(req, schema, fits).await;
         };
         let (project, role) = (self.project(), self.caching().role.as_str());
         let private = self.caching().private;
         if let Some(v) = cache.get(project, private, role, &key)
+            && fits(&v["value"]).is_empty()
             && let Ok(mut reply) = serde_json::from_value::<ChatReply>(v["reply"].clone())
         {
             reply.usage.cached = true;
@@ -261,7 +276,7 @@ impl ModelClient {
             });
         }
         cache.asked();
-        let answer = self.chat_json_uncached(req, schema).await?;
+        let answer = self.chat_json_uncached(req, schema, fits).await?;
         if let Ok(reply) = serde_json::to_value(&answer.reply) {
             let kept = json!({"value": answer.value, "reply": reply, "retried": answer.retried});
             cache.put(project, private, role, &key, &kept);
@@ -273,10 +288,11 @@ impl ModelClient {
         &self,
         req: &ChatRequest,
         schema: &Value,
+        fits: crate::Fits<'_>,
     ) -> Result<StructuredReply, ModelsError> {
         match self {
-            ModelClient::Ollama(c) => c.chat_json(req, schema).await,
-            ModelClient::OpenAi(c) => c.chat_json(req, schema).await,
+            ModelClient::Ollama(c) => c.chat_json_fitting(req, schema, fits).await,
+            ModelClient::OpenAi(c) => c.chat_json_fitting(req, schema, fits).await,
         }
         .map_err(|e| self.naming_role(e))
     }

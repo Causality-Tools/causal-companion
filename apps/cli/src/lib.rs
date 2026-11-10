@@ -1672,6 +1672,10 @@ enum Line {
     Summaries {
         words: String,
     },
+    /// The project's chapters and their digests after a map (S052).
+    Chapters {
+        words: String,
+    },
     Gate {
         words: String,
     },
@@ -2927,6 +2931,7 @@ impl Line {
                 None => format!("{turn}. {question}"),
             },
             Line::Summaries { words }
+            | Line::Chapters { words }
             | Line::Gate { words }
             | Line::PersonWide { words }
             | Line::PersonWideDecided { words, .. }
@@ -5115,7 +5120,7 @@ fn perform(
                     });
                     // The project's chapters and their digests (S052).
                     if let Some(chapters) = &chapters {
-                        say(Line::Summaries {
+                        say(Line::Chapters {
                             words: chapters.words(),
                         });
                     }

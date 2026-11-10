@@ -237,6 +237,259 @@ fn the_first_partition_follows_threads_then_time() {
     assert!(at(r#""event":"The flood""#) < at("water in the yard"));
 }
 
+/// Three threads of two events each, one causing the other, in January, March and August: each too
+/// long to share a chapter of 1,200 characters with another, so each has its own. Gives each thread's
+/// first event.
+fn three_chapters(g: &Graph<'_>) -> Vec<NodeId> {
+    let reason = "because ".repeat(40);
+    let firsts: Vec<NodeId> = [("Winter", "01"), ("Spring", "03"), ("Summer", "08")]
+        .into_iter()
+        .map(|(name, month)| {
+            let first = event(g, &format!("{name} order"), &format!("2026-{month}-05"));
+            let then = event(g, &format!("{name} delivery"), &format!("2026-{month}-20"));
+            link(
+                g,
+                &first,
+                "CAUSED",
+                &then,
+                &reason,
+                ev("d1", 0, "so it went"),
+            );
+            first
+        })
+        .collect();
+    let sync = g.sync_chapters_within(false, 1_200).expect("sync");
+    assert_eq!((sync.chapters, sync.placed), (3, 9), "{sync:?}");
+    firsts
+}
+
+#[test]
+fn among_several_chapters_a_new_member_joins_the_one_it_touches() {
+    let (_t, store) = project("chapters-several");
+    let g = Graph::new(&store).expect("graph");
+    let firsts = three_chapters(&g);
+    let chapters: Vec<i64> = ["winter", "spring", "summer"]
+        .iter()
+        .map(|name| {
+            let c = chapter_of(&store, &format!("v:EVENT:{name} order"));
+            // Each thread is whole in its chapter.
+            assert_eq!(chapter_of(&store, &format!("v:EVENT:{name} delivery")), c);
+            assert_eq!(
+                chapter_of(
+                    &store,
+                    &format!("e:EVENT:{name} order|CAUSED|EVENT:{name} delivery")
+                ),
+                c
+            );
+            c
+        })
+        .collect();
+    assert_eq!(chapters, vec![1, 2, 3], "three chapters, none continued");
+    let before = handles(&g);
+
+    // A link at the middle thread's event joins the middle chapter: neither the lowest nor the last.
+    let grace = g
+        .add_node(NewNode::new("PERSON", "Grace Hopper"))
+        .expect("grace");
+    link(
+        &g,
+        &grace,
+        "PARTICIPATED_IN",
+        &firsts[1],
+        "she placed it",
+        ev("d2", 0, "Grace placed the order"),
+    );
+    // An event the first thread led to, with its link, joins the first chapter, not the last.
+    let refund = event(&g, "Winter refund", "2026-09-01");
+    link(
+        &g,
+        &firsts[0],
+        "CAUSED",
+        &refund,
+        "it came late",
+        ev("d2", 30, "refunded in September"),
+    );
+    let grown = g.sync_chapters_within(false, 1_200).expect("grown");
+    assert_eq!((grown.placed, grown.chapters), (3, 3), "{grown:?}");
+    assert_eq!(
+        chapter_of(
+            &store,
+            "e:PERSON:grace hopper|PARTICIPATED_IN|EVENT:spring order"
+        ),
+        2
+    );
+    assert_eq!(chapter_of(&store, "v:EVENT:winter refund"), 1);
+    assert_eq!(
+        chapter_of(&store, "e:EVENT:winter order|CAUSED|EVENT:winter refund"),
+        1
+    );
+    assert_eq!(grown.rendered, vec![1, 2], "the last chapter is as it was");
+
+    // A link between two things that are not events joins the chapter where one of them lives:
+    // Grace's, the middle one.
+    let firm = g
+        .add_node(NewNode::new("ORGANISATION", "Hopper and Co"))
+        .expect("firm");
+    link(
+        &g,
+        &grace,
+        "PART_OF",
+        &firm,
+        "she founded it",
+        ev("d2", 60, "her own firm"),
+    );
+    let more = g.sync_chapters_within(false, 1_200).expect("more");
+    assert_eq!((more.placed, more.chapters), (1, 3), "{more:?}");
+    assert_eq!(
+        chapter_of(
+            &store,
+            "e:PERSON:grace hopper|PART_OF|ORGANISATION:hopper and co"
+        ),
+        2
+    );
+    let after = handles(&g);
+    for (member, handle) in &before {
+        assert_eq!(after.get(member), Some(handle), "{member} kept its handle");
+    }
+}
+
+#[test]
+fn what_touches_nothing_placed_shares_the_last_chapter_while_it_has_room() {
+    let (_t, store) = project("chapters-new-ground");
+    let g = Graph::new(&store).expect("graph");
+    three_chapters(&g);
+    let before = handles(&g);
+
+    // A later map adds an event that touches nothing placed: it goes on in the last chapter, which
+    // has room, so mapping a file at a time does not leave a chapter for each map.
+    event(&g, "The audit", "2026-02-11");
+    let one = g.sync_chapters_within(false, 1_200).expect("one");
+    assert_eq!((one.placed, one.chapters), (1, 3), "{one:?}");
+    assert_eq!(chapter_of(&store, "v:EVENT:the audit"), 3);
+    assert_eq!(one.rendered, vec![3]);
+
+    // A thread too long for the room left there opens a new chapter of its own, which continues
+    // nothing; the next small one shares that.
+    let reason = "because ".repeat(40);
+    let strike = event(&g, "The strike", "2026-10-01");
+    let closure = event(&g, "The closure", "2026-10-09");
+    link(
+        &g,
+        &strike,
+        "CAUSED",
+        &closure,
+        &reason,
+        ev("d3", 0, "the gates shut"),
+    );
+    let two = g.sync_chapters_within(false, 1_200).expect("two");
+    assert_eq!((two.placed, two.chapters), (3, 4), "{two:?}");
+    assert_eq!(chapter_of(&store, "v:EVENT:the strike"), 4);
+    assert_eq!(chapter_of(&store, "v:EVENT:the closure"), 4);
+    let last = g.chapter_texts(&[4]).expect("texts").remove(0);
+    assert_eq!(
+        (last.summary.continues, last.summary.title.as_str()),
+        (None, "The strike")
+    );
+    event(&g, "The inquiry", "2026-11-02");
+    let three = g.sync_chapters_within(false, 1_200).expect("three");
+    assert_eq!((three.placed, three.chapters), (1, 4), "{three:?}");
+    assert_eq!(chapter_of(&store, "v:EVENT:the inquiry"), 4);
+
+    let after = handles(&g);
+    for (member, handle) in &before {
+        assert_eq!(after.get(member), Some(handle), "{member} kept its handle");
+    }
+}
+
+#[test]
+fn threads_that_cross_in_time_are_kept_whole_not_cut_by_date() {
+    // Two threads whose steps alternate in time: the order came in January and led to the delivery
+    // in March; the flood came in February and led to the closure in April.
+    let build = |g: &Graph<'_>| {
+        let reason = "because ".repeat(40);
+        let order = event(g, "The order", "2026-01-10");
+        let flood = event(g, "The flood", "2026-02-10");
+        let delivery = event(g, "The delivery", "2026-03-10");
+        let closure = event(g, "The closure", "2026-04-10");
+        link(
+            g,
+            &order,
+            "CAUSED",
+            &delivery,
+            &reason,
+            ev("d1", 0, "as ordered"),
+        );
+        link(
+            g,
+            &flood,
+            "CONTRIBUTED_TO",
+            &closure,
+            &reason,
+            ev("d2", 0, "yard under water"),
+        );
+    };
+    let order_thread = [
+        "v:EVENT:the order",
+        "e:EVENT:the order|CAUSED|EVENT:the delivery",
+        "v:EVENT:the delivery",
+    ];
+    let flood_thread = [
+        "v:EVENT:the flood",
+        "e:EVENT:the flood|CONTRIBUTED_TO|EVENT:the closure",
+        "v:EVENT:the closure",
+    ];
+
+    // In chapters that hold one thread and not two, each thread has its own, the earlier first. Cut
+    // by date alone, the first chapter would hold the order and the flood.
+    let (_t, store) = project("chapters-crossing");
+    let g = Graph::new(&store).expect("graph");
+    build(&g);
+    let sync = g.sync_chapters_within(false, 1_200).expect("sync");
+    assert_eq!((sync.chapters, sync.placed), (2, 6), "{sync:?}");
+    for m in order_thread {
+        assert_eq!(chapter_of(&store, m), 1, "{m}");
+    }
+    for m in flood_thread {
+        assert_eq!(chapter_of(&store, m), 2, "{m}");
+    }
+    let texts = g.chapter_texts(&[]).expect("texts");
+    assert_eq!(
+        (texts[0].summary.title.as_str(), texts[0].summary.continues),
+        ("The order", None)
+    );
+    assert_eq!(
+        (texts[1].summary.title.as_str(), texts[1].summary.continues),
+        ("The flood", None)
+    );
+    assert_eq!(
+        (
+            texts[0].summary.from.as_deref(),
+            texts[0].summary.to.as_deref()
+        ),
+        (Some("2026-01-10"), Some("2026-03-10"))
+    );
+
+    // In one chapter with room for both, the numbers tell the order they were placed in: the whole
+    // of the earlier thread, then the whole of the later, each in its own time order. The text is
+    // still read in date order.
+    let (_t, store) = project("chapters-crossing-one");
+    let g = Graph::new(&store).expect("graph");
+    build(&g);
+    assert_eq!(g.sync_chapters().expect("sync").chapters, 1);
+    let placed = handles(&g);
+    let numbered: Vec<&str> = order_thread
+        .iter()
+        .chain(&flood_thread)
+        .map(|m| placed.get(*m).expect("placed").as_str())
+        .collect();
+    assert_eq!(numbered, ["c1.1", "c1.2", "c1.3", "c1.4", "c1.5", "c1.6"]);
+    let body = &g.chapter_texts(&[]).expect("texts")[0].body;
+    let at = |needle: &str| body.find(needle).unwrap_or_else(|| panic!("{needle}"));
+    assert!(at(r#""event":"The order""#) < at(r#""event":"The flood""#));
+    assert!(at(r#""event":"The flood""#) < at(r#""event":"The delivery""#));
+    assert!(at(r#""event":"The delivery""#) < at(r#""event":"The closure""#));
+}
+
 #[test]
 fn a_full_chapter_is_continued_never_split_and_no_handle_changes() {
     let (_t, store) = project("chapters-full");

@@ -235,6 +235,78 @@ async fn a_structured_call_is_kept_once_its_answer_fits() {
 }
 
 #[tokio::test]
+async fn an_answer_that_fits_the_schema_and_not_the_further_check_is_asked_again_and_never_kept() {
+    let s = setup().await;
+    let schema = json!({"type": "object", "required": ["who"],
+        "properties": {"who": {"type": "string", "minLength": 5}}});
+    // What a schema cannot say: the name must hold more than spaces.
+    let named = |v: &serde_json::Value| -> Vec<String> {
+        match v["who"].as_str() {
+            Some(w) if !w.trim().is_empty() => Vec::new(),
+            _ => vec!["`who` should name someone".to_string()],
+        }
+    };
+    // Twice an answer of spaces, which fits the schema: the call fails with the check's words, the
+    // model was told them on its retry, and nothing is kept.
+    let blank = r#"{"who": "      "}"#;
+    s.stub.script_chat(ChatScript::answer(blank));
+    s.stub.script_chat(ChatScript::answer(blank));
+    let before = chats(&s.stub);
+    let err = s
+        .client
+        .chat_json_fitting(&request("Who?"), &schema, &named)
+        .await
+        .unwrap_err();
+    assert!(
+        err.entry().message.contains("(`who` should name someone)"),
+        "{}",
+        err.entry().message
+    );
+    assert_eq!(chats(&s.stub), before + 2);
+    let retry = s.stub.requests().pop().unwrap();
+    assert!(
+        String::from_utf8_lossy(&retry.body).contains("`who` should name someone"),
+        "the retry is told what was wrong"
+    );
+    assert_eq!(shared(&s.person), 0, "nothing kept");
+
+    // So the next time it is asked again, and an answer that passes is kept and replayed.
+    s.stub
+        .script_chat(ChatScript::answer(r#"{"who": "the supplier"}"#));
+    s.client
+        .chat_json_fitting(&request("Who?"), &schema, &named)
+        .await
+        .unwrap();
+    assert_eq!(shared(&s.person), 1);
+    let n = chats(&s.stub);
+    let again = s
+        .client
+        .chat_json_fitting(&request("Who?"), &schema, &named)
+        .await
+        .unwrap();
+    assert_eq!(chats(&s.stub), n, "no call");
+    assert!(again.reply.usage.cached);
+
+    // A kept answer the check does not pass is not replayed: the call is asked again.
+    let stricter = |v: &serde_json::Value| -> Vec<String> {
+        match v["who"].as_str() {
+            Some(w) if w.contains("Ltd") => Vec::new(),
+            _ => vec!["`who` should give the company's full name".to_string()],
+        }
+    };
+    s.stub
+        .script_chat(ChatScript::answer(r#"{"who": "Supplier Ltd"}"#));
+    let asked = s
+        .client
+        .chat_json_fitting(&request("Who?"), &schema, &stricter)
+        .await
+        .unwrap();
+    assert_eq!(chats(&s.stub), n + 1);
+    assert_eq!(asked.value, json!({"who": "Supplier Ltd"}));
+    assert!(!asked.reply.usage.cached);
+}
+
+#[tokio::test]
 async fn a_shared_project_s_calls_are_shared_and_a_private_one_s_kept_in_its_file() {
     let s = setup().await;
     let open = s.person.create_project("Open").unwrap();

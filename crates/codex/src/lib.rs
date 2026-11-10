@@ -16,7 +16,7 @@ mod inquiry;
 mod writer;
 
 pub use blocks::{Block, blocks};
-pub use digest::{DigestWritten, digest_path};
+pub use digest::{DIGEST_MIN_CHARS, DigestWritten, digest_path, digest_says_enough};
 pub use gather::{gather_case_facts, gather_source, gather_sources};
 pub use harness::{DroppedClaim, HARNESS_PATH, HarnessRows, ReadBehind, ToolReads, harness_body};
 pub use inquiry::{Inquiry, NotDone, Taken, inquiry_body, inquiry_path, series_of};

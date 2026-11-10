@@ -299,6 +299,22 @@ fn a_digest_goes_with_its_chapter_and_blank_sentences_are_refused() {
         Err(CodexError::EmptyField("digest"))
     ));
     assert!(codex.page("chapters/c1.md").expect("page").is_none());
+    // Handles the chapter does not hold, however many, leave nothing either: such a reply does not
+    // say enough to be a digest, nor does a run of spaces, and neither is written.
+    let strays = "[c9.1] [c9.2] [c9.3] [c9.4]";
+    assert!(strays.chars().count() >= crate::DIGEST_MIN_CHARS);
+    assert!(!crate::digest_says_enough(strays, &due[0]));
+    assert!(!crate::digest_says_enough(&" ".repeat(40), &due[0]));
+    assert!(!crate::digest_says_enough(
+        "Too short [c9.1] [c9.2].",
+        &due[0]
+    ));
+    assert!(crate::digest_says_enough(SENTENCES, &due[0]));
+    assert!(matches!(
+        codex.write_digest("map-1", &due[0], strays, "a-model"),
+        Err(CodexError::EmptyField("digest"))
+    ));
+    assert!(codex.page("chapters/c1.md").expect("page").is_none());
     // Sentences that run on are cut at a sentence's end.
     let long = "It holds one thread. ".repeat(100);
     codex

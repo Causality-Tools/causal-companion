@@ -12,6 +12,9 @@ use crate::{Basis, Codex, Page, Result, Writer};
 /// The most characters a digest's sentences run to.
 const DIGEST_CHARS: usize = 1_200;
 
+/// The fewest characters that say what a chapter holds (`assumption`).
+pub const DIGEST_MIN_CHARS: usize = 20;
+
 /// A chapter digest's path.
 pub fn digest_path(chapter: i64) -> String {
     format!("chapters/c{chapter}.md")
@@ -92,6 +95,13 @@ fn kept_sentences(words: &str, chapter: &ChapterText) -> (String, usize) {
     let cut: String = out.chars().take(DIGEST_CHARS).collect();
     let end = cut.rfind(". ").map_or(cut.len(), |i| i + 1);
     (cut[..end].trim().to_string(), dropped)
+}
+
+/// Whether the sentences a model gave for a chapter say enough to be its digest, as a page would
+/// keep them: at least [`DIGEST_MIN_CHARS`] once runs of spaces are one and the handles the chapter
+/// does not hold are out. Spaces alone, or such handles alone, however long, say nothing.
+pub fn digest_says_enough(sentences: &str, chapter: &ChapterText) -> bool {
+    kept_sentences(sentences, chapter).0.chars().count() >= DIGEST_MIN_CHARS
 }
 
 /// Whether `s` reads as a handle: `c`, a chapter's number, a dot and a member's number.

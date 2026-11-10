@@ -772,6 +772,20 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
         "Same events not joined: no System One model."
     );
     assert_eq!(ex["parts_done"], 0);
+    // The chapters' line has a kind of its own, apart from the summaries'.
+    let chapters = lines
+        .iter()
+        .find(|l| l["kind"] == "chapters")
+        .expect("chapters");
+    assert_eq!(
+        chapters["words"],
+        "Chapters: 1, 0 links and events newly placed. Digests: 0 written, 1 unchanged."
+    );
+    assert_eq!(
+        lines.iter().filter(|l| l["kind"] == "summaries").count(),
+        2,
+        "the documents' and the folders'"
+    );
 
     // Ask: a plan, two tool rounds, an answer with one claim backed by a link it was shown and one
     // citing a quote it never saw; the repair round keeps it, so it is left out as a caveat.

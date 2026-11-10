@@ -5,7 +5,7 @@
 //! - **The partition is kept rows.** The first partition groups members into threads (events joined by
 //!   [`THREAD_LINKS`], each link with its event), then packs the threads in time order, a chapter at
 //!   most [`CHAPTER_MAX_CHARS`]. After that a new member joins the chapter of what it touches, and what
-//!   touches nothing placed is packed into new chapters the same way. A placed member never moves: a
+//!   touches nothing placed is packed the same way, from the last chapter on. A placed member never moves: a
 //!   full chapter is continued in a new one, never split, so a handle (`c3.12`) names one member for
 //!   good. Partitioning from scratch is its own act ([`Graph::rechapter`]) and starts a new version.
 //! - **The text is derived**: one JSON line per member under its handle, each link with its reason and
@@ -129,6 +129,9 @@ struct View {
     edges_at: HashMap<String, Vec<usize>>,
 }
 
+/// A link's member key. `|` parts it safely: a thing's id is its type, a colon and its name as
+/// compared (letters, digits and single spaces), and a type, of a thing or a link, is a base word or
+/// `module.TYPE`, so none of the three holds a `|`.
 fn edge_member(e: &Edge) -> String {
     format!("e:{}|{}|{}", e.from, e.kind, e.to)
 }
@@ -468,9 +471,11 @@ fn place(
         }
         pending = left;
     }
-    // The rest is new ground: threads, packed in time order into new chapters. A small thread shares
-    // the chapter the one before it opened; a big one runs on into continuations.
-    let mut packing: Option<i64> = None;
+    // The rest is new ground: threads, packed in time order. A small thread shares the chapter the
+    // one before it ended in, which for the first of them is the project's last chapter, so a
+    // project mapped a file at a time is not left a chapter for each map; a thread that does not
+    // fit there opens a new chapter, and a big one runs on into continuations.
+    let mut packing: Option<i64> = p.chapters.keys().next_back().copied();
     for topic in topics_of(&pending, view) {
         let total: usize = topic.members.iter().map(|m| size(&m.key)).sum();
         let mut chapter = match packing {
