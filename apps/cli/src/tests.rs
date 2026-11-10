@@ -2394,7 +2394,7 @@ fn paired_runs_refuse_an_arm_b_that_changes_nothing_or_names_no_lever() {
         ),
         (
             "targeted-reading=on",
-            "targeted-reading cannot be switched yet: targeted reading is not built yet",
+            "no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, route, rerank, read-whole, pre-check",
         ),
         (
             "native-tools=on",
@@ -2413,6 +2413,16 @@ fn paired_runs_refuse_an_arm_b_that_changes_nothing_or_names_no_lever() {
         assert_eq!(r.code, EXIT_USAGE, "{lever}");
         assert!(r.err.contains(words), "{lever}: {}", r.err);
     }
+    // The help names the levers that wait, and none that is no lever.
+    let help = harness(&["eval", "--help"], &kc, None);
+    assert_eq!(help.code, EXIT_OK);
+    assert!(
+        help.out
+            .contains("Chapters, lessons, seed skills and native tool calls are refused"),
+        "{}",
+        help.out
+    );
+    assert!(!help.out.contains("targeted"), "{}", help.out);
     for args in [
         &["eval", "Demo", "--key", "k.md", "--pairs", "2"][..],
         &["eval", "Demo", "--key", "k.md", "--arm-b", "follow-up=off"][..],

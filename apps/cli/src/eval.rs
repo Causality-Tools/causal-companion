@@ -1609,7 +1609,7 @@ pub const LEVERS: [(&str, &str, &str); 9] = [
 ];
 
 /// The levers the backlog names that cannot be switched yet, each with what it waits on (S097).
-pub const LEVERS_WAITING: [(&str, &str); 5] = [
+pub const LEVERS_WAITING: [(&str, &str); 4] = [
     (
         "chapters",
         "chapters and digests are not built yet (S052, in the Codex's epic)",
@@ -1621,10 +1621,6 @@ pub const LEVERS_WAITING: [(&str, &str); 5] = [
     (
         "seed-skills",
         "a module's seed skills are not built yet (E16, modules and angles)",
-    ),
-    (
-        "targeted-reading",
-        "targeted reading is not built yet: a task kind reads less only once it passes the recall gate (S039)",
     ),
     (
         "native-tools",
@@ -3211,6 +3207,11 @@ mod tests {
                 Err(format!("{name} cannot be switched yet: {waits}"))
             );
         }
+        // There is no targeted-reading mode to switch, so it is no lever, waiting or built.
+        assert_eq!(
+            parse_levers("targeted-reading=on"),
+            Err("no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, route, rerank, read-whole, pre-check".into())
+        );
         assert_eq!(
             parse_levers("follow-up"),
             Err("`follow-up` sets no value: write lever=value, such as follow-up=off".into())

@@ -183,8 +183,8 @@ Results from `qwen3.8:27b` on a network GPU machine:
 - **The levers arm B can switch**, each on by default: `orientation`, `summaries`, `meaning` (search by meaning
   beside words), `follow-up`, `after-parts` (the investigation after a reading in parts), `route` (`off` or
   `shadow`), and System One's `rerank`, `read-whole` and `pre-check`, as in `--arm-b orientation=off,rerank=off`.
-  Each answer says what was switched off for it. A lever not built yet (chapters, lessons, seed skills,
-  targeted reading, native tool calls) is refused, saying what it waits on.
+  Each answer says what was switched off for it. A lever not built yet (chapters, lessons, seed skills, native
+  tool calls) is refused, saying what it waits on.
 
 ## Scratch data folders, for development
 

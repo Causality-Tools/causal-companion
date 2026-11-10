@@ -440,8 +440,8 @@ orients the run), summaries (the project's, folders' and documents' summaries a 
 (search by meaning beside words), follow-up (what an answer names missing looked for), after-parts (after a \
 reading in parts, what its readers did not find looked for), route (System One asked the task's kind: off, or \
 shadow, the default), rerank (System One's reordering of search), read-whole (System One's choice of documents to \
-read whole) and pre-check (System One's check of each fact before the checker's). Chapters, lessons, seed skills, \
-targeted reading and native tool calls are refused, each saying what it waits on.\n\n\
+read whole) and pre-check (System One's check of each fact before the checker's). Chapters, lessons, seed skills \
+and native tool calls are refused, each saying what it waits on.\n\n\
 Private keys stay out of repositories (S094). A key marks itself in a line above its first section: 'public: true' \
 for a public sample, with nothing private in it, as samples/demo-folder.key.md is. A key, or a set's key, not marked \
 public is refused when it lies inside a git repository, where it could be committed, before anything is asked; so \
