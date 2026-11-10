@@ -240,6 +240,10 @@ pub struct Warning {
     /// The claim's place in [`Delivery::claims`].
     pub claim: usize,
     pub words: String,
+    /// The name the warning is about, when it is one none of the claim's sources mentions: kept apart
+    /// from the words so it can be counted (S098).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// Words that start a sentence or join names but are not names themselves.
@@ -415,6 +419,7 @@ pub fn name_warnings(
                         "Claim {} names {name}, but none of the sources it cites mentions that name.",
                         i + 1
                     ),
+                    name: Some(name),
                 });
             }
         }
@@ -726,6 +731,8 @@ mod tests {
             w[0].words,
             "Claim 1 names Helen Okafor, but none of the sources it cites mentions that name."
         );
+        // The name is kept apart from the words, so it can be counted (S098).
+        assert_eq!(w[0].name.as_deref(), Some("Helen Okafor"));
     }
 
     #[test]

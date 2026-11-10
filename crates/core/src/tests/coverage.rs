@@ -244,7 +244,8 @@ fn a_claim_naming_someone_its_cited_text_does_not_mention_is_warned_beside_verif
             claim: 0,
             words:
                 "Claim 1 names Helen Okafor, but none of the sources it cites mentions that name."
-                    .into()
+                    .into(),
+            name: Some("Helen Okafor".into()),
         }]
     );
 }
@@ -302,7 +303,8 @@ fn handles_written_into_a_claims_text_are_taken_out_and_said() {
         verification.warnings,
         [Warning {
             claim: 0,
-            words: "Claim 1 had N1 written into its text; taken out, since handles belong only in its sources.".into()
+            words: "Claim 1 had N1 written into its text; taken out, since handles belong only in its sources.".into(),
+            name: None,
         }]
     );
 }

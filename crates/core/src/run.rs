@@ -1160,6 +1160,7 @@ impl Run {
                         i + 1,
                         found.join(", ")
                     ),
+                    name: None,
                 });
             }
         }

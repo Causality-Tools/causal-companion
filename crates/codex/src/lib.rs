@@ -9,10 +9,12 @@
 
 mod blocks;
 mod gather;
+mod harness;
 mod writer;
 
 pub use blocks::{Block, blocks};
 pub use gather::{gather_case_facts, gather_sources};
+pub use harness::{DroppedClaim, HARNESS_PATH, HarnessRows, ReadBehind, ToolReads, harness_body};
 pub use writer::{Extracted, ExtractionRow, SourceRow, SourceSummary, Writer};
 
 use cc_catalogue::{Catalogued, Entry};
@@ -411,12 +413,14 @@ impl<'s> Codex<'s> {
 
     /// The case index: what the agent loads first, built from rows, never from page prose. The same
     /// facts and pages always give the same bytes; every list stops at its budget and says what it left out.
+    /// The harness's own pages are not listed: they are its record for the person, not the project's
+    /// knowledge, so a run that only answers changes neither the index nor its mark (S098).
     pub fn index(&self, facts: &CaseFacts) -> Result<String> {
         let pages: Vec<PageSummary> = self
             .rows_listed()?
             .into_iter()
             .map(|(p, _)| p)
-            .filter(|p| p.path != INDEX_PATH)
+            .filter(|p| in_index(&p.path))
             .collect();
         let mut out = String::from(
             "# Case index\n\n_A map of this project, built from its records. It is not evidence: never cite it, \
@@ -538,6 +542,11 @@ impl<'s> Codex<'s> {
         self.write(Writer::Index, &page)?;
         Ok(page)
     }
+}
+
+/// Whether the case index lists a page: every page but itself and the harness's own.
+fn in_index(path: &str) -> bool {
+    path != INDEX_PATH && !Writer::Harness.owns(path)
 }
 
 fn section(out: &mut String, heading: &str, lines: &[String], none: &str) {
@@ -676,7 +685,7 @@ impl<'s> Marks<'s> {
                 })
                 .rows_listed()?
                 {
-                    if p.path != INDEX_PATH {
+                    if in_index(&p.path) {
                         for part in [&p.path, &p.title, &p.description] {
                             h.update(part.as_bytes());
                             h.update([0]);

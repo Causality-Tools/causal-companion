@@ -517,6 +517,55 @@ fn codex_serves_the_index_a_list_a_page_and_a_search() {
     assert_eq!(out.shown[0].key, INDEX_PATH);
 }
 
+/// S098: the harness's own page is the person's to read: the codex tool does not list it, find it or
+/// serve it, so a claim a run dropped never comes back to a model as orientation.
+#[test]
+fn codex_passes_over_the_harness_own_pages() {
+    let mut fx = fixture("tools-codex-harness");
+    let rows = cc_codex::HarnessRows {
+        dropped: vec![cc_codex::DroppedClaim {
+            run: "ask-1".into(),
+            claim: "The lighthouse decided the delay.".into(),
+            why: "it cited nothing".into(),
+        }],
+        ..cc_codex::HarnessRows::default()
+    };
+    Codex::new(&fx.store)
+        .expect("codex")
+        .at("2026-11-05T01:02:03Z")
+        .write_harness(&rows, "ask-1")
+        .expect("the harness page");
+    let codex = Codex::new(&fx.store).expect("codex");
+    assert_eq!(
+        codex.search("lighthouse", 10).expect("search").len(),
+        1,
+        "the person's search finds it"
+    );
+
+    let (out, _) = fx.ok("codex", json!({"op": "list"}));
+    assert_eq!(
+        out.text,
+        "1 Codex page, by path:\n{0} Ada Byron: Who she is and what she decided"
+    );
+    let (out, _) = fx.ok("codex", json!({"query": "lighthouse"}));
+    assert_eq!(
+        out.text,
+        "No Codex page mentions \"lighthouse\"; try search_project for the documents."
+    );
+    assert!(out.shown.is_empty());
+    let (out, _) = fx.ok("codex", json!({"query": "decided"}));
+    assert_eq!(
+        out.text,
+        "1 Codex page matches \"decided\", best first:\n{0} Ada Byron: Ada Byron [decided] the delay. See the memo."
+    );
+    let (out, _) = fx.ok("codex", json!({"path": cc_codex::HARNESS_PATH}));
+    assert_eq!(
+        out.text,
+        "\"harness/index.md\" is the harness's own record of its work, kept for the person; a run is not shown it. Call codex with op list for the pages there are."
+    );
+    assert!(out.shown.is_empty());
+}
+
 #[test]
 fn read_document_pages_twenty_lines_at_a_time() {
     let mut fx = fixture("tools-read");

@@ -691,3 +691,260 @@ fn a_diagram_in_a_page_is_a_block_of_its_own() {
         ]
     );
 }
+
+// ---- S098: the project's harness page, from rows ----
+
+/// Two runs' rows: one delivered with a lookup behind a supported claim, a name no source mentions and
+/// a dropped claim; one stopped.
+fn harness_rows() -> HarnessRows {
+    let mut rows = HarnessRows::default();
+    let answer = rows.tasks.entry("answer".into()).or_default();
+    answer.insert("stopped".into(), 1);
+    answer.insert("delivered".into(), 2);
+    rows.tasks
+        .entry("research".into())
+        .or_default()
+        .insert("over_budget".into(), 1);
+    rows.unfinished = 1;
+    rows.routed
+        .insert("System One read the task as research".into(), 1);
+    rows.routed
+        .insert("System One read the task as answer".into(), 2);
+    rows.reads.insert(
+        "search_passages".into(),
+        ToolReads {
+            lookups: 3,
+            behind: 2,
+            cited: 4,
+        },
+    );
+    rows.reads.insert(
+        "find_name".into(),
+        ToolReads {
+            lookups: 1,
+            behind: 0,
+            cited: 0,
+        },
+    );
+    rows.cited_from_start = 5;
+    rows.behind = vec![
+        ReadBehind {
+            run: "ask-1".into(),
+            step: 3,
+            tool: "search_passages".into(),
+            args: r#"{"query":"the  launch\ndate"}"#.into(),
+            why: "find when it launched.".into(),
+            showed: 5,
+            cited: 1,
+        },
+        ReadBehind {
+            run: "ask-2".into(),
+            step: 4,
+            tool: "search_passages".into(),
+            args: r#"{"query":"who signed"}"#.into(),
+            why: "find who signed it".into(),
+            showed: 3,
+            cited: 3,
+        },
+    ];
+    rows.unresolved.insert("Mina Okoro".into(), 2);
+    rows.unresolved.insert("Ada Byron".into(), 1);
+    rows.dropped = vec![
+        DroppedClaim {
+            run: "ask-1".into(),
+            claim: "The launch slipped to March.".into(),
+            why: "it cited nothing".into(),
+        },
+        DroppedClaim {
+            run: "ask-2".into(),
+            claim: "The board signed it.".into(),
+            why: "it cited a source the run was never shown".into(),
+        },
+    ];
+    rows
+}
+
+/// S098: the harness page lists the tasks by kind, the reads behind supported claims, the unresolved
+/// names and the dropped claims, each from its rows, sorted or newest first.
+#[test]
+fn the_harness_page_lists_tasks_reads_unresolved_names_and_dropped_claims() {
+    let body = harness_body(&harness_rows());
+    for words in [
+        "# How the harness has worked here\n",
+        "\n## Tasks by kind\n\n- answer: 3 runs (2 delivered, 1 stopped).\n- research: 1 run (1 over budget).\n\
+         - No ending was recorded for 1 run: stopped with the app, or still running.\n",
+        "\n### What chose how to work\n\n- System One read the task as answer: 2 runs.\n\
+         - System One read the task as research: 1 run.\n",
+        "\n## Reads behind supported claims\n",
+        "- find_name: 0 of 1 lookup behind a supported claim.\n\
+         - search_passages: 2 of 3 lookups behind a supported claim; 4 things shown are cited.\n\
+         - Cited from what a run was shown at its start, by no lookup: 5 things.\n",
+        "\n### The lookups behind them, newest first\n\n\
+         - `ask-2` step 4, search_passages {\"query\":\"who signed\"}: 3 of the 3 things it showed are cited. Why: find who signed it.\n\
+         - `ask-1` step 3, search_passages {\"query\":\"the launch\\ndate\"}: 1 of the 5 things it showed is cited. Why: find when it launched.\n",
+        "\n## Unresolved names\n\nNames a claim used that none of the sources it cites mentions.\n\n\
+         - Ada Byron: 1 run.\n- Mina Okoro: 2 runs.\n",
+        "\n## Dropped claims\n",
+        "- `ask-2`: The board signed it. (it cited a source the run was never shown).\n\
+         - `ask-1`: The launch slipped to March. (it cited nothing).\n",
+    ] {
+        assert!(body.contains(words), "missing {words:?} in:\n{body}");
+    }
+
+    // With no rows, every section says so and none is left out.
+    let empty = harness_body(&HarnessRows::default());
+    for words in [
+        "## Tasks by kind\n\nNo run has been recorded yet.\n",
+        "### What chose how to work\n\nNothing chose: each run worked as the kind it was given.\n",
+        "## Reads behind supported claims\n",
+        "No run has looked anything up yet.\n",
+        "No lookup has shown something a supported claim cites.\n",
+        "## Unresolved names\n\nNames a claim used that none of the sources it cites mentions.\n\nNone.\n",
+        "first.\n\nNone.\n",
+    ] {
+        assert!(empty.contains(words), "missing {words:?} in:\n{empty}");
+    }
+}
+
+/// S098: the same rows give the same bytes, whatever order they were gathered in and whenever the page
+/// is written; a list past its budget says how many it left out, and a long claim says it is cut.
+#[test]
+fn the_same_harness_rows_give_the_same_bytes() {
+    let rows = harness_rows();
+    let body = harness_body(&rows);
+    assert_eq!(body, harness_body(&rows.clone()));
+    // Gathered in another order: the maps are sorted, so the bytes are the same.
+    let mut other = HarnessRows {
+        unfinished: rows.unfinished,
+        cited_from_start: rows.cited_from_start,
+        behind: rows.behind.clone(),
+        dropped: rows.dropped.clone(),
+        ..HarnessRows::default()
+    };
+    for (kind, endings) in rows.tasks.iter().rev() {
+        for (ending, n) in endings.iter().rev() {
+            other
+                .tasks
+                .entry(kind.clone())
+                .or_default()
+                .insert(ending.clone(), *n);
+        }
+    }
+    for (k, n) in rows.routed.iter().rev() {
+        other.routed.insert(k.clone(), *n);
+    }
+    for (k, r) in rows.reads.iter().rev() {
+        other.reads.insert(k.clone(), *r);
+    }
+    for (k, n) in rows.unresolved.iter().rev() {
+        other.unresolved.insert(k.clone(), *n);
+    }
+    assert_eq!(body, harness_body(&other));
+
+    // Written at two different times by two runs, the page holds the same bytes, and the second
+    // write leaves the first as it was.
+    let (_t, store) = temp_project("codex-harness").expect("project");
+    let first = Codex::new(&store)
+        .expect("codex")
+        .at(WHEN)
+        .write_harness(&rows, "ask-2")
+        .expect("written");
+    assert_eq!(first.path, HARNESS_PATH);
+    assert_eq!(first.body_md, body);
+    let again = Codex::new(&store)
+        .expect("codex")
+        .at("2026-11-06T09:00:00Z")
+        .write_harness(&rows, "ask-3")
+        .expect("written again");
+    assert_eq!(again.body_md, body);
+    assert_eq!(again.written_by_run, "ask-2", "left as it was");
+    assert_eq!(again.written_at, WHEN);
+    assert!(!body.contains("2026-"), "no clock in the body");
+    // Other rows give other bytes, written by the run that changed them.
+    let mut more = rows.clone();
+    more.cited_from_start += 1;
+    let changed = Codex::new(&store)
+        .expect("codex")
+        .at("2026-11-06T09:00:00Z")
+        .write_harness(&more, "ask-3")
+        .expect("rewritten");
+    assert_ne!(changed.body_md, body);
+    assert_eq!(
+        Codex::new(&store)
+            .expect("codex")
+            .page(HARNESS_PATH)
+            .expect("page")
+            .map(|p| (p.written_by_run, p.stale)),
+        Some(("ask-3".to_string(), None)),
+        "never stale by rows: it is rebuilt after every run"
+    );
+
+    // Budgets: a list stops at its budget and says so; a long claim is cut with a mark.
+    let mut many = HarnessRows::default();
+    for i in 0..SECTION_BUDGET + 3 {
+        many.dropped.push(DroppedClaim {
+            run: format!("ask-{i:02}"),
+            claim: if i == SECTION_BUDGET + 2 {
+                "word ".repeat(100)
+            } else {
+                format!("Claim {i:02}.")
+            },
+            why: "it cited nothing".into(),
+        });
+    }
+    let capped = harness_body(&many);
+    assert!(capped.contains("- … and 3 more, not shown.\n"), "{capped}");
+    assert!(
+        capped.contains("- `ask-03`: Claim 03. (it cited nothing).\n"),
+        "{capped}"
+    );
+    assert!(!capped.contains("Claim 02."), "the oldest are left out");
+    let newest = capped
+        .lines()
+        .find(|l| l.starts_with("- `ask-22`"))
+        .expect("the newest first");
+    assert!(newest.ends_with("word … (it cited nothing)."), "{newest}");
+    assert!(newest.chars().count() < 300);
+}
+
+/// S098: the harness's own pages are its record for the person: only the harness writer writes them,
+/// and the case index neither lists them nor goes stale when one is written.
+#[test]
+fn the_case_index_leaves_the_harness_pages_out() {
+    assert!(Writer::Harness.owns(HARNESS_PATH));
+    assert!(!Writer::Index.owns(HARNESS_PATH));
+    let (_t, store) = temp_project("codex-harness-index").expect("project");
+    let codex = Codex::new(&store).expect("codex").at(WHEN);
+    let e = codex
+        .write(Writer::Wiki, &page(HARNESS_PATH, "Harness", "x"))
+        .expect_err("not the wiki's page");
+    assert!(matches!(e, CodexError::NotYours { .. }));
+    codex
+        .write(
+            Writer::Wiki,
+            &page("entities/ada-byron.md", "Ada Byron", "x"),
+        )
+        .expect("write");
+    let facts = CaseFacts::default();
+    let before = codex.write_index(&facts, "run_1").expect("index");
+    codex
+        .write_harness(&harness_rows(), "ask-1")
+        .expect("harness page");
+    let index = codex.page(INDEX_PATH).expect("page").expect("the index");
+    assert_eq!(
+        index.stale, None,
+        "a run that only answers leaves it current"
+    );
+    assert_eq!(index.body_md, before.body_md);
+    let rebuilt = codex.index(&facts).expect("index");
+    assert_eq!(rebuilt, before.body_md);
+    assert!(!rebuilt.contains("harness/"), "{rebuilt}");
+    // It is still a page the person can list and open.
+    assert!(
+        codex
+            .list()
+            .expect("list")
+            .iter()
+            .any(|p| p.path == HARNESS_PATH)
+    );
+}

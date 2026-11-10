@@ -640,6 +640,43 @@ async fn the_codex_lists_pages_in_folders_and_draws_a_page_as_blocks() {
         .await
         .unwrap_err();
     assert_eq!(none.message, "The Codex has no page entities/nobody.md.");
+
+    // S098: the project's harness page is in a folder of its own, and opens as blocks like any page.
+    let id = p.id.clone();
+    core.call(move |app, _| {
+        let store = app.open_project(&id).map_err(fail)?;
+        let rows = cc_codex::HarnessRows {
+            unresolved: [("Mina Okoro".to_string(), 1)].into_iter().collect(),
+            ..cc_codex::HarnessRows::default()
+        };
+        Codex::new(&store)
+            .map_err(fail)?
+            .at("2026-11-05T01:02:03Z")
+            .write_harness(&rows, "ask-1")
+            .map(|_| ())
+            .map_err(fail)
+    })
+    .await
+    .expect("written");
+    let tree = codex_tree(&core, p.id.clone()).await.expect("tree");
+    let folders: Vec<&str> = tree.folders.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(folders, ["entities", "harness"]);
+    assert_eq!(
+        tree.folders[1].pages[0].title,
+        "How the harness has worked here"
+    );
+    assert!(!tree.folders[1].pages[0].stale);
+    let page = codex_page(&core, p.id.clone(), cc_codex::HARNESS_PATH.into())
+        .await
+        .expect("page");
+    assert_eq!(page.written_by_run.as_deref(), Some("ask-1"));
+    assert!(page.blocks.contains(&CodexBlock::Heading {
+        level: 2,
+        text: "Unresolved names".into()
+    }));
+    assert!(page.blocks.contains(&CodexBlock::ListItem {
+        text: "Mina Okoro: 1 run.".into()
+    }));
 }
 
 #[tokio::test(flavor = "multi_thread")]

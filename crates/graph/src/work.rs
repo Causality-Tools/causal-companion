@@ -433,6 +433,34 @@ impl<'s> WorkGraph<'s> {
         self.store.db().tx(|tx| edges_into_in(tx, id))
     }
 
+    /// The whole work graph in one snapshot: every node of every run, and every edge of the links asked
+    /// for, each in the order written. What a page built from all of a project's runs reads (S098).
+    pub fn snapshot(&self, links: &[WorkLink]) -> Result<(Vec<WorkNode>, Vec<WorkEdge>)> {
+        self.store.db().tx(|tx| {
+            let nodes = tx
+                .rows(&format!("SELECT {COLS} FROM work_node ORDER BY id"), &[])?
+                .iter()
+                .map(node_from)
+                .collect::<Result<Vec<_>>>()?;
+            if links.is_empty() {
+                return Ok((nodes, Vec::new()));
+            }
+            let marks = vec!["?"; links.len()].join(", ");
+            let keys: Vec<Val> = links.iter().map(|l| l.key().into()).collect();
+            let edges = tx
+                .rows(
+                    &format!(
+                        "SELECT {EDGE_COLS} FROM work_edge WHERE type IN ({marks}) ORDER BY id"
+                    ),
+                    &keys,
+                )?
+                .iter()
+                .map(edge_from)
+                .collect::<Result<Vec<_>>>()?;
+            Ok((nodes, edges))
+        })
+    }
+
     /// Why a file was changed: each `CHANGED` edge to it, oldest first, followed back through its
     /// approvals (`APPROVED_BY`) and the steps that led to it (`LED_TO`), with the decisions those steps
     /// came from (`DECIDED_BY`). Read in one snapshot; no model is asked.

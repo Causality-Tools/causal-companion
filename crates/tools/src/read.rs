@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 use std::sync::OnceLock;
 
 use cc_catalogue::Catalogued;
-use cc_codex::{Codex, INDEX_PATH};
+use cc_codex::{Codex, INDEX_PATH, Writer};
 use cc_core::{Handle, HandleBook, HandleKind, Meter, Shown, ToolOutput};
 use cc_graph::{Direction, Edge, EvidenceOf, Graph, GraphError, Node, NodeId, TimelineQuery};
 use cc_ingest::{DocState, Document};
@@ -1092,6 +1092,15 @@ impl<'a> Cx<'a> {
                     Some(_) => (self.key_of("path", path, HandleKind::Page)?, true),
                     None => (path.trim_start_matches("./").to_string(), false),
                 };
+                if !shown_to_runs(&key) {
+                    return self.say(
+                        refs,
+                        Line::text(format!(
+                            "{key:?} is the harness's own record of its work, kept for the person; a run \
+                             is not shown it. Call codex with op list for the pages there are."
+                        )),
+                    );
+                }
                 match codex.page(&key).map_err(|e| self.fail(&e))? {
                     Some(page) => {
                         let header = Line::default()
@@ -1115,7 +1124,8 @@ impl<'a> Cx<'a> {
             }
             "search" => {
                 let query = query.ok_or_else(|| self.bad("op search needs a query"))?;
-                let hits = codex.search(query, GATHER).map_err(|e| self.fail(&e))?;
+                let mut hits = codex.search(query, GATHER).map_err(|e| self.fail(&e))?;
+                hits.retain(|h| shown_to_runs(&h.path));
                 if hits.is_empty() {
                     return self.say(
                         refs,
@@ -1139,7 +1149,8 @@ impl<'a> Cx<'a> {
                 self.paged(refs, Some(header), lines)
             }
             "list" => {
-                let pages = codex.list().map_err(|e| self.fail(&e))?;
+                let mut pages = codex.list().map_err(|e| self.fail(&e))?;
+                pages.retain(|p| shown_to_runs(&p.path));
                 if pages.is_empty() {
                     return self.say(
                         refs,
@@ -1417,6 +1428,13 @@ fn quote_line(refs: &mut Refs, docs: &mut Docs<'_>, ev: &cc_graph::Evidence) -> 
             docs.place(&ev.doc_id, ev.start, ev.end),
             flat(&ev.snippet, QUOTE)
         ))
+}
+
+/// Whether a run may be shown a Codex page: every page but the harness's own record (`harness/`), which
+/// is the person's to read. What a run dropped, or a lesson waiting for the person's review, never comes
+/// back to a model as orientation (S098).
+fn shown_to_runs(path: &str) -> bool {
+    !Writer::Harness.owns(path)
 }
 
 /// A page's staleness, after its header: `" (stale: why)"`, or nothing when it is current.

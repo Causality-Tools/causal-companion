@@ -10,19 +10,25 @@
 //! answer written as Word into the outputs folder, and a tracked change; each under the person's yes
 //! only when they were asked. The files written by `harness draft`, `harness fill` and an eval are not
 //! recorded yet.
+//!
+//! What the project's harness page is written from is kept here too (S098): each lookup's tool and
+//! arguments on its step with `USED` to what it showed, and on the outcome the kind of task given, the
+//! claims the verifier dropped and the names no cited source mentions. [`harness_rows`] reads them back.
 
 use cc_approvals::{Approval, ApprovalClass};
+use cc_codex::{DroppedClaim, HarnessRows, ReadBehind};
 use cc_core::{
-    Decision, EffectId, Failure, HandleBook, HandleKind, Meter, Operation, Outcome, StepRecord,
+    Decision, EffectId, Failure, HandleBook, HandleKind, Meter, Operation, Outcome, Shown,
+    StepRecord, TaskKind,
 };
-use cc_graph::{Reason, WorkGraph, WorkId, WorkKind, WorkLink, WorkTarget};
+use cc_graph::{Reason, WorkGraph, WorkId, WorkKind, WorkLink, WorkNode, WorkTarget};
 use cc_host::{AskRequest, Asked};
 use cc_store::ProjectStore;
 use cc_tools::{ToolCall, ToolResult};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -122,13 +128,7 @@ impl Recorder {
         st.steps.entry(step.step).or_insert(id);
         for h in &step.used {
             if let Some((kind, key)) = book.resolve(h) {
-                let to = match kind {
-                    HandleKind::Node => WorkTarget::Node(key.to_string()),
-                    HandleKind::Edge => WorkTarget::Edge(key.to_string()),
-                    HandleKind::Evidence => WorkTarget::Evidence(key.to_string()),
-                    HandleKind::Page => WorkTarget::Page(key.to_string()),
-                };
-                w.link(id, WorkLink::Used, &to, &reason)?;
+                w.link(id, WorkLink::Used, &target(kind, key), &reason)?;
             }
         }
         let decided = match &step.decision {
@@ -188,6 +188,40 @@ impl Recorder {
                 "cached": open.meter.cached,
             });
             w.set_props(open.node, &open.props)
+        })();
+        self.keep(written);
+    }
+
+    /// What a tool call gave (S098): its tool and arguments on the step that asked for it, and `USED`
+    /// from that step to each thing its output showed, so which lookups ended behind a supported claim
+    /// is a count over rows. A call that failed keeps its tool and arguments and shows nothing.
+    pub(crate) fn yielded(
+        &self,
+        store: &ProjectStore,
+        call: &ToolCall,
+        result: &std::result::Result<ToolResult, Failure>,
+    ) {
+        let written = (|| {
+            let w = WorkGraph::new(store)?;
+            let step = self.lock().calls.get(&call.id).copied();
+            let Some(node) = step.map(|s| w.node(s)).transpose()?.flatten() else {
+                return Ok(());
+            };
+            let mut props = match node.props {
+                Value::Object(_) => node.props,
+                _ => json!({}),
+            };
+            props["tool"] = json!(call.name);
+            props["args"] = call.args.clone();
+            props["ran"] = json!(result.is_ok());
+            w.set_props(node.id, &props)?;
+            for Shown { kind, key } in result.iter().flat_map(|r| &r.shown) {
+                // A blank key names nothing, and the tables refuse it.
+                if !key.trim().is_empty() {
+                    w.link(node.id, WorkLink::Used, &target(*kind, key), &node.reason)?;
+                }
+            }
+            Ok(())
         })();
         self.keep(written);
     }
@@ -341,17 +375,20 @@ impl Recorder {
         self.keep(written);
     }
 
-    /// How the run ended: its outcome node, led to by its last step, with its delivery's verification.
+    /// How the run ended: its outcome node, led to by its last step, with the kind of task it was
+    /// given and its delivery's verification: each claim the verifier dropped with why, and each name a
+    /// claim used that none of its cited sources mentions (S098).
     pub(crate) fn outcome(
         &self,
         store: &ProjectStore,
         run: &str,
+        kind: TaskKind,
         outcome: &Outcome,
     ) -> cc_graph::Result<WorkId> {
         let w = WorkGraph::new(store)?;
         let st = self.lock();
         let ending = key_of(&outcome.ending());
-        let mut props = json!({ "ending": ending });
+        let mut props = json!({ "ending": ending, "kind": key_of(&kind) });
         if let Outcome::Delivered {
             delivery,
             verification,
@@ -364,6 +401,21 @@ impl Recorder {
             props["supported"] = json!(verification.supported());
             props["unsupported"] = json!(verification.unsupported());
             props["dropped"] = json!(dropped.len());
+            props["dropped_claims"] = dropped
+                .iter()
+                .map(|d| {
+                    json!({
+                        "claim": d.claim.text.trim(),
+                        "why": d.problems.first().map_or(NOT_BACKED, |p| p.why.words()),
+                    })
+                })
+                .collect();
+            let names: BTreeSet<&str> = verification
+                .warnings
+                .iter()
+                .filter_map(|w| w.name.as_deref())
+                .collect();
+            props["unresolved"] = json!(names);
         }
         let reason = Reason::or_none(&format!("the run ended: {}", ending.replace('_', " ")));
         let id = w.add(run, WorkKind::Outcome, &outcome.words(), &reason, &props)?;
@@ -371,6 +423,145 @@ impl Recorder {
             w.link(last, WorkLink::LedTo, &WorkTarget::Work(id), &reason)?;
         }
         Ok(id)
+    }
+}
+
+/// Why a dropped claim was dropped, when the verifier named no citation at fault.
+const NOT_BACKED: &str = "nothing read backs it";
+/// The kind or ending of a run recorded before the work graph kept it.
+const NOT_RECORDED: &str = "not recorded";
+
+/// What a handle's key names, as the far end of a `USED` edge.
+fn target(kind: HandleKind, key: &str) -> WorkTarget {
+    match kind {
+        HandleKind::Node => WorkTarget::Node(key.to_string()),
+        HandleKind::Edge => WorkTarget::Edge(key.to_string()),
+        HandleKind::Evidence => WorkTarget::Evidence(key.to_string()),
+        HandleKind::Page => WorkTarget::Page(key.to_string()),
+    }
+}
+
+/// The rows the project's harness page is written from (S098), read from its own work graph in one
+/// snapshot, in the order its nodes were written, so the same rows always gather the same.
+///
+/// A run is the steps recorded under its id up to its outcome; steps with no outcome after them are a
+/// run with no recorded ending. A lookup is a step that carries a tool. It is behind a supported claim
+/// when something it showed (`USED`) is cited by a claim that stood, which the run's last Verify step
+/// records as what it `USED`. What stood is the verifier's word: every source cited was shown to the run.
+pub(crate) fn harness_rows(store: &ProjectStore) -> cc_graph::Result<HarnessRows> {
+    let (nodes, edges) = WorkGraph::new(store)?.snapshot(&[WorkLink::Used])?;
+    let mut used: BTreeMap<WorkId, BTreeSet<&WorkTarget>> = BTreeMap::new();
+    for e in &edges {
+        used.entry(e.from).or_default().insert(&e.to);
+    }
+    let mut rows = HarnessRows::default();
+    let mut open: BTreeMap<&str, Vec<&WorkNode>> = BTreeMap::new();
+    for n in &nodes {
+        match n.kind {
+            WorkKind::Step => open.entry(&n.run).or_default().push(n),
+            WorkKind::Decision => *rows.routed.entry(chooser_words(n)).or_default() += 1,
+            WorkKind::Outcome => {
+                let steps = open.remove(n.run.as_str()).unwrap_or_default();
+                reads_of(&mut rows, &steps, &used);
+                ended(&mut rows, n);
+            }
+            WorkKind::Action | WorkKind::Approval => {}
+        }
+    }
+    for steps in open.values() {
+        rows.unfinished += 1;
+        reads_of(&mut rows, steps, &used);
+    }
+    Ok(rows)
+}
+
+/// One run's lookups, counted by tool, and what its supported claims cite.
+fn reads_of(
+    rows: &mut HarnessRows,
+    steps: &[&WorkNode],
+    used: &BTreeMap<WorkId, BTreeSet<&WorkTarget>>,
+) {
+    let none = BTreeSet::new();
+    let cited = steps
+        .iter()
+        .rev()
+        .find(|s| s.props["operation"] == "verify")
+        .and_then(|s| used.get(&s.id))
+        .unwrap_or(&none);
+    let mut by_a_lookup: BTreeSet<&WorkTarget> = BTreeSet::new();
+    for s in steps {
+        let Some(tool) = s.props["tool"].as_str() else {
+            continue;
+        };
+        let showed = used.get(&s.id).unwrap_or(&none);
+        let hit = showed.intersection(cited).count();
+        let row = rows.reads.entry(tool.to_string()).or_default();
+        row.lookups += 1;
+        if hit > 0 {
+            row.behind += 1;
+            row.cited += hit;
+            rows.behind.push(ReadBehind {
+                run: s.run.clone(),
+                step: s.props["step"]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .unwrap_or(0),
+                tool: tool.to_string(),
+                args: s.props["args"].to_string(),
+                why: s.reason.as_str().to_string(),
+                showed: showed.len(),
+                cited: hit,
+            });
+        }
+        by_a_lookup.extend(showed);
+    }
+    rows.cited_from_start += cited.difference(&by_a_lookup).count();
+}
+
+/// A run's ending: its kind of task and how it ended, the names no cited source mentions, and the
+/// claims the verifier dropped.
+fn ended(rows: &mut HarnessRows, outcome: &WorkNode) {
+    let word = |key: &str| {
+        outcome.props[key]
+            .as_str()
+            .unwrap_or(NOT_RECORDED)
+            .to_string()
+    };
+    *rows
+        .tasks
+        .entry(word("kind"))
+        .or_default()
+        .entry(word("ending"))
+        .or_default() += 1;
+    let list = |key: &str| outcome.props[key].as_array().cloned().unwrap_or_default();
+    let names: BTreeSet<String> = list("unresolved")
+        .iter()
+        .filter_map(|n| n.as_str().map(str::to_string))
+        .collect();
+    for name in names {
+        *rows.unresolved.entry(name).or_default() += 1;
+    }
+    for d in list("dropped_claims") {
+        rows.dropped.push(DroppedClaim {
+            run: outcome.run.clone(),
+            claim: d["claim"].as_str().unwrap_or_default().to_string(),
+            why: d["why"].as_str().unwrap_or(NOT_BACKED).to_string(),
+        });
+    }
+}
+
+/// What chose how a run worked, in a sentence the page counts by: System One's reading of the task,
+/// that there was no decision model or that it gave no choice, or the planner's choice in the words it
+/// was recorded with.
+fn chooser_words(decision: &WorkNode) -> String {
+    if decision.props["by"] != "System One" {
+        return decision.words.clone();
+    }
+    let d = &decision.props["decision"];
+    match (d["choice"].as_str(), d["decision"].as_str()) {
+        (Some(choice), _) => format!("System One read the task as {choice}"),
+        (None, Some("absent")) => "No System One model was there to read the task".to_string(),
+        (None, _) => "System One gave no choice".to_string(),
     }
 }
 

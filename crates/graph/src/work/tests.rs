@@ -526,3 +526,33 @@ fn a_walk_back_stops_at_its_cap() {
     assert_eq!(c.steps.len(), WALK_CAP);
     assert!(c.stopped_at_cap);
 }
+
+/// S098: the whole work graph is read in one snapshot, every run's nodes in the order written, with
+/// only the edges of the links asked for.
+#[test]
+fn a_snapshot_holds_every_runs_nodes_and_only_the_links_asked_for() {
+    let (_t, store) = project("work-snapshot");
+    let w = WorkGraph::new(&store).expect("work graph");
+    let first = run_changing(&w, "run-1", "/a");
+    let second = run_changing(&w, "run-2", "/b");
+    let (nodes, edges) = w.snapshot(&[WorkLink::Used]).expect("snapshot");
+    assert_eq!(nodes.len(), first.len() + second.len());
+    assert!(
+        nodes.windows(2).all(|w| w[0].id < w[1].id),
+        "in the order written"
+    );
+    assert_eq!(
+        nodes.iter().filter(|n| n.run == "run-2").count(),
+        second.len()
+    );
+    assert_eq!(edges.len(), 2, "one USED edge a run");
+    assert!(
+        edges
+            .iter()
+            .all(|e| e.link == WorkLink::Used
+                && e.to == WorkTarget::Evidence("span:doc:0:20".into()))
+    );
+    assert_eq!((edges[0].from, edges[1].from), (first[2], second[2]));
+    let (_, none) = w.snapshot(&[]).expect("snapshot");
+    assert!(none.is_empty());
+}

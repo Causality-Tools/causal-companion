@@ -1264,6 +1264,7 @@ impl App {
         // The orientation, the follow-up, the investigation after parts and routing, as the levers say.
         apply_levers(&mut input, &levers, index, draft);
         let run_id = format!("ask-{}", now_secs());
+        let kind = input.task.kind;
         let performer = AppPerformer {
             store: Mutex::new(store),
             drawn: Mutex::new(drawn_files),
@@ -1320,8 +1321,11 @@ impl App {
         // The run's outcome ends its work graph, in this project's own file (S029).
         performer
             .work
-            .outcome(&store, &run_id, &outcome)
+            .outcome(&store, &run_id, kind, &outcome)
             .map_err(graph_error)?;
+        // The project's harness page, rebuilt from its work graph after every run, however it ended
+        // (S098). A page that could not be written is said once the answer is kept.
+        let harness_page = write_harness_page(&store, &run_id);
         let drawn_files = performer
             .drawn
             .into_inner()
@@ -1408,6 +1412,7 @@ impl App {
             }
             _ => None,
         };
+        harness_page?;
         let spent = log.spent();
         Ok((
             Asked {
@@ -2717,6 +2722,18 @@ pub(crate) fn resolve(
     Ok(out)
 }
 
+/// Rebuilds the project's harness page, `harness/index.md`, from its own work graph (S098): the same
+/// rows give the same bytes, and a rebuild that changes nothing leaves the page as it was.
+pub(crate) fn write_harness_page(store: &ProjectStore, run: &str) -> Result<()> {
+    let rows = crate::work_graph::harness_rows(store).map_err(graph_error)?;
+    Codex::new(store)
+        .map_err(codex_error)?
+        .at(crate::utc_now_iso())
+        .write_harness(&rows, run)
+        .map_err(codex_error)?;
+    Ok(())
+}
+
 /// A delivered answer kept in the project's store, by its run (S166).
 pub(crate) fn answer_in(store: &ProjectStore, run: &str) -> Result<Option<AnswerReport>> {
     store.migrate(crate::MIGRATIONS)?;
@@ -3297,6 +3314,9 @@ impl Performer for AppPerformer {
                     .acted(store, &self.run, &call, before, &result, approval)
             });
         }
+        // What the call showed, on its step: which lookups end behind a supported claim is then a count
+        // over the work graph's rows (S098).
+        self.with_store(|store, _| self.work.yielded(store, &call, &result));
         result
     }
 

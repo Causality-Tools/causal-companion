@@ -174,7 +174,7 @@ async fn scripted_run(app: &App, entry: &ProjectEntry, folder: &Path) -> cc_core
         .run(input(), &p, |_| {}, &cc_host::Cancel::new())
         .await;
     p.work
-        .outcome(&p.store(), "ask-1", &outcome)
+        .outcome(&p.store(), "ask-1", TaskKind::Answer, &outcome)
         .expect("the outcome kept");
     outcome
 }

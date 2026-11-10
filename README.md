@@ -92,7 +92,9 @@ the keychain; choose **Always Allow**.
    sources with numbers: choose one to open the document at the quoted passage. **How this answer was made**
    shows what it read and which model answered.
 6. **Look around.** The **Graph** tab shows the project's graph in 2D or 3D, opening on the best-connected
-   things and every link among them: choose a node or a link to see why it is there and the evidence for it. The **Codex** tab holds the pages that mapping writes.
+   things and every link among them: choose a node or a link to see why it is there and the evidence for it. The **Codex** tab holds the pages that mapping writes and,
+   under **harness**, a page rebuilt after every question on how the harness has worked in the project: the tasks
+   by kind, which lookups ended behind supported claims, the names no cited source mentions and the claims left out.
 
 The window runs one command at a time, so other actions wait while a map runs. While the window is hidden or
 minimised, its progress stops updating, though the job carries on. Bring the window back to see where it has got
