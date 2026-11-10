@@ -1197,6 +1197,7 @@ fn inquiry() -> Inquiry {
         run: "ask-1794319320".into(),
         question: "What marks the channel, and when did the quay lights fail?".into(),
         ended: "Delivered, with every claim backed by a source".into(),
+        by_allowlist: false,
         questions: vec![
             "what marks the channel".into(),
             "when the quay lights failed".into(),
@@ -1308,6 +1309,42 @@ fn a_research_page_lists_the_searches_the_pages_read_and_not_read_with_why_and_w
     assert!(bare.contains("## The inquiry\n\nThe run made no plan.\n"));
     assert!(bare.contains("## Searches\n\nNo search of the web was asked for.\n"));
     assert!(bare.contains("## Pages not read, and why\n\nNone: every page asked for was read.\n"));
+
+    // A run with nobody present, answered by its signed allowlist, says so: nobody was asked.
+    let listed = inquiry_body(&Inquiry {
+        by_allowlist: true,
+        ..inquiry()
+    });
+    assert!(
+        listed.contains(
+            "searched, read and took. Nobody was present to ask: the run's signed allowlist answered for each search and each page read, and its plan approved none of them. This page is a record"
+        ),
+        "{listed}"
+    );
+    assert!(!listed.contains("asked before it ran"), "{listed}");
+
+    // A research page is a casebook page: a run is shown it, and the search made for runs finds it by
+    // its question's words. One page can be removed, the other left; a path that is not a research
+    // page's removes nothing.
+    assert!(shown_to_runs(&path));
+    let found = |codex: &Codex| -> Vec<String> {
+        codex
+            .search_for_runs("quay lights", 10)
+            .expect("searched")
+            .into_iter()
+            .map(|h| h.path)
+            .collect()
+    };
+    assert!(found(&codex).contains(&path) && found(&codex).contains(&second));
+    assert!(codex.remove_inquiry(&second).expect("removed"));
+    assert!(!codex.remove_inquiry(&second).expect("gone already"));
+    assert!(codex.page(&second).expect("read").is_none());
+    assert_eq!(found(&codex), [path.as_str()]);
+    assert!(
+        !codex
+            .remove_inquiry("index.md")
+            .expect("not a research page")
+    );
 
     // No other writer may write or clear a research page.
     let e = codex

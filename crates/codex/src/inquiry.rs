@@ -31,6 +31,9 @@ pub struct Inquiry {
     pub question: String,
     /// How the run ended, in a sentence.
     pub ended: String,
+    /// Whether the run had nobody present and a signed allowlist answered its asks (S069): no person
+    /// was asked, and the list allowed, paused or blocked each call.
+    pub by_allowlist: bool,
     /// The questions the plan set out to answer, its seed queries and the sources it said bear; all
     /// empty when the run made no plan.
     pub questions: Vec<String>,
@@ -160,9 +163,16 @@ fn not_done(items: &[NotDone]) -> Vec<String> {
 /// A research page's body, from its rows alone.
 pub fn inquiry_body(rows: &Inquiry) -> String {
     let mut out = format!("# Research: {}\n\n", flat(&rows.question));
+    // Who answered the run's asks: its person, or with nobody present its signed allowlist.
+    let asked = if rows.by_allowlist {
+        "Nobody was present to ask: the run's signed allowlist answered for each search and each \
+         page read, and its plan approved none of them."
+    } else {
+        "Each search and each page read asked before it ran; its plan approved none of them."
+    };
     out.push_str(&format!(
-        "_What run `{}` searched, read and took. Each search and each page read asked before it ran; \
-         its plan approved none of them. This page is a record, never a source to cite._\n\n",
+        "_What run `{}` searched, read and took. {asked} This page is a record, never a source to \
+         cite._\n\n",
         rows.run
     ));
     out.push_str(&format!("- Ended: {}\n", reason(&rows.ended)));
@@ -251,5 +261,18 @@ impl Codex<'_> {
             },
         )?;
         Ok(path)
+    }
+
+    /// Removes one research page, as the research writer, and says whether there was one; every other
+    /// page is left as it is. A measured run uses it, so a later run of the same question is not
+    /// oriented by what an earlier one took: a research page is shown to runs like any casebook page.
+    pub fn remove_inquiry(&self, path: &str) -> Result<bool> {
+        let keep: Vec<String> = self
+            .rows_listed()?
+            .into_iter()
+            .map(|(p, _)| p.path)
+            .filter(|p| p != path)
+            .collect();
+        Ok(self.clear(Writer::Research, &keep)? > 0)
     }
 }

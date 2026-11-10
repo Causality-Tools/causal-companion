@@ -6238,6 +6238,11 @@ fn ask_research_plans_an_inquiry_and_prints_its_page_in_the_casebook() {
     ] {
         assert!(out.contains(words), "missing {words:?} in:\n{out}");
     }
+    // The answer is said before the page, whatever becomes of the page.
+    assert!(
+        out.find("\nAnswer\n") < out.find("\nKept in the project's casebook as research/"),
+        "{out}"
+    );
 
     // An answer prints no such page; and research is kept in no chat, so it is refused with one.
     for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
@@ -6290,7 +6295,7 @@ fn eval_researches_a_key_whose_task_is_research_and_scores_its_answer() {
     );
     assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
     for words in [
-        "\nEach run's task: research the question; it is planned as an inquiry, and its answer is scored as any answer's.\n",
+        "\nEach run's task: research the question; it is planned as an inquiry, and its answer is scored as any answer's. Nobody is present, so a run that asks to search the web or read a page stops there with no answer. Each run's research page is removed once it has run, so no later run reads it.\n",
         "Run 1 of 1: 2 of 3 sentences covered (2 of 3 rows), 2 claims, verified, ",
     ] {
         assert!(r.out.contains(words), "missing {words:?} in:\n{}", r.out);
@@ -6305,4 +6310,83 @@ fn eval_researches_a_key_whose_task_is_research_and_scores_its_answer() {
         told[before].contains("the plan is the plan of an inquiry"),
         "the run is planned as an inquiry"
     );
+    // The run's research page is not left in the casebook, where a later run of the spread would be
+    // shown what this one took.
+    assert!(research_pages(&t, &kc).is_empty());
+
+    // A page a person's own research kept is not the eval's to remove.
+    for reply in [plan, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let r = harness(
+        &["ask", "Demo", "Who set the opening date?", "--research"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    let kept = research_pages(&t, &kc);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    // A run is named by the second it starts in, and these scripted runs take less than one: the
+    // eval's run must not be named as the person's was.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    for reply in [plan, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let r = harness(
+        &["eval", "Demo", "--key", &key, "--runs", "1"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    assert_eq!(research_pages(&t, &kc), kept);
+}
+
+/// The paths of the research pages in the demo project's casebook.
+fn research_pages(t: &TempDir, kc: &MockKeychain) -> Vec<String> {
+    let app = App::open(&t.0, kc, IfMissing::Create, HOLDER).expect("open");
+    let project = app.projects().expect("projects").remove(0);
+    let store = app.open_project(&project.id).expect("project");
+    store
+        .db()
+        .rows(
+            "SELECT path FROM codex_page WHERE path LIKE 'research/%' ORDER BY path",
+            &[],
+        )
+        .expect("pages")
+        .iter()
+        .map(|r| r.text(0).expect("path").to_string())
+        .collect()
+}
+
+/// S082: a research run that gives no answer still prints its page, which is written however the run
+/// ends; and the answer, when there is one, is said before the page.
+#[test]
+fn ask_research_prints_its_page_when_the_run_gives_no_answer() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("ask-research-no-answer");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
+    let plan = r#"{"approach":"Find who decided the opening date.","look_for":["the decision"],"tools":["resolve","neighbourhood"],"queries":[],"sources":["the exhibition plan"]}"#;
+    // The plan, then a step that is no step at all, twice: the run fails with no answer.
+    for reply in [plan, "neither a step", "nor this"] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let r = harness(
+        &["ask", "Demo", "Who set the opening date?", "--research"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED, "{}\n{}", r.out, r.err);
+    let out = &r.out;
+    assert!(!out.contains("\nAnswer\n"), "{out}");
+    for words in [
+        "\nKept in the project's casebook as research/who-set-the-opening-date/ask-",
+        "\n# Research: Who set the opening date?\n",
+        "\n- Sources that bear: the exhibition plan.\n",
+        "\n## Searches\n\nNo search of the web was asked for.\n",
+        "\n### From the project's files\n\nNothing.\n",
+    ] {
+        assert!(out.contains(words), "missing {words:?} in:\n{out}");
+    }
+    assert_eq!(research_pages(&t, &kc).len(), 1);
 }

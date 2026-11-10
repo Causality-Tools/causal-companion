@@ -1762,7 +1762,7 @@ pub mod folders;
 pub use folders::Folder;
 pub mod draft;
 mod inquiry;
-pub use inquiry::ResearchPage;
+pub use inquiry::{ResearchPage, Researched};
 pub mod modules;
 mod pages;
 mod search;

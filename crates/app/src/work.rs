@@ -426,6 +426,9 @@ pub struct Asked {
     pub spent: Meter,
 }
 
+/// A research run's page as kept in the casebook, or why it could not be written (S082).
+type PageKept = std::result::Result<crate::ResearchPage, String>;
+
 pub(crate) fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1418,7 +1421,8 @@ impl App {
     /// kind the person chose, so it is not routed. It plans an inquiry, reads the project's files as
     /// any question does and, where it is offered them, searches the web and reads pages, each call
     /// asking on its own. However it ends, what it searched, read and took is kept as a page of the
-    /// project's casebook, `research/<series>/<run>.md`, written from the run's own log.
+    /// project's casebook, `research/<series>/<run>.md`, written from the run's own log, and given
+    /// beside what asking gives; a page that could not be written never costs the run its answer.
     pub async fn research(
         &self,
         project: &ProjectEntry,
@@ -1426,8 +1430,8 @@ impl App {
         routes: &Routes,
         frames: impl FnMut(Frame) + Send,
         cancel: &Cancel,
-    ) -> Result<Asked> {
-        Ok(self
+    ) -> Result<crate::Researched> {
+        let (asked, _, page) = self
             .ask_with(
                 project,
                 question,
@@ -1437,8 +1441,12 @@ impl App {
                 frames,
                 cancel,
             )
-            .await?
-            .0)
+            .await?;
+        Ok(crate::Researched {
+            asked,
+            // The run worked as research, the kind it was given, so its page was written or failed.
+            page: page.unwrap_or_else(|| Err("This research kept no page".to_string())),
+        })
     }
 
     /// Asks a question in the project's chat after the turn `after` (none for a new line), its run
@@ -1455,7 +1463,7 @@ impl App {
         frames: impl FnMut(Frame) + Send,
         cancel: &Cancel,
     ) -> Result<(Asked, u32)> {
-        let (asked, turn) = self
+        let (asked, turn, _) = self
             .ask_with(
                 project,
                 question,
@@ -1479,7 +1487,7 @@ impl App {
         how: How<'_>,
         frames: impl FnMut(Frame) + Send,
         cancel: &Cancel,
-    ) -> Result<(Asked, Option<u32>)> {
+    ) -> Result<(Asked, Option<u32>, Option<PageKept>)> {
         // The line of the chat it starts from, if any, and the probe it is, if it is one.
         let (in_chat, probe) = match how {
             How::Afresh => (None, None),
@@ -1814,6 +1822,8 @@ impl App {
             }
             None => None,
         };
+        // A research run's page (S082), written below however the run ended.
+        let mut page: Option<PageKept> = None;
         let answer = match &outcome {
             Outcome::Delivered {
                 delivery,
@@ -1882,8 +1892,8 @@ impl App {
                 // A research run's page (S082), from its log and this checked answer. It is a record of
                 // rows already kept, so one that could not be written never costs the person their
                 // answer: it is said beside it.
-                if ran.kind() == TaskKind::Research
-                    && let Err(e) = crate::inquiry::write_page(
+                if ran.kind() == TaskKind::Research {
+                    let kept = crate::inquiry::write_page(
                         &store,
                         &run_id,
                         question,
@@ -1892,23 +1902,27 @@ impl App {
                         &outcome,
                         Some(&report),
                     )
-                {
-                    report.caveats.push(format!(
-                        "This research's page could not be written to the casebook ({}); the answer and its sources are as shown.",
-                        cc_catalogue::Catalogued::entry(&e)
-                            .message
-                            .trim_end_matches('.')
-                    ));
+                    .map_err(|e| crate::inquiry::not_kept(&e));
+                    if let Err(why) = &kept {
+                        report
+                            .caveats
+                            .push(format!("{why}; the answer and its sources are as shown."));
+                    }
+                    page = Some(kept);
                 }
                 save_answer(&store, &report, probe.is_none())?;
                 Some(report)
             }
-            // A research run that ended without an answer still says what it searched and read. There
-            // is no answer to say a failed write beside, and the run's own steps are in its work graph.
+            // A research run that ended without an answer still says what it searched and read, and
+            // what it was not allowed to: its page is written all the same. One that could not be
+            // written is said by whoever started the research, there being no answer to say it beside.
             _ => {
                 if ran.kind() == TaskKind::Research {
-                    let _ = crate::inquiry::write_page(
-                        &store, &run_id, question, &log, &ran, &outcome, None,
+                    page = Some(
+                        crate::inquiry::write_page(
+                            &store, &run_id, question, &log, &ran, &outcome, None,
+                        )
+                        .map_err(|e| crate::inquiry::not_kept(&e)),
                     );
                 }
                 None
@@ -1924,6 +1938,7 @@ impl App {
                 spent,
             },
             turn,
+            page,
         ))
     }
 

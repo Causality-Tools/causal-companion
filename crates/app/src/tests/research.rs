@@ -2,8 +2,10 @@
 //! is planned as an inquiry, the project's memo is read, the web is searched and pages are read, each
 //! call asking the person on its own; the answer cites a span of the memo and of a page; and the
 //! run's page in the casebook lists the search, the pages read and not read with why, and what was
-//! taken. The search engine, the pages' host and the model are stubs on this machine: no test reaches
-//! the internet.
+//! taken. With nobody there, as in the headless command, the run stops at its first search and its
+//! page says so; on a signed allowlist the page says nobody was asked; a page that cannot be written
+//! is said beside the answer, which is kept. The search engine, the pages' host and the model are
+//! stubs on this machine: no test reaches the internet.
 
 use super::*;
 use crate::confirm::{Confirm, Confirmation, Confirmed};
@@ -39,9 +41,35 @@ impl Confirm for Person {
     }
 }
 
+/// Who answers the research's asks.
+#[derive(Clone, Copy, PartialEq)]
+enum Who {
+    /// A person, in the app's own dialog.
+    Person,
+    /// Nobody, and no allowlist: the headless command.
+    Nobody,
+    /// Nobody, on a signed allowlist that holds the search in full.
+    List,
+}
+
+/// How one research is set up.
+#[derive(Clone, Copy)]
+struct Setup {
+    who: Who,
+    /// The project's casebook refuses a research page, as a file it cannot write would.
+    closed: bool,
+}
+
+const PERSON: Setup = Setup {
+    who: Who::Person,
+    closed: false,
+};
+
 /// What the app's own research did.
 struct Ran {
     asked: crate::Asked,
+    /// The run's page as kept, or why it was not.
+    page: std::result::Result<crate::ResearchPage, String>,
     /// What the person was shown, in order: each call's exact text.
     shown: Vec<String>,
     /// Each chat request of the research, as the model was sent it.
@@ -54,6 +82,8 @@ struct Ran {
     gone: String,
     /// What reached the pages' host.
     fetched: Vec<String>,
+    /// How many requests reached the search engine.
+    searches: usize,
     app: App,
     project: cc_store::ProjectEntry,
     stub: StubServer,
@@ -64,6 +94,12 @@ struct Ran {
 /// the inquiry, searches, asks to read three pages (one the person refuses, one that is gone), and
 /// answers from the memo and the page it read.
 async fn researched(t: &TempDir) -> Ran {
+    researched_as(t, PERSON).await
+}
+
+/// [`researched`] as `setup` has it. With nobody there, on an allowlist or not, the model plans and
+/// asks to search.
+async fn researched_as(t: &TempDir, setup: Setup) -> Ran {
     let pages = StubServer::start().await.expect("pages");
     pages.respond("/robots.txt", 404, "text/plain", "");
     pages.respond(
@@ -87,15 +123,38 @@ async fn researched(t: &TempDir) -> Ran {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
     script_probe(&stub);
     let person = Arc::new(Person::default());
+    let address = |path: &str| format!("{}{path}", pages.url());
+    let (lights, members, gone) = (address("/lights"), address("/members"), address("/gone"));
     let app = App::open(
         t.path().join("data"),
         &MockKeychain::new(),
         IfMissing::Create,
         HOLDER,
     )
-    .expect("open")
-    .with_confirm(person.clone())
-    .with_search_endpoints(Endpoints {
+    .expect("open");
+    let app = match setup.who {
+        Who::Person => app.with_confirm(person.clone()),
+        Who::Nobody => app,
+        Who::List => {
+            let call = cc_tools::ToolCall {
+                id: cc_core::EffectId(0),
+                name: "web_search".into(),
+                args: serde_json::json!({ "query": "leading lights channel" }),
+            };
+            let mut list = cc_approvals::Allowlist::new();
+            list.add(
+                cc_approvals::AllowEntry {
+                    tool: call.name.clone(),
+                    host: call.host(),
+                    args: call.args.clone(),
+                },
+                cc_approvals::ApprovalClass::B,
+            )
+            .expect("listed");
+            app.with_allowlist(list)
+        }
+    };
+    let app = app.with_search_endpoints(Endpoints {
         brave: "http://127.0.0.1:9".into(),
         wikipedia: wikipedia.url(),
         wikidata: "http://127.0.0.1:9".into(),
@@ -122,6 +181,19 @@ async fn researched(t: &TempDir) -> Ran {
     let made = app.projects().expect("list").remove(0);
     app.map(&made, |_| {}).expect("mapped");
     let project = app.projects().expect("list").remove(0);
+    if setup.closed {
+        let store = app.open_project(&project.id).expect("open");
+        cc_codex::Codex::new(&store).expect("codex");
+        store
+            .db()
+            .exec(
+                "CREATE TRIGGER closed_to_research BEFORE INSERT ON codex_page
+                 WHEN NEW.path LIKE 'research/%'
+                 BEGIN SELECT RAISE(ABORT, 'the casebook is closed to research'); END",
+                &[],
+            )
+            .expect("closed");
+    }
     let routes = app.routes(app.ask_level(&project)).await.expect("routes");
     let before = stub
         .requests()
@@ -135,27 +207,45 @@ async fn researched(t: &TempDir) -> Ran {
             .granted()
     };
     let signed_before = signed(&app);
-    let address = |path: &str| format!("{}{path}", pages.url());
-    let (lights, members, gone) = (address("/lights"), address("/members"), address("/gone"));
-    for reply in [
-        r#"{"approach":"Read the memo for the failure, then search the web for what marks a channel.","look_for":["leading lights"],"tools":["web_search","read_page"],"parts":[{"part":"what marks a channel and when the quay lights failed","look_for":["beacons","a month"]}],"queries":["leading lights channel"],"sources":["the memo in the project","a pilotage guide on the web"]}"#.to_string(),
-        r#"{"step":"call_tools","calls":[{"name":"web_search","args":{"query":"leading lights channel"},"why":"find a guide","part":1}]}"#.to_string(),
-        format!(
-            r#"{{"step":"call_tools","calls":[{{"name":"read_page","args":{{"url":"{lights}"}},"why":"read the guide","part":1}},{{"name":"read_page","args":{{"url":"{members}"}},"why":"read the members' list","part":1}},{{"name":"read_page","args":{{"url":"{gone}"}},"why":"read the older guide","part":1}}]}}"#
-        ),
-        // The memo's passage is the run's first quote; the page's sentence follows its title.
-        format!(
-            r#"{{"step":"final_answer","claims":[{{"text":"{SENTENCE}","cites":["ev_3"],"part":1}},{{"text":"{MEMO}","cites":["ev_1"],"part":1}}],"caveats":["Two pages could not be read."],"gaps":[]}}"#
-        ),
-    ] {
+    let plan = r#"{"approach":"Read the memo for the failure, then search the web for what marks a channel.","look_for":["leading lights"],"tools":["web_search","read_page"],"parts":[{"part":"what marks a channel and when the quay lights failed","look_for":["beacons","a month"]}],"queries":["leading lights channel"],"sources":["the memo in the project","a pilotage guide on the web"]}"#.to_string();
+    let search = r#"{"step":"call_tools","calls":[{"name":"web_search","args":{"query":"leading lights channel"},"why":"find a guide","part":1}]}"#.to_string();
+    let read = |pages: &[(&String, &str)]| {
+        let calls: Vec<String> = pages
+            .iter()
+            .map(|(url, why)| {
+                format!(r#"{{"name":"read_page","args":{{"url":"{url}"}},"why":"{why}","part":1}}"#)
+            })
+            .collect();
+        format!(r#"{{"step":"call_tools","calls":[{}]}}"#, calls.join(","))
+    };
+    let (guide, list, older) = (
+        (&lights, "read the guide"),
+        (&members, "read the members' list"),
+        (&gone, "read the older guide"),
+    );
+    let replies = match setup.who {
+        Who::Person => vec![
+            plan,
+            search,
+            read(&[guide, list, older]),
+            // The memo's passage is the run's first quote; the page's sentence follows its title.
+            format!(
+                r#"{{"step":"final_answer","claims":[{{"text":"{SENTENCE}","cites":["ev_3"],"part":1}},{{"text":"{MEMO}","cites":["ev_1"],"part":1}}],"caveats":["Two pages could not be read."],"gaps":[]}}"#
+            ),
+        ],
+        Who::Nobody | Who::List => vec![plan, search],
+    };
+    for reply in replies {
         stub.script_chat(ChatScript::answer(&reply));
     }
-    let asked = app
+    let crate::Researched { asked, page } = app
         .research(&project, QUESTION, &routes, |_| {}, &cc_host::Cancel::new())
         .await
         .expect("researched");
     Ran {
         asked,
+        page,
+        searches: wikipedia.requests().len(),
         shown: person
             .asked
             .lock()
@@ -267,6 +357,19 @@ async fn a_research_runs_page_lists_what_it_searched_read_did_not_read_and_took(
         .expect("the run's page");
     assert_eq!(page.written_by_run, answer.run);
     assert_eq!(page.title, format!("Research: {QUESTION}"));
+    // The page given with the research is the page kept, and the app reads it back by its run.
+    let given = ran.page.clone().expect("the page, given with the research");
+    assert_eq!((&given.path, &given.body), (&path, &page.body_md));
+    assert_eq!(
+        ran.app
+            .research_page(&ran.project, &answer.run)
+            .expect("read back"),
+        Some(given)
+    );
+    assert!(
+        page.body_md
+            .contains("Each search and each page read asked before it ran")
+    );
     let body = page.body_md;
     assert!(
         body.contains(
@@ -335,4 +438,305 @@ async fn a_research_runs_page_lists_what_it_searched_read_did_not_read_and_took(
         .expect("asked");
     assert!(matches!(asked.outcome, Outcome::Delivered { .. }));
     assert_eq!(research_pages(&ran.app, &ran.project), [path]);
+    assert_eq!(
+        ran.app
+            .research_page(&ran.project, "ask-0")
+            .expect("looked for"),
+        None,
+        "a run that wrote no research page has none"
+    );
+}
+
+/// With nobody there to answer, as in the headless command, the research stops at its first search
+/// needing approval: nothing is signed and no engine is asked. It gives no answer, and its page is
+/// written all the same, saying the query was not searched and why.
+#[tokio::test(flavor = "current_thread")]
+async fn research_with_nobody_there_stops_at_its_first_search_and_its_page_says_so() {
+    let t = TempDir::new("app-research-nobody").expect("temp");
+    let ran = researched_as(
+        &t,
+        Setup {
+            who: Who::Nobody,
+            closed: false,
+        },
+    )
+    .await;
+    assert!(
+        matches!(&ran.asked.outcome, Outcome::NeedsApproval { tool, paused: None, .. } if tool == "web_search"),
+        "{:?}",
+        ran.asked.outcome
+    );
+    assert!(ran.asked.answer.is_none());
+    assert_eq!(
+        ran.told.len(),
+        2,
+        "a plan and the round that asked to search"
+    );
+    assert_eq!((ran.signed, ran.searches), (0, 0));
+    assert!(ran.fetched.is_empty(), "{:?}", ran.fetched);
+
+    let page = ran.page.clone().expect("a page, with no answer");
+    assert_eq!(research_pages(&ran.app, &ran.project), [page.path.as_str()]);
+    let run = page
+        .path
+        .strip_prefix(SERIES)
+        .and_then(|p| p.strip_suffix(".md"))
+        .expect("under its series");
+    assert_eq!(
+        ran.app.research_page(&ran.project, run).expect("read back"),
+        Some(page.clone())
+    );
+    let body = &page.body;
+    assert!(
+        body.contains(&format!(
+            "- Ended: {}",
+            ran.asked.outcome.words().trim_end_matches('.')
+        )),
+        "{body}"
+    );
+    for words in [
+        "- Seed queries: leading lights channel.\n",
+        "## Searches\n\n- \"leading lights channel\": not searched. Nobody was there to allow it.\n",
+        "## Pages read\n\nNo page was read from the web.\n",
+        "### From the web\n\nNothing.\n\n### From the project's files\n\nNothing.\n",
+    ] {
+        assert!(body.contains(words), "missing {words:?} in:\n{body}");
+    }
+    assert!(!body.contains("\": searched."), "{body}");
+}
+
+/// With nobody there and a signed allowlist, the list answers each ask. A Shared project's search
+/// asks as a call that cannot be taken back, which no list covers, so even the query the list holds
+/// in full pauses the run for its person: nothing is signed and no engine is asked. The page says
+/// nobody was asked, and why the query was not searched.
+#[tokio::test(flavor = "current_thread")]
+async fn research_on_an_allowlist_pauses_at_its_first_search_and_its_page_says_nobody_was_asked() {
+    let t = TempDir::new("app-research-list").expect("temp");
+    let ran = researched_as(
+        &t,
+        Setup {
+            who: Who::List,
+            closed: false,
+        },
+    )
+    .await;
+    let Outcome::NeedsApproval {
+        tool,
+        paused: Some(paused),
+        ..
+    } = &ran.asked.outcome
+    else {
+        panic!("{:?}", ran.asked.outcome)
+    };
+    assert_eq!(tool, "web_search");
+    assert_eq!(
+        paused,
+        "web_search cannot be undone, so no allowlist covers it: only you can allow it, in the app's own dialog."
+    );
+    assert!(ran.asked.answer.is_none());
+    assert!(ran.shown.is_empty(), "no dialog opens: {:?}", ran.shown);
+    assert_eq!((ran.signed, ran.searches), (0, 0));
+    assert!(ran.fetched.is_empty(), "{:?}", ran.fetched);
+
+    let body = ran.page.clone().expect("a page").body;
+    assert!(
+        body.contains(
+            "Nobody was present to ask: the run's signed allowlist answered for each search and each page read, and its plan approved none of them."
+        ),
+        "{body}"
+    );
+    assert!(!body.contains("asked before it ran"), "{body}");
+    assert!(
+        body.contains(&format!(
+            "## Searches\n\n- \"leading lights channel\": not searched. The run paused for its person: {paused}\n"
+        )),
+        "{body}"
+    );
+    assert!(
+        body.contains("## Pages read\n\nNo page was read from the web.\n"),
+        "{body}"
+    );
+}
+
+/// A research page that cannot be written never costs the person their answer: the answer is
+/// delivered, verified and kept, with a caveat saying the page was not written and why.
+#[tokio::test(flavor = "current_thread")]
+async fn a_research_page_that_cannot_be_written_is_a_caveat_beside_the_answer() {
+    let t = TempDir::new("app-research-closed").expect("temp");
+    let ran = researched_as(
+        &t,
+        Setup {
+            who: Who::Person,
+            closed: true,
+        },
+    )
+    .await;
+    assert!(
+        matches!(ran.asked.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        ran.asked.outcome
+    );
+    let answer = ran.asked.answer.as_ref().expect("an answer");
+    assert!(answer.verified, "{answer:?}");
+    assert_eq!(answer.claims.len(), 2);
+    let why = ran.page.clone().expect_err("no page was written");
+    assert!(
+        why.starts_with("This research's page could not be written to the casebook ("),
+        "{why}"
+    );
+    assert_eq!(
+        answer.caveats.last().map(String::as_str),
+        Some(format!("{why}; the answer and its sources are as shown.").as_str())
+    );
+    assert!(research_pages(&ran.app, &ran.project).is_empty());
+    assert_eq!(
+        ran.app
+            .research_page(&ran.project, &answer.run)
+            .expect("looked for"),
+        None
+    );
+    // The answer as kept carries the caveat too.
+    let kept = ran
+        .app
+        .answer_by_run(&ran.project, &answer.run)
+        .expect("read")
+        .expect("kept");
+    assert_eq!(kept.caveats, answer.caveats);
+}
+
+/// The page's rows from a run's log alone, for the answers no run here reaches: a call an allowlist
+/// blocked, one whose ask or call the run ended before, a query refused and then searched, and a tool
+/// that is not the web's.
+#[test]
+fn a_research_pages_rows_say_why_each_call_was_not_made() {
+    use cc_core::{
+        Answer, Effect, EffectId, EffectResult, Failure, Meter, RunInput, RunLog, TaskKind,
+        ToolClass, ToolOutput, Turn,
+    };
+    let ask = |id: u32, tool: &str, args: serde_json::Value| Effect::Ask {
+        id: EffectId(id),
+        tool: tool.into(),
+        args,
+        class: ToolClass::B,
+        words: String::new(),
+    };
+    let call = |id: u32, tool: &str, args: serde_json::Value| Effect::Tool {
+        id: EffectId(id),
+        name: tool.into(),
+        args,
+        approval: None,
+    };
+    let said = |id: u32, answer: Answer| EffectResult::Asked {
+        id: EffectId(id),
+        answer,
+    };
+    let ran_ok = |id: u32| EffectResult::Tool {
+        id: EffectId(id),
+        output: ToolOutput {
+            text: String::new(),
+            shown: Vec::new(),
+            meter: Meter::default(),
+        },
+    };
+    let query = |q: &str| serde_json::json!({ "query": q });
+    let url = |u: &str| serde_json::json!({ "url": u });
+    let input = RunInput::new(TaskKind::Research, QUESTION);
+    let mut log = RunLog::new(input.clone());
+    log.turns = vec![
+        Turn {
+            effects: vec![
+                ask(1, "web_search", query("tides")),
+                ask(2, "web_search", query("buoys")),
+                ask(3, "read_page", url("https://pilot.example/a")),
+                ask(4, "send_note", serde_json::json!({ "to": "the harbour" })),
+                ask(5, "read_page", url("https://pilot.example/b")),
+                ask(6, "web_search", query("  ")),
+            ],
+            results: vec![
+                said(
+                    1,
+                    Answer::Refused {
+                        words: "Not now.".into(),
+                    },
+                ),
+                said(
+                    2,
+                    Answer::Blocked {
+                        words: "its arguments would come from Private material".into(),
+                    },
+                ),
+                said(3, Answer::Allowed),
+                said(
+                    4,
+                    Answer::Refused {
+                        words: "No.".into(),
+                    },
+                ),
+                // The fifth and sixth asks were never answered.
+            ],
+        },
+        Turn {
+            effects: vec![
+                ask(7, "web_search", query("tides")),
+                call(8, "web_search", query("tides")),
+                call(9, "read_page", url("https://pilot.example/c")),
+                call(10, "read_page", url("https://pilot.example/d")),
+            ],
+            results: vec![
+                said(7, Answer::Listed),
+                ran_ok(8),
+                EffectResult::Failed {
+                    id: EffectId(9),
+                    failure: Failure {
+                        problem: "research/page-not-read".into(),
+                        message:
+                            "Not read: https://pilot.example/c, because its host asks for a sign-in."
+                                .into(),
+                        next_step: String::new(),
+                    },
+                },
+                // The tenth, a read, never came back.
+            ],
+        },
+    ];
+    let outcome = Outcome::Stopped { effects_done: 9 };
+    let rows = crate::inquiry::rows(
+        "ask-1",
+        QUESTION,
+        &log,
+        &cc_core::Run::start(input),
+        &outcome,
+        None,
+        &std::collections::BTreeSet::new(),
+    );
+    assert!(rows.by_allowlist, "asks were answered by a list");
+    assert!(rows.questions.is_empty() && rows.queries.is_empty());
+    // Refused once and searched on a later call, which the list allowed: searched, and not listed as
+    // not searched.
+    assert_eq!(rows.searched, ["tides"]);
+    let lines = |items: &[cc_codex::NotDone]| -> Vec<String> {
+        items
+            .iter()
+            .map(|n| format!("{}: {}", n.what, n.why))
+            .collect()
+    };
+    assert_eq!(
+        lines(&rows.not_searched),
+        [
+            "buoys: Blocked: its arguments would come from Private material",
+            // A query of spaces is listed by its arguments as the call gave them.
+            "{\"query\":\"  \"}: The run ended before it was answered",
+        ]
+    );
+    assert!(rows.read.is_empty());
+    assert_eq!(
+        lines(&rows.not_read),
+        [
+            "https://pilot.example/b: The run ended before it was answered",
+            "https://pilot.example/c: Its host asks for a sign-in.",
+            "https://pilot.example/d: The run ended before it ran",
+            "https://pilot.example/a: Allowed, but the run ended before it ran",
+        ]
+    );
+    assert!(rows.taken.is_empty());
 }

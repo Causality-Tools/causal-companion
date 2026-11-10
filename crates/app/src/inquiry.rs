@@ -90,14 +90,31 @@ pub(crate) fn rows(
         rows.sources = plan.sources.clone();
     }
     let mut not_done: Vec<(bool, NotDone)> = Vec::new();
+    // The calls an ask let run, as (a search, what): each is done or not done by its tool call below,
+    // unless the run ended first.
+    let mut allowed: Vec<(bool, String)> = Vec::new();
     for turn in &log.turns {
         for effect in &turn.effects {
             let (tool, args, why) = match effect {
                 Effect::Ask { id, tool, args, .. } => {
-                    match refusal(result_of(turn, *id)) {
+                    let answer = result_of(turn, *id);
+                    // An ask a signed allowlist answered, whatever it said, had nobody to ask (S069).
+                    if let Some(EffectResult::Asked {
+                        answer: Answer::Listed | Answer::Paused { .. } | Answer::Blocked { .. },
+                        ..
+                    }) = answer
+                    {
+                        rows.by_allowlist = true;
+                    }
+                    match refusal(answer) {
                         Some(why) => (tool, args, Some(why)),
                         // Allowed: its tool call follows, and says what came of it.
-                        None => continue,
+                        None => {
+                            if tool == WEB_SEARCH || tool == READ_PAGE {
+                                allowed.push((tool == WEB_SEARCH, what(tool, args)));
+                            }
+                            continue;
+                        }
                     }
                 }
                 Effect::Tool { id, name, args, .. } => match result_of(turn, *id) {
@@ -136,6 +153,18 @@ pub(crate) fn rows(
             }
         }
     }
+    // A call that was allowed and never made: the run ended first, as when another call of its round
+    // had nobody to allow it.
+    let called = |search: bool, what: &String| {
+        let done = if search { &rows.searched } else { &rows.read };
+        done.contains(what)
+    };
+    for (search, what) in allowed {
+        if !called(search, &what) && !not_done.iter().any(|(s, n)| *s == search && n.what == what) {
+            let why = "Allowed, but the run ended before it ran".to_string();
+            not_done.push((search, NotDone { what, why }));
+        }
+    }
     // A query searched, or a page read, on another call is not listed as not done.
     for (search, entry) in not_done {
         let (done, not) = if search {
@@ -165,7 +194,7 @@ pub(crate) fn rows(
 }
 
 /// Writes a research run's page, `research/<series>/<run>.md`, from its log and its checked answer,
-/// and gives its path.
+/// and gives it as written.
 pub(crate) fn write_page(
     store: &ProjectStore,
     run_id: &str,
@@ -174,18 +203,32 @@ pub(crate) fn write_page(
     ran: &Run,
     outcome: &Outcome,
     answer: Option<&AnswerReport>,
-) -> Result<String> {
+) -> Result<ResearchPage> {
     let fetched: BTreeSet<String> = cc_ingest::documents(store)?
         .into_iter()
         .filter(|d| d.fetched.is_some())
         .map(|d| d.id)
         .collect();
     let rows = rows(run_id, question, log, ran, outcome, answer, &fetched);
-    Codex::new(store)
+    let path = Codex::new(store)
         .map_err(crate::work::codex_error)?
         .at(crate::utc_now_iso())
         .write_inquiry(&rows)
-        .map_err(crate::work::codex_error)
+        .map_err(crate::work::codex_error)?;
+    Ok(ResearchPage {
+        path,
+        body: cc_codex::inquiry_body(&rows),
+    })
+}
+
+/// What is said when a research run's page could not be written, with why.
+pub(crate) fn not_kept(e: &crate::AppError) -> String {
+    format!(
+        "This research's page could not be written to the casebook ({})",
+        cc_catalogue::Catalogued::entry(e)
+            .message
+            .trim_end_matches('.')
+    )
 }
 
 /// A research run's page, as the project's casebook keeps it (S082).
@@ -197,7 +240,31 @@ pub struct ResearchPage {
     pub body: String,
 }
 
+/// What researching gave (S082): what asking gives, and the run's page in the casebook.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Researched {
+    pub asked: crate::Asked,
+    /// The run's page as the casebook keeps it, however the run ended; or, when it could not be
+    /// written, why, in a sentence without its full stop. With an answer, that is a caveat of it too.
+    pub page: std::result::Result<ResearchPage, String>,
+}
+
 impl crate::App {
+    /// Removes a research page from the project's casebook, and says whether there was one. A
+    /// research page is shown to later runs, as any casebook page is, so a measured run removes its
+    /// own: the runs of a spread are then not oriented by what an earlier one took.
+    pub fn forget_research_page(
+        &self,
+        project: &cc_store::ProjectEntry,
+        path: &str,
+    ) -> Result<bool> {
+        let store = self.open_project(&project.id)?;
+        Codex::new(&store)
+            .map_err(crate::work::codex_error)?
+            .remove_inquiry(path)
+            .map_err(crate::work::codex_error)
+    }
+
     /// The page a research run wrote in the project's casebook, if it wrote one.
     pub fn research_page(
         &self,

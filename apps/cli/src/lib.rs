@@ -127,10 +127,12 @@ enum Action {
         /// with a project document, a web page or a tool's output in view waits there for review.
         #[arg(long, value_name = "ON|OFF", default_value = "off", value_parser = ["on", "off"])]
         lessons: String,
-        /// Research the question (S082): the run plans an inquiry, reads the project's files as any
-        /// question does and, under "Web search on", searches the web and reads pages, each call
-        /// asking on its own. What it searched, read and took is kept as a page of the project's
-        /// casebook and printed after the answer. It is kept in no chat.
+        /// Research the question (S082): the run plans an inquiry and reads the project's files as any
+        /// question does. Nobody is present in this command, so under "Web search on" its first search
+        /// or page read stops the run needing approval, with an allowlist or without: research here is
+        /// over the project's files. What it searched, read and took, and what it was not allowed, is
+        /// kept as a page of the project's casebook and printed after the answer, or alone when there
+        /// is none. It is kept in no chat.
         #[arg(long, conflicts_with_all = ["chat", "after"])]
         research: bool,
     },
@@ -1792,6 +1794,10 @@ enum Line {
         path: String,
         body: String,
     },
+    /// A research run that gave no answer and whose page could not be written, with why (S082).
+    ResearchPageNotKept {
+        words: String,
+    },
     /// One frame of the run's step list; `model` names the model its role routed to.
     Frame {
         frame: Frame,
@@ -2886,6 +2892,9 @@ impl Line {
                 "\nKept in the project's casebook as {path}\n\n{}",
                 body.trim_end()
             ),
+            Line::ResearchPageNotKept { words } => {
+                format!("{words}; what the run did is in its step list above.")
+            }
             Line::Frame { frame, model } => frame_words(frame, model.as_deref()),
             Line::Answer { answer } => answer_words(answer),
             Line::EvalStart {
@@ -2937,7 +2946,7 @@ impl Line {
                 }
                 if matches!(makes, eval::Task::Research) {
                     s.push_str(
-                        "\nEach run's task: research the question; it is planned as an inquiry, and its answer is scored as any answer's.",
+                        "\nEach run's task: research the question; it is planned as an inquiry, and its answer is scored as any answer's. Nobody is present, so a run that asks to search the web or read a page stops there with no answer. Each run's research page is removed once it has run, so no later run reads it.",
                     );
                 }
                 s
@@ -5407,15 +5416,15 @@ fn ask(
             Some(after) => app
                 .ask_in_chat(p, question, &routes, after, frames, &cancel)
                 .await
-                .map(|(asked, turn)| (asked, Some((turn, after)))),
+                .map(|(asked, turn)| (asked, Some((turn, after)), None)),
             None if research => app
                 .research(p, question, &routes, frames, &cancel)
                 .await
-                .map(|asked| (asked, None)),
+                .map(|r| (r.asked, None, Some(r.page))),
             None => app
                 .ask(p, question, &routes, frames, &cancel)
                 .await
-                .map(|asked| (asked, None)),
+                .map(|asked| (asked, None, None)),
         }
     };
     let printing = async {
@@ -5431,26 +5440,28 @@ fn ask(
         }
     };
     let (asked, ()) = rt.block_on(futures_util::future::join(asking, printing));
-    let (asked, turn) = asked?;
+    let (asked, turn, page) = asked?;
+    let answered = asked.answer.is_some();
+    // The review comes once the answer is said (S099), and never fails the ask. With lesson writing
+    // off it asks nothing, so nothing is kept for it.
+    let to_review = asked.answer.clone().filter(|_| app.lessons_on());
     if let Some(answer) = asked.answer {
-        // The review comes once the answer is said (S099), and never fails the ask. With lesson writing
-        // off it asks nothing, so nothing is kept for it.
-        let to_review = app.lessons_on().then(|| answer.clone());
-        // What the research searched, read and took, as its page in the casebook says it (S082).
-        let page = match research {
-            true => app.research_page(p, &answer.run)?,
-            false => None,
-        };
         say(Line::Answer { answer });
-        if let Some(page) = page {
-            say(Line::ResearchPage {
-                path: page.path,
-                body: page.body,
-            });
-        }
-        if let Some(answer) = to_review {
-            review_said(&rt, app, p, &answer, &routes, &cancel, say);
-        }
+    }
+    // What the research searched, read and took, as its page in the casebook says it (S082): after the
+    // answer, which is said first whatever became of the page, and alone when the run gave none, as when
+    // nobody was there to allow a search. A page that was not written is a caveat of the answer already;
+    // with no answer it is said here.
+    match page {
+        Some(Ok(page)) => say(Line::ResearchPage {
+            path: page.path,
+            body: page.body,
+        }),
+        Some(Err(words)) if !answered => say(Line::ResearchPageNotKept { words }),
+        _ => {}
+    }
+    if let Some(answer) = to_review {
+        review_said(&rt, app, p, &answer, &routes, &cancel, say);
     }
     if let Some((turn, after)) = turn {
         say(Line::ChatTurn { turn, after });
@@ -6373,10 +6384,16 @@ fn eval_runs(
                 (joined_asked(&key.question, asks, &f.empty_slots), Some(f))
             }
             // A research task researches the key's question (S082); its answer is scored as any other.
-            (eval::Task::Research, _) => (
-                rt.block_on(app.research(p, &key.question, &routes, |_| {}, &cancel))?,
-                None,
-            ),
+            // Its page is not left in the casebook: a research page is shown to later runs, as any
+            // casebook page is, and the runs of a spread must not be oriented by what an earlier one took.
+            (eval::Task::Research, _) => {
+                let researched =
+                    rt.block_on(app.research(p, &key.question, &routes, |_| {}, &cancel))?;
+                if let Ok(page) = &researched.page {
+                    app.forget_research_page(p, &page.path)?;
+                }
+                (researched.asked, None)
+            }
             _ => (
                 rt.block_on(app.ask(p, &key.question, &routes, |_| {}, &cancel))?,
                 None,
