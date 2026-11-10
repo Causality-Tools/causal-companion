@@ -784,8 +784,9 @@ pub fn apply_sharing(
     })
 }
 
-/// The app's one embedding model, shared by mapping and every run's searches.
-pub(crate) type Embedding = std::sync::Arc<std::sync::Mutex<Option<cc_local_models::Embedder>>>;
+/// The app's one embedding model, asked through the model worker (S017), shared by mapping and every run's
+/// searches.
+pub type Embedding = std::sync::Arc<InAppModels>;
 
 impl App {
     /// Opens the data folder at `root` with the keychain's keys. With [`IfMissing::Create`] a first
@@ -826,6 +827,11 @@ impl App {
         let gateway = Gateway::new(EgressConfig::default(), log)?;
         let approval_key = cc_approvals::SigningKey::new(*Key::generate().as_bytes());
         let cache = cc_models::ResponseCache::open(person.reopen()?, holder)?;
+        // The model worker is this program started again in model mode (S017).
+        let embedder = std::sync::Arc::new(InAppModels::new(
+            std::env::current_exe().unwrap_or_default(),
+            &dir,
+        ));
         Ok(Self {
             dir,
             person,
@@ -834,7 +840,7 @@ impl App {
             approvals: std::sync::Arc::new(std::sync::Mutex::new(cc_approvals::Approvals::new(
                 approval_key,
             ))),
-            embedder: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            embedder,
             cache,
             answered_on: Default::default(),
             follow_up: std::sync::atomic::AtomicBool::new(true),
@@ -847,6 +853,14 @@ impl App {
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_pull_registry(mut self, registry: impl Into<String>) -> Self {
         self.pull_registry = Some(registry.into());
+        self
+    }
+
+    /// The app asking its in-app models through the worker `launch` starts, in place of this program in model
+    /// mode: for tests, whose own program is no worker (S017).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_model_worker(mut self, launch: cc_sandbox::Launch) -> Self {
+        self.embedder = std::sync::Arc::new(InAppModels::with_launch(launch));
         self
     }
 
@@ -1412,7 +1426,11 @@ pub use work::{
 };
 
 mod embedding;
-pub use embedding::embedding_model;
+#[cfg(any(test, feature = "test-support"))]
+pub use embedding::stand_in_embedding_model;
+pub use embedding::{InAppModels, embedding_model};
+mod model_worker;
+pub use model_worker::serve_model_worker_if_asked;
 
 pub mod figures;
 pub mod folders;

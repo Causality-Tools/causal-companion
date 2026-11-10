@@ -29,11 +29,18 @@ type Work = Box<dyn FnOnce(Result<&Opened, &Failure>) + Send>;
 pub struct Reader {
     person: PersonStore,
     holder: &'static str,
+    /// The app's in-app models, so what is said about them is read beside a long job (S017).
+    models: cc_app::Embedding,
 }
 
 impl Reader {
     pub fn person(&self) -> &PersonStore {
         &self.person
+    }
+
+    /// The app's in-app models and their worker.
+    pub fn in_app_models(&self) -> &cc_app::InAppModels {
+        &self.models
     }
 
     /// The projects, in the order made.
@@ -106,6 +113,7 @@ impl Core {
                     .map(|person| Reader {
                         person,
                         holder: o.app.holder(),
+                        models: o.app.in_app_models(),
                     })
                     .map_err(|e| Failure::from(e.entry())),
                 Err(f) => Err(f.clone()),

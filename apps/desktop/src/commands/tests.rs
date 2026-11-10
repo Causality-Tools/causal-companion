@@ -195,6 +195,46 @@ async fn a_new_project_draws_on_others_and_its_sources_change_asking_first_for_a
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_status_bar_is_told_when_in_app_models_are_off_for_the_session() {
+    let t = TempDir::new("cmd-models-off").expect("temp");
+    let root = t.path().join("data");
+    let models = root.join("models");
+    // A stand-in worker that exits at once with a fault.
+    let core = Core::start(move || {
+        App::open(root, &MockKeychain::new(), IfMissing::Create, HOLDER)
+            .map(|app| {
+                app.with_model_worker(cc_sandbox::Launch {
+                    program: "/usr/bin/false".into(),
+                    args: Vec::new(),
+                })
+            })
+            .map_err(open_failure)
+    });
+    assert_eq!(in_app_models_notice(&core).await, Ok(None));
+    // The meaning model's files here at their sizes, holding nothing, so its worker is asked.
+    cc_app::stand_in_embedding_model(&models).expect("stand-in files");
+    new_project(&core, "Demo".into(), demo_folder())
+        .await
+        .expect("made");
+    let embed = || {
+        core.call(|app, _| {
+            let entry = app.projects().map_err(fail)?.remove(0);
+            app.embed_project(&entry, |_, _| {}, &|| false)
+                .map_err(fail)
+        })
+    };
+    let first = embed().await.expect_err("crashed");
+    assert_eq!(first.problem, "sandbox/model-worker-crashed");
+    assert_eq!(in_app_models_notice(&core).await, Ok(None));
+    let second = embed().await.expect_err("off");
+    assert_eq!(second.problem, "sandbox/models-off");
+    assert_eq!(
+        in_app_models_notice(&core).await.expect("read").as_deref(),
+        Some("In-app models are off for this session: their worker stopped twice within a minute.")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_saved_model_replies_show_their_life_and_size_and_clear() {
     let (t, core) = core("cmd-cache");
     let shared = new_project(&core, "Open".into(), demo_folder())

@@ -7,7 +7,14 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
-[lints]
-workspace = true
+# One of the two crates allowed an `unsafe` block: the model worker putting itself in its macOS sandbox
+# through `sandbox_init`, libSystem's own call (S017; the other is cc-store's sqlite-vec). Everything else in
+# the workspace forbids it.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
 
 [dependencies]
+cc-catalogue = { path = "../catalogue" }

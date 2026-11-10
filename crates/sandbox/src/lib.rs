@@ -4,6 +4,12 @@
 
 use std::path::Path;
 
+mod confine;
+mod worker;
+
+pub use confine::{confine_model_worker, model_worker_profile};
+pub use worker::{CRASHES_WITHIN, Launch, ModelWorker, WorkerError};
+
 /// Hands a file to one of the person's own apps through the operating system (macOS's `open`, which asks
 /// Launch Services), the named app first and the file's default app if that fails (S090: "Open in Word").
 /// It starts no process of the app's own and passes nothing but the file's path.

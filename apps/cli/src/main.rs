@@ -6,6 +6,10 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    // Started as the model worker (S017): it serves before anything else starts.
+    if let Some(code) = cc_app::serve_model_worker_if_asked(&args) {
+        return ExitCode::from(code);
+    }
     #[cfg(feature = "dev-keychain")]
     let keychain: Box<dyn cc_keychain::Keychain> = {
         let kc = cc_keychain::DevKeychain::new(

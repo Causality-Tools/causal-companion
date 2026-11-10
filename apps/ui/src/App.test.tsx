@@ -20,6 +20,7 @@ vi.mock("./bindings", () => ({
     cancelJob: vi.fn(),
     mapProject: vi.fn(),
     meaningBehind: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
+    inAppModelsNotice: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     chat: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     graphView: vi.fn(() => Promise.resolve({ status: "ok", data: { mode: "2d", layout: "gravity" } })),
     setGraphView: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
@@ -98,6 +99,7 @@ beforeEach(() => {
   scrolled.length = 0;
   dirty = null;
   vi.mocked(commands.appInfo).mockResolvedValue({ name: "Causal Companion", version: "0.1.0" });
+  vi.mocked(commands.inAppModelsNotice).mockResolvedValue({ status: "ok", data: null });
   vi.mocked(commands.listProjects).mockResolvedValue({ status: "ok", data: [demo, other] });
   vi.mocked(commands.checkDataFolder).mockResolvedValue({ status: "ok", data: { what: "The data folder can be written to: /data" } });
   vi.mocked(commands.windowLayout).mockResolvedValue({
@@ -172,6 +174,24 @@ describe("the start screen (S164)", () => {
     vi.mocked(commands.appInfo).mockRejectedValue("the core is not answering");
     render(<App />);
     expect((await screen.findByRole("alert")).textContent).toContain("The app could not describe itself: the core is not answering");
+  });
+});
+
+describe("in-app models (S017)", () => {
+  it("says in the status bar when in-app models are off for this session, as the core tells it", async () => {
+    const off = "In-app models are off for this session: their worker stopped twice within a minute.";
+    vi.mocked(commands.inAppModelsNotice).mockResolvedValue({ status: "ok", data: off });
+    await openDemo();
+    const status = screen.getByRole("contentinfo", { name: "Status" });
+    expect((await within(status).findByRole("status")).textContent).toBe(off);
+    expect(commands.inAppModelsNotice).toHaveBeenCalled();
+  });
+
+  it("shows no notice while all is well", async () => {
+    await openDemo();
+    const status = screen.getByRole("contentinfo", { name: "Status" });
+    await waitFor(() => expect(commands.inAppModelsNotice).toHaveBeenCalled());
+    expect(within(status).queryByRole("status")).toBeNull();
   });
 });
 

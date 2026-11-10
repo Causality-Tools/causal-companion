@@ -14,6 +14,8 @@ product owner, on 4 November 2026. What changed on the way in:
 - The CPU is the only device used: Core ML refused the model or ran it six times slower.
 - Qwen3-Embedding-0.6B is offered as Qdrant's fp32 export, which embeds in a third of the fp16 export's time with
   the same rankings (ADR 0066).
-- The model runs in the app's process until the model worker is built.
+- The model runs in the model worker (`src/worker.rs`, S017): the app's own binary started in model mode, which
+  puts itself in its sandbox, loads a model on first use after checking its hashes and exits after five idle
+  minutes; `cc-sandbox` starts it and restarts it once after a crash.
 
 Specified on the Causal Companion wiki: Product/Code-Layout.md and Product/Models/In-App-Models.md.

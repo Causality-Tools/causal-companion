@@ -2256,16 +2256,18 @@ fn sizes_read_in_the_persons_words() {
 // ---- S044 measured: search by words, then words and meaning, on a judged set ----
 
 /// With `CC_LIVE_JUDGED` naming a judged set (a `root` folder and `queries`, each with the `file`
-/// and `quote` that answer it) and `CC_LIVE_EMBED_MODELS` a `models/` folder holding the embedding
-/// model: each query's first answering passage's rank, by words alone and fused with meaning.
+/// and `quote` that answer it), `CC_LIVE_EMBED_MODELS` a `models/` folder holding the embedding
+/// model and `CC_LIVE_MODEL_WORKER` a built `harness`, which embeds as the model worker (S017): each
+/// query's first answering passage's rank, by words alone and fused with meaning.
 /// Prints scores only, never the set's content.
 #[test]
 fn live_meaning_search_on_a_judged_set() {
-    let (Ok(judged), Ok(models)) = (
+    let (Ok(judged), Ok(models), Ok(worker)) = (
         std::env::var("CC_LIVE_JUDGED"),
         std::env::var("CC_LIVE_EMBED_MODELS"),
+        std::env::var("CC_LIVE_MODEL_WORKER"),
     ) else {
-        eprintln!("skipped: set CC_LIVE_JUDGED and CC_LIVE_EMBED_MODELS");
+        eprintln!("skipped: set CC_LIVE_JUDGED, CC_LIVE_EMBED_MODELS and CC_LIVE_MODEL_WORKER");
         return;
     };
     let set: serde_json::Value =
@@ -2278,6 +2280,19 @@ fn live_meaning_search_on_a_judged_set() {
         HOLDER,
     )
     .expect("open");
+    let mut args = vec![std::ffi::OsString::from(cc_local_models::worker::MODE)];
+    args.extend(
+        cc_local_models::worker::WorkerArgs {
+            models: app.data_dir().models(),
+            data: Some(app.data_dir().root().to_path_buf()),
+            threads: 4,
+        }
+        .to_args(),
+    );
+    let app = app.with_model_worker(cc_sandbox::Launch {
+        program: worker.into(),
+        args,
+    });
     std::os::unix::fs::symlink(&models, app.data_dir().models()).expect("models linked");
     app.new_project("Judged", Path::new(set["root"].as_str().expect("root")))
         .expect("made");

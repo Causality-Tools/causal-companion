@@ -1,19 +1,151 @@
-//! The in-app embedding model (S019, S044): loaded once, the first time a project is mapped or
-//! searched by meaning, if the person has downloaded it; until then search is by words alone.
+//! The in-app embedding model (S019, S044), asked through the model worker (S017): the app's own binary in
+//! model mode, started the first time a project is mapped or searched by meaning, if the person has
+//! downloaded the model; until then search is by words alone. A crash in the worker fails only the request
+//! it was working on, never the app; a second within a minute turns in-app models off for the session.
 
 use crate::{App, AppError, Embedding, Result};
 use cc_catalogue::{Catalogued, Entry};
-use cc_local_models::{Device, Embedder, Kind, QWEN3_EMBEDDING_0_6B_QDRANT as MODEL};
-use cc_store::ProjectEntry;
+use cc_local_models::worker::{Answer, MODE, Request, WorkerArgs};
+use cc_local_models::{Kind, QWEN3_EMBEDDING_0_6B_QDRANT as MODEL};
+use cc_store::{DataDir, ProjectEntry};
 use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// CPU threads the model may use.
 const EMBED_THREADS: usize = 4;
 
+/// The in-app models' worker for this session, shared by mapping and every run's searches, and what the
+/// person is told about it.
+pub struct InAppModels {
+    worker: cc_sandbox::ModelWorker,
+    /// The links the model's graph is loaded through, made by the app once a session, since the worker
+    /// writes nothing.
+    linked: AtomicBool,
+    /// Why the last query could not be embedded, for the answer's words; none after one that was.
+    failed: Mutex<Option<String>>,
+    /// Whether the worker runs in its sandbox, once asked: none when it does, else why not.
+    sandbox: std::sync::OnceLock<Option<String>>,
+}
+
+impl InAppModels {
+    /// The worker for the data folder `dir`, run as `program` (the app's own binary).
+    pub(crate) fn new(program: std::path::PathBuf, dir: &DataDir) -> Self {
+        let mut args = vec![std::ffi::OsString::from(MODE)];
+        args.extend(
+            WorkerArgs {
+                models: dir.models(),
+                data: Some(dir.root().to_path_buf()),
+                threads: EMBED_THREADS,
+            }
+            .to_args(),
+        );
+        Self::with_launch(cc_sandbox::Launch { program, args })
+    }
+
+    /// The worker `launch` starts.
+    pub(crate) fn with_launch(launch: cc_sandbox::Launch) -> Self {
+        Self {
+            worker: cc_sandbox::ModelWorker::new(launch),
+            linked: AtomicBool::new(false),
+            failed: Mutex::new(None),
+            sandbox: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// What the person is told about the in-app models this session, beside their work: that they are off,
+    /// or that their worker runs without its sandbox; none while all is well.
+    pub fn notice(&self) -> Option<String> {
+        if self.worker.is_off() {
+            return Some(cc_sandbox::WorkerError::Off.entry().message);
+        }
+        self.sandbox
+            .get()
+            .cloned()
+            .flatten()
+            .map(|why| format!("The in-app model worker runs without its sandbox: {why}."))
+    }
+
+    /// Whether in-app models are off for the session.
+    pub fn is_off(&self) -> bool {
+        self.worker.is_off()
+    }
+
+    /// One request and its answer; a failure the worker answers with is its own entry.
+    fn ask(&self, request: &Request) -> std::result::Result<Answer, Entry> {
+        let line = serde_json::to_string(request).map_err(|e| unreadable(&e))?;
+        let answer = self.worker.request(&line).map_err(|e| e.entry())?;
+        match serde_json::from_str::<Answer>(&answer).map_err(|e| unreadable(&e))? {
+            Answer::Failed(f) => Err(f.entry()),
+            answer => Ok(answer),
+        }
+    }
+
+    /// Ready to embed with the model under `models`: its links made, the worker asked once whether it runs
+    /// in its sandbox, and the model loaded after its hashes are checked.
+    fn load(&self, models: &Path) -> std::result::Result<(), Entry> {
+        if !self.linked.load(Ordering::Relaxed) {
+            cc_local_models::link_files(&MODEL, models).map_err(|e| e.entry())?;
+            self.linked.store(true, Ordering::Relaxed);
+        }
+        if self.sandbox.get().is_none()
+            && let Answer::Status { why, .. } = self.ask(&Request::Status)?
+        {
+            let _ = self.sandbox.set(why);
+        }
+        match self.ask(&Request::Load {
+            model: MODEL.id.to_string(),
+        })? {
+            Answer::Loaded => Ok(()),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// One unit vector per text, in order.
+    fn embed(
+        &self,
+        models: &Path,
+        texts: &[String],
+        kind: Kind,
+    ) -> std::result::Result<Vec<Vec<f32>>, Entry> {
+        self.load(models)?;
+        match self.ask(&Request::Embed {
+            model: MODEL.id.to_string(),
+            kind,
+            texts: texts.to_vec(),
+        })? {
+            Answer::Vectors(v) if v.len() == texts.len() => Ok(v),
+            other => Err(unexpected(&other)),
+        }
+    }
+}
+
+fn unreadable(e: &serde_json::Error) -> Entry {
+    Entry::new(
+        "app/model-worker-unreadable",
+        format!("The in-app model worker's answer could not be read ({e})."),
+        "Report it: the app and its model worker disagree.",
+    )
+}
+
+fn unexpected(answer: &Answer) -> Entry {
+    let what = match answer {
+        Answer::Loaded => "that it loaded",
+        Answer::Vectors(_) => "a different number of vectors",
+        Answer::Status { .. } => "its status",
+        Answer::Failed(_) => "a failure",
+    };
+    Entry::new(
+        "app/model-worker-unexpected",
+        format!("The in-app model worker answered with {what}, not what was asked."),
+        "Report it: the app and its model worker disagree.",
+    )
+}
+
 /// The model behind ingest's [`cc_ingest::Embed`].
 /// The embedder, its passages answered from the response cache where they can be (S153): a passage
-/// embedded for one Shared project is not embedded again for another. It is locked a batch at a time,
-/// so a question's search embeds its query between batches of a map's (S044).
+/// embedded for one Shared project is not embedded again for another. The worker is asked a batch at a
+/// time, so a question's search embeds its query between batches of a map's (S044).
 struct Model<'a> {
     embedding: &'a Embedding,
     models: &'a Path,
@@ -40,20 +172,16 @@ impl cc_ingest::Embed for Model<'_> {
             .map(|(t, _)| t.clone())
             .collect();
         if !missing.is_empty() {
-            let made = {
-                let mut slot = self.embedding.lock().unwrap_or_else(|p| p.into_inner());
-                ready(&mut slot, self.models)?;
-                let Some(embedder) = slot.as_mut() else {
-                    return Err(Entry::new(
-                        "app/meaning-model-gone",
-                        "The meaning model is no longer on this computer.",
-                        "Download it again in Settings › On this computer.",
-                    ));
-                };
-                embedder
-                    .embed(&missing, Kind::Document)
-                    .map_err(|e| e.entry())?
-            };
+            if !here(self.models) {
+                return Err(Entry::new(
+                    "app/meaning-model-gone",
+                    "The meaning model is no longer on this computer.",
+                    "Download it again in Settings › On this computer.",
+                ));
+            }
+            let made = self
+                .embedding
+                .embed(self.models, &missing, Kind::Document)?;
             let mut made = missing.iter().zip(made);
             for slot in out.iter_mut().filter(|v| v.is_none()) {
                 if let Some((text, v)) = made.next() {
@@ -77,47 +205,60 @@ fn here(models: &Path) -> bool {
     })
 }
 
-/// Loads the model into `slot` if it is here and not loaded yet: true once ready, false when it is
-/// not downloaded.
-fn ready(slot: &mut Option<Embedder>, models: &Path) -> std::result::Result<bool, Entry> {
-    if slot.is_some() {
-        return Ok(true);
-    }
+/// Loads the model in the worker if it is here: true once ready, false when it is not downloaded.
+fn ready(embedding: &Embedding, models: &Path) -> std::result::Result<bool, Entry> {
     if !here(models) {
         return Ok(false);
     }
-    *slot =
-        Some(Embedder::load(&MODEL, models, EMBED_THREADS, Device::Cpu).map_err(|e| e.entry())?);
+    embedding.load(models)?;
     Ok(true)
 }
 
 /// A query's vector, with the model's id, for `search_project`; none when the model is not here or
-/// could not embed it, so the search goes on by words.
+/// could not embed it, so the search goes on by words, and why is kept for the answer's words.
 pub(crate) fn query_vector(
     embedding: &Embedding,
     models: &Path,
     text: &str,
 ) -> Option<(String, Vec<f32>)> {
-    let mut slot = embedding.lock().unwrap_or_else(|p| p.into_inner());
-    if !ready(&mut slot, models).ok()? {
+    if !here(models) {
         return None;
     }
-    let v = slot
-        .as_mut()?
-        .embed(&[text.to_string()], Kind::Query)
-        .ok()?
-        .pop()?;
-    Some((MODEL.id.to_string(), v))
+    let made = embedding.embed(models, &[text.to_string()], Kind::Query);
+    let mut failed = embedding.failed.lock().unwrap_or_else(|p| p.into_inner());
+    match made {
+        Ok(mut v) => {
+            *failed = None;
+            Some((MODEL.id.to_string(), v.pop()?))
+        }
+        Err(e) => {
+            *failed = Some(e.message);
+            None
+        }
+    }
 }
 
 /// Why search cannot use meaning although the model is downloaded, in words; none when it can, or when
 /// the model is not downloaded, where search by words alone is expected.
 pub(crate) fn meaning_failure(embedding: &Embedding, models: &Path) -> Option<String> {
-    let mut slot = embedding.lock().unwrap_or_else(|p| p.into_inner());
-    ready(&mut slot, models).err().map(|e| {
+    if !here(models) {
+        return None;
+    }
+    let failed = embedding
+        .failed
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    let why = match failed {
+        Some(why) => why,
+        None => ready(embedding, models).err()?.message,
+    };
+    let why = why.trim_end_matches('.');
+    Some(if embedding.is_off() {
+        format!("Search found passages by words alone. {why}.")
+    } else {
         format!(
-            "Search found passages by words alone: the meaning model is downloaded but did not load ({}).",
-            e.message.trim_end_matches('.')
+            "Search found passages by words alone: the meaning model is downloaded but could not be used ({why})."
         )
     })
 }
@@ -126,6 +267,12 @@ impl App {
     /// The shared embedder and where its files are, for a run's searches.
     pub(crate) fn embedding(&self) -> (Embedding, std::path::PathBuf) {
         (self.embedder.clone(), self.data_dir().models())
+    }
+
+    /// The in-app models' worker for this session, for a caller that tells the person about it beside a
+    /// long job, such as the window's status bar.
+    pub fn in_app_models(&self) -> Embedding {
+        self.embedder.clone()
     }
 
     /// Embeds the project's chunks not yet embedded by meaning, telling `progress` the chunks done and
@@ -137,11 +284,8 @@ impl App {
         stop: &dyn Fn() -> bool,
     ) -> Result<Option<cc_ingest::EmbedReport>> {
         let models = self.data_dir().models();
-        {
-            let mut slot = self.embedder.lock().unwrap_or_else(|p| p.into_inner());
-            if !ready(&mut slot, &models).map_err(AppError::Work)? {
-                return Ok(None);
-            }
+        if !ready(&self.embedder, &models).map_err(AppError::Work)? {
+            return Ok(None);
         }
         let store = self.open_project(&project.id)?;
         let mut model = Model {
@@ -194,6 +338,17 @@ pub(crate) fn behind_words(m: &cc_ingest::Meaning) -> Option<String> {
     })
 }
 
+/// The embedding model's files made "here" under `models` at their sizes, holding nothing (sparse), so the
+/// model worker is asked: for tests with a stand-in worker (S017).
+#[cfg(any(test, feature = "test-support"))]
+pub fn stand_in_embedding_model(models: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(models)?;
+    for f in MODEL.files {
+        std::fs::File::create(models.join(f.sha256))?.set_len(f.size)?;
+    }
+    Ok(())
+}
+
 /// The id of the model that embeds, and its files' total size, for the person's words.
 pub fn embedding_model() -> (&'static str, &'static str) {
     (MODEL.id, MODEL.name)
@@ -202,6 +357,98 @@ pub fn embedding_model() -> (&'static str, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::IfMissing;
+
+    const HOLDER: &str = "the test";
+    use cc_keychain::MockKeychain;
+    use cc_store::testing::TempDir;
+
+    fn model_here(models: &Path) {
+        stand_in_embedding_model(models).expect("stand-in files");
+    }
+
+    #[test]
+    fn a_crash_fails_the_search_and_a_second_within_a_minute_turns_in_app_models_off() {
+        let t = TempDir::new("app-worker-crash").expect("temp");
+        // A stand-in worker that exits at once with a fault.
+        let app = App::open(
+            t.path().join("data"),
+            &MockKeychain::new(),
+            IfMissing::Create,
+            HOLDER,
+        )
+        .expect("open")
+        .with_model_worker(cc_sandbox::Launch {
+            program: "/usr/bin/false".into(),
+            args: Vec::new(),
+        });
+        let (embedding, models) = app.embedding();
+        // Not downloaded: no worker is started, and search by words alone is expected, so nothing is said.
+        assert_eq!(query_vector(&embedding, &models, "a question"), None);
+        assert_eq!(meaning_failure(&embedding, &models), None);
+        model_here(&models);
+
+        assert_eq!(query_vector(&embedding, &models, "a question"), None);
+        let said = meaning_failure(&embedding, &models).expect("said");
+        assert!(
+            said.starts_with("Search found passages by words alone: the meaning model is downloaded but could not be used (The in-app model worker stopped while it was working (it ended with code 1)"),
+            "{said}"
+        );
+        assert_eq!(app.in_app_models().notice(), None);
+
+        // The second crash within the minute: off for the session, and said beside the answer and the work.
+        assert_eq!(query_vector(&embedding, &models, "a question"), None);
+        let off =
+            "In-app models are off for this session: their worker stopped twice within a minute.";
+        assert_eq!(
+            meaning_failure(&embedding, &models),
+            Some(format!("Search found passages by words alone. {off}"))
+        );
+        assert_eq!(app.in_app_models().notice().as_deref(), Some(off));
+        let folder = t.path().join("folder");
+        std::fs::create_dir_all(&folder).expect("folder");
+        app.new_project("Demo", &folder).expect("made");
+        let entry = app.projects().expect("list").remove(0);
+        let e = app
+            .embed_project(&entry, |_, _| {}, &|| false)
+            .expect_err("off");
+        assert_eq!(e.entry().problem, "sandbox/models-off");
+        assert_eq!(e.entry().message, off);
+    }
+
+    #[test]
+    fn a_worker_without_its_sandbox_is_said() {
+        let t = TempDir::new("app-worker-plain").expect("temp");
+        // A stand-in answering every request as an unconfined worker answers its status.
+        let status = r#"{"status":{"confined":false,"why":"the system refused it"}}"#;
+        let app = App::open(
+            t.path().join("data"),
+            &MockKeychain::new(),
+            IfMissing::Create,
+            HOLDER,
+        )
+        .expect("open")
+        .with_model_worker(cc_sandbox::Launch {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                format!("while read line; do echo '{status}'; done").into(),
+            ],
+        });
+        let (embedding, models) = app.embedding();
+        model_here(&models);
+        // The status is read; the load is then answered with a status, which is not what was asked.
+        assert_eq!(query_vector(&embedding, &models, "a question"), None);
+        assert_eq!(
+            app.in_app_models().notice().as_deref(),
+            Some("The in-app model worker runs without its sandbox: the system refused it.")
+        );
+        let said = meaning_failure(&embedding, &models).expect("said");
+        assert!(
+            said.contains("answered with its status, not what was asked"),
+            "{said}"
+        );
+    }
 
     #[test]
     fn what_search_by_meaning_cannot_reach_yet_is_said_and_why() {

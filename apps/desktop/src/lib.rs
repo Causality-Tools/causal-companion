@@ -740,6 +740,15 @@ fn map_project(
     id
 }
 
+/// What the person is told about the in-app models this session, or none (S017).
+#[tauri::command]
+#[specta::specta]
+async fn in_app_models_notice(
+    core: tauri::State<'_, core::Core>,
+) -> Result<Option<String>, Failure> {
+    commands::in_app_models_notice(&core).await
+}
+
 /// What the project's search by meaning cannot reach yet, in words, or none (S019).
 #[tauri::command]
 #[specta::specta]
@@ -1354,6 +1363,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             create_document,
             font_licences,
             meaning_behind,
+            in_app_models_notice,
             embed_project,
             add_host,
             remeasure_host,

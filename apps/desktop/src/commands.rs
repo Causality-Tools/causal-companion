@@ -2425,6 +2425,16 @@ fn pull_on(
     }
 }
 
+// ---- S017 the model worker ----
+
+/// What the person is told about the in-app models this session, for the status bar: that they are off
+/// after their worker stopped twice within a minute, or that it runs without its sandbox; none while all is
+/// well. Read beside any long job.
+pub async fn in_app_models_notice(core: &Core) -> Result<Option<String>, Failure> {
+    core.read(|reader| Ok(reader.in_app_models().notice()))
+        .await
+}
+
 // ---- S019 a project's passages embedded again when its meaning model changes ----
 
 /// What the project's search by meaning cannot reach yet, in words; none when it reaches every passage or

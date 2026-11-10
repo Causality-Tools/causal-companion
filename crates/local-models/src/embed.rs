@@ -47,7 +47,8 @@ pub enum Device {
 }
 
 /// What a text is embedded as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     Query,
     Document,
@@ -318,6 +319,23 @@ impl Embedder {
         }
         Ok(out)
     }
+}
+
+/// Makes the links a model's graph is loaded through ([`link_external_data`]) without hashing anything:
+/// the app makes them before the model worker loads the model, since the worker writes nothing (S017).
+pub fn link_files(manifest: &ModelManifest, models: &Path) -> Result<(), LocalModelsError> {
+    let spec = manifest.embed.ok_or_else(|| LocalModelsError::Embed {
+        why: format!("{} is not an embedding model", manifest.name),
+    })?;
+    let graph = manifest
+        .files
+        .iter()
+        .find(|f| f.path == spec.graph)
+        .ok_or_else(|| LocalModelsError::Embed {
+            why: format!("{} is not among the model's files", spec.graph),
+        })?;
+    // The same path `load` links from, so the worker finds each link already right.
+    link_external_data(manifest, models, &models.join(graph.sha256)).map(|_| ())
 }
 
 /// The graph's external weights under the name the graph records (`<graph name>_data`), linked from

@@ -7,8 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
-# The one crate allowed an `unsafe` block: registering sqlite-vec's C entry point with SQLite
-# (a named exception, Product/Security/Supply-Chain.md). Everything else in the workspace forbids it.
+# One of the two crates allowed an `unsafe` block: registering sqlite-vec's C entry point with SQLite
+# (a named exception, Product/Security/Supply-Chain.md; the other is cc-sandbox's `sandbox_init`). The rest of
+# the workspace forbids it.
 [lints.rust]
 unsafe_code = "deny"
 

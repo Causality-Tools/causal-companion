@@ -163,6 +163,8 @@ export const commands = {
 	fontLicences: () => __TAURI_INVOKE<FontLicenceView[]>("font_licences"),
 	/**  What the project's search by meaning cannot reach yet, in words, or none (S019). */
 	meaningBehind: (project: string) => typedError<string | null, Failure>(__TAURI_INVOKE("meaning_behind", { project })),
+	/**  What the person is told about the in-app models this session, or none (S017). */
+	inAppModelsNotice: () => typedError<string | null, Failure>(__TAURI_INVOKE("in_app_models_notice")),
 	/**
 	 *  Embeds the project's passages that wait for the meaning model, streaming progress over `on_frame`;
 	 *  returns the job's id at once, for `cancel_job` (S019).

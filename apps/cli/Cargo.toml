@@ -42,6 +42,7 @@ tokio = { workspace = true, features = ["rt", "net", "time", "sync"] }
 cc-office = { path = "../../crates/office" }
 
 [dev-dependencies]
+cc-sandbox = { path = "../../crates/sandbox" }
 cc-egress = { path = "../../crates/egress", features = ["test-support"] }
 cc-keychain = { path = "../../crates/keychain", features = ["mock"] }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "time"] }

@@ -466,6 +466,7 @@ dependencies = [
  "cc-local-models",
  "cc-models",
  "cc-office",
+ "cc-sandbox",
  "cc-store",
  "cc-tools",
  "futures-util",
@@ -514,6 +515,7 @@ dependencies = [
  "cc-keychain",
  "cc-models",
  "cc-office",
+ "cc-sandbox",
  "cc-store",
  "clap",
  "dirs",
@@ -665,6 +667,8 @@ dependencies = [
  "futures-util",
  "half",
  "ort",
+ "serde",
+ "serde_json",
  "sha2",
  "thiserror 2.0.21",
  "tokenizers",
@@ -707,6 +711,9 @@ version = "0.1.0"
 [[package]]
 name = "cc-sandbox"
 version = "0.1.0"
+dependencies = [
+ "cc-catalogue",
+]
 
 [[package]]
 name = "cc-sdk"

@@ -87,6 +87,8 @@ export function App() {
   const [cannotOpen, setCannotOpen] = useState<Failure | null>(null);
   const [doc, setDoc] = useState<WorkingEditorState | null>(null);
   const [openFailure, setOpenFailure] = useState<Failure | null>(null);
+  // What the core says about the in-app models this session, such as that they are off (S017).
+  const [modelsNotice, setModelsNotice] = useState<string | null>(null);
   const editor = useRef<WorkingEditorHandle>(null);
 
   const loadProjects = useCallback(() => {
@@ -140,6 +142,22 @@ export function App() {
       void stop.then((unlisten) => unlisten()).catch(() => undefined);
     };
   }, [loadProjects]);
+
+  // The in-app models' notice, asked of the core now and every ten seconds while the window is open (S017).
+  useEffect(() => {
+    let live = true;
+    const ask = () =>
+      void commands
+        .inAppModelsNotice()
+        .then((r) => live && r.status === "ok" && setModelsNotice(r.data))
+        .catch(() => undefined);
+    ask();
+    const every = window.setInterval(ask, 10_000);
+    return () => {
+      live = false;
+      window.clearInterval(every);
+    };
+  }, []);
 
   // Settings opens on ⌘, as in every Mac app.
   useEffect(() => {
@@ -421,7 +439,7 @@ export function App() {
       </div>
       <StatusBar
         level={current.private ? "Private" : "Shared"}
-        notice={showEditor ? (doc?.notice ?? null) : null}
+        notice={[modelsNotice, showEditor ? doc?.notice : null].filter(Boolean).join(" ") || null}
         jobs={
           <>
             <MapJob

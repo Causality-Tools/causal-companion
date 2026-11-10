@@ -54,6 +54,7 @@ vi.mock("./bindings", () => ({
     setSharing: vi.fn(),
     mapProject: vi.fn(),
     meaningBehind: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
+    inAppModelsNotice: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     chat: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     graphView: vi.fn(() => Promise.resolve({ status: "ok", data: { mode: "2d", layout: "gravity" } })),
     setGraphView: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
