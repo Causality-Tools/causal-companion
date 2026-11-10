@@ -18,6 +18,10 @@ use crate::{AnchorState, OfficeError};
 /// (its shape holds the claim's text unchanged), edited (the shape is there, the text is not) or gone
 /// (the shape was deleted), in the order the map lists them.
 pub fn read_deck_anchors(pptx: &[u8]) -> Result<Vec<AnchorState>, OfficeError> {
+    anchor_states(pptx).map_err(super::in_deck_words)
+}
+
+fn anchor_states(pptx: &[u8]) -> Result<Vec<AnchorState>, OfficeError> {
     let mut zip =
         ZipArchive::new(Cursor::new(pptx)).map_err(|_| OfficeError::NotAPowerPointFile)?;
     let types = part(&mut zip, "[Content_Types].xml")?.ok_or(OfficeError::NotAPowerPointFile)?;

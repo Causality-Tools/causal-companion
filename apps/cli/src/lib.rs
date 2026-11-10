@@ -442,8 +442,6 @@ fn role_words(key: &str) -> String {
     Role::from_key(key).map_or_else(|| "System One".to_string(), |r| r.words().to_string())
 }
 
-/// Says how many model calls the command asked of a host and answered from the cache, and, once, why
-/// the cache could not be read when it could not (S153).
 /// The shape of a slide `harness revise --shape` names: its title, its body, or a shape by its id.
 fn deck_shape(value: &str) -> std::result::Result<cc_office::ShapeTarget, String> {
     match value {
@@ -473,6 +471,8 @@ fn kept_words(s: &mut String, kept_in: &[String], not_kept: &[String]) {
     }
 }
 
+/// Says how many model calls the command asked of a host and answered from the cache, and, once, why
+/// the cache could not be read when it could not (S153).
 fn said_cache(app: &App, say: &mut dyn FnMut(Line)) {
     let counts = app.cache().counts();
     if counts.asked + counts.answered > 0 {

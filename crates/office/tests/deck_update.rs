@@ -515,9 +515,25 @@ fn what_cannot_be_changed_is_refused_in_plain_words_and_nothing_is_written() {
             cite("c3", "x.md"),
         )],
     );
+    let e = update_pptx(&own, &taken, &agent()).expect_err("refused");
+    assert_eq!(e, OfficeError::AnchorTaken { id: "c3".into() });
     assert_eq!(
-        update_pptx(&own, &taken, &agent()),
-        Err(OfficeError::BadAnchor { id: "c3".into() })
+        e.entry().words(),
+        "The change was not made: it would put the citation \"c3\" in the deck twice, and the two \
+         claims could not be told apart. Ask again: the agent will write the change afresh."
+    );
+    let given_twice = DeckUpdate {
+        add: vec![new_slide(1, "Costs", "The delay cost four weeks.", "n1")],
+        replace: vec![ShapeChange {
+            slide: 2,
+            shape: ShapeTarget::Body,
+            paragraphs: vec![Paragraph::claim("The launch moved.", cite("n1", "x.md"))],
+            because: because("the plan changed", "plan.docx"),
+        }],
+    };
+    assert_eq!(
+        update_pptx(&own, &given_twice, &agent()),
+        Err(OfficeError::AnchorTaken { id: "n1".into() })
     );
     let unsourced = change(
         2,
@@ -530,10 +546,9 @@ fn what_cannot_be_changed_is_refused_in_plain_words_and_nothing_is_written() {
             },
         )],
     );
-    assert_eq!(
-        update_pptx(&own, &unsourced, &agent()),
-        Err(OfficeError::BadAnchor { id: "c8".into() })
-    );
+    let e = update_pptx(&own, &unsourced, &agent()).expect_err("refused");
+    assert_eq!(e, OfficeError::BadAnchor { id: "c8".into() });
+    assert_eq!(e.entry().problem, "office/bad-anchor");
 
     // A deck that can run code is never written, and what is not a deck is not one.
     let macros = edited(&own, "[Content_Types].xml", |x| {
@@ -569,4 +584,199 @@ fn what_cannot_be_changed_is_refused_in_plain_words_and_nothing_is_written() {
     // With nothing asked, the deck comes back as it was.
     let same = update_pptx(&deck, &DeckUpdate::default(), &agent()).expect("nothing to do");
     assert_eq!(same.bytes, deck);
+}
+
+#[test]
+fn a_shape_changed_twice_in_one_update_holds_the_last_change_and_its_claim() {
+    // The second change gives its claim the id the first gave: only the last stands, so the id is
+    // in the deck once, and the notes list both changes.
+    let own = own_deck();
+    let again = |text: &str| ShapeChange {
+        slide: 2,
+        shape: ShapeTarget::Body,
+        paragraphs: vec![Paragraph::claim(text, cite("n1", "plan.docx"))],
+        because: because("the plan changed", "plan.docx"),
+    };
+    let update = DeckUpdate {
+        add: Vec::new(),
+        replace: vec![
+            again("The launch moved to May."),
+            again("The launch moved to June."),
+        ],
+    };
+    let done = update_pptx(&own, &update, &agent()).expect("updates");
+    consistent(&parts(&done.bytes));
+    assert_eq!(done.changed, [2]);
+    assert_eq!(
+        read_deck_anchors(&done.bytes),
+        Ok(vec![standing("c3"), standing("n1")])
+    );
+    let text = page(&done.bytes, 2);
+    assert!(text.contains("The launch moved to June."));
+    assert!(text.contains("Before: \"The launch moved to May.\""));
+    let body = text.split("Notes:").next().expect("the slide's text");
+    assert!(!body.contains("The launch moved to May."));
+}
+
+#[test]
+fn a_damaged_deck_is_called_a_deck_and_never_a_word_document() {
+    let broken = edited(&own_deck(), "ppt/slides/slide2.xml", |x| {
+        x.replacen("</p:txBody>", "</p:spPr>", 1)
+    });
+    let damaged = OfficeError::DeckDamaged {
+        part: "ppt/slides/slide2.xml".into(),
+    };
+    let e = update_pptx(
+        &broken,
+        &change(2, ShapeTarget::Body, vec![Paragraph::plain("New text.")]),
+        &agent(),
+    )
+    .expect_err("refused");
+    assert_eq!(e, damaged);
+    assert_eq!(
+        e.entry().words(),
+        "This deck is damaged and could not be read (ppt/slides/slide2.xml). \
+         Open it in PowerPoint, save a copy, and try the copy."
+    );
+    assert_eq!(deck_text(&broken), Err(damaged.clone()));
+    assert_eq!(read_deck_anchors(&broken), Err(damaged));
+}
+
+const P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
+const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+/// The presentation part written as valid files may write it: its own elements with no prefix, and
+/// the relationships namespace under another one.
+fn other_prefixes(deck: &[u8]) -> Vec<u8> {
+    edited(deck, "ppt/presentation.xml", |x| {
+        x.replace("<p:", "<")
+            .replace("</p:", "</")
+            .replace("xmlns:p=", "xmlns=")
+            .replace(" r:id=", " rel:id=")
+            .replace("xmlns:r=", "xmlns:rel=")
+    })
+}
+
+/// The presentation's lists' entries in order: each one's name, the namespace it is in, its
+/// relationship and the namespace that attribute is in.
+fn listed(presentation: &str) -> Vec<(String, String, String, String)> {
+    use quick_xml::NsReader;
+    use quick_xml::events::Event;
+    use quick_xml::name::ResolveResult;
+    let bound = |ns: &ResolveResult<'_>| match ns {
+        ResolveResult::Bound(n) => n.0.to_string(),
+        _ => String::new(),
+    };
+    let mut reader = NsReader::from_str(presentation);
+    let mut out = Vec::new();
+    loop {
+        let (ns, event) = reader.read_resolved_event().expect("the XML parses");
+        let ns = bound(&ns);
+        match &event {
+            Event::Start(e) | Event::Empty(e) => {
+                let local = e.local_name().into_inner().to_string();
+                if !["sldId", "notesMasterId"].contains(&local.as_str()) {
+                    continue;
+                }
+                let rel = e
+                    .attributes()
+                    .map(|a| a.expect("an attribute"))
+                    .find(|a| a.key.prefix().is_some() && a.key.local_name().into_inner() == "id")
+                    .expect("its relationship");
+                let rel_ns = bound(&reader.resolver().resolve_attribute(rel.key).0);
+                out.push((local, ns, rel.value.to_string(), rel_ns));
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    out
+}
+
+#[test]
+fn a_deck_whose_presentation_part_uses_other_prefixes_is_updated_like_any_other() {
+    let in_place = |entries: &[(String, String, String, String)]| {
+        assert!(
+            entries
+                .iter()
+                .all(|(_, ns, _, rel_ns)| ns == P && rel_ns == R),
+            "{entries:?}"
+        );
+    };
+    let titles = |deck: &[u8]| -> Vec<String> {
+        deck_text(deck)
+            .expect("reads")
+            .iter()
+            .map(|s| s.text.lines().next().unwrap_or_default().to_string())
+            .collect()
+    };
+
+    // A slide added to the deck's own list: the list keeps its tags and its entries as written.
+    let own = other_prefixes(&own_deck());
+    let add = DeckUpdate {
+        add: vec![new_slide(1, "Costs", "The delay cost four weeks.", "n1")],
+        replace: Vec::new(),
+    };
+    let done = update_pptx(&own, &add, &agent()).expect("updates");
+    let after = parts(&done.bytes);
+    consistent(&after);
+    assert_eq!(done.added, [2]);
+    assert_eq!(
+        titles(&done.bytes),
+        [
+            "## Slide 1: What led to the delay",
+            "## Slide 2: Costs",
+            "## Slide 3: Cause",
+            "## Slide 4: Next steps"
+        ]
+    );
+    let entries = listed(&after["ppt/presentation.xml"]);
+    in_place(&entries);
+    assert_eq!(entries.iter().filter(|e| e.0 == "sldId").count(), 4);
+    assert!(after["ppt/presentation.xml"].contains(r#"<sldId id="256" rel:id=""#));
+    assert_eq!(
+        read_deck_anchors(&done.bytes),
+        Ok(vec![
+            standing("c1"),
+            standing("c2"),
+            standing("c3"),
+            standing("n1")
+        ])
+    );
+
+    // A deck that lists no slides is given a list.
+    let empty = edited(&own, "ppt/presentation.xml", |x| {
+        let from = x.find("<sldIdLst>").expect("the list");
+        let to = x.find("</sldIdLst>").expect("its end") + "</sldIdLst>".len();
+        format!("{}{}", &x[..from], &x[to..])
+    });
+    let first = DeckUpdate {
+        add: vec![new_slide(0, "Costs", "The delay cost four weeks.", "n1")],
+        replace: Vec::new(),
+    };
+    let done = update_pptx(&empty, &first, &agent()).expect("updates");
+    let after = parts(&done.bytes);
+    consistent(&after);
+    assert_eq!(titles(&done.bytes), ["## Slide 1: Costs"]);
+    in_place(&listed(&after["ppt/presentation.xml"]));
+
+    // A deck with no notes master is given one, entered beside the slides it lists.
+    let plain = other_prefixes(&sample());
+    let done = update_pptx(
+        &plain,
+        &change(
+            2,
+            ShapeTarget::Title,
+            vec![Paragraph::plain("Costs to March")],
+        ),
+        &agent(),
+    )
+    .expect("updates");
+    let after = parts(&done.bytes);
+    consistent(&after);
+    let entries = listed(&after["ppt/presentation.xml"]);
+    in_place(&entries);
+    let names: Vec<&str> = entries.iter().map(|e| e.0.as_str()).collect();
+    assert_eq!(names, ["notesMasterId", "sldId", "sldId", "sldId"]);
+    assert!(page(&done.bytes, 2).starts_with("## Slide 2: Costs to March\n"));
 }

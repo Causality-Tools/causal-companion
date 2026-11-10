@@ -12,3 +12,13 @@ pub use read::read_deck_anchors;
 pub use text::{SlideText, deck_text};
 pub use update::{DeckUpdate, DeckUpdated, ShapeChange, ShapeTarget, SlideAdd, update_pptx};
 pub use write::{write_pptx, write_pptx_reporting};
+
+/// A deck's failure in a deck's words: the package's shared readers and writer name a Word document.
+fn in_deck_words(e: crate::OfficeError) -> crate::OfficeError {
+    use crate::OfficeError;
+    match e {
+        OfficeError::Damaged { part } => OfficeError::DeckDamaged { part },
+        OfficeError::NotWritten { part } => OfficeError::DeckNotWritten { part },
+        e => e,
+    }
+}

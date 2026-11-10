@@ -23,6 +23,10 @@ pub struct SlideText {
 
 /// Reads a `.pptx` deck's slides as text, in the deck's order.
 pub fn deck_text(pptx: &[u8]) -> Result<Vec<SlideText>, OfficeError> {
+    slides_text(pptx).map_err(super::in_deck_words)
+}
+
+fn slides_text(pptx: &[u8]) -> Result<Vec<SlideText>, OfficeError> {
     let mut zip =
         ZipArchive::new(Cursor::new(pptx)).map_err(|_| OfficeError::NotAPowerPointFile)?;
     let root = part(&mut zip, "_rels/.rels")?.ok_or(OfficeError::NotAPowerPointFile)?;

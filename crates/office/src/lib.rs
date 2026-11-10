@@ -215,6 +215,12 @@ pub enum OfficeError {
     DeckHasNoLayout,
     #[error("the deck holds macros, embedded controls or programs")]
     DeckCanRunCode,
+    #[error("the file is damaged: {part}")]
+    DeckDamaged { part: String },
+    #[error("the deck could not be put together: {part}")]
+    DeckNotWritten { part: String },
+    #[error("anchor {id} would be in the deck twice")]
+    AnchorTaken { id: String },
 }
 
 impl Catalogued for OfficeError {
@@ -335,6 +341,23 @@ impl Catalogued for OfficeError {
                 "This deck holds macros, embedded controls or programs, so it was not changed: the app never writes a file that can run code.",
                 "Save a copy in PowerPoint as a PowerPoint Presentation (.pptx) without them, and ask again.",
             ),
+            OfficeError::DeckDamaged { part } => Entry::new(
+                "office/deck-damaged",
+                format!("This deck is damaged and could not be read ({part})."),
+                "Open it in PowerPoint, save a copy, and try the copy.",
+            ),
+            OfficeError::DeckNotWritten { part } => Entry::new(
+                "office/deck-not-written",
+                format!("The deck could not be put together ({part}), so nothing was written."),
+                "Try again. If it happens again, ask the agent to write it afresh.",
+            ),
+            OfficeError::AnchorTaken { id } => Entry::new(
+                "office/anchor-taken",
+                format!(
+                    "The change was not made: it would put the citation \"{id}\" in the deck twice, and the two claims could not be told apart."
+                ),
+                "Ask again: the agent will write the change afresh.",
+            ),
         }
     }
 }
@@ -424,6 +447,37 @@ mod tests {
         assert_eq!(
             e.words(),
             "This file is not a PowerPoint presentation. Choose a .pptx file."
+        );
+    }
+
+    #[test]
+    fn a_decks_failures_read_in_a_decks_words() {
+        let d = OfficeError::DeckDamaged {
+            part: "ppt/slides/slide3.xml".into(),
+        }
+        .entry();
+        assert_eq!(d.problem, "office/deck-damaged");
+        assert_eq!(
+            d.words(),
+            "This deck is damaged and could not be read (ppt/slides/slide3.xml). \
+             Open it in PowerPoint, save a copy, and try the copy."
+        );
+        let w = OfficeError::DeckNotWritten {
+            part: "ppt/slides/slide3.xml".into(),
+        }
+        .entry();
+        assert_eq!(w.problem, "office/deck-not-written");
+        assert_eq!(
+            w.words(),
+            "The deck could not be put together (ppt/slides/slide3.xml), so nothing was written. \
+             Try again. If it happens again, ask the agent to write it afresh."
+        );
+        let t = OfficeError::AnchorTaken { id: "c1".into() }.entry();
+        assert_eq!(t.problem, "office/anchor-taken");
+        assert_eq!(
+            t.words(),
+            "The change was not made: it would put the citation \"c1\" in the deck twice, and the two \
+             claims could not be told apart. Ask again: the agent will write the change afresh."
         );
     }
 

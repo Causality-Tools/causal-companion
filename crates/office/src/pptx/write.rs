@@ -72,14 +72,19 @@ pub fn write_pptx_reporting(
             return Err(OfficeError::BadAnchor { id: a.id.clone() });
         }
     }
-    match template {
-        Some(t) => super::template::write_in_template(draft, t),
+    let written = match template {
+        // The template is the only file read here: a damaged part of it is the template unreadable.
+        Some(t) => super::template::write_in_template(draft, t).map_err(|e| match e {
+            OfficeError::Damaged { .. } => OfficeError::TemplateUnreadable,
+            e => e,
+        }),
         None => write_plain(draft).map(|bytes| Written {
             bytes,
             plain_styles: Vec::new(),
             stripped: Vec::new(),
         }),
-    }
+    };
+    written.map_err(super::in_deck_words)
 }
 
 fn write_plain(draft: &DeckDraft) -> Result<Vec<u8>, OfficeError> {

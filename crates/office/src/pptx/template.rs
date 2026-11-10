@@ -6,11 +6,11 @@
 //! does not change with the language, then by name; and they fill the placeholders those layouts have.
 
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 use std::io::Cursor;
 
 use quick_xml::NsReader;
 use quick_xml::events::Event;
+use quick_xml::name::QName;
 use zip::ZipArchive;
 
 use super::parts::{P, R, notes_master, theme};
@@ -116,15 +116,15 @@ pub(crate) fn write_in_template(
         &taken_now,
     );
 
-    let mut ids = String::new();
-    for (i, slide) in built.slides.iter().enumerate() {
+    let mut ids = Vec::new();
+    for (id, slide) in (256u64..).zip(&built.slides) {
         let rid = fresh_id(&pres_rels);
-        let _ = write!(ids, r#"<p:sldId id="{}" r:id="{rid}"/>"#, 256 + i);
         pres_rels.push(Rel::new(
             &rid,
             &format!("{OFFICE_REL}/slide"),
             &relative_link(&main, slide),
         ));
+        ids.push(SlideId::New(id, rid));
     }
     let presentation = with_slides(&presentation, &ids, notes_master_id.as_deref()).map_err(bad)?;
 
@@ -365,13 +365,58 @@ fn layout(part: &str, xml: &str) -> Result<Layout, ()> {
     Ok(out)
 }
 
-/// The presentation part with its slide list replaced by `ids` (and a notes master list added when
-/// one was added), every other byte as it was.
-pub(crate) fn with_slides(xml: &str, ids: &str, notes_master: Option<&str>) -> Result<String, ()> {
+/// One entry of the presentation's slide list.
+pub(crate) enum SlideId<'a> {
+    /// A slide the deck lists already: its entry, as written.
+    Kept(&'a str),
+    /// A new slide: its id in the list, and its relationship.
+    New(u64, String),
+}
+
+/// The presentation's slide list (`p:sldIdLst`) as it stands, by place.
+enum SlideList {
+    /// Written as an empty element: its start and end.
+    Empty(usize, usize),
+    /// With a start and an end tag: the list's start and end, and its entries' between the tags.
+    Holding {
+        start: usize,
+        inner: usize,
+        inner_end: usize,
+        end: usize,
+    },
+}
+
+/// Whether, where the reader stands, the prefix `p` is bound to PresentationML and `r` to the
+/// relationships namespace, as the elements written here use them.
+fn plain(reader: &NsReader<&[u8]>) -> bool {
+    let bound = reader.resolver();
+    in_ns(&bound.resolve_element(QName("p:sldId")).0, P)
+        && in_ns(&bound.resolve_attribute(QName("r:id")).0, R)
+}
+
+/// The two namespaces declared, for an element written where `p` or `r` is not bound to them.
+fn declared(plain: bool) -> String {
+    if plain {
+        String::new()
+    } else {
+        format!(r#" xmlns:p="{P}" xmlns:r="{R}""#)
+    }
+}
+
+/// The presentation part with its slide list holding `slides` (and a notes master list added when
+/// one was added), every other byte as it was. The deck may write its elements with any prefix, or
+/// with none: what is added declares its own namespaces where the deck's prefixes are not `p` and `r`.
+pub(crate) fn with_slides(
+    xml: &str,
+    slides: &[SlideId<'_>],
+    notes_master: Option<&str>,
+) -> Result<String, ()> {
     let mut reader = NsReader::from_str(xml);
     let mut depth = 0usize;
-    let (mut list, mut after_masters, mut after_lists) = (None, None, None);
-    let (mut list_start, mut after_root) = (None, None);
+    let (mut after_masters, mut after_lists, mut after_root) = (None, None, None);
+    let mut list = None;
+    let mut list_open = None;
+    let (mut root_plain, mut list_plain) = (false, false);
     loop {
         let before = usize::try_from(reader.buffer_position()).map_err(|_| ())?;
         let (is_p, event) = match reader.read_resolved_event() {
@@ -381,23 +426,22 @@ pub(crate) fn with_slides(xml: &str, ids: &str, notes_master: Option<&str>) -> R
         let after = usize::try_from(reader.buffer_position()).map_err(|_| ())?;
         match &event {
             Event::Start(e) => {
-                // The slide list is written with the `p` and `r` prefixes, so the root must bind them.
-                if depth == 0
-                    && (e.name().into_inner() != "p:presentation"
-                        || !e.attributes_raw().contains(&format!(r#"xmlns:r="{R}""#)))
-                {
-                    return Err(());
-                }
+                let local = e.local_name().into_inner();
                 if depth == 0 {
+                    if !is_p || local != "presentation" {
+                        return Err(());
+                    }
                     after_root = Some(after);
+                    root_plain = plain(&reader);
                 }
-                if is_p && depth == 1 && e.local_name().into_inner() == "sldIdLst" {
-                    list_start = Some(before);
+                if is_p && depth == 1 && local == "sldIdLst" {
+                    list_open = Some((before, after));
+                    list_plain = plain(&reader);
                 }
                 depth += 1;
             }
             Event::Empty(e) if is_p && depth == 1 => match e.local_name().into_inner() {
-                "sldIdLst" => list = Some((before, after)),
+                "sldIdLst" => list = Some(SlideList::Empty(before, after)),
                 "notesMasterIdLst" | "handoutMasterIdLst" => after_lists = Some(after),
                 _ => {}
             },
@@ -405,7 +449,16 @@ pub(crate) fn with_slides(xml: &str, ids: &str, notes_master: Option<&str>) -> R
                 depth = depth.saturating_sub(1);
                 if is_p && depth == 1 {
                     match e.local_name().into_inner() {
-                        "sldIdLst" => list = list_start.take().map(|s| (s, after)),
+                        "sldIdLst" => {
+                            if let Some((start, inner)) = list_open.take() {
+                                list = Some(SlideList::Holding {
+                                    start,
+                                    inner,
+                                    inner_end: before,
+                                    end: after,
+                                });
+                            }
+                        }
                         "sldMasterIdLst" => {
                             after_masters = Some(after);
                             after_lists = Some(after);
@@ -421,19 +474,46 @@ pub(crate) fn with_slides(xml: &str, ids: &str, notes_master: Option<&str>) -> R
     }
     // A deck with no master list of its own takes the lists first, where the schema has them.
     let after_masters = after_masters.or(after_root).ok_or(())?;
-    let new_list = if ids.is_empty() {
-        String::new()
-    } else {
-        format!("<p:sldIdLst>{ids}</p:sldIdLst>")
+    let entries = |plain: bool| -> String {
+        slides
+            .iter()
+            .map(|s| match s {
+                SlideId::Kept(raw) => (*raw).to_string(),
+                SlideId::New(id, rel) => {
+                    format!(r#"<p:sldId{} id="{id}" r:id="{rel}"/>"#, declared(plain))
+                }
+            })
+            .collect()
+    };
+    // A list written anew declares what the root does not, so its entries need not.
+    let new_list = || {
+        format!(
+            "<p:sldIdLst{}>{}</p:sldIdLst>",
+            declared(root_plain),
+            entries(true)
+        )
     };
     let notes = notes_master.map_or(String::new(), |id| {
-        format!(r#"<p:notesMasterIdLst><p:notesMasterId r:id="{id}"/></p:notesMasterIdLst>"#)
+        format!(
+            r#"<p:notesMasterIdLst{}><p:notesMasterId r:id="{id}"/></p:notesMasterIdLst>"#,
+            declared(root_plain)
+        )
     });
     // Edits from the end backwards, so earlier offsets stay true.
     let mut out = xml.to_string();
     match list {
-        Some((s, e)) => out.replace_range(s..e, &new_list),
-        None => out.insert_str(after_lists.unwrap_or(after_masters), &new_list),
+        Some(SlideList::Empty(start, end) | SlideList::Holding { start, end, .. })
+            if slides.is_empty() =>
+        {
+            out.replace_range(start..end, "");
+        }
+        // The deck's own list keeps its tags as written, and takes the entries between them.
+        Some(SlideList::Holding {
+            inner, inner_end, ..
+        }) => out.replace_range(inner..inner_end, &entries(list_plain)),
+        Some(SlideList::Empty(start, end)) => out.replace_range(start..end, &new_list()),
+        None if slides.is_empty() => {}
+        None => out.insert_str(after_lists.unwrap_or(after_masters), &new_list()),
     }
     if !notes.is_empty() {
         out.insert_str(after_masters, &notes);

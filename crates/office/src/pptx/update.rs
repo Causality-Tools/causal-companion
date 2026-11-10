@@ -19,7 +19,7 @@ use zip::ZipArchive;
 
 use super::parts::{A, P, R, ns};
 use super::read::shape_key;
-use super::template::{deck_layouts, notes_master_for, with_slides};
+use super::template::{SlideId, deck_layouts, notes_master_for, with_slides};
 use super::write::{
     MAIN, NOTES_TYPE, PROPS_TYPE, Slides, TAGS_TYPE, body_paragraphs, citations, claims, free_name,
     notes_body, notes_rels, notes_slide, relative_link, source_words, tags_part,
@@ -112,6 +112,14 @@ fn text(zip: &mut Zip<'_>, changed: &Changed, name: &str) -> Result<Option<Strin
 /// after the slides named, in the deck's own Title and Content layout; shapes' text is replaced in
 /// place. Each change is listed in its slide's notes under `revision`'s name and time.
 pub fn update_pptx(
+    pptx: &[u8],
+    update: &DeckUpdate,
+    revision: &Revision,
+) -> Result<DeckUpdated, OfficeError> {
+    updated(pptx, update, revision).map_err(super::in_deck_words)
+}
+
+fn updated(
     pptx: &[u8],
     update: &DeckUpdate,
     revision: &Revision,
@@ -229,8 +237,8 @@ pub fn update_pptx(
         last_key += 1;
         last_key.to_string()
     };
-    // The new claims' entries for the map, each under its shape's key.
-    let mut entries: Vec<(String, String)> = Vec::new();
+    // The new claims' entries for the map, each under its shape's key, with the claims' ids.
+    let mut entries: Vec<(String, String, Vec<&str>)> = Vec::new();
 
     let overrides_before = types.overrides.len();
     let mut changed = Changed::new();
@@ -289,7 +297,7 @@ pub fn update_pptx(
                 &notes,
             );
             if let Some(k) = key {
-                entries.push((k, anchors));
+                entries.push((k, anchors, anchor_ids(&add.slide.bullets)));
             }
             new_slides.push((add.after, name));
         }
@@ -340,7 +348,7 @@ pub fn update_pptx(
         };
         if let Some(k) = &existing {
             mapped.retain(|m| &m.place != k);
-            entries.retain(|(key, _)| key != k);
+            entries.retain(|(key, ..)| key != k);
         }
         let has_claims = c.paragraphs.iter().any(|p| p.anchors().next().is_some());
         let key = match (has_claims, existing, &tags_part_name) {
@@ -373,7 +381,7 @@ pub fn update_pptx(
         };
         let (anchors, sources) = claims(&c.paragraphs, key.as_deref().unwrap_or("0"));
         if let Some(k) = key {
-            entries.push((k, anchors));
+            entries.push((k, anchors, anchor_ids(&c.paragraphs)));
         }
 
         let was: Vec<&str> = body
@@ -429,24 +437,24 @@ pub fn update_pptx(
     }
 
     // The deck's order: each new slide after the slide it follows.
-    let mut ids = String::new();
+    let mut ids = Vec::new();
     let (mut added, mut numbers) = (Vec::new(), Vec::new());
     let mut next_id = listed.iter().map(|s| s.id).max().unwrap_or(0).max(255) + 1;
     let mut number = 0usize;
     for k in 0..=count {
         if k > 0 {
-            ids.push_str(&listed[k - 1].raw);
+            ids.push(SlideId::Kept(&listed[k - 1].raw));
             number += 1;
             numbers.push(number);
         }
         for (_, slide) in new_slides.iter().filter(|(after, _)| *after == k) {
             let id = fresh_id(&pres_rels);
-            let _ = write!(ids, r#"<p:sldId id="{next_id}" r:id="{id}"/>"#);
             pres_rels.push(Rel::new(
                 &id,
                 &format!("{OFFICE_REL}/slide"),
                 &relative_link(&main, slide),
             ));
+            ids.push(SlideId::New(next_id, id));
             next_id += 1;
             number += 1;
             added.push(number);
@@ -460,27 +468,19 @@ pub fn update_pptx(
     touched.sort_unstable();
     touched.dedup();
 
-    // The citation map: the deck's own with the changes made, or a new one for the first claims.
-    let ids_now: Vec<&str> = mapped
+    // A claim's id is used once in the deck: among the claims that stand once the update is made.
+    let mut seen = BTreeSet::new();
+    let twice = mapped
         .iter()
         .map(|m| m.id.as_str())
-        .chain(
-            update
-                .add
-                .iter()
-                .flat_map(|a| &a.slide.bullets)
-                .chain(update.replace.iter().flat_map(|c| &c.paragraphs))
-                .flat_map(Paragraph::anchors)
-                .map(|a| a.id.as_str()),
-        )
-        .collect();
-    let mut seen = BTreeSet::new();
-    if let Some(twice) = ids_now.iter().find(|id| !seen.insert(**id)) {
-        return Err(OfficeError::BadAnchor {
-            id: (*twice).to_string(),
-        });
+        .chain(entries.iter().flat_map(|(_, _, ids)| ids.iter().copied()))
+        .find(|id| !seen.insert(*id));
+    if let Some(id) = twice {
+        return Err(OfficeError::AnchorTaken { id: id.to_string() });
     }
-    let new_anchors: String = entries.iter().map(|(_, x)| x.as_str()).collect();
+
+    // The citation map: the deck's own with the changes made, or a new one for the first claims.
+    let new_anchors: String = entries.iter().map(|(_, x, _)| x.as_str()).collect();
     match &map {
         Some((name, x)) => {
             if mapped.len() != mapped_before || !new_anchors.is_empty() {
@@ -540,6 +540,15 @@ pub fn update_pptx(
         added,
         changed: touched,
     })
+}
+
+/// The ids of the claims these paragraphs hold.
+fn anchor_ids(paragraphs: &[Paragraph]) -> Vec<&str> {
+    paragraphs
+        .iter()
+        .flat_map(Paragraph::anchors)
+        .map(|a| a.id.as_str())
+        .collect()
 }
 
 /// A slide's relationships, none when it has no relationships part.
