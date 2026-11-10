@@ -263,6 +263,7 @@ fn https_call() -> OutboundRequest {
         body: b"the confidential paragraph".to_vec(),
         purpose: Purpose::ModelCall,
         project: Some("p-1".into()),
+        private: false,
     }
 }
 
@@ -553,6 +554,7 @@ async fn a_model_call_goes_through_the_connection_and_the_log_says_so() {
         body: b"the confidential paragraph".to_vec(),
         purpose: Purpose::ModelCall,
         project: Some("p-1".into()),
+        private: false,
     };
     let resp = f.gw.send(req).await.unwrap();
     assert_eq!(resp.status, 200);
@@ -1207,4 +1209,164 @@ async fn a_start_that_answers_after_the_apps_limit_is_stopped_not_left_running()
     let view = f.tailnet.join(Some(AUTH_KEY.into())).await.unwrap();
     assert!(matches!(view.state, TailnetState::On { .. }), "{view:?}");
     assert_eq!(f.lib.running(), 1);
+}
+
+// ---- S132: Private material through the connection waits for the person's yes ----
+
+/// A chat call to the peer over plain HTTP, carrying Private material.
+fn private_chat() -> OutboundRequest {
+    OutboundRequest::post_json(
+        format!("http://{PEER}:{PEER_PORT}/api/chat"),
+        Purpose::ModelCall,
+        &serde_json::json!({"model": "stub:1b", "messages": [{"role": "user", "content": "the private paragraph"}]}),
+    )
+    .for_project(Some("p-1".into()))
+    .carrying_private(true)
+}
+
+#[tokio::test]
+async fn private_material_is_refused_a_plain_http_host_through_the_connection_until_the_person_agrees()
+ {
+    let (f, stub) = joined(roomy()).await;
+    let peer = HostPort::new(PEER, PEER_PORT);
+    let address = format!("http://{PEER}:{PEER_PORT}");
+    assert!(f.gw.holds_private_from(&address).await);
+
+    // Refused before anything is sent, whole or streamed: no stream is opened to the peer.
+    let err = f.gw.send(private_chat()).await.unwrap_err();
+    assert_eq!(
+        err,
+        EgressError::PrivateThroughPreview {
+            host: peer.to_string()
+        }
+    );
+    assert!(matches!(
+        f.gw.stream(private_chat()).await,
+        Err(EgressError::PrivateThroughPreview { .. })
+    ));
+    assert!(stub.requests().is_empty(), "nothing reached the host");
+    assert_eq!(f.lib.connects(), 0, "no stream was opened");
+    // The words say what the library is, in plain words, and where to say yes.
+    let entry = err.entry();
+    assert_eq!(entry.problem, "egress/private-through-preview");
+    assert_eq!(
+        entry.words(),
+        "Blocked: spark-1.invalid:31434 is reached over plain HTTP through the app's own Tailscale connection, \
+         and you have not agreed to send Private projects that way. The library that makes that connection is a \
+         preview whose encryption has not been independently checked. In Model hosts, read the warning on that \
+         host and say yes if you accept it; or start the Tailscale app on this computer, or put the host behind \
+         HTTPS."
+    );
+    // Each refusal is in the outbound log, blocked, with why, and nothing of what it carried.
+    let entries = f.sink.entries();
+    let blocked: Vec<_> = entries
+        .iter()
+        .filter(|e| e.purpose == Purpose::ModelCall)
+        .collect();
+    assert_eq!(blocked.len(), 2);
+    for e in &blocked {
+        assert_eq!(e.decision, Decision::Blocked);
+        assert_eq!(e.reason, "egress/private-through-preview");
+        assert_eq!(e.host, "spark-1.invalid:31434");
+        assert_eq!(e.project.as_deref(), Some("p-1"));
+        assert!(!serde_json::to_string(e).unwrap().contains("paragraph"));
+    }
+    assert_eq!(verify_chain(&entries), Ok(()));
+
+    // A call that carries nothing Private goes through as before: the host's details, a measurement.
+    assert_eq!(f.gw.send(version_call()).await.unwrap().status, 200);
+    assert_eq!(stub.requests().len(), 1);
+
+    // The person's yes, for this host: the same call now goes through, logged as any call through it.
+    f.gw.agree_private_through_tailnet(peer.clone());
+    assert!(!f.gw.holds_private_from(&address).await);
+    stub.script_chat(ChatScript::answer("Read"));
+    let body =
+        f.gw.stream(private_chat())
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("Read"));
+    let last = f.sink.entries().last().cloned().unwrap();
+    assert_eq!(
+        (last.decision, last.reason.as_str()),
+        (Decision::Allowed, THROUGH)
+    );
+
+    // The yes is the host's own: another peer still waits for its own, and a host removed loses it.
+    const OTHER: &str = "spark-2.invalid";
+    let second = StubServer::ollama("stub:1b").await.unwrap();
+    f.lib.peer(OTHER, PEER_PORT, &second.host_port());
+    f.gw.allow_model_host(HostPort::new(OTHER, PEER_PORT));
+    let other = OutboundRequest::get(
+        format!("http://{OTHER}:{PEER_PORT}/api/version"),
+        Purpose::ModelCall,
+    )
+    .carrying_private(true);
+    assert!(matches!(
+        f.gw.send(other).await,
+        Err(EgressError::PrivateThroughPreview { .. })
+    ));
+    assert!(second.requests().is_empty());
+    f.gw.remove_model_host(&peer);
+    f.gw.allow_model_host(peer);
+    assert!(f.gw.holds_private_from(&address).await, "asked again");
+    assert!(matches!(
+        f.gw.send(private_chat()).await,
+        Err(EgressError::PrivateThroughPreview { .. })
+    ));
+}
+
+#[tokio::test]
+async fn private_material_to_an_https_host_through_the_connection_asks_nothing() {
+    let (f, stub) = joined(roomy()).await;
+    let (front, certificate) = tls_in_front_of(&stub, PEER).await;
+    f.lib.peer(PEER, 443, &front);
+    f.gw.allow_model_host(HostPort::new(PEER, 443));
+    f.gw.trust_only_through_tailnet(trusting(certificate));
+
+    // TLS to the host protects the call whatever carries it: nothing is held, with no yes given.
+    assert!(!f.gw.holds_private_from(&format!("https://{PEER}")).await);
+    let resp =
+        f.gw.send(https_call().carrying_private(true))
+            .await
+            .unwrap();
+    assert_eq!(resp.status, 200);
+    assert_eq!(stub.requests().len(), 1);
+    let last = f.sink.entries().last().cloned().unwrap();
+    assert_eq!(
+        (last.decision, last.reason.as_str()),
+        (Decision::Allowed, THROUGH)
+    );
+}
+
+#[tokio::test]
+async fn private_material_to_a_host_this_computer_finds_itself_keeps_todays_rule() {
+    let (f, _peer) = joined(roomy()).await;
+    // `localhost` is found by this computer's own lookup, as a tailnet name is while the Tailscale app
+    // runs here: the call does not go through the app's own connection, so nothing is asked about it.
+    let stub = StubServer::ollama("stub:1b").await.unwrap();
+    let here = HostPort::new("localhost", stub.host_port().port);
+    f.gw.allow_model_host(here.clone());
+    f.lib.peer("localhost", here.port, &stub.host_port());
+    assert!(!f.gw.holds_private_from(&format!("http://{here}")).await);
+    let call = OutboundRequest::get(format!("http://{here}/api/version"), Purpose::ModelCall)
+        .carrying_private(true);
+    assert_eq!(f.gw.send(call).await.unwrap().status, 200);
+    assert_eq!(
+        f.sink.entries().last().unwrap().reason,
+        "configured model host"
+    );
+    assert_eq!(f.lib.connects(), 0);
+
+    // And before the app has joined, or in a build with no library, nothing is held from any host.
+    let not_joined = fixture(roomy());
+    assert!(
+        !not_joined
+            .gw
+            .holds_private_from(&format!("http://{PEER}:{PEER_PORT}"))
+            .await
+    );
 }

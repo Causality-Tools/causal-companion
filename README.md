@@ -84,7 +84,9 @@ the keychain; choose **Always Allow**.
      your tailnet itself, with no Tailscale app on this computer: **Tailscale in the app** in the Model hosts
      tab, or `cargo run -q -p cc-cli --features tailnet -- tailnet join`. You sign in by a link or its QR code on
      a device already signed in, or paste an auth key. A saved host whose name this computer does not find is
-     then reached through the app's own connection.
+     then reached through the app's own connection. Before such a host, reached over plain HTTP, is trusted
+     with Private projects, the app warns once that the library is a preview whose encryption has not been
+     independently checked, and waits for your yes; a host behind HTTPS is not asked about.
    - For a host anywhere else, the window asks you to say yes to plain HTTP first.
 3. **Make a project.** Choose **New project** in the left rail. Give it a name, type the folder's full path, and
    choose **Make the project**. There is no folder dialog yet.
@@ -140,7 +142,9 @@ npm run harness -- eval Demo --key samples/demo-folder.key.md --runs 3   # score
 | `--data-dir <folder>` | Reads another data folder |
 
 **Other host commands:**
-- `host trust <id>` trusts a host with Private projects; `host trust <id> --off` stops trusting it.
+- `host trust <id>` trusts a host with Private projects; `host trust <id> --off` stops trusting it. For a host
+  reached over plain HTTP through the app's own Tailscale connection it answers with a warning, and
+  `host trust <id> --accept-preview` says yes to it, once.
 - `host measure <id>` measures the host's models again. Use it when a measurement failed because the host was
   busy, or after the host changed.
 
@@ -263,6 +267,7 @@ Every failure says what happened and what to do. These are the common ones:
 | You see | Do this |
 | --- | --- |
 | "No model host is trusted with Private projects" | Tick **Trust with Private projects** on a host you control, or run `harness host trust <id>` |
+| "Private projects are not sent to … yet" | The host is reached through the app's own Tailscale connection, a preview. Read the warning on the host in the Model hosts tab and choose **Yes**, or run `harness host trust <id> --accept-preview`; or start the Tailscale app on this computer |
 | "… holds System One decision models only, so it will not plan, read or answer" | Add a host with a chat model too |
 | "The model host … is not answering" | Check that the server is running there. A host on another machine must listen beyond itself: start Ollama with `OLLAMA_HOST` set to that machine's private-network address, or SGLang or vLLM with `--host` set to it |
 | A model's measurement failed | The host was probably busy: choose **Measure again**, or run `harness host measure <id>` |

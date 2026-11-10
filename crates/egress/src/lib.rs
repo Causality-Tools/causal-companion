@@ -250,6 +250,9 @@ pub struct EgressConfig {
 pub(crate) struct Settings {
     pub(crate) cfg: EgressConfig,
     pub(crate) search_hosts: Vec<HostPort>,
+    /// The model hosts the person has agreed may be sent Private material over plain HTTP through the
+    /// app's own tailnet connection (S132), each by exact host and port.
+    pub(crate) private_through_tailnet: Vec<HostPort>,
 }
 
 /// One outbound call. Its `Debug` hides the value of a header that carries a credential: `Authorization`
@@ -265,6 +268,10 @@ pub struct OutboundRequest {
     pub purpose: Purpose,
     /// The project the call is made for, recorded in the log.
     pub project: Option<String>,
+    /// The call carries Private material. Over plain HTTP through the app's own tailnet connection
+    /// such a call goes only to a host the person has agreed to that connection's warning for
+    /// ([`Gateway::agree_private_through_tailnet`], S132); to any other it is refused, and logged so.
+    pub private: bool,
 }
 
 impl fmt::Debug for OutboundRequest {
@@ -288,6 +295,7 @@ impl fmt::Debug for OutboundRequest {
             .field("body_len", &self.body.len())
             .field("purpose", &self.purpose)
             .field("project", &self.project)
+            .field("private", &self.private)
             .finish()
     }
 }
@@ -308,6 +316,7 @@ impl OutboundRequest {
             body: Vec::new(),
             purpose,
             project: None,
+            private: false,
         }
     }
 
@@ -320,12 +329,19 @@ impl OutboundRequest {
             body: serde_json::to_vec(body).unwrap_or_default(),
             purpose,
             project: None,
+            private: false,
         }
     }
 
     /// The same call, recorded against a project.
     pub fn for_project(mut self, project: Option<String>) -> Self {
         self.project = project;
+        self
+    }
+
+    /// The same call, carrying Private material or not ([`OutboundRequest::private`]).
+    pub fn carrying_private(mut self, private: bool) -> Self {
+        self.private = private;
         self
     }
 }
@@ -499,7 +515,7 @@ impl Gateway {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let cfg = Arc::new(RwLock::new(Settings {
             cfg: config,
-            search_hosts: Vec::new(),
+            ..Settings::default()
         }));
         let client = client_for(&cfg)?;
         Ok(Self {
@@ -596,10 +612,43 @@ impl Gateway {
         }
     }
 
+    /// Stops allowing a model host, and forgets the person's yes to Private material reaching it
+    /// through the app's own tailnet connection.
     pub fn remove_model_host(&self, host: &HostPort) {
         if let Ok(mut c) = self.inner.cfg.write() {
             c.cfg.model_hosts.retain(|h| h != host);
+            c.private_through_tailnet.retain(|h| h != host);
         }
+    }
+
+    /// Records the person's yes to the warning about the app's own tailnet connection for this model
+    /// host (S132): Private material may go to it over plain HTTP through that connection, whose
+    /// library is a preview with its encryption not independently checked. Without it such a call is
+    /// refused. The composition root gives it from what the person's file keeps.
+    pub fn agree_private_through_tailnet(&self, host: HostPort) {
+        if let Ok(mut c) = self.inner.cfg.write()
+            && !c.private_through_tailnet.contains(&host)
+        {
+            c.private_through_tailnet.push(host);
+        }
+    }
+
+    /// Whether Private material is held from the model host at `url` just now (S132): a call to it
+    /// would go out over plain HTTP through the app's own tailnet connection, and the person has not
+    /// agreed to that for this host. Never for an `https` address, whose TLS the call keeps, or for
+    /// a host this computer's own lookup finds, which is not reached through the connection.
+    pub async fn holds_private_from(&self, url: &str) -> bool {
+        let Ok(url) = parse_url(url) else {
+            return false;
+        };
+        let Ok(target) = HostPort::of(&url) else {
+            return false;
+        };
+        let settings = self.settings();
+        url.scheme() == "http"
+            && settings.cfg.model_hosts.contains(&target)
+            && !settings.private_through_tailnet.contains(&target)
+            && matches!(self.route(&target).await, Route::Tailnet(_))
     }
 
     /// The search hosts the person configured, each by exact host and port.
@@ -676,7 +725,7 @@ impl Gateway {
         loop {
             let target = HostPort::of(&url)?;
             credentials = credentials && url.origin() == sent_to;
-            let resp = match self.admit_and_log(req, &target).await? {
+            let resp = match self.admit_and_log(req, &url, &target).await? {
                 Route::Direct => {
                     let resp = self
                         .perform(req, &url, &target, streaming, credentials)
@@ -736,9 +785,14 @@ impl Gateway {
     async fn admit_and_log(
         &self,
         req: &OutboundRequest,
+        url: &url::Url,
         target: &HostPort,
     ) -> Result<Route, EgressError> {
-        let Settings { cfg, search_hosts } = self.settings();
+        let Settings {
+            cfg,
+            search_hosts,
+            private_through_tailnet,
+        } = self.settings();
         let decided = match guard::admit_among(&cfg, &search_hosts, req.purpose, target) {
             Ok(Admission::NeedsPublic) => guard::check_public(target)
                 .await
@@ -748,6 +802,22 @@ impl Gateway {
         let route = match &decided {
             Ok(Admission::ModelHost) => self.route(target).await,
             _ => Route::Direct,
+        };
+        // Private material goes over plain HTTP through the app's own connection only to a host the
+        // person has agreed to its warning for (S132): judged here, where the way out is decided, for
+        // each call and each hop of a redirect.
+        let decided = match decided {
+            Ok(_)
+                if req.private
+                    && url.scheme() == "http"
+                    && matches!(route, Route::Tailnet(_))
+                    && !private_through_tailnet.contains(target) =>
+            {
+                Err(EgressError::PrivateThroughPreview {
+                    host: target.to_string(),
+                })
+            }
+            other => other,
         };
         let draft = |decision, reason: String| log::Draft {
             project: req.project.clone(),

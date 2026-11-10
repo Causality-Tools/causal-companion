@@ -2392,3 +2392,73 @@ async fn a_build_without_the_feature_offers_nothing_of_the_connection() {
     let refused = join_tailnet(&core, None).await.expect_err("refused");
     assert_eq!(refused.problem, "egress/tailnet-not-built");
 }
+
+// ---- S132 Private trust through the app's own tailnet connection asks once ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tab_is_handed_the_warning_for_a_host_through_the_apps_own_connection_and_takes_the_yes()
+ {
+    let (_t, core, lib) = core_on_a_tailnet("cmd-tailnet-private");
+    join_tailnet(&core, Some("tskey-auth-invented-0001".into()))
+        .await
+        .expect("join by key");
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let h = add_host(&core, stub.url(), false, None)
+        .await
+        .expect("added");
+    assert!(
+        h.trusted_for_private,
+        "on this computer: trusted when added"
+    );
+    assert_eq!(h.preview_warning, None);
+
+    // Its name is now found only by the app's own connection, as when the Tailscale app is quit.
+    let port = stub.host_port().port;
+    let name = format!("spark-{port}.invalid");
+    let base = format!("http://{name}:{port}");
+    core.call(move |app, _| {
+        app.person()
+            .db()
+            .exec(
+                "UPDATE model_host SET base_url = ?1",
+                &[cc_store::Val::from(base)],
+            )
+            .map_err(fail)
+    })
+    .await
+    .expect("renamed");
+    lib.peer(&name, port, &stub.host_port());
+
+    // The host comes with the warning, in the core's words: Private projects wait for the yes.
+    let warning = format!(
+        "{name}:{port} is reached over plain HTTP through the app's own Tailscale connection. The library that \
+         makes that connection is a preview whose encryption has not been independently checked, so what a \
+         Private project sends to this host may not be protected on the way. Say yes only if you accept that for \
+         your Private projects. A host behind HTTPS, or one reached through the Tailscale app on this computer, \
+         is not asked about."
+    );
+    let hosts = list_hosts(&core).await.expect("hosts");
+    assert!(hosts[0].trusted_for_private && hosts[0].reachable);
+    assert_eq!(hosts[0].preview_warning.as_deref(), Some(warning.as_str()));
+
+    // Ticking trust without the yes is refused with the same warning; the yes is taken once.
+    let asked = set_host_trust(&core, h.id.clone(), true, false)
+        .await
+        .expect_err("asked first");
+    assert_eq!(asked.problem, "models/preview-connection-risk");
+    assert_eq!(format!("{} {}", asked.message, asked.next_step), warning);
+    let hosts = set_host_trust(&core, h.id.clone(), true, true)
+        .await
+        .expect("agreed");
+    assert!(hosts[0].trusted_for_private);
+    assert_eq!(hosts[0].preview_warning, None);
+    let hosts = set_host_trust(&core, h.id.clone(), false, false)
+        .await
+        .expect("untrusted");
+    assert!(!hosts[0].trusted_for_private);
+    let hosts = set_host_trust(&core, h.id, true, false)
+        .await
+        .expect("asked once");
+    assert!(hosts[0].trusted_for_private);
+    assert_eq!(hosts[0].preview_warning, None);
+}

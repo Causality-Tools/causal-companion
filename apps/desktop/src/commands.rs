@@ -1437,6 +1437,10 @@ fn host_view(r: HostReport) -> HostView {
         reachable: r.problem.is_none(),
         // The person's own choice, kept with the host: only a trusted host reads Private projects.
         trusted_for_private: r.trusted_for_private,
+        // The warning to agree to before Private projects reach it through the app's own connection.
+        preview_warning: r
+            .private_waits
+            .then(|| cc_app::preview_warning(&r.base_url)),
         has_api_key: r.has_api_key,
         id: r.id,
         base_url: r.base_url,
@@ -1693,14 +1697,18 @@ pub async fn set_host_key(
     .await
 }
 
-/// Marks whether a host is trusted with Private projects, and lists the hosts again.
+/// Marks whether a host is trusted with Private projects, and lists the hosts again. A host reached over
+/// plain HTTP through the app's own Tailscale connection is trusted only with `agreed`, the person's yes
+/// to that connection's warning (S132): without it the warning is the failure, and nothing is changed.
 pub async fn set_host_trust(
     core: &Core,
     id: String,
     trusted: bool,
+    agreed: bool,
 ) -> Result<Vec<HostView>, Failure> {
     core.call(move |app, rt| {
-        app.set_host_trust(&id, trusted).map_err(fail)?;
+        rt.block_on(app.set_host_trust(&id, trusted, agreed))
+            .map_err(fail)?;
         let reports = rt.block_on(app.list_hosts()).map_err(fail)?;
         Ok(reports.into_iter().map(host_view).collect())
     })

@@ -492,6 +492,11 @@ enum HostAction {
         /// trusted when added).
         #[arg(long)]
         trust_private: bool,
+        /// With --trust-private, for a host reached over plain HTTP through the app's own Tailscale
+        /// connection: yes, trust it that way. The library that makes that connection is a preview
+        /// whose encryption has not been independently checked.
+        #[arg(long)]
+        accept_preview: bool,
         /// Read the server's API key from standard input, for an SGLang or vLLM server started
         /// with one. Paste it when asked, or pipe it in; never give it as an argument.
         #[arg(long)]
@@ -560,13 +565,21 @@ enum HostAction {
         #[arg(long)]
         clear: bool,
     },
-    /// Trust a host with Private projects, or with --off stop trusting it.
+    /// Trust a host with Private projects, or with --off stop trusting it. A host reached over plain
+    /// HTTP through the app's own Tailscale connection is trusted only with --accept-preview, asked
+    /// once.
     Trust {
         /// The host's id, as `harness host list` shows it.
         id: String,
         /// Stop trusting it.
         #[arg(long)]
         off: bool,
+        /// For a host reached over plain HTTP through the app's own Tailscale connection: yes, trust
+        /// it that way. The library that makes that connection is a preview whose encryption has
+        /// not been independently checked, so what a Private project sends may not be protected on
+        /// the way.
+        #[arg(long, conflicts_with = "off")]
+        accept_preview: bool,
     },
 }
 
@@ -1129,6 +1142,29 @@ impl Catalogued for HarnessError {
                     "Add it only if it is on a network you trust, such as Tailscale or your own LAN: run the command again with --accept-plain-http.",
                 )
             }
+            // The command's own way to say yes to the warning about the app's own Tailscale
+            // connection (S132), asked before a host reached through it is trusted with Private projects.
+            HarnessError::App(AppError::Models(e @ ModelsError::PreviewConnectionRisk { .. })) => {
+                let entry = e.entry();
+                Entry::new(
+                    entry.problem,
+                    entry.message,
+                    "Say yes only if you accept that for your Private projects: run the command again with --accept-preview. A host behind HTTPS, or one reached through the Tailscale app on this computer, is not asked about.",
+                )
+            }
+            HarnessError::App(AppError::Models(e @ ModelsError::PrivateWaitsForYes { .. })) => {
+                let entry = e.entry();
+                let ModelsError::PrivateWaitsForYes { id, .. } = e else {
+                    return entry;
+                };
+                Entry::new(
+                    entry.problem,
+                    entry.message,
+                    format!(
+                        "If you accept that for your Private projects, run `harness host trust {id} --accept-preview`; or start the Tailscale app on this computer, or use a host behind HTTPS."
+                    ),
+                )
+            }
             // The command's own way to trust a host with Private projects.
             HarnessError::App(AppError::Models(e @ ModelsError::NoTrustedHost { .. })) => {
                 let entry = e.entry();
@@ -1312,6 +1348,9 @@ enum Line {
         address: String,
         transport: Transport,
         trusted_for_private: bool,
+        /// Trusted, and Private projects wait for the person's yes to the warning about the app's
+        /// own Tailscale connection, through which it is reached just now (S132).
+        private_waits: bool,
         api_key: bool,
         version: Option<String>,
         problem: Option<String>,
@@ -2207,6 +2246,7 @@ impl Line {
                 address,
                 transport,
                 trusted_for_private,
+                private_waits,
                 api_key,
                 version,
                 problem,
@@ -2227,7 +2267,12 @@ impl Line {
                 } else {
                     line
                 };
-                if *trusted_for_private {
+                if *private_waits {
+                    format!(
+                        "{line}\n  Private projects are not sent to it yet. {}\n  `harness host trust {id} --accept-preview` to say yes",
+                        cc_app::preview_warning(address)
+                    )
+                } else if *trusted_for_private {
                     line
                 } else {
                     format!(
@@ -4011,6 +4056,7 @@ fn perform(
                     url,
                     accept_plain_http,
                     trust_private,
+                    accept_preview,
                     api_key_stdin,
                 },
         } => {
@@ -4036,9 +4082,12 @@ fn perform(
                 },
             ))??;
             let mut report = report;
-            if *trust_private && !report.trusted_for_private {
-                app.set_host_trust(&report.id, true)?;
+            if *trust_private && (!report.trusted_for_private || *accept_preview) {
+                // The host is added by now: a host that needs the yes to the warning about the app's
+                // own Tailscale connection stays added, untrusted, and the warning is the failure.
+                block_on(app.set_host_trust(&report.id, true, *accept_preview))??;
                 report.trusted_for_private = true;
+                report.private_waits = false;
             }
             say_host(&report, say);
         }
@@ -4135,9 +4184,14 @@ fn perform(
             });
         }
         Action::Host {
-            action: HostAction::Trust { id, off },
+            action:
+                HostAction::Trust {
+                    id,
+                    off,
+                    accept_preview,
+                },
         } => {
-            app.set_host_trust(id, !off)?;
+            block_on(app.set_host_trust(id, !off, *accept_preview))??;
             say(Line::Trust {
                 id: id.clone(),
                 trusted_for_private: !off,
@@ -7639,6 +7693,7 @@ fn say_host(h: &HostReport, say: &mut dyn FnMut(Line)) {
         address: h.base_url.clone(),
         transport: h.transport,
         trusted_for_private: h.trusted_for_private,
+        private_waits: h.private_waits,
         api_key: h.has_api_key,
         version: h.version.clone(),
         problem: h.problem.clone(),

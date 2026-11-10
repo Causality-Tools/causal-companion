@@ -63,6 +63,9 @@ pub const MIGRATIONS: Migrations = (
             effort TEXT NOT NULL CHECK (length(trim(effort)) > 0),
             PRIMARY KEY (host_id, model)
         );",
+        // The person's yes to the warning about the app's own tailnet connection (S132): Private
+        // material may reach this host over plain HTTP through it. Asked once, kept with the host.
+        "ALTER TABLE model_host ADD COLUMN private_through_tailnet INTEGER NOT NULL DEFAULT 0;",
     ],
 );
 
@@ -86,6 +89,11 @@ pub struct HostView {
     pub id: String,
     pub base_url: String,
     pub trusted_for_private: bool,
+    /// Trusted, and Private material is not sent to it yet (S132): it is reached over plain HTTP
+    /// through the app's own tailnet connection just now, and the person has not agreed to that
+    /// connection's warning for it ([`ModelsError::PreviewConnectionRisk`]).
+    #[serde(default)]
+    pub private_waits: bool,
     /// The host has an API key set. The key itself never leaves the person file.
     #[serde(default)]
     pub has_api_key: bool,
@@ -196,7 +204,22 @@ impl<'s> Hosts<'s> {
         for c in hosts.configs()? {
             hosts.gateway.allow_model_host(c.host_port()?);
         }
+        for agreed in hosts.agreed_through_tailnet()? {
+            hosts.gateway.agree_private_through_tailnet(agreed);
+        }
         Ok(hosts)
+    }
+
+    /// The hosts the person has agreed may be sent Private material over plain HTTP through the
+    /// app's own tailnet connection (S132).
+    fn agreed_through_tailnet(&self) -> Result<Vec<HostPort>, ModelsError> {
+        let rows = self.store.db().rows(
+            "SELECT base_url FROM model_host WHERE private_through_tailnet = 1",
+            &[],
+        )?;
+        rows.iter()
+            .map(|r| Ok(HostPort::from_url(r.text(0)?)?))
+            .collect()
     }
 
     /// The same registry, its clients answered from `cache` where they can be (S153).
@@ -232,15 +255,42 @@ impl<'s> Hosts<'s> {
 
     /// Marks a host as trusted with Private material, or not. This machine is trusted when added;
     /// any other host only when the person marks it.
-    pub fn set_trusted(&self, id: &str, trusted: bool) -> Result<(), ModelsError> {
-        let changed = self.store.db().exec(
+    ///
+    /// A host reached over plain HTTP through the app's own tailnet connection is trusted only with
+    /// the person's yes to that connection's warning (S132): without `agreed` it is refused with
+    /// [`ModelsError::PreviewConnectionRisk`], the warning, and nothing is changed. The yes is kept
+    /// with the host, so it is asked once: taking the trust away keeps it, removing the host does not.
+    pub async fn set_trusted(
+        &self,
+        id: &str,
+        trusted: bool,
+        agreed: bool,
+    ) -> Result<(), ModelsError> {
+        let config = self.config(id)?;
+        if trusted && agreed {
+            self.store.db().exec(
+                "UPDATE model_host SET private_through_tailnet = 1 WHERE id = ?1",
+                &[Val::from(id)],
+            )?;
+            self.gateway
+                .agree_private_through_tailnet(config.host_port()?);
+        } else if trusted && self.gateway.holds_private_from(&config.base_url).await {
+            return Err(ModelsError::PreviewConnectionRisk {
+                address: config.host_port()?.to_string(),
+            });
+        }
+        self.store.db().exec(
             "UPDATE model_host SET trusted_for_private = ?1 WHERE id = ?2",
             &[Val::from(trusted), Val::from(id)],
         )?;
-        if changed == 0 {
-            return Err(ModelsError::NoSuchHost { id: id.to_string() });
-        }
         Ok(())
+    }
+
+    /// Whether Private material waits for the person's yes before it is sent to this host (S132):
+    /// it is trusted, and reached over plain HTTP through the app's own tailnet connection just now,
+    /// with that connection's warning not yet agreed to for it.
+    pub async fn private_waits(&self, config: &HostConfig) -> bool {
+        config.trusted_for_private && self.gateway.holds_private_from(&config.base_url).await
     }
 
     /// Sets a saved host's API key, or removes it with `None` (S133).
@@ -606,6 +656,19 @@ impl<'s> Hosts<'s> {
         Ok(self.measured(id, model, Some((digest, version)))?.is_none())
     }
 
+    /// The pool as calls are routed now: [`Hosts::pool`], with Private material held from each
+    /// trusted host that waits for the person's yes ([`Hosts::private_waits`], S132). What decides
+    /// it is how each host is reached just now, so it is asked each time routes are made.
+    pub async fn pool_now(&self) -> Result<Pool, ModelsError> {
+        let mut pool = self.pool()?;
+        for c in self.configs()? {
+            if self.private_waits(&c).await {
+                pool.hold_private(&c.id);
+            }
+        }
+        Ok(pool)
+    }
+
     /// The pool from saved hosts and their latest measurements (no host is contacted).
     pub fn pool(&self) -> Result<Pool, ModelsError> {
         let mut pool = Pool::new();
@@ -679,6 +742,7 @@ impl<'s> Hosts<'s> {
             id: c.id.clone(),
             base_url: c.base_url.clone(),
             trusted_for_private: c.trusted_for_private,
+            private_waits: self.private_waits(c).await,
             has_api_key: c.api_key.is_some(),
             kind: client.kind(),
             version: None,

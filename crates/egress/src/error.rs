@@ -36,6 +36,9 @@ pub enum EgressError {
     TooLarge { host: String, limit_mb: u64 },
     /// The connection machinery could not be set up.
     Setup { detail: String },
+    /// A call carrying Private material to a host reached over plain HTTP through the app's own
+    /// tailnet connection, before the person agreed to that connection's warning for the host (S132).
+    PrivateThroughPreview { host: String },
 }
 
 impl Catalogued for EgressError {
@@ -118,6 +121,16 @@ impl Catalogued for EgressError {
                 "egress/setup",
                 format!("The app could not set up its network connection ({detail})."),
                 "Restart the app; if it keeps happening, report it.",
+            ),
+            Self::PrivateThroughPreview { host } => Entry::new(
+                "egress/private-through-preview",
+                format!(
+                    "Blocked: {host} is reached over plain HTTP through the app's own Tailscale connection, and you have not \
+                     agreed to send Private projects that way. The library that makes that connection is a preview whose \
+                     encryption has not been independently checked."
+                ),
+                "In Model hosts, read the warning on that host and say yes if you accept it; or start the Tailscale app on \
+                 this computer, or put the host behind HTTPS.",
             ),
         }
     }

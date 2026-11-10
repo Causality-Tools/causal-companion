@@ -605,7 +605,9 @@ impl OllamaClient {
 
     /// Sends a request to this host as a stream, with its key and project, whatever its status (S015).
     async fn stream_request(&self, out: OutboundRequest) -> Result<StreamingResponse, ModelsError> {
-        let out = out.for_project(self.project.clone());
+        let out = out
+            .for_project(self.project.clone())
+            .carrying_private(self.caching.private);
         let out = ApiKey::authorise(self.host.api_key.as_ref(), out);
         let resp = self.gateway.stream(out).await.map_err(|e| self.egress(e))?;
         seen::answered(&self.host.id);
@@ -619,7 +621,8 @@ impl OllamaClient {
         model: &str,
     ) -> Result<StreamingResponse, ModelsError> {
         let out = OutboundRequest::post_json(self.url("/api/chat"), Purpose::ModelCall, body)
-            .for_project(self.project.clone());
+            .for_project(self.project.clone())
+            .carrying_private(self.caching.private);
         let out = ApiKey::authorise(self.host.api_key.as_ref(), out);
         let resp = tokio::time::timeout(self.idle, self.gateway.stream(out))
             .await
@@ -653,7 +656,9 @@ impl OllamaClient {
             Some(b) => OutboundRequest::post_json(self.url(path), Purpose::ModelCall, &b),
             None => OutboundRequest::get(self.url(path), Purpose::ModelCall),
         };
-        let out = OutboundRequest { method, ..out }.for_project(self.project.clone());
+        let out = OutboundRequest { method, ..out }
+            .for_project(self.project.clone())
+            .carrying_private(self.caching.private);
         let out = ApiKey::authorise(self.host.api_key.as_ref(), out);
         let resp = tokio::time::timeout(CALL_TIMEOUT, self.gateway.send(out))
             .await

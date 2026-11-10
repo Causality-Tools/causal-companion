@@ -51,6 +51,16 @@ pub enum ModelsError {
     NoTrustedHost { role: Role },
     /// Models fit the role, but none on a host that may read Confidential material.
     NoHostForConfidential { role: Role },
+    /// Models fit the role on a host trusted with Private material, but that host is reached over
+    /// plain HTTP through the app's own tailnet connection and the person has not yet agreed to that
+    /// connection's warning for it (S132): Private material waits for the yes.
+    PrivateWaitsForYes {
+        role: Role,
+        /// The host's id, as `harness host list` shows it.
+        id: String,
+        /// Its address, as `host:port`.
+        address: String,
+    },
     /// Nothing arrived from the host for too long.
     TimedOut { host: String, secs: u64 },
     /// The model stopped before it finished its answer.
@@ -86,6 +96,9 @@ pub enum ModelsError {
     MalformedAnswer { model: String, problems: String },
     /// Plain HTTP to a host that may be outside a private network: added only with a yes.
     PlainHttpRisk { address: String },
+    /// A host reached over plain HTTP through the app's own tailnet connection, whose library is a
+    /// preview: trusted with Private material only with a yes to this warning, asked once (S132).
+    PreviewConnectionRisk { address: String },
     /// No host with this id.
     NoSuchHost { id: String },
     /// No model fits a role, and a chat model that might was never measured because its
@@ -275,6 +288,16 @@ impl Catalogued for ModelsError {
                 ),
                 "Add it only if it is on a network you trust, such as Tailscale or your own LAN, and confirm to add it anyway.",
             ),
+            Self::PreviewConnectionRisk { address } => Entry::new(
+                "models/preview-connection-risk",
+                format!(
+                    "{address} is reached over plain HTTP through the app's own Tailscale connection. The library that \
+                     makes that connection is a preview whose encryption has not been independently checked, so what a \
+                     Private project sends to this host may not be protected on the way."
+                ),
+                "Say yes only if you accept that for your Private projects. A host behind HTTPS, or one reached through the \
+                 Tailscale app on this computer, is not asked about.",
+            ),
             Self::NoSuchHost { id } => Entry::new(
                 "models/no-such-host",
                 format!("There is no model host called {id}."),
@@ -297,6 +320,17 @@ impl Catalogued for ModelsError {
                 "models/no-trusted-host",
                 "No model host is trusted with Private projects.",
                 "Mark one as trusted in Model hosts, or add a model on this computer.",
+            ),
+            Self::PrivateWaitsForYes { role, address, .. } => Entry::new(
+                "models/private-waits-for-yes",
+                format!(
+                    "Private projects are not sent to {address} yet, so nothing can act as the {}. It is reached over plain \
+                     HTTP through the app's own Tailscale connection, and the library that makes that connection is a \
+                     preview whose encryption has not been independently checked.",
+                    role.words()
+                ),
+                "In Model hosts, read the warning on that host and say yes if you accept it; or start the Tailscale app on \
+                 this computer, or use a host behind HTTPS.",
             ),
             Self::NoHostForConfidential { role } => Entry::new(
                 "models/no-host-for-confidential",

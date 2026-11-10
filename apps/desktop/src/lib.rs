@@ -895,15 +895,17 @@ async fn list_hosts(core: tauri::State<'_, core::Core>) -> Result<Vec<HostView>,
 }
 
 /// Marks whether a host is trusted with Private projects (only a trusted host reads them); returns the
-/// hosts again.
+/// hosts again. `agreed` is the person's yes to the warning about the app's own Tailscale connection,
+/// asked once before a host reached through it over plain HTTP is trusted (S132).
 #[tauri::command]
 #[specta::specta]
 async fn set_host_trust(
     id: String,
     trusted: bool,
+    agreed: bool,
     core: tauri::State<'_, core::Core>,
 ) -> Result<Vec<HostView>, Failure> {
-    commands::set_host_trust(&core, id, trusted).await
+    commands::set_host_trust(&core, id, trusted, agreed).await
 }
 
 /// Adds a model host and measures its chat models; plain HTTP off a private network needs the person's yes,

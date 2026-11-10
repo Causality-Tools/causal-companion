@@ -313,7 +313,7 @@ async fn an_untrusted_host_is_refused_for_a_private_project_in_words_that_say_wh
         "a host on this computer is trusted when added"
     );
 
-    let hosts = crate::commands::set_host_trust(&core, host.id.clone(), false)
+    let hosts = crate::commands::set_host_trust(&core, host.id.clone(), false, false)
         .await
         .expect("untrusted");
     assert!(
@@ -334,7 +334,7 @@ async fn an_untrusted_host_is_refused_for_a_private_project_in_words_that_say_wh
     assert_eq!(e.message, "No model host is trusted with Private projects.");
     assert!(e.next_step.contains("Model hosts"), "{}", e.next_step);
 
-    crate::commands::set_host_trust(&core, host.id, true)
+    crate::commands::set_host_trust(&core, host.id, true, false)
         .await
         .expect("trusted again");
     for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {

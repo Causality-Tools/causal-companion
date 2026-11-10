@@ -684,6 +684,17 @@ impl Transport {
     }
 }
 
+/// The warning a person agrees to before a host reached over plain HTTP through the app's own
+/// Tailscale connection is trusted with Private projects (S132), in plain words: what the library
+/// is, and what a yes accepts. `address` is the host's, as `host:port` or as it was saved.
+pub fn preview_warning(address: &str) -> String {
+    let address =
+        HostPort::from_url(address).map_or_else(|_| address.to_string(), |hp| hp.to_string());
+    ModelsError::PreviewConnectionRisk { address }
+        .entry()
+        .words()
+}
+
 /// A host and its models, as a person sees it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct HostReport {
@@ -693,6 +704,10 @@ pub struct HostReport {
     /// Whether the person trusts it with Private projects: only then do Private projects' map,
     /// questions and answers go to it. Hosts on this computer are trusted when added.
     pub trusted_for_private: bool,
+    /// Trusted, and Private projects are not sent to it yet (S132): it is reached over plain HTTP
+    /// through the app's own Tailscale connection just now, whose warning the person has not yet
+    /// agreed to for this host ([`preview_warning`]).
+    pub private_waits: bool,
     /// The host has an API key set (S133); the key itself is never in a report.
     pub has_api_key: bool,
     /// What serves there: Ollama, or an OpenAI-compatible server (SGLang, vLLM).
@@ -1348,6 +1363,7 @@ impl App {
         Ok(HostReport {
             transport: Transport::of(&view.base_url).await?,
             trusted_for_private: view.trusted_for_private,
+            private_waits: view.private_waits,
             has_api_key: view.has_api_key,
             id: view.id,
             base_url: view.base_url,
@@ -1391,8 +1407,12 @@ impl App {
     }
 
     /// Marks whether a host is trusted with Private projects (the person's choice, kept with it).
-    pub fn set_host_trust(&self, id: &str, trusted: bool) -> Result<()> {
-        Ok(self.hosts()?.set_trusted(id, trusted)?)
+    /// A host reached over plain HTTP through the app's own Tailscale connection is trusted only
+    /// with `agreed`, the person's yes to that connection's warning ([`preview_warning`], S132):
+    /// without it the warning comes back as the failure and nothing is changed. The yes is kept
+    /// with the host, so it is asked once.
+    pub async fn set_host_trust(&self, id: &str, trusted: bool, agreed: bool) -> Result<()> {
+        Ok(self.hosts()?.set_trusted(id, trusted, agreed).await?)
     }
 
     async fn report(&self, hosts: &Hosts<'_>, view: HostView) -> Result<HostReport> {
@@ -1429,6 +1449,7 @@ impl App {
         Ok(HostReport {
             transport: Transport::of(&view.base_url).await?,
             trusted_for_private: view.trusted_for_private,
+            private_waits: view.private_waits,
             has_api_key: view.has_api_key,
             id: view.id,
             base_url: view.base_url,

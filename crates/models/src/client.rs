@@ -114,7 +114,9 @@ impl ModelClient {
     }
 
     /// The same client, its calls made for material at `level`: a Private call is kept in its
-    /// project's own file, any other in the shared cache (ADR 0082).
+    /// project's own file, any other in the shared cache (ADR 0082), and is marked to the gateway
+    /// as carrying Private material, which it holds from a host reached over plain HTTP through the
+    /// app's own tailnet connection until the person has agreed (S132).
     pub fn at_level(mut self, level: crate::Sensitivity) -> Self {
         self.caching_mut().private = level == crate::Sensitivity::Private;
         self

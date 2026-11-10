@@ -2139,7 +2139,9 @@ async fn a_shared_project_is_read_as_confidential_and_a_private_one_only_by_trus
     assert_eq!(app.level(&private), cc_models::Sensitivity::Private);
 
     // A host on this computer, not trusted with Private: a Shared project may use it, a Private one not.
-    app.set_host_trust(&host.id, false).expect("untrusted");
+    app.set_host_trust(&host.id, false, false)
+        .await
+        .expect("untrusted");
     let for_shared = app.routes(app.level(&shared)).await.expect("routes");
     assert_eq!(
         for_shared.get(Role::Planner).map(|r| r.model.as_str()),
@@ -2208,7 +2210,9 @@ async fn a_private_project_is_refused_an_untrusted_host_until_the_person_trusts_
     let entry = app.projects().expect("list").remove(0);
     app.map(&entry, |_| {}).expect("mapped");
 
-    app.set_host_trust(&host.id, false).expect("untrusted");
+    app.set_host_trust(&host.id, false, false)
+        .await
+        .expect("untrusted");
     assert!(!app.list_hosts().await.expect("hosts")[0].trusted_for_private);
     let routes = app
         .routes(cc_models::Sensitivity::Private)
@@ -2239,7 +2243,9 @@ async fn a_private_project_is_refused_an_untrusted_host_until_the_person_trusts_
         .expect_err("extraction refused too");
     assert_eq!(x.entry().problem, "models/no-trusted-host");
 
-    app.set_host_trust(&host.id, true).expect("trusted");
+    app.set_host_trust(&host.id, true, false)
+        .await
+        .expect("trusted");
     let routes = app
         .routes(cc_models::Sensitivity::Private)
         .await

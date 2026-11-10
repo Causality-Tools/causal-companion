@@ -35,6 +35,7 @@ async fn a_configured_model_host_is_reached_and_logged_without_its_body() {
         body: b"the confidential paragraph".to_vec(),
         purpose: Purpose::ModelCall,
         project: Some("p-1".into()),
+        private: false,
     };
     let resp = gw.send(req).await.unwrap();
     assert_eq!(resp.status, 200);
@@ -123,7 +124,11 @@ async fn a_redirect_from_a_public_page_to_a_model_host_is_refused() {
     stub.respond("/api/tags", 200, "application/json", "{}");
     let (gw, sink) = gateway(Mode::WebOn, vec![stub.host_port()]);
     let hop = OutboundRequest::get(format!("{}/api/tags", stub.url()), Purpose::PageRead);
-    let err = gw.admit_and_log(&hop, &stub.host_port()).await.unwrap_err();
+    let to = url::Url::parse(&hop.url).unwrap();
+    let err = gw
+        .admit_and_log(&hop, &to, &stub.host_port())
+        .await
+        .unwrap_err();
     assert!(matches!(err, EgressError::PrivateAddress { .. }), "{err:?}");
     assert_eq!(sink.entries()[0].decision, Decision::Blocked);
     // And the same call as a page read, start to finish, never reaches it.

@@ -102,8 +102,9 @@ impl Routes {
     }
 
     /// Why a role has no model for a Private project: none is trusted with it (when a model fits on
-    /// an untrusted host), a model that might fit has not been measured because its measurement
-    /// failed (named, with how to measure it again), or none fits at all.
+    /// an untrusted host), the trusted one waits for the person's yes to the warning about the app's
+    /// own Tailscale connection (S132), a model that might fit has not been measured because its
+    /// measurement failed (named, with how to measure it again), or none fits at all.
     pub fn missing(&self, role: Role) -> ModelsError {
         if let Some(e) = self.untrusted.get(&role) {
             e.clone()
@@ -441,7 +442,8 @@ impl App {
         keep: Option<&str>,
     ) -> Result<Routes> {
         let hosts = self.hosts()?;
-        let pool = hosts.pool()?;
+        // Private material is held from a host that waits for the person's yes (S132).
+        let pool = hosts.pool_now().await?;
         let views = hosts.list().await?;
         // A host is kept only while it answers.
         let keep = keep.filter(|id| views.iter().any(|v| &v.id == id && v.problem.is_none()));
@@ -456,6 +458,7 @@ impl App {
                 Ok(found) => found,
                 Err(
                     e @ (ModelsError::NoTrustedHost { .. }
+                    | ModelsError::PrivateWaitsForYes { .. }
                     | ModelsError::NoHostForConfidential { .. }),
                 ) => {
                     untrusted.insert(role, e);
@@ -492,7 +495,7 @@ impl App {
         let allowed: Vec<String> = hosts
             .configs()?
             .into_iter()
-            .filter(|c| level.allows(c))
+            .filter(|c| pool.allows(level, c))
             .map(|c| c.id)
             .collect();
         let found = views
@@ -667,9 +670,9 @@ impl App {
     ) -> Result<Extraction> {
         let Some(routed) = routes.get(Role::Extractor) else {
             return match routes.missing(Role::Extractor) {
-                e @ (ModelsError::NoTrustedHost { .. } | ModelsError::NotMeasured { .. }) => {
-                    Err(e.into())
-                }
+                e @ (ModelsError::NoTrustedHost { .. }
+                | ModelsError::PrivateWaitsForYes { .. }
+                | ModelsError::NotMeasured { .. }) => Err(e.into()),
                 _ => Ok(Extraction::NoChatModel),
             };
         };

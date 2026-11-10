@@ -209,6 +209,8 @@ button { font: inherit; color: inherit; }
 .host-now { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .host-busy { color: var(--accent); }
 .host-busy.failed { color: var(--fail); }
+.host-preview { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; border-left: 3px solid var(--fail); padding: 4px 12px; margin: 4px 0; }
+.host-preview p { margin: 0; }
 .host-models li { padding-left: 10px; }
 .host-add { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; }
 .tailnet { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; }

@@ -574,6 +574,12 @@ pub struct HostView {
     pub server: String,
     pub reachable: bool,
     pub trusted_for_private: bool,
+    /// Trusted, and Private projects are not sent to it yet (S132): it is reached over plain HTTP
+    /// through the app's own Tailscale connection, and this is the warning the person says yes to
+    /// first, in plain words. Absent when nothing waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub preview_warning: Option<String>,
     /// The host has an API key set (S133). The key itself never comes to the window.
     pub has_api_key: bool,
     /// The host can pull a model onto itself: an Ollama host, never an SGLang or vLLM server (S015).

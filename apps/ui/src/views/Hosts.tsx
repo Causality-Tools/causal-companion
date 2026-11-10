@@ -8,6 +8,9 @@ import { Tailnet } from "./Tailnet";
 
 /** The catalogue's problem type for plain HTTP off a private network, which needs the person's yes. */
 const PLAIN_HTTP = "models/plain-http-risk";
+/** The catalogue's problem type for trusting, with Private projects, a host reached over plain HTTP through
+ * the app's own Tailscale connection: the core's warning, which needs the person's yes once (S132). */
+const PREVIEW_CONNECTION = "models/preview-connection-risk";
 
 /** A pasted key, or none when the field is blank: the core checks and keeps it, the window never holds it after. */
 const keyOrNone = (key: string) => (key.trim() === "" ? null : key);
@@ -329,13 +332,24 @@ export function Hosts({ seen = true }: { seen?: boolean }) {
     };
   }, [looking]);
 
-  // Only a host the person trusts reads Private projects; the core keeps the choice with the host.
-  const trust = (id: string, on: boolean) => {
+  // Only a host the person trusts reads Private projects; the core keeps the choice with the host. A host
+  // reached over plain HTTP through the app's own Tailscale connection is trusted only with the person's
+  // yes to the core's warning (S132): the core refuses with the warning, shown on the host with its Yes.
+  const [previewAsk, setPreviewAsk] = useState<{ id: string; words: string } | null>(null);
+  const trust = (id: string, on: boolean, agreed = false) => {
+    setPreviewAsk(null);
     commands
-      .setHostTrust(id, on)
-      .then((r) => (r.status === "ok" ? setHosts(r.data) : setListFailure(r.error)))
+      .setHostTrust(id, on, agreed)
+      .then((r) => {
+        if (r.status === "ok") return setHosts(r.data);
+        if (r.error.problem === PREVIEW_CONNECTION) return setPreviewAsk({ id, words: `${r.error.message} ${r.error.nextStep}` });
+        setListFailure(r.error);
+      })
       .catch((e: unknown) => setListFailure(notAnswering("The host's trust could not be changed", e)));
   };
+  // The warning to show on a host: the one it came with, when Private projects already wait for the yes, or
+  // the one the core just answered a tick with.
+  const previewWords = (h: HostView) => h.previewWarning ?? (previewAsk?.id === h.id ? previewAsk.words : null);
 
   // Pins a role to this model, or unpins it; the core keeps the pin and says where each role now goes.
   const pin = (hostId: string, model: string, role: string, on: boolean) => {
@@ -399,6 +413,17 @@ export function Hosts({ seen = true }: { seen?: boolean }) {
               <input type="checkbox" checked={h.trustedForPrivate} onChange={(e) => trust(h.id, e.target.checked)} />
               Trust with Private projects
             </label>
+            {previewWords(h) ? (
+              <div className="host-preview" role="group" aria-label={`Private projects through the app's own Tailscale connection to ${h.baseUrl}`}>
+                <p>
+                  {h.previewWarning ? "Private projects are not sent to it yet. " : ""}
+                  {previewWords(h)}
+                </p>
+                <button type="button" onClick={() => trust(h.id, true, true)}>
+                  Yes, trust it with Private projects through this connection
+                </button>
+              </div>
+            ) : null}
             <HostNow state={states.find((s) => s.id === h.id)} onStopped={() => void readStates()} />
             <HostKey host={h} onHosts={setHosts} />
             {h.canPull ? <HostPull host={h} onPulled={load} /> : null}

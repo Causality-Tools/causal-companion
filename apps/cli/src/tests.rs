@@ -5781,3 +5781,132 @@ fn a_build_without_the_feature_says_it_cannot_join_a_tailnet_itself() {
         r.err
     );
 }
+
+// ---- S132 Private trust through the app's own tailnet connection asks once ----
+
+/// A saved host given a name this computer's own lookup never finds (`.invalid` has no address), as a
+/// tailnet name is while the Tailscale app is not running here; the stand-in tailnet has it as a peer,
+/// so only the app's own connection reaches it. Returns the name.
+fn only_through_the_connection(
+    t: &TempDir,
+    kc: &MockKeychain,
+    lib: &StandInTailnet,
+    stub: &StubServer,
+) -> String {
+    let keys = cc_keychain::unlock(kc, DataDirState::HasData).expect("keys");
+    let person = PersonStore::open(
+        &DataDir::new(&t.0),
+        &Key::from_bytes(*keys.data_key.as_bytes()),
+        keys.person_salt.as_bytes(),
+    )
+    .expect("person");
+    let port = stub.host_port().port;
+    let name = format!("spark-{port}.invalid");
+    person
+        .db()
+        .exec(
+            "UPDATE model_host SET base_url = ?1",
+            &[cc_store::Val::from(format!("http://{name}:{port}"))],
+        )
+        .expect("renamed");
+    lib.peer(&name, port, &stub.host_port());
+    name
+}
+
+#[test]
+fn trusting_a_host_through_the_apps_own_connection_gives_the_warning_and_takes_the_yes_once() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    script_probe(&stub);
+    let t = TempDir::new("preview-trust");
+    let kc = MockKeychain::new();
+    let lib = StandInTailnet::new();
+    let run =
+        |args: &[&str]| harness_on_a_tailnet(args, &kc, &t, &lib, "tskey-auth-invented-0001\n");
+    let id = format!("127-0-0-1-{}", stub.host_port().port);
+    let r = run(&["host", "add", &stub.url()]);
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let r = run(&["tailnet", "join", "--auth-key-stdin"]);
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let folder = demo_folder();
+    let r = run(&["project", "new", "Demo", "--folder", &folder, "--private"]);
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+
+    // Trusted when added, on this machine; now only the app's own connection finds it, over plain HTTP.
+    let name = only_through_the_connection(&t, &kc, &lib, &stub);
+    let address = format!("{name}:{}", stub.host_port().port);
+    let warning = format!(
+        "{address} is reached over plain HTTP through the app's own Tailscale connection. The library that makes \
+         that connection is a preview whose encryption has not been independently checked, so what a Private \
+         project sends to this host may not be protected on the way."
+    );
+
+    // The host says Private projects wait, with the warning and the way to say yes.
+    let r = run(&["host", "list"]);
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(
+        r.out.contains(&format!(
+            "\n  Private projects are not sent to it yet. {warning} Say yes only if you accept that for your Private \
+             projects. A host behind HTTPS, or one reached through the Tailscale app on this computer, is not asked \
+             about.\n  `harness host trust {id} --accept-preview` to say yes\n"
+        )),
+        "{}",
+        r.out
+    );
+    let r = run(&["host", "list", "--json"]);
+    let host = &json_lines(&r.out)[0];
+    assert_eq!(host["trusted_for_private"], true);
+    assert_eq!(host["private_waits"], true);
+
+    // A Private project's question is refused, naming the host and the command that says yes.
+    let r = run(&["ask", "Demo", "Who decided?"]);
+    assert_eq!(r.code, EXIT_FAILED);
+    assert_eq!(
+        r.err,
+        format!(
+            "Private projects are not sent to {address} yet, so nothing can act as the planner and answerer. It is \
+             reached over plain HTTP through the app's own Tailscale connection, and the library that makes that \
+             connection is a preview whose encryption has not been independently checked.\nIf you accept that for \
+             your Private projects, run `harness host trust {id} --accept-preview`; or start the Tailscale app on \
+             this computer, or use a host behind HTTPS.\n"
+        )
+    );
+
+    // Trusting it without the yes gives the warning and changes nothing.
+    let r = run(&["host", "trust", &id]);
+    assert_eq!(r.code, EXIT_FAILED);
+    assert_eq!(r.out, "");
+    assert_eq!(
+        r.err,
+        format!(
+            "{warning}\nSay yes only if you accept that for your Private projects: run the command again with \
+             --accept-preview. A host behind HTTPS, or one reached through the Tailscale app on this computer, is \
+             not asked about.\n"
+        )
+    );
+    let r = run(&["host", "trust", &id, "--json"]);
+    assert_eq!(
+        json_lines(&r.out)[0]["problem"],
+        "models/preview-connection-risk"
+    );
+    assert_eq!(
+        json_lines(&run(&["host", "list", "--json"]).out)[0]["private_waits"],
+        true
+    );
+
+    // The yes, once: it is kept with the host, so taking the trust away and giving it again asks nothing.
+    let r = run(&["host", "trust", &id, "--accept-preview"]);
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(r.out, format!("{id} is trusted with Private projects.\n"));
+    let host = json_lines(&run(&["host", "list", "--json"]).out)[0].clone();
+    assert_eq!(host["trusted_for_private"], true);
+    assert_eq!(host["private_waits"], false);
+    assert_eq!(run(&["host", "trust", &id, "--off"]).code, EXIT_OK);
+    let r = run(&["host", "trust", &id]);
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(r.out, format!("{id} is trusted with Private projects.\n"));
+    // --off takes no yes with it.
+    assert_ne!(
+        run(&["host", "trust", &id, "--off", "--accept-preview"]).code,
+        EXIT_OK
+    );
+}

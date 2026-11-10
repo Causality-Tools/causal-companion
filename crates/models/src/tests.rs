@@ -578,7 +578,7 @@ async fn a_host_is_added_listed_probed_routed_and_removed() {
             .route_for(Role::Planner, Sensitivity::Private)
             .is_ok()
     );
-    hosts.set_trusted(&view.id, false).unwrap();
+    hosts.set_trusted(&view.id, false, false).await.unwrap();
     assert!(!hosts.config(&view.id).unwrap().trusted_for_private);
     let err = hosts
         .pool()
@@ -586,7 +586,7 @@ async fn a_host_is_added_listed_probed_routed_and_removed() {
         .route_for(Role::Planner, Sensitivity::Private)
         .unwrap_err();
     assert_eq!(err.entry().problem, "models/no-trusted-host");
-    hosts.set_trusted(&view.id, true).unwrap();
+    hosts.set_trusted(&view.id, true, false).await.unwrap();
     assert!(
         hosts
             .pool()
@@ -595,7 +595,12 @@ async fn a_host_is_added_listed_probed_routed_and_removed() {
             .is_ok()
     );
     assert_eq!(
-        hosts.set_trusted("nope", true).unwrap_err().entry().problem,
+        hosts
+            .set_trusted("nope", true, false)
+            .await
+            .unwrap_err()
+            .entry()
+            .problem,
         "models/no-such-host"
     );
 
@@ -1343,5 +1348,277 @@ async fn an_ollama_host_says_what_it_holds_and_cannot_stop_all() {
     assert_eq!(
         client.stop_all().await.unwrap_err().entry().problem,
         "models/cannot-stop-all"
+    );
+}
+
+// ---- S132 Private trust through the app's own tailnet connection asks once ----
+
+/// A saved host given a name this computer's own lookup never finds (`.invalid` has no address), as a
+/// tailnet name is while the Tailscale app is not running here; the stand-in tailnet has it as a peer,
+/// so the app's own connection reaches it. Its id and measurements stay. Returns its new address.
+fn only_through_the_connection(
+    store: &cc_store::PersonStore,
+    lib: &cc_egress::testing::StandInTailnet,
+    stub: &StubServer,
+    scheme: &str,
+    name: &str,
+) -> String {
+    let port = stub.host_port().port;
+    let base = format!("{scheme}://{name}:{port}");
+    store
+        .db()
+        .exec(
+            "UPDATE model_host SET base_url = ?1 WHERE id = ?2",
+            &[
+                cc_store::Val::from(&base),
+                cc_store::Val::from(host_id_for(&stub.url()).unwrap()),
+            ],
+        )
+        .unwrap();
+    lib.peer(name, port, &stub.host_port());
+    base
+}
+
+/// A gateway that has joined a tailnet through the stand-in library.
+async fn joined_gateway(lib: &cc_egress::testing::StandInTailnet) -> Gateway {
+    let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let tailnet = gw.attach_tailnet(
+        Some(std::sync::Arc::new(lib.clone())),
+        std::sync::Arc::new(cc_egress::testing::MemoryKeys::new()),
+    );
+    let view = tailnet
+        .join(Some("tskey-auth-invented-0001".into()))
+        .await
+        .unwrap();
+    assert!(
+        matches!(view.state, cc_egress::TailnetState::On { .. }),
+        "{view:?}"
+    );
+    gw
+}
+
+#[tokio::test]
+async fn a_plain_http_host_through_the_apps_own_connection_is_trusted_for_private_only_after_one_warning()
+ {
+    let lib = cc_egress::testing::StandInTailnet::new();
+    let stub = StubServer::ollama("stub:1b").await.unwrap();
+    let (_t, store) = person();
+    let gw = joined_gateway(&lib).await;
+    let hosts = Hosts::open(&store, gw.clone()).unwrap();
+    let id = hosts.add(&stub.url(), false, None).await.unwrap().id;
+    script_probe(&stub, true);
+    hosts.probe(&id, "stub:1b").await.unwrap();
+
+    // Found by this computer's own lookup, the host keeps today's rule though the app has joined a
+    // tailnet: marking it trusted asks nothing, and Private material is routed to it.
+    hosts.set_trusted(&id, false, false).await.unwrap();
+    hosts.set_trusted(&id, true, false).await.unwrap();
+    assert!(!hosts.list().await.unwrap()[0].private_waits);
+    assert!(
+        hosts
+            .pool_now()
+            .await
+            .unwrap()
+            .route_for(Role::Planner, Sensitivity::Private)
+            .is_ok()
+    );
+    hosts.set_trusted(&id, false, false).await.unwrap();
+
+    // Now only the app's own connection finds it, over plain HTTP. Trusting it is refused with the
+    // warning, in plain words, and nothing is changed.
+    let base = only_through_the_connection(&store, &lib, &stub, "http", "spark-1.invalid");
+    let address = HostPort::from_url(&base).unwrap().to_string();
+    let hosts = Hosts::open(&store, gw.clone()).unwrap();
+    let asked = hosts.set_trusted(&id, true, false).await.unwrap_err();
+    assert_eq!(
+        asked,
+        ModelsError::PreviewConnectionRisk {
+            address: address.clone()
+        }
+    );
+    assert_eq!(asked.entry().problem, "models/preview-connection-risk");
+    assert_eq!(
+        asked.entry().words(),
+        format!(
+            "{address} is reached over plain HTTP through the app's own Tailscale connection. The library that \
+             makes that connection is a preview whose encryption has not been independently checked, so what a \
+             Private project sends to this host may not be protected on the way. Say yes only if you accept that \
+             for your Private projects. A host behind HTTPS, or one reached through the Tailscale app on this \
+             computer, is not asked about."
+        )
+    );
+    assert!(!hosts.config(&id).unwrap().trusted_for_private);
+    assert_eq!(
+        hosts
+            .pool_now()
+            .await
+            .unwrap()
+            .route_for(Role::Planner, Sensitivity::Private)
+            .unwrap_err()
+            .entry()
+            .problem,
+        "models/no-trusted-host"
+    );
+
+    // The person's yes: it is trusted, Private material is routed to it and reaches it.
+    hosts.set_trusted(&id, true, true).await.unwrap();
+    let listed = hosts.list().await.unwrap();
+    assert!(listed[0].trusted_for_private && !listed[0].private_waits);
+    let (to, model) = hosts
+        .pool_now()
+        .await
+        .unwrap()
+        .route_for(Role::Planner, Sensitivity::Private)
+        .unwrap();
+    assert_eq!((to.id.as_str(), model.as_str()), (id.as_str(), "stub:1b"));
+    stub.script_chat(ChatScript::answer("Read."));
+    let client = hosts
+        .client_for(&id, &model)
+        .unwrap()
+        .at_level(Sensitivity::Private);
+    assert_eq!(client.chat_reply(&request()).await.unwrap().text, "Read.");
+
+    // Asked once: the yes is kept with the host in the person's file. Taking the trust away and giving
+    // it again asks nothing, and neither does a restart, whose gateway is told of the yes again.
+    hosts.set_trusted(&id, false, false).await.unwrap();
+    hosts.set_trusted(&id, true, false).await.unwrap();
+    let again = joined_gateway(&lib).await;
+    let hosts = Hosts::open(&store, again.clone()).unwrap();
+    assert!(!again.holds_private_from(&base).await);
+    assert!(!hosts.list().await.unwrap()[0].private_waits);
+}
+
+#[tokio::test]
+async fn routing_refuses_private_material_to_a_host_now_reached_through_the_connection_until_the_yes()
+ {
+    let lib = cc_egress::testing::StandInTailnet::new();
+    let stub = StubServer::ollama("stub:1b").await.unwrap();
+    let (_t, store) = person();
+    let gw = joined_gateway(&lib).await;
+    let hosts = Hosts::open(&store, gw.clone()).unwrap();
+    // Trusted while this computer found it itself (a host on this machine is, when added)...
+    let id = hosts.add(&stub.url(), false, None).await.unwrap().id;
+    script_probe(&stub, true);
+    hosts.probe(&id, "stub:1b").await.unwrap();
+    assert!(hosts.config(&id).unwrap().trusted_for_private);
+    // ...and later found only by the app's own connection, as when the Tailscale app is quit.
+    let base = only_through_the_connection(&store, &lib, &stub, "http", "spark-2.invalid");
+    let address = HostPort::from_url(&base).unwrap().to_string();
+    let hosts = Hosts::open(&store, gw.clone()).unwrap();
+    let before = stub.requests().len();
+
+    // The host says it waits, and routing gives it no Private material, naming it and the warning.
+    let listed = hosts.list().await.unwrap();
+    assert!(listed[0].trusted_for_private && listed[0].private_waits);
+    let pool = hosts.pool_now().await.unwrap();
+    let refused = pool
+        .route_for(Role::Planner, Sensitivity::Private)
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        ModelsError::PrivateWaitsForYes {
+            role: Role::Planner,
+            id: id.clone(),
+            address: address.clone()
+        }
+    );
+    assert_eq!(
+        refused.entry().words(),
+        format!(
+            "Private projects are not sent to {address} yet, so nothing can act as the planner and answerer. It is \
+             reached over plain HTTP through the app's own Tailscale connection, and the library that makes that \
+             connection is a preview whose encryption has not been independently checked. In Model hosts, read the \
+             warning on that host and say yes if you accept it; or start the Tailscale app on this computer, or use \
+             a host behind HTTPS."
+        )
+    );
+    assert!(
+        pool.spread_for(Role::Extractor, Sensitivity::Private)
+            .is_empty()
+    );
+    assert!(
+        pool.route_keeping(Role::Planner, Sensitivity::Private, &id)
+            .is_err()
+    );
+    // Material that is not Private goes to it as before.
+    assert!(
+        pool.route_for(Role::Planner, Sensitivity::Confidential)
+            .is_ok()
+    );
+    assert!(pool.route_for(Role::Planner, Sensitivity::Public).is_ok());
+
+    // A Private call made all the same is refused at the gateway, before anything is sent, on either
+    // kind of client; the host's own details, which carry nothing Private, are still read.
+    let listing = stub.requests().len();
+    let private = hosts
+        .client_for(&id, "stub:1b")
+        .unwrap()
+        .at_level(Sensitivity::Private);
+    let blocked = private.chat_reply(&request()).await.unwrap_err();
+    assert_eq!(blocked.entry().problem, "egress/private-through-preview");
+    let other = ModelClient::OpenAi(OpenAiClient::new(gw.clone(), hosts.config(&id).unwrap()))
+        .at_level(Sensitivity::Private);
+    assert_eq!(
+        other
+            .chat_reply(&request())
+            .await
+            .unwrap_err()
+            .entry()
+            .problem,
+        "egress/private-through-preview"
+    );
+    assert_eq!(stub.requests().len(), listing, "nothing reached the host");
+    assert!(listing > before, "its version and models were read");
+    let shared = hosts
+        .client_for(&id, "stub:1b")
+        .unwrap()
+        .at_level(Sensitivity::Confidential);
+    stub.script_chat(ChatScript::answer("Shared."));
+    assert_eq!(shared.chat_reply(&request()).await.unwrap().text, "Shared.");
+
+    // The yes, and Private material is routed to it and reaches it.
+    hosts.set_trusted(&id, true, true).await.unwrap();
+    assert!(!hosts.list().await.unwrap()[0].private_waits);
+    assert!(
+        hosts
+            .pool_now()
+            .await
+            .unwrap()
+            .route_for(Role::Planner, Sensitivity::Private)
+            .is_ok()
+    );
+    stub.script_chat(ChatScript::answer("Private."));
+    assert_eq!(
+        private.chat_reply(&request()).await.unwrap().text,
+        "Private."
+    );
+}
+
+#[tokio::test]
+async fn an_https_host_through_the_apps_own_connection_is_trusted_with_no_warning() {
+    let lib = cc_egress::testing::StandInTailnet::new();
+    let stub = StubServer::ollama("stub:1b").await.unwrap();
+    let (_t, store) = person();
+    let gw = joined_gateway(&lib).await;
+    let hosts = Hosts::open(&store, gw.clone()).unwrap();
+    let id = hosts.add(&stub.url(), false, None).await.unwrap().id;
+    script_probe(&stub, true);
+    hosts.probe(&id, "stub:1b").await.unwrap();
+    hosts.set_trusted(&id, false, false).await.unwrap();
+
+    // Saved with an `https` address, the call keeps its TLS through the connection: nothing is asked.
+    let base = only_through_the_connection(&store, &lib, &stub, "https", "spark-3.invalid");
+    let hosts = Hosts::open(&store, gw.clone()).unwrap();
+    assert!(!gw.holds_private_from(&base).await);
+    hosts.set_trusted(&id, true, false).await.unwrap();
+    assert!(hosts.config(&id).unwrap().trusted_for_private);
+    assert!(!hosts.private_waits(&hosts.config(&id).unwrap()).await);
+    assert!(
+        hosts
+            .pool_now()
+            .await
+            .unwrap()
+            .route_for(Role::Planner, Sensitivity::Private)
+            .is_ok()
     );
 }

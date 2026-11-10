@@ -243,7 +243,8 @@ impl OpenAiClient {
     async fn open(&self, body: &Value, model: &str) -> Result<StreamingResponse, ModelsError> {
         let out =
             OutboundRequest::post_json(self.url("/v1/chat/completions"), Purpose::ModelCall, body)
-                .for_project(self.project.clone());
+                .for_project(self.project.clone())
+                .carrying_private(self.caching.private);
         let out = ApiKey::authorise(self.host.api_key.as_ref(), out);
         let resp = tokio::time::timeout(self.idle, self.gateway.stream(out))
             .await
@@ -289,7 +290,9 @@ impl OpenAiClient {
             Some(b) => OutboundRequest::post_json(self.url(path), Purpose::ModelCall, &b),
             None => OutboundRequest::get(self.url(path), Purpose::ModelCall),
         };
-        let out = OutboundRequest { method, ..out }.for_project(self.project.clone());
+        let out = OutboundRequest { method, ..out }
+            .for_project(self.project.clone())
+            .carrying_private(self.caching.private);
         let out = ApiKey::authorise(self.host.api_key.as_ref(), out);
         let resp = tokio::time::timeout(CALL_TIMEOUT, self.gateway.send(out))
             .await

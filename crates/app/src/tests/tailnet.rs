@@ -149,3 +149,169 @@ fn an_app_has_this_builds_library_and_none_without_the_feature() {
         "the gateway routes by it"
     );
 }
+
+// ---- S132: Private trust through the app's own connection asks once ----
+
+/// The app joined to the stand-in's tailnet, with a mapped project and one host holding a measured
+/// model: a stub on this machine, so trusted with Private when added.
+async fn joined_with_a_host(
+    root: &Path,
+    kc: &MockKeychain,
+    lib: &StandInTailnet,
+    stub: &StubServer,
+) -> (App, ProjectEntry, String) {
+    let app = open(root, kc, lib);
+    let view = app
+        .tailnet()
+        .join(Some(AUTH_KEY.into()))
+        .await
+        .expect("join");
+    assert!(matches!(view.state, TailnetState::On { .. }), "{view:?}");
+    script_probe(stub);
+    let host = app
+        .add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    assert!(host.trusted_for_private && !host.private_waits);
+    app.new_project("Demo", &demo_folder()).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    (app, entry, host.id)
+}
+
+fn chats(stub: &StubServer) -> usize {
+    stub.requests()
+        .iter()
+        .filter(|r| r.target.starts_with("/api/chat"))
+        .count()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_private_project_waits_for_the_yes_before_a_host_through_the_apps_own_connection_reads_it()
+ {
+    let t = TempDir::new("app-tailnet-private").expect("temp");
+    let root = t.path().join("data");
+    let (kc, lib) = (MockKeychain::new(), StandInTailnet::new());
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let (app, entry, id) = joined_with_a_host(&root, &kc, &lib, &stub).await;
+
+    // The host's name is found only by the app's own connection now, as when the Tailscale app on
+    // this computer is quit: it is reached over plain HTTP through the preview library.
+    let name = lose_the_name_of(&app, &stub);
+    let port = stub.host_port().port;
+    lib.peer(&name, port, &stub.host_port());
+    let asked = chats(&stub);
+
+    // The host says Private projects wait, and routing gives it none of their work.
+    let listed = app.list_hosts().await.expect("hosts");
+    assert!(listed[0].trusted_for_private && listed[0].private_waits);
+    assert_eq!(listed[0].problem, None, "it answers through the connection");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    assert!(Role::ALL.into_iter().all(|r| routes.get(r).is_none()));
+    assert!(routes.system_one().is_none());
+    let e = app
+        .ask(
+            &entry,
+            "Who decided?",
+            &routes,
+            |_| {},
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect_err("refused");
+    assert_eq!(e.entry().problem, "models/private-waits-for-yes");
+    assert_eq!(
+        e.entry().words(),
+        format!(
+            "Private projects are not sent to {name}:{port} yet, so nothing can act as the planner and answerer. It \
+             is reached over plain HTTP through the app's own Tailscale connection, and the library that makes that \
+             connection is a preview whose encryption has not been independently checked. In Model hosts, read the \
+             warning on that host and say yes if you accept it; or start the Tailscale app on this computer, or use \
+             a host behind HTTPS."
+        )
+    );
+    let x = app
+        .extract(&entry, &routes, |_| {})
+        .await
+        .expect_err("extraction refused too");
+    assert_eq!(x.entry().problem, "models/private-waits-for-yes");
+    assert_eq!(chats(&stub), asked, "no chat reached the host");
+    // A Shared project's work, Confidential, still goes to it.
+    let shared = app
+        .routes(cc_models::Sensitivity::Confidential)
+        .await
+        .expect("routes");
+    assert_eq!(
+        shared.get(Role::Planner).map(|r| r.host.as_str()),
+        Some(&*id)
+    );
+
+    // Trusting it again without the yes gives the warning, in plain words; with it, the host reads
+    // Private projects, and the call is logged as made through the app's own connection.
+    let warning = app
+        .set_host_trust(&id, true, false)
+        .await
+        .expect_err("asked first");
+    assert_eq!(warning.entry().problem, "models/preview-connection-risk");
+    assert_eq!(
+        warning.entry().words(),
+        crate::preview_warning(&format!("http://{name}:{port}"))
+    );
+    assert!(
+        crate::preview_warning(&format!("{name}:{port}")).starts_with(&format!(
+            "{name}:{port} is reached over plain HTTP through the app's own Tailscale connection. The library that \
+             makes that connection is a preview whose encryption has not been independently checked"
+        ))
+    );
+    assert!(app.list_hosts().await.expect("hosts")[0].private_waits);
+    app.set_host_trust(&id, true, true).await.expect("agreed");
+    let listed = app.list_hosts().await.expect("hosts");
+    assert!(listed[0].trusted_for_private && !listed[0].private_waits);
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    let planner = routes.get(Role::Planner).expect("routed");
+    assert_eq!(planner.host, id);
+    stub.script_chat(ChatScript::answer("Read."));
+    let reply = planner
+        .client
+        .clone()
+        .uncached()
+        .chat_reply(&cc_models::ChatRequest {
+            model: planner.model.clone(),
+            system: None,
+            messages: vec![cc_models::ChatMessage::user("Who decided?")],
+            format: None,
+            think: false,
+            num_ctx: 8192,
+        })
+        .await
+        .expect("answered");
+    assert_eq!(reply.text, "Read.");
+    assert_eq!(chats(&stub), asked + 1);
+    let log = std::fs::read_to_string(root.join(crate::OUTBOUND_LOG)).expect("log");
+    let last = log.lines().last().expect("an entry");
+    assert!(
+        last.contains("configured model host, through the app's own Tailscale connection"),
+        "{last}"
+    );
+    drop(routes);
+    drop(app);
+
+    // Asked once: the yes is kept with the host in the person's file, so a restart asks nothing.
+    let app = open(&root, &kc, &lib);
+    let listed = app.list_hosts().await.expect("hosts");
+    assert!(listed[0].trusted_for_private && !listed[0].private_waits);
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    assert_eq!(
+        routes.get(Role::Planner).map(|r| r.host.as_str()),
+        Some(&*id)
+    );
+}

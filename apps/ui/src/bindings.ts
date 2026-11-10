@@ -197,9 +197,10 @@ export const commands = {
 	leaveTailnet: () => typedError<TailnetView_Serialize, Failure>(__TAURI_INVOKE("leave_tailnet")),
 	/**
 	 *  Marks whether a host is trusted with Private projects (only a trusted host reads them); returns the
-	 *  hosts again.
+	 *  hosts again. `agreed` is the person's yes to the warning about the app's own Tailscale connection,
+	 *  asked once before a host reached through it over plain HTTP is trusted (S132).
 	 */
-	setHostTrust: (id: string, trusted: boolean) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("set_host_trust", { id, trusted })),
+	setHostTrust: (id: string, trusted: boolean, agreed: boolean) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("set_host_trust", { id, trusted, agreed })),
 	/**  Sets a host's API key, pasted, or removes it with none, and lists the hosts again. */
 	setHostKey: (id: string, apiKey: string | null) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("set_host_key", { id, apiKey })),
 	/**  The search engines the web is researched on: which are on, and whether Brave has its key (S079). */
@@ -934,6 +935,12 @@ export type HostView_Deserialize = {
 	server: string,
 	reachable: boolean,
 	trustedForPrivate: boolean,
+	/**
+	 *  Trusted, and Private projects are not sent to it yet (S132): it is reached over plain HTTP
+	 *  through the app's own Tailscale connection, and this is the warning the person says yes to
+	 *  first, in plain words. Absent when nothing waits.
+	 */
+	previewWarning?: string | null,
 	/**  The host has an API key set (S133). The key itself never comes to the window. */
 	hasApiKey: boolean,
 	/**  The host can pull a model onto itself: an Ollama host, never an SGLang or vLLM server (S015). */
@@ -949,6 +956,12 @@ export type HostView_Serialize = {
 	server: string,
 	reachable: boolean,
 	trustedForPrivate: boolean,
+	/**
+	 *  Trusted, and Private projects are not sent to it yet (S132): it is reached over plain HTTP
+	 *  through the app's own Tailscale connection, and this is the warning the person says yes to
+	 *  first, in plain words. Absent when nothing waits.
+	 */
+	previewWarning?: string,
 	/**  The host has an API key set (S133). The key itself never comes to the window. */
 	hasApiKey: boolean,
 	/**  The host can pull a model onto itself: an Ollama host, never an SGLang or vLLM server (S015). */
