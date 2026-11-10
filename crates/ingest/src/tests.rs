@@ -1013,3 +1013,36 @@ fn a_word_files_tracked_changes_and_comments_are_evidence() {
         "the comment is found: {words}"
     );
 }
+
+/// S087: a tracked formatting change is read as evidence too, a line naming who made it, when, and the
+/// text it changed.
+#[test]
+fn a_word_files_tracked_formatting_change_is_evidence() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples");
+    let original =
+        std::fs::read(samples.join("docx/editor-spike/structured-marked.docx")).expect("sample");
+    let formatted = cc_office::format_paragraph_tracked(
+        &original,
+        &cc_office::ParagraphTarget::Index(2),
+        &cc_office::Formatting {
+            bold: Some(true),
+            ..cc_office::Formatting::default()
+        },
+        &cc_office::Revision::agent("2026-11-10T08:30:00Z"),
+        None,
+    )
+    .expect("formats");
+    let f = TempDir::new("docx-formatting").expect("temp");
+    std::fs::write(f.path().join("formatted.docx"), &formatted.bytes).expect("write");
+    let (_t, store) = temp_project("docx-formatting").expect("project");
+    map_folder(f.path(), &store, |_| {}).expect("map");
+    let doc = document_by_path(&store, "formatted.docx")
+        .expect("ok")
+        .expect("doc");
+    let text = parsed(&store, &doc.id).expect("parsed").expect("text").text;
+    assert!(
+        text.lines().any(|l| l
+            == "- Formatting changed by Causal Companion, 2026-11-10: \"Answer every requirement in order.\""),
+        "{text}"
+    );
+}

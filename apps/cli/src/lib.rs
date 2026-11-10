@@ -190,17 +190,35 @@ enum Action {
         /// The file, as a path, or relative to one of the project's folders.
         file: PathBuf,
     },
-    /// Replace a paragraph of a Word file as the agent's tracked change, with a comment saying why: written
-    /// as `<name> (agent).docx` beside it, or with --into-original into the file itself (S087).
+    /// Change a paragraph of a Word file as the agent's tracked change, with a comment saying why: its text
+    /// replaced (--text), or its formatting changed (--bold, --italic, --underline, --style). Written as
+    /// `<name> (agent).docx` beside it, or with --into-original into the file itself (S087).
     Revise {
         /// The Word file.
         file: PathBuf,
-        /// The paragraph to replace, counting from 1 in reading order, tables included.
+        /// The paragraph to change, counting from 1 in reading order, tables included.
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         paragraph: u32,
-        /// Its new text.
-        #[arg(long)]
-        text: String,
+        /// Its new text: the paragraph is replaced, as a tracked deletion and insertion.
+        #[arg(
+            long,
+            required_unless_present_any = ["bold", "italic", "underline", "style"],
+            conflicts_with_all = ["bold", "italic", "underline", "style"]
+        )]
+        text: Option<String>,
+        /// Turn bold on or off for its text, as a tracked formatting change.
+        #[arg(long, value_name = "ON|OFF", value_parser = ["on", "off"])]
+        bold: Option<String>,
+        /// Turn italic on or off for its text, as a tracked formatting change.
+        #[arg(long, value_name = "ON|OFF", value_parser = ["on", "off"])]
+        italic: Option<String>,
+        /// Turn underline on or off for its text, as a tracked formatting change.
+        #[arg(long, value_name = "ON|OFF", value_parser = ["on", "off"])]
+        underline: Option<String>,
+        /// Give it one of the document's own paragraph styles, by the name Word shows, as a tracked
+        /// formatting change. A style the document does not have is refused.
+        #[arg(long, value_name = "NAME")]
+        style: Option<String>,
         /// Why, written as a comment on the change.
         #[arg(long, default_value = "")]
         why: String,
@@ -1626,6 +1644,10 @@ enum Line {
     /// work graph keeps the change (S029).
     Revised {
         paragraph: u32,
+        /// Whether its formatting was changed, rather than its text replaced.
+        formatted: bool,
+        /// The other authors whose tracked changes hold text a formatting change left as it was.
+        held_by: Vec<String>,
         to: String,
         kept_in: Vec<String>,
         not_kept: Vec<String>,
@@ -2566,13 +2588,27 @@ impl Line {
             | Line::ReadUnconfined { words } => words.clone(),
             Line::Revised {
                 paragraph,
+                formatted,
+                held_by,
                 to,
                 kept_in,
                 not_kept,
             } => {
-                let mut s = format!(
-                    "Paragraph {paragraph} replaced as a tracked change by Causal Companion, its other changes and comments kept: written to {to}."
-                );
+                let mut s = if *formatted {
+                    format!(
+                        "The formatting of paragraph {paragraph} changed as a tracked change by Causal Companion, its other changes and comments kept: written to {to}."
+                    )
+                } else {
+                    format!(
+                        "Paragraph {paragraph} replaced as a tracked change by Causal Companion, its other changes and comments kept: written to {to}."
+                    )
+                };
+                if !held_by.is_empty() {
+                    s.push_str(&format!(
+                        " Its text inside tracked changes by {} was left exactly as it was.",
+                        held_by.join(", ")
+                    ));
+                }
                 if !kept_in.is_empty() {
                     s.push_str(&format!(
                         " Kept in the work graph of {}, so `harness why` can say why it changed.",
@@ -4883,6 +4919,10 @@ fn perform(
             file,
             paragraph,
             text,
+            bold,
+            italic,
+            underline,
+            style,
             why,
             into_original,
         } => {
@@ -4892,10 +4932,23 @@ fn perform(
                 cc_app::UpdateInto::NewVersion
             };
             let target = cc_office::ParagraphTarget::Index(*paragraph as usize - 1);
+            let on = |v: &Option<String>| v.as_deref().map(|v| v == "on");
+            let formatting = cc_office::Formatting {
+                bold: on(bold),
+                italic: on(italic),
+                underline: on(underline),
+                style: style.clone(),
+            };
+            let change = match text {
+                Some(text) => cc_app::DocumentChange::Text(text),
+                None => cc_app::DocumentChange::Format(&formatting),
+            };
             // The builder's own command asks nothing, so the change is kept with no approval (S029).
-            let updated = app.update_document(file, &target, text, why, into, None)?;
+            let updated = app.update_document(file, &target, change, why, into, None)?;
             say(Line::Revised {
                 paragraph: *paragraph,
+                formatted: text.is_none(),
+                held_by: updated.held_by,
                 to: updated.path.display().to_string(),
                 kept_in: updated.kept_in,
                 not_kept: updated.not_kept,

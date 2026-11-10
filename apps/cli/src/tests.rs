@@ -4524,6 +4524,132 @@ fn revise_writes_a_tracked_change_beside_the_file() {
     );
 }
 
+/// S087: `harness revise --bold on --style` writes the agent's tracked formatting change beside the Word
+/// file, saying whose text it left; a style the document does not have is refused in the catalogue's words
+/// and nothing is written; text and formatting are not asked for together.
+#[test]
+fn revise_writes_a_tracked_formatting_change_beside_the_file() {
+    let (t, kc, _) = fixture("revise-format");
+    let work = t.0.join("work");
+    std::fs::create_dir_all(&work).expect("work");
+    let file = work.join("contract.docx");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../samples/docx/editor-spike/structured-marked.docx"),
+        &file,
+    )
+    .expect("copy");
+    let before = std::fs::read(&file).expect("bytes");
+    let path = file.display().to_string();
+    let beside = work.join("contract (agent).docx");
+    let refused = harness(
+        &[
+            "revise",
+            &path,
+            "--paragraph",
+            "5",
+            "--style",
+            "No Such Style",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_ne!(refused.code, EXIT_OK);
+    assert!(
+        refused
+            .err
+            .contains("this document has no paragraph style named \"No Such Style\"")
+            && refused.err.contains("heading 3"),
+        "{}",
+        refused.err
+    );
+    assert!(!beside.exists(), "nothing is written for a change refused");
+    let both = harness(
+        &[
+            "revise",
+            &path,
+            "--paragraph",
+            "5",
+            "--text",
+            "New.",
+            "--bold",
+            "on",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_ne!(both.code, EXIT_OK, "text and formatting together");
+    let neither = harness(&["revise", &path, "--paragraph", "5"], &kc, Some(&t));
+    assert_ne!(neither.code, EXIT_OK, "nothing to change");
+    assert!(!beside.exists());
+    // Paragraph 5's text is the other side's insertion: its style changes, its text is left.
+    let r = harness(
+        &[
+            "revise",
+            &path,
+            "--paragraph",
+            "5",
+            "--bold",
+            "on",
+            "--style",
+            "Heading 3",
+            "--why",
+            "The brief sets it one level down.",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        format!(
+            "The formatting of paragraph 5 changed as a tracked change by Causal Companion, its other changes and comments kept: written to {}. Its text inside tracked changes by Other Side (invented) was left exactly as it was.\n",
+            beside.display()
+        )
+    );
+    assert_eq!(
+        std::fs::read(&file).expect("bytes"),
+        before,
+        "the original is untouched"
+    );
+    let m = cc_office::read_markup(&std::fs::read(&beside).expect("bytes")).expect("markup");
+    let ours: Vec<&cc_office::MarkupItem> = m
+        .items
+        .iter()
+        .filter(|i| i.author.as_deref() == Some("Causal Companion"))
+        .collect();
+    assert_eq!(
+        ours.iter().map(|i| i.kind).collect::<Vec<_>>(),
+        [
+            cc_office::MarkupKind::Formatting,
+            cc_office::MarkupKind::Comment
+        ]
+    );
+    assert_eq!(
+        m.items.len() - ours.len(),
+        cc_office::read_markup(&before).expect("markup").items.len(),
+        "the other side's changes and comment are all there"
+    );
+    // With --into-original the file itself is changed.
+    let r = harness(
+        &[
+            "revise",
+            &path,
+            "--paragraph",
+            "3",
+            "--italic",
+            "on",
+            "--underline",
+            "on",
+            "--into-original",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_ne!(std::fs::read(&file).expect("bytes"), before);
+}
+
 /// S029: `harness why` says each recorded change to a file, the person's yes it ran under, the steps that
 /// led to it back to the plan, and the decision a step came from, each by its node and from the work graph
 /// alone; a file nothing changed says so.

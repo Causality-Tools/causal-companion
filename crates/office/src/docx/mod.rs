@@ -1,8 +1,9 @@
 //! Word: writing a draft as a `.docx` with citation anchors, reading the anchors back, and updating a
-//! file as tracked changes.
+//! file as tracked changes, of its text or of its formatting.
 
 mod anchor;
 mod fill;
+mod format;
 mod markup;
 pub(crate) mod package;
 pub(crate) mod read;
@@ -15,6 +16,7 @@ pub(crate) mod xml;
 
 pub use anchor::{AnchorsMapped, InsertPlan, NewAnchor, body_style, map_new_anchors, plan_insert};
 pub use fill::{Filled, SlotAnswer, fill_slots};
+pub use format::{Formatted, Formatting, format_paragraph_tracked};
 pub use markup::{
     Markup, MarkupItem, MarkupKind, ParagraphSpan, docx_text, office_date, read_markup,
 };

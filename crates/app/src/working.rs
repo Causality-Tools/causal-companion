@@ -435,7 +435,12 @@ pub fn their_changes_edited(before: &[u8], after: &[u8]) -> Option<String> {
             .map(|m| {
                 m.items
                     .into_iter()
-                    .filter(|i| i.kind != cc_office::MarkupKind::Comment)
+                    .filter(|i| {
+                        matches!(
+                            i.kind,
+                            cc_office::MarkupKind::Insertion | cc_office::MarkupKind::Deletion
+                        )
+                    })
                     .map(|i| (i.kind, i.author, i.text))
                     .collect()
             })

@@ -4430,7 +4430,7 @@ fn an_update_is_a_new_version_beside_the_original_unless_the_person_says_otherwi
         .update_document(
             &original,
             &target,
-            "The supplier delivers in May.",
+            crate::DocumentChange::Text("The supplier delivers in May."),
             "The plan moved the date.",
             crate::UpdateInto::NewVersion,
             None,
@@ -4471,7 +4471,7 @@ fn an_update_is_a_new_version_beside_the_original_unless_the_person_says_otherwi
         .update_document(
             &original,
             &target,
-            "Again.",
+            crate::DocumentChange::Text("Again."),
             "",
             crate::UpdateInto::NewVersion,
             None,
@@ -4483,7 +4483,7 @@ fn an_update_is_a_new_version_beside_the_original_unless_the_person_says_otherwi
         .update_document(
             &original,
             &target,
-            "Into it.",
+            crate::DocumentChange::Text("Into it."),
             "",
             crate::UpdateInto::Original,
             None,
@@ -4491,6 +4491,119 @@ fn an_update_is_a_new_version_beside_the_original_unless_the_person_says_otherwi
         .expect("into")
         .path;
     assert_eq!(into, original);
+    assert_ne!(std::fs::read(&original).expect("bytes"), before);
+}
+
+/// S087: a paragraph's formatting changed as the agent's tracked formatting change, with a comment saying
+/// why, written beside the original; a style the document does not have is refused and nothing is written;
+/// into the original only when the person said so.
+#[test]
+fn a_formatting_change_is_tracked_under_the_agents_name_in_a_new_version() {
+    let t = TempDir::new("app-format").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let original = t.path().join("contract.docx");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../samples/docx/editor-spike/structured-marked.docx"),
+        &original,
+    )
+    .expect("copy");
+    let before = std::fs::read(&original).expect("bytes");
+    let theirs = cc_office::read_markup(&before).expect("markup").items;
+    let target = cc_office::ParagraphTarget::Index(2);
+    let unknown = cc_office::Formatting {
+        style: Some("No Such Style".into()),
+        ..cc_office::Formatting::default()
+    };
+    let refused = app
+        .update_document(
+            &original,
+            &target,
+            crate::DocumentChange::Format(&unknown),
+            "",
+            crate::UpdateInto::NewVersion,
+            None,
+        )
+        .expect_err("an unknown style");
+    assert_eq!(refused.entry().problem, "office/style-not-found");
+    assert!(
+        !t.path().join("contract (agent).docx").exists(),
+        "nothing is written for a change refused"
+    );
+    let asked = cc_office::Formatting {
+        bold: Some(true),
+        style: Some("Heading 3".into()),
+        ..cc_office::Formatting::default()
+    };
+    let updated = app
+        .update_document(
+            &original,
+            &target,
+            crate::DocumentChange::Format(&asked),
+            "The brief sets this line as a heading.",
+            crate::UpdateInto::NewVersion,
+            None,
+        )
+        .expect("updated");
+    assert_eq!(updated.path, t.path().join("contract (agent).docx"));
+    assert!(updated.held_by.is_empty());
+    assert_eq!(
+        std::fs::read(&original).expect("bytes"),
+        before,
+        "the original is untouched"
+    );
+    let markup =
+        cc_office::read_markup(&std::fs::read(&updated.path).expect("bytes")).expect("markup");
+    // Theirs say what they said, under their name and date; the new heading's marks only move them.
+    for i in &theirs {
+        assert!(
+            markup.items.iter().any(|x| x.kind == i.kind
+                && x.author == i.author
+                && x.date == i.date
+                && x.text == i.text),
+            "kept as it was: {i:?}"
+        );
+    }
+    let ours: Vec<&cc_office::MarkupItem> = markup
+        .items
+        .iter()
+        .filter(|i| i.author.as_deref() == Some("Causal Companion"))
+        .collect();
+    assert_eq!(ours.len() + theirs.len(), markup.items.len());
+    let formatting: Vec<_> = ours
+        .iter()
+        .filter(|i| i.kind == cc_office::MarkupKind::Formatting)
+        .collect();
+    assert_eq!(
+        formatting.len(),
+        2,
+        "the paragraph's style and its run: {ours:?}"
+    );
+    assert!(
+        formatting
+            .iter()
+            .all(|i| i.text.contains("Answer every requirement in order.")
+                && i.date.as_deref().is_some_and(|d| d.len() >= 20))
+    );
+    assert!(ours.iter().any(|i| i.kind == cc_office::MarkupKind::Comment
+        && i.text.contains("The brief sets this line as a heading.")));
+    let into = app
+        .update_document(
+            &original,
+            &target,
+            crate::DocumentChange::Format(&asked),
+            "",
+            crate::UpdateInto::Original,
+            None,
+        )
+        .expect("into");
+    assert_eq!(into.path, original);
     assert_ne!(std::fs::read(&original).expect("bytes"), before);
 }
 

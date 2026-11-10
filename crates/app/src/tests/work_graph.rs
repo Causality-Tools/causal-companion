@@ -361,7 +361,7 @@ fn a_tracked_change_is_kept_in_the_project_that_holds_the_file() {
         .update_document(
             &original,
             &target,
-            "The supplier delivers in May.",
+            crate::DocumentChange::Text("The supplier delivers in May."),
             "The plan moved the date.",
             crate::UpdateInto::NewVersion,
             None,
@@ -400,7 +400,7 @@ fn a_tracked_change_is_kept_in_the_project_that_holds_the_file() {
         .update_document(
             &original,
             &target,
-            "The supplier delivers in June.",
+            crate::DocumentChange::Text("The supplier delivers in June."),
             "The plan moved it again.",
             crate::UpdateInto::NewVersion,
             Some(shown),
@@ -418,7 +418,7 @@ fn a_tracked_change_is_kept_in_the_project_that_holds_the_file() {
         .update_document(
             &original,
             &target,
-            "Into it.",
+            crate::DocumentChange::Text("Into it."),
             "",
             crate::UpdateInto::Original,
             Some(shown),
@@ -431,13 +431,38 @@ fn a_tracked_change_is_kept_in_the_project_that_holds_the_file() {
     assert_eq!(c.action.props["before"].as_str(), before.as_deref());
     assert_ne!(c.action.props["before"], c.action.props["after"]);
 
+    // A formatting change is kept the same way, in its own words.
+    let formatted = app
+        .update_document(
+            &original,
+            &cc_office::ParagraphTarget::Index(2),
+            crate::DocumentChange::Format(&cc_office::Formatting {
+                bold: Some(true),
+                ..cc_office::Formatting::default()
+            }),
+            "The brief asks for it in bold.",
+            crate::UpdateInto::NewVersion,
+            None,
+        )
+        .expect("formatted");
+    assert_eq!(formatted.kept_in, ["Demo"]);
+    let c = &app
+        .why_changed(&entry, &formatted.path)
+        .expect("why")
+        .changes[0];
+    assert_eq!(
+        c.action.words,
+        "Changed the formatting of paragraph 3 of contract.docx as a tracked change"
+    );
+    assert_eq!(c.reason.as_str(), "The brief asks for it in bold.");
+
     let elsewhere = t.path().join("elsewhere.docx");
     std::fs::copy(&original, &elsewhere).expect("copy");
     let outside = app
         .update_document(
             &elsewhere,
             &target,
-            "Out.",
+            crate::DocumentChange::Text("Out."),
             "",
             crate::UpdateInto::NewVersion,
             None,

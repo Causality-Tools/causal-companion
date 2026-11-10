@@ -280,7 +280,7 @@ type Element = (String, bool, HashMap<String, String>);
 type Lists = (HashMap<String, Abstract>, HashMap<String, Num>);
 
 /// Every element of a part, in order, in the main namespace; an empty element as a start then an end.
-fn events(xml: &str) -> Result<Vec<Element>, ()> {
+pub(super) fn events(xml: &str) -> Result<Vec<Element>, ()> {
     let mut reader = NsReader::from_str(xml);
     let mut out = Vec::new();
     loop {

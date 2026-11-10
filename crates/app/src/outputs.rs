@@ -173,10 +173,22 @@ pub enum UpdateInto {
     Original,
 }
 
+/// What an update changes in a paragraph (S087).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocumentChange<'a> {
+    /// Its text, replaced: a tracked deletion of what it says and a tracked insertion of this.
+    Text(&'a str),
+    /// Its formatting: a tracked formatting change on each run it changes, and on the paragraph for its
+    /// style, one of the document's own.
+    Format(&'a cc_office::Formatting),
+}
+
 /// A Word file revised as a tracked change: where it was written, and the work graphs that keep the change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Updated {
     pub path: PathBuf,
+    /// The other authors whose tracked changes hold text a formatting change left exactly as it was.
+    pub held_by: Vec<String>,
     /// The projects whose folders hold the file written, each keeping the change in its work graph (S029).
     pub kept_in: Vec<String>,
     /// Each project holding the file that could not keep it, with why, such as being open elsewhere.
@@ -184,8 +196,9 @@ pub struct Updated {
 }
 
 impl App {
-    /// Replaces one paragraph of a Word file as a tracked deletion and insertion by the agent, now, with a
-    /// comment giving why; the other side's tracked changes and comments are kept, none accepted or
+    /// Changes one paragraph of a Word file as the agent's tracked change, now, with a comment giving why:
+    /// its text replaced as a tracked deletion and insertion, or its formatting changed as tracked
+    /// formatting changes. The other side's tracked changes and comments are kept, none accepted or
     /// rejected. Written as `<name> (agent).docx` beside the original (a name not taken), or into the
     /// original with [`UpdateInto::Original`]. Gives where it was written, and the projects whose folders
     /// hold that file, each keeping the change in its work graph (S029). `approved` is what the person
@@ -195,7 +208,7 @@ impl App {
         &self,
         path: &std::path::Path,
         target: &cc_office::ParagraphTarget,
-        text: &str,
+        change: DocumentChange<'_>,
         why: &str,
         into: UpdateInto,
         approved: Option<&str>,
@@ -205,14 +218,31 @@ impl App {
             why: why.trim().to_string(),
             sources: Vec::new(),
         });
-        let revised = cc_office::replace_paragraph_tracked(
-            &bytes,
-            target,
-            text,
-            &cc_office::Revision::agent(crate::utc_now_iso()),
-            explanation.as_ref(),
-        )
-        .map_err(|e| AppError::Work(e.entry()))?;
+        let revision = cc_office::Revision::agent(crate::utc_now_iso());
+        let (revised, held_by) = match change {
+            DocumentChange::Text(text) => (
+                cc_office::replace_paragraph_tracked(
+                    &bytes,
+                    target,
+                    text,
+                    &revision,
+                    explanation.as_ref(),
+                )
+                .map_err(|e| AppError::Work(e.entry()))?,
+                Vec::new(),
+            ),
+            DocumentChange::Format(formatting) => {
+                let done = cc_office::format_paragraph_tracked(
+                    &bytes,
+                    target,
+                    formatting,
+                    &revision,
+                    explanation.as_ref(),
+                )
+                .map_err(|e| AppError::Work(e.entry()))?;
+                (done.bytes, done.held_by)
+            }
+        };
         let to = match into {
             UpdateInto::Original => path.to_path_buf(),
             UpdateInto::NewVersion => {
@@ -249,13 +279,22 @@ impl App {
         };
         let (kept_in, not_kept) = self.keep_change(
             &to,
-            &format!("Replaced {target} of {} as a tracked change", name(path)),
+            &match change {
+                DocumentChange::Text(_) => {
+                    format!("Replaced {target} of {} as a tracked change", name(path))
+                }
+                DocumentChange::Format(_) => format!(
+                    "Changed the formatting of {target} of {} as a tracked change",
+                    name(path)
+                ),
+            },
             why,
             before,
             approved.map(|allowed| crate::work_graph::Approved { class, allowed }),
         );
         Ok(Updated {
             path: to,
+            held_by,
             kept_in,
             not_kept,
         })

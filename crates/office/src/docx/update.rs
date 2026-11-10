@@ -83,30 +83,13 @@ pub fn replace_paragraph_tracked(
     let mut zip = ZipArchive::new(Cursor::new(docx)).map_err(|_| OfficeError::NotAWordFile)?;
     let main = main_document_part(&mut zip)?;
     let document = part(&mut zip, &main)?.ok_or(OfficeError::NotAWordFile)?;
-    let bookmark = match target {
-        ParagraphTarget::Anchor(id) => Some(
-            citation_map(&mut zip)?
-                .into_iter()
-                .find(|m| &m.id == id)
-                .map(|m| m.place)
-                .ok_or_else(|| OfficeError::ParagraphNotFound {
-                    target: target.to_string(),
-                })?,
-        ),
-        ParagraphTarget::Index(_) => None,
-    };
     let damaged = || OfficeError::Damaged { part: main.clone() };
-    let scan = scan(&document, target, bookmark.as_deref()).map_err(|_| damaged())?;
-    let (start, end) = scan
-        .paragraph
-        .ok_or_else(|| OfficeError::ParagraphNotFound {
-            target: target.to_string(),
-        })?;
+    let (start, end, max_id) = locate(&mut zip, &document, &main, target)?;
     let mut changed: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    let mut next_id = scan.max_id + 1;
+    let mut next_id = max_id + 1;
     let comment_id = match explanation {
         Some(e) => {
-            let id = add_comment(&mut zip, &main, e, revision, scan.max_id, &mut changed)?;
+            let id = add_comment(&mut zip, &main, e, revision, max_id, &mut changed)?;
             next_id = id + 1;
             Some(id)
         }
@@ -119,9 +102,37 @@ pub fn replace_paragraph_tracked(
     rebuild(&mut zip, &changed, &BTreeSet::new())
 }
 
+/// The target paragraph's byte range in the main document, start tag to end tag, and the largest numeric
+/// `w:id` in the document, so new revision ids are unique.
+pub(super) fn locate(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+    document: &str,
+    main: &str,
+    target: &ParagraphTarget,
+) -> Result<(usize, usize, u64), OfficeError> {
+    let not_found = || OfficeError::ParagraphNotFound {
+        target: target.to_string(),
+    };
+    let bookmark = match target {
+        ParagraphTarget::Anchor(id) => Some(
+            citation_map(zip)?
+                .into_iter()
+                .find(|m| &m.id == id)
+                .map(|m| m.place)
+                .ok_or_else(not_found)?,
+        ),
+        ParagraphTarget::Index(_) => None,
+    };
+    let scan = scan(document, target, bookmark.as_deref()).map_err(|_| OfficeError::Damaged {
+        part: main.to_string(),
+    })?;
+    let (start, end) = scan.paragraph.ok_or_else(not_found)?;
+    Ok((start, end, scan.max_id))
+}
+
 /// Adds the agent's comment to the document's comments part, making the part if there is none, and
 /// returns the comment's id: past every id in the document and in the comments.
-fn add_comment(
+pub(super) fn add_comment(
     zip: &mut ZipArchive<Cursor<&[u8]>>,
     main: &str,
     explanation: &Explanation,
@@ -408,7 +419,7 @@ fn rewrite_paragraph(
 }
 
 /// `w:` for `w:p`; empty for an unprefixed name.
-fn qualified_prefix(qname: &str) -> String {
+pub(super) fn qualified_prefix(qname: &str) -> String {
     qname
         .rsplit_once(':')
         .map_or(String::new(), |(p, _)| format!("{p}:"))

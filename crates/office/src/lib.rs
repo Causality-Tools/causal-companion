@@ -23,12 +23,12 @@ mod pptx;
 pub use answer::{ClaimInput, SectionInput};
 pub use deck::{DeckDraft, SlideDraft};
 pub use docx::{
-    AnchoredClaim, AnchorsMapped, Block, Explanation, Filled, InsertPlan, Markup, MarkupItem,
-    MarkupKind, NewAnchor, ParagraphSpan, ParagraphTarget, Reading, Revision, Slot, SlotAnswer,
-    SlotKind, Slots, Written, asks_by_rules, body_style, docx_text, fill_slots, find_slots,
-    find_slots_with, is_placeholder, map_new_anchors, office_date, plan_insert,
-    read_anchored_claims, read_anchors, read_blocks_of, read_markup, replace_paragraph_tracked,
-    stated_limit, write_docx, write_docx_reporting,
+    AnchoredClaim, AnchorsMapped, Block, Explanation, Filled, Formatted, Formatting, InsertPlan,
+    Markup, MarkupItem, MarkupKind, NewAnchor, ParagraphSpan, ParagraphTarget, Reading, Revision,
+    Slot, SlotAnswer, SlotKind, Slots, Written, asks_by_rules, body_style, docx_text, fill_slots,
+    find_slots, find_slots_with, format_paragraph_tracked, is_placeholder, map_new_anchors,
+    office_date, plan_insert, read_anchored_claims, read_anchors, read_blocks_of, read_markup,
+    replace_paragraph_tracked, stated_limit, write_docx, write_docx_reporting,
 };
 pub use pptx::{SlideText, deck_text, read_deck_anchors, write_pptx, write_pptx_reporting};
 
@@ -188,6 +188,16 @@ pub enum OfficeError {
     NotAPowerPointFile,
     #[error("the template holds embedded controls or programs")]
     TemplateHasActiveContent,
+    #[error("the document has no paragraph style named {style}")]
+    StyleNotFound {
+        style: String,
+        /// The document's own paragraph styles, by the names Word shows.
+        styles: Vec<String>,
+    },
+    #[error("{target} already has that formatting")]
+    FormattingUnchanged { target: String },
+    #[error("the text of {target} is inside tracked changes by {author}")]
+    FormattingHeld { target: String, author: String },
 }
 
 impl Catalogued for OfficeError {
@@ -246,6 +256,31 @@ impl Catalogued for OfficeError {
                 "office/paragraph-not-found",
                 format!("The change was not made: {target} is not in the document any more."),
                 "The file may have changed since it was read. Ask again and the agent will read it afresh.",
+            ),
+            OfficeError::StyleNotFound { style, styles } => Entry::new(
+                "office/style-not-found",
+                format!(
+                    "The change was not made: this document has no paragraph style named \"{style}\". The agent uses only a document's own styles and never adds one."
+                ),
+                if styles.is_empty() {
+                    "This document defines no paragraph styles. Ask for bold, italic or underline instead.".to_string()
+                } else {
+                    format!("Choose one of its styles: {}.", styles.join(", "))
+                },
+            ),
+            OfficeError::FormattingUnchanged { target } => Entry::new(
+                "office/formatting-unchanged",
+                format!(
+                    "The change was not made: {target} already has that formatting, so there was nothing to change."
+                ),
+                "If it does not look that way in Word, say what you see and ask again.",
+            ),
+            OfficeError::FormattingHeld { target, author } => Entry::new(
+                "office/formatting-held",
+                format!(
+                    "The change was not made: what it would change in {target} is inside tracked changes by {author}, and the agent never alters anyone else's changes."
+                ),
+                "Accept or reject their changes in Word, then ask again.",
             ),
         }
     }

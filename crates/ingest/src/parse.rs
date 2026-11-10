@@ -329,6 +329,13 @@ fn with_markup(m: &cc_office::Markup) -> String {
             cc_office::MarkupKind::Deletion => {
                 format!("- Deleted by {}: \"{}\"", who(i), quoted(&i.text))
             }
+            cc_office::MarkupKind::Formatting => {
+                format!(
+                    "- Formatting changed by {}: \"{}\"",
+                    who(i),
+                    quoted(&i.text)
+                )
+            }
             cc_office::MarkupKind::Comment => {
                 let on: String = chars
                     .get(i.start as usize..(i.end as usize).min(chars.len()))

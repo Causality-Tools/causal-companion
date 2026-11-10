@@ -7,7 +7,9 @@
 //! after its outer one (S152); footnotes and endnotes after the body
 //! as `[^1]: ...`, and its headers and footers once each at the end. Offsets count characters in it, as
 //! chunk offsets do. A deletion is an empty span where the deleted text was, carrying that text; a
-//! comment spans the text it is anchored on and carries its own words.
+//! comment spans the text it is anchored on and carries its own words; a formatting change spans the
+//! text it changed, a run's (`w:rPrChange`) or a whole paragraph's (`w:pPrChange`), and carries it. A
+//! paragraph is read with the properties it has now, never those a tracked change says it had.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
@@ -54,6 +56,8 @@ pub enum MarkupKind {
     /// Tracked deleted (or moved-from) text.
     Deletion,
     Comment,
+    /// A tracked change of formatting: of a run's text, or of a paragraph's style and layout.
+    Formatting,
 }
 
 /// One tracked change or comment: who, when, its words, and where it sits in [`Markup::text`].
@@ -62,10 +66,10 @@ pub struct MarkupItem {
     pub kind: MarkupKind,
     pub author: Option<String>,
     pub date: Option<String>,
-    /// The text inserted or deleted, or the comment's own words.
+    /// The text inserted or deleted, the comment's own words, or the text whose formatting changed.
     pub text: String,
     /// Character offsets in [`Markup::text`]: the inserted text, the place of a deletion (an empty
-    /// span), or the text a comment is anchored on.
+    /// span), the text a comment is anchored on, or the text whose formatting changed.
     pub start: u64,
     pub end: u64,
 }
@@ -93,7 +97,8 @@ pub fn office_date(file: &[u8]) -> Option<String> {
     })
 }
 
-/// Reads a Word file's tracked insertions, deletions and comments, in the order they appear.
+/// Reads a Word file's tracked insertions, deletions, formatting changes and comments, in the order
+/// they appear.
 pub fn read_markup(docx: &[u8]) -> Result<Markup, OfficeError> {
     let mut zip = ZipArchive::new(Cursor::new(docx)).map_err(|_| OfficeError::NotAWordFile)?;
     let main = main_document_part(&mut zip)?;
@@ -517,6 +522,11 @@ fn walk(
     let mut para: Option<(u32, u64, usize)> = None;
     let mut props = ParaProps::default();
     let (mut in_ppr, mut in_ppr_rpr) = (false, 0usize);
+    // Inside a paragraph's tracked change of properties: what it was before, which is not what it is.
+    let mut in_ppr_change = false;
+    // The open formatting changes: the paragraph's, and each run's with the depth of its run.
+    let mut para_format: Option<usize> = None;
+    let mut run_formats: Vec<(usize, usize)> = Vec::new();
     let mut words_at: Option<u64> = None;
     let mut tables: Vec<TableState> = Vec::new();
     let mut in_cell = 0usize;
@@ -557,6 +567,9 @@ fn walk(
                 if !is_w || in_fallback > 0 {
                     continue;
                 }
+                if in_ppr_change {
+                    continue;
+                }
                 if in_ppr && in_ppr_rpr == 0 {
                     let a = attributes(e)?;
                     let v = a.get("val").cloned();
@@ -566,11 +579,45 @@ fn walk(
                         "ilvl" => props.ilvl = v.and_then(|v| v.parse().ok()),
                         "outlineLvl" => props.outline = v.and_then(|v| v.parse().ok()),
                         "rPr" if is_start => in_ppr_rpr += 1,
+                        "pPrChange" => {
+                            in_ppr_change = is_start;
+                            if para_format.is_none() {
+                                let at = para.map_or(text.chars, |(_, start, _)| start);
+                                para_format = Some(items.len());
+                                open.push(items.len());
+                                items.push(MarkupItem {
+                                    kind: MarkupKind::Formatting,
+                                    author: a.get("author").cloned(),
+                                    date: a.get("date").cloned(),
+                                    text: String::new(),
+                                    start: at,
+                                    end: at,
+                                });
+                            }
+                        }
                         _ => {}
                     }
                     continue;
                 }
                 match local {
+                    // A run's tracked change of formatting spans the run's text, read after it.
+                    "rPrChange"
+                        if in_run > 0
+                            && !in_ppr
+                            && run_formats.last().map(|f| f.0) != Some(in_run) =>
+                    {
+                        let a = attributes(e)?;
+                        run_formats.push((in_run, items.len()));
+                        open.push(items.len());
+                        items.push(MarkupItem {
+                            kind: MarkupKind::Formatting,
+                            author: a.get("author").cloned(),
+                            date: a.get("date").cloned(),
+                            text: String::new(),
+                            start: text.chars,
+                            end: text.chars,
+                        });
+                    }
                     "p" if is_start => {
                         para = Some((para_index, text.chars, items.len()));
                         para_index += 1;
@@ -677,6 +724,10 @@ fn walk(
                 if !is_w || in_fallback > 0 {
                     continue;
                 }
+                if in_ppr_change {
+                    in_ppr_change = local != "pPrChange";
+                    continue;
+                }
                 if in_ppr {
                     match local {
                         "rPr" if in_ppr_rpr > 0 => in_ppr_rpr -= 1,
@@ -700,7 +751,15 @@ fn walk(
                             items[i].end = text.chars;
                         }
                     }
-                    "r" => in_run = in_run.saturating_sub(1),
+                    "r" => {
+                        if run_formats.last().map(|f| f.0) == Some(in_run)
+                            && let Some((_, i)) = run_formats.pop()
+                        {
+                            open.retain(|&o| o != i);
+                            items[i].end = text.chars;
+                        }
+                        in_run = in_run.saturating_sub(1);
+                    }
                     "t" => in_text = false,
                     "delText" => in_deleted_text = false,
                     "p" => {
@@ -725,6 +784,11 @@ fn walk(
                                 start,
                                 end: text.chars,
                             });
+                        }
+                        if let Some(i) = para_format.take() {
+                            open.retain(|&o| o != i);
+                            items[i].start = items[i].start.min(text.chars);
+                            items[i].end = text.chars;
                         }
                         let end = if in_cell > 0 { " " } else { "\n" };
                         if text.chars > start || in_cell == 0 {

@@ -177,6 +177,7 @@ fn walk(document: &str, structure: &mut Structure) -> Result<(Vec<Block>, Vec<Co
     let mut current: Option<Block> = None;
     let mut props = ParaProps::default();
     let (mut in_ppr, mut in_ppr_rpr) = (false, 0usize);
+    let mut in_ppr_change = false;
     let (mut in_text, mut in_fallback) = (false, 0usize);
     let mut reader = NsReader::from_str(document);
     loop {
@@ -214,6 +215,9 @@ fn walk(document: &str, structure: &mut Structure) -> Result<(Vec<Block>, Vec<Co
                     }
                     continue;
                 }
+                if in_ppr_change {
+                    continue;
+                }
                 if in_ppr && in_ppr_rpr == 0 {
                     let a = attributes(e)?;
                     let v = a.get("val").cloned();
@@ -223,6 +227,8 @@ fn walk(document: &str, structure: &mut Structure) -> Result<(Vec<Block>, Vec<Co
                         "ilvl" => props.ilvl = v.and_then(|v| v.parse().ok()),
                         "outlineLvl" => props.outline = v.and_then(|v| v.parse().ok()),
                         "rPr" if is_start => in_ppr_rpr += 1,
+                        // What the paragraph was before a tracked change is not what it is.
+                        "pPrChange" => in_ppr_change = is_start,
                         _ => {}
                     }
                     continue;
@@ -290,6 +296,10 @@ fn walk(document: &str, structure: &mut Structure) -> Result<(Vec<Block>, Vec<Co
                     if local == "sdtPr" {
                         in_sdt_pr -= 1;
                     }
+                    continue;
+                }
+                if in_ppr_change {
+                    in_ppr_change = local != "pPrChange";
                     continue;
                 }
                 if in_ppr {
