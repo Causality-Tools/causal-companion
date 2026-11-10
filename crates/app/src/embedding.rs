@@ -416,6 +416,51 @@ mod tests {
         assert_eq!(e.entry().message, off);
     }
 
+    /// S097: with search by meaning off, a question's search asks the meaning model nothing, so it finds
+    /// by words alone; on, the model is asked (here a stand-in that fails, which is said).
+    #[test]
+    fn with_search_by_meaning_off_a_search_asks_the_meaning_model_nothing() {
+        let t = TempDir::new("app-meaning-off").expect("temp");
+        let app = App::open(
+            t.path().join("data"),
+            &MockKeychain::new(),
+            IfMissing::Create,
+            HOLDER,
+        )
+        .expect("open")
+        .with_model_worker(cc_sandbox::Launch {
+            program: "/usr/bin/false".into(),
+            args: Vec::new(),
+        });
+        let folder = t.path().join("folder");
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::fs::write(
+            folder.join("note.md"),
+            "# Note\n\nThe opening moved to May.",
+        )
+        .expect("note");
+        app.new_project("Demo", &folder).expect("made");
+        let entry = app.projects().expect("list").remove(0);
+        app.map(&entry, |_| {}).expect("mapped");
+        let store = app.open_project(&entry.id).expect("store");
+        let (embedding, models) = app.embedding();
+        model_here(&models);
+        let failed = || embedding.failed.lock().expect("lock").clone();
+        app.set_levers(crate::Levers {
+            meaning: false,
+            ..crate::Levers::default()
+        });
+        let found = app
+            .fused_passages(&store, &[], "When is the opening?", 5)
+            .expect("search");
+        assert_eq!(found.len(), 1, "found by its words");
+        assert_eq!(failed(), None, "the meaning model was not asked");
+        app.set_levers(crate::Levers::default());
+        app.fused_passages(&store, &[], "When is the opening?", 5)
+            .expect("search");
+        assert!(failed().is_some(), "on, the meaning model is asked");
+    }
+
     #[test]
     fn a_worker_without_its_sandbox_is_said() {
         let t = TempDir::new("app-worker-plain").expect("temp");

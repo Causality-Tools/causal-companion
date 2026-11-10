@@ -273,6 +273,15 @@ pub struct Limits {
     /// Tool rounds for looking into what a first answer says is missing (S035), once a run.
     #[serde(default = "investigate_rounds")]
     pub investigate_rounds: u32,
+    /// Whether, after a reading in parts, an answer that names nothing missing is sent to look for what
+    /// the parts' readers did not find (S035); off, only what the answer itself names is followed up, so
+    /// an eval can measure the one without the other (S097).
+    #[serde(default = "investigate_parts")]
+    pub investigate_parts: bool,
+}
+
+fn investigate_parts() -> bool {
+    true
 }
 
 fn investigate_rounds() -> u32 {
@@ -293,6 +302,7 @@ impl Default for Limits {
             history_chars: 14_400,
             prompt_chars: Limits::prompt_chars_for(32_768),
             investigate_rounds: investigate_rounds(),
+            investigate_parts: investigate_parts(),
         }
     }
 }
@@ -1857,7 +1867,12 @@ impl Run {
                 // After a reading in parts, what its readers found missing, when the answer names nothing
                 // missing itself (S035): each once, at most five.
                 let mut from_parts: Vec<String> = Vec::new();
-                for g in self.parts.iter().flat_map(|p| p.gaps.iter()) {
+                let parts_gaps = self
+                    .parts
+                    .iter()
+                    .filter(|_| self.input.limits.investigate_parts)
+                    .flat_map(|p| p.gaps.iter());
+                for g in parts_gaps {
                     if from_parts.len() < 5 && !from_parts.iter().any(|f| f.eq_ignore_ascii_case(g))
                     {
                         from_parts.push(g.clone());

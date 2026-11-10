@@ -1570,21 +1570,93 @@ pub fn compare(a: &[Measures], b: &[Measures], floor: Option<&Measures>) -> Vec<
         .collect()
 }
 
-/// The levers an arm of a paired eval can set (S093), as `lever=value`.
-pub const LEVERS: [&str; 1] = ["follow-up"];
+/// The levers an arm of a paired eval can set (S093, S097), as `lever=value`: each lever's name, the values
+/// it takes, and what it switches. Each is on by default (routing shadowed), as the person's questions run.
+pub const LEVERS: [(&str, &str, &str); 9] = [
+    ("orientation", "on|off", "the case index orients the run"),
+    (
+        "summaries",
+        "on|off",
+        "the project's, folders' and documents' summaries a question starts from",
+    ),
+    ("meaning", "on|off", "search by meaning beside words"),
+    (
+        "follow-up",
+        "on|off",
+        "what an answer, or its reading's parts, found missing looked for with the tools",
+    ),
+    (
+        "after-parts",
+        "on|off",
+        "after a reading in parts, what its readers did not find looked for",
+    ),
+    (
+        "route",
+        "off|shadow",
+        "System One asked the task's kind, its choice recorded",
+    ),
+    ("rerank", "on|off", "System One's reordering of search"),
+    (
+        "read-whole",
+        "on|off",
+        "System One's choice of the documents a question reads whole",
+    ),
+    (
+        "pre-check",
+        "on|off",
+        "System One's check of each fact before the checker's",
+    ),
+];
 
-/// One lever an arm sets.
+/// The levers the backlog names that cannot be switched yet, each with what it waits on (S097).
+pub const LEVERS_WAITING: [(&str, &str); 5] = [
+    (
+        "chapters",
+        "chapters and digests are not built yet (S052, in the Codex's epic)",
+    ),
+    (
+        "lessons",
+        "lessons are not built yet (E15, learning from runs)",
+    ),
+    (
+        "seed-skills",
+        "a module's seed skills are not built yet (E16, modules and angles)",
+    ),
+    (
+        "targeted-reading",
+        "targeted reading is not built yet: a task kind reads less only once it passes the recall gate (S039)",
+    ),
+    (
+        "native-tools",
+        "runs make no native tool calls yet: every step is a structured output, and native calls are only measured by the probe",
+    ),
+];
+
+/// Why routing cannot act yet (S097): it acts only on a line calibrated on the person's corrections.
+pub const ROUTE_ACT_WAITS: &str = "route cannot be act yet: routing acts only on a line calibrated on the person's corrections of task kinds, and none is kept yet; it is off or shadow";
+
+/// One lever an arm sets: its name as `--arm-b` writes it, and its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Lever {
-    /// The follow-up after what an answer, or its reading's parts, found missing (S035): on or off.
-    FollowUp(bool),
+pub struct Lever {
+    pub name: &'static str,
+    pub value: &'static str,
 }
 
 /// The levers arm B sets apart from arm A, as `--arm-b` names them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Levers(pub Vec<Lever>);
 
-/// The levers `spec` sets, `lever=value,...`, such as `follow-up=off` (S093).
+/// The levers' names, for a refusal: "orientation, summaries, ...".
+fn lever_names() -> String {
+    LEVERS
+        .iter()
+        .map(|(name, _, _)| *name)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The levers `spec` sets, `lever=value,...`, such as `follow-up=off` (S093, S097). A lever not built yet
+/// is refused, saying what it waits on; one not known, saying which there are.
 pub fn parse_levers(spec: &str) -> Result<Levers, String> {
     let mut out = Vec::new();
     for part in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
@@ -1593,17 +1665,26 @@ pub fn parse_levers(spec: &str) -> Result<Levers, String> {
                 "`{part}` sets no value: write lever=value, such as follow-up=off"
             ));
         };
-        match (lever.trim(), value.trim()) {
-            ("follow-up", "on") => out.push(Lever::FollowUp(true)),
-            ("follow-up", "off") => out.push(Lever::FollowUp(false)),
-            ("follow-up", other) => return Err(format!("follow-up is on or off, not `{other}`")),
-            (other, _) => {
-                return Err(format!(
-                    "no lever is called `{other}`; the levers are {}",
-                    LEVERS.join(", ")
-                ));
-            }
+        let (lever, value) = (lever.trim(), value.trim());
+        if let Some((_, waits)) = LEVERS_WAITING.iter().find(|(name, _)| *name == lever) {
+            return Err(format!("{lever} cannot be switched yet: {waits}"));
         }
+        let Some((name, values, _)) = LEVERS.iter().find(|(name, _, _)| *name == lever) else {
+            return Err(format!(
+                "no lever is called `{lever}`; the levers are {}",
+                lever_names()
+            ));
+        };
+        if *name == "route" && value == "act" {
+            return Err(ROUTE_ACT_WAITS.into());
+        }
+        let Some(value) = values.split('|').find(|v| *v == value) else {
+            return Err(format!(
+                "{name} is {}, not `{value}`",
+                values.replace('|', " or ")
+            ));
+        };
+        out.push(Lever { name, value });
     }
     if out.is_empty() {
         return Err("it sets no lever: write lever=value, such as follow-up=off".into());
@@ -1611,10 +1692,58 @@ pub fn parse_levers(spec: &str) -> Result<Levers, String> {
     Ok(Levers(out))
 }
 
-/// An arm of a paired eval (S093): the levers its runs are asked with.
+fn on() -> bool {
+    true
+}
+
+/// How an arm routes the task's kind with System One (S097): shadowed, as the person's questions are, or
+/// not asked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Routing {
+    Off,
+    #[default]
+    Shadow,
+}
+
+/// An arm of a paired eval (S093, S097): the levers its runs are asked with. A floor kept before a lever
+/// joined reads it at its default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Arm {
     pub follow_up: bool,
+    #[serde(default = "on")]
+    pub orientation: bool,
+    #[serde(default = "on")]
+    pub summaries: bool,
+    #[serde(default = "on")]
+    pub meaning: bool,
+    #[serde(default = "on")]
+    pub after_parts: bool,
+    #[serde(default)]
+    pub route: Routing,
+    #[serde(default = "on")]
+    pub rerank: bool,
+    #[serde(default = "on")]
+    pub read_whole: bool,
+    #[serde(default = "on")]
+    pub pre_check: bool,
+}
+
+impl Default for Arm {
+    /// The harness as the person's questions run: every lever on, routing shadowed.
+    fn default() -> Self {
+        Arm {
+            follow_up: true,
+            orientation: true,
+            summaries: true,
+            meaning: true,
+            after_parts: true,
+            route: Routing::Shadow,
+            rerank: true,
+            read_whole: true,
+            pre_check: true,
+        }
+    }
 }
 
 impl Arm {
@@ -1622,16 +1751,81 @@ impl Arm {
     pub fn with(self, levers: &Levers) -> Arm {
         let mut arm = self;
         for lever in &levers.0 {
-            match lever {
-                Lever::FollowUp(on) => arm.follow_up = *on,
+            let on = lever.value == "on";
+            match lever.name {
+                "orientation" => arm.orientation = on,
+                "summaries" => arm.summaries = on,
+                "meaning" => arm.meaning = on,
+                "follow-up" => arm.follow_up = on,
+                "after-parts" => arm.after_parts = on,
+                "route" if lever.value == "off" => arm.route = Routing::Off,
+                "route" => arm.route = Routing::Shadow,
+                "rerank" => arm.rerank = on,
+                "read-whole" => arm.read_whole = on,
+                "pre-check" => arm.pre_check = on,
+                // `parse_levers` gives no other.
+                _ => {}
             }
         }
         arm
     }
 
-    /// The arm in the person's words: "follow-up on".
+    /// Each lever's name and value, in [`LEVERS`]' order.
+    fn values(&self) -> [(&'static str, &'static str); 9] {
+        let on = |b: bool| if b { "on" } else { "off" };
+        [
+            ("orientation", on(self.orientation)),
+            ("summaries", on(self.summaries)),
+            ("meaning", on(self.meaning)),
+            ("follow-up", on(self.follow_up)),
+            ("after-parts", on(self.after_parts)),
+            (
+                "route",
+                match self.route {
+                    Routing::Off => "off",
+                    Routing::Shadow => "shadow",
+                },
+            ),
+            ("rerank", on(self.rerank)),
+            ("read-whole", on(self.read_whole)),
+            ("pre-check", on(self.pre_check)),
+        ]
+    }
+
+    /// The arm in the person's words: the follow-up, which its own option sets, and each other lever set
+    /// apart from its default, "follow-up on, orientation off".
     pub fn words(&self) -> String {
-        format!("follow-up {}", if self.follow_up { "on" } else { "off" })
+        let default = Arm::default().values();
+        let values = self.values();
+        let follow_up = values.iter().filter(|(name, _)| *name == "follow-up");
+        let others = values
+            .iter()
+            .zip(default.iter())
+            .filter(|((name, v), (_, d))| *name != "follow-up" && v != d)
+            .map(|(lever, _)| lever);
+        follow_up
+            .chain(others)
+            .map(|(name, value)| format!("{name} {value}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// The app's levers for this arm's runs.
+    pub fn levers(&self) -> cc_app::Levers {
+        cc_app::Levers {
+            orientation: self.orientation,
+            summaries: self.summaries,
+            meaning: self.meaning,
+            follow_up: self.follow_up,
+            after_parts: self.after_parts,
+            route: match self.route {
+                Routing::Off => cc_core::RouteMode::Off,
+                Routing::Shadow => cc_core::RouteMode::Shadow,
+            },
+            rerank: self.rerank,
+            read_whole: self.read_whole,
+            pre_check: self.pre_check,
+        }
     }
 }
 
@@ -2948,32 +3142,88 @@ mod tests {
         );
     }
 
-    /// S093: arm B is arm A with the levers `--arm-b` sets; a lever or value not known is refused, saying
-    /// which there are.
+    /// S093, S097: arm B is arm A with the levers `--arm-b` sets; a lever or value not known is refused,
+    /// saying which there are, and a lever not built yet, saying what it waits on.
     #[test]
     fn arm_b_sets_the_levers_named_and_refuses_others() {
-        let a = Arm { follow_up: true };
+        let a = Arm::default();
         let b = a.with(&parse_levers("follow-up=off").expect("levers"));
-        assert_eq!(b, Arm { follow_up: false });
+        assert_eq!(
+            b,
+            Arm {
+                follow_up: false,
+                ..a
+            }
+        );
         assert_eq!(b.words(), "follow-up off");
         assert_eq!(a.words(), "follow-up on");
         assert_eq!(
             a.with(&parse_levers(" follow-up = on ,").expect("levers")),
             a
         );
+        let every = a.with(
+            &parse_levers(
+                "orientation=off,summaries=off,meaning=off,after-parts=off,route=off,rerank=off,read-whole=off,pre-check=off",
+            )
+            .expect("levers"),
+        );
         assert_eq!(
-            parse_levers("orientation=off"),
-            Err("no lever is called `orientation`; the levers are follow-up".into())
+            every.words(),
+            "follow-up on, orientation off, summaries off, meaning off, after-parts off, route off, rerank off, read-whole off, pre-check off"
+        );
+        assert_eq!(
+            every.levers(),
+            cc_app::Levers {
+                orientation: false,
+                summaries: false,
+                meaning: false,
+                follow_up: true,
+                after_parts: false,
+                route: cc_core::RouteMode::Off,
+                rerank: false,
+                read_whole: false,
+                pre_check: false,
+            }
+        );
+        assert_eq!(a.levers(), cc_app::Levers::default());
+        assert_eq!(a.with(&parse_levers("route=shadow").expect("levers")), a);
+        assert_eq!(
+            parse_levers("depth=off"),
+            Err("no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, route, rerank, read-whole, pre-check".into())
         );
         assert_eq!(
             parse_levers("follow-up=sideways"),
             Err("follow-up is on or off, not `sideways`".into())
         );
         assert_eq!(
+            parse_levers("route=on"),
+            Err("route is off or shadow, not `on`".into())
+        );
+        assert_eq!(parse_levers("route=act"), Err(ROUTE_ACT_WAITS.into()));
+        assert_eq!(
+            parse_levers("lessons=off"),
+            Err("lessons cannot be switched yet: lessons are not built yet (E15, learning from runs)".into())
+        );
+        for (name, waits) in LEVERS_WAITING {
+            assert_eq!(
+                parse_levers(&format!("follow-up=off,{name}=on")),
+                Err(format!("{name} cannot be switched yet: {waits}"))
+            );
+        }
+        assert_eq!(
             parse_levers("follow-up"),
             Err("`follow-up` sets no value: write lever=value, such as follow-up=off".into())
         );
         assert!(parse_levers(" , ").is_err());
+        // A floor kept before the other levers joined reads them at their defaults.
+        let old: Arm = serde_json::from_str(r#"{"follow_up":false}"#).expect("an old arm");
+        assert_eq!(
+            old,
+            Arm {
+                follow_up: false,
+                ..Arm::default()
+            }
+        );
     }
 
     /// S093: a task's floor is kept under its key's folder and name, never inside a repository, and read
@@ -3013,7 +3263,7 @@ mod tests {
             key_hash: "abc".into(),
             key: "keys/who-decided.key.md".into(),
             date: "2026-11-10".into(),
-            arm: Arm { follow_up: true },
+            arm: Arm::default(),
             models: vec![],
             runs: vec![measures(&[("rows", 2.0)]), measures(&[("rows", 3.0)])],
             floor: measures(&[("rows", 1.0)]),

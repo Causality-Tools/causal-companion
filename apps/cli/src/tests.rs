@@ -2268,6 +2268,79 @@ fn a_floor_is_shared_by_a_key_and_its_set_and_said_when_it_does_not_fit() {
     assert!(!out.contains(" the floor of "), "{out}");
 }
 
+/// S097: a paired eval with levers off asks arm B's runs with them off: with the orientation off, arm B's
+/// planner is not shown the case index that arm A's is; each arm's answer says which levers it had off; and
+/// the arms are named by the levers set apart from their defaults.
+#[test]
+fn eval_pairs_with_a_lever_off_ask_arm_b_without_it() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("eval-lever");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
+    let keys = t.0.join("keys");
+    std::fs::create_dir_all(&keys).expect("keys");
+    let key = keys.join("opening.key.md");
+    std::fs::write(&key, EVAL_KEY).expect("key");
+    let key = key.display().to_string();
+    let answers = t.0.join("answers");
+    script_eval_run(&stub);
+    script_eval_run(&stub);
+    let before = stub.requests().len();
+    let r = harness(
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            &key,
+            "--pairs",
+            "1",
+            "--arm-b",
+            "orientation=off,rerank=off",
+            "--answers",
+            &answers.display().to_string(),
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    for words in [
+        "Paired runs: arm A (follow-up on) against arm B (follow-up on, orientation off, rerank off), 1 run a task on each, asked in turn.\n",
+        "Arm B (follow-up on, orientation off, rerank off) against arm A (follow-up on) on opening, ",
+    ] {
+        assert!(r.out.contains(words), "missing {words:?} in:\n{}", r.out);
+    }
+    // The orientation goes with a run's first prompt, before its plan: arm A's, never arm B's.
+    let oriented: Vec<bool> = stub.requests()[before..]
+        .iter()
+        .filter(|r| r.path == "/api/chat")
+        .map(|r| {
+            r.json()
+                .to_string()
+                .contains("What this project holds (orientation only")
+        })
+        .collect();
+    assert!(oriented[0], "arm A's planner was oriented");
+    assert_eq!(
+        oriented.iter().filter(|o| **o).count(),
+        1,
+        "arm B's planner was not: {oriented:?}"
+    );
+    let read =
+        |n: u32| std::fs::read_to_string(answers.join(format!("run-{n}.txt"))).expect("answer");
+    assert!(
+        !read(1).contains("Switched off for this run"),
+        "{}",
+        read(1)
+    );
+    assert!(
+        read(2).contains(
+            "Switched off for this run: the case index's orientation and System One's reordering of search."
+        ),
+        "{}",
+        read(2)
+    );
+}
+
 /// S093: arm B must set something apart from arm A; a lever not known, paired runs without arm B, and noise
 /// runs with a count of their own are refused before anything is asked.
 #[test]
@@ -2293,27 +2366,46 @@ fn paired_runs_refuse_an_arm_b_that_changes_nothing_or_names_no_lever() {
         "Arm B sets nothing apart from arm A (follow-up on), so there is nothing to pair.\n\
          Set a lever to another value with --arm-b, such as --arm-b follow-up=off; to measure how much the same harness varies, use --noise.\n"
     );
-    let r = harness(
-        &[
-            "eval",
-            "Demo",
-            "--key",
-            "k.md",
-            "--pairs",
-            "2",
-            "--arm-b",
-            "orientation=off",
-        ],
-        &kc,
-        Some(&t),
-    );
-    assert_eq!(r.code, EXIT_USAGE);
-    assert!(
-        r.err
-            .contains("no lever is called `orientation`; the levers are follow-up"),
-        "{}",
-        r.err
-    );
+    // S097: a lever not known names those there are; one not built yet, what it waits on; routing that
+    // acts, why not.
+    for (lever, words) in [
+        (
+            "depth=off",
+            "no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, route, rerank, read-whole, pre-check",
+        ),
+        (
+            "lessons=off",
+            "lessons cannot be switched yet: lessons are not built yet (E15, learning from runs)",
+        ),
+        (
+            "seed-skills=off",
+            "seed-skills cannot be switched yet: a module's seed skills are not built yet (E16, modules and angles)",
+        ),
+        (
+            "chapters=off",
+            "chapters cannot be switched yet: chapters and digests are not built yet (S052, in the Codex's epic)",
+        ),
+        (
+            "targeted-reading=on",
+            "targeted-reading cannot be switched yet: targeted reading is not built yet",
+        ),
+        (
+            "native-tools=on",
+            "native-tools cannot be switched yet: runs make no native tool calls yet",
+        ),
+        ("route=act", eval::ROUTE_ACT_WAITS),
+        ("rerank=sideways", "rerank is on or off, not `sideways`"),
+    ] {
+        let r = harness(
+            &[
+                "eval", "Demo", "--key", "k.md", "--pairs", "2", "--arm-b", lever,
+            ],
+            &kc,
+            Some(&t),
+        );
+        assert_eq!(r.code, EXIT_USAGE, "{lever}");
+        assert!(r.err.contains(words), "{lever}: {}", r.err);
+    }
     for args in [
         &["eval", "Demo", "--key", "k.md", "--pairs", "2"][..],
         &["eval", "Demo", "--key", "k.md", "--arm-b", "follow-up=off"][..],

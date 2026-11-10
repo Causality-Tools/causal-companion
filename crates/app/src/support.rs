@@ -167,6 +167,20 @@ impl Checkers<'_> {
         })
     }
 
+    /// The models the check calls as the levers say (S097): with System One's pre-check off, the checker
+    /// judges every fact, System One asked nothing.
+    pub(crate) fn with_levers<'r>(
+        routes: &'r Routes,
+        project: &str,
+        levers: &crate::Levers,
+    ) -> Option<Checkers<'r>> {
+        let mut checkers = Checkers::from_routes(routes, project)?;
+        if !levers.pre_check {
+            checkers.system_one = None;
+        }
+        Some(checkers)
+    }
+
     async fn call(
         &self,
         routed: &Routed,

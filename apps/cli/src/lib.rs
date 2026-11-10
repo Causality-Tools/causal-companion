@@ -217,8 +217,11 @@ enum Action {
             value_parser = clap::value_parser!(u32).range(1..=25)
         )]
         pairs: Option<u32>,
-        /// Arm B of paired runs: the levers it sets apart from arm A, `lever=value,...`. The lever so far
-        /// is follow-up (on or off): `--arm-b follow-up=off`.
+        /// Arm B of paired runs: the levers it sets apart from arm A, `lever=value,...`, such as
+        /// `--arm-b follow-up=off` or `--arm-b orientation=off,rerank=off` (S097). The levers, each on by
+        /// default: orientation, summaries, meaning (search by meaning beside words), follow-up,
+        /// after-parts (the investigation after a reading in parts), route (off or shadow), rerank,
+        /// read-whole and pre-check (System One's uses).
         #[arg(long, value_name = "LEVER=VALUE,...", requires = "pairs", value_parser = eval::parse_levers)]
         arm_b: Option<eval::Levers>,
         /// The noise floor (S093): each task asked twice on the same harness, and each measure's difference
@@ -373,6 +376,13 @@ and spread, and the difference of the means, marked within or beyond the task's 
 stored or that the key has changed since; and says when the floor was measured on other models or another arm. \
 In paired and noise runs every run asks the roles under test \
 again, the first too, so that no run is a replay of an earlier one.\n\n\
+The levers arm B can set (S097), each on by default, as the person's questions run: orientation (the case index \
+orients the run), summaries (the project's, folders' and documents' summaries a question starts from), meaning \
+(search by meaning beside words), follow-up (what an answer names missing looked for), after-parts (after a \
+reading in parts, what its readers did not find looked for), route (System One asked the task's kind: off, or \
+shadow, the default), rerank (System One's reordering of search), read-whole (System One's choice of documents to \
+read whole) and pre-check (System One's check of each fact before the checker's). Chapters, lessons, seed skills, \
+targeted reading and native tool calls are refused, each saying what it waits on.\n\n\
 Private keys stay out of repositories (S094). A key marks itself in a line above its first section: 'public: true' \
 for a public sample, with nothing private in it, as samples/demo-folder.key.md is. A key, or a set's key, not marked \
 public is refused when it lies inside a git repository, where it could be committed, before anything is asked; so \
@@ -4104,6 +4114,7 @@ fn perform(
         } => {
             let arm = eval::Arm {
                 follow_up: follow_up == "on",
+                ..eval::Arm::default()
             };
             let (mode, runs) = match (pairs, arm_b) {
                 (Some(n), Some(levers)) => {
@@ -4125,7 +4136,7 @@ fn perform(
                 // clap asks for one of them.
                 (None, None) => return Ok(EXIT_USAGE),
             };
-            app.set_follow_up(arm.follow_up);
+            app.set_levers(arm.levers());
             if !arm.follow_up {
                 say(Line::FollowUpOff);
             }
@@ -4861,7 +4872,7 @@ fn eval_task(
         let (label, levers) = arms[at];
         let label = label.map(str::to_string);
         let t = &mut tallies[at];
-        app.set_follow_up(levers.follow_up);
+        app.set_levers(levers.levers());
         if !json {
             say(Line::EvalAsking {
                 run,
@@ -5126,7 +5137,7 @@ fn eval_task(
         });
     }
     app.cache().end_refresh();
-    app.set_follow_up(arm.follow_up);
+    app.set_levers(arm.levers());
     let every_run = |n: &[f64]| !key.requirements.is_empty() && n.len() == runs as usize;
     let mut scores = Vec::new();
     for ((label, _), t) in arms.iter().zip(&tallies) {

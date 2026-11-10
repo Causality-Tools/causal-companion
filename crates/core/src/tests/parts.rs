@@ -187,3 +187,59 @@ fn after_a_reading_in_parts_its_readers_gaps_are_looked_for_when_the_answer_name
     );
     assert!(matches!(off.outcome, Some(Outcome::Delivered { .. })));
 }
+
+/// S097: with the investigation after parts off, the parts' readers' gaps are not looked for, while what an
+/// answer itself names missing still is: the gap follow-up and the investigation after parts are two levers.
+#[test]
+fn the_investigation_after_parts_is_a_lever_apart_from_the_gap_follow_up() {
+    let mut i = input();
+    i.limits.plan = false;
+    i.limits.investigate_parts = false;
+    i.tools = vec![ToolOffer {
+        name: "resolve".into(),
+        description: "Finds a name in the graph.".into(),
+        schema: serde_json::json!({
+            "type": "object",
+            "properties": { "name": { "type": "string" } },
+            "required": ["name"],
+            "additionalProperties": false
+        }),
+        class: ToolClass::A,
+    }];
+    let found = |_: &str, _: &serde_json::Value| ToolOutput {
+        text: "{0} The board decided to wait.".into(),
+        shown: vec![Shown {
+            kind: HandleKind::Evidence,
+            key: "doc-3:0-40".into(),
+        }],
+        meter: Meter::default(),
+    };
+    let asked = |log: &RunLog| {
+        model_prompts(log)
+            .into_iter()
+            .filter(|(role, _)| *role == Role::Planner)
+            .map(|(_, p)| p)
+            .collect::<Vec<_>>()
+    };
+    // An answer naming nothing missing stands: the readers' "who decided" is not looked for.
+    let none_named = r#"{"step":"final_answer","claims":[{"text":"The missed delivery led to the delay.","cites":["ev_1"]}],"caveats":[],"gaps":[]}"#;
+    let off = super::drive_with(i.clone(), &[PART_1, PART_2, PART_3, none_named], found);
+    assert!(
+        !asked(&off)
+            .iter()
+            .any(|p| p.contains("Before you answer, look for")),
+        "{:?}",
+        asked(&off)
+    );
+    assert!(matches!(off.outcome, Some(Outcome::Delivered { .. })));
+    // An answer that names what is missing is still sent to look for it.
+    let named = r#"{"step":"final_answer","claims":[{"text":"The missed delivery led to the delay.","cites":["ev_1"]}],"caveats":[],"gaps":[{"part":1,"words":"the decision's date."}]}"#;
+    let call = r#"{"step":"call_tools","calls":[{"name":"resolve","args":{"name":"the decision"},"why":"its date"}]}"#;
+    let log = super::drive_with(i, &[PART_1, PART_2, PART_3, named, call, none_named], found);
+    assert!(
+        asked(&log).iter().any(|p| p
+            .contains("Before you answer, look for what you say is missing: the decision's date.")),
+        "{:?}",
+        asked(&log)
+    );
+}

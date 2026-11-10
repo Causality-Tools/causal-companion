@@ -1095,6 +1095,8 @@ impl App {
         };
         let store = self.open_project(&project.id)?;
         store.migrate(crate::MIGRATIONS)?;
+        // The levers the question is asked with: all on unless an eval switched one off (S097).
+        let levers = self.levers();
         // Nothing read means nothing to answer from: refuse before any model call, never run blind.
         let mut read_any = false;
         for d in cc_ingest::documents(&store)? {
@@ -1117,8 +1119,9 @@ impl App {
         let drawn = drawn_of(&drawn_files);
         // A project drawn on that the meaning model has not embedded is searched by its words alone,
         // and the answer says so once.
-        if crate::embedding::query_vector(&self.embedding().0, &self.embedding().1, question)
-            .is_some()
+        if levers.meaning
+            && crate::embedding::query_vector(&self.embedding().0, &self.embedding().1, question)
+                .is_some()
         {
             let (model, _) = crate::embedding::embedding_model();
             for d in &drawn {
@@ -1130,7 +1133,7 @@ impl App {
                 }
             }
         }
-        let orientation = {
+        let (index, draft) = {
             let codex = Codex::new(&store).map_err(codex_error)?;
             let mut index = match codex.page(INDEX_PATH).map_err(codex_error)? {
                 Some(p) => p.body_md,
@@ -1158,12 +1161,14 @@ impl App {
                 ));
             }
             // The person's draft, read as theirs and never a source (S168).
-            if let Some((draft, note)) = crate::working::draft_context(&store)? {
-                index.push_str("\n\n");
-                index.push_str(&draft);
-                passed_over.extend(note);
-            }
-            index
+            let draft = match crate::working::draft_context(&store)? {
+                Some((draft, note)) => {
+                    passed_over.extend(note);
+                    Some(draft)
+                }
+                None => None,
+            };
+            (index, draft)
         };
         let mut input = RunInput::new(TaskKind::Answer, question);
         // The tools at the turn's level: an outward one asks with its exact text from a Confidential
@@ -1174,10 +1179,6 @@ impl App {
         );
         let blocked = offered.blocked_words();
         input.tools = offered.offers;
-        // An eval may measure answers without the follow-up (S035).
-        if !self.follows_up() {
-            input.limits.investigate_rounds = 0;
-        }
         // Every prompt within the answering model's measured context; a reading is half of it, so
         // the summaries of a folder of this size are read at once.
         if let Some(planner) = routes.get(Role::Planner) {
@@ -1227,7 +1228,7 @@ impl App {
             })
         });
         let found = self.fused_passages(&store, &drawn, question, RERANK_DEPTH)?;
-        let (passages, rerank_note) = rerank(s1.as_ref(), question, found).await;
+        let (passages, rerank_note) = rerank_as(&levers, s1.as_ref(), question, found).await;
         let (material, mut started) =
             self.ask_material(&store, &drawn, question, &whole, &passages)?;
         drop(drawn);
@@ -1236,14 +1237,20 @@ impl App {
         // What the map does not hold yet, said beside the answer (S046).
         let unmapped = not_yet_mapped(&store)?;
         // A downloaded meaning model that will not load leaves search to words alone: said, never silent.
+        // With search by meaning off (S097), the reading's words say so instead.
         let words_only = {
             let (embedding, models) = self.embedding();
-            crate::embedding::meaning_failure(&embedding, &models)
+            crate::embedding::meaning_failure(&embedding, &models).filter(|_| levers.meaning)
         };
         // Passages the meaning model has not embedded yet, after it changed or while new ones wait (S019).
-        let meaning_behind = crate::embedding::behind_in(&self.data_dir().models(), &store)?;
+        let meaning_behind = match levers.meaning {
+            true => crate::embedding::behind_in(&self.data_dir().models(), &store)?,
+            false => None,
+        };
+        started.switched_off = levers.off_words();
         input.material = material;
-        input.orientation = Some(orientation);
+        // The orientation, the follow-up, the investigation after parts and routing, as the levers say.
+        apply_levers(&mut input, &levers, index, draft);
         let run_id = format!("ask-{}", now_secs());
         let performer = AppPerformer {
             store: Mutex::new(store),
@@ -1268,6 +1275,7 @@ impl App {
                 .map(|t| t.name.clone())
                 .collect(),
             embedding: self.embedding(),
+            levers,
             readers: HostSlots::of(routes, Role::PartReader),
             lost: Default::default(),
         };
@@ -1359,7 +1367,7 @@ impl App {
                     |doc: &str| cc_ingest::chunks_across(&store, &drawn, doc).unwrap_or_default();
                 crate::support::check_answer(
                     &mut report,
-                    crate::support::Checkers::from_routes(routes, &project.id),
+                    crate::support::Checkers::with_levers(routes, &project.id, &levers),
                     &text_of,
                     &chunks_of,
                 )
@@ -1781,6 +1789,8 @@ pub(crate) struct StartedFrom {
     pub graph_quotes: usize,
     /// The project's graph could not be read, so the run started without it.
     pub graph_unread: bool,
+    /// The levers an eval switched off for the run, in words (S097).
+    pub switched_off: Vec<&'static str>,
 }
 
 impl StartedFrom {
@@ -1842,7 +1852,18 @@ impl StartedFrom {
             .into_iter()
             .chain(self.graph_words())
             .chain(self.drawn_words())
+            .chain(self.off_words())
             .reduce(|a, b| format!("{a} {b}"))
+    }
+
+    /// The levers switched off for the run, in words (S097): "Switched off for this run: the summaries."
+    fn off_words(&self) -> Option<String> {
+        (!self.switched_off.is_empty()).then(|| {
+            format!(
+                "Switched off for this run: {}.",
+                and_words(&self.switched_off)
+            )
+        })
     }
 
     /// What the question's own project's graph gave, in words (S126).
@@ -1913,6 +1934,23 @@ impl StartedFrom {
 pub const RERANK_QUESTION: &str =
     "Does this passage answer the question, or hold the fact the question asks for?";
 
+/// What "How this answer was made" says when System One's choice of documents to read whole is switched
+/// off (S097).
+pub const READ_WHOLE_OFF: &str = "No document was read whole: System One's choice of documents to read whole was switched off for this run.";
+
+/// "a", "a and b", "a, b and c".
+fn and_words(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// What "How this answer was made" says of search's order with System One's reordering switched off (S097).
+pub const RERANK_OFF: &str =
+    "Search's own order: System One's reordering was switched off for this run.";
+
 /// How many of search's first passages System One reorders (an `assumption`): on the 17 judged
 /// searches the top 30 did as well as all 50 (MRR@10 0.664), the top 20 a little worse (0.654).
 pub const RERANK_DEPTH: usize = 30;
@@ -1920,6 +1958,42 @@ pub const RERANK_DEPTH: usize = 30;
 /// How many System One calls go at once: on this Mac's Ollama 8 halved the time of one at a time,
 /// 50 passages in 6 s, and 16 did no better.
 pub const RERANK_AT_ONCE: usize = 8;
+
+/// Search's passages in the order the levers say (S097): reordered by System One while its reordering
+/// is on, as [`rerank`] does; off, in search's own order, and said.
+pub(crate) async fn rerank_as(
+    levers: &crate::Levers,
+    s1: Option<&OllamaSystemOne>,
+    question: &str,
+    hits: Vec<cc_ingest::ChunkHit>,
+) -> (Vec<cc_ingest::ChunkHit>, Option<String>) {
+    if !levers.rerank {
+        return (hits, Some(RERANK_OFF.to_string()));
+    }
+    rerank(s1, question, hits).await
+}
+
+/// Sets on a question's run what the levers switch (S097): the case index `index` orients it only while
+/// the orientation is on, the person's draft going with it either way; with the follow-up off it has no
+/// rounds to look for what is missing; the investigation after parts; and how System One routes its kind.
+pub(crate) fn apply_levers(
+    input: &mut RunInput,
+    levers: &crate::Levers,
+    index: String,
+    draft: Option<String>,
+) {
+    let orientation: Vec<String> = [levers.orientation.then_some(index), draft]
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .collect();
+    input.orientation = (!orientation.is_empty()).then(|| orientation.join("\n\n"));
+    if !levers.follow_up {
+        input.limits.investigate_rounds = 0;
+    }
+    input.limits.investigate_parts = levers.after_parts;
+    input.route = levers.route;
+}
 
 /// Search's first [`RERANK_DEPTH`] passages reordered by System One's yes to [`RERANK_QUESTION`],
 /// the rest after them in search's order (S136). With no System One, or when it fails, search's own
@@ -2133,6 +2207,13 @@ impl App {
         if summaries.is_empty() {
             return Ok(ReadWhole::default());
         }
+        // With System One's choice switched off (S097), none is read whole.
+        if !self.levers().read_whole {
+            return Ok(ReadWhole {
+                docs: Vec::new(),
+                note: Some(READ_WHOLE_OFF.to_string()),
+            });
+        }
         let Some((r, client)) = routes
             .system_one()
             .and_then(|r| r.client.ollama().map(|c| (r, c)))
@@ -2206,7 +2287,12 @@ impl App {
         limit: usize,
     ) -> Result<Vec<cc_ingest::ChunkHit>> {
         let (embedding, models) = self.embedding();
-        let vector = crate::embedding::query_vector(&embedding, &models, question);
+        // With search by meaning off (S097), by words alone.
+        let vector = self
+            .levers()
+            .meaning
+            .then(|| crate::embedding::query_vector(&embedding, &models, question))
+            .flatten();
         Ok(cc_ingest::search_across(
             store,
             drawn,
@@ -2250,10 +2336,13 @@ impl App {
         };
         let mut material = Vec::new();
         let mut started = StartedFrom::default();
+        // With the summaries off (S097), the question starts from what is read whole and found alone.
+        let summaries_on = self.levers().summaries;
         // What matters across the whole project first, then across each folder (S128).
         let mut folders =
             cc_extract::folder_summaries(store).map_err(|e| AppError::Work(e.entry()))?;
         folders.sort_by_key(|f| (!f.folder.is_empty(), f.folder.clone()));
+        folders.retain(|_| summaries_on);
         for f in folders.iter().filter(|f| f.problem.is_none()) {
             started.folders += 1;
             let whose = if f.folder.is_empty() {
@@ -2277,7 +2366,7 @@ impl App {
             }
         }
         for s in cc_extract::summaries(store).map_err(|e| AppError::Work(e.entry()))? {
-            if s.problem.is_some() || s.sentences.is_empty() {
+            if !summaries_on || s.problem.is_some() || s.sentences.is_empty() {
                 continue;
             }
             started.summaries += 1;
@@ -2662,6 +2751,9 @@ pub(crate) struct AppPerformer {
     pub(crate) asking: std::collections::BTreeSet<String>,
     /// The app's embedding model and where its files are, so a search finds by meaning too.
     pub(crate) embedding: (crate::Embedding, std::path::PathBuf),
+    /// The levers the run was asked with (S097): search by meaning and System One's reordering of
+    /// `search_project` follow them.
+    pub(crate) levers: crate::Levers,
     /// The part reader's hosts' slots, in the order of [`Routes::spread`] (S013).
     pub(crate) readers: HostSlots,
     /// The hosts lost in this run, by id: each later call goes past them (S014). A host whose name
@@ -3037,11 +3129,16 @@ impl Performer for AppPerformer {
                 .map_err(refused)?;
         }
         let (embedding, models) = &self.embedding;
-        let meaning = |q: &str| crate::embedding::query_vector(embedding, models, q);
+        let by_meaning = self.levers.meaning;
+        let meaning = |q: &str| {
+            by_meaning
+                .then(|| crate::embedding::query_vector(embedding, models, q))
+                .flatten()
+        };
         // A search's first passages are reordered by System One before it is shown (S136); with none,
-        // or when it fails, search's own order stands.
+        // when it fails, or with its reordering switched off (S097), search's own order stands.
         let order = match (call.name.as_str(), call.args["query"].as_str()) {
-            ("search_project", Some(q)) if !q.trim().is_empty() => {
+            ("search_project", Some(q)) if !q.trim().is_empty() && self.levers.rerank => {
                 let vector = meaning(q);
                 let found = self.with_store(|store, drawn| {
                     cc_ingest::search_across(

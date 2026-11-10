@@ -738,6 +738,78 @@ pub struct Mapped {
     pub report: MapReport,
 }
 
+/// The levers a question is asked with (S097): each part of the harness a paired eval can switch off to
+/// measure what it adds, as `harness eval --arm-b` names them. Every one is on by default, and routing
+/// is shadowed, as the person's questions run; the window never changes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Levers {
+    /// The case index, the project's and each drawn on project's, orients the run (its orientation).
+    pub orientation: bool,
+    /// The whole project's, each folder's and each document's summaries are what a question starts
+    /// from (ADR 0061, ADR 0067).
+    pub summaries: bool,
+    /// Search finds passages by meaning beside their words (S044); off, by words alone.
+    pub meaning: bool,
+    /// What a first answer, or its reading's parts, found missing is looked for with the tools (S035); off,
+    /// neither is.
+    pub follow_up: bool,
+    /// After a reading in parts, what its readers did not find is looked for when the answer names
+    /// nothing missing (S035).
+    pub after_parts: bool,
+    /// How the task's kind is routed with System One (S031): shadowed by default; off, it is not asked.
+    pub route: cc_core::RouteMode,
+    /// System One reorders search's first passages for the question (S136).
+    pub rerank: bool,
+    /// System One chooses the documents a question reads whole (S126, ADR 0070).
+    pub read_whole: bool,
+    /// System One checks each fact before the checker role judges it (S038).
+    pub pre_check: bool,
+}
+
+impl Default for Levers {
+    fn default() -> Self {
+        Levers {
+            orientation: true,
+            summaries: true,
+            meaning: true,
+            follow_up: true,
+            after_parts: true,
+            route: cc_core::RouteMode::default(),
+            rerank: true,
+            read_whole: true,
+            pre_check: true,
+        }
+    }
+}
+
+impl Levers {
+    /// The levers switched off, in the person's words, for "How this answer was made": none at the
+    /// defaults.
+    pub fn off_words(&self) -> Vec<&'static str> {
+        [
+            (self.orientation, "the case index's orientation"),
+            (self.summaries, "the summaries"),
+            (self.meaning, "search by meaning"),
+            (self.follow_up, "the follow-up of the gaps"),
+            (self.after_parts, "the investigation after parts"),
+            (
+                self.route != cc_core::RouteMode::Off,
+                "System One's routing",
+            ),
+            (self.rerank, "System One's reordering of search"),
+            (
+                self.read_whole,
+                "System One's choice of documents to read whole",
+            ),
+            (self.pre_check, "System One's pre-check of each fact"),
+        ]
+        .into_iter()
+        .filter(|(on, _)| !on)
+        .map(|(_, words)| words)
+        .collect()
+    }
+}
+
 /// The data folder opened: the person's file, the gateway and its outbound log.
 pub struct App {
     dir: DataDir,
@@ -754,9 +826,9 @@ pub struct App {
     /// The host each project's last question was asked on, by project id, so its chat's later turns go
     /// there while it answers (S013).
     pub(crate) answered_on: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
-    /// Whether a run follows up what its answer, or its reading's parts, found missing (S035); on unless
-    /// an eval compares without it.
-    follow_up: std::sync::atomic::AtomicBool,
+    /// The levers this app's questions are asked with (S035, S097): every one on, as the person's questions
+    /// run, unless an eval switches one off to measure what it adds.
+    levers: std::sync::Mutex<Levers>,
     /// Where a pull's offer is read (S015): Ollama's registry unless a test serves one from its stub host.
     pull_registry: Option<String>,
 }
@@ -843,7 +915,7 @@ impl App {
             embedder,
             cache,
             answered_on: Default::default(),
-            follow_up: std::sync::atomic::AtomicBool::new(true),
+            levers: std::sync::Mutex::new(Levers::default()),
             pull_registry: None,
         })
     }
@@ -878,7 +950,7 @@ impl App {
             embedder: self.embedder.clone(),
             cache: self.cache.clone(),
             answered_on: Default::default(),
-            follow_up: std::sync::atomic::AtomicBool::new(self.follows_up()),
+            levers: std::sync::Mutex::new(self.levers()),
             pull_registry: self.pull_registry.clone(),
         })
     }
@@ -895,13 +967,25 @@ impl App {
     /// Turns the follow-up after an answer's or a reading's gaps on or off for this app's questions (S035):
     /// off, an eval measures the answers without it.
     pub fn set_follow_up(&self, on: bool) {
-        self.follow_up
-            .store(on, std::sync::atomic::Ordering::Relaxed);
+        let mut levers = self.levers();
+        levers.follow_up = on;
+        self.set_levers(levers);
     }
 
     /// Whether questions follow up what was found missing.
     pub fn follows_up(&self) -> bool {
-        self.follow_up.load(std::sync::atomic::Ordering::Relaxed)
+        self.levers().follow_up
+    }
+
+    /// Sets the levers this app's questions are asked with (S097): a paired eval sets each arm's before
+    /// its runs. A twin made after takes them.
+    pub fn set_levers(&self, levers: Levers) {
+        *self.levers.lock().unwrap_or_else(|p| p.into_inner()) = levers;
+    }
+
+    /// The levers questions are asked with now.
+    pub fn levers(&self) -> Levers {
+        *self.levers.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// The response cache: every model call's complete reply, in the project's file or the person's.

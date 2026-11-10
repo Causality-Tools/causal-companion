@@ -585,6 +585,7 @@ async fn part_reads_spread_across_two_hosts_within_each_hosts_slots() {
         approvals: app.approvals(),
         asking: Default::default(),
         embedding: app.embedding(),
+        levers: crate::Levers::default(),
         readers: crate::work::HostSlots::of(&routes, Role::PartReader),
         lost: Default::default(),
     };
@@ -692,6 +693,7 @@ async fn a_role_moves_to_another_host_when_its_host_stops_answering() {
         approvals: app.approvals(),
         asking: Default::default(),
         embedding: app.embedding(),
+        levers: crate::Levers::default(),
         readers: crate::work::HostSlots::of(&routes, Role::PartReader),
         lost: Default::default(),
     };
@@ -787,6 +789,7 @@ async fn a_role_moves_on_when_its_hosts_name_is_not_found_and_the_step_says_so()
         approvals: app.approvals(),
         asking: Default::default(),
         embedding: app.embedding(),
+        levers: crate::Levers::default(),
         readers: crate::work::HostSlots::of(&routes, Role::PartReader),
         lost: Default::default(),
     };
@@ -1000,6 +1003,7 @@ async fn a_prompt_past_its_models_context_is_never_sent_to_it() {
         approvals: app.approvals(),
         asking: Default::default(),
         embedding: app.embedding(),
+        levers: crate::Levers::default(),
         readers: crate::work::HostSlots::of(&routes, Role::PartReader),
         lost: Default::default(),
     };
@@ -1528,6 +1532,7 @@ async fn an_asking_tool_needs_a_valid_approval_and_runs_once_on_it() {
         approvals: app.approvals(),
         asking: ["resolve".to_string()].into_iter().collect(),
         embedding: app.embedding(),
+        levers: crate::Levers::default(),
         readers: Default::default(),
         lost: Default::default(),
     };
@@ -2726,6 +2731,57 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
         "{}",
         sent["state"]
     );
+
+    // S097: with System One's choice of documents to read whole off, none is, System One is not asked,
+    // and it says so; with the summaries off, the question starts from search's passages alone, and
+    // "How this answer was made" names what was switched off.
+    app.set_levers(crate::Levers {
+        summaries: false,
+        read_whole: false,
+        ..crate::Levers::default()
+    });
+    let asked = |s: &StubServer| {
+        s.requests()
+            .iter()
+            .filter(|r| r.path == "/v1/systemone")
+            .count()
+    };
+    let before = asked(&d1);
+    let off = app
+        .read_whole(&store, &entry.id, q, &routes, 1_000_000)
+        .await
+        .expect("whole");
+    assert!(off.docs.is_empty());
+    assert_eq!(off.note.as_deref(), Some(crate::work::READ_WHOLE_OFF));
+    assert_eq!(asked(&d1), before, "System One was not asked");
+    let (material, mut started) = app
+        .ask_material(&store, &[], q, &off, &passages)
+        .expect("material");
+    assert!(
+        material.iter().all(|m| !m.text.contains("(summary of ")),
+        "no summary is given"
+    );
+    assert_eq!(
+        (started.folders, started.summaries, started.sentences),
+        (0, 0, 0)
+    );
+    assert_eq!(material.len(), passages.len());
+    started.switched_off = app.levers().off_words();
+    let words = started.words().expect("said");
+    assert!(
+        words.starts_with(&format!(
+            "Started from {} passages search found for the question. {}",
+            passages.len(),
+            crate::work::READ_WHOLE_OFF
+        )),
+        "{words}"
+    );
+    assert!(
+        words.ends_with(
+            "Switched off for this run: the summaries and System One's choice of documents to read whole."
+        ),
+        "{words}"
+    );
 }
 
 // ---- S136 System One reorders search ----
@@ -2826,6 +2882,28 @@ async fn without_system_one_search_keeps_its_own_order_and_says_why() {
         crate::work::RERANK_QUESTION
     );
     assert_eq!(sent["state"], "Question: Who?\n\nPassage:\npassage a");
+
+    // S097: with System One's reordering off, search's own order stands, System One is not asked, and
+    // it says so.
+    let before = s1.requests().len();
+    let off = crate::Levers {
+        rerank: false,
+        ..crate::Levers::default()
+    };
+    let (out, note) =
+        crate::work::rerank_as(&off, Some(&model), "Who?", vec![hit("b"), hit("a")]).await;
+    let ids: Vec<String> = out.into_iter().map(|h| h.chunk.id).collect();
+    assert_eq!(ids, [hit("b").chunk.id, hit("a").chunk.id]);
+    assert_eq!(note.as_deref(), Some(crate::work::RERANK_OFF));
+    assert_eq!(s1.requests().len(), before, "System One was not asked");
+    let (_, note) = crate::work::rerank_as(
+        &crate::Levers::default(),
+        Some(&model),
+        "Who?",
+        vec![hit("a")],
+    )
+    .await;
+    assert_eq!(note, None, "on, it reorders as before");
 }
 
 // ---- S038 a support check per fact ----
@@ -3676,6 +3754,52 @@ async fn a_fact_system_one_doubts_is_marked_without_the_checkers_judgement() {
     assert_eq!((s.stated, s.marked), (0, 1));
 }
 
+/// S097: with System One's pre-check off, the checker judges a fact System One would have doubted, and
+/// System One is asked nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn with_the_pre_check_off_the_checker_judges_every_fact() {
+    let t = TempDir::new("app-support-pre-check").expect("temp");
+    let (app, stub) = checker_app(&t).await;
+    let s1 = system_one_host(
+        "pplx-decider-flash:4b",
+        serde_json::json!({"states": {"type": "noul", "noul": 0.05}}),
+    )
+    .await;
+    app.add_host(&s1.url(), true, |_| {})
+        .await
+        .expect("System One host");
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    let on = crate::Levers::default();
+    let off = crate::Levers {
+        pre_check: false,
+        ..on
+    };
+    let with = |levers: &crate::Levers| {
+        crate::support::Checkers::with_levers(&routes, "p", levers).expect("a checker")
+    };
+    assert!(with(&on).system_one.is_some());
+    assert!(with(&off).system_one.is_none());
+    let text_of = |_: &str| Some("A is 15. B is 17.".chars().collect::<Vec<char>>());
+    let mut report = two_claims();
+    report.claims.truncate(1);
+    stub.script_chat(ChatScript::answer(
+        r#"{"claims":[{"n":1,"facts":["A is 15."]}]}"#,
+    ));
+    stub.script_chat(ChatScript::answer(STATED));
+    crate::support::check_answer(&mut report, Some(with(&off)), &text_of, &|_| Vec::new())
+        .await
+        .expect("checked");
+    assert!(
+        !s1.requests().iter().any(|r| r.path == "/v1/systemone"),
+        "System One was not asked"
+    );
+    let s = report.support.expect("ran");
+    assert_eq!((s.stated, s.marked), (1, 0), "the checker judged it stated");
+}
+
 /// S035: questions follow up what was found missing unless an eval turns it off; a twin takes the setting.
 #[test]
 fn the_follow_up_is_on_unless_an_eval_turns_it_off() {
@@ -3691,6 +3815,88 @@ fn the_follow_up_is_on_unless_an_eval_turns_it_off() {
     app.set_follow_up(false);
     assert!(!app.follows_up());
     assert!(!app.twin().expect("twin").follows_up());
+    // S097: every lever is on, and routing shadowed, until an eval sets them; a twin takes them too.
+    app.set_follow_up(true);
+    assert_eq!(app.levers(), crate::Levers::default());
+    assert!(crate::Levers::default().off_words().is_empty());
+    let off = crate::Levers {
+        summaries: false,
+        route: cc_core::RouteMode::Off,
+        ..crate::Levers::default()
+    };
+    app.set_levers(off);
+    assert_eq!(app.twin().expect("twin").levers(), off);
+    assert_eq!(off.off_words(), ["the summaries", "System One's routing"]);
+}
+
+/// S097: each lever switches what the app builds for a question's run: the orientation given or not (the
+/// person's draft going either way), the follow-up's rounds, the investigation after parts and routing.
+#[test]
+fn each_lever_switches_the_run_input_the_app_builds() {
+    use crate::Levers;
+    let built = |levers: Levers, draft: Option<&str>| {
+        let mut input = cc_core::RunInput::new(cc_core::TaskKind::Answer, "Who decided?");
+        crate::work::apply_levers(
+            &mut input,
+            &levers,
+            "# Case index".into(),
+            draft.map(str::to_string),
+        );
+        input
+    };
+    let on = built(Levers::default(), None);
+    assert_eq!(on.orientation.as_deref(), Some("# Case index"));
+    assert_eq!(on.limits, cc_core::Limits::default());
+    assert!(on.limits.investigate_rounds > 0 && on.limits.investigate_parts);
+    assert_eq!(on.route, cc_core::RouteMode::Shadow);
+    assert_eq!(
+        built(Levers::default(), Some("The draft"))
+            .orientation
+            .as_deref(),
+        Some("# Case index\n\nThe draft")
+    );
+
+    let orientation_off = Levers {
+        orientation: false,
+        ..Levers::default()
+    };
+    assert_eq!(built(orientation_off, None).orientation, None);
+    assert_eq!(
+        built(orientation_off, Some("The draft"))
+            .orientation
+            .as_deref(),
+        Some("The draft"),
+        "the person's draft is no orientation"
+    );
+    let follow_up_off = built(
+        Levers {
+            follow_up: false,
+            ..Levers::default()
+        },
+        None,
+    );
+    assert_eq!(follow_up_off.limits.investigate_rounds, 0);
+    assert!(follow_up_off.limits.investigate_parts);
+    let parts_off = built(
+        Levers {
+            after_parts: false,
+            ..Levers::default()
+        },
+        None,
+    );
+    assert!(!parts_off.limits.investigate_parts);
+    assert_eq!(
+        parts_off.limits.investigate_rounds,
+        cc_core::Limits::default().investigate_rounds
+    );
+    let route_off = built(
+        Levers {
+            route: cc_core::RouteMode::Off,
+            ..Levers::default()
+        },
+        None,
+    );
+    assert_eq!(route_off.route, cc_core::RouteMode::Off);
 }
 
 /// S126: a question starts from the graph around the things it names in its own project too, each link
