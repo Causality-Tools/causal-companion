@@ -4426,12 +4426,21 @@ fn an_update_is_a_new_version_beside_the_original_unless_the_person_says_otherwi
     let before = std::fs::read(&original).expect("bytes");
     let theirs = cc_office::read_markup(&before).expect("markup").items;
     let target = cc_office::ParagraphTarget::Index(1);
+    let because = cc_office::Explanation {
+        why: "The plan moved the date.".into(),
+        sources: vec![cc_office::EvidenceRef {
+            doc: "plan.md".into(),
+            start: 40,
+            end: 90,
+            snippet_hash: "0".repeat(64),
+        }],
+    };
     let to = app
         .update_document(
             &original,
             &target,
             crate::DocumentChange::Text("The supplier delivers in May."),
-            "The plan moved the date.",
+            &because,
             crate::UpdateInto::NewVersion,
             None,
         )
@@ -4465,14 +4474,16 @@ fn an_update_is_a_new_version_beside_the_original_unless_the_person_says_otherwi
     );
     assert!(
         ours.iter().any(|i| i.kind == cc_office::MarkupKind::Comment
-            && i.text.contains("The plan moved the date."))
+            && i.text.contains("The plan moved the date.")
+            && i.text.contains("Sources: plan.md, characters 40 to 90")),
+        "the comment gives why and its sources: {ours:?}"
     );
     let again = app
         .update_document(
             &original,
             &target,
             crate::DocumentChange::Text("Again."),
-            "",
+            &"".into(),
             crate::UpdateInto::NewVersion,
             None,
         )
@@ -4484,7 +4495,7 @@ fn an_update_is_a_new_version_beside_the_original_unless_the_person_says_otherwi
             &original,
             &target,
             crate::DocumentChange::Text("Into it."),
-            "",
+            &"".into(),
             crate::UpdateInto::Original,
             None,
         )
@@ -4526,7 +4537,7 @@ fn a_formatting_change_is_tracked_under_the_agents_name_in_a_new_version() {
             &original,
             &target,
             crate::DocumentChange::Format(&unknown),
-            "",
+            &"".into(),
             crate::UpdateInto::NewVersion,
             None,
         )
@@ -4546,7 +4557,15 @@ fn a_formatting_change_is_tracked_under_the_agents_name_in_a_new_version() {
             &original,
             &target,
             crate::DocumentChange::Format(&asked),
-            "The brief sets this line as a heading.",
+            &cc_office::Explanation {
+                why: "The brief sets this line as a heading.".into(),
+                sources: vec![cc_office::EvidenceRef {
+                    doc: "brief.md".into(),
+                    start: 12,
+                    end: 48,
+                    snippet_hash: "0".repeat(64),
+                }],
+            },
             crate::UpdateInto::NewVersion,
             None,
         )
@@ -4591,14 +4610,18 @@ fn a_formatting_change_is_tracked_under_the_agents_name_in_a_new_version() {
             .all(|i| i.text.contains("Answer every requirement in order.")
                 && i.date.as_deref().is_some_and(|d| d.len() >= 20))
     );
-    assert!(ours.iter().any(|i| i.kind == cc_office::MarkupKind::Comment
-        && i.text.contains("The brief sets this line as a heading.")));
+    assert!(
+        ours.iter().any(|i| i.kind == cc_office::MarkupKind::Comment
+            && i.text.contains("The brief sets this line as a heading.")
+            && i.text.contains("Sources: brief.md, characters 12 to 48")),
+        "the comment gives why and its sources: {ours:?}"
+    );
     let into = app
         .update_document(
             &original,
             &target,
             crate::DocumentChange::Format(&asked),
-            "",
+            &"".into(),
             crate::UpdateInto::Original,
             None,
         )

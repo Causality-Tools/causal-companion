@@ -1045,4 +1045,15 @@ fn a_word_files_tracked_formatting_change_is_evidence() {
             == "- Formatting changed by Causal Companion, 2026-11-10: \"Answer every requirement in order.\""),
         "{text}"
     );
+
+    // A Word file mapped by the reader before this one is read again, though its bytes are unchanged.
+    store
+        .db()
+        .exec("UPDATE document SET reader = 4", &[])
+        .expect("older");
+    let again = map_folder(f.path(), &store, |_| {}).expect("again");
+    assert_eq!(
+        again.read_again,
+        [("formatted.docx".to_string(), "docx".to_string())]
+    );
 }

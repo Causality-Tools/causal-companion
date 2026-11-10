@@ -4944,7 +4944,8 @@ fn perform(
                 None => cc_app::DocumentChange::Format(&formatting),
             };
             // The builder's own command asks nothing, so the change is kept with no approval (S029).
-            let updated = app.update_document(file, &target, change, why, into, None)?;
+            let updated =
+                app.update_document(file, &target, change, &why.as_str().into(), into, None)?;
             say(Line::Revised {
                 paragraph: *paragraph,
                 formatted: text.is_none(),

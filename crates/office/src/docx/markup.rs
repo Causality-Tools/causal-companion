@@ -8,8 +8,9 @@
 //! as `[^1]: ...`, and its headers and footers once each at the end. Offsets count characters in it, as
 //! chunk offsets do. A deletion is an empty span where the deleted text was, carrying that text; a
 //! comment spans the text it is anchored on and carries its own words; a formatting change spans the
-//! text it changed, a run's (`w:rPrChange`) or a whole paragraph's (`w:pPrChange`), and carries it. A
-//! paragraph is read with the properties it has now, never those a tracked change says it had.
+//! text it changed, a run's (`w:rPrChange`) or a whole paragraph's (`w:pPrChange`), and carries it; one
+//! of no text, such as deleted text's or an empty paragraph's, is left out. A paragraph is read with
+//! the properties it has now, never those a tracked change says it had.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
@@ -500,6 +501,12 @@ fn lift_inner_tables(
     }
 }
 
+/// Whether an item is a formatting change whose text has no words: of deleted text, which no change
+/// but a deletion carries, of a run with none, or of an empty paragraph.
+fn formats_nothing(item: &MarkupItem) -> bool {
+    item.kind == MarkupKind::Formatting && item.text.trim().is_empty()
+}
+
 fn walk(
     document: &str,
     comments: &Comments,
@@ -774,8 +781,10 @@ fn walk(
                             continue;
                         };
                         // A paragraph with no words keeps no marks, unless a change or comment
-                        // already points into it.
-                        if words_at == Some(text.chars) && items.len() == items_then {
+                        // already points into it. A formatting change of no text is no such thing.
+                        if words_at == Some(text.chars)
+                            && items[items_then..].iter().all(formats_nothing)
+                        {
                             text.truncate(start);
                         }
                         if text.chars > start {
@@ -864,6 +873,9 @@ fn walk(
     }
     let body = text.s.trim_end().to_string();
     let len = body.chars().count() as u64;
+    // A formatting change of no text (a run of deleted text, or one holding only a field mark or a
+    // drawing; an empty paragraph) is nothing to cite, and is left out.
+    items.retain(|i| !formats_nothing(i));
     for i in &mut items {
         i.start = i.start.min(len);
         i.end = i.end.min(len);

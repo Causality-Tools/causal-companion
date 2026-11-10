@@ -362,7 +362,7 @@ fn a_tracked_change_is_kept_in_the_project_that_holds_the_file() {
             &original,
             &target,
             crate::DocumentChange::Text("The supplier delivers in May."),
-            "The plan moved the date.",
+            &"The plan moved the date.".into(),
             crate::UpdateInto::NewVersion,
             None,
         )
@@ -401,7 +401,7 @@ fn a_tracked_change_is_kept_in_the_project_that_holds_the_file() {
             &original,
             &target,
             crate::DocumentChange::Text("The supplier delivers in June."),
-            "The plan moved it again.",
+            &"The plan moved it again.".into(),
             crate::UpdateInto::NewVersion,
             Some(shown),
         )
@@ -419,7 +419,7 @@ fn a_tracked_change_is_kept_in_the_project_that_holds_the_file() {
             &original,
             &target,
             crate::DocumentChange::Text("Into it."),
-            "",
+            &"".into(),
             crate::UpdateInto::Original,
             Some(shown),
         )
@@ -440,7 +440,7 @@ fn a_tracked_change_is_kept_in_the_project_that_holds_the_file() {
                 bold: Some(true),
                 ..cc_office::Formatting::default()
             }),
-            "The brief asks for it in bold.",
+            &"The brief asks for it in bold.".into(),
             crate::UpdateInto::NewVersion,
             None,
         )
@@ -463,7 +463,7 @@ fn a_tracked_change_is_kept_in_the_project_that_holds_the_file() {
             &elsewhere,
             &target,
             crate::DocumentChange::Text("Out."),
-            "",
+            &"".into(),
             crate::UpdateInto::NewVersion,
             None,
         )

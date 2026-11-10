@@ -35,6 +35,16 @@ pub struct Explanation {
     pub sources: Vec<EvidenceRef>,
 }
 
+impl From<&str> for Explanation {
+    /// Why alone, with no sources.
+    fn from(why: &str) -> Self {
+        Self {
+            why: why.into(),
+            sources: Vec::new(),
+        }
+    }
+}
+
 /// Who made a change, and when (ISO 8601, for example `2026-11-04T23:50:00Z`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Revision {

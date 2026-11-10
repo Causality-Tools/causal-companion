@@ -30,8 +30,9 @@ pub struct ParseOut {
 pub fn reader_version(kind: &str) -> i64 {
     match kind {
         // Word with its tracked changes and comments as evidence (S085), a table inside a cell read as a table
-        // (S152), and its structure (S146).
-        "docx" => 4,
+        // (S152), its structure (S146), and its tracked formatting changes as evidence, each paragraph in the
+        // style it has now (S087).
+        "docx" => 5,
         // Excel with its cells cited (S144), PDF by oxidize-pdf (S143).
         "xlsx" | "xlsm" | "pdf" => 2,
         _ => 1,

@@ -601,3 +601,29 @@ fn a_paragraph_is_read_as_the_style_it_has_now_not_the_one_a_tracked_change_says
     assert_eq!(blocks[0].heading, None);
     assert_eq!(blocks[0].text, "Body now");
 }
+
+#[test]
+fn a_formatting_change_of_no_text_is_not_reported_and_keeps_no_mark() {
+    let by = r#"w:author="Them" w:date="2026-01-01T00:00:00Z""#;
+    let d = docx(&[
+        // Deleted text whose formatting was changed, before words that stay.
+        format!(
+            r#"<w:p><w:del w:id="1" {by}><w:r><w:rPr><w:b/><w:rPrChange w:id="2" {by}><w:rPr/></w:rPrChange></w:rPr><w:delText>Gone. </w:delText></w:r></w:del><w:r><w:t>Kept words</w:t></w:r></w:p>"#
+        ),
+        // A run holding only a field's mark.
+        format!(
+            r#"<w:p><w:r><w:rPr><w:i/><w:rPrChange w:id="3" {by}/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:t>More words</w:t></w:r></w:p>"#
+        ),
+        // An empty paragraph made a heading.
+        format!(
+            r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:pPrChange w:id="4" {by}><w:pPr/></w:pPrChange></w:pPr></w:p>"#
+        ),
+        r#"<w:p><w:r><w:t>Last words</w:t></w:r></w:p>"#.to_string(),
+    ]
+    .concat());
+    let m = read_markup(&d).expect("reads");
+    assert_eq!(m.text, "Kept words\nMore words\n\nLast words");
+    let items: Vec<(MarkupKind, &str)> =
+        m.items.iter().map(|i| (i.kind, i.text.as_str())).collect();
+    assert_eq!(items, [(MarkupKind::Deletion, "Gone. ")]);
+}

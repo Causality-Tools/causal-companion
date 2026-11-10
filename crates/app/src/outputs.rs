@@ -196,10 +196,10 @@ pub struct Updated {
 }
 
 impl App {
-    /// Changes one paragraph of a Word file as the agent's tracked change, now, with a comment giving why:
-    /// its text replaced as a tracked deletion and insertion, or its formatting changed as tracked
-    /// formatting changes. The other side's tracked changes and comments are kept, none accepted or
-    /// rejected. Written as `<name> (agent).docx` beside the original (a name not taken), or into the
+    /// Changes one paragraph of a Word file as the agent's tracked change, now, with a comment giving why
+    /// and the sources it stands on, as `because` has them (no comment with neither given): its text replaced as a tracked
+    /// deletion and insertion, or its formatting changed as tracked formatting changes. The other side's
+    /// tracked changes and comments are kept, none accepted or rejected. Written as `<name> (agent).docx` beside the original (a name not taken), or into the
     /// original with [`UpdateInto::Original`]. Gives where it was written, and the projects whose folders
     /// hold that file, each keeping the change in its work graph (S029). `approved` is what the person
     /// said yes to, in the words they were shown, kept as the change's approval (class b, or c into the
@@ -209,15 +209,17 @@ impl App {
         path: &std::path::Path,
         target: &cc_office::ParagraphTarget,
         change: DocumentChange<'_>,
-        why: &str,
+        because: &cc_office::Explanation,
         into: UpdateInto,
         approved: Option<&str>,
     ) -> Result<Updated> {
         let bytes = std::fs::read(path).map_err(|_| AppError::DocumentGone(path.to_path_buf()))?;
-        let explanation = (!why.trim().is_empty()).then(|| cc_office::Explanation {
-            why: why.trim().to_string(),
-            sources: Vec::new(),
-        });
+        let why = because.why.trim();
+        let explanation =
+            (!why.is_empty() || !because.sources.is_empty()).then(|| cc_office::Explanation {
+                why: why.to_string(),
+                sources: because.sources.clone(),
+            });
         let revision = cc_office::Revision::agent(crate::utc_now_iso());
         let (revised, held_by) = match change {
             DocumentChange::Text(text) => (
