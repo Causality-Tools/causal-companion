@@ -1293,8 +1293,9 @@ fn open_data(app: &tauri::AppHandle, shell: SharedPickers) -> (core::Core, DataR
 
 /// The app as the window runs it: a class (c) call is confirmed in the shell's own dialog, never by the
 /// window (S067), and each mapped file is read in the parser worker, this program started again in the
-/// sandbox (S042).
-fn for_the_window(app: cc_app::App, shell: SharedPickers) -> cc_app::App {
+/// sandbox (S042). Public for the test that maps through it with a program that is a worker
+/// (`tests/window_map_in_worker.rs`).
+pub fn for_the_window(app: cc_app::App, shell: Arc<dyn pickers::Pickers>) -> cc_app::App {
     app.with_confirm(Arc::new(pickers::ShellConfirm(shell)))
         .parsing_in_worker()
 }
@@ -1629,15 +1630,34 @@ pub fn run() {
 mod tests {
     use super::*;
 
-    /// The window's app hands each mapped file to the parser worker (S042), this program started again.
-    /// A test's program is no worker and no trampoline (started so, it runs the tests those words name,
-    /// none, and answers nothing), so here the worker fails its check: the files are read in the app
-    /// instead, and the map's last frame tells the window so, with why. An app that read in its own
-    /// process by choice would say nothing.
+    /// A parser that reads in this process and says its files were read outside the sandbox, as the
+    /// parser worker says when it or the sandbox fails its check.
+    struct Outside;
+
+    impl cc_ingest::Parser for Outside {
+        fn parse(
+            &self,
+            kind: &str,
+            path: &std::path::Path,
+            bytes: Vec<u8>,
+            caps: &cc_ingest::Caps,
+        ) -> Result<cc_ingest::ParseOut, cc_ingest::FileProblem> {
+            cc_ingest::InProcess.parse(kind, path, bytes, caps)
+        }
+
+        fn unconfined(&self) -> Option<String> {
+            Some("Files were read in the app itself, outside the sandbox: a test's parser.".into())
+        }
+    }
+
+    /// A map whose files were read outside the sandbox tells the window so, with why, in its last frame
+    /// (S042). The words are the parser's: the parser worker's own, where it or the sandbox fails its
+    /// check, are tested in `cc-ingest`, and that the window's app reads through that worker in
+    /// `tests/window_map_in_worker.rs`.
     #[tokio::test(flavor = "multi_thread")]
-    async fn the_windows_app_reads_in_the_parser_worker_and_says_when_it_could_not() {
+    async fn a_map_read_outside_the_sandbox_says_so_in_its_last_frame() {
         use std::sync::atomic::AtomicBool;
-        let t = cc_store::testing::TempDir::new("window-worker").expect("temp");
+        let t = cc_store::testing::TempDir::new("window-outside").expect("temp");
         let folder = t.path().join("folder");
         std::fs::create_dir_all(&folder).expect("folder");
         std::fs::write(folder.join("memo.md"), "# Memo\n\nThe parts arrived late.").expect("memo");
@@ -1649,7 +1669,7 @@ mod tests {
                 cc_app::IfMissing::Create,
                 core::HOLDER,
             )
-            .map(|a| for_the_window(a, Arc::new(pickers::testing::FakePickers::default())))
+            .map(|a| a.with_parser(Arc::new(Outside)))
             .map_err(commands::open_failure)
         });
         let p = commands::new_project(&core, "Demo".into(), folder.display().to_string())
@@ -1667,9 +1687,10 @@ mod tests {
             "{words}"
         );
         assert!(
-            notes.iter().any(|n| n.starts_with(
-                "Files were read in the app itself, outside the sandbox: its parser worker could not read its own check file ("
-            )),
+            notes
+                .iter()
+                .any(|n| n
+                    == "Files were read in the app itself, outside the sandbox: a test's parser."),
             "{notes:?}"
         );
     }

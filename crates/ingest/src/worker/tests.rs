@@ -571,11 +571,11 @@ fn a_parser_in_the_worker_is_refused_another_file_and_reads_nothing_of_it() {
     );
 }
 
-/// A file that changes between the map's read and the worker's is not stored with a hash that is not its
-/// text's: it is named, and the next map reads it again.
+/// The worker's client hands back no reading of other bytes than the map read: a file that changed between
+/// the map's read and the worker's is named instead. What a map then keeps of it is the next test's.
 #[cfg(unix)]
 #[test]
-fn a_file_that_changed_between_the_maps_read_and_the_workers_is_named_not_stored() {
+fn a_reading_of_other_bytes_than_the_map_read_is_named_not_handed_back() {
     let f = Fixture::new();
     let file = f.write("memo.md", "# Memo\n\nThe parts arrived late.");
     let worker = f.worker();
@@ -591,6 +591,97 @@ fn a_file_that_changed_between_the_maps_read_and_the_workers_is_named_not_stored
         .parse("md", &file, now, &Caps::default())
         .expect("read");
     assert_eq!(read.text, "# Memo\n\nThe parts arrived late.");
+}
+
+/// The parser worker, with the file saved again, as `now`, between the map's read of it and the worker's.
+struct SavedMeanwhile<'a> {
+    worker: &'a ParserWorker,
+    now: &'a str,
+}
+
+impl Parser for SavedMeanwhile<'_> {
+    fn parse(
+        &self,
+        kind: &str,
+        path: &Path,
+        bytes: Vec<u8>,
+        caps: &Caps,
+    ) -> Result<ParseOut, FileProblem> {
+        std::fs::write(path, self.now).expect("saved again");
+        self.worker.parse(kind, path, bytes, caps)
+    }
+}
+
+/// A file read on an earlier map, and saved again between a later map's read of it and the worker's: the
+/// map names it and stores nothing of that reading. As with any file a map could not read, its earlier
+/// reading goes too, so it is out of search until the next map, which reads it again as it was saved.
+#[cfg(unix)]
+#[test]
+fn a_map_of_a_file_saved_again_as_it_is_read_names_it_keeps_no_reading_and_the_next_map_reads_it() {
+    let f = Fixture::new();
+    let file = f.write("memo.md", "# Memo\n\nThe parts arrived late.");
+    let (_t, store) = temp_project("worker-saved").expect("project");
+    let worker = f.worker();
+    let roots = [Root {
+        path: f.at("folder"),
+        prefix: String::new(),
+    }];
+    let map = |parser: &dyn Parser| {
+        map_roots_with(&roots, &store, &Caps::default(), parser, |_| {}, &|| false).expect("mapped")
+    };
+    let id = crate::doc_id("memo.md");
+    let text = || {
+        crate::parsed(&store, &id)
+            .expect("read")
+            .map(|parsed| parsed.text)
+    };
+    let passages = || {
+        store
+            .db()
+            .rows(
+                "SELECT COUNT(*) FROM chunk WHERE doc_id = ?",
+                &[id.as_str().into()],
+            )
+            .expect("counted")[0]
+            .int(0)
+            .expect("a count")
+    };
+    assert_eq!(map(&worker).parsed, 1);
+    assert_eq!(text().as_deref(), Some("# Memo\n\nThe parts arrived late."));
+    assert!(passages() > 0, "searchable");
+
+    // The person saves it, and saves it again as the next map reads it.
+    std::fs::write(&file, "# Memo\n\nThe parts arrived on time.").expect("saved");
+    let report = map(&SavedMeanwhile {
+        worker: &worker,
+        now: "# Memo\n\nThe parts never arrived.",
+    });
+    assert_eq!(report.parsed, 0, "{report:?}");
+    let named: Vec<(&str, &FileProblem)> = report
+        .unreadable
+        .iter()
+        .map(|n| (n.path.as_str(), &n.problem))
+        .collect();
+    assert_eq!(
+        named,
+        [(
+            "memo.md",
+            &FileProblem::CouldNotOpen("it changed while it was being read".into())
+        )]
+    );
+    // Nothing of that reading is stored, and the earlier one went with it.
+    assert_eq!(text(), None);
+    assert_eq!(passages(), 0, "out of search until it is read again");
+
+    // The next map reads it again, as it was saved.
+    let report = map(&worker);
+    assert_eq!(report.parsed, 1, "{report:?}");
+    assert!(report.unreadable.is_empty(), "{report:?}");
+    assert_eq!(
+        text().as_deref(),
+        Some("# Memo\n\nThe parts never arrived.")
+    );
+    assert!(passages() > 0, "searchable again");
 }
 
 /// Where the sandbox fails its own check, the worker still reads, as a plain child, and every map says its

@@ -3,7 +3,8 @@
 //! the command the way `harness`'s `main` runs it (`cc_cli::run_for_person`), over a temporary data folder
 //! and a mock keychain. Its worker names one file rather than reading it, which tells a file read in a
 //! worker from one read in this process: no harness of the test library's, so that this program started
-//! again is the worker and nothing else.
+//! again is the worker and nothing else. What `cargo test` asks of a test program (a name to run, `--exact`,
+//! `--skip`, `--list`) it answers itself, so a run of other tests by name does not run this one.
 
 use cc_ingest::{Caps, FileProblem, InProcess, ParseOut, Parser};
 use std::ffi::OsString;
@@ -29,8 +30,67 @@ fn main() {
         let code = cc_ingest::serve_parse(&args[2..], &naming, &mut std::io::stdout().lock());
         std::process::exit(i32::from(code));
     }
-    a_persons_run_of_map_reads_each_file_in_a_worker_in_the_sandbox();
-    println!("test a_persons_run_of_map_reads_each_file_in_a_worker_in_the_sandbox ... ok");
+    match asked(TEST, &args) {
+        Asked::Listed => println!("{TEST}: test\n\n1 test, 0 benchmarks"),
+        Asked::PassedOver => println!("\nrunning 0 tests\n\n{TEST}: passed over, not asked for"),
+        Asked::Run => {
+            a_persons_run_of_map_reads_each_file_in_a_worker_in_the_sandbox();
+            println!("\nrunning 1 test\ntest {TEST} ... ok");
+        }
+    }
+}
+
+/// This program's one test, as `cargo test` names it.
+const TEST: &str = "a_persons_run_of_map_reads_each_file_in_a_worker_in_the_sandbox";
+
+/// What `cargo test` asked of this program.
+#[derive(Debug, PartialEq, Eq)]
+enum Asked {
+    Run,
+    Listed,
+    PassedOver,
+}
+
+/// Reads the program's arguments as the test library's harness reads them: `--list` lists, a name runs
+/// the tests that hold it (`--exact`: that are it), `--skip` leaves those out, `--ignored` runs only
+/// ignored ones, and an option's value is not a name.
+fn asked(test: &str, args: &[OsString]) -> Asked {
+    let args: Vec<String> = args
+        .iter()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let (mut names, mut skipped) = (Vec::new(), Vec::new());
+    let (mut exact, mut list, mut ignored_only, mut all_names) = (false, false, false, false);
+    let mut at = args.iter();
+    while let Some(a) = at.next() {
+        match a.as_str() {
+            name if all_names || !name.starts_with('-') => names.push(name),
+            "--" => all_names = true,
+            "--list" => list = true,
+            "--exact" => exact = true,
+            "--ignored" => ignored_only = true,
+            "--skip" => skipped.extend(at.next().map(String::as_str)),
+            "--test-threads" | "--logfile" | "--format" | "--color" | "--shuffle-seed" | "-Z" => {
+                at.next();
+            }
+            option => skipped.extend(option.strip_prefix("--skip=")),
+        }
+    }
+    let named = |name: &&str| {
+        if exact {
+            test == *name
+        } else {
+            test.contains(*name)
+        }
+    };
+    if ignored_only || skipped.iter().any(named) || !(names.is_empty() || names.iter().any(named)) {
+        Asked::PassedOver
+    } else if list {
+        Asked::Listed
+    } else {
+        Asked::Run
+    }
 }
 
 fn a_persons_run_of_map_reads_each_file_in_a_worker_in_the_sandbox() {

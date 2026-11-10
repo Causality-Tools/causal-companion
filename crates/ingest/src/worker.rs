@@ -12,8 +12,9 @@
 //! there, and whatever it had answered is dropped, as is a reading from a worker stopped at a cap or one
 //! whose own error output reports a refusal. A file read or a write the sandbox refused, which the worker
 //! does not report, is refused and not noticed: its reading is used. A reading of other bytes than the map
-//! hashed (the file changed between the map's read and the worker's) is not used either; the next map
-//! reads the file again.
+//! hashed (the file changed between the map's read and the worker's) is not used either: the map names the
+//! file as one it could not read, which removes any earlier reading of it too, and the next map reads it
+//! again.
 //!
 //! The first file a session reads is preceded by the worker's check, a file of its own read through it.
 //! Where the worker does not answer that, files are read in the app as they were before the worker, and

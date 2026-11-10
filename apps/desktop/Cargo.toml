@@ -19,6 +19,12 @@ path = "src/main.rs"
 name = "editor_spike"
 required-features = ["editor-spike"]
 
+# The window's app mapping a folder through the parser worker (S042): no harness of the test library's, so
+# that this program started again is the worker and nothing else.
+[[test]]
+name = "window_map_in_worker"
+harness = false
+
 [lints]
 workspace = true
 
