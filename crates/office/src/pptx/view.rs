@@ -2,8 +2,9 @@
 //! text, its pictures, its speaker notes and its sources. A slide's text and notes are read as they
 //! are for a source (S145); its pictures are the files its `p:pic` shapes embed, found through the
 //! slide's relationships; its sources are the claims the citation map anchors in its tagged shapes,
-//! each standing, edited or gone, with the spans it stands on. A deck the app did not write has no
-//! map, and so no sources beyond what its notes say.
+//! each standing or edited, with the spans it stands on; a claim whose shape is gone is on no slide,
+//! and is not listed. A deck the app did not write has no map, and so no sources beyond what its
+//! notes say.
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read};

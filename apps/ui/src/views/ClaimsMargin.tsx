@@ -138,11 +138,11 @@ export function ClaimsMargin({
       {c.text && !beside ? <span className="claim-text">{c.text}</span> : null}
     </>
   );
-  // A claim whose words the document holds is a button that scrolls to them; an edited or untracked one has
-  // nowhere to go.
+  // A claim whose words the document holds is a button that scrolls to them, once the editor is there to
+  // scroll; an edited or untracked one has nowhere to go.
   const card = (c: MarginClaim, i: number, beside: boolean) => (
     <>
-      {onScrollTo && c.text && c.state !== "gone" && !edited.has(i) ? (
+      {engine && onScrollTo && c.text && c.state !== "gone" && !edited.has(i) ? (
         <button type="button" className="claim-show" title="Show in the document" onClick={() => show(c)}>
           {words(c, i, beside)}
         </button>
