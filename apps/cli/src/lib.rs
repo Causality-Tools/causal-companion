@@ -4175,7 +4175,8 @@ fn perform(
                 cc_app::UpdateInto::NewVersion
             };
             let target = cc_office::ParagraphTarget::Index(*paragraph as usize - 1);
-            let updated = app.update_document(file, &target, text, why, into)?;
+            // The builder's own command asks nothing, so the change is kept with no approval (S029).
+            let updated = app.update_document(file, &target, text, why, into, None)?;
             say(Line::Revised {
                 paragraph: *paragraph,
                 to: updated.path.display().to_string(),

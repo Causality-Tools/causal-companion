@@ -55,7 +55,8 @@ pub const WORK_MIGRATIONS: Migrations = (
         CREATE INDEX work_edge_to_key ON work_edge (to_kind, to_key) WHERE to_key IS NOT NULL;"],
 );
 
-/// The most nodes a walk back from one change visits, so a long run's answer stays bounded.
+/// The most steps a walk back from one change follows (`LED_TO`), so a long run's answer stays bounded;
+/// its approvals and the steps' decisions are cited beside them.
 pub const WALK_CAP: usize = 200;
 
 /// A work-graph node's id, unique in its project's file. Shown as `w12`.
@@ -238,7 +239,7 @@ pub struct Changed {
     pub steps: Vec<WorkNode>,
     /// The decisions those steps came from (`DECIDED_BY`).
     pub decisions: Vec<WorkNode>,
-    /// The walk stopped at [`WALK_CAP`] nodes before it reached the run's first step.
+    /// The walk stopped at [`WALK_CAP`] steps before it reached the run's first.
     pub stopped_at_cap: bool,
 }
 
@@ -322,7 +323,8 @@ impl<'s> WorkGraph<'s> {
 
     /// Adds an edge from one of its nodes. `LED_TO`, `APPROVED_BY` and `DECIDED_BY` join two of its
     /// nodes (an approval and a decision at their far ends); `USED` points from a step into the causal
-    /// graph or the Codex, and `CHANGED` from an action to a file. Gives false when it was there already.
+    /// graph or the Codex, and `CHANGED` from an action to a file, each named by a key that says
+    /// something. Gives false when it was there already; any other row the tables refuse is an error.
     pub fn link(
         &self,
         from: WorkId,
@@ -361,14 +363,20 @@ impl<'s> WorkGraph<'s> {
                     to_kind.map_or(to.word(), WorkKind::key).into(),
                 ));
             }
+            // A far end outside the work graph is named by its key; a blank one names nothing.
+            if to.outside().is_some_and(|(_, key)| key.trim().is_empty()) {
+                return Err(GraphError::EmptyName);
+            }
             let (to_node, to_kind, to_key) = match (to, to.outside()) {
                 (WorkTarget::Work(id), _) => (Val::Int(id.0), Val::Null, Val::Null),
                 (_, Some((kind, key))) => (Val::Null, kind.into(), key.into()),
                 (_, None) => (Val::Null, Val::Null, Val::Null),
             };
+            // Only the same edge already there is skipped: `OR IGNORE` would also skip a row its
+            // CHECKs refuse, losing it without a word.
             let n = tx.exec(
-                "INSERT OR IGNORE INTO work_edge (from_node, type, to_node, to_kind, to_key, reason)
-                 VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO work_edge (from_node, type, to_node, to_kind, to_key, reason)
+                 VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
                 &[
                     from.0.into(),
                     link.key().into(),

@@ -4100,6 +4100,7 @@ fn an_update_is_a_new_version_beside_the_original_unless_the_person_says_otherwi
             "The supplier delivers in May.",
             "The plan moved the date.",
             crate::UpdateInto::NewVersion,
+            None,
         )
         .expect("updated")
         .path;
@@ -4140,6 +4141,7 @@ fn an_update_is_a_new_version_beside_the_original_unless_the_person_says_otherwi
             "Again.",
             "",
             crate::UpdateInto::NewVersion,
+            None,
         )
         .expect("again")
         .path;
@@ -4151,6 +4153,7 @@ fn an_update_is_a_new_version_beside_the_original_unless_the_person_says_otherwi
             "Into it.",
             "",
             crate::UpdateInto::Original,
+            None,
         )
         .expect("into")
         .path;

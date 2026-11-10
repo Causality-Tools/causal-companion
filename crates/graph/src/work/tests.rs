@@ -244,6 +244,45 @@ fn an_edge_that_does_not_fit_its_kind_is_refused() {
     ));
 }
 
+/// S029: a far end named by a blank key is refused in words, never dropped as if it were there already;
+/// and a row the tables' CHECKs refuse is an error, while only the same edge again is skipped.
+#[test]
+fn an_edge_to_a_blank_key_is_refused_never_dropped() {
+    let (_t, store) = project("work-blank");
+    let w = WorkGraph::new(&store).expect("work graph");
+    let r = why("x");
+    let step = w
+        .add("run", WorkKind::Step, "s", &r, &json!({}))
+        .expect("step");
+    let action = w
+        .add("run", WorkKind::Action, "a", &r, &json!({}))
+        .expect("action");
+    for (from, link, to) in [
+        (step, WorkLink::Used, WorkTarget::Evidence(String::new())),
+        (step, WorkLink::Used, WorkTarget::Page(" ".into())),
+        (step, WorkLink::Used, WorkTarget::Node("\t".into())),
+        (action, WorkLink::Changed, WorkTarget::File(String::new())),
+    ] {
+        let e = w.link(from, link, &to, &r).unwrap_err();
+        assert!(matches!(e, GraphError::EmptyName), "{to:?}: {e}");
+    }
+    assert!(w.edges_from(step).expect("edges").is_empty());
+    assert!(w.edges_from(action).expect("edges").is_empty());
+
+    // The tables refuse a blank key themselves, as an error rather than a row skipped.
+    let refused = store.db().exec(
+        "INSERT INTO work_edge (from_node, type, to_kind, to_key, reason)
+         VALUES (?, 'USED', 'evidence', ' ', 'x') ON CONFLICT DO NOTHING",
+        &[step.0.into()],
+    );
+    assert!(refused.is_err(), "{refused:?}");
+
+    let span = WorkTarget::Evidence("span:doc:0:4".into());
+    assert!(w.link(step, WorkLink::Used, &span, &r).expect("linked"));
+    assert!(!w.link(step, WorkLink::Used, &span, &r).expect("again"));
+    assert_eq!(w.edges_from(step).expect("edges").len(), 1);
+}
+
 /// S029: no table of the causal graph references the work graph, and the causal graph's code never
 /// names its tables: the work graph may point at the causal graph, never the reverse. Work rows change
 /// neither the causal graph's counts nor its fingerprint.

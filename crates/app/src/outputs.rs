@@ -72,6 +72,8 @@ impl App {
             .find(|p| !p.exists())
             .unwrap_or_else(|| outputs.join(format!("{stem}.docx")));
         std::fs::write(&path, &bytes).map_err(|e| couldnt(&path, &e))?;
+        // A document whose write cannot be kept in the work graph is not left behind: the file, new
+        // under a name not taken, is removed, so the person told it failed finds none (S029).
         crate::work_graph::wrote(
             &store,
             &answer.run,
@@ -87,7 +89,10 @@ impl App {
                 allowed,
             }),
         )
-        .map_err(|e| AppError::Work(e.entry()))?;
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&path);
+            AppError::Work(e.entry())
+        })?;
         // Its casebook page: each claim, and the sources it is anchored to.
         let mut body = format!(
             "# {}\n\nWritten by run {} to `outputs/{}`.\n\n## Claims\n\n",
@@ -159,11 +164,12 @@ fn couldnt(path: &std::path::Path, e: &std::io::Error) -> AppError {
 }
 
 /// Where an updated document goes (S087): a new version beside the original by default (class b); the
-/// original itself only on the person's yes in the native dialog (class c), which the caller has asked for.
+/// original itself (class c) only when the person asked for it, on their yes in the native dialog or by
+/// their own command (`harness revise --into-original`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateInto {
     NewVersion,
-    /// The person said yes to writing into the original.
+    /// Into the original itself, as the person asked.
     Original,
 }
 
@@ -182,7 +188,9 @@ impl App {
     /// comment giving why; the other side's tracked changes and comments are kept, none accepted or
     /// rejected. Written as `<name> (agent).docx` beside the original (a name not taken), or into the
     /// original with [`UpdateInto::Original`]. Gives where it was written, and the projects whose folders
-    /// hold that file, each keeping the change in its work graph (S029).
+    /// hold that file, each keeping the change in its work graph (S029). `approved` is what the person
+    /// said yes to, in the words they were shown, kept as the change's approval (class b, or c into the
+    /// original); with nothing asked it is `None`, and the change is kept with no approval at all.
     pub fn update_document(
         &self,
         path: &std::path::Path,
@@ -190,6 +198,7 @@ impl App {
         text: &str,
         why: &str,
         into: UpdateInto,
+        approved: Option<&str>,
     ) -> Result<Updated> {
         let bytes = std::fs::read(path).map_err(|_| AppError::DocumentGone(path.to_path_buf()))?;
         let explanation = (!why.trim().is_empty()).then(|| cc_office::Explanation {
@@ -234,32 +243,16 @@ impl App {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default()
         };
-        let (class, allowed) = match into {
-            UpdateInto::NewVersion => (
-                "b",
-                format!(
-                    "Replace {target} of {} as a tracked change, written beside it as {}",
-                    name(path),
-                    name(&to)
-                ),
-            ),
-            UpdateInto::Original => (
-                "c",
-                format!(
-                    "Replace {target} of {} as a tracked change, in the file itself",
-                    name(path)
-                ),
-            ),
+        let class = match into {
+            UpdateInto::NewVersion => "b",
+            UpdateInto::Original => "c",
         };
         let (kept_in, not_kept) = self.keep_change(
             &to,
             &format!("Replaced {target} of {} as a tracked change", name(path)),
             why,
             before,
-            crate::work_graph::Approved {
-                class,
-                allowed: &allowed,
-            },
+            approved.map(|allowed| crate::work_graph::Approved { class, allowed }),
         );
         Ok(Updated {
             path: to,
@@ -269,14 +262,15 @@ impl App {
     }
 
     /// Keeps a change the app wrote to `file` in the work graph of each project whose folders hold it, as
-    /// an action of its own; gives the projects that kept it and, with why, those that could not.
+    /// an action of its own, under the person's yes when one was asked; gives the projects that kept it
+    /// and, with why, those that could not.
     fn keep_change(
         &self,
         file: &std::path::Path,
         words: &str,
         why: &str,
         before: Option<String>,
-        approved: crate::work_graph::Approved<'_>,
+        approved: Option<crate::work_graph::Approved<'_>>,
     ) -> (Vec<String>, Vec<String>) {
         let full = PathBuf::from(crate::work_graph::file_key(file));
         let run = format!("revise-{}", crate::now_millis());
@@ -299,9 +293,9 @@ impl App {
                     why,
                     file,
                     before.clone(),
-                    Some(crate::work_graph::Approved {
-                        class: approved.class,
-                        allowed: approved.allowed,
+                    approved.as_ref().map(|a| crate::work_graph::Approved {
+                        class: a.class,
+                        allowed: a.allowed,
                     }),
                 )
                 .map_err(|e| AppError::Work(e.entry()))

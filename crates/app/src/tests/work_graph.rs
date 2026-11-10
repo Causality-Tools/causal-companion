@@ -336,8 +336,9 @@ async fn why_a_file_changed_is_answered_from_the_record() {
 }
 
 /// S029: a tracked change the app writes (S087) is kept in the work graph of the project whose folder
-/// holds the file, with its hashes before and after and the person's yes; into the original it is class
-/// (c). A file in no project's folder is kept in none.
+/// holds the file, with its hashes before and after. Made by the builder's own command, nothing was asked,
+/// so it is kept with no approval; under the person's yes it is kept with exactly the words they were
+/// shown, class (b) beside the original, (c) into it. A file in no project's folder is kept in none.
 #[test]
 fn a_tracked_change_is_kept_in_the_project_that_holds_the_file() {
     let t = TempDir::new("app-work-revise").expect("temp");
@@ -357,6 +358,7 @@ fn a_tracked_change_is_kept_in_the_project_that_holds_the_file() {
             "The supplier delivers in May.",
             "The plan moved the date.",
             crate::UpdateInto::NewVersion,
+            None,
         )
         .expect("updated");
     assert_eq!(beside.kept_in, ["Demo"]);
@@ -368,10 +370,44 @@ fn a_tracked_change_is_kept_in_the_project_that_holds_the_file() {
         "Replaced paragraph 2 of contract.docx as a tracked change"
     );
     assert_eq!(c.reason.as_str(), "The plan moved the date.");
-    assert_eq!(c.approvals[0].props["class"], "b");
+    assert!(
+        c.approvals.is_empty(),
+        "nobody was asked: {:?}",
+        c.approvals
+    );
     assert_eq!(c.action.props["before"], serde_json::Value::Null);
+    {
+        let store = app.open_project(&entry.id).expect("store");
+        let graph = WorkGraph::new(&store).expect("work graph");
+        assert!(
+            graph
+                .of_run(&c.action.run)
+                .expect("nodes")
+                .iter()
+                .all(|n| n.kind != WorkKind::Approval),
+            "no approval is invented for a change nobody was asked about"
+        );
+    }
+
+    let shown = "Replace paragraph 2 of contract.docx as a tracked change, written beside it?";
+    let asked = app
+        .update_document(
+            &original,
+            &target,
+            "The supplier delivers in June.",
+            "The plan moved it again.",
+            crate::UpdateInto::NewVersion,
+            Some(shown),
+        )
+        .expect("updated");
+    let c = &app.why_changed(&entry, &asked.path).expect("why").changes[0];
+    assert_eq!(c.approvals.len(), 1);
+    assert_eq!(c.approvals[0].words, format!("The person allowed: {shown}"));
+    assert_eq!(c.approvals[0].props["allowed"], shown);
+    assert_eq!(c.approvals[0].props["class"], "b");
 
     let before = hash_of(&original);
+    let shown = "Replace paragraph 2 of contract.docx in the file itself?";
     let into = app
         .update_document(
             &original,
@@ -379,11 +415,13 @@ fn a_tracked_change_is_kept_in_the_project_that_holds_the_file() {
             "Into it.",
             "",
             crate::UpdateInto::Original,
+            Some(shown),
         )
         .expect("into");
     let c = &app.why_changed(&entry, &into.path).expect("why").changes[0];
     assert_eq!(c.reason.as_str(), cc_graph::NO_REASON);
     assert_eq!(c.approvals[0].props["class"], "c");
+    assert_eq!(c.approvals[0].props["allowed"], shown);
     assert_eq!(c.action.props["before"].as_str(), before.as_deref());
     assert_ne!(c.action.props["before"], c.action.props["after"]);
 
@@ -396,9 +434,213 @@ fn a_tracked_change_is_kept_in_the_project_that_holds_the_file() {
             "Out.",
             "",
             crate::UpdateInto::NewVersion,
+            None,
         )
         .expect("outside");
     assert!(outside.kept_in.is_empty());
+}
+
+/// S029: the app's own performer, not a stand-in, keeps an asking tool's work: its ask, answered by
+/// nobody, as an unattended approval; no action when the approval check refuses the call; and, run on the
+/// person's yes, an action led to by the step that asked for it, with the file it names hashed before
+/// and after, `APPROVED_BY` that yes, and no `CHANGED` when the file did not change. A tool that does not
+/// ask is no action.
+#[tokio::test(flavor = "current_thread")]
+async fn the_apps_own_performer_keeps_an_asking_tools_action_under_its_yes() {
+    let t = TempDir::new("app-work-performer").expect("temp");
+    let (app, entry, folder) = app_with_folder(&t);
+    let note = folder.join("notes.md");
+    std::fs::write(&note, "The opening moved to May.").expect("written");
+    // `read_document` is a read tool; here it stands in for a tool whose class asks, naming a file.
+    let performer = crate::work::AppPerformer {
+        drawn: Mutex::new(Vec::new()),
+        store: Mutex::new(app.open_project(&entry.id).expect("open")),
+        routes: Routes::default(),
+        project: entry.id.clone(),
+        run: "ask-1".into(),
+        system_one: None,
+        routed: Mutex::new(None),
+        approvals: app.approvals(),
+        asking: ["read_document".to_string()].into_iter().collect(),
+        embedding: app.embedding(),
+        levers: crate::Levers::default(),
+        readers: Default::default(),
+        lost: Default::default(),
+        work: Default::default(),
+    };
+    let book = HandleBook::new();
+    let call = ToolCall {
+        id: cc_core::EffectId(7),
+        name: "read_document".into(),
+        args: serde_json::json!({"path": "notes.md"}),
+    };
+    performer
+        .record(
+            &StepRecord::new(1, cc_core::Operation::Plan, None, "a plan first"),
+            &book,
+        )
+        .expect("kept");
+    let mut asking = StepRecord::new(
+        2,
+        cc_core::Operation::Act,
+        None,
+        "read the note before its date",
+    );
+    asking.call = Some(call.id);
+    performer.record(&asking, &book).expect("kept");
+    let request = AskRequest {
+        id: call.id,
+        tool: call.name.clone(),
+        args: call.args.clone(),
+        class: cc_approvals::ApprovalClass::B,
+        words: "Read notes.md".into(),
+        call: call.hash(),
+    };
+    assert_eq!(performer.ask(request.clone()).await, Asked::NoApprover);
+
+    let nodes = |kind: WorkKind| -> Vec<cc_graph::WorkNode> {
+        let store = performer.store.lock().expect("store");
+        WorkGraph::new(&store)
+            .and_then(|w| w.of_run("ask-1"))
+            .expect("nodes")
+            .into_iter()
+            .filter(|n| n.kind == kind)
+            .collect()
+    };
+    let unattended = nodes(WorkKind::Approval);
+    assert_eq!(unattended.len(), 1);
+    assert_eq!(unattended[0].props["answer"], "unattended");
+    assert_eq!(unattended[0].props["by"], serde_json::Value::Null);
+
+    // Refused by the approval check: the tool never runs, and no action is kept.
+    performer
+        .tool(call.clone(), &book, None)
+        .await
+        .expect_err("no approval");
+    assert!(nodes(WorkKind::Action).is_empty());
+
+    // The person's yes, kept as the app's performer keeps an answer, then the call run on it.
+    let yes = app.approve("ask-1", &call.hash());
+    {
+        let store = performer.store.lock().expect("store");
+        performer
+            .work
+            .asked(&store, "ask-1", &request, &Asked::Allowed(yes.clone()));
+    }
+    performer
+        .tool(call.clone(), &book, Some(&yes))
+        .await
+        .expect("runs on the person's yes");
+    let actions = nodes(WorkKind::Action);
+    assert_eq!(actions.len(), 1);
+    let action = &actions[0];
+    assert!(
+        action.words.starts_with("Ran read_document("),
+        "{}",
+        action.words
+    );
+    assert_eq!(action.reason.as_str(), "read the note before its date");
+    assert_eq!(
+        action.props["path"].as_str(),
+        Some(file_key(&note).as_str())
+    );
+    assert_eq!(action.props["before"].as_str(), hash_of(&note).as_deref());
+    assert_eq!(action.props["before"], action.props["after"]);
+    assert_eq!(action.props["ran"], true);
+    let allowed = nodes(WorkKind::Approval)
+        .into_iter()
+        .find(|n| n.props["answer"] == "allowed")
+        .expect("the yes");
+    {
+        let store = performer.store.lock().expect("store");
+        let w = WorkGraph::new(&store).expect("work graph");
+        let from = w.edges_from(action.id).expect("edges");
+        assert_eq!(
+            from.iter()
+                .map(|e| (e.link, e.to.clone()))
+                .collect::<Vec<_>>(),
+            [(WorkLink::ApprovedBy, WorkTarget::Work(allowed.id))],
+            "under the person's yes, and nothing changed"
+        );
+        let into = w.edges_into(action.id).expect("edges");
+        let asked_in = nodes_by_words(&w, "Acting (step 2)");
+        assert!(
+            into.iter()
+                .any(|e| e.link == WorkLink::LedTo && e.from == asked_in),
+            "led to by the step that asked for it: {into:?}"
+        );
+    }
+
+    // A tool that does not ask is no action.
+    let open = crate::work::AppPerformer {
+        asking: Default::default(),
+        ..performer
+    };
+    open.tool(call, &book, None)
+        .await
+        .expect("no approval needed");
+    {
+        let store = open.store.lock().expect("store");
+        let w = WorkGraph::new(&store).expect("work graph");
+        assert_eq!(
+            w.of_run("ask-1")
+                .expect("nodes")
+                .iter()
+                .filter(|n| n.kind == WorkKind::Action)
+                .count(),
+            1
+        );
+    }
+    assert!(
+        app.why_changed(&entry, &note)
+            .expect("why")
+            .changes
+            .is_empty(),
+        "a file the tool did not change has no change to explain"
+    );
+}
+
+/// The id of a run's node with these words.
+fn nodes_by_words(w: &WorkGraph<'_>, words: &str) -> cc_graph::WorkId {
+    w.of_run("ask-1")
+        .expect("nodes")
+        .into_iter()
+        .find(|n| n.words == words)
+        .unwrap_or_else(|| panic!("no node {words:?}"))
+        .id
+}
+
+/// S029: a Word document whose write cannot be kept in the work graph is not left in the outputs folder
+/// for the person told it failed.
+#[test]
+fn a_document_not_kept_in_the_work_graph_is_not_left_behind() {
+    let t = TempDir::new("app-work-orphan").expect("temp");
+    let (app, entry, folder) = app_with_folder(&t);
+    let store = app.open_project(&entry.id).expect("store");
+    crate::work::save_last_answer(&store, &two_claims()).expect("saved");
+    WorkGraph::new(&store).expect("work graph");
+    // The project's file refuses every work-graph node from here on.
+    store
+        .db()
+        .exec(
+            &format!(
+                "CREATE TRIGGER refuse BEFORE INSERT ON work_{} BEGIN SELECT RAISE(ABORT, 'refused'); END",
+                "node"
+            ),
+            &[],
+        )
+        .expect("trigger");
+    drop(store);
+    let e = app
+        .create_document(&entry, "ask-1", None, "harness 0.1.0", Some("Write it?"))
+        .unwrap_err();
+    assert!(matches!(e, AppError::Work(_)), "{e:?}");
+    let left: Vec<_> = std::fs::read_dir(folder.join("outputs"))
+        .expect("outputs")
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert!(left.is_empty(), "left behind: {left:?}");
 }
 
 /// S029: the work graph stays in its own project. A run in a project drawing on a Private one writes its

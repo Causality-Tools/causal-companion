@@ -6,8 +6,10 @@
 //! Every node and edge carries the reason the run gave (the plan's words, the tool call's stated purpose)
 //! or "no reason given": a reason is never invented. A tool whose class asks is an action; the file its
 //! arguments name (`path`, `file` or `document`) is hashed before and after it runs, and a change is a
-//! `CHANGED` edge. The documents the app writes itself (an answer written as Word, a tracked change) are
-//! actions too, through [`wrote`].
+//! `CHANGED` edge. Two kinds of document the app writes itself are actions too, through [`wrote`]: an
+//! answer written as Word into the outputs folder, and a tracked change; each under the person's yes
+//! only when they were asked. The files written by `harness draft`, `harness fill` and an eval are not
+//! recorded yet.
 
 use cc_approvals::{Approval, ApprovalClass};
 use cc_core::{
