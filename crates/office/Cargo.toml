@@ -1,6 +1,6 @@
 [package]
 name = "cc-office"
-description = "Word and PowerPoint: read, create, update, tracked changes and citation anchors."
+description = "Word and PowerPoint: read, create, update, tracked changes and citation anchors; charts as SVG."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

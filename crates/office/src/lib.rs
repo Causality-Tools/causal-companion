@@ -1,14 +1,16 @@
-//! Word and PowerPoint: read, create, update, tracked changes and citation anchors.
+//! Word and PowerPoint: read, create, update, tracked changes and citation anchors; charts as SVG.
 //!
 //! These are the types the writer and the anchor reader work over. A [`DocumentDraft`] is what the
 //! agent writes: sections of paragraphs, each paragraph a run of [`Span`]s, plain text or a claim with
 //! the [`Anchor`] that ties it to its evidence. In Word each claim is wrapped in a hidden bookmark, and a
 //! custom XML part maps each anchor to its evidence spans, with the run and the harness's hash. When
 //! the file comes back, each anchor is found [`AnchorState::Standing`], [`AnchorState::Edited`] or
-//! [`AnchorState::Gone`]. [`DocumentDraft::from_answer`] builds a draft from a checked answer.
+//! [`AnchorState::Gone`]. [`DocumentDraft::from_answer`] builds a draft from a checked answer. A
+//! [`ChartSpec`] is a chart the agent writes, drawn as SVG by [`render_chart_svg`], each number under
+//! its anchor.
 //!
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Experience/Outputs.md
-//! ("Citation anchors"), ADR 0058.
+//! ("Citation anchors", "PDF and charts"), ADR 0058.
 
 use std::collections::BTreeSet;
 
@@ -16,11 +18,15 @@ use cc_catalogue::{Catalogued, Entry};
 use serde::{Deserialize, Serialize};
 
 mod answer;
+mod chart;
 mod deck;
 mod docx;
 mod pptx;
 
 pub use answer::{ClaimInput, SectionInput};
+pub use chart::{
+    CHART_WIDTH, ChartDrawn, ChartKind, ChartPoint, ChartSeries, ChartSpec, render_chart_svg,
+};
 pub use deck::{DeckDraft, SlideDraft};
 pub use docx::{
     AnchoredClaim, AnchorsMapped, Block, Explanation, Filled, Formatted, Formatting, InsertPlan,
@@ -222,6 +228,10 @@ pub enum OfficeError {
     DeckNotWritten { part: String },
     #[error("anchor {id} would be in the deck twice")]
     AnchorTaken { id: String },
+    #[error("the chart's number for {point} in {series} has no anchor")]
+    ChartNumberUnanchored { series: String, point: String },
+    #[error("the chart cannot be drawn: {reason}")]
+    BadChart { reason: String },
 }
 
 impl Catalogued for OfficeError {
@@ -359,6 +369,18 @@ impl Catalogued for OfficeError {
                 ),
                 "Ask again: the agent will write the change afresh.",
             ),
+            OfficeError::ChartNumberUnanchored { series, point } => Entry::new(
+                "office/chart-number-unanchored",
+                format!(
+                    "The chart was not drawn: its number for \"{point}\" in \"{series}\" has no source, and every number in a chart is shown with one."
+                ),
+                "Ask again: the agent will draw the chart afresh, each number from its source.",
+            ),
+            OfficeError::BadChart { reason } => Entry::new(
+                "office/bad-chart",
+                format!("The chart was not drawn: {reason}."),
+                "Ask again: the agent will draw the chart afresh.",
+            ),
         }
     }
 }
@@ -479,6 +501,32 @@ mod tests {
             t.words(),
             "The change was not made: it would put the citation \"c1\" in the deck twice, and the two \
              claims could not be told apart. Ask again: the agent will write the change afresh."
+        );
+    }
+
+    #[test]
+    fn a_refused_chart_reads_in_plain_words() {
+        let t = OfficeError::ChartNumberUnanchored {
+            series: "Units".into(),
+            point: "North".into(),
+        }
+        .entry();
+        assert_eq!(t.problem, "office/chart-number-unanchored");
+        assert_eq!(
+            t.words(),
+            "The chart was not drawn: its number for \"North\" in \"Units\" has no source, and every \
+             number in a chart is shown with one. Ask again: the agent will draw the chart afresh, each \
+             number from its source."
+        );
+        let t = OfficeError::BadChart {
+            reason: "a pie shows one series".into(),
+        }
+        .entry();
+        assert_eq!(t.problem, "office/bad-chart");
+        assert_eq!(
+            t.words(),
+            "The chart was not drawn: a pie shows one series. Ask again: the agent will draw the chart \
+             afresh."
         );
     }
 
