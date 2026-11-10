@@ -7,7 +7,7 @@ import { commands, type ClaimStateView, type Failure } from "../bindings";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 import { claimWords } from "./claimWords";
-import { OWN_TRACKED, THEIR_TEXT_EVENT, TheirText } from "./TheirText";
+import { OWN_AUTHOR, OWN_TRACKED, THEIR_TEXT_EVENT, TheirText } from "./TheirText";
 import { REVIEW_MODULES, ReviewMargin, Reviewing, Unresolved, useReviewing, type ReviewEngine } from "./Review";
 
 export { claimWords } from "./claimWords";
@@ -27,10 +27,10 @@ export type WordEditorProps = { project: string; doc: string; title: string; onC
 /**
  * A Word document in eigenpal's open-core editor, beside the claims the app anchored in it (S090, ADR 0079).
  * Saving hands the bytes to the core, which writes a new version beside the original and reads its claims
- * again. Another party's tracked changes are reviewed in the margin, a card each with Accept and Reject (S178);
- * while one is pending the person's edits are tracked as theirs. An edit that would still change their tracked
- * text is refused by the editor and this view says why, with Word one click away; the core's refusal of a save
- * that changed it stays behind that.
+ * again. Tracked changes by anyone but the person, another party's or the app's own, are reviewed in the margin,
+ * a card each with Accept and Reject (S178); while one that can be decided here is pending the person's edits
+ * are tracked as theirs. An edit that would still change their tracked text is refused by the editor and this
+ * view says why, with Word one click away; the core's refusal of a save that wrote into it stays behind that.
  */
 export default function WordEditor({ project, doc, title, onClose }: WordEditorProps) {
   const ref = useRef<DocxEditorRef>(null);
@@ -100,7 +100,7 @@ export default function WordEditor({ project, doc, title, onClose }: WordEditorP
       </header>
       {failure ? <FailureNotice failure={failure} /> : null}
       {saved ? <p className="saved">{`Saved as ${saved}`}</p> : null}
-      <Reviewing theirs={review.theirs} />
+      <Reviewing pending={review.pending} />
       {theirs ? <TheirText onOpenInWord={() => void openInWord()} /> : null}
       {review.unresolved ? <Unresolved words={review.unresolved} onOpenInWord={() => void openInWord()} /> : null}
       <div className="word-body">
@@ -114,7 +114,7 @@ export default function WordEditor({ project, doc, title, onClose }: WordEditorP
               mode={review.mode}
               modules={REVIEW_MODULES}
               fonts={fonts}
-              author="You"
+              author={OWN_AUTHOR}
               contentLockPolicy={OWN_TRACKED}
               onReady={(ed) => {
                 setEngine(ed as unknown as ReviewEngine);
@@ -133,7 +133,7 @@ export default function WordEditor({ project, doc, title, onClose }: WordEditorP
         </div>
         <ReviewMargin
           engine={bytes === null ? null : engine}
-          onTheirs={review.setTheirs}
+          onPending={review.setPending}
           onUnresolved={review.setUnresolved}
           onOpenInWord={() => void openInWord()}
         />

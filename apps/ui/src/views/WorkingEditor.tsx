@@ -7,7 +7,7 @@ import { commands, events, type AnswerInsertView, type CitationView, type ClaimS
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 import { ClaimsMargin, type Highlighter, type MarginClaim } from "./ClaimsMargin";
-import { OWN_TRACKED, THEIR_TEXT_EVENT, TheirText } from "./TheirText";
+import { OWN_AUTHOR, OWN_TRACKED, THEIR_TEXT_EVENT, TheirText } from "./TheirText";
 import { REVIEW_MODULES, ReviewMargin, Reviewing, Unresolved, useReviewing, type ReviewEngine } from "./Review";
 import { bookmarkNames, insertAnswer, sectionAt, type InsertEngine, type InsertOutcome } from "./insertAnswer";
 
@@ -81,10 +81,11 @@ type Props = {
  * noticed: with nothing unsaved it is read again and said; with unsaved edits the person chooses whose to keep,
  * the other kept as a copy. Closing the window or quitting with unsaved edits is asked about by the core, which
  * tells this view to save. Its name, its state and its outline go up to the toolbar and the project pane.
- * Another party's tracked changes are reviewed in the margin, a card each with Accept and Reject (S178); while
- * one is pending the person's edits are tracked as theirs, so an edit inside their change is the person's own
- * change beside it. An edit that would still change their tracked text is refused by the editor, and this view
- * says why, with Open in Word (S090); the core's refusal of such a save stays behind it.
+ * Tracked changes by anyone but the person, another party's or the app's own, are reviewed in the margin, a card
+ * each with Accept and Reject (S178); while one that can be decided here is pending the person's edits, and an
+ * answer put in, are tracked as theirs, so an edit inside their change is the person's own change beside it. An
+ * edit that would still change their tracked text is refused by the editor, and this view says why, with Open
+ * in Word (S090); the core's refusal of a save that wrote into it stays behind it.
  */
 const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEditor({ project, dark = false, onState, onCannotOpen, onOpenCitation }, handle) {
   const ref = useRef<DocxEditorRef>(null);
@@ -323,7 +324,7 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
       ) : null}
       {failure ? <FailureNotice failure={failure} /> : null}
       {note ? <p className="saved">{note}</p> : null}
-      {doc ? <Reviewing theirs={review.theirs} /> : null}
+      {doc ? <Reviewing pending={review.pending} /> : null}
       {theirs && doc ? <TheirText onOpenInWord={openInWord} /> : null}
       {review.unresolved && doc ? <Unresolved words={review.unresolved} onOpenInWord={openInWord} /> : null}
       <div className="word-body">
@@ -343,7 +344,7 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
               mode={review.mode}
               modules={REVIEW_MODULES}
               fonts={fonts}
-              author="You"
+              author={OWN_AUTHOR}
               contentLockPolicy={OWN_TRACKED}
               title={doc.name}
               menu={false}
@@ -382,7 +383,7 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
         </div>
         <ReviewMargin
           engine={doc ? (ready as unknown as ReviewEngine | null) : null}
-          onTheirs={review.setTheirs}
+          onPending={review.setPending}
           onUnresolved={review.setUnresolved}
           onOpenInWord={openInWord}
         />

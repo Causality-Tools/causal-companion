@@ -21,7 +21,7 @@ const scrolled = vi.fn(() => true);
 type RailProps = {
   editor: unknown;
   own?: readonly string[];
-  onPending?: (p: { theirs: number; own: number; comments: number }) => void;
+  onPending?: (p: { theirs: number; undecidable: number; authors: readonly string[]; own: number; comments: number }) => void;
   onUnresolved?: (u: { key: string; action: string; words: string; reason: string }) => void;
   unresolvedAction?: React.ReactNode;
 };
@@ -250,17 +250,17 @@ describe("another party's tracked text is not editable (S090)", () => {
     render(<WorkingEditor project="p1" />);
     await waitFor(() => expect(fire.theirTrackedText).toBeTruthy());
     expect(given.contentLockPolicy).toEqual({ ownTrackedAuthors: ["You"] });
-    expect(screen.queryByRole("status", { name: "Another party's tracked change" })).toBeNull();
+    expect(screen.queryByRole("status", { name: "Another author's tracked change" })).toBeNull();
 
     act(() => fire.theirTrackedText!(undefined));
-    const said = screen.getByRole("status", { name: "Another party's tracked change" });
+    const said = screen.getByRole("status", { name: "Another author's tracked change" });
     expect(said.textContent).toContain("is not edited here");
     expect(screen.getAllByRole("status")[0]!.textContent).toBe("Saved");
     fireEvent.click(within(said).getByRole("button", { name: "Open in Word" }));
     await waitFor(() => expect(c.openWorkingInWord).toHaveBeenCalledWith("p1"));
 
     act(() => edit!());
-    expect(screen.queryByRole("status", { name: "Another party's tracked change" })).toBeNull();
+    expect(screen.queryByRole("status", { name: "Another author's tracked change" })).toBeNull();
   });
 
   it("says why when Word cannot be opened for it", async () => {
@@ -286,20 +286,61 @@ describe("another party's tracked changes are reviewed in the margin (S178)", ()
     expect(rail!.own).toEqual(["You"]);
     expect(screen.queryByRole("status", { name: "Under review" })).toBeNull();
 
-    // The rail found two changes by another party: the editor goes into suggesting mode, and the view says so.
-    act(() => rail!.onPending!({ theirs: 2, own: 0, comments: 1 }));
+    // The rail found two changes by another party: the editor goes into suggesting mode, and the view says so,
+    // naming whose they are.
+    act(() => rail!.onPending!({ theirs: 2, undecidable: 0, authors: ["Other Side"], own: 0, comments: 1 }));
+    expect(given.mode).toBe("suggesting");
+    expect(given.author).toBe("You");
+    expect(screen.getByRole("status", { name: "Under review" }).textContent).toBe(
+      "2 tracked changes by Other Side are in this document. Accept or reject each in the margin; until then your edits are tracked as yours.",
+    );
+    act(() => rail!.onPending!({ theirs: 1, undecidable: 0, authors: ["Other Side"], own: 1, comments: 1 }));
     expect(given.mode).toBe("suggesting");
     expect(screen.getByRole("status", { name: "Under review" }).textContent).toContain(
-      "2 tracked changes by another party are in this document",
+      "1 tracked change by Other Side is in this document. Accept or reject it in the margin",
     );
-    act(() => rail!.onPending!({ theirs: 1, own: 1, comments: 1 }));
-    expect(given.mode).toBe("suggesting");
-    expect(screen.getByRole("status", { name: "Under review" }).textContent).toContain("Another party's tracked change is");
 
     // The last of theirs decided: the person edits plainly again, their own pending changes or not.
-    act(() => rail!.onPending!({ theirs: 0, own: 1, comments: 1 }));
+    act(() => rail!.onPending!({ theirs: 0, undecidable: 0, authors: [], own: 1, comments: 1 }));
     expect(given.mode).toBe("edit");
     expect(screen.queryByRole("status", { name: "Under review" })).toBeNull();
+  });
+
+  it("names the app's own tracked changes as its own, not another party's, and reviews them the same way", async () => {
+    render(<WorkingEditor project="p1" />);
+    await waitFor(() => expect(rail?.editor).toBeTruthy());
+    act(() => rail!.onPending!({ theirs: 3, undecidable: 0, authors: ["Causal Companion", "Other Side"], own: 0, comments: 2 }));
+    expect(given.mode).toBe("suggesting");
+    const said = screen.getByRole("status", { name: "Under review" }).textContent ?? "";
+    expect(said).toContain("3 tracked changes by Causal Companion and Other Side are in this document.");
+    expect(said).not.toContain("another party");
+    // A change with no author, and more names than the notice holds.
+    act(() => rail!.onPending!({ theirs: 5, undecidable: 0, authors: ["A", "", "B", "C"], own: 0, comments: 0 }));
+    expect(screen.getByRole("status", { name: "Under review" }).textContent).toContain(
+      "5 tracked changes by A, an unnamed author, B and others are in this document.",
+    );
+  });
+
+  it("holds the person's edits tracked only while a change can be decided here: one that waits for Word does not", async () => {
+    render(<WorkingEditor project="p1" />);
+    await waitFor(() => expect(rail?.editor).toBeTruthy());
+    // Two of theirs, one with no author: the one that can be decided holds the tracking, and the view says the other waits.
+    act(() => rail!.onPending!({ theirs: 2, undecidable: 1, authors: ["", "Other Side"], own: 0, comments: 0 }));
+    expect(given.mode).toBe("suggesting");
+    expect(screen.getByRole("status", { name: "Under review" }).textContent).toContain(
+      "until then your edits are tracked as yours. 1 of them cannot be decided here: its card says why, with Open in Word.",
+    );
+    // Only the one that cannot be decided here is left: the person edits plainly, and is told so.
+    act(() => rail!.onPending!({ theirs: 1, undecidable: 1, authors: [""], own: 1, comments: 0 }));
+    expect(given.mode).toBe("edit");
+    expect(screen.getByRole("status", { name: "Under review" }).textContent).toBe(
+      "1 tracked change by an unnamed author cannot be accepted or rejected here: its card says why, with Open in Word. It is kept as it is, and your edits are not tracked.",
+    );
+    act(() => rail!.onPending!({ theirs: 2, undecidable: 2, authors: ["Other Side"], own: 0, comments: 0 }));
+    expect(given.mode).toBe("edit");
+    expect(screen.getByRole("status", { name: "Under review" }).textContent).toContain(
+      "2 tracked changes by Other Side cannot be accepted or rejected here: their cards say why, with Open in Word. They are kept as they are",
+    );
   });
 
   it("says a change the editor could not decide, with why and Open in Word, until the next edit", async () => {
@@ -312,7 +353,7 @@ describe("another party's tracked changes are reviewed in the margin (S178)", ()
       rail!.onUnresolved!({ key: "k1", action: "reject", words: "This change is locked: a content control holds it.", reason: "x" }),
     );
     const said = screen.getByRole("status", { name: "A change that could not be decided" });
-    expect(said.textContent).toContain("This change is locked: a content control holds it. Open the document in Word");
+    expect(said.textContent).toContain("This change is locked: a content control holds it. It can be decided in Word.");
     fireEvent.click(within(said).getByRole("button", { name: "Open in Word" }));
     await waitFor(() => expect(c.openWorkingInWord).toHaveBeenCalledTimes(1));
     // The way out the rail puts on a card it cannot decide is the same click.
@@ -328,7 +369,7 @@ describe("another party's tracked changes are reviewed in the margin (S178)", ()
   it("starts each document read from disk with nothing pending", async () => {
     render(<WorkingEditor project="p1" />);
     await waitFor(() => expect(rail?.editor).toBeTruthy());
-    act(() => rail!.onPending!({ theirs: 1, own: 0, comments: 0 }));
+    act(() => rail!.onPending!({ theirs: 1, undecidable: 0, authors: ["Other Side"], own: 0, comments: 0 }));
     expect(given.mode).toBe("suggesting");
     // The file changed outside the app with nothing unsaved: it is read again.
     c.workingDocumentStamp.mockResolvedValue({ status: "ok", data: "s2" });

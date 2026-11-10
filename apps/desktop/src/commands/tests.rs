@@ -3791,3 +3791,17 @@ fn a_decks_pictures_go_to_the_window_once_each_and_one_it_cannot_show_says_why()
     assert_eq!(claim.sources[0].doc, "");
     assert_eq!(claim.sources[0].title.as_deref(), Some("elsewhere.md"));
 }
+
+// ---- S178 the person's own name on a tracked change ----
+
+#[test]
+fn the_window_and_the_core_name_the_persons_own_tracked_changes_alike() {
+    // The window names the author to the editor and the core's save guard reads it: one name, or the guard
+    // would take the person's own tracked changes for another party's, or theirs for the person's.
+    let window = include_str!("../../../ui/src/views/TheirText.tsx");
+    let named = format!(
+        "export const OWN_AUTHOR = \"{}\";",
+        cc_app::working::OWN_AUTHOR
+    );
+    assert!(window.contains(&named), "the window names {named}");
+}

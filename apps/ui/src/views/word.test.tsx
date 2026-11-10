@@ -11,7 +11,7 @@ let edit: (() => void) | null = null;
 type RailProps = {
   editor: unknown;
   own?: readonly string[];
-  onPending?: (p: { theirs: number; own: number; comments: number }) => void;
+  onPending?: (p: { theirs: number; undecidable: number; authors: readonly string[]; own: number; comments: number }) => void;
   onUnresolved?: (u: { key: string; action: string; words: string; reason: string }) => void;
   unresolvedAction?: React.ReactNode;
 };
@@ -130,7 +130,7 @@ describe("the Word editor in the side panel (S090)", () => {
     expect(given.contentLockPolicy).toEqual({ ownTrackedAuthors: ["You"] });
     expect(screen.queryByRole("status")).toBeNull();
     act(() => fire.theirTrackedText!());
-    const said = screen.getByRole("status", { name: "Another party's tracked change" });
+    const said = screen.getByRole("status", { name: "Another author's tracked change" });
     expect(said.textContent).toContain("is not edited here");
     fireEvent.click(within(said).getByRole("button", { name: "Open in Word" }));
     await waitFor(() => expect(c.openInWord).toHaveBeenCalledWith("p1", "d1"));
@@ -145,15 +145,16 @@ describe("the Word editor in the side panel (S090)", () => {
     expect((given.modules as { id: string }[]).map((m) => m.id)).toEqual(["review"]);
     expect(given.mode).toBe("edit");
     expect(rail!.own).toEqual(["You"]);
-    act(() => rail!.onPending!({ theirs: 1, own: 0, comments: 0 }));
+    act(() => rail!.onPending!({ theirs: 1, undecidable: 0, authors: ["Other Side"], own: 0, comments: 0 }));
     expect(given.mode).toBe("suggesting");
+    expect(given.author).toBe("You");
     expect(screen.getByRole("status", { name: "Under review" }).textContent).toContain("your edits are tracked as yours");
     act(() => rail!.onUnresolved!({ key: "k", action: "accept", words: "That change is no longer in the document.", reason: "x" }));
     const said = screen.getByRole("status", { name: "A change that could not be decided" });
     expect(said.textContent).toContain("That change is no longer in the document.");
     fireEvent.click(within(said).getByRole("button", { name: "Open in Word" }));
     await waitFor(() => expect(c.openInWord).toHaveBeenCalledWith("p1", "d1"));
-    act(() => rail!.onPending!({ theirs: 0, own: 0, comments: 0 }));
+    act(() => rail!.onPending!({ theirs: 0, undecidable: 0, authors: [], own: 0, comments: 0 }));
     expect(given.mode).toBe("edit");
     act(() => edit!());
     expect(screen.queryByRole("status", { name: "A change that could not be decided" })).toBeNull();

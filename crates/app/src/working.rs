@@ -427,7 +427,10 @@ pub fn stamp_in(store: &ProjectStore) -> Result<String> {
     Ok(stamp_of(&bytes))
 }
 
-/// The person's own name on a tracked change, as the editor writes it: the window names it to the editor.
+/// The person's own name on a tracked change, as the editor writes it: the window names it to the editor
+/// (`OWN_AUTHOR` in its `TheirText.tsx`; a test in the desktop crate holds the two to one name). It is one
+/// name for everyone who uses the app, so a document whose tracked changes carry it reads as the person's
+/// own, whoever made them: neither the editor nor [`their_changes_edited`] can tell those apart.
 pub const OWN_AUTHOR: &str = "You";
 
 /// Whether a save holds, under another party's name, tracked text the file did not hold under their name:
@@ -440,8 +443,12 @@ pub const OWN_AUTHOR: &str = "You";
 /// leaves theirs in two (and pieces may be joined again). So each change by another party in the saved
 /// file must hold text the file held under their name, of that kind, in that order: one of their
 /// changes, a piece of one, or pieces joined. The person's own changes are theirs to make and change.
-/// Letters taken from the start or the end of their change read as a piece of it, so this does not
-/// catch them: the editor's own refusal does.
+///
+/// What this cannot tell from a decision, it lets pass: a change of theirs taken away whole reads as one
+/// the person rejected or accepted, and letters taken from the start or the end of one read as a piece of
+/// it decided. The editor's lock is what keeps those, where the edit or the decision is made: an edit
+/// inside their change is refused or written beside it, and a decision on a change of the person's own
+/// never takes a letter out of theirs.
 pub fn their_changes_edited(before: &[u8], after: &[u8]) -> Option<String> {
     use cc_office::MarkupKind::{Deletion, Insertion};
     let changes = |b: &[u8]| -> Vec<(cc_office::MarkupKind, Option<String>, String)> {
