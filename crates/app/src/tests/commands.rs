@@ -47,7 +47,7 @@ const THEIRS: &str = "The quay lights fail in fog.\nThe pilot asked for beacons.
 fn app_and_project(t: &TempDir) -> (App, cc_store::ProjectEntry, PathBuf) {
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -617,7 +617,7 @@ async fn ask_to_run(
     script_probe(&stub);
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
