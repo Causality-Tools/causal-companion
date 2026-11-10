@@ -350,6 +350,20 @@ button { font: inherit; color: inherit; }
 .primary { background: var(--accent) !important; color: #fff !important; border-color: var(--accent) !important; font-weight: 600; }
 .quiet { border: 0 !important; background: none !important; text-align: left; color: var(--muted); }
 .pane-failed { display: flex; flex-direction: column; gap: 8px; padding: 12px; }
+/* Another party's tracked changes and comments, a card each (S178) */
+.word-review { list-style: none; margin: 0; padding: 8px; width: 240px; flex: none; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; border-left: 1px solid var(--line); background: var(--panel); font-size: 12px; }
+.causal-review-card { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-left: 3px solid var(--accent); border-radius: 4px; background: var(--bg, var(--panel)); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08); }
+.causal-review-card[aria-current="true"] { outline: 2px solid var(--accent); }
+.causal-review-comment { border-left-color: var(--muted); }
+.causal-review-where { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.causal-review-author { font-weight: 600; }
+.causal-review-what { color: var(--muted); }
+.causal-review-text, .causal-review-reply, .causal-review-unresolved p { margin: 0; overflow-wrap: anywhere; }
+.causal-review-text del { color: #b42318; }
+.causal-review-text ins { color: #067647; }
+.causal-review-decide, .causal-review-unresolved { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.causal-review-unresolved { color: #b54708; }
+.reviewing { margin: 0 16px 6px; font-size: 13px; color: var(--muted); }
 .changed-outside, .their-text { margin: 8px 16px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 6px; padding: 8px 12px; background: var(--panel); }
 
 /* The start screen */

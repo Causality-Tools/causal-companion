@@ -127,7 +127,7 @@ impl Catalogued for CommandError {
                 format!(
                     "Not saved: an edit falls inside {author}'s tracked change, and the editor would write it as theirs."
                 ),
-                "Undo that edit here and make it in Word, which tracks it under your name.",
+                "Undo that edit here, then accept or reject their change in the margin first, or make the edit in Word.",
             ),
         }
     }
@@ -2861,13 +2861,15 @@ fn word_claims_in(store: Option<&ProjectStore>, bytes: &[u8]) -> Vec<cc_ipc::Cla
         .unwrap_or_default()
 }
 
-/// The other parties' tracked changes an edit made in the app changed, by the first one's author (S084).
+/// Whether a save holds, under another party's name, tracked text the file did not hold under their name:
+/// the first such author (S084). A change of theirs decided in the editor, or left in pieces by the
+/// person's own change beside it, passes (S178).
 pub fn their_changes_edited(before: &[u8], after: &[u8]) -> Option<String> {
     cc_app::working::their_changes_edited(before, after)
 }
 
-/// Saves the editor's bytes as a new version beside the original (S090), refusing one whose edit falls
-/// inside another party's tracked change; returns where it went and its claims read again.
+/// Saves the editor's bytes as a new version beside the original (S090), refusing one that wrote into
+/// another party's tracked change; returns where it went and its claims read again.
 pub async fn save_word_version(
     core: &Core,
     project: String,

@@ -17,6 +17,16 @@ const fire: Record<string, (e: unknown) => void> = {};
 let given: Record<string, unknown> = {};
 let holds: string[] = [];
 const scrolled = vi.fn(() => true);
+// What the review rail was given (S178): the editor, the person's own authors, and what it tells the view.
+type RailProps = {
+  editor: unknown;
+  own?: readonly string[];
+  onPending?: (p: { theirs: number; own: number; comments: number }) => void;
+  onUnresolved?: (u: { key: string; action: string; words: string; reason: string }) => void;
+  unresolvedAction?: React.ReactNode;
+};
+let rail: RailProps | null = null;
+vi.mock("@docx-editor.dev/core", () => ({ createCausalReviewModule: () => ({ id: "review", review: {} }) }));
 vi.mock("@docx-editor.dev/react", async () => {
   const { useEffect } = await import("react");
   return {
@@ -42,6 +52,11 @@ vi.mock("@docx-editor.dev/react", async () => {
     return <div data-testid="editor" />;
   }),
   useFonts: (f: unknown) => f,
+    // Our fork's review rail (S178): a stand-in that keeps what it was given.
+    ReviewRail: (props: RailProps) => {
+      rail = props;
+      return <div data-testid="review-rail" />;
+    },
   };
 });
 vi.mock("@docx-editor.dev/fonts", () => ({
@@ -259,6 +274,67 @@ describe("another party's tracked text is not editable (S090)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open in Word" }));
     expect(await screen.findByText(/Word is not installed\./)).toBeTruthy();
   });
+});
+
+describe("another party's tracked changes are reviewed in the margin (S178)", () => {
+  it("gives the editor our review module and the margin its cards; while a change of theirs is pending, edits are tracked as the person's own", async () => {
+    render(<WorkingEditor project="p1" />);
+    await screen.findByTestId("editor");
+    expect((given.modules as { id: string }[]).map((m) => m.id)).toEqual(["review"]);
+    expect(given.mode).toBe("edit");
+    await waitFor(() => expect(rail?.editor).toBeTruthy());
+    expect(rail!.own).toEqual(["You"]);
+    expect(screen.queryByRole("status", { name: "Under review" })).toBeNull();
+
+    // The rail found two changes by another party: the editor goes into suggesting mode, and the view says so.
+    act(() => rail!.onPending!({ theirs: 2, own: 0, comments: 1 }));
+    expect(given.mode).toBe("suggesting");
+    expect(screen.getByRole("status", { name: "Under review" }).textContent).toContain(
+      "2 tracked changes by another party are in this document",
+    );
+    act(() => rail!.onPending!({ theirs: 1, own: 1, comments: 1 }));
+    expect(given.mode).toBe("suggesting");
+    expect(screen.getByRole("status", { name: "Under review" }).textContent).toContain("Another party's tracked change is");
+
+    // The last of theirs decided: the person edits plainly again, their own pending changes or not.
+    act(() => rail!.onPending!({ theirs: 0, own: 1, comments: 1 }));
+    expect(given.mode).toBe("edit");
+    expect(screen.queryByRole("status", { name: "Under review" })).toBeNull();
+  });
+
+  it("says a change the editor could not decide, with why and Open in Word, until the next edit", async () => {
+    c.openWorkingInWord.mockResolvedValue({ status: "ok", data: null });
+    render(<WorkingEditor project="p1" />);
+    await waitFor(() => expect(rail?.editor).toBeTruthy());
+    expect(screen.queryByRole("status", { name: "A change that could not be decided" })).toBeNull();
+
+    act(() =>
+      rail!.onUnresolved!({ key: "k1", action: "reject", words: "This change is locked: a content control holds it.", reason: "x" }),
+    );
+    const said = screen.getByRole("status", { name: "A change that could not be decided" });
+    expect(said.textContent).toContain("This change is locked: a content control holds it. Open the document in Word");
+    fireEvent.click(within(said).getByRole("button", { name: "Open in Word" }));
+    await waitFor(() => expect(c.openWorkingInWord).toHaveBeenCalledTimes(1));
+    // The way out the rail puts on a card it cannot decide is the same click.
+    const card = render(<>{rail!.unresolvedAction}</>);
+    fireEvent.click(within(card.container).getByRole("button", { name: "Open in Word" }));
+    await waitFor(() => expect(c.openWorkingInWord).toHaveBeenCalledTimes(2));
+    expect(c.openWorkingInWord).toHaveBeenLastCalledWith("p1");
+
+    act(() => edit!());
+    expect(screen.queryByRole("status", { name: "A change that could not be decided" })).toBeNull();
+  });
+
+  it("starts each document read from disk with nothing pending", async () => {
+    render(<WorkingEditor project="p1" />);
+    await waitFor(() => expect(rail?.editor).toBeTruthy());
+    act(() => rail!.onPending!({ theirs: 1, own: 0, comments: 0 }));
+    expect(given.mode).toBe("suggesting");
+    // The file changed outside the app with nothing unsaved: it is read again.
+    c.workingDocumentStamp.mockResolvedValue({ status: "ok", data: "s2" });
+    c.openWorkingDocument.mockResolvedValue(opened("s2"));
+    await waitFor(() => expect(given.mode).toBe("edit"), { timeout: STAMP_EVERY_MS + 2000 });
+  }, STAMP_EVERY_MS + 5000);
 });
 
 describe("a claim in the margin scrolls the editor to it (S090)", () => {

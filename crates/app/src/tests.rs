@@ -3910,6 +3910,141 @@ fn each_citation_names_its_cell_or_page() {
     );
 }
 
+// ---- S178 another party's tracked changes reviewed in the editor ----
+
+/// A Word file whose body is `body`, as the editor saves one.
+fn word_file(body: &str) -> Vec<u8> {
+    use std::io::Write;
+    const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let parts = [
+        (
+            "[Content_Types].xml",
+            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.to_string(),
+        ),
+        (
+            "_rels/.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_string(),
+        ),
+        (
+            "word/document.xml",
+            format!(r#"<w:document xmlns:w="{W}"><w:body>{body}</w:body></w:document>"#),
+        ),
+    ];
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, text) in parts {
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .expect("starts");
+        out.write_all(text.as_bytes()).expect("writes");
+    }
+    out.finish().expect("finishes").into_inner()
+}
+
+/// A tracked change as the file holds it: `ins` or `del`, by `author`, holding `inner`.
+fn tracked(kind: &str, author: &str, inner: &str) -> String {
+    format!(
+        r#"<w:{kind} w:id="1" w:author="{author}" w:date="2026-10-01T09:00:00Z">{inner}</w:{kind}>"#
+    )
+}
+
+/// A run of text; deleted text when `deleted`.
+fn run(text: &str, deleted: bool) -> String {
+    let t = if deleted { "delText" } else { "t" };
+    format!(r#"<w:r><w:{t} xml:space="preserve">{text}</w:{t}></w:r>"#)
+}
+
+/// The returned document: `first` is its paragraph with their replacement of "thirty", `second` the one
+/// with their insertion.
+fn returned(first: &str, second: &str) -> Vec<u8> {
+    word_file(&format!(
+        "<w:p>{}{first}{}</w:p><w:p>{}{second}{}</w:p>",
+        run("The work is done within ", false),
+        run(" days.", false),
+        run("The reply is due ", false),
+        run("on request.", false),
+    ))
+}
+
+#[test]
+fn a_save_after_their_changes_were_decided_or_edited_beside_is_kept_and_one_that_wrote_into_them_is_refused()
+ {
+    use crate::working::{OWN_AUTHOR, their_changes_edited};
+    const THEM: &str = "Other Side (invented)";
+    let theirs = |kind: &str, text: &str| tracked(kind, THEM, &run(text, kind == "del"));
+    let mine = |kind: &str, text: &str| tracked(kind, OWN_AUTHOR, &run(text, kind == "del"));
+    let replaced = format!(
+        "{}{}",
+        theirs("del", "thirty"),
+        theirs("ins", "sixty working")
+    );
+    let inserted = theirs("ins", "only after acceptance and ");
+    let sent = returned(&replaced, &inserted);
+    assert_eq!(their_changes_edited(&sent, &sent), None, "as it was sent");
+
+    // Decided in the editor: their replacement accepted, their insertion rejected; then the other way round.
+    let decided = returned(&run("sixty working", false), "");
+    assert_eq!(their_changes_edited(&sent, &decided), None);
+    let other_way = returned(
+        &run("thirty", false),
+        &run("only after acceptance and ", false),
+    );
+    assert_eq!(their_changes_edited(&sent, &other_way), None);
+
+    // Edited in suggesting mode, as the editor saves it: the person's insertion between two pieces of their
+    // change, and the person's deletion of a word of theirs inside their change.
+    let beside = returned(
+        &replaced,
+        &format!(
+            "{}{}{}",
+            theirs("ins", "only aft"),
+            mine("ins", "first "),
+            tracked(
+                "ins",
+                THEM,
+                &format!(
+                    "{}{}{}",
+                    run("er ", false),
+                    mine("del", "acceptance"),
+                    run(" and ", false)
+                )
+            ),
+        ),
+    );
+    assert_eq!(their_changes_edited(&sent, &beside), None);
+    // The person changes their own tracked change afterwards, and decides it: theirs to do.
+    let mine_changed = returned(
+        &replaced,
+        &format!(
+            "{}{}{}",
+            theirs("ins", "only aft"),
+            mine("ins", "first of all "),
+            theirs("ins", "er acceptance and "),
+        ),
+    );
+    assert_eq!(their_changes_edited(&beside, &mine_changed), None);
+    assert_eq!(their_changes_edited(&mine_changed, &sent), None);
+
+    // Written into their change, under their name, as the editor does in editing mode: refused, by author.
+    let into = returned(
+        &replaced,
+        &theirs("ins", "only after final acceptance and "),
+    );
+    assert_eq!(their_changes_edited(&sent, &into).as_deref(), Some(THEM));
+    // Letters taken out of the middle of their change, and a new change under their name.
+    let out_of = returned(&replaced, &theirs("ins", "only acceptance and "));
+    assert_eq!(their_changes_edited(&sent, &out_of).as_deref(), Some(THEM));
+    let new_of_theirs = returned(
+        &format!("{replaced}{}", theirs("ins", " calendar")),
+        &inserted,
+    );
+    assert_eq!(
+        their_changes_edited(&sent, &new_of_theirs).as_deref(),
+        Some(THEM)
+    );
+    // An insertion of theirs turned into a deletion is not theirs as sent.
+    let turned = returned(&replaced, &theirs("del", "only after acceptance and "));
+    assert_eq!(their_changes_edited(&sent, &turned).as_deref(), Some(THEM));
+}
+
 // ---- S166 an answer put into the Working Document at the cursor ----
 
 /// The editor's bytes after the person put `text` in under the hidden bookmark `name`.

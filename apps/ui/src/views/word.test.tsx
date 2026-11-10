@@ -7,6 +7,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const fire: Record<string, () => void> = {};
 let given: Record<string, unknown> = {};
 let edit: (() => void) | null = null;
+// What the review rail was given (S178): the editor, the person's own authors, and what it tells the view.
+type RailProps = {
+  editor: unknown;
+  own?: readonly string[];
+  onPending?: (p: { theirs: number; own: number; comments: number }) => void;
+  onUnresolved?: (u: { key: string; action: string; words: string; reason: string }) => void;
+  unresolvedAction?: React.ReactNode;
+};
+let rail: RailProps | null = null;
+vi.mock("@docx-editor.dev/core", () => ({ createCausalReviewModule: () => ({ id: "review", review: {} }) }));
 vi.mock("@docx-editor.dev/react", async () => {
   const { useEffect } = await import("react");
   return {
@@ -28,6 +38,11 @@ vi.mock("@docx-editor.dev/react", async () => {
       return <div data-testid="editor" />;
     }),
     useFonts: (f: unknown) => f,
+    // Our fork's review rail (S178): a stand-in that keeps what it was given.
+    ReviewRail: (props: RailProps) => {
+      rail = props;
+      return <div data-testid="review-rail" />;
+    },
   };
 });
 vi.mock("@docx-editor.dev/fonts", () => ({ packagedFonts: () => () => Promise.resolve({}) }));
@@ -96,7 +111,7 @@ describe("the Word editor in the side panel (S090)", () => {
       error: {
         code: "desktop/edit-in-their-change",
         message: "Not saved: an edit falls inside Other Side's tracked change, and the editor would write it as theirs.",
-        nextStep: "Undo that edit here and make it in Word, which tracks it under your name.",
+        nextStep: "Undo that edit here, then accept or reject their change in the margin first, or make the edit in Word.",
       },
     });
     c.openInWord.mockResolvedValue({ status: "ok", data: null });
@@ -121,6 +136,27 @@ describe("the Word editor in the side panel (S090)", () => {
     await waitFor(() => expect(c.openInWord).toHaveBeenCalledWith("p1", "d1"));
     act(() => edit!());
     expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("reviews another party's tracked changes in the margin: our module, suggesting mode while one is pending, a refused decision said with Word one click away (S178)", async () => {
+    c.openInWord.mockResolvedValue({ status: "ok", data: null });
+    render(<WordEditor project="p1" doc="d1" title="answer.docx" onClose={() => {}} />);
+    await waitFor(() => expect(rail?.editor).toBeTruthy());
+    expect((given.modules as { id: string }[]).map((m) => m.id)).toEqual(["review"]);
+    expect(given.mode).toBe("edit");
+    expect(rail!.own).toEqual(["You"]);
+    act(() => rail!.onPending!({ theirs: 1, own: 0, comments: 0 }));
+    expect(given.mode).toBe("suggesting");
+    expect(screen.getByRole("status", { name: "Under review" }).textContent).toContain("your edits are tracked as yours");
+    act(() => rail!.onUnresolved!({ key: "k", action: "accept", words: "That change is no longer in the document.", reason: "x" }));
+    const said = screen.getByRole("status", { name: "A change that could not be decided" });
+    expect(said.textContent).toContain("That change is no longer in the document.");
+    fireEvent.click(within(said).getByRole("button", { name: "Open in Word" }));
+    await waitFor(() => expect(c.openInWord).toHaveBeenCalledWith("p1", "d1"));
+    act(() => rail!.onPending!({ theirs: 0, own: 0, comments: 0 }));
+    expect(given.mode).toBe("edit");
+    act(() => edit!());
+    expect(screen.queryByRole("status", { name: "A change that could not be decided" })).toBeNull();
   });
 
   it("changes a setting through the core, in Settings, which reloads the window", async () => {

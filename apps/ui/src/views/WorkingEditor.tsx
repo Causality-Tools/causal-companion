@@ -8,6 +8,7 @@ import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 import { ClaimsMargin, type Highlighter, type MarginClaim } from "./ClaimsMargin";
 import { OWN_TRACKED, THEIR_TEXT_EVENT, TheirText } from "./TheirText";
+import { REVIEW_MODULES, ReviewMargin, Reviewing, Unresolved, useReviewing, type ReviewEngine } from "./Review";
 import { bookmarkNames, insertAnswer, sectionAt, type InsertEngine, type InsertOutcome } from "./insertAnswer";
 
 /** Why a formatted paste came in as plain text, in the person's words (S180). */
@@ -80,8 +81,10 @@ type Props = {
  * noticed: with nothing unsaved it is read again and said; with unsaved edits the person chooses whose to keep,
  * the other kept as a copy. Closing the window or quitting with unsaved edits is asked about by the core, which
  * tells this view to save. Its name, its state and its outline go up to the toolbar and the project pane.
- * Another party's tracked text is not editable: the editor refuses the edit and this view says why, with Open
- * in Word (S090); the core's refusal of such a save stays behind it.
+ * Another party's tracked changes are reviewed in the margin, a card each with Accept and Reject (S178); while
+ * one is pending the person's edits are tracked as theirs, so an edit inside their change is the person's own
+ * change beside it. An edit that would still change their tracked text is refused by the editor, and this view
+ * says why, with Open in Word (S090); the core's refusal of such a save stays behind it.
  */
 const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEditor({ project, dark = false, onState, onCannotOpen, onOpenCitation }, handle) {
   const ref = useRef<DocxEditorRef>(null);
@@ -104,6 +107,9 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
   // until the next edit (S090).
   const [theirs, setTheirs] = useState(false);
   const stopTheirs = useRef<(() => void) | null>(null);
+  // Their tracked changes still to decide, and the last decision the editor refused (S178).
+  const review = useReviewing();
+  const resetReview = review.reset;
   // Claims put in since the file was opened or saved: shown in the margin until the core reads them back.
   const [inserted, setInserted] = useState<MarginClaim[]>([]);
   // Rises with each change, so the margin finds its claims again.
@@ -149,6 +155,7 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
           setDoc({ name: r.data.name, bytes: new Uint8Array(r.data.bytes), stamp: r.data.stamp, claims: r.data.claims });
           setInserted([]);
           setTheirs(false);
+          resetReview();
           placed.current = false;
           setLoads((n) => n + 1);
           setUnsaved(false);
@@ -156,7 +163,16 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
           setNote(said ?? null);
         })
         .catch((e: unknown) => setFailure(notAnswering("The Working Document could not be opened", e))),
-    [project, onCannotOpen],
+    [project, onCannotOpen, resetReview],
+  );
+
+  const openInWord = useCallback(
+    () =>
+      void commands
+        .openWorkingInWord(project)
+        .then((r) => (r.status === "error" ? setFailure(r.error) : undefined))
+        .catch((e: unknown) => setFailure(notAnswering("Word could not be opened", e))),
+    [project],
   );
 
   useEffect(() => {
@@ -307,16 +323,9 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
       ) : null}
       {failure ? <FailureNotice failure={failure} /> : null}
       {note ? <p className="saved">{note}</p> : null}
-      {theirs && doc ? (
-        <TheirText
-          onOpenInWord={() =>
-            void commands
-              .openWorkingInWord(project)
-              .then((r) => (r.status === "error" ? setFailure(r.error) : undefined))
-              .catch((e: unknown) => setFailure(notAnswering("Word could not be opened", e)))
-          }
-        />
-      ) : null}
+      {doc ? <Reviewing theirs={review.theirs} /> : null}
+      {theirs && doc ? <TheirText onOpenInWord={openInWord} /> : null}
+      {review.unresolved && doc ? <Unresolved words={review.unresolved} onOpenInWord={openInWord} /> : null}
       <div className="word-body">
         <div
           className="word-page"
@@ -331,7 +340,8 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
               key={loads}
               ref={ref}
               document={doc.bytes}
-              mode="edit"
+              mode={review.mode}
+              modules={REVIEW_MODULES}
               fonts={fonts}
               author="You"
               contentLockPolicy={OWN_TRACKED}
@@ -361,6 +371,7 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
               onChange={(c) => {
                 if (!c.source) setUnsaved(true);
                 if (!c.source) setTheirs(false);
+                if (!c.source) review.setUnresolved(null);
                 if (pasteToCome.current) pasteToCome.current = false;
                 else if (!c.source) setNotice(null);
                 readOutline();
@@ -369,6 +380,12 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
             />
           )}
         </div>
+        <ReviewMargin
+          engine={doc ? (ready as unknown as ReviewEngine | null) : null}
+          onTheirs={review.setTheirs}
+          onUnresolved={review.setUnresolved}
+          onOpenInWord={openInWord}
+        />
         <ClaimsMargin
           engine={ready}
           page={page}

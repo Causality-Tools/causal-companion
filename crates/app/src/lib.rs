@@ -412,7 +412,7 @@ impl Catalogued for AppError {
                 format!(
                     "An edit falls inside {author}'s tracked change, which the editor would write as theirs, so it was not saved."
                 ),
-                "Make that edit in Word (Open in Word), where their change can be accepted or rejected first.",
+                "Undo that edit, then accept or reject their change in the margin first, or make the edit in Word (Open in Word).",
             ),
             AppError::EditorSaveNotWord => Entry::new(
                 "app/editor-save-not-word",

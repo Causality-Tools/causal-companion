@@ -427,28 +427,66 @@ pub fn stamp_in(store: &ProjectStore) -> Result<String> {
     Ok(stamp_of(&bytes))
 }
 
-/// The other parties' tracked changes, by author, that an edit made in the app changed: the editor
-/// writes such an edit into their change, under their name (S084). The first author, when one was.
+/// The person's own name on a tracked change, as the editor writes it: the window names it to the editor.
+pub const OWN_AUTHOR: &str = "You";
+
+/// Whether a save holds, under another party's name, tracked text the file did not hold under their name:
+/// the first such author, when one does. The editor in editing mode writes an edit inside their tracked
+/// change into it, as theirs (S084), and our fork refuses that where the edit is made (S090); this stands
+/// behind it.
+///
+/// A change of theirs may be gone, since the person accepts or rejects it in the editor (S178), and may
+/// lie in pieces, since an edit inside it is written beside it as the person's own tracked change, which
+/// leaves theirs in two (and pieces may be joined again). So each change by another party in the saved
+/// file must hold text the file held under their name, of that kind, in that order: one of their
+/// changes, a piece of one, or pieces joined. The person's own changes are theirs to make and change.
+/// Letters taken from the start or the end of their change read as a piece of it, so this does not
+/// catch them: the editor's own refusal does.
 pub fn their_changes_edited(before: &[u8], after: &[u8]) -> Option<String> {
+    use cc_office::MarkupKind::{Deletion, Insertion};
     let changes = |b: &[u8]| -> Vec<(cc_office::MarkupKind, Option<String>, String)> {
-        cc_office::read_markup(b)
-            .map(|m| {
-                m.items
-                    .into_iter()
-                    .filter(|i| {
-                        matches!(
-                            i.kind,
-                            cc_office::MarkupKind::Insertion | cc_office::MarkupKind::Deletion
-                        )
-                    })
-                    .map(|i| (i.kind, i.author, i.text))
-                    .collect()
-            })
+        let items: Vec<cc_office::MarkupItem> = cc_office::read_markup(b)
+            .map(|m| m.items)
             .unwrap_or_default()
+            .into_iter()
+            .filter(|i| matches!(i.kind, Insertion | Deletion))
+            .collect();
+        items
+            .iter()
+            .filter(|i| i.author.as_deref() != Some(OWN_AUTHOR))
+            .map(|i| {
+                // What an insertion holds: its text as it reads, with the words a deletion inside it
+                // strikes put back where they were (the person's strike of a word of theirs lies in
+                // their insertion until it is decided). The last first, so each offset stands.
+                let mut held: Vec<char> = i.text.chars().collect();
+                let inside = |d: &&cc_office::MarkupItem| {
+                    i.kind == Insertion
+                        && d.kind == Deletion
+                        && i.start < d.start
+                        && d.start < i.end
+                };
+                for d in items.iter().filter(inside).rev() {
+                    let at = usize::try_from(d.start - i.start).unwrap_or(usize::MAX);
+                    if at <= held.len() {
+                        held.splice(at..at, d.text.chars());
+                    }
+                }
+                (i.kind, i.author.clone(), held.into_iter().collect())
+            })
+            .collect()
     };
     let (was, now) = (changes(before), changes(after));
-    was.iter()
-        .find(|c| !now.contains(c))
+    now.iter()
+        .find(|(kind, author, text)| {
+            // Everything the file held of that kind under that name, in order: pieces that lay side by
+            // side may have been joined again.
+            let held: String = was
+                .iter()
+                .filter(|(k, a, _)| k == kind && a == author)
+                .map(|(_, _, t)| t.as_str())
+                .collect();
+            !held.contains(text.as_str())
+        })
         .map(|(_, author, _)| author.clone().unwrap_or_else(|| "another party".into()))
 }
 
