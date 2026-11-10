@@ -105,11 +105,15 @@ impl Recorder {
         let mut st = self.lock();
         let reason = Reason::or_none(&step.reason);
         let role = step.role.map(|r| key_of(&r));
-        let props = json!({
+        let mut props = json!({
             "step": step.step,
             "operation": key_of(&step.operation),
             "role": role,
         });
+        // The run's first step carries the hash of the harness tree it ran on (S030).
+        if let Some(h) = &step.harness {
+            props["harness"] = json!(h);
+        }
         let words = format!("{} (step {})", step.operation.words(), step.step);
         let id = w.add(run, WorkKind::Step, &words, &reason, &props)?;
         if let Some(after) = step.after.and_then(|a| st.steps.get(&a).copied()) {

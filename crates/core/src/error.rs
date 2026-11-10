@@ -13,6 +13,9 @@ pub enum CoreError {
     /// A logged run asked different effects when replayed.
     #[error("the replay differs from the log at turn {turn}")]
     ReplayMismatch { turn: usize },
+    /// The run's harness tree was refused whole (S030).
+    #[error("the harness was refused: {words}")]
+    HarnessRefused { words: String },
 }
 
 impl Catalogued for CoreError {
@@ -34,6 +37,11 @@ impl Catalogued for CoreError {
                 "core/replay-mismatch",
                 format!("Replaying this run asked for different steps at turn {turn}."),
                 "Something in the harness changed since the run was logged. Compare the two before trusting either.",
+            ),
+            CoreError::HarnessRefused { words } => Entry::new(
+                "core/harness-refused",
+                format!("The run did not start, because its harness was refused. {words}"),
+                "Ask again on the harness this version ships; if it keeps happening, report it.",
             ),
         }
     }

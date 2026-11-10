@@ -1,12 +1,16 @@
 //! Modules (S139): domain packs as data, under the workspace's `modules/` folder, carried in the binary.
 //! A module brings namespaced kinds of thing and link (`module.TYPE`), what each of its links may join,
 //! and guidance for extraction. A project switches modules on; its ontology is the base and theirs.
+//! A module may declare its harness base, H0 (S030): each path of the harness tree and the file in its
+//! folder that holds its text; a run's harness is the pinned core and the base of the modules switched on.
 
 use crate::{AppError, Result};
 use cc_catalogue::Entry;
+use cc_core::{Assembled, Layer, Tree};
 use cc_graph::Ontology;
 use cc_store::ProjectStore;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 include!(concat!(env!("OUT_DIR"), "/modules.rs"));
 
@@ -21,6 +25,16 @@ struct Manifest {
     edges: Vec<EdgeType>,
     #[serde(default)]
     guidance: Option<String>,
+    /// Its harness base, H0: each path in the harness tree, and the file in its folder holding its text.
+    #[serde(default)]
+    harness: BTreeMap<String, String>,
+}
+
+/// A module as the app reads it: its manifest, its guidance's text and its harness base.
+pub(crate) struct Loaded {
+    manifest: Manifest,
+    guidance: Option<String>,
+    pub(crate) harness: Tree,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -59,24 +73,91 @@ fn bad(module: &str, why: impl std::fmt::Display) -> AppError {
     ))
 }
 
+/// Reads one module: its manifest and the files it names, each of which must be in its folder.
+pub(crate) fn load(folder: &str, json: &str, files: &[(&str, &str)]) -> Result<Loaded> {
+    let m: Manifest = serde_json::from_str(json).map_err(|e| bad(folder, e))?;
+    let text = |file: &str, what: &str| {
+        files
+            .iter()
+            .find(|(f, _)| *f == file)
+            .map(|(_, text)| (*text).to_string())
+            .ok_or_else(|| bad(folder, format!("its {what} {file} is missing")))
+    };
+    let guidance = match &m.guidance {
+        Some(file) => Some(text(file, "guidance")?),
+        None => None,
+    };
+    let harness = m
+        .harness
+        .iter()
+        .map(|(path, file)| Ok((path.clone(), text(file, "harness file")?)))
+        .collect::<Result<Tree>>()?;
+    Ok(Loaded {
+        manifest: m,
+        guidance,
+        harness,
+    })
+}
+
 fn manifests() -> Result<Vec<(Manifest, Option<String>)>> {
+    Ok(loaded()?
+        .into_iter()
+        .map(|l| (l.manifest, l.guidance))
+        .collect())
+}
+
+fn loaded() -> Result<Vec<Loaded>> {
     MODULES
         .iter()
-        .map(|(folder, json, files)| {
-            let m: Manifest = serde_json::from_str(json).map_err(|e| bad(folder, e))?;
-            let guidance = match &m.guidance {
-                Some(file) => Some(
-                    files
-                        .iter()
-                        .find(|(f, _)| f == file)
-                        .map(|(_, text)| (*text).to_string())
-                        .ok_or_else(|| bad(folder, format!("its guidance {file} is missing")))?,
-                ),
-                None => None,
-            };
-            Ok((m, guidance))
-        })
+        .map(|(folder, json, files)| load(folder, json, files))
         .collect()
+}
+
+/// The module base, H0, of the modules switched on: each one's harness files, none when none declares
+/// one. Two modules giving the same path are refused, naming both, rather than one silently winning.
+pub(crate) fn base_of(modules: &[Loaded], active: &[String]) -> Result<Tree> {
+    let mut base: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for l in modules.iter().filter(|l| active.contains(&l.manifest.name)) {
+        for (path, text) in l.harness.files() {
+            if let Some((other, _)) = base.get(path) {
+                return Err(AppError::Work(Entry::new(
+                    "app/module-harness-clash",
+                    format!(
+                        "The modules {other} and {} both give the harness's {path}.",
+                        l.manifest.name
+                    ),
+                    "Switch one of them off for this project.",
+                )));
+            }
+            base.insert(path.clone(), (l.manifest.name.clone(), text.clone()));
+        }
+    }
+    Ok(base.into_iter().map(|(p, (_, t))| (p, t)).collect())
+}
+
+/// The harness a run works by with these modules switched on (S030): the pinned core and their base,
+/// H0. The person's learned layer and the project's adopted one stay empty until the learning loops
+/// write them. A base the harness's validator refuses is refused in its words.
+pub(crate) fn harness_from(modules: &[Loaded], active: &[String]) -> Result<Assembled> {
+    let h0 = base_of(modules, active)?;
+    cc_core::assemble(&Tree::pinned(), &h0, &Layer::default(), &Layer::default()).map_err(
+        |refusals| {
+            let words: Vec<&str> = refusals.iter().map(|r| r.words.as_str()).collect();
+            AppError::Work(Entry::new(
+                "app/module-harness-refused",
+                format!(
+                    "The harness of the modules switched on here was refused: {}",
+                    words.join(" ")
+                ),
+                "Switch the module off for this project, and report it.",
+            ))
+        },
+    )
+}
+
+/// The harness a run in this project works by: the pinned core and its switched-on modules' base.
+pub fn harness_of(store: &ProjectStore) -> Result<Assembled> {
+    harness_from(&loaded()?, &active(store)?)
 }
 
 /// Every module the app carries.

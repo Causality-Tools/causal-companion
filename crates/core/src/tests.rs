@@ -33,6 +33,7 @@ fn input(kind: TaskKind) -> RunInput {
         orientation: None,
         route: RouteMode::Off,
         history: History::default(),
+        harness: Assembled::default(),
     }
 }
 
@@ -342,6 +343,7 @@ mod approvals;
 mod chat;
 mod coverage;
 mod fit;
+mod harness;
 mod investigate;
 mod parts;
 mod route;

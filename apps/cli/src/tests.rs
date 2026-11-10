@@ -3414,6 +3414,7 @@ fn answer_of(run: &str, claims: &[&str]) -> cc_app::AnswerReport {
         place: None,
     };
     cc_app::AnswerReport {
+        harness: None,
         run: run.into(),
         question: "q".into(),
         claims: claims

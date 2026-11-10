@@ -377,6 +377,9 @@ pub struct AnswerReport {
     /// The support check fact by fact, when it ran (S038).
     #[serde(default)]
     pub support: Option<crate::SupportReport>,
+    /// The hash of the harness tree the run ran on (S030); none for an answer kept before it was recorded.
+    #[serde(default)]
+    pub harness: Option<String>,
 }
 
 /// What asking gave: the outcome, and for a delivery the answer resolved to its sources.
@@ -1171,6 +1174,8 @@ impl App {
             (index, draft)
         };
         let mut input = RunInput::new(TaskKind::Answer, question);
+        // The harness it works by: the pinned core and the base of the modules switched on (S030).
+        input.harness = crate::modules::harness_of(&store)?;
         // The tools at the turn's level: an outward one asks with its exact text from a Confidential
         // turn and is not offered to a Private one, saying so (S068).
         let offered = cc_tools::offers_at(
@@ -1328,6 +1333,7 @@ impl App {
             } => {
                 let book = book_of(&log);
                 let report = AnswerReport {
+                    harness: Some(log.harness().to_string()),
                     run: run_id.clone(),
                     question: question.to_string(),
                     claims: resolve(&store, &drawn, &book, delivery)?,
@@ -1435,7 +1441,8 @@ pub struct Drafted {
 /// The office draft of an answer: its question as the title, each claim anchored to its source spans
 /// (the document's name, the span in characters and a SHA-256 of the span's text), then the caveats.
 /// A claim whose sources could not be found is not anchored: it is moved to the caveats, saying so.
-/// Returns the draft and how many claims were moved.
+/// Returns the draft and how many claims were moved. The citation map records the hash of the harness the
+/// answer's run ran on (S030); `harness` stands in for an answer kept before it was recorded.
 pub fn answer_draft(answer: &AnswerReport, harness: &str) -> (cc_office::DocumentDraft, usize) {
     let mut claims = Vec::new();
     let mut caveats = answer.caveats.clone();
@@ -1460,7 +1467,12 @@ pub fn answer_draft(answer: &AnswerReport, harness: &str) -> (cc_office::Documen
         &claims,
         &caveats,
         Some(answer.run.clone()),
-        Some(harness.to_string()),
+        Some(
+            answer
+                .harness
+                .clone()
+                .unwrap_or_else(|| harness.to_string()),
+        ),
     );
     (draft, unanchored)
 }

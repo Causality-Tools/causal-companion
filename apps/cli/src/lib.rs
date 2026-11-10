@@ -5088,6 +5088,7 @@ fn eval_task(
         };
         let left_out = dropped.len();
         let empty = AnswerReport {
+            harness: None,
             run: String::new(),
             question: key.question.clone(),
             claims: Vec::new(),

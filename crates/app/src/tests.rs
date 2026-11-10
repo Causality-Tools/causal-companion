@@ -370,6 +370,7 @@ fn a_span_a_tool_showed_resolves_to_its_document_text_with_one_number() {
     );
 
     let report = AnswerReport {
+        harness: None,
         run: "ask-1".into(),
         question: "What is planned?".into(),
         claims: cited,
@@ -385,6 +386,20 @@ fn a_span_a_tool_showed_resolves_to_its_document_text_with_one_number() {
     };
     let (draft, unanchored) = answer_draft(&report, "harness 0.1.0");
     assert_eq!(unanchored, 0);
+    assert_eq!(
+        draft.harness.as_deref(),
+        Some("harness 0.1.0"),
+        "kept before S030"
+    );
+    // The citation map records the hash of the harness the answer's run ran on (S030).
+    let hashed = AnswerReport {
+        harness: Some(cc_core::PINNED_HASH.into()),
+        ..report.clone()
+    };
+    assert_eq!(
+        answer_draft(&hashed, "harness 0.1.0").0.harness.as_deref(),
+        Some(cc_core::PINNED_HASH)
+    );
     let bytes = cc_office::write_docx(&draft, None).expect("written");
     let anchors = cc_office::read_anchors(&bytes).expect("read back");
     assert_eq!(anchors.len(), 2);
@@ -2975,6 +2990,7 @@ fn two_claims() -> AnswerReport {
         place: None,
     };
     AnswerReport {
+        harness: None,
         run: "ask-1".into(),
         question: "What are A and B?".into(),
         claims: vec![
@@ -3352,6 +3368,82 @@ fn a_module_the_app_carries_brings_its_kinds_ends_and_guidance_to_a_project() {
         "{}",
         err.entry().next_step
     );
+}
+
+/// S030: a module's harness base, H0, renders from its manifest's `harness` key, each path's text from a
+/// file in its folder; none when no module declares one. A missing file, two modules giving one path,
+/// and a base the harness's validator refuses are each refused in words.
+#[test]
+fn a_modules_harness_base_renders_from_its_manifest() {
+    use crate::modules::{base_of, harness_from, load};
+    let skill =
+        "---\nname: research\ndescription: Gather sources, then report.\n---\nRead whole.\n";
+    let one = load(
+        "one",
+        r#"{"name":"one","title":"One","about":"An invented module.","harness":{"approach.md":"approach.md","skills/research/SKILL.md":"research-skill.md"}}"#,
+        &[
+            ("approach.md", "Plan the parts, then read each."),
+            ("research-skill.md", skill),
+        ],
+    )
+    .expect("loads");
+    assert_eq!(
+        one.harness.get("approach.md"),
+        Some("Plan the parts, then read each.")
+    );
+    let modules = vec![one];
+    let on = ["one".to_string()];
+    let a = harness_from(&modules, &on).expect("assembled");
+    assert_eq!(a.tree.get("skills/research/SKILL.md"), Some(skill));
+    assert_eq!(a.tree.pinned_hash(), cc_core::PINNED_HASH);
+    assert_ne!(a.hash, cc_core::PINNED_HASH);
+    // Switched off, or declaring no harness, a module adds nothing: the pinned core alone.
+    assert_eq!(
+        harness_from(&modules, &[]).expect("assembled"),
+        cc_core::Assembled::default()
+    );
+    let (_t, store) = cc_store::testing::temp_project("harness").expect("project");
+    for m in crate::modules::available().expect("modules") {
+        crate::modules::set(&store, &m.name, true).expect("on");
+    }
+    assert_eq!(
+        crate::modules::harness_of(&store).expect("assembled"),
+        cc_core::Assembled::default(),
+        "no module the app carries declares a harness yet"
+    );
+
+    // A harness file the folder lacks.
+    let missing = load(
+        "two",
+        r#"{"name":"two","title":"Two","about":"x","harness":{"tools.md":"tools.md"}}"#,
+        &[],
+    )
+    .err()
+    .expect("refused");
+    assert!(missing.entry().message.contains("tools.md is missing"));
+    // Two modules giving the same path.
+    let other = load(
+        "three",
+        r#"{"name":"three","title":"Three","about":"x","harness":{"approach.md":"a.md"}}"#,
+        &[("a.md", "Another approach.")],
+    )
+    .expect("loads");
+    let both = vec![modules.into_iter().next().expect("one"), other];
+    let clash = base_of(&both, &["one".to_string(), "three".to_string()]).expect_err("refused");
+    assert_eq!(clash.entry().problem, "app/module-harness-clash");
+    // A base off the surface, or under the pinned core.
+    for (path, problem) in [
+        ("notes.md", "not on the harness's surface"),
+        ("core/answer.md", "pinned core"),
+    ] {
+        let json = format!(
+            r#"{{"name":"four","title":"Four","about":"x","harness":{{"{path}":"f.md"}}}}"#
+        );
+        let four = load("four", &json, &[("f.md", "Some text.")]).expect("loads");
+        let e = harness_from(&[four], &["four".to_string()]).expect_err("refused");
+        assert_eq!(e.entry().problem, "app/module-harness-refused");
+        assert!(e.entry().message.contains(problem), "{}", e.entry().message);
+    }
 }
 
 /// S144, S151: each citation of a finished answer names its place: a workbook's cell, a transcript's moment;

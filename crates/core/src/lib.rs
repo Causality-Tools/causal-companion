@@ -7,7 +7,7 @@
 //! same effects, so every run's [`RunLog`] is a replay test.
 //!
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Harness/Agent-Loop.md,
-//! Product/Harness/Reading-and-Citations.md.
+//! Product/Harness/Reading-and-Citations.md, Product/Harness/Harness-Tree.md.
 
 mod calibration;
 mod chat;
@@ -15,6 +15,7 @@ mod delivery;
 mod effect;
 mod error;
 mod handle;
+mod harness;
 mod ledger;
 mod run;
 mod turn;
@@ -35,6 +36,10 @@ pub use effect::{
 };
 pub use error::CoreError;
 pub use handle::{BookRow, Handle, HandleBook, HandleKind, Written};
+pub use harness::{
+    Applied, Assembled, Author, CORE, Edit, Layer, LayerName, PINNED_HASH, Refusal,
+    SKILL_DESCRIPTION_CHARS, Surface, Suspended, Tree, Why, apply_edit, assemble,
+};
 pub use ledger::Ledger;
 pub use run::{
     Budget, Ceiling, Limits, Material, NEAR_THE_END, Next, Outcome, Reading, RouteMode, Run,

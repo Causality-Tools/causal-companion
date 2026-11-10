@@ -2274,6 +2274,7 @@ mod tests {
 
     fn report(claims: &[TestClaim<'_>]) -> AnswerReport {
         AnswerReport {
+            harness: None,
             run: String::new(),
             question: String::new(),
             claims: claims

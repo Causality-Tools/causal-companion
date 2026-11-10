@@ -14,8 +14,12 @@ use cc_ipc::{
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-/// What "How this answer was made" says while the harness tree's hash is not yet kept with a run.
+/// What "How this answer was made" says of an answer kept before its harness tree's hash was (S030).
 pub const HARNESS_NOT_RECORDED: &str = "not yet recorded";
+
+/// How many characters of the harness tree's hash "How this answer was made" shows, as a commit's short
+/// hash is shown.
+pub const HARNESS_SHOWN: usize = 12;
 
 /// The asks running now, by project, each with the `Cancel` its run honours.
 #[derive(Debug, Default)]
@@ -217,7 +221,10 @@ pub fn answer_view(
             .collect(),
             reading,
             answered_by,
-            harness: HARNESS_NOT_RECORDED.into(),
+            harness: r.harness.as_deref().map_or_else(
+                || HARNESS_NOT_RECORDED.to_string(),
+                |h| h.chars().take(HARNESS_SHOWN).collect(),
+            ),
         }),
     }
 }

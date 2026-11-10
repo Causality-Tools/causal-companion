@@ -422,6 +422,9 @@ pub struct StepRecord {
     /// did to this step by it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call: Option<EffectId>,
+    /// On the run's first step, the hash of the harness tree it ran on (S030).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
 }
 
 /// The reason recorded when none was given.
@@ -443,6 +446,7 @@ impl StepRecord {
             used: Vec::new(),
             decision: None,
             call: None,
+            harness: None,
         }
     }
 }

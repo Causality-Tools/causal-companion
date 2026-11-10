@@ -220,6 +220,10 @@ async fn a_scripted_run_writes_every_kind_of_node_and_edge_with_its_reason() {
     assert_eq!(plan.props["host"], "stub-host");
     assert_eq!(plan.props["meter"]["calls"], 1);
     assert_eq!(plan.props["meter"]["tokens"], 120);
+    // The run's first step carries the hash of the harness tree it ran on, and no other step (S030).
+    let steps: Vec<_> = nodes.iter().filter(|n| n.kind == WorkKind::Step).collect();
+    assert_eq!(steps[0].props["harness"], cc_core::PINNED_HASH);
+    assert!(steps[1..].iter().all(|s| s.props.get("harness").is_none()));
     let decision = nodes
         .iter()
         .find(|n| n.kind == WorkKind::Decision)
@@ -855,6 +859,13 @@ async fn an_ask_keeps_its_steps_and_outcome_in_the_work_graph() {
             .is_some_and(|h| !h.is_empty())
     );
     assert!(planner.props["meter"]["calls"].as_u64().unwrap_or(0) >= 1);
+    // A project with no module declaring a harness runs on the pinned core alone, and its first step
+    // says so by the core's hash (S030).
+    let first = nodes
+        .iter()
+        .find(|n| n.kind == WorkKind::Step)
+        .expect("a step");
+    assert_eq!(first.props["harness"], cc_core::PINNED_HASH);
     let outcome = w
         .latest(&run, WorkKind::Outcome)
         .expect("read")

@@ -34,12 +34,11 @@ use crate::turn::{
     notes_schema, parse_notes, parse_plan, parse_reply, plan_schema, turn_schema_with_parts,
 };
 
-const ANSWER_SYSTEM: &str = include_str!("../prompts/answer.md");
-const DRAFT_SYSTEM: &str = include_str!("../prompts/draft.md");
-const REPAIR: &str = include_str!("../prompts/repair.md");
-const PLAN_SYSTEM: &str = include_str!("../prompts/plan.md");
-const PART_READER_SYSTEM: &str = include_str!("../prompts/part_reader.md");
-const SUMMARISER_SYSTEM: &str = include_str!("../prompts/summariser.md");
+// The prompts are the pinned core's text (S030), read from the harness tree's `core/`.
+use crate::harness::{
+    ANSWER as ANSWER_SYSTEM, Assembled, DRAFT as DRAFT_SYSTEM, PART_READER as PART_READER_SYSTEM,
+    PLAN as PLAN_SYSTEM, REPAIR, SUMMARISER as SUMMARISER_SYSTEM,
+};
 
 /// How many replies running may fail their schema before the run fails: one retry.
 const REPLY_ATTEMPTS: u8 = 2;
@@ -152,6 +151,10 @@ pub struct RunInput {
     /// For a turn in a chat, its line's history: the book, the ledger and the earlier turns.
     #[serde(default)]
     pub history: History,
+    /// The harness the run works by, assembled from its layers (S030); its hash is recorded on the
+    /// run's first step. A log written before it reads back as the pinned core alone.
+    #[serde(default)]
+    pub harness: Assembled,
 }
 
 /// How the run routes its task kind with a System One choice (S031, ADR 0054).
@@ -243,6 +246,7 @@ impl RunInput {
             orientation: None,
             route: RouteMode::default(),
             history: History::default(),
+            harness: Assembled::default(),
         }
     }
 }
@@ -700,6 +704,9 @@ pub struct Run {
     budget_stated: bool,
     #[serde(default)]
     budget_warned: bool,
+    /// Whether the harness's hash has been recorded on the run's first step (S030).
+    #[serde(default)]
+    harness_recorded: bool,
     phase: Phase,
 }
 
@@ -740,7 +747,11 @@ impl Run {
             (Vec::new(), cut_into_parts(items, limit))
         };
         let history_chars = usize::try_from(input.limits.history_chars).unwrap_or(usize::MAX);
-        let phase = if history_text(&input.history).chars().count() > history_chars {
+        // A harness whose pinned core is not the shipped one, or that is off the surface, is refused
+        // whole, and the run asks nothing (S030).
+        let phase = if let Some(words) = input.harness.refused() {
+            failed(CoreError::HarnessRefused { words })
+        } else if history_text(&input.history).chars().count() > history_chars {
             Phase::Compact
         } else {
             after_compact(&input, &parts)
@@ -754,6 +765,7 @@ impl Run {
             pushed_back: false,
             budget_stated: false,
             budget_warned: false,
+            harness_recorded: false,
             texts,
             input,
             book,
@@ -1040,6 +1052,21 @@ impl Run {
     fn with_records(&mut self, mut effects: Vec<Effect>) -> Vec<Effect> {
         let mut out: Vec<Effect> = self.records.drain(..).map(Effect::Record).collect();
         out.append(&mut effects);
+        // The run's first step records the harness's hash, and says which layers were suspended (S030).
+        if !self.harness_recorded
+            && let Some(at) = out.iter().position(|e| matches!(e, Effect::Record(_)))
+        {
+            if let Some(Effect::Record(r)) = out.get_mut(at) {
+                r.harness = Some(self.input.harness.hash.clone());
+            }
+            let noted = self.input.harness.suspended.iter().map(|s| {
+                Effect::Emit(Frame::Noted {
+                    words: s.words.clone(),
+                })
+            });
+            out.splice(at + 1..at + 1, noted);
+            self.harness_recorded = true;
+        }
         out
     }
 
@@ -2415,6 +2442,11 @@ impl RunLog {
             turns: Vec::new(),
             outcome: None,
         }
+    }
+
+    /// The hash of the harness tree the run ran on (S030).
+    pub fn harness(&self) -> &str {
+        &self.input.harness.hash
     }
 
     /// What the run spent, from the meters of every result fed back, as [`Run::spent`] counts it (S092).

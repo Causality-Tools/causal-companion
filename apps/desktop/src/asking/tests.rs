@@ -96,7 +96,8 @@ async fn an_answer_streams_its_steps_and_comes_back_with_numbered_sources_and_a_
     );
     assert_eq!(made.answered_by[0].role, "planner and answerer");
     assert_eq!(made.answered_by[0].model, "qwen3.8:27b");
-    assert_eq!(made.harness, HARNESS_NOT_RECORDED);
+    // The harness tree it ran on, by its hash's first characters: the pinned core alone here (S030).
+    assert_eq!(made.harness, cc_core::PINNED_HASH[..HARNESS_SHOWN]);
     assert!(!made.reading.words.is_empty());
 
     // The document opens at the cited span, by the citation's `doc`.
