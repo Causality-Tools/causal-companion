@@ -6,14 +6,18 @@
 //! marked `data-cc-anchor`, holding its mark, a `<title>` with the number in full, and whatever else is
 //! drawn of it (its label, its range); a pie's legend, which states each share, carries the anchors too.
 //! The scale's ticks are not claims and carry none. [`ChartSpec::anchors`] lists the anchors for a
-//! citation map.
+//! citation map. A number is shortened beside its mark and on the scale, to two figures at least, so
+//! a small one is never written as nothing.
 //!
 //! A port of causality-tools' chart renderer (`packages/report/src/render.ts`: `renderChartSvg`,
 //! `axisBody`, `hBarBody`, `pieBody`, `legendBand`, `niceTicks`, `fmt`). What differs: the anchors; a
 //! `<title>` gives the number in full, not shortened, and quotes no evidence; the file stands alone
 //! (its own width and height, drawn swatches in the legend); one slice that is the whole pie is a circle;
 //! a number below zero is written on the zero line's far side, and the axis caption has its own line,
-//! so neither sits on other words.
+//! so neither sits on other words; a ≈ sits clear of its mark and its whisker, and a number with a range
+//! is not written on the whisker; a number below 1 keeps its figures (the source wrote 0.034 as 0.0)
+//! and the unit is chosen for the number as written (never 1000.0k); a pie marks every share ≈ when a
+//! number in it is hedged, and is refused a range, which it cannot show.
 //!
 //! Specified on the Causal Companion wiki: Product/Experience/Outputs.md ("PDF and charts").
 
@@ -120,8 +124,9 @@ impl ChartSpec {
     }
 
     /// Checks the chart can be drawn: it has numbers, each one finite and carrying an anchor of its own
-    /// that a citation map can hold; a range has both ends in order; every series lists the first one's points; and a pie
-    /// has one series with nothing below zero.
+    /// that a citation map can hold; a range has both ends in order; every series lists the first one's
+    /// points; the numbers share a scale that is finite; and a pie has one series with nothing below
+    /// zero and no range.
     pub fn validate(&self) -> Result<(), OfficeError> {
         let bad = |reason: &str| OfficeError::BadChart {
             reason: reason.into(),
@@ -145,7 +150,11 @@ impl ChartSpec {
                     e.end < e.start || !attribute_safe(&e.doc) || !attribute_safe(&e.snippet_hash)
                 })
             {
-                return Err(OfficeError::BadAnchor { id: a.id.clone() });
+                return Err(OfficeError::ChartAnchorMalformed {
+                    series: s.label.clone(),
+                    point: pt.label.clone(),
+                    id: a.id.clone(),
+                });
             }
             let numbers = [Some(pt.value), pt.low, pt.high];
             if numbers.iter().flatten().any(|v| !v.is_finite()) {
@@ -165,9 +174,20 @@ impl ChartSpec {
         if !self.series.iter().all(same_points) {
             return Err(bad("its series do not list the same points"));
         }
+        // Each number is finite, and so must be the scale they share and a pie's whole: numbers at
+        // the far ends of what can be held would be drawn nowhere.
+        let (low, high) = domain(self);
+        let whole: f64 = first.iter().map(|pt| pt.value).sum();
+        if !(high - low).is_finite() || (self.kind == ChartKind::Pie && !whole.is_finite()) {
+            return Err(bad("its numbers are too large to be drawn together"));
+        }
         if self.kind == ChartKind::Pie {
             if self.series.len() != 1 {
                 return Err(bad("a pie shows one series"));
+            }
+            // A slice has nowhere to draw a range, and a number's range is never dropped silently.
+            if first.iter().any(|pt| pt.low.is_some()) {
+                return Err(bad("a pie cannot show a number's range, which bars can"));
             }
             if first.iter().any(|pt| pt.value < 0.0) || first.iter().all(|pt| pt.value == 0.0) {
                 return Err(bad(
@@ -248,19 +268,37 @@ fn exact(v: f64) -> String {
     if v == 0.0 { "0".into() } else { format!("{v}") }
 }
 
-/// A number short enough for an axis or a bar's end: 1.2k, 3.4M, 5.6B, else one decimal at most.
+/// A number short enough for an axis or a bar's end, to two significant figures at least: 1.2k, 3.4M,
+/// 5.6B; one decimal from 1 up; below 1 the decimals its first two figures need (0.034, 0.25), so a
+/// small number is never written as nothing and a tick is written as the value it stands at. The unit
+/// is chosen for the number as written: 999,950 is 1.0M, never 1000.0k.
 fn compact(v: f64) -> String {
     let a = v.abs();
-    if a >= 1e9 {
+    // To a tenth, as `{:.1}` writes it.
+    let tenths = |x: f64| (x * 10.0).round() / 10.0;
+    if tenths(a / 1e9) >= 1000.0 {
+        format!("{v:.1e}")
+    } else if tenths(a / 1e6) >= 1000.0 {
         format!("{:.1}B", v / 1e9)
-    } else if a >= 1e6 {
+    } else if tenths(a / 1e3) >= 1000.0 {
         format!("{:.1}M", v / 1e6)
-    } else if a >= 1e3 {
+    } else if tenths(a) >= 1000.0 {
         format!("{:.1}k", v / 1e3)
     } else if v.fract() == 0.0 {
         exact(v)
-    } else {
+    } else if a >= 1.0 {
         format!("{v:.1}")
+    } else if a >= 1e-4 {
+        // 0.034 is two places below the point, so three decimals hold its two figures. The value
+        // is between 2 and 5, so it fits.
+        let decimals = (1.0 - a.log10().floor()) as usize;
+        let written = format!("{v:.decimals$}");
+        written
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string()
+    } else {
+        format!("{v:.1e}")
     }
 }
 
@@ -384,19 +422,23 @@ fn axis_body(spec: &ChartSpec, kind: ChartKind, top: f64, w: f64) -> Band {
     let cat_w = plot_w / cats.len().max(1) as f64;
 
     // A stated range is a whisker; a hedged number a ≈ above its mark, unless its label already says so.
-    let marks = |cx: f64, pt: &ChartPoint, labelled: bool| {
+    // `top` is where the mark itself ends, upwards: the ≈ sits above that and above the whisker, never
+    // on either.
+    let marks = |cx: f64, top: f64, pt: &ChartPoint, labelled: bool| {
         let mut out = String::new();
+        let mut top = top;
         if let (Some(low), Some(high)) = (pt.low, pt.high) {
             let (yl, yh) = (y(low), y(high));
             out.push_str(&line(cx, yh, cx, yl, INK));
             out.push_str(&line(cx - 3.0, yh, cx + 3.0, yh, INK));
             out.push_str(&line(cx - 3.0, yl, cx + 3.0, yl, INK));
+            top = top.min(yh);
         }
         if pt.approximate && !labelled {
             out.push_str(&format!(
-                r#"<text x="{}" y="{}" text-anchor="middle" font-size="11" fill="{MUTED}">≈</text>"#,
+                r#"<text class="cc-approx" x="{}" y="{}" text-anchor="middle" font-size="11" fill="{MUTED}">≈</text>"#,
                 c(cx),
-                c(y(pt.value) - 4.0)
+                c(top - 4.0)
             ));
         }
         out
@@ -466,12 +508,13 @@ fn axis_body(spec: &ChartSpec, kind: ChartKind, top: f64, w: f64) -> Band {
                     // the labels under the axis.
                     svg.push_str(&value_label(cx, bar_top - 4.0, pt));
                 }
-                svg.push_str(&marks(cx, pt, labelled));
+                svg.push_str(&marks(cx, bar_top, pt, labelled));
                 svg.push_str("</g>");
             }
         }
     } else {
-        // A lone line labels the number it arrives at; the rest are read off the axis and the titles.
+        // A lone line labels the number it arrives at, unless that number has a range, whose whisker
+        // the label would sit on; the rest are read off the axis and the titles.
         let show_end = spec.series.len() == 1;
         for (si, s) in spec.series.iter().enumerate() {
             let colour = series_colour(si);
@@ -488,7 +531,7 @@ fn axis_body(spec: &ChartSpec, kind: ChartKind, top: f64, w: f64) -> Band {
             ));
             for (i, pt) in s.points.iter().enumerate() {
                 let cx = cx_of(i);
-                let last = show_end && i + 1 == s.points.len();
+                let labelled = show_end && i + 1 == s.points.len() && pt.low.is_none();
                 svg.push_str(&open_point(pt));
                 // The ring in the page's colour keeps a dot clear where lines cross.
                 svg.push_str(&format!(
@@ -497,10 +540,11 @@ fn axis_body(spec: &ChartSpec, kind: ChartKind, top: f64, w: f64) -> Band {
                     c(y(pt.value)),
                     point_title(&s.label, pt)
                 ));
-                if last {
+                if labelled {
                     svg.push_str(&value_label(cx, y(pt.value) - 9.0, pt));
                 }
-                svg.push_str(&marks(cx, pt, last));
+                // The dot and its ring end 5 above the number.
+                svg.push_str(&marks(cx, y(pt.value) - 5.0, pt, labelled));
                 svg.push_str("</g>");
             }
         }
@@ -533,8 +577,8 @@ fn axis_body(spec: &ChartSpec, kind: ChartKind, top: f64, w: f64) -> Band {
     Band { svg, h }
 }
 
-/// Bars lying down, for many points or long labels: each label has a row to itself and the numbers run
-/// along the bottom.
+/// Bars lying down, for many points or long labels: each label has a row to itself, whole up to 26
+/// characters and cut beyond (the mark's title gives it whole), and the numbers run along the bottom.
 fn h_bar_body(spec: &ChartSpec, top: f64, w: f64) -> Band {
     let cats = &spec.series[0].points;
     let widest = cats
@@ -610,16 +654,19 @@ fn h_bar_body(spec: &ChartSpec, top: f64, w: f64) -> Band {
                     text(&shown(pt))
                 ));
             }
+            // Where the mark ends, rightwards: the ≈ sits past the bar and past the whisker.
+            let mut end = left + bar_w;
             if let (Some(low), Some(high)) = (pt.low, pt.high) {
                 let (xl, xh) = (x(low), x(high));
                 svg.push_str(&line(xl, cy, xh, cy, INK));
                 svg.push_str(&line(xl, cy - 3.0, xl, cy + 3.0, INK));
                 svg.push_str(&line(xh, cy - 3.0, xh, cy + 3.0, INK));
+                end = end.max(xh);
             }
             if pt.approximate && !labelled {
                 svg.push_str(&format!(
-                    r#"<text x="{}" y="{}" font-size="11" fill="{MUTED}">≈</text>"#,
-                    c(left + bar_w + 4.0),
+                    r#"<text class="cc-approx" x="{}" y="{}" font-size="11" fill="{MUTED}">≈</text>"#,
+                    c(end + 4.0),
                     c(cy + 3.5)
                 ));
             }
@@ -649,16 +696,24 @@ fn h_bar_body(spec: &ChartSpec, top: f64, w: f64) -> Band {
     Band { svg, h }
 }
 
-/// A pie's shares, each of the whole. The chart was validated: nothing below zero, not all zero.
+/// A pie's shares, each of the whole. The chart was validated: nothing below zero, not all zero, a
+/// whole that is finite.
 fn shares(spec: &ChartSpec) -> Vec<f64> {
     let pts = &spec.series[0].points;
     let total: f64 = pts.iter().map(|pt| pt.value).sum();
     pts.iter().map(|pt| pt.value / total).collect()
 }
 
-/// A share as a whole number of percent.
-fn percent(share: f64) -> String {
-    format!("{:.0}", (share * 100.0).round())
+/// A share as a whole number of percent; with a ≈ when the pie holds a hedged number, since the whole
+/// is then hedged and so is every share of it.
+fn percent(share: f64, hedged: bool) -> String {
+    let approx = if hedged { "≈ " } else { "" };
+    format!("{approx}{:.0}%", (share * 100.0).round())
+}
+
+/// Whether any number in the pie is hedged.
+fn hedged(spec: &ChartSpec) -> bool {
+    spec.series[0].points.iter().any(|pt| pt.approximate)
 }
 
 fn pie_body(spec: &ChartSpec, top: f64, w: f64) -> Band {
@@ -667,13 +722,15 @@ fn pie_body(spec: &ChartSpec, top: f64, w: f64) -> Band {
     let (cx, cy) = (w / 2.0, top + 10.0 + r);
     let mut angle = -std::f64::consts::FRAC_PI_2;
     let mut svg = String::new();
+    let hedged = hedged(spec);
     for (i, (pt, share)) in pts.iter().zip(shares(spec)).enumerate() {
         let end = angle + share * std::f64::consts::TAU;
+        let approx = if pt.approximate { "≈ " } else { "" };
         let title = text(&format!(
-            "{}: {} ({}%)",
+            "{}: {approx}{} ({})",
             pt.label,
             exact(pt.value),
-            percent(share)
+            percent(share, hedged)
         ));
         svg.push_str(&open_point(pt));
         // The stroke in the page's colour is the gap that keeps touching slices apart.
@@ -725,12 +782,13 @@ struct LegendItem<'a> {
 fn legend_items(spec: &ChartSpec) -> Vec<LegendItem<'_>> {
     if spec.kind == ChartKind::Pie {
         let pts = &spec.series[0].points;
+        let hedged = hedged(spec);
         return pts
             .iter()
             .zip(shares(spec))
             .enumerate()
             .map(|(i, (pt, share))| LegendItem {
-                label: format!("{} — {}%", truncate(&pt.label, 24), percent(share)),
+                label: format!("{} — {}", truncate(&pt.label, 24), percent(share, hedged)),
                 colour: i,
                 anchor: Some(anchor_id(pt)),
             })
@@ -804,6 +862,49 @@ mod tests {
         assert_eq!(nice_ticks(3.0, f64::NAN, 4), [3.0]);
     }
 
+    /// What a shortened number says, read back.
+    fn read_back(label: &str) -> f64 {
+        let (digits, unit) = match label.chars().last() {
+            Some('k') => (&label[..label.len() - 1], 1e3),
+            Some('M') => (&label[..label.len() - 1], 1e6),
+            Some('B') => (&label[..label.len() - 1], 1e9),
+            _ => (label, 1.0),
+        };
+        digits.parse::<f64>().expect("a number") * unit
+    }
+
+    #[test]
+    fn every_tick_is_labelled_as_the_value_it_stands_at() {
+        // Scales from rates written as fractions up to billions, and both ways from zero.
+        let tops = [
+            0.000_04, 0.000_37, 0.004, 0.011, 0.08, 0.1, 0.37, 0.96, 1.0, 1.1, 2.2, 7.0, 11.0,
+            87.0, 110.0, 999.0, 1_100.0, 1_234.0, 12_500.0, 110_000.0, 999_999.0, 2.5e6, 1.1e9,
+            8.7e10,
+        ];
+        for top in tops {
+            for (min, max) in [(0.0, top), (-top, 0.0), (-top / 3.0, top)] {
+                let ticks = nice_ticks(min, max, 4);
+                assert!(ticks.len() >= 2, "{min}..{max}: {ticks:?}");
+                let labels: Vec<String> = ticks.iter().map(|t| compact(*t)).collect();
+                for (tick, label) in ticks.iter().zip(&labels) {
+                    let off = (read_back(label) - tick).abs();
+                    assert!(
+                        off <= tick.abs() * 1e-9,
+                        "{min}..{max}: the tick at {tick} is labelled {label}"
+                    );
+                }
+                let distinct: BTreeSet<&String> = labels.iter().collect();
+                assert_eq!(distinct.len(), labels.len(), "{min}..{max}: {labels:?}");
+            }
+        }
+        let labels = |max: f64| -> Vec<String> {
+            nice_ticks(0.0, max, 4).into_iter().map(compact).collect()
+        };
+        assert_eq!(labels(1.0), ["0", "0.25", "0.5", "0.75", "1"]);
+        assert_eq!(labels(0.1), ["0", "0.025", "0.05", "0.075", "0.1"]);
+        assert_eq!(labels(0.08), ["0", "0.02", "0.04", "0.06", "0.08"]);
+    }
+
     #[test]
     fn a_number_is_shortened_on_an_axis_and_whole_in_a_title() {
         assert_eq!(compact(950.0), "950");
@@ -813,6 +914,34 @@ mod tests {
         assert_eq!(compact(5_600_000_000.0), "5.6B");
         assert_eq!(exact(1_234.5), "1234.5");
         assert_eq!(exact(-0.0), "0");
+    }
+
+    #[test]
+    fn a_number_below_one_keeps_its_first_two_figures() {
+        assert_eq!(compact(0.034), "0.034");
+        assert_eq!(compact(-0.04), "-0.04");
+        assert_eq!(compact(0.25), "0.25");
+        assert_eq!(compact(0.5), "0.5");
+        assert_eq!(compact(0.1), "0.1");
+        assert_eq!(compact(0.0349), "0.035");
+        assert_eq!(compact(0.000_12), "0.00012");
+        assert_eq!(compact(0.996), "1");
+        // Smaller than an axis has room for: its two figures and its power of ten.
+        assert_eq!(compact(0.000_012_3), "1.2e-5");
+        assert_eq!(compact(-2.5e-9), "-2.5e-9");
+    }
+
+    #[test]
+    fn the_unit_is_chosen_for_the_number_as_written() {
+        assert_eq!(compact(999.0), "999");
+        assert_eq!(compact(999.94), "999.9");
+        assert_eq!(compact(999.95), "1.0k");
+        assert_eq!(compact(999_949.0), "999.9k");
+        assert_eq!(compact(999_999.0), "1.0M");
+        assert_eq!(compact(-999_999_999.0), "-1.0B");
+        assert_eq!(compact(999_900_000_000.0), "999.9B");
+        // Past what B can shorten: its two figures and its power of ten.
+        assert_eq!(compact(1.5e15), "1.5e15");
     }
 
     #[test]

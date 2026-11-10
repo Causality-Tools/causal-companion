@@ -232,6 +232,12 @@ pub enum OfficeError {
     ChartNumberUnanchored { series: String, point: String },
     #[error("the chart cannot be drawn: {reason}")]
     BadChart { reason: String },
+    #[error("the chart's number for {point} in {series} has a malformed anchor ({id})")]
+    ChartAnchorMalformed {
+        series: String,
+        point: String,
+        id: String,
+    },
 }
 
 impl Catalogued for OfficeError {
@@ -381,6 +387,13 @@ impl Catalogued for OfficeError {
                 format!("The chart was not drawn: {reason}."),
                 "Ask again: the agent will draw the chart afresh.",
             ),
+            OfficeError::ChartAnchorMalformed { series, point, id } => Entry::new(
+                "office/chart-anchor-malformed",
+                format!(
+                    "The chart was not drawn: the citation on its number for \"{point}\" in \"{series}\" is malformed or is another number's too (anchor \"{id}\"), so the number could not be traced to its source."
+                ),
+                "Ask again: the agent will draw the chart afresh, each number from its source.",
+            ),
         }
     }
 }
@@ -527,6 +540,20 @@ mod tests {
             t.words(),
             "The chart was not drawn: a pie shows one series. Ask again: the agent will draw the chart \
              afresh."
+        );
+        // A chart's own words, not a document's: no document was being written.
+        let t = OfficeError::ChartAnchorMalformed {
+            series: "Units".into(),
+            point: "North".into(),
+            id: "n1".into(),
+        }
+        .entry();
+        assert_eq!(t.problem, "office/chart-anchor-malformed");
+        assert_eq!(
+            t.words(),
+            "The chart was not drawn: the citation on its number for \"North\" in \"Units\" is \
+             malformed or is another number's too (anchor \"n1\"), so the number could not be traced \
+             to its source. Ask again: the agent will draw the chart afresh, each number from its source."
         );
     }
 

@@ -1,5 +1,6 @@
 //! Charts as SVG (S091): every number is drawn under its anchor, a number without one is refused, the
-//! file parses as XML, ticks fall on round numbers, labels are escaped and a pie's slices make the whole.
+//! file parses as XML, ticks fall on round numbers and are labelled as them, a number below 1 keeps its
+//! figures, labels are escaped and a pie's slices make the whole.
 
 use std::collections::BTreeMap;
 
@@ -264,14 +265,23 @@ fn an_anchor_a_citation_map_could_not_hold_is_refused() {
         change(&mut spec);
         render_chart_svg(&spec, None)
     };
+    // The refusal is a chart's own, naming the number: no document was being written.
     let id_of = |r: Result<_, OfficeError>| match r {
-        Err(OfficeError::BadAnchor { id }) => id,
-        other => panic!("expected a malformed anchor, got {other:?}"),
+        Err(OfficeError::ChartAnchorMalformed { series, point, id }) => {
+            assert_eq!(series, "Units");
+            assert!(["North", "East"].contains(&point.as_str()), "{point}");
+            id
+        }
+        other => panic!("expected a chart's malformed anchor, got {other:?}"),
     };
-    // Two numbers under one anchor could not be told apart.
+    // Two numbers under one anchor could not be told apart: the second is the one named.
     assert_eq!(
-        id_of(bad(|s| s.series[0].points[2].anchor = Some(anchor("n1")))),
-        "n1"
+        bad(|s| s.series[0].points[2].anchor = Some(anchor("n1"))),
+        Err(OfficeError::ChartAnchorMalformed {
+            series: "Units".into(),
+            point: "East".into(),
+            id: "n1".into(),
+        })
     );
     assert_eq!(
         id_of(bad(|s| s.series[0].points[0].anchor = Some(anchor(" ")))),
@@ -320,6 +330,29 @@ fn a_chart_that_cannot_be_drawn_is_refused_with_its_reason() {
     let mut spec = regions();
     spec.series[0].points[0].high = Some(f64::INFINITY);
     assert_eq!(reason(&spec), "one of its numbers is not a number");
+
+    // Numbers each finite but too far apart for a scale that is: no coordinate could be worked out.
+    let mut spec = regions();
+    spec.series[0].points[0].value = 1e308;
+    spec.series[0].points[1].value = -1e308;
+    assert_eq!(
+        reason(&spec),
+        "its numbers are too large to be drawn together"
+    );
+    let mut spec = regions();
+    spec.kind = ChartKind::Pie;
+    spec.series[0].points[0].value = 1e308;
+    spec.series[0].points[1].value = 1e308;
+    assert_eq!(
+        reason(&spec),
+        "its numbers are too large to be drawn together"
+    );
+    // The largest numbers that do share a scale are drawn, with no coordinate that is not a number.
+    let mut spec = regions();
+    spec.series[0].points[0].value = 8e307;
+    spec.series[0].points[1].value = -8e307;
+    let svg = render_chart_svg(&spec, None).expect("drawn").svg;
+    assert!(!svg.contains("NaN") && !svg.contains("inf"), "{svg}");
 
     // Half a range, or one the wrong way round, would be a number not drawn or drawn wrongly.
     let mut spec = regions();
@@ -373,6 +406,15 @@ fn a_chart_that_cannot_be_drawn_is_refused_with_its_reason() {
         reason(&spec),
         "a pie shows shares of a whole, and its numbers are below zero or all zero"
     );
+    // A slice has nowhere to show a range, and a range is never dropped silently.
+    let mut spec = regions();
+    spec.kind = ChartKind::Pie;
+    spec.series[0].points[0].low = Some(80.0);
+    spec.series[0].points[0].high = Some(90.0);
+    assert_eq!(
+        reason(&spec),
+        "a pie cannot show a number's range, which bars can"
+    );
 }
 
 #[test]
@@ -394,6 +436,64 @@ fn the_scale_is_marked_at_round_numbers_and_its_ticks_are_not_claims() {
         .map(|t| t.text.clone())
         .collect();
     assert_eq!(labels, ["-2.0k", "0", "2.0k", "4.0k", "6.0k"]);
+}
+
+#[test]
+fn numbers_below_one_are_written_with_their_figures_on_the_scale_and_on_their_marks() {
+    // Rates written as fractions: no bar reads 0.0 and no two ticks read alike.
+    let rates = |kind: ChartKind| {
+        chart(
+            kind,
+            vec![series(
+                "Rate",
+                vec![
+                    point("North", 0.034, "n1"),
+                    point("South", -0.04, "n2"),
+                    point("East", 0.5, "n3"),
+                ],
+            )],
+        )
+    };
+    let read = |els: &[El], class: &str| -> Vec<String> {
+        texts_of_class(els, class)
+            .iter()
+            .map(|t| t.text.clone())
+            .collect()
+    };
+    let els = draw(&rates(ChartKind::Bar));
+    assert_eq!(read(&els, "cc-value"), ["0.034", "-0.04", "0.5"]);
+    assert_eq!(read(&els, "cc-tick"), ["0", "0.2", "0.4"]);
+    let titles = titles(&els);
+    assert_eq!(titles["n1"], "Rate · North: 0.034");
+    assert_eq!(titles["n2"], "Rate · South: -0.04");
+
+    // A line's end, and bars lying down, write a number the same way.
+    let els = draw(&rates(ChartKind::Line));
+    assert_eq!(read(&els, "cc-value"), ["0.5"]);
+    let mut spec = rates(ChartKind::Bar);
+    spec.series[0].points[0].label = "Northern uplands and coast".into();
+    let els = draw(&spec);
+    assert_eq!(read(&els, "cc-value"), ["0.034", "-0.04", "0.5"]);
+    assert_eq!(read(&els, "cc-tick"), ["0", "0.2", "0.4"]);
+
+    // A scale that tops out at 1, at a tenth and below: evenly spaced lines, each labelled as it is.
+    let scale = |top: f64| {
+        let mut spec = rates(ChartKind::Bar);
+        spec.series[0].points[0].value = top;
+        spec.series[0].points[1].value = top / 2.0;
+        spec.series[0].points[2].value = top / 4.0;
+        read(&draw(&spec), "cc-tick")
+    };
+    assert_eq!(scale(1.0), ["0", "0.25", "0.5", "0.75", "1"]);
+    assert_eq!(scale(0.1), ["0", "0.025", "0.05", "0.075", "0.1"]);
+    assert_eq!(scale(0.08), ["0", "0.02", "0.04", "0.06", "0.08"]);
+
+    // A number that rounds up to the next unit is written in it.
+    let mut spec = regions();
+    spec.series[0].points[0].value = 999.95;
+    spec.series[0].points[2].value = 999_999.0;
+    let els = draw(&spec);
+    assert_eq!(read(&els, "cc-value"), ["1.0k", "42", "1.0M"]);
 }
 
 #[test]
@@ -469,7 +569,7 @@ fn labels_are_escaped_and_read_back_as_written() {
 }
 
 #[test]
-fn a_bar_chart_of_many_or_long_labelled_points_lies_down_with_every_label_whole() {
+fn a_bar_chart_of_many_or_long_labelled_points_lies_down_each_label_on_a_row_of_its_own() {
     let labels = [
         "Northern uplands and coast",
         "South",
@@ -494,6 +594,7 @@ fn a_bar_chart_of_many_or_long_labelled_points_lies_down_with_every_label_whole(
         .filter(|e| e.name == "text")
         .map(|e| e.text.as_str())
         .collect();
+    // Up to 26 characters a label is whole.
     for l in labels {
         assert!(texts.contains(&l), "{l} is cut or missing in {texts:?}");
     }
@@ -511,6 +612,107 @@ fn a_bar_chart_of_many_or_long_labelled_points_lies_down_with_every_label_whole(
         .map(|t| t.text.as_str())
         .collect();
     assert_eq!(values, ["10", "20", "30", "40", "50", "60", "70", "80"]);
+
+    // A longer one is cut to 26 with an ellipsis beside its bar, and its mark's title gives it whole.
+    let mut spec = spec;
+    spec.series[0].points[0].label = "Northern uplands and the coast".into();
+    let els = draw(&spec);
+    let texts: Vec<&str> = els
+        .iter()
+        .filter(|e| e.name == "text")
+        .map(|e| e.text.as_str())
+        .collect();
+    assert!(texts.contains(&"Northern uplands and the …"), "{texts:?}");
+    assert!(!texts.contains(&"Northern uplands and the coast"));
+    assert_eq!(
+        titles(&els)["p0"],
+        "Units · Northern uplands and the coast: 10"
+    );
+}
+
+/// A coordinate of the first such element under an anchor, by the attribute named.
+fn at(els: &[El], id: &str, pick: impl Fn(&El) -> bool, key: &str) -> f64 {
+    els.iter()
+        .find(|e| e.under.as_deref() == Some(id) && pick(e))
+        .unwrap_or_else(|| panic!("nothing such under {id}"))
+        .attrs[key]
+        .parse()
+        .expect("a number")
+}
+
+fn is_approx(e: &El) -> bool {
+    e.attrs.get("class").map(String::as_str) == Some("cc-approx")
+}
+
+#[test]
+fn an_approximate_number_and_a_range_sit_clear_of_their_mark_and_of_each_other() {
+    // A line that ends on a number with a range: the whisker is drawn and the number is not written
+    // on it (its title states it); its ≈ sits above the whisker's top.
+    let mut q2 = point("Q2", 5.0, "q2");
+    q2.approximate = true;
+    q2.low = Some(4.0);
+    q2.high = Some(7.5);
+    let spec = chart(
+        ChartKind::Line,
+        vec![series("Units", vec![point("Q1", 3.0, "q1"), q2.clone()])],
+    );
+    let els = draw(&spec);
+    assert!(texts_of_class(&els, "cc-value").is_empty());
+    assert_eq!(titles(&els)["q2"], "Units · Q2: ≈ 5 (range 4–7.5)");
+    let whisker_top = els
+        .iter()
+        .filter(|e| e.name == "line" && e.under.as_deref() == Some("q2"))
+        .map(|e| e.attrs["y1"].parse::<f64>().expect("a y"))
+        .fold(f64::MAX, f64::min);
+    assert!(at(&els, "q2", is_approx, "y") < whisker_top);
+
+    // The same on an upright bar.
+    let spec = chart(
+        ChartKind::Bar,
+        vec![series("Units", vec![point("Q1", 3.0, "q1"), q2.clone()])],
+    );
+    let els = draw(&spec);
+    let whisker_top = els
+        .iter()
+        .filter(|e| e.name == "line" && e.under.as_deref() == Some("q2"))
+        .map(|e| e.attrs["y1"].parse::<f64>().expect("a y"))
+        .fold(f64::MAX, f64::min);
+    assert!(at(&els, "q2", is_approx, "y") < whisker_top);
+
+    // A hedged bar below zero that carries no number (two series side by side): its ≈ is above the
+    // zero line the bar hangs from, not inside the bar.
+    let mut loss = point("South", -4.0, "r2");
+    loss.approximate = true;
+    let spec = chart(
+        ChartKind::Bar,
+        vec![
+            series(
+                "Units",
+                vec![point("North", 8.0, "u1"), point("South", 4.0, "u2")],
+            ),
+            series("Change", vec![point("North", 1.0, "r1"), loss]),
+        ],
+    );
+    let els = draw(&spec);
+    let bar_top = at(&els, "r2", |e| e.name == "rect", "y");
+    assert!(at(&els, "r2", is_approx, "y") < bar_top);
+
+    // Lying down, the ≈ of a number with a range is past the whisker's far end.
+    let mut spec = chart(
+        ChartKind::Bar,
+        vec![series(
+            "Units",
+            vec![point("Northern uplands and coast", 3.0, "q1"), q2],
+        )],
+    );
+    spec.series[0].points[1].high = Some(9.0);
+    let els = draw(&spec);
+    let whisker_end = els
+        .iter()
+        .filter(|e| e.name == "line" && e.under.as_deref() == Some("q2"))
+        .map(|e| e.attrs["x2"].parse::<f64>().expect("an x"))
+        .fold(f64::MIN, f64::max);
+    assert!(at(&els, "q2", is_approx, "x") > whisker_end);
 }
 
 #[test]
@@ -667,6 +869,27 @@ fn a_pies_slices_make_the_whole_and_each_share_is_under_its_anchor() {
     );
     // One mark per point all the same.
     assert_eq!(point_groups(&els).len(), 3);
+}
+
+#[test]
+fn a_pie_with_a_hedged_number_marks_it_and_every_share_as_hedged() {
+    // One number its evidence hedges makes the whole a hedged sum, so every share of it is hedged.
+    let mut north = point("North", 7.0, "a");
+    north.approximate = true;
+    let spec = chart(
+        ChartKind::Pie,
+        vec![series("Units", vec![north, point("South", 5.0, "b")])],
+    );
+    let els = draw(&spec);
+    let titles = titles(&els);
+    assert_eq!(titles["a"], "North: ≈ 7 (≈ 58%)");
+    assert_eq!(titles["b"], "South: 5 (≈ 42%)");
+    let legend: Vec<&str> = els
+        .iter()
+        .filter(|e| e.name == "text" && e.text.contains('%'))
+        .map(|e| e.text.as_str())
+        .collect();
+    assert_eq!(legend, ["North — ≈ 58%", "South — ≈ 42%"]);
 }
 
 #[test]
