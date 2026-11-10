@@ -222,8 +222,9 @@ pub trait Performer {
         async { Decision::Absent }
     }
 
-    /// Keeps a work-graph step. A failure to keep it ends the run: nothing is lost silently.
-    fn record(&self, step: &StepRecord) -> Result<(), Failure>;
+    /// Keeps a work-graph step. `book` maps the handles it used back to the keys of what they name. A
+    /// failure to keep it ends the run: nothing is lost silently.
+    fn record(&self, step: &StepRecord, book: &HandleBook) -> Result<(), Failure>;
 }
 
 /// What an approval card or dialog asks about.
@@ -353,7 +354,7 @@ impl Host {
                 match effect {
                     Effect::Emit(frame) => frames(frame.clone()),
                     Effect::Record(step) => {
-                        if let Err(failure) = performer.record(step) {
+                        if let Err(failure) = performer.record(step, run.book()) {
                             break 'run Outcome::Failed { failure };
                         }
                     }

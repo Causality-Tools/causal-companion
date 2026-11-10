@@ -1,6 +1,8 @@
 //! A document the agent writes (S086): an answer written as Word in a template, into the project's outputs
 //! folder in its Working Folder, with its casebook page `outputs/<run>.md` listing each claim and its sources.
-//! The file is mapped with the folder like any other, so what it says can be found again.
+//! The file is mapped with the folder like any other, so what it says can be found again. Each document
+//! written, and each tracked change (S087), is an action in the work graph that changed its file, so "why
+//! did you change this file?" is answered from the record (S029).
 
 use crate::work::{Drafted, answer_draft, answer_in};
 use crate::{App, AppError, Result};
@@ -18,12 +20,15 @@ pub struct Created {
 impl App {
     /// Writes the answer of `run` as a Word document, on `template` when one is given, into the Working
     /// Folder's `outputs` folder under its question's name (a name not taken), and its casebook page.
+    /// `approved` is what the person said yes to, in the words they were shown; the write is kept in the
+    /// work graph as an action of the run, led to by its outcome, under that yes.
     pub fn create_document(
         &self,
         project: &ProjectEntry,
         run: &str,
         template: Option<&[u8]>,
         harness: &str,
+        approved: Option<&str>,
     ) -> Result<Created> {
         let store = self.open_project(&project.id)?;
         let answer =
@@ -67,6 +72,22 @@ impl App {
             .find(|p| !p.exists())
             .unwrap_or_else(|| outputs.join(format!("{stem}.docx")));
         std::fs::write(&path, &bytes).map_err(|e| couldnt(&path, &e))?;
+        crate::work_graph::wrote(
+            &store,
+            &answer.run,
+            &format!(
+                "Wrote the answer to \"{}\" as a Word document",
+                answer.question.trim()
+            ),
+            "the person asked for this run's checked answer as a Word document",
+            &path,
+            None,
+            approved.map(|allowed| crate::work_graph::Approved {
+                class: "b",
+                allowed,
+            }),
+        )
+        .map_err(|e| AppError::Work(e.entry()))?;
         // Its casebook page: each claim, and the sources it is anchored to.
         let mut body = format!(
             "# {}\n\nWritten by run {} to `outputs/{}`.\n\n## Claims\n\n",
@@ -146,11 +167,22 @@ pub enum UpdateInto {
     Original,
 }
 
+/// A Word file revised as a tracked change: where it was written, and the work graphs that keep the change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Updated {
+    pub path: PathBuf,
+    /// The projects whose folders hold the file written, each keeping the change in its work graph (S029).
+    pub kept_in: Vec<String>,
+    /// Each project holding the file that could not keep it, with why, such as being open elsewhere.
+    pub not_kept: Vec<String>,
+}
+
 impl App {
     /// Replaces one paragraph of a Word file as a tracked deletion and insertion by the agent, now, with a
     /// comment giving why; the other side's tracked changes and comments are kept, none accepted or
     /// rejected. Written as `<name> (agent).docx` beside the original (a name not taken), or into the
-    /// original with [`UpdateInto::Original`]. Gives where it was written.
+    /// original with [`UpdateInto::Original`]. Gives where it was written, and the projects whose folders
+    /// hold that file, each keeping the change in its work graph (S029).
     pub fn update_document(
         &self,
         path: &std::path::Path,
@@ -158,7 +190,7 @@ impl App {
         text: &str,
         why: &str,
         into: UpdateInto,
-    ) -> Result<PathBuf> {
+    ) -> Result<Updated> {
         let bytes = std::fs::read(path).map_err(|_| AppError::DocumentGone(path.to_path_buf()))?;
         let explanation = (!why.trim().is_empty()).then(|| cc_office::Explanation {
             why: why.trim().to_string(),
@@ -192,7 +224,93 @@ impl App {
                     .unwrap_or_else(|| dir.join(format!("{stem} (agent).docx")))
             }
         };
+        let before = match into {
+            UpdateInto::Original => crate::work_graph::hash_of(&to),
+            UpdateInto::NewVersion => None,
+        };
         std::fs::write(&to, &revised).map_err(|e| couldnt(&to, &e))?;
-        Ok(to)
+        let name = |p: &std::path::Path| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        let (class, allowed) = match into {
+            UpdateInto::NewVersion => (
+                "b",
+                format!(
+                    "Replace {target} of {} as a tracked change, written beside it as {}",
+                    name(path),
+                    name(&to)
+                ),
+            ),
+            UpdateInto::Original => (
+                "c",
+                format!(
+                    "Replace {target} of {} as a tracked change, in the file itself",
+                    name(path)
+                ),
+            ),
+        };
+        let (kept_in, not_kept) = self.keep_change(
+            &to,
+            &format!("Replaced {target} of {} as a tracked change", name(path)),
+            why,
+            before,
+            crate::work_graph::Approved {
+                class,
+                allowed: &allowed,
+            },
+        );
+        Ok(Updated {
+            path: to,
+            kept_in,
+            not_kept,
+        })
+    }
+
+    /// Keeps a change the app wrote to `file` in the work graph of each project whose folders hold it, as
+    /// an action of its own; gives the projects that kept it and, with why, those that could not.
+    fn keep_change(
+        &self,
+        file: &std::path::Path,
+        words: &str,
+        why: &str,
+        before: Option<String>,
+        approved: crate::work_graph::Approved<'_>,
+    ) -> (Vec<String>, Vec<String>) {
+        let full = PathBuf::from(crate::work_graph::file_key(file));
+        let run = format!("revise-{}", crate::now_millis());
+        let (mut kept, mut not_kept) = (Vec::new(), Vec::new());
+        for p in self.projects().unwrap_or_default() {
+            let holds = self
+                .person()
+                .open_project_to_read(&p.id)
+                .ok()
+                .and_then(|s| crate::folders::read_folders(&s).ok())
+                .is_some_and(|all| all.iter().any(|f| full.starts_with(&f.path)));
+            if !holds {
+                continue;
+            }
+            let written = self.open_project(&p.id).and_then(|store| {
+                crate::work_graph::wrote(
+                    &store,
+                    &run,
+                    words,
+                    why,
+                    file,
+                    before.clone(),
+                    Some(crate::work_graph::Approved {
+                        class: approved.class,
+                        allowed: approved.allowed,
+                    }),
+                )
+                .map_err(|e| AppError::Work(e.entry()))
+            });
+            match written {
+                Ok(_) => kept.push(p.name),
+                Err(e) => not_kept.push(format!("{}: {}", p.name, e.entry().message)),
+            }
+        }
+        (kept, not_kept)
     }
 }

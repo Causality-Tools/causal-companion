@@ -2641,8 +2641,9 @@ pub async fn create_document(
     let words = format!(
         "Write this answer as a Word document in {name}'s outputs folder, each claim anchored to its sources?"
     );
+    let asked = words.clone();
     if !dialog(pickers, move |p| {
-        p.ask("Create a Word document?", &words, "Create it")
+        p.ask("Create a Word document?", &asked, "Create it")
     })
     .await?
     {
@@ -2650,12 +2651,14 @@ pub async fn create_document(
     }
     core.call(move |app, _| {
         let entry = entry_of(app, &project)?;
+        // The write is kept in the work graph under the person's yes to these words (S029).
         let made = app
             .create_document(
                 &entry,
                 &run,
                 None,
                 concat!("Causal Companion ", env!("CARGO_PKG_VERSION")),
+                Some(&words),
             )
             .map_err(fail)?;
         let file = made

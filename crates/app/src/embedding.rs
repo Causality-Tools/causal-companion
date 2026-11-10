@@ -541,6 +541,7 @@ mod tests {
             levers,
             readers: Default::default(),
             lost: Default::default(),
+            work: Default::default(),
         };
         let call = cc_tools::ToolCall {
             id: cc_core::EffectId(1),

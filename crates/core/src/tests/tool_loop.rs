@@ -247,6 +247,23 @@ fn the_loop_streams_its_steps_and_records_each_calls_reason() {
         })
         .collect();
     assert_eq!(reasons, ["find the delay", "what led to it", "who decided"]);
+    // Each call's record names the tool effect it asked for, so the host ties what the tool did to it
+    // (S029).
+    let recorded: Vec<Option<EffectId>> = effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Record(r) if r.operation == Operation::Read => Some(r.call),
+            _ => None,
+        })
+        .collect();
+    let tools: Vec<Option<EffectId>> = effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Tool { id, .. } => Some(Some(*id)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(recorded, tools);
     let asked: Vec<&Value> = effects
         .iter()
         .filter_map(|e| match e {

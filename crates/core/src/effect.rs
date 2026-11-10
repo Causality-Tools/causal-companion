@@ -418,6 +418,10 @@ pub struct StepRecord {
     /// For a decision step, the System One answer with its probabilities.
     #[serde(default)]
     pub decision: Option<Decision>,
+    /// The tool effect this step asked for, when it is one call of a round: the host ties what the tool
+    /// did to this step by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<EffectId>,
 }
 
 /// The reason recorded when none was given.
@@ -438,6 +442,7 @@ impl StepRecord {
             reason,
             used: Vec::new(),
             decision: None,
+            call: None,
         }
     }
 }

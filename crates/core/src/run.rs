@@ -1500,6 +1500,7 @@ impl Run {
             let id = self.next_id();
             let mut record = StepRecord::new(self.step, Operation::Read, None, &c.call.why);
             record.after = Some(self.model_step);
+            record.call = Some(id);
             effects.push(Effect::Record(record));
             effects.push(Effect::Tool {
                 id,

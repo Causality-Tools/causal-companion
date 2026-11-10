@@ -93,7 +93,7 @@ impl Performer for Scripted {
         })
     }
 
-    fn record(&self, step: &StepRecord) -> Result<(), Failure> {
+    fn record(&self, step: &StepRecord, _book: &HandleBook) -> Result<(), Failure> {
         if self.refuse_records {
             return Err(Failure {
                 problem: "graph/write-failed".into(),
@@ -325,7 +325,7 @@ impl Performer for Overlapping {
         })
     }
 
-    fn record(&self, _step: &StepRecord) -> Result<(), Failure> {
+    fn record(&self, _step: &StepRecord, _book: &HandleBook) -> Result<(), Failure> {
         Ok(())
     }
 }
@@ -468,7 +468,7 @@ impl Performer for Approving {
         }
     }
 
-    fn record(&self, _step: &StepRecord) -> Result<(), Failure> {
+    fn record(&self, _step: &StepRecord, _book: &HandleBook) -> Result<(), Failure> {
         Ok(())
     }
 }
@@ -585,8 +585,8 @@ impl Performer for Router {
         cc_core::Decision::choice("draft", &p, 0.9)
     }
 
-    fn record(&self, step: &StepRecord) -> Result<(), Failure> {
-        self.0.record(step)
+    fn record(&self, step: &StepRecord, book: &HandleBook) -> Result<(), Failure> {
+        self.0.record(step, book)
     }
 }
 

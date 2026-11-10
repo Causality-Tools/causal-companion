@@ -1281,6 +1281,7 @@ impl App {
             levers,
             readers: HostSlots::of(routes, Role::PartReader),
             lost: Default::default(),
+            work: Default::default(),
         };
         // Up to every part reader's slot at once, and never fewer than the host's own four.
         let (outcome, log) =
@@ -1296,6 +1297,11 @@ impl App {
             .store
             .into_inner()
             .unwrap_or_else(|p| p.into_inner());
+        // The run's outcome ends its work graph, in this project's own file (S029).
+        performer
+            .work
+            .outcome(&store, &run_id, &outcome)
+            .map_err(graph_error)?;
         let drawn_files = performer
             .drawn
             .into_inner()
@@ -2728,8 +2734,9 @@ pub(crate) fn save_last_answer(store: &ProjectStore, report: &AnswerReport) -> R
 }
 
 /// Performs a run's effects: model calls through the routed models, read tools over the project's
-/// store, and step records into the project's file. Nothing here asks the person: a tool that needs
-/// an approval stops the run (the host's default `ask`).
+/// store, and step records into the project's file, each also kept in its work graph (S029). Nothing
+/// here asks the person: a tool that needs an approval stops the run, its ask kept as nobody there to
+/// answer.
 pub(crate) struct AppPerformer {
     pub(crate) store: Mutex<ProjectStore>,
     /// The projects the asking one draws on, read only (S158).
@@ -2755,6 +2762,8 @@ pub(crate) struct AppPerformer {
     /// The hosts lost in this run, by id: each later call goes past them (S014). A host whose name
     /// was not found keeps that name, for the step to say so rather than that it stopped answering (S131).
     pub(crate) lost: Mutex<BTreeMap<String, Option<String>>>,
+    /// The run's work graph, written as its effects are performed (S029).
+    pub(crate) work: crate::work_graph::Recorder,
 }
 
 /// Calls in flight on each of a role's hosts, none past the slots its host measured: a call takes the
@@ -3048,8 +3057,19 @@ impl Performer for AppPerformer {
                     None => return Err(Failure::from(prompt_too_long(size, &spread))),
                 }
             };
+            let started = std::time::Instant::now();
             match self.call_on(routed, &call, &mut *tokens).await {
                 Ok((text, meter)) => {
+                    // The model, host and meter go on the step the call is for (S029).
+                    let mut spent = meter;
+                    spent.calls = spent.calls.max(1);
+                    spent.millis = spent
+                        .millis
+                        .max(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+                    self.with_store(|store, _| {
+                        self.work
+                            .model(store, call.role, &routed.model, &routed.host, spent)
+                    });
                     // Said on the step when another model took it: the prompt outgrew its own, or the
                     // role's own host stopped answering.
                     let moved = match outgrown {
@@ -3158,17 +3178,45 @@ impl Performer for AppPerformer {
             }
             _ => None,
         };
-        self.with_store(|store, drawn| {
-            cc_tools::dispatch_across(store, drawn, book, &call, Some(&meaning), order.as_deref())
-        })
-        .map_err(|e| {
-            let entry = e.entry();
-            Failure {
-                problem: entry.problem.to_string(),
-                message: e.correction(),
-                next_step: entry.next_step,
-            }
-        })
+        // A tool whose class asks acts: the file it names is hashed before and after, and the call is
+        // a work-graph action under the person's yes (S029).
+        let acts = self.asking.contains(&call.name);
+        let before = acts
+            .then(|| self.with_store(|store, _| crate::work_graph::Recorder::before(store, &call)));
+        let result = self
+            .with_store(|store, drawn| {
+                cc_tools::dispatch_across(
+                    store,
+                    drawn,
+                    book,
+                    &call,
+                    Some(&meaning),
+                    order.as_deref(),
+                )
+            })
+            .map_err(|e| {
+                let entry = e.entry();
+                Failure {
+                    problem: entry.problem.to_string(),
+                    message: e.correction(),
+                    next_step: entry.next_step,
+                }
+            });
+        if let Some(before) = before {
+            self.with_store(|store, _| {
+                self.work
+                    .acted(store, &self.run, &call, before, &result, approval)
+            });
+        }
+        result
+    }
+
+    /// Nobody is asked here: a tool that needs an approval stops the run. The ask is kept in the work
+    /// graph as nobody being there to answer (S029).
+    async fn ask(&self, request: cc_host::AskRequest) -> cc_host::Asked {
+        let answer = cc_host::Asked::NoApprover;
+        self.with_store(|store, _| self.work.asked(store, &self.run, &request, &answer));
+        answer
     }
 
     /// A System One choice (the route step's, today) through the decision model; with none, absent.
@@ -3207,7 +3255,11 @@ impl Performer for AppPerformer {
         }
     }
 
-    fn record(&self, step: &StepRecord) -> std::result::Result<(), Failure> {
+    fn record(&self, step: &StepRecord, book: &HandleBook) -> std::result::Result<(), Failure> {
+        // A work-graph write that failed since the last record ends the run here, with its words.
+        if let Some(f) = self.work.take_failure() {
+            return Err(f);
+        }
         if step.operation == Operation::Route
             && let Some(d) = &step.decision
         {
@@ -3237,7 +3289,9 @@ impl Performer for AppPerformer {
                 ],
             )
         })
-        .map(|_| ())
-        .map_err(|e| failure(&e))
+        .map_err(|e| failure(&e))?;
+        // The step as a work-graph node, with what it came after, used and was decided by (S029).
+        self.with_store(|store, _| self.work.step(store, &self.run, step, book))
+            .map_err(|e| failure(&e))
     }
 }

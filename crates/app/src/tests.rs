@@ -588,6 +588,7 @@ async fn part_reads_spread_across_two_hosts_within_each_hosts_slots() {
         levers: crate::Levers::default(),
         readers: crate::work::HostSlots::of(&routes, Role::PartReader),
         lost: Default::default(),
+        work: Default::default(),
     };
     assert_eq!(performer.readers.total(), 4);
     let p = &performer;
@@ -696,6 +697,7 @@ async fn a_role_moves_to_another_host_when_its_host_stops_answering() {
         levers: crate::Levers::default(),
         readers: crate::work::HostSlots::of(&routes, Role::PartReader),
         lost: Default::default(),
+        work: Default::default(),
     };
     kept.script_chat(ChatScript::answer("first"));
     kept.script_chat(ChatScript::answer("second"));
@@ -792,6 +794,7 @@ async fn a_role_moves_on_when_its_hosts_name_is_not_found_and_the_step_says_so()
         levers: crate::Levers::default(),
         readers: crate::work::HostSlots::of(&routes, Role::PartReader),
         lost: Default::default(),
+        work: Default::default(),
     };
     kept.script_chat(ChatScript::answer("first"));
     kept.script_chat(ChatScript::answer("second"));
@@ -1006,6 +1009,7 @@ async fn a_prompt_past_its_models_context_is_never_sent_to_it() {
         levers: crate::Levers::default(),
         readers: crate::work::HostSlots::of(&routes, Role::PartReader),
         lost: Default::default(),
+        work: Default::default(),
     };
     let chats = |s: &StubServer| {
         s.requests()
@@ -1535,6 +1539,7 @@ async fn an_asking_tool_needs_a_valid_approval_and_runs_once_on_it() {
         levers: crate::Levers::default(),
         readers: Default::default(),
         lost: Default::default(),
+        work: Default::default(),
     };
     let call = cc_tools::ToolCall {
         id: cc_core::EffectId(1),
@@ -4035,7 +4040,7 @@ fn an_answer_is_written_as_word_into_the_outputs_folder_with_its_casebook_page()
     crate::work::save_last_answer(&store, &two_claims()).expect("saved");
     drop(store);
     let made = app
-        .create_document(&entry, "ask-1", None, "harness 0.1.0")
+        .create_document(&entry, "ask-1", None, "harness 0.1.0", None)
         .expect("written");
     let real = folder.canonicalize().expect("real");
     assert_eq!(
@@ -4046,7 +4051,7 @@ fn an_answer_is_written_as_word_into_the_outputs_folder_with_its_casebook_page()
     assert_eq!(cc_office::read_anchors(&bytes).expect("anchors").len(), 2);
     assert_eq!(made.drafted.claims, 2);
     let again = app
-        .create_document(&entry, "ask-1", None, "harness 0.1.0")
+        .create_document(&entry, "ask-1", None, "harness 0.1.0", None)
         .expect("again");
     assert_eq!(
         again.path,
@@ -4096,7 +4101,8 @@ fn an_update_is_a_new_version_beside_the_original_unless_the_person_says_otherwi
             "The plan moved the date.",
             crate::UpdateInto::NewVersion,
         )
-        .expect("updated");
+        .expect("updated")
+        .path;
     assert_eq!(to, t.path().join("contract (agent).docx"));
     assert_eq!(
         std::fs::read(&original).expect("bytes"),
@@ -4135,7 +4141,8 @@ fn an_update_is_a_new_version_beside_the_original_unless_the_person_says_otherwi
             "",
             crate::UpdateInto::NewVersion,
         )
-        .expect("again");
+        .expect("again")
+        .path;
     assert_eq!(again, t.path().join("contract (agent 2).docx"));
     let into = app
         .update_document(
@@ -4145,7 +4152,8 @@ fn an_update_is_a_new_version_beside_the_original_unless_the_person_says_otherwi
             "",
             crate::UpdateInto::Original,
         )
-        .expect("into");
+        .expect("into")
+        .path;
     assert_eq!(into, original);
     assert_ne!(std::fs::read(&original).expect("bytes"), before);
 }
@@ -4191,3 +4199,7 @@ async fn a_model_is_pulled_onto_an_ollama_host_and_measured_after() {
     );
     assert!(!report.models.is_empty(), "measured again");
 }
+
+// ---- The work graph (S029) ----
+
+mod work_graph;

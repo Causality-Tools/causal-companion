@@ -3569,6 +3569,143 @@ fn revise_writes_a_tracked_change_beside_the_file() {
     );
 }
 
+/// S029: `harness why` says each recorded change to a file, the person's yes it ran under, the steps that
+/// led to it back to the plan, and the decision a step came from, each by its node and from the work graph
+/// alone; a file nothing changed says so.
+#[test]
+fn why_says_each_change_and_what_led_to_it_from_the_record() {
+    use cc_graph::{WorkGraph, WorkKind, WorkLink, WorkTarget};
+    let (t, kc, id) = fixture("why");
+    let file = t.0.join("notes.md");
+    std::fs::write(&file, "The opening moved to May.").expect("file");
+    let key = file.canonicalize().expect("real").display().to_string();
+    {
+        let dir = DataDir::new(&t.0);
+        let keys = cc_keychain::unlock(&kc, DataDirState::HasData).expect("keys");
+        let person = PersonStore::open(
+            &dir,
+            &Key::from_bytes(*keys.data_key.as_bytes()),
+            keys.person_salt.as_bytes(),
+        )
+        .expect("person");
+        let store = person.open_project(&id, APP).expect("open");
+        let w = WorkGraph::new(&store).expect("work graph");
+        let add = |kind, words: &str, reason: &str| {
+            w.add(
+                "ask-1",
+                kind,
+                words,
+                &Reason::or_none(reason),
+                &serde_json::json!({}),
+            )
+            .expect("added")
+        };
+        let link = |from, link, to: WorkTarget, reason: &str| {
+            w.link(from, link, &to, &Reason::or_none(reason))
+                .expect("linked")
+        };
+        let plan = add(
+            WorkKind::Step,
+            "Planning (step 1)",
+            "a plan first, so every step after it has a reason",
+        );
+        let decision = add(
+            WorkKind::Decision,
+            "System One chose answer with confidence 0.900 (answer 0.900)",
+            "the kind given stands (answer)",
+        );
+        link(
+            plan,
+            WorkLink::DecidedBy,
+            WorkTarget::Work(decision),
+            "routed",
+        );
+        let tool = add(
+            WorkKind::Step,
+            "Reading (step 2)",
+            "keep the new date in today's note",
+        );
+        link(
+            plan,
+            WorkLink::LedTo,
+            WorkTarget::Work(tool),
+            "keep the new date in today's note",
+        );
+        let yes = add(
+            WorkKind::Approval,
+            "The person allowed write_note({\"path\":\"notes.md\"})",
+            "Write notes.md?",
+        );
+        let action = add(
+            WorkKind::Action,
+            "Ran write_note({\"path\":\"notes.md\"})",
+            "keep the new date in today's note",
+        );
+        link(
+            tool,
+            WorkLink::LedTo,
+            WorkTarget::Work(action),
+            "keep the new date in today's note",
+        );
+        link(
+            action,
+            WorkLink::ApprovedBy,
+            WorkTarget::Work(yes),
+            "it ran under the person's yes",
+        );
+        link(
+            action,
+            WorkLink::Changed,
+            WorkTarget::File(key.clone()),
+            "keep the new date in today's note",
+        );
+    }
+    let path = file.display().to_string();
+    let r = harness(&["why", "Demo", &path], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        [
+            format!(
+                "{key} was changed once, as this project's work graph records it; no model was asked."
+            ),
+            "1. w5 Ran write_note({\"path\":\"notes.md\"}), because keep the new date in today's note."
+                .into(),
+            "   under w4: The person allowed write_note({\"path\":\"notes.md\"}).".into(),
+            "   after w3: Reading (step 2), because keep the new date in today's note.".into(),
+            "   after w1: Planning (step 1), because a plan first, so every step after it has a reason."
+                .into(),
+            "   decided by w2: System One chose answer with confidence 0.900 (answer 0.900), because the kind given stands (answer)."
+                .into(),
+            String::new(),
+        ]
+        .join("\n")
+    );
+    let json = harness(&["why", "Demo", &path, "--json"], &kc, Some(&t));
+    let lines = json_lines(&json.out);
+    assert_eq!(lines[0]["kind"], "why");
+    assert_eq!(lines[0]["changes"], 1);
+    assert_eq!(lines[1]["kind"], "why_change");
+    assert_eq!(lines[1]["node"], "w5");
+    assert_eq!(lines[2]["how"], "under");
+    assert_eq!(lines[2]["reason"], serde_json::Value::Null);
+
+    let other = t.0.join("other.md");
+    std::fs::write(&other, "x").expect("file");
+    let none = harness(
+        &["why", "Demo", &other.display().to_string()],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(
+        none.out,
+        format!(
+            "Nothing in this project's work graph changed {}.\n",
+            other.canonicalize().expect("real").display()
+        )
+    );
+}
+
 // ---- harness eval: document tasks, the file each run writes reopened in the core (S095) ----
 
 /// A document key over the demo: one requirement the plan places, and its task.

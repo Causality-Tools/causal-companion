@@ -1,5 +1,6 @@
 //! The causal graph and the work graph: types, reasoned edges, evidence, layers, typed walks and
-//! motifs. The only crate that reads or writes graph tables; it owns their migrations.
+//! motifs. The only crate that reads or writes graph tables; it owns their migrations. The work graph
+//! (`work`, ADR 0056) has its own tables and its own migrations, and the causal graph never reads them.
 //!
 //! - Node ids are made from the type and the normalised name, so two writers naming `PERSON` "Jane Doe"
 //!   land on one node.
@@ -13,6 +14,7 @@ mod events;
 mod identity;
 mod ontology;
 mod shape;
+mod work;
 
 pub use events::{
     DEFAULT_LINE, DEFAULT_PAIR_CAP, DIFFERENT_LINE, DecidedBy, EVENT_QUESTION, EventIdentityReport,
@@ -21,6 +23,10 @@ pub use events::{
 pub use identity::{IdentityReport, SameAs, Unsure, is_web_address};
 pub use ontology::{BASE_EDGES, BASE_TYPES, Ontology, OverlayError};
 pub use shape::GraphShape;
+pub use work::{
+    Changed, WALK_CAP, WORK_MIGRATIONS, WhyChanged, WorkEdge, WorkGraph, WorkId, WorkKind,
+    WorkLink, WorkNode, WorkTarget, why_changed,
+};
 
 use cc_catalogue::{Catalogued, Entry};
 use cc_store::{Migrations, ProjectStore, Row, StoreError, Tx, Val};
@@ -266,6 +272,9 @@ impl std::fmt::Display for NodeId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reason(String);
 
+/// The reason recorded when none was given (the core's `NO_REASON`): never invented.
+pub const NO_REASON: &str = "no reason given";
+
 impl Reason {
     pub fn new(text: impl Into<String>) -> Result<Self> {
         let text = text.into();
@@ -273,6 +282,13 @@ impl Reason {
             Err(GraphError::EmptyReason)
         } else {
             Ok(Self(text))
+        }
+    }
+    /// The reason given, trimmed, or [`NO_REASON`] when it is blank.
+    pub fn or_none(text: &str) -> Self {
+        match text.trim() {
+            "" => Self(NO_REASON.to_string()),
+            t => Self(t.to_string()),
         }
     }
     pub fn as_str(&self) -> &str {

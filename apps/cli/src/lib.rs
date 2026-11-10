@@ -157,6 +157,15 @@ enum Action {
         #[arg(long, value_name = "FILE")]
         template: Option<PathBuf>,
     },
+    /// Say why a file was changed, from the project's work graph: each change, the person's yes it ran
+    /// under, and the steps that led to it, back to the plan and System One's decision. No model is asked
+    /// (S029).
+    Why {
+        /// The project's name or id.
+        project: String,
+        /// The file, as a path, or relative to one of the project's folders.
+        file: PathBuf,
+    },
     /// Replace a paragraph of a Word file as the agent's tracked change, with a comment saying why: written
     /// as `<name> (agent).docx` beside it, or with --into-original into the file itself (S087).
     Revise {
@@ -1303,10 +1312,38 @@ enum Line {
         model: String,
         percent: u64,
     },
-    /// A Word file revised as a tracked change, and where it was written (S087).
+    /// A Word file revised as a tracked change, and where it was written (S087), with the projects whose
+    /// work graph keeps the change (S029).
     Revised {
         paragraph: u32,
         to: String,
+        kept_in: Vec<String>,
+        not_kept: Vec<String>,
+    },
+    /// How many changes to a file its project's work graph records (S029).
+    Why {
+        file: String,
+        changes: usize,
+    },
+    /// One recorded change to the file: the action, by its node, and why.
+    WhyChange {
+        number: usize,
+        node: String,
+        words: String,
+        reason: String,
+    },
+    /// A node the change cites: the approval it ran under, a step that led to it, or the decision a step
+    /// came from.
+    WhyCited {
+        how: &'static str,
+        node: String,
+        words: String,
+        /// Why it came about; left out for an approval, whose words say what was allowed.
+        reason: Option<String>,
+    },
+    /// The walk back from a change stopped at its cap before the run's first step.
+    WhyCut {
+        cap: usize,
     },
     /// The turn a question made in the project's chat, and the turn it follows (S028).
     ChatTurn {
@@ -2058,8 +2095,63 @@ impl Line {
             Line::ExtractStopped { words }
             | Line::LeftOutOfGraph { words }
             | Line::ReadAgain { words } => words.clone(),
-            Line::Revised { paragraph, to } => format!(
-                "Paragraph {paragraph} replaced as a tracked change by Causal Companion, its other changes and comments kept: written to {to}."
+            Line::Revised {
+                paragraph,
+                to,
+                kept_in,
+                not_kept,
+            } => {
+                let mut s = format!(
+                    "Paragraph {paragraph} replaced as a tracked change by Causal Companion, its other changes and comments kept: written to {to}."
+                );
+                if !kept_in.is_empty() {
+                    s.push_str(&format!(
+                        " Kept in the work graph of {}, so `harness why` can say why it changed.",
+                        kept_in.join(", ")
+                    ));
+                }
+                for n in not_kept {
+                    s.push_str(&format!(" Not kept in the work graph of {n}"));
+                    if !s.ends_with('.') {
+                        s.push('.');
+                    }
+                }
+                s
+            }
+            Line::Why { file, changes } => match changes {
+                0 => format!("Nothing in this project's work graph changed {file}."),
+                1 => format!(
+                    "{file} was changed once, as this project's work graph records it; no model was asked."
+                ),
+                n => format!(
+                    "{file} was changed {n} times, as this project's work graph records them, oldest first; no model was asked."
+                ),
+            },
+            Line::WhyChange {
+                number,
+                node,
+                words,
+                reason,
+            } => format!(
+                "{number}. {node} {}, because {}",
+                unstopped(words),
+                closed(reason)
+            ),
+            Line::WhyCited {
+                how,
+                node,
+                words,
+                reason,
+            } => match reason {
+                Some(r) => format!(
+                    "   {how} {node}: {}, because {}",
+                    unstopped(words),
+                    closed(r)
+                ),
+                None => format!("   {how} {node}: {}", closed(words)),
+            },
+            Line::WhyCut { cap } => format!(
+                "   The walk back stopped after {cap} steps, before the run's first."
             ),
             Line::PullOffer {
                 model,
@@ -4083,11 +4175,18 @@ fn perform(
                 cc_app::UpdateInto::NewVersion
             };
             let target = cc_office::ParagraphTarget::Index(*paragraph as usize - 1);
-            let to = app.update_document(file, &target, text, why, into)?;
+            let updated = app.update_document(file, &target, text, why, into)?;
             say(Line::Revised {
                 paragraph: *paragraph,
-                to: to.display().to_string(),
+                to: updated.path.display().to_string(),
+                kept_in: updated.kept_in,
+                not_kept: updated.not_kept,
             });
+        }
+        Action::Why { project, file } => {
+            let p = find(&app, project)?;
+            let why = app.why_changed(&p, file)?;
+            say_why(&why, say);
         }
         Action::Chat { project } => {
             let p = find(&app, project)?;
@@ -4209,6 +4308,57 @@ fn perform(
         }
     }
     Ok(EXIT_OK)
+}
+
+/// Each recorded change to a file and what it cites, from the work graph (S029).
+fn say_why(why: &cc_graph::WhyChanged, say: &mut dyn FnMut(Line)) {
+    say(Line::Why {
+        file: why.file.clone(),
+        changes: why.changes.len(),
+    });
+    let cited = |how: &'static str, n: &cc_graph::WorkNode| Line::WhyCited {
+        how,
+        node: n.id.to_string(),
+        words: n.words.clone(),
+        reason: (n.kind != cc_graph::WorkKind::Approval).then(|| n.reason.as_str().to_string()),
+    };
+    for (i, c) in why.changes.iter().enumerate() {
+        say(Line::WhyChange {
+            number: i + 1,
+            node: c.action.id.to_string(),
+            words: c.action.words.clone(),
+            reason: c.reason.as_str().to_string(),
+        });
+        for a in &c.approvals {
+            say(cited("under", a));
+        }
+        for s in &c.steps {
+            say(cited("after", s));
+        }
+        for d in &c.decisions {
+            say(cited("decided by", d));
+        }
+        if c.stopped_at_cap {
+            say(Line::WhyCut {
+                cap: cc_graph::WALK_CAP,
+            });
+        }
+    }
+}
+
+/// Words without their closing full stop, to be set in a sentence of their own.
+fn unstopped(words: &str) -> &str {
+    words.trim().trim_end_matches('.')
+}
+
+/// Words closing a sentence: with a full stop unless they end in one, a question or an exclamation.
+fn closed(words: &str) -> String {
+    let w = words.trim();
+    if w.ends_with(['.', '?', '!']) {
+        w.to_string()
+    } else {
+        format!("{w}.")
+    }
 }
 
 /// Asks, printing the step list as it streams, then the answer or why there is none. With `in_chat`, the
