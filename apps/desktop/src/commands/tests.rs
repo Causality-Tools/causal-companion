@@ -2876,3 +2876,162 @@ async fn pages_the_app_could_not_read_are_listed_and_try_again_reads_the_file_ag
         "no-such.pdf is not a document in this project's folders."
     );
 }
+
+// ---- S047 new files within the month's budget ----
+
+/// Everything a job sent, with its last frame.
+async fn frames_of<F>(run: impl FnOnce(Box<dyn Fn(JobFrame) -> bool + Send>) -> F) -> Vec<JobFrame>
+where
+    F: std::future::Future<Output = ()>,
+{
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let sink = frames.clone();
+    run(Box::new(move |f| {
+        sink.lock().expect("frames").push(f);
+        true
+    }))
+    .await;
+    frames.lock().expect("frames").clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_opened_project_reads_its_new_files_on_its_own_up_to_the_budget_and_the_rest_wait_for_map_them_now()
+ {
+    const NOTHING: &str = r#"{"entities":[],"relations":[]}"#;
+    const SUMMARY: &str = r#"{"sentences":[{"text":"A document of the demo.","quote":"the"}]}"#;
+    const WHOLE: &str = r#"{"sentences":[{"text":"The demo tells one story.","rests_on":["S1"]}]}"#;
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("cmd-budget").expect("temp");
+    let core = crate::testing::core(&t);
+    crate::testing::script_probe(&stub);
+    add_host(&core, stub.url(), false, None)
+        .await
+        .expect("host added");
+    let folder = demo_in(&t, "folder");
+    let p = new_project(&core, "Demo".into(), folder.clone())
+        .await
+        .expect("made");
+    let flag = || Arc::new(AtomicBool::new(false));
+
+    // Never mapped: the first map is the person's, so opening it starts none and says nothing.
+    let quiet = frames_of(|send| async {
+        let last = map_new_files(&core, 1, p.id.clone(), flag(), send)
+            .await
+            .expect("answered");
+        assert_eq!(last, None);
+    })
+    .await;
+    assert!(quiet.is_empty(), "{quiet:?}");
+    assert_eq!(
+        list_projects(&core).await.expect("list")[0].documents,
+        0,
+        "nothing was read"
+    );
+
+    // The person maps it.
+    for _ in 0..13 {
+        stub.script_chat(ChatScript::answer(NOTHING));
+    }
+    for _ in 0..13 {
+        stub.script_chat(ChatScript::answer(SUMMARY));
+    }
+    stub.script_chat(ChatScript::answer(WHOLE));
+    let first = map_project(&core, 2, p.id.clone(), flag(), |_| true)
+        .await
+        .expect("mapped");
+    assert!(matches!(first, JobFrame::Finished { .. }), "{first:?}");
+    let budget = extraction_budget(&core, p.id.clone())
+        .await
+        .expect("budget");
+    assert_eq!(budget.tokens, 2_000_000);
+    assert!(
+        budget.words.starts_with(
+            "New and changed files are read on their own up to 2,000,000 tokens a month; this month 0 are used. The maps you started used "
+        ),
+        "{}",
+        budget.words
+    );
+    assert_eq!((budget.waiting.len(), budget.waiting_words), (0, None));
+
+    // A budget of ten tokens, and two files added since.
+    let set = set_extraction_budget(&core, p.id.clone(), 10)
+        .await
+        .expect("set");
+    assert_eq!(set.tokens, 10);
+    for (name, text) in [
+        (
+            "14-lighting-order.md",
+            "# Lighting order\n\nThe lighting for the main hall was ordered on 2 March 2026.\n",
+        ),
+        (
+            "15-signage-proof.md",
+            "# Signage proof\n\nThe signage proof came back from the printer on 4 March 2026.\n",
+        ),
+    ] {
+        std::fs::write(Path::new(&folder).join(name), text).expect("added");
+    }
+    // Opening it maps it on its own: the first new file is read and summarised, the second waits.
+    stub.script_chat(ChatScript::answer(NOTHING));
+    stub.script_chat(ChatScript::answer(SUMMARY));
+    let chats = |stub: &StubServer| {
+        stub.requests()
+            .iter()
+            .filter(|r| r.path == "/api/chat")
+            .count()
+    };
+    let before = chats(&stub);
+    let own = frames_of(|send| async {
+        let last = map_new_files(&core, 3, p.id.clone(), flag(), send)
+            .await
+            .expect("mapped");
+        assert!(matches!(last, Some(JobFrame::Finished { .. })), "{last:?}");
+    })
+    .await;
+    assert_eq!(chats(&stub) - before, 2, "one file read, one summary");
+    let Some(JobFrame::Finished { words, .. }) = own.last() else {
+        panic!("expected Finished, got {:?}", own.last());
+    };
+    assert!(
+        words.contains("15 files seen, 2 read, 13 unchanged")
+            && words.contains("Extracted 1 parts (13 unchanged)")
+            && words.contains(
+                "Same events not joined: the month's extraction budget was reached first."
+            )
+            && words.ends_with(
+                " 1 file waits: this month's extraction budget of 10 tokens is reached. Map them now from Sources, or raise the budget in the project's settings."
+            ),
+        "{words}"
+    );
+    let budget = extraction_budget(&core, p.id.clone())
+        .await
+        .expect("budget");
+    assert_eq!(budget.waiting, ["15-signage-proof.md"]);
+    assert_eq!(
+        budget.waiting_words.as_deref(),
+        Some("1 file waits: this month's extraction budget of 10 tokens is reached.")
+    );
+
+    // Map them now is the person's map: it reads the file that waited.
+    stub.script_chat(ChatScript::answer(NOTHING));
+    stub.script_chat(ChatScript::answer(SUMMARY));
+    stub.script_chat(ChatScript::answer(WHOLE));
+    let now = map_project(&core, 4, p.id.clone(), flag(), |_| true)
+        .await
+        .expect("mapped");
+    let JobFrame::Finished { words, .. } = &now else {
+        panic!("expected Finished, got {now:?}");
+    };
+    assert!(
+        words.contains("Extracted 1 parts (14 unchanged)") && !words.contains("wait"),
+        "{words}"
+    );
+    let budget = extraction_budget(&core, p.id.clone())
+        .await
+        .expect("budget");
+    assert_eq!((budget.waiting.len(), budget.waiting_words), (0, None));
+
+    let gone = extraction_budget(&core, "no-such-project".into())
+        .await
+        .unwrap_err();
+    assert_eq!(gone.problem, "desktop/no-such-project");
+}

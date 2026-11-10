@@ -115,6 +115,20 @@ fn parts(text: &str) -> Vec<(usize, String)> {
     out
 }
 
+/// Whether [`summarise_document`] would ask a model about this document (S047): its text or the prompt
+/// changed since its summary was written, or it has none that was.
+pub fn summary_due(store: &ProjectStore, doc_id: &str) -> Result<bool, cc_store::StoreError> {
+    store.migrate(MIGRATIONS)?;
+    let Some(parsed) = cc_ingest::parsed(store, doc_id).ok().flatten() else {
+        return Ok(false);
+    };
+    let kept = store.db().rows(
+        "SELECT 1 FROM doc_summary WHERE doc_id = ?1 AND text_hash = ?2 AND version = ?3 AND problem IS NULL",
+        &[Val::from(doc_id), Val::from(&hash(&parsed.text)), Val::from(&version())],
+    )?;
+    Ok(kept.is_empty())
+}
+
 /// Summarises one document through `call`, unless its text and the prompt are unchanged since its
 /// summary was written. A sentence whose quote is not in the text is left out and counted.
 pub async fn summarise_document(

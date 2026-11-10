@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   commands,
   events,
+  type ExtractionBudgetView,
   type Failure,
   type FolderView,
   type ProjectSummary,
@@ -18,17 +19,24 @@ import { notAnswering } from "./failures";
  * from the Finder are added too. Then the projects it draws on, each with Remove, and Add a project…. A Private
  * project added to one that is not Private is added only after the core's words say what changes. Last, the
  * documents with pages the app couldn't read (S043), each with its pages, why in the core's words, and Try
- * again, which has the core read that file once more.
+ * again, which has the core read that file once more. When the month's extraction budget holds new files back
+ * (S047) it says so in the core's words, lists them, and Map them now asks for the person's own map.
  */
 export function Sources({
   project,
   projects,
   acceptDrops = true,
+  refresh = 0,
+  onMapNow,
 }: {
   project: ProjectSummary;
   projects: ProjectSummary[];
   /** Whether a drop from the Finder comes here; not while a sheet that takes drops is open. */
   acceptDrops?: boolean;
+  /** Counts what may have changed the files that wait (a map finished, the budget set): they are read again. */
+  refresh?: number;
+  /** Starts the person's own map of the files that wait; without it they are only named. */
+  onMapNow?: () => void;
 }) {
   const [sources, setSources] = useState<SourceView[] | null>(null);
   const [folders, setFolders] = useState<FolderView[] | null>(null);
@@ -41,6 +49,14 @@ export function Sources({
   const [unread, setUnread] = useState<UnreadView[]>([]);
   const [reading, setReading] = useState<string | null>(null);
   const [readWords, setReadWords] = useState<string | null>(null);
+  const [budget, setBudget] = useState<ExtractionBudgetView | null>(null);
+
+  useEffect(() => {
+    commands
+      .extractionBudget(project.id)
+      .then((r) => (r.status === "ok" ? setBudget(r.data) : setFailure(r.error)))
+      .catch(() => undefined);
+  }, [project.id, refresh]);
 
   useEffect(() => {
     commands
@@ -301,6 +317,25 @@ export function Sources({
         </>
       ) : null}
       {readWords ? <p role="status">{readWords}</p> : null}
+      {budget?.waitingWords ? (
+        <div className="sources-waiting" role="group" aria-label="Waiting for the budget">
+          <p role="status">{budget.waitingWords}</p>
+          <ul className="source-list" aria-label="Waiting">
+            {budget.waiting.map((w) => (
+              <li key={w} className="source">
+                <span className="source-name" title={w}>
+                  {w.split("/").pop()}
+                </span>
+              </li>
+            ))}
+          </ul>
+          {onMapNow ? (
+            <button type="button" onClick={onMapNow}>
+              Map them now
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {failure ? <FailureNotice failure={failure} /> : null}
     </section>
   );

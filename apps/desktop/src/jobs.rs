@@ -3,7 +3,7 @@
 
 use cc_catalogue::{Catalogued, Entry};
 use cc_ipc::JobFrame;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -16,6 +16,8 @@ pub const STEP_LIMIT: Duration = Duration::from_millis(100);
 pub struct Jobs {
     next: AtomicU32,
     running: Mutex<HashMap<u32, Arc<AtomicBool>>>,
+    /// The projects a map the app started on its own is running or waiting its turn for (S047).
+    own_maps: Mutex<HashSet<String>>,
 }
 
 impl Jobs {
@@ -41,6 +43,23 @@ impl Jobs {
     /// Forgets a job once it has ended.
     pub fn end(&self, job: u32) {
         self.running().remove(&job);
+    }
+
+    /// Notes that a map the app starts on its own is under way for `project`. False when one already
+    /// is: opening a project again while its own map runs starts no second one behind it (S047).
+    pub fn begin_own_map(&self, project: &str) -> bool {
+        self.own_maps
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(project.to_string())
+    }
+
+    /// Forgets a project's own map once it has ended.
+    pub fn end_own_map(&self, project: &str) {
+        self.own_maps
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(project);
     }
 
     fn running(&self) -> MutexGuard<'_, HashMap<u32, Arc<AtomicBool>>> {
@@ -198,6 +217,16 @@ mod tests {
             "the window is told it stopped"
         );
         assert!(!jobs.cancel(id), "an ended job is forgotten");
+    }
+
+    #[test]
+    fn a_projects_own_map_is_started_once_until_it_ends() {
+        let jobs = Jobs::default();
+        assert!(jobs.begin_own_map("p1"));
+        assert!(!jobs.begin_own_map("p1"), "one is already under way");
+        assert!(jobs.begin_own_map("p2"), "another project's is its own");
+        jobs.end_own_map("p1");
+        assert!(jobs.begin_own_map("p1"), "ended, so the next opening maps");
     }
 
     #[test]

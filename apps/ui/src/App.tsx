@@ -79,6 +79,8 @@ export function App() {
     lastGrown.current = now;
     setGrown((g) => g + 1);
   };
+  // Counts Map them now from Sources (S047): each starts the person's own map of the open project.
+  const [mapNow, setMapNow] = useState(0);
   // The project whose map is running, if any: the core does one thing at a time, so a module switch waits.
   const [mapping, setMapping] = useState<string | null>(null);
   // The question last asked in each project this session, since a reopened answer does not carry it.
@@ -311,7 +313,14 @@ export function App() {
         {layout.projectOpen ? (
           <aside className="project-pane" aria-label="Project" style={{ width: layout.projectWidth }}>
             <PaneBoundary name="project pane">
-              <Sources key={current.id} project={current} projects={projects} acceptDrops={!making && !projectSettingsOpen && !memoryOpen} />
+              <Sources
+                key={current.id}
+                project={current}
+                projects={projects}
+                acceptDrops={!making && !projectSettingsOpen && !memoryOpen}
+                refresh={maps}
+                onMapNow={mapping === null ? () => setMapNow((n) => n + 1) : undefined}
+              />
               {working !== undefined ? (
                 <WorkingFiles
                   project={current.id}
@@ -449,6 +458,7 @@ export function App() {
               key={current.id}
               project={current.id}
               startNow={current.id === fresh}
+              mapNow={mapNow}
               onRunning={(running) => {
                 const id = current.id;
                 setMapping((m) => (running ? id : m === id ? null : m));

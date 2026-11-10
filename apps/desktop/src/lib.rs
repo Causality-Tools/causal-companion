@@ -781,6 +781,60 @@ fn map_project(
     id
 }
 
+/// Maps a project the app has mapped before, on its own, as the project is opened (S047): the files
+/// added or changed since are read up to the project's budget in tokens a month. Returns the job's id at
+/// once; a project never mapped sends no frame, and neither does one whose own map is already running.
+#[tauri::command]
+#[specta::specta]
+fn map_new_files(
+    project: String,
+    on_frame: Channel<JobFrame>,
+    core: tauri::State<'_, core::Core>,
+    state: tauri::State<'_, Arc<jobs::Jobs>>,
+) -> u32 {
+    let jobs = state.inner().clone();
+    let core = core.inner().clone();
+    let (id, cancel) = jobs.start();
+    if !jobs.begin_own_map(&project) {
+        jobs.end(id);
+        return id;
+    }
+    tauri::async_runtime::spawn(async move {
+        let frames = on_frame.clone();
+        let sent = commands::map_new_files(&core, id, project.clone(), cancel, move |f| {
+            frames.send(f).is_ok()
+        })
+        .await;
+        if let Err(failure) = sent {
+            let _ = on_frame.send(JobFrame::Failed { failure });
+        }
+        jobs.end_own_map(&project);
+        jobs.end(id);
+    });
+    id
+}
+
+/// A project's extraction budget, this month so far and the files waiting past it (S047).
+#[tauri::command]
+#[specta::specta]
+async fn extraction_budget(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::ExtractionBudgetView, Failure> {
+    commands::extraction_budget(&core, project).await
+}
+
+/// Sets a project's extraction budget in tokens a month (S047).
+#[tauri::command]
+#[specta::specta]
+async fn set_extraction_budget(
+    project: String,
+    tokens: u32,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::ExtractionBudgetView, Failure> {
+    commands::set_extraction_budget(&core, project, tokens).await
+}
+
 /// What the person is told about the in-app models this session, or none (S017).
 #[tauri::command]
 #[specta::specta]
@@ -1564,6 +1618,9 @@ pub fn ipc() -> Builder<tauri::Wry> {
             clear_cache,
             project_cache,
             map_project,
+            map_new_files,
+            extraction_budget,
+            set_extraction_budget,
             project_modules,
             set_project_module,
             lessons,

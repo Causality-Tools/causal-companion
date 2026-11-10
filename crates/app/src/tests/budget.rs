@@ -1,0 +1,243 @@
+//! Story S047: new files within the budget (E07-Ingest-and-Graph.md). A map the app starts on its own
+//! reads new and changed files until the project's budget in tokens a month is reached; the rest wait
+//! until the person maps them. The model is a stub on this machine.
+
+use super::*;
+use crate::{budget_state, set_budget};
+
+const NOTHING: &str = r#"{"entities":[],"relations":[]}"#;
+const SUMMARY: &str = r#"{"sentences":[{"text":"It is part of the demo.","quote":"the"}]}"#;
+const WHOLE: &str = r#"{"sentences":[{"text":"The demo tells one story.","rests_on":["S1"]}]}"#;
+
+/// What one scripted answer costs: the tokens the stub says it read and wrote.
+fn cost(answer: &str) -> u64 {
+    let script = ChatScript::answer(answer);
+    u64::from(script.tokens_in) + u64::from(script.tokens_out)
+}
+
+fn chats(stub: &StubServer) -> usize {
+    stub.requests()
+        .iter()
+        .filter(|r| r.path == "/api/chat")
+        .count()
+}
+
+async fn app_with_a_host(t: &TempDir, stub: &StubServer) -> App {
+    script_probe(stub);
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    app
+}
+
+async fn on_its_own(app: &App, entry: &ProjectEntry) -> ExtractionRan {
+    let routes = app.routes(app.level(entry)).await.expect("routes");
+    match app
+        .extract_on_its_own(entry, &routes, |_| {}, &|| false)
+        .await
+        .expect("ran")
+    {
+        Extraction::Ran(ran) => *ran,
+        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+    }
+}
+
+async fn by_the_person(app: &App, entry: &ProjectEntry) -> ExtractionRan {
+    let routes = app.routes(app.level(entry)).await.expect("routes");
+    match app.extract(entry, &routes, |_| {}).await.expect("ran") {
+        Extraction::Ran(ran) => *ran,
+        Extraction::NoChatModel => panic!("a chat model routes to the extractor"),
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_map_started_on_its_own_stops_at_the_months_budget_and_the_rest_wait_until_mapped_now() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("app-budget").expect("temp");
+    let app = app_with_a_host(&t, &stub).await;
+    app.new_project("Demo", &demo_folder()).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    let store = app.open_project(&entry.id).expect("store");
+    // Room for one document and a little: the second is started under it and carries it past.
+    set_budget(&store, cost(NOTHING) + 7).expect("set");
+
+    // Two documents read, then their two summaries: what is started is finished.
+    for _ in 0..2 {
+        stub.script_chat(ChatScript::answer(NOTHING));
+    }
+    for _ in 0..2 {
+        stub.script_chat(ChatScript::answer(SUMMARY));
+    }
+    let before = chats(&stub);
+    let ran = on_its_own(&app, &entry).await;
+    assert_eq!(ran.report.parts_done, 2);
+    assert_eq!(ran.waiting.len(), DEMO_DOCS - 2, "{:?}", ran.waiting);
+    assert_eq!(ran.waiting[0], "03-display-cases-revised-date.eml");
+    assert!(!ran.stopped, "waiting on the budget is not a stop");
+    assert!(ran.report.failures.is_empty(), "nor a failure");
+    assert_eq!(ran.summaries.written, 2);
+    assert!(
+        ran.summaries.failed.is_empty(),
+        "{:?}",
+        ran.summaries.failed
+    );
+    assert!(ran.folders.is_none(), "no folder is summarised meanwhile");
+    assert_eq!(
+        ran.joining.words(),
+        "Same events not joined: the month's extraction budget was reached first."
+    );
+    assert_eq!(
+        chats(&stub) - before,
+        4,
+        "no model call once it was reached"
+    );
+
+    let state = budget_state(&store).expect("state");
+    let own = 2 * cost(NOTHING) + 2 * cost(SUMMARY);
+    assert_eq!(
+        (state.tokens, state.spent, state.asked),
+        (cost(NOTHING) + 7, own, 0)
+    );
+    assert_eq!(state.waiting, ran.waiting);
+    assert_eq!(
+        state.waiting_words().as_deref(),
+        Some(
+            format!(
+                "11 files wait: this month's extraction budget of {} tokens is reached.",
+                cost(NOTHING) + 7
+            )
+            .as_str()
+        )
+    );
+
+    // Opened again in the same month, they still wait, and no model is asked.
+    let before = chats(&stub);
+    let again = on_its_own(&app, &entry).await;
+    assert_eq!(again.report.parts_done, 0);
+    assert_eq!(again.waiting, ran.waiting);
+    assert_eq!(chats(&stub), before);
+
+    // Map them now: the person's own map reads them whatever the month has spent.
+    for _ in 0..DEMO_DOCS - 2 {
+        stub.script_chat(ChatScript::answer(NOTHING));
+    }
+    for _ in 0..DEMO_DOCS - 2 {
+        stub.script_chat(ChatScript::answer(SUMMARY));
+    }
+    stub.script_chat(ChatScript::answer(WHOLE));
+    let now = by_the_person(&app, &entry).await;
+    assert_eq!(
+        (now.report.parts_done, now.report.parts_skipped),
+        (DEMO_DOCS - 2, 2)
+    );
+    assert!(now.waiting.is_empty());
+    assert_eq!(now.summaries.written, DEMO_DOCS - 2);
+    assert!(now.folders.is_some());
+    let state = budget_state(&store).expect("state");
+    assert!(state.waiting.is_empty(), "{:?}", state.waiting);
+    assert_eq!(state.waiting_words(), None);
+    let rest = (DEMO_DOCS as u64 - 2) * (cost(NOTHING) + cost(SUMMARY)) + cost(WHOLE);
+    assert_eq!(
+        (state.spent, state.asked),
+        (own, rest),
+        "what the person's map spent is not held against the budget"
+    );
+
+    // The same folder as a second project, on its own under the same small budget: every reply comes
+    // from the response cache, so nothing is spent and nothing waits.
+    let second = app
+        .new_project("Second", &demo_in(&t, "second"))
+        .expect("made");
+    let second = app
+        .projects()
+        .expect("list")
+        .into_iter()
+        .find(|p| p.id == second.id)
+        .expect("listed");
+    app.map(&second, |_| {}).expect("mapped");
+    let its = app.open_project(&second.id).expect("store");
+    set_budget(&its, cost(NOTHING) + 7).expect("set");
+    let before = chats(&stub);
+    let cached = on_its_own(&app, &second).await;
+    assert_eq!(cached.report.parts_done, DEMO_DOCS);
+    assert!(cached.waiting.is_empty(), "{:?}", cached.waiting);
+    assert_eq!(chats(&stub), before, "no call was made");
+    let state = budget_state(&its).expect("state");
+    assert_eq!(
+        (state.spent, state.asked),
+        (0, 0),
+        "a cached reply costs nothing"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_new_and_a_changed_file_are_read_on_their_own_within_the_budget() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("app-budget-new").expect("temp");
+    let app = app_with_a_host(&t, &stub).await;
+    let folder = demo_in(&t, "folder");
+    app.new_project("Demo", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    app.map(&entry, |_| {}).expect("mapped");
+    for _ in 0..DEMO_DOCS {
+        stub.script_chat(ChatScript::answer(NOTHING));
+    }
+    for _ in 0..DEMO_DOCS {
+        stub.script_chat(ChatScript::answer(SUMMARY));
+    }
+    stub.script_chat(ChatScript::answer(WHOLE));
+    let first = by_the_person(&app, &entry).await;
+    assert_eq!(first.report.parts_done, DEMO_DOCS);
+    let store = app.open_project(&entry.id).expect("store");
+    assert_eq!(
+        budget_state(&store).expect("state").tokens,
+        cc_extract::DEFAULT_MONTHLY_TOKENS,
+        "the default until the person sets one"
+    );
+
+    // A file added and a file changed since; the project is opened and mapped on its own.
+    std::fs::write(
+        folder.join("14-lighting-order.md"),
+        "# Lighting order\n\nThe lighting for the main hall was ordered on 2 March 2026.\n",
+    )
+    .expect("added");
+    std::fs::write(
+        folder.join("04-harbour-cafe-notice.txt"),
+        "The harbour cafe closes for the winter on 1 November and opens again in the spring.\n",
+    )
+    .expect("changed");
+    let mapped = app.map(&entry, |_| {}).expect("mapped");
+    assert_eq!(mapped.report.parsed, 2, "only the new and the changed file");
+    for _ in 0..2 {
+        stub.script_chat(ChatScript::answer(NOTHING));
+    }
+    for _ in 0..2 {
+        stub.script_chat(ChatScript::answer(SUMMARY));
+    }
+    stub.script_chat(ChatScript::answer(WHOLE));
+    let before = chats(&stub);
+    let ran = on_its_own(&app, &entry).await;
+    assert_eq!(
+        (ran.report.parts_done, ran.report.parts_skipped),
+        (2, DEMO_DOCS - 1)
+    );
+    assert!(ran.waiting.is_empty());
+    assert_eq!(ran.summaries.written, 2);
+    assert!(ran.folders.is_some(), "and the folder is summarised again");
+    assert_eq!(chats(&stub) - before, 5);
+    let state = budget_state(&store).expect("state");
+    assert_eq!(
+        state.spent,
+        2 * cost(NOTHING) + 2 * cost(SUMMARY) + cost(WHOLE),
+        "what it read on its own is counted against the month"
+    );
+    assert_eq!(state.waiting_words(), None);
+}

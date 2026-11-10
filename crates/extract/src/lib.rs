@@ -7,8 +7,13 @@
 //!
 //! Specified on the Causal Companion wiki: Product/Knowledge/Ingest.md (Extraction), Causal-Graph.md.
 
+mod budget;
 mod folders;
 mod gate;
+pub use budget::{
+    BUDGET_MIGRATIONS, DEFAULT_MONTHLY_TOKENS, Spent, Started, budget_reached, hold,
+    monthly_budget, release, release_all_but, set_monthly_budget, spend, spent, waiting,
+};
 pub use folders::{
     FolderReport, FolderSentence, FolderSummary, folder_summaries, summarise_folders,
 };
@@ -19,14 +24,15 @@ pub use gate::{
     label_passage, passage_item,
 };
 pub use summary::{
-    Summarised, Summary, SummarySentence, summaries, summarise_document, summary_schema,
+    Summarised, Summary, SummarySentence, summaries, summarise_document, summary_due,
+    summary_schema,
 };
 
 pub use step::{
     Estimate, ExtractError, ExtractProgress, ExtractReport, LeftOut, MIGRATIONS, OVERLAP_CHARS,
     PART_CHARS, PartFailure, Passes, estimate, estimate_as, extract_all, extract_document,
     extract_document_as, passes, prompt_version, read_otherwise, retract_left_out, retract_missing,
-    set_passes, version_of,
+    set_passes, unread_parts, version_of,
 };
 
 use cc_catalogue::{Catalogued, Entry};

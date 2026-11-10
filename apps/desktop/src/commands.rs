@@ -1224,10 +1224,91 @@ pub async fn new_project_drawing_on(
 /// each file read in part, not read or gone and each part that failed, or `failed` with the entry.
 ///
 /// Cancelling is recorded but cannot stop mapping or extraction part way yet: `cc_app` takes no way to stop.
+///
+/// This is the map the person starts (Map, Map them now, a project just made): it reads every new and
+/// changed file whatever the month has spent (S047).
 pub async fn map_project(
     core: &Core,
     job: u32,
     project: String,
+    cancel: Arc<AtomicBool>,
+    send: impl Fn(JobFrame) -> bool + Send + 'static,
+) -> Result<JobFrame, Failure> {
+    map_as(core, job, project, false, cancel, send).await
+}
+
+/// The map the app starts on its own when a project is opened (S047), so files added or changed since
+/// are read without asking: [`map_project`], its extraction held to the project's budget in tokens a
+/// month, the files past it left waiting and said so in the last frame. A project never mapped, or with
+/// no folder, is left for the person to map first: none, and no frame. Opening a project is the trigger
+/// (an `assumption`): no folder is watched.
+pub async fn map_new_files(
+    core: &Core,
+    job: u32,
+    project: String,
+    cancel: Arc<AtomicBool>,
+    send: impl Fn(JobFrame) -> bool + Send + 'static,
+) -> Result<Option<JobFrame>, Failure> {
+    let id = project.clone();
+    let mapped = core
+        .read(move |reader| {
+            let store = open(reader, &id)?;
+            Ok(cc_app::folder(&store).map_err(fail)?.is_some()
+                && !cc_ingest::folder_documents(&store)
+                    .map_err(fail)?
+                    .is_empty())
+        })
+        .await?;
+    if !mapped {
+        return Ok(None);
+    }
+    map_as(core, job, project, true, cancel, send)
+        .await
+        .map(Some)
+}
+
+fn budget_view(store: &ProjectStore) -> Result<cc_ipc::ExtractionBudgetView, Failure> {
+    let state = cc_app::budget_state(store).map_err(fail)?;
+    Ok(cc_ipc::ExtractionBudgetView {
+        tokens: u32::try_from(state.tokens).unwrap_or(u32::MAX),
+        words: state.words(),
+        waiting_words: state.waiting_words(),
+        waiting: state.waiting,
+    })
+}
+
+/// A project's extraction budget (S047): the tokens a month its new and changed files are read with on
+/// their own, this month so far, and the files waiting past it. Read beside a running map.
+pub async fn extraction_budget(
+    core: &Core,
+    project: String,
+) -> Result<cc_ipc::ExtractionBudgetView, Failure> {
+    core.read(move |reader| budget_view(&open(reader, &project)?))
+        .await
+}
+
+/// Sets a project's extraction budget in tokens a month, kept with the project; 0 reads nothing on its
+/// own. Nothing is read here.
+pub async fn set_extraction_budget(
+    core: &Core,
+    project: String,
+    tokens: u32,
+) -> Result<cc_ipc::ExtractionBudgetView, Failure> {
+    core.read(move |reader| {
+        let store = open(reader, &project)?;
+        cc_app::set_budget(&store, u64::from(tokens)).map_err(fail)?;
+        budget_view(&store)
+    })
+    .await
+}
+
+/// [`map_project`], started by the person, or by the app on its own (`own`), which holds its extraction
+/// to the month's budget.
+async fn map_as(
+    core: &Core,
+    job: u32,
+    project: String,
+    own: bool,
     cancel: Arc<AtomicBool>,
     send: impl Fn(JobFrame) -> bool + Send + 'static,
 ) -> Result<JobFrame, Failure> {
@@ -1332,7 +1413,7 @@ pub async fn map_project(
         let mut docs_done = 0u32;
         let extracted = rt.block_on(async {
             let routes = app.routes(app.level(&entry)).await?;
-            app.extract_until(&entry, &routes, |step| match step {
+            let said = |step: ExtractStep<'_>| match step {
                 ExtractStep::Estimated {
                     estimate,
                     model,
@@ -1360,8 +1441,12 @@ pub async fn map_project(
                         });
                     }
                 }
-            }, &stop)
-            .await
+            };
+            if own {
+                app.extract_on_its_own(&entry, &routes, said, &stop).await
+            } else {
+                app.extract_until(&entry, &routes, said, &stop).await
+            }
         });
         match extracted {
             Ok(Extraction::NoChatModel) => summary.push_str(
@@ -1449,6 +1534,15 @@ pub async fn map_project(
                     let doc = paths.get(&f.doc_id).unwrap_or(&f.doc_id);
                     format!("A part of {doc} (characters {} to {}) was not extracted: {} It is tried again next time.", f.start, f.end, f.why)
                 }));
+                // The files the month's budget held back (S047), in the words Sources shows.
+                if !ran.waiting.is_empty() {
+                    let store = app.open_project(&entry.id).map_err(fail)?;
+                    if let Some(words) = cc_app::budget_state(&store).map_err(fail)?.waiting_words() {
+                        summary.push_str(&format!(
+                            " {words} Map them now from Sources, or raise the budget in the project's settings."
+                        ));
+                    }
+                }
             }
             Err(e) => {
                 let last = JobFrame::Failed { failure: fail(e) };

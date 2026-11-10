@@ -254,7 +254,7 @@ button { font: inherit; color: inherit; }
 .host-pull .licence-text { max-height: 240px; overflow-y: auto; white-space: pre-wrap; font-size: 12px; }
 .project-private { color: var(--muted); font-weight: normal; }
 .project-settings .sharing label { display: block; margin: 4px 0; }
-.sharing-change { margin-top: 8px; padding: 8px; border: 1px solid var(--line, #ccc); border-radius: 6px; }
+.sharing-change, .sources-waiting { margin-top: 8px; padding: 8px; border: 1px solid var(--line, #ccc); border-radius: 6px; }
 .source-list { list-style: none; padding: 0; margin: 4px 0; }
 .source-list .source { margin: 4px 0; }
 .source.gone .source-name { text-decoration: line-through; color: var(--muted); }

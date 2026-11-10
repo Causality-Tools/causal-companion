@@ -10,6 +10,8 @@ vi.mock("../bindings", () => ({
   commands: {
     webPages: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     unreadPages: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    extractionBudget: vi.fn(() => Promise.resolve({ status: "ok", data: { tokens: 2000000, words: "", waiting: [] } })),
+    setExtractionBudget: vi.fn(),
     readAgain: vi.fn(),
     addWebAddress: vi.fn(),
     removeWebPage: vi.fn(),
@@ -44,6 +46,18 @@ describe("a project's settings", () => {
       status: "ok",
       data: { replies: 3, words: "3 replies · under 0.1 MB, in your shared saved replies: a call another project already made is never made again." },
     });
+  });
+
+  it("shows the project's extraction budget, in the core's words (S047)", async () => {
+    vi.mocked(commands.extractionBudget).mockResolvedValue({
+      status: "ok",
+      data: { tokens: 750000, words: "New and changed files are read on their own up to 750,000 tokens a month; this month 0 are used.", waiting: [] },
+    });
+    render(<ProjectSettings project={open} projects={[open]} onSaved={vi.fn()} />);
+    expect(await screen.findByText("New and changed files are read on their own up to 750,000 tokens a month; this month 0 are used.")).toBeTruthy();
+    expect((screen.getByLabelText("Tokens a month") as HTMLInputElement).value).toBe("750000");
+    expect(commands.extractionBudget).toHaveBeenCalledWith("p1");
+    vi.mocked(commands.extractionBudget).mockResolvedValue({ status: "ok", data: { tokens: 2000000, words: "", waiting: [] } });
   });
 
   it("says what making it Private changes before saving, and saves only on a yes", async () => {

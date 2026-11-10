@@ -59,6 +59,9 @@ vi.mock("./bindings", () => ({
     sharingWords: vi.fn(),
     setSharing: vi.fn(),
     mapProject: vi.fn(),
+    mapNewFiles: vi.fn(() => Promise.resolve(0)),
+    extractionBudget: vi.fn(() => Promise.resolve({ status: "ok", data: { tokens: 2000000, words: "", waiting: [] } })),
+    setExtractionBudget: vi.fn(),
     meaningBehind: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     inAppModelsNotice: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     sandboxOff: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
@@ -117,6 +120,8 @@ beforeEach(() => {
   vi.mocked(commands.codexTree).mockResolvedValue({ status: "ok", data: { folders: [] } });
   vi.mocked(commands.listHosts).mockResolvedValue({ status: "ok", data: [] });
   vi.mocked(commands.lastAnswer).mockResolvedValue({ status: "ok", data: null });
+  vi.mocked(commands.mapNewFiles).mockResolvedValue(0);
+  vi.mocked(commands.extractionBudget).mockResolvedValue({ status: "ok", data: { tokens: 2000000, words: "", waiting: [] } });
 });
 
 describe("projects in the window", () => {
@@ -184,6 +189,47 @@ describe("projects in the window", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
     expect(screen.getByRole("button", { name: "Map this folder" })).toBeTruthy();
     expect(commands.mapProject).not.toHaveBeenCalled();
+  });
+
+  it("hands an opened project to the core to map on its own, and Map them now starts the person's map (S047)", async () => {
+    vi.mocked(commands.mapNewFiles).mockResolvedValue(4);
+    vi.mocked(commands.mapProject).mockResolvedValue(5);
+    vi.mocked(commands.extractionBudget).mockResolvedValue({
+      status: "ok",
+      data: {
+        tokens: 500,
+        words: "",
+        waiting: ["notes/signage-proof.md"],
+        waitingWords: "1 file waits: this month's extraction budget of 500 tokens is reached.",
+      },
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
+    // The core is asked as the project opens; the person's map is not started.
+    await waitFor(() => expect(commands.mapNewFiles).toHaveBeenCalledTimes(1));
+    expect(commands.mapNewFiles).toHaveBeenCalledWith("p1", expect.anything());
+    expect(commands.mapProject).not.toHaveBeenCalled();
+    // Nothing is shown until the core sends a frame; then its progress and what it did are.
+    const head = screen.getByRole("contentinfo", { name: "Status" });
+    expect(within(head).getByRole("button", { name: "Map this folder" })).toBeTruthy();
+    const own = channels[channels.length - 1];
+    act(() => own.onmessage({ kind: "started", job: 4, words: "mapping Demo", total: 14 }));
+    expect(within(head).getByText("mapping Demo: 0 of 14")).toBeTruthy();
+    const pane = screen.getByRole("complementary", { name: "Project" });
+    expect(within(pane).queryByRole("button", { name: "Map them now" })).toBeNull();
+    act(() =>
+      own.onmessage({
+        kind: "finished",
+        words: "Mapped Demo: 14 files seen, 1 read. 1 file waits: this month's extraction budget of 500 tokens is reached.",
+      }),
+    );
+    // The files that wait are said in Sources, read again once the map has finished.
+    await waitFor(() => expect(commands.extractionBudget).toHaveBeenCalledTimes(2));
+    expect(await within(pane).findByText("1 file waits: this month's extraction budget of 500 tokens is reached.")).toBeTruthy();
+    fireEvent.click(await within(pane).findByRole("button", { name: "Map them now" }));
+    await waitFor(() => expect(commands.mapProject).toHaveBeenCalledTimes(1));
+    expect(commands.mapProject).toHaveBeenCalledWith("p1", expect.anything());
+    expect(commands.mapNewFiles).toHaveBeenCalledTimes(1);
   });
 
   it("maps the selected project's folder: progress, then what it did and a note per file", async () => {

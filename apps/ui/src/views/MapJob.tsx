@@ -6,7 +6,9 @@ import { JobProgress } from "./JobProgress";
 /**
  * Maps the selected project's folder and draws its frames; Stop asks the core to cancel. View state only.
  * `startNow` starts the mapping as the view appears, for a project just made: a folder starts mapping at
- * once, so nobody asks a project with nothing read.
+ * once, so nobody asks a project with nothing read. Any other project is handed to the core as it is opened,
+ * which maps it on its own within its budget if it was mapped before (S047) and otherwise sends nothing.
+ * `mapNow` counts the person's Map them now: each one starts their own map.
  */
 export function MapJob({
   project,
@@ -14,6 +16,7 @@ export function MapJob({
   onRunning,
   onProgress,
   startNow = false,
+  mapNow = 0,
 }: {
   project: string;
   onFinished: () => void;
@@ -22,6 +25,8 @@ export function MapJob({
   /** Told at each step of its progress, so what it builds can be shown as it grows (S046). */
   onProgress?: () => void;
   startNow?: boolean;
+  /** Counts Map them now from Sources; a new count starts the person's map. */
+  mapNow?: number;
 }) {
   const [frame, setFrame] = useState<JobFrame | null>(null);
   const [words, setWords] = useState<string | null>(null);
@@ -29,7 +34,7 @@ export function MapJob({
   // Once only, even when React runs the effect twice in development.
   const started = useRef(false);
 
-  const start = () => {
+  const listen = () => {
     const channel = new Channel<JobFrame>();
     channel.onmessage = (f) => {
       if (f.kind === "started") {
@@ -41,6 +46,10 @@ export function MapJob({
       if (f.kind === "progress") onProgress?.();
       if (f.kind === "finished") onFinished();
     };
+    return channel;
+  };
+  const start = () => {
+    const channel = listen();
     onRunning?.(true);
     commands
       .mapProject(project, channel)
@@ -50,13 +59,27 @@ export function MapJob({
         setFrame({ kind: "failed", failure: notAnswering("The folder could not be mapped", e) });
       });
   };
+  // The app's own map as the project is opened: nothing is shown until the core sends a frame.
+  const startOwn = () => {
+    commands
+      .mapNewFiles(project, listen())
+      .then(setJob)
+      .catch(() => undefined);
+  };
   useEffect(() => {
-    if (startNow && !started.current) {
-      started.current = true;
-      start();
-    }
+    if (started.current) return;
+    started.current = true;
+    if (startNow) start();
+    else startOwn();
     // Only as the view appears: a project's view is keyed by its id.
   }, []);
+  // Map them now: only a count that changed while this project is open, never the one it opened with.
+  const mappedNow = useRef(mapNow);
+  useEffect(() => {
+    if (mapNow === mappedNow.current) return;
+    mappedNow.current = mapNow;
+    start();
+  }, [mapNow]);
   const cancel = () => {
     if (job !== null) void commands.cancelJob(job);
   };

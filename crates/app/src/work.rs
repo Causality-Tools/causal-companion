@@ -236,6 +236,9 @@ pub struct ExtractionRan {
     pub gate: Gate,
     /// Each folder's summary from its documents' (S128); none when extraction did not finish.
     pub folders: Option<cc_extract::FolderReport>,
+    /// The documents the month's budget held back, by path (S047): a map the app started on its own
+    /// leaves them unread once its budget is reached, and a map the person starts reads them.
+    pub waiting: Vec<String>,
 }
 
 /// What the System One gate on each chunk did (S127).
@@ -671,8 +674,15 @@ impl App {
         passes: cc_extract::Passes,
         progress: impl FnMut(ExtractStep<'_>),
     ) -> Result<Extraction> {
-        self.extract_reading(project, routes, Some(passes), progress, &|| false)
-            .await
+        self.extract_reading(
+            project,
+            routes,
+            Some(passes),
+            cc_extract::Started::ByPerson,
+            progress,
+            &|| false,
+        )
+        .await
     }
 
     /// [`App::extract`], asking `stop` before each document and each part: once it says yes, no
@@ -685,16 +695,48 @@ impl App {
         progress: impl FnMut(ExtractStep<'_>),
         stop: &dyn Fn() -> bool,
     ) -> Result<Extraction> {
-        self.extract_reading(project, routes, None, progress, stop)
-            .await
+        self.extract_reading(
+            project,
+            routes,
+            None,
+            cc_extract::Started::ByPerson,
+            progress,
+            stop,
+        )
+        .await
     }
 
-    /// The extraction, the project read as it is set, or in `reads` this once.
+    /// [`App::extract_until`] for a map the app starts on its own (S047), held to the project's budget
+    /// in tokens a month: once what such maps spent this month reaches it, a document with anything
+    /// left to read or summarise is not started and waits, named in `waiting`, and no folder is
+    /// summarised and no events joined. A document being read as the budget is reached is finished,
+    /// summary and all. A reply taken from the response cache costs nothing.
+    pub async fn extract_on_its_own(
+        &self,
+        project: &ProjectEntry,
+        routes: &Routes,
+        progress: impl FnMut(ExtractStep<'_>),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Extraction> {
+        self.extract_reading(
+            project,
+            routes,
+            None,
+            cc_extract::Started::OnItsOwn,
+            progress,
+            stop,
+        )
+        .await
+    }
+
+    /// The extraction, the project read as it is set, or in `reads` this once. Every call it makes is
+    /// counted in the month's spend under who `started` it (S047).
     async fn extract_reading(
         &self,
         project: &ProjectEntry,
         routes: &Routes,
         reads: Option<cc_extract::Passes>,
+        started: cc_extract::Started,
         mut progress: impl FnMut(ExtractStep<'_>),
         stop: &dyn Fn() -> bool,
     ) -> Result<Extraction> {
@@ -708,6 +750,17 @@ impl App {
         };
         let store = self.open_project(&project.id)?;
         let ontology = crate::modules::ontology_of(&store)?;
+        let month = crate::budget::month_now();
+        let own = started == cc_extract::Started::OnItsOwn;
+        // What a call that was made read and wrote goes on the month's count (S047); a reply from the
+        // response cache cost nothing.
+        let count = |usage: &cc_models::Usage| -> std::result::Result<(), Entry> {
+            if usage.cached {
+                return Ok(());
+            }
+            let used = u64::from(usage.tokens_in) + u64::from(usage.tokens_out);
+            cc_extract::spend(&store, &month, started, used).map_err(|e| e.entry())
+        };
         let passes = match reads {
             Some(passes) => passes,
             None => cc_extract::passes(&store).map_err(extract_error)?,
@@ -764,20 +817,18 @@ impl App {
                 think: false,
                 num_ctx: h.num_ctx,
             };
-            h.client
-                .chat_json(&req, schema)
-                .await
-                .map(|r| r.reply.text)
-                .map_err(|e| {
-                    let entry = e.entry();
-                    if entry.problem == HOST_UNREACHABLE || entry.problem == HOST_NOT_FOUND {
-                        lost.lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .entry(i)
-                            .or_insert_with(|| entry.clone());
-                    }
-                    entry
-                })
+            let answer = h.client.chat_json(&req, schema).await.map_err(|e| {
+                let entry = e.entry();
+                if entry.problem == HOST_UNREACHABLE || entry.problem == HOST_NOT_FOUND {
+                    lost.lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .entry(i)
+                        .or_insert_with(|| entry.clone());
+                }
+                entry
+            })?;
+            count(&answer.reply.usage)?;
+            Ok(answer.reply.text)
         };
         // The System One gate on each chunk (S127), its line drawn from the person's labels (S021):
         // every chunk is still extracted; it says what it is learning, or what it would set aside.
@@ -841,8 +892,66 @@ impl App {
                 pending.push_back(doc);
             }
         }
+        // A document that left the folders waits for nothing (S047).
+        cc_extract::release_all_but(
+            &store,
+            &pending.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+        )
+        .map_err(extract_error)?;
         let queue = Mutex::new(pending);
         let finished = Mutex::new(Vec::new());
+        // The documents the month's budget holds back from a map started on its own, by id with their
+        // paths, and those this map took up to read: what it starts it finishes, summary and all.
+        let held: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+        let taken: Mutex<std::collections::BTreeSet<String>> = Mutex::new(Default::default());
+        let budget_failed: Mutex<Option<cc_extract::ExtractError>> = Mutex::new(None);
+        let is_held = |id: &str| {
+            held.lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains_key(id)
+        };
+        // Whether this document waits: only in a map started on its own, only with something left to
+        // ask a model about (`due`), and only once the month's budget is reached.
+        let waits = |doc: &cc_ingest::Document,
+                     due: &dyn Fn() -> std::result::Result<bool, cc_extract::ExtractError>|
+         -> bool {
+            let turn = || -> std::result::Result<bool, cc_extract::ExtractError> {
+                if own && due()? {
+                    if cc_extract::budget_reached(&store, &month)? {
+                        cc_extract::hold(&store, &doc.id, &month)?;
+                        return Ok(true);
+                    }
+                    taken
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .insert(doc.id.clone());
+                }
+                cc_extract::release(&store, &doc.id)?;
+                Ok(false)
+            };
+            match turn() {
+                Ok(true) => {
+                    held.lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .insert(doc.id.clone(), doc.path.clone());
+                    true
+                }
+                Ok(false) => false,
+                Err(e) => {
+                    budget_failed
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .get_or_insert(e);
+                    true
+                }
+            }
+        };
+        let budget_broke = || {
+            budget_failed
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_some()
+        };
         let worker = async |i: usize| {
             let call = async |system: &str, user: &str, schema: &Value| {
                 call_on(i, system, user, schema).await
@@ -854,6 +963,14 @@ impl App {
                 let Some(doc) = queue.lock().unwrap_or_else(|p| p.into_inner()).pop_front() else {
                     break;
                 };
+                if waits(&doc, &|| {
+                    Ok(cc_extract::unread_parts(&store, &doc.id, &ontology, passes)? > 0)
+                }) {
+                    if budget_broke() {
+                        break;
+                    }
+                    continue;
+                }
                 let r = cc_extract::extract_document_as(
                     &store,
                     &doc.id,
@@ -887,6 +1004,13 @@ impl App {
             .map(|i| worker(i))
             .collect();
         futures_util::future::join_all(workers).await;
+        if let Some(e) = budget_failed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            return Err(extract_error(e));
+        }
         // Then each document's summary (S125), side by side the same way, once extraction is done, and
         // only when nothing stopped it: a document whose text is as it was makes no call.
         let summaries_done = Mutex::new(Vec::new());
@@ -914,6 +1038,22 @@ impl App {
                     else {
                         break;
                     };
+                    // One the budget held back is not summarised either; one read before whose summary
+                    // is still owed waits too once the budget is reached (S047).
+                    let read_now = taken
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .contains(&doc.id);
+                    if is_held(&doc.id)
+                        || (own
+                            && !read_now
+                            && waits(&doc, &|| Ok(cc_extract::summary_due(&store, &doc.id)?)))
+                    {
+                        if budget_broke() {
+                            break;
+                        }
+                        continue;
+                    }
                     let s = cc_extract::summarise_document(&store, &doc.id, &call).await;
                     summaries_done
                         .lock()
@@ -929,8 +1069,23 @@ impl App {
                 .collect();
             futures_util::future::join_all(workers).await;
         }
-        // Then each folder's summary from what is in it, bottom up (S128), once every document's is.
-        let folders = if !stop() && !left_by_extraction && !is_lost(0) {
+        if let Some(e) = budget_failed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            return Err(extract_error(e));
+        }
+        let mut waiting: Vec<String> = held
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        waiting.sort();
+        // Then each folder's summary from what is in it, bottom up (S128), once every document's is:
+        // not while the budget holds any back.
+        let folders = if !stop() && !left_by_extraction && !is_lost(0) && waiting.is_empty() {
             let call = async |system: &str, user: &str, schema: &Value| {
                 call_on(0, system, user, schema).await
             };
@@ -1007,8 +1162,11 @@ impl App {
             })
         } else if stopped {
             Joining::Skipped("the extraction was stopped first".into())
+        } else if !waiting.is_empty() {
+            Joining::Skipped("the month's extraction budget was reached first".into())
         } else {
-            self.join_events(&store, &project.id, routes).await?
+            self.join_events(&store, &project.id, routes, &count)
+                .await?
         };
         let codex = Codex::new(&store)
             .map_err(codex_error)?
@@ -1064,16 +1222,19 @@ impl App {
             summaries: summarised,
             gate,
             folders,
+            waiting,
         })))
     }
 
     /// Joins the same events across documents: System One judges each candidate pair first, and the
     /// chat model the pairs it is unsure of. With no System One model it is skipped, and says so.
+    /// What each chat-model call cost is handed to `count` (S047).
     pub(crate) async fn join_events(
         &self,
         store: &ProjectStore,
         project: &str,
         routes: &Routes,
+        count: &dyn Fn(&cc_models::Usage) -> std::result::Result<(), Entry>,
     ) -> Result<Joining> {
         // System One answers through Ollama's `/v1/systemone`, so its route is always an Ollama host.
         let Some((s1r, s1c)) = routes
@@ -1137,11 +1298,12 @@ impl App {
                 think: false,
                 num_ctx: 8_192,
             };
-            let v = client
+            let answer = client
                 .chat_json(&req, &schema)
                 .await
-                .map_err(|e| e.entry())?
-                .value;
+                .map_err(|e| e.entry())?;
+            count(&answer.reply.usage)?;
+            let v = answer.value;
             Ok(Judgement {
                 same: v["same"].as_bool().unwrap_or(false),
                 confidence: v["confidence"].as_f64().unwrap_or(0.0),

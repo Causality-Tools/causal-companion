@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { commands, type Failure, type ProjectSummary } from "../bindings";
+import { ExtractionBudget } from "./ExtractionBudget";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 import { ProjectSavedReplies } from "./SavedReplies";
@@ -7,7 +8,8 @@ import { Sources } from "./Sources";
 
 /**
  * A project's settings: whether it is Shared (the default) or Private. Choosing the other says, in the core's
- * words, what changes, and saves only on the person's yes (S156).
+ * words, what changes, and saves only on the person's yes (S156). Then its sources, its extraction budget
+ * (S047) and its saved replies.
  */
 export function ProjectSettings({
   project,
@@ -22,6 +24,8 @@ export function ProjectSettings({
   const [pending, setPending] = useState<{ private: boolean; words: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
+  // Counts budgets saved, so Sources reads again which files wait.
+  const [budgets, setBudgets] = useState(0);
 
   const choose = (wantPrivate: boolean) => {
     setFailure(null);
@@ -79,7 +83,8 @@ export function ProjectSettings({
         </div>
       ) : null}
       {failure ? <FailureNotice failure={failure} /> : null}
-      <Sources project={project} projects={projects} />
+      <Sources project={project} projects={projects} refresh={budgets} />
+      <ExtractionBudget key={project.id} project={project.id} onSaved={() => setBudgets((n) => n + 1)} />
       <ProjectSavedReplies key={String(project.private)} project={project.id} name={project.name} />
     </section>
   );

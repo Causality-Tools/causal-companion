@@ -759,6 +759,29 @@ fn already_done(
         .is_empty())
 }
 
+/// How many parts of one document are not yet read as the project is read in `passes` (S047): none
+/// for a document every part of which is done, so reading it again would ask no model.
+pub fn unread_parts(
+    store: &ProjectStore,
+    doc_id: &str,
+    ontology: &Ontology,
+    passes: Passes,
+) -> Result<usize, ExtractError> {
+    store.migrate(MIGRATIONS)?;
+    let Some(parsed) = cc_ingest::parsed(store, doc_id)? else {
+        return Ok(0);
+    };
+    let version = version_of(ontology, passes);
+    let chunks = cc_ingest::chunks(store, doc_id)?;
+    let mut unread = 0;
+    for p in parts_of(&parsed.text, &chunks, passes) {
+        if !already_done(store, doc_id, &text_hash(&p.text), &version)? {
+            unread += 1;
+        }
+    }
+    Ok(unread)
+}
+
 /// Estimates what extracting every document of the project's folders not yet extracted would take, as
 /// the project is read: in two passes each part is two calls, and is read twice.
 pub fn estimate(store: &ProjectStore, ontology: &Ontology) -> Result<Estimate, ExtractError> {

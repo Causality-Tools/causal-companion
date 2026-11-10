@@ -7,6 +7,8 @@ vi.mock("../bindings", () => ({
   commands: {
     webPages: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     unreadPages: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    extractionBudget: vi.fn(() => Promise.resolve({ status: "ok", data: { tokens: 2000000, words: "", waiting: [] } })),
+    setExtractionBudget: vi.fn(),
     readAgain: vi.fn(),
     addWebAddress: vi.fn(),
     removeWebPage: vi.fn(),
@@ -210,9 +212,46 @@ describe("a project's sources", () => {
     expect(screen.getByText("all 2 pages")).toBeTruthy();
   });
 
+  it("says which files wait for the month's budget, and Map them now asks for the person's map (S047)", async () => {
+    const waiting = {
+      tokens: 500,
+      words: "",
+      waiting: ["letters/tide-tables.md", "signage-proof.md"],
+      waitingWords: "2 files wait: this month's extraction budget of 500 tokens is reached.",
+    };
+    vi.mocked(commands.extractionBudget)
+      .mockResolvedValueOnce({ status: "ok", data: waiting })
+      .mockResolvedValueOnce({ status: "ok", data: { tokens: 500, words: "", waiting: [] } });
+    const onMapNow = vi.fn();
+    const view = render(<Sources project={reply} projects={[reply, company, other]} onMapNow={onMapNow} />);
+    const notice = await screen.findByRole("group", { name: "Waiting for the budget" });
+    expect(within(notice).getByRole("status").textContent).toBe(waiting.waitingWords);
+    const list = within(notice).getByRole("list", { name: "Waiting" });
+    expect(within(list).getByText("tide-tables.md").getAttribute("title")).toBe("letters/tide-tables.md");
+    expect(within(list).getByText("signage-proof.md")).toBeTruthy();
+    expect(commands.extractionBudget).toHaveBeenCalledWith("t");
+    fireEvent.click(within(notice).getByRole("button", { name: "Map them now" }));
+    expect(onMapNow).toHaveBeenCalledTimes(1);
+    // Once a map has finished the core is asked again, and files that no longer wait are no longer said.
+    view.rerender(<Sources project={reply} projects={[reply, company, other]} onMapNow={onMapNow} refresh={1} />);
+    await waitFor(() => expect(screen.queryByRole("group", { name: "Waiting for the budget" })).toBeNull());
+    expect(commands.extractionBudget).toHaveBeenCalledTimes(2);
+  });
+
+  it("names the files that wait without the button where no map can be started", async () => {
+    vi.mocked(commands.extractionBudget).mockResolvedValueOnce({
+      status: "ok",
+      data: { tokens: 0, words: "", waiting: ["signage-proof.md"], waitingWords: "1 file waits: this month's extraction budget of 0 tokens is reached." },
+    });
+    render(<Sources project={reply} projects={[reply, company, other]} />);
+    expect(await screen.findByText("1 file waits: this month's extraction budget of 0 tokens is reached.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Map them now" })).toBeNull();
+  });
+
   it("shows no list when every page was read", async () => {
     render(<Sources project={reply} projects={[reply, company, other]} />);
     expect(await screen.findByText("Working Folder")).toBeTruthy();
     expect(screen.queryByText("Couldn't read:")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Waiting for the budget" })).toBeNull();
   });
 });

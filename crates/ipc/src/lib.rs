@@ -377,6 +377,22 @@ pub struct UnreadView {
     pub why: String,
 }
 
+/// A project's extraction budget, as its settings and Sources show it (S047).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractionBudgetView {
+    /// The tokens a month the app may spend reading new and changed files on its own; 0 reads none.
+    pub tokens: u32,
+    /// The budget and this month so far, in the core's words.
+    pub words: String,
+    /// The files the budget is holding back, by their paths in the project.
+    pub waiting: Vec<String>,
+    /// What Sources says when files wait, in the core's words; none when none do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub waiting_words: Option<String>,
+}
+
 /// What Try again came to (S043): the documents still listed, and what the reading made of the one asked.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

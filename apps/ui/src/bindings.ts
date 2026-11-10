@@ -122,6 +122,16 @@ export const commands = {
 	 *  once. The last frame is `finished`, with a note for each file read in part or not read, or `failed`.
 	 */
 	mapProject: (project: string, onFrame: Channel<JobFrame_Deserialize>) => __TAURI_INVOKE<number>("map_project", { project, onFrame }),
+	/**
+	 *  Maps a project the app has mapped before, on its own, as the project is opened (S047): the files
+	 *  added or changed since are read up to the project's budget in tokens a month. Returns the job's id at
+	 *  once; a project never mapped sends no frame, and neither does one whose own map is already running.
+	 */
+	mapNewFiles: (project: string, onFrame: Channel<JobFrame_Deserialize>) => __TAURI_INVOKE<number>("map_new_files", { project, onFrame }),
+	/**  A project's extraction budget, this month so far and the files waiting past it (S047). */
+	extractionBudget: (project: string) => typedError<ExtractionBudgetView_Serialize, Failure>(__TAURI_INVOKE("extraction_budget", { project })),
+	/**  Sets a project's extraction budget in tokens a month (S047). */
+	setExtractionBudget: (project: string, tokens: number) => typedError<ExtractionBudgetView_Serialize, Failure>(__TAURI_INVOKE("set_extraction_budget", { project, tokens })),
 	/**  The modules a project may switch on, each saying whether it is on (S139). */
 	projectModules: (project: string) => typedError<ModuleView[], Failure>(__TAURI_INVOKE("project_modules", { project })),
 	/**  Switches a module on or off for a project; the next map reads every document again with it. */
@@ -759,6 +769,33 @@ export type EffortChoice = {
 export type Ending = "delivered" | "overBudget" | "stopped" | "failed" | 
 /**  The run needs an approval it does not have (no approver present, as in the headless command). */
 "needsApproval";
+
+/**  A project's extraction budget, as its settings and Sources show it (S047). */
+export type ExtractionBudgetView = ExtractionBudgetView_Serialize | ExtractionBudgetView_Deserialize;
+
+/**  A project's extraction budget, as its settings and Sources show it (S047). */
+export type ExtractionBudgetView_Deserialize = {
+	/**  The tokens a month the app may spend reading new and changed files on its own; 0 reads none. */
+	tokens: number,
+	/**  The budget and this month so far, in the core's words. */
+	words: string,
+	/**  The files the budget is holding back, by their paths in the project. */
+	waiting: string[],
+	/**  What Sources says when files wait, in the core's words; none when none do. */
+	waitingWords?: string | null,
+};
+
+/**  A project's extraction budget, as its settings and Sources show it (S047). */
+export type ExtractionBudgetView_Serialize = {
+	/**  The tokens a month the app may spend reading new and changed files on its own; 0 reads none. */
+	tokens: number,
+	/**  The budget and this month so far, in the core's words. */
+	words: string,
+	/**  The files the budget is holding back, by their paths in the project. */
+	waiting: string[],
+	/**  What Sources says when files wait, in the core's words; none when none do. */
+	waitingWords?: string,
+};
 
 /**  A failure as the window shows it: the catalogue's problem type, plain words and the next step. */
 export type Failure = {

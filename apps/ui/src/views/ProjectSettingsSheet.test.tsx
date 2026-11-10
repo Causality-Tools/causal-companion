@@ -6,6 +6,8 @@ vi.mock("../bindings", () => ({
   commands: {
     webPages: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     unreadPages: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    extractionBudget: vi.fn(() => Promise.resolve({ status: "ok", data: { tokens: 2000000, words: "", waiting: [] } })),
+    setExtractionBudget: vi.fn(),
     readAgain: vi.fn(),
     addWebAddress: vi.fn(),
     removeWebPage: vi.fn(),
