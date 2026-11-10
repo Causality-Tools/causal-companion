@@ -38,7 +38,7 @@ async fn host() -> StubServer {
 fn reading_app(t: &TempDir, hosts: &[&StubServer], mode: Mode) -> App {
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )

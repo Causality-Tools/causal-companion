@@ -3,14 +3,14 @@
 
 use super::*;
 use crate::IfMissing;
+use crate::Keys;
 use cc_catalogue::Catalogued;
-use cc_keychain::MockKeychain;
 use cc_store::testing::TempDir;
 
 fn project(t: &TempDir) -> (App, String, PathBuf) {
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         "the test",
     )

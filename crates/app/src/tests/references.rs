@@ -79,7 +79,7 @@ fn app_in(
 ) -> App {
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )

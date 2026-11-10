@@ -124,7 +124,7 @@ async fn ask_about_the_page(t: &TempDir, setup: Setup) -> Ran {
     });
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -576,7 +576,7 @@ fn one_part_flagged_keeps_the_reads_step_flagged() {
     let t = TempDir::new("app-triage-parts").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )

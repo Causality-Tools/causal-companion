@@ -2001,9 +2001,9 @@ mod tests {
         let key = demo_key();
         let root = std::env::temp_dir().join(format!("cc-eval-key-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let kc = cc_keychain::MockKeychain::new();
-        let app =
-            cc_app::App::open(&root, &kc, cc_app::IfMissing::Create, "the key test").expect("open");
+        let keys = cc_app::Keys::new([7; 32], [9; 32]);
+        let app = cc_app::App::open(&root, &keys, cc_app::IfMissing::Create, "the key test")
+            .expect("open");
         let folder =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/demo-folder");
         app.new_project("Demo", &folder).expect("project");
@@ -2068,10 +2068,10 @@ mod tests {
     fn every_public_sample_key_loads_with_each_quote_and_requirement_placed() {
         let root = std::env::temp_dir().join(format!("cc-eval-sets-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let kc = cc_keychain::MockKeychain::new();
+        let keys = cc_app::Keys::new([7; 32], [9; 32]);
         let app = cc_app::App::open(
             &root,
-            &kc,
+            &keys,
             cc_app::IfMissing::Create,
             "the sample sets test",
         )

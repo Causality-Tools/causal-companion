@@ -22,7 +22,9 @@ mod search;
 
 pub use engines::{AT_YOUR_OWN_RISK, Endpoints, Engine, Engines, Listed, SearchResult};
 pub use error::ResearchError;
-pub use key::{BRAVE_KEY, has_brave_key, set_brave_key};
+#[cfg(any(test, feature = "test-support"))]
+pub use key::MemoryKeys;
+pub use key::{BRAVE_KEY, KeyStore, has_brave_key, set_brave_key};
 pub use order::{LEVELS, ORDER_MAX, Ordered, order};
 pub use pages::{
     PAGE_MAX_BYTES, Pace, Page, PageRead, ROBOTS_KEPT_SECS, Unread, page_address, page_host,

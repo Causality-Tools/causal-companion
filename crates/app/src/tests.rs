@@ -1,10 +1,10 @@
 //! The shared wiring: the data folder and its keys, the outbound log, hosts and projects. Every test
-//! uses `MockKeychain` and a stub Ollama; the words a person sees are asserted.
+//! opens its data with keys of its own (`Keys::generate`) and uses a stub Ollama; the words a person
+//! sees are asserted.
 
 use super::*;
 use cc_egress::testing::{ChatScript, StubServer};
 use cc_graph::{Graph, NewEvidence, NewNode};
-use cc_keychain::MockKeychain;
 use cc_store::Val;
 use cc_store::testing::TempDir;
 
@@ -46,10 +46,18 @@ fn script_probe(stub: &StubServer) {
 fn a_first_run_makes_the_data_and_its_log_and_a_later_run_reopens_it() {
     let t = TempDir::new("app-open").expect("temp");
     let root = t.path().join("data");
-    let kc = MockKeychain::new();
+    let keys = Keys::generate();
 
-    let refusing = MockKeychain::refusing("must not be asked");
-    let e = App::open(&root, &refusing, IfMissing::Refuse, HOLDER)
+    // A root asks this before it unlocks, so the keychain is never asked for a folder with no data.
+    assert_eq!(
+        data_folder(&root, IfMissing::Create).expect("a first run"),
+        DataFolder::Empty
+    );
+    assert!(matches!(
+        data_folder(&root, IfMissing::Refuse),
+        Err(AppError::NoData(_))
+    ));
+    let e = App::open(&root, &keys, IfMissing::Refuse, HOLDER)
         .err()
         .expect("no data yet");
     assert_eq!(
@@ -60,17 +68,23 @@ fn a_first_run_makes_the_data_and_its_log_and_a_later_run_reopens_it() {
         )
     );
 
-    let app = App::open(&root, &kc, IfMissing::Create, HOLDER).expect("first run");
+    let app = App::open(&root, &keys, IfMissing::Create, HOLDER).expect("first run");
     assert!(has_data(&root));
     assert!(root.join(OUTBOUND_LOG).exists());
-    assert!(kc.contains(cc_keychain::DATA_KEY));
+    assert_eq!(
+        data_folder(&root, IfMissing::Refuse).expect("there now"),
+        DataFolder::HasData,
+        "so the root reads the keys and never makes new ones"
+    );
     drop(app);
 
-    App::open(&root, &kc, IfMissing::Refuse, HOLDER).expect("reopened with the same keys");
-    let e = App::open(&root, &MockKeychain::new(), IfMissing::Create, HOLDER)
+    App::open(&root, &keys, IfMissing::Refuse, HOLDER).expect("reopened with the same keys");
+    // Keys in memory are all the app has: other keys never open the files, and nothing here can ask
+    // a keychain for the right ones.
+    let e = App::open(&root, &Keys::generate(), IfMissing::Create, HOLDER)
         .err()
-        .expect("the data is there, so a missing key is refused, never made");
-    assert_eq!(e.entry().problem, "keychain/missing");
+        .expect("the data is there, under another key");
+    assert!(matches!(e, AppError::Store(_)), "{e:?}");
 }
 
 #[test]
@@ -86,7 +100,7 @@ fn a_log_that_cannot_be_opened_stops_the_app_with_its_words() {
     let t = TempDir::new("app-log").expect("temp");
     let root = t.path().join("data");
     std::fs::create_dir_all(root.join(OUTBOUND_LOG)).expect("a folder where the log goes");
-    let e = App::open(&root, &MockKeychain::new(), IfMissing::Create, HOLDER)
+    let e = App::open(&root, &Keys::generate(), IfMissing::Create, HOLDER)
         .err()
         .expect("refused");
     let entry = e.entry();
@@ -107,7 +121,7 @@ fn a_project_keeps_its_folder_and_maps_it() {
     let t = TempDir::new("app-project").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -163,7 +177,7 @@ fn a_map_reads_each_file_through_the_apps_parser_and_its_twins_share_it() {
     let counting = std::sync::Arc::new(Counting(Default::default()));
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -202,7 +216,7 @@ fn a_twin_with_its_own_connections_shares_the_approvals_the_models_and_the_setti
     let t = TempDir::new("app-twin-own").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -227,7 +241,7 @@ fn a_new_project_refuses_a_bad_name_or_folder_in_plain_words() {
     let t = TempDir::new("app-bad").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -272,7 +286,7 @@ fn a_project_with_no_folder_says_so_when_mapped() {
     let t = TempDir::new("app-nofolder").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -288,8 +302,8 @@ async fn adding_a_host_measures_its_chat_models_and_names_the_rest() {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
     script_probe(&stub);
     let t = TempDir::new("app-host").expect("temp");
-    let kc = MockKeychain::new();
-    let app = App::open(t.path().join("data"), &kc, IfMissing::Create, HOLDER).expect("open");
+    let keys = Keys::generate();
+    let app = App::open(t.path().join("data"), &keys, IfMissing::Create, HOLDER).expect("open");
 
     let mut steps = Vec::new();
     let r = app
@@ -318,7 +332,6 @@ async fn adding_a_host_measures_its_chat_models_and_names_the_rest() {
 
     let log = JsonlFileSink::read_all(app.data_dir().root().join(OUTBOUND_LOG)).expect("log");
     assert!(!log.is_empty(), "every call is in the outbound log");
-    let keys = cc_keychain::unlock(&kc, cc_keychain::DataDirState::HasData).expect("keys");
     cc_egress::verify_chain_keyed(&log, &log_key(keys.data_key.as_bytes()))
         .expect("an unbroken chain, each link under the log's key");
     assert!(
@@ -338,7 +351,7 @@ async fn a_host_of_system_one_models_is_added_and_says_what_they_are() {
     let t = TempDir::new("app-s1").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -361,7 +374,7 @@ async fn plain_http_outside_a_private_network_is_refused_without_a_call() {
     let t = TempDir::new("app-plain").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -407,7 +420,7 @@ fn a_span_a_tool_showed_resolves_to_its_document_text_with_one_number() {
     let t = TempDir::new("app-span").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -502,7 +515,7 @@ fn a_mapping_stopped_after_one_file_stops_before_the_second_and_the_next_picks_u
     let t = TempDir::new("app-stop-map").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -532,7 +545,7 @@ async fn an_extraction_stopped_after_one_document_makes_no_more_model_calls() {
     let t = TempDir::new("app-stop-extract").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -608,7 +621,7 @@ async fn a_project_switched_to_two_passes_asks_its_host_twice_a_part_each_held_t
     .expect("memo");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -734,7 +747,7 @@ async fn extract_with_slots(slots: u32) -> (usize, ExtractionRan) {
     let t = TempDir::new("app-slots").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -1148,7 +1161,7 @@ fn a_file_dropped_into_the_composer_becomes_a_project_document() {
     let t = TempDir::new("app-drop").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -1326,7 +1339,7 @@ async fn two_hosts(t: &TempDir) -> (StubServer, StubServer, App, ProjectEntry, R
     script_probe(&b);
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -1431,7 +1444,7 @@ async fn a_host_that_stops_answering_stops_the_extraction_with_its_words_once() 
     let t = TempDir::new("app-lost-host").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -1519,7 +1532,7 @@ async fn a_lone_host_whose_name_is_not_found_stops_the_extraction_saying_so() {
     let t = TempDir::new("app-lost-name").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -1582,7 +1595,7 @@ async fn system_one_is_pplx_decider_flash_by_name_and_never_another() {
     let t = TempDir::new("app-s1-route").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -1694,7 +1707,7 @@ async fn the_same_events_are_joined_by_system_one_first_and_said_in_words() {
     let t = TempDir::new("app-join").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -1744,7 +1757,7 @@ async fn with_no_system_one_model_joining_is_skipped_and_says_so() {
     let t = TempDir::new("app-join-none").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -1771,7 +1784,7 @@ async fn a_join_an_older_rule_made_is_judged_again_and_the_map_says_what_changed
     let t = TempDir::new("app-join-again").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -1925,8 +1938,8 @@ fn the_map_says_when_pairs_still_wait_for_the_next_map() {
 async fn an_asking_tool_needs_a_valid_approval_and_runs_once_on_it() {
     use cc_host::Performer;
     let t = TempDir::new("app-approvals").expect("temp");
-    let kc = MockKeychain::new();
-    let app = App::open(t.path().join("data"), &kc, IfMissing::Create, HOLDER).expect("open");
+    let keys = Keys::generate();
+    let app = App::open(t.path().join("data"), &keys, IfMissing::Create, HOLDER).expect("open");
     let p = app.person().create_project("Demo").expect("made");
     // `resolve` is a read tool; here it stands in for a tool whose class asks.
     let performer = crate::work::AppPerformer {
@@ -1994,7 +2007,7 @@ async fn an_asking_tool_needs_a_valid_approval_and_runs_once_on_it() {
     drop(open);
     drop(app);
     let relaunched =
-        App::open(t.path().join("data"), &kc, IfMissing::Refuse, HOLDER).expect("relaunched");
+        App::open(t.path().join("data"), &keys, IfMissing::Refuse, HOLDER).expect("relaunched");
     let e = relaunched
         .approvals()
         .lock()
@@ -2018,7 +2031,7 @@ async fn a_folder_mapped_for_a_second_shared_project_makes_no_model_call() {
     let t = TempDir::new("app-shared-cache").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -2084,7 +2097,7 @@ fn a_project_draws_on_others_without_mapping_them_again() {
     let t = TempDir::new("app-sources").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -2183,7 +2196,7 @@ fn a_question_reads_a_project_drawn_on_and_names_it_in_its_citations_and_level()
     let t = TempDir::new("app-drawn").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -2279,7 +2292,7 @@ async fn a_shared_project_is_read_as_confidential_and_a_private_one_only_by_trus
     let t = TempDir::new("app-sharing").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -2367,7 +2380,7 @@ async fn a_private_project_is_refused_an_untrusted_host_until_the_person_trusts_
     let t = TempDir::new("app-trust").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -2435,7 +2448,7 @@ async fn asking_a_project_with_nothing_mapped_is_refused_before_any_model_call()
     let t = TempDir::new("app-unmapped").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -2545,7 +2558,7 @@ async fn a_failed_measurement_is_kept_named_in_refusals_and_measured_again() {
     let t = TempDir::new("app-remeasure").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -2650,7 +2663,7 @@ async fn an_in_app_model_is_offered_named_sized_and_licensed_and_needs_a_yes() {
     let t = TempDir::new("app-models").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -2712,7 +2725,7 @@ fn live_meaning_search_on_a_judged_set() {
     let t = TempDir::new("app-judged").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -2828,7 +2841,7 @@ async fn each_document_is_summarised_after_extraction_and_not_again_while_unchan
     let t = TempDir::new("app-summaries").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -2917,7 +2930,7 @@ async fn summaries_are_written_side_by_side_up_to_the_hosts_slots() {
     let t = TempDir::new("app-summary-slots").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -2985,7 +2998,7 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
     let t = TempDir::new("app-material").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -3430,7 +3443,7 @@ async fn checker_app(t: &TempDir) -> (App, StubServer) {
     script_probe(&stub);
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -4081,7 +4094,7 @@ fn an_answer_put_in_at_the_cursor_has_its_anchors_mapped_on_every_save_until_the
     let t = TempDir::new("app-insert").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -4161,7 +4174,7 @@ fn a_question_starts_from_what_each_project_drawn_on_knows_by_its_graph_and_code
     let t = TempDir::new("app-drawn-knows").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -4323,7 +4336,7 @@ fn the_egress_chokepoint_reads_the_level_a_question_is_asked_at() {
     let t = TempDir::new("app-levels").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -4498,7 +4511,7 @@ fn the_follow_up_is_on_unless_an_eval_turns_it_off() {
     let t = TempDir::new("app-follow-up").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -4608,7 +4621,7 @@ fn a_question_starts_from_the_graph_around_the_things_it_names() {
     let t = TempDir::new("app-own-graph").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -4673,7 +4686,7 @@ fn an_answer_is_written_as_word_into_the_outputs_folder_with_its_casebook_page()
     let t = TempDir::new("app-outputs").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -4724,7 +4737,7 @@ fn an_update_is_a_new_version_beside_the_original_unless_the_person_says_otherwi
     let t = TempDir::new("app-update").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -4826,7 +4839,7 @@ fn a_formatting_change_is_tracked_under_the_agents_name_in_a_new_version() {
     let t = TempDir::new("app-format").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -4952,7 +4965,7 @@ async fn a_model_is_pulled_onto_an_ollama_host_and_measured_after() {
     let t = TempDir::new("app-pull").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )

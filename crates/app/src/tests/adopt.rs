@@ -394,7 +394,7 @@ fn seed_promotion(app: &App, kind: &str, walk: &str) -> cc_learning::Promotion {
 pub(super) fn open_app(t: &TempDir) -> App {
     App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )

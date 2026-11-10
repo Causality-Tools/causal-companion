@@ -6,7 +6,6 @@ use crate::core::{Core, HOLDER};
 use cc_app::{App, IfMissing};
 use cc_egress::testing::{ChatScript, StubServer};
 use cc_ipc::JobFrame;
-use cc_keychain::MockKeychain;
 use cc_store::testing::TempDir;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -42,7 +41,7 @@ pub fn demo_folder() -> String {
 pub fn core(t: &TempDir) -> Core {
     let root = t.path().join("data");
     Core::start(move || {
-        App::open(root, &MockKeychain::new(), IfMissing::Create, HOLDER).map_err(open_failure)
+        App::open(root, &cc_app::Keys::generate(), IfMissing::Create, HOLDER).map_err(open_failure)
     })
 }
 

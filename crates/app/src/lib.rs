@@ -3,7 +3,8 @@
 //! projects with the folder each maps. Neither root holds logic the other lacks, so it lives here once.
 //!
 //! It prints nothing: every function returns values, and long work takes a progress callback. The
-//! keychain is passed in, so tests use a mock and never the real one.
+//! keys are handed in, in memory ([`Keys`]): only a composition root asks the keychain for them, and a
+//! test opens its data with keys of its own.
 //!
 //! **The outbound log's HMAC key is derived from the data key** (HKDF-SHA256, no salt, info
 //! [`LOG_KEY_INFO`]), not kept as a fourth keychain item: it needs no extra keychain prompt, it is
@@ -13,7 +14,6 @@
 use cc_catalogue::{Catalogued, Entry};
 use cc_egress::{EgressConfig, EgressError, Gateway, HostPort, JsonlFileSink, OutboundLog};
 use cc_ingest::{Caps, IngestError, MapReport, Progress};
-use cc_keychain::{DataDirState, Keychain, KeychainError};
 use cc_models::{Abilities, HostView, Hosts, ModelsError, Role};
 use cc_store::{DataDir, Key, Migrations, PersonStore, ProjectEntry, ProjectStore, StoreError};
 use hkdf::Hkdf;
@@ -96,7 +96,7 @@ pub const MIGRATIONS: Migrations = (
 pub enum IfMissing {
     /// Make the data folder and its keys: the first run.
     Create,
-    /// Refuse with [`AppError::NoData`], before the keychain is asked.
+    /// Refuse with [`AppError::NoData`], before the keychain is asked ([`data_folder`]).
     Refuse,
 }
 
@@ -206,8 +206,6 @@ pub enum AppError {
     /// Only an Ollama host pulls models; an SGLang or vLLM server serves the one it was started with.
     #[error("{0} is not an Ollama host")]
     PullNotOllama(String),
-    #[error(transparent)]
-    Keychain(#[from] KeychainError),
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
@@ -522,7 +520,6 @@ impl Catalogued for AppError {
                     "Map it first (Map in the window, or harness map \"{name}\"), then ask again."
                 ),
             ),
-            AppError::Keychain(e) => e.entry(),
             AppError::Store(e) => e.entry(),
             AppError::Egress(e) => e.entry(),
             AppError::Tailnet(e) => e.entry(),
@@ -895,9 +892,10 @@ pub struct App {
     /// Whether this app's runs are offered the file tools, `read_file` and `write_file` (S070): only
     /// where it was opened with them ([`App::with_file_tools`]).
     file_tools: bool,
-    /// The keychain a search engine's API key is kept in and read from when a search runs (S079): the
-    /// shell's; none where no keychain was handed over, and Brave is then skipped, saying so.
-    search_keys: Option<std::sync::Arc<dyn Keychain>>,
+    /// Where a search engine's API key is kept and read from when a search runs (S079): the shell's
+    /// keychain, behind the search's own port; none where none was handed over, and Brave is then
+    /// skipped, saying so.
+    search_keys: Option<std::sync::Arc<dyn cc_research::KeyStore>>,
     /// Where the public search engines are reached (S079): their own addresses unless a test names its
     /// stubs.
     search_endpoints: cc_research::Endpoints,
@@ -961,31 +959,21 @@ pub fn apply_sharing(
 pub type Embedding = std::sync::Arc<InAppModels>;
 
 impl App {
-    /// Opens the data folder at `root` with the keychain's keys. With [`IfMissing::Create`] a first
-    /// run makes the folder and its keys; otherwise missing data is refused before the keychain is
-    /// asked, and a missing key is refused rather than made, since a new key could never open the
-    /// existing files. `holder` names this process in a project's lock, so whoever is refused is
-    /// told who holds it.
+    /// Opens the data folder at `root` with `keys`, which the composition root unlocked and hands over
+    /// in memory: nothing here asks a keychain. With [`IfMissing::Create`] a first run makes the folder;
+    /// otherwise missing data is refused. The root asks [`data_folder`] before it unlocks, so the
+    /// keychain is not asked when there is no data, and a missing key is refused there rather than
+    /// made. `holder` names this process in a project's lock, so whoever is refused is told who holds
+    /// it.
     pub fn open(
         root: impl Into<PathBuf>,
-        keychain: &dyn Keychain,
+        keys: &Keys,
         if_missing: IfMissing,
         holder: &'static str,
     ) -> Result<Self> {
         let dir = DataDir::new(root);
-        let state = if dir.person_db().exists() {
-            DataDirState::HasData
-        } else if if_missing == IfMissing::Create {
-            DataDirState::Empty
-        } else {
-            return Err(AppError::NoData(dir.root().to_path_buf()));
-        };
-        let keys = cc_keychain::unlock(keychain, state)?;
-        let person = PersonStore::open(
-            &dir,
-            &Key::from_bytes(*keys.data_key.as_bytes()),
-            keys.person_salt.as_bytes(),
-        )?;
+        data_folder(dir.root(), if_missing)?;
+        let person = PersonStore::open(&dir, &keys.data_key, &keys.person_salt)?;
         let path = dir.root().join(OUTBOUND_LOG);
         let sink = path
             .parent()
@@ -1788,10 +1776,14 @@ pub use changes::write_as_agent;
 pub use changes::{KeptChange, Undone, file_changes_in, undo_in};
 mod chat;
 pub use chat::ProjectChat;
+mod keys;
+pub use keys::{DataFolder, Keys, data_folder};
 mod allowlist;
 pub use allowlist::{
     AddedEntry, KeptAllowlist, add_to_allowlist, open_allowlist, read_allowlist, tool_class,
 };
+/// The key allowlists are signed under, as a composition root hands it over from the keychain.
+pub use cc_approvals::SigningKey as ApprovalKey;
 pub use cc_approvals::{AllowEntry, Allowlist, ApprovalClass, LOCAL_HOST, place as host_place};
 pub mod confirm;
 pub use confirm::{Confirm, Confirmation, Confirmed};
@@ -1834,6 +1826,8 @@ mod references;
 pub use references::{CHECK_REFERENCES, LOOKED_UP_MAX, LOOKUPS_WITHIN};
 mod search;
 pub use cc_research::Engine as SearchEngine;
+/// Where a search engine's API key is kept: the port the shell puts its keychain behind.
+pub use cc_research::KeyStore as SearchKeys;
 pub use search::{EngineLine, SearchEngines};
 pub mod web;
 pub mod working;

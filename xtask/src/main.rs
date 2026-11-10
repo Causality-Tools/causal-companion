@@ -194,6 +194,9 @@ const OWNED: &[(&str, &[&str])] = &[
     ("rmcp", &["cc-extensions"]),
     ("keyring", &["cc-keychain"]),
     ("security-framework", &["cc-keychain"]),
+    // Only a composition root touches the keychain or a hardware key (S106): the app's shell and the
+    // `harness` command unlock the keys and hand them to the crates in memory.
+    ("cc-keychain", &["causal-companion", "cc-cli"]),
     ("tauri", &["causal-companion"]),
     ("tauri-specta", &["causal-companion"]),
 ];
@@ -891,6 +894,43 @@ mod tests {
         assert_eq!(p.len(), 2, "{p:?}");
         assert!(p[0].contains("cc-graph depends on rusqlite, which only cc-store may use"));
         assert!(p[1].contains("cc-core depends on tokio"));
+    }
+
+    /// S106: only the two composition roots may depend on the keychain crate; a crate that needs a
+    /// key is handed it in memory. A test's stand-in keychain is a dev-dependency, which is allowed.
+    #[test]
+    fn only_a_composition_root_may_depend_on_the_keychain() {
+        let md = json!({
+            "workspace_members": ["a", "b", "c", "d", "e"],
+            "packages": [
+                {"id": "a", "name": "causal-companion", "dependencies": [{"name": "cc-keychain", "kind": null}]},
+                {"id": "b", "name": "cc-cli", "dependencies": [{"name": "cc-keychain", "kind": null}]},
+                {"id": "c", "name": "cc-app", "dependencies": [{"name": "cc-keychain", "kind": null}]},
+                {"id": "d", "name": "cc-research", "dependencies": [{"name": "cc-keychain", "kind": "dev"}]},
+                {"id": "e", "name": "cc-store", "dependencies": [{"name": "security-framework", "kind": null}]}
+            ]
+        });
+        let p = owner_problems(&md);
+        assert_eq!(p.len(), 2, "{p:?}");
+        assert_eq!(
+            p[0],
+            "cc-app depends on cc-keychain, which only causal-companion, cc-cli may use"
+        );
+        assert_eq!(
+            p[1],
+            "cc-store depends on security-framework, which only cc-keychain may use"
+        );
+    }
+
+    /// S106: the workspace as it is keeps the rule: no crate but the two roots depends on the keychain.
+    #[test]
+    fn the_workspace_keeps_the_keychain_to_its_composition_roots() {
+        let md = metadata(&workspace_root()).expect("cargo metadata");
+        let p: Vec<String> = owner_problems(&md)
+            .into_iter()
+            .filter(|p| p.contains("cc-keychain"))
+            .collect();
+        assert!(p.is_empty(), "{p:?}");
     }
 
     #[test]

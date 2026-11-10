@@ -9,6 +9,7 @@ use cc_egress::Mode;
 use cc_graph::{WorkGraph, WorkKind};
 use cc_host::Performer;
 use cc_research::Endpoints;
+use cc_research::MemoryKeys;
 use cc_tools::{ToolCall, WEB_SEARCH};
 use futures_util::future::BoxFuture;
 use serde_json::json;
@@ -47,11 +48,11 @@ fn searching_app(
     brave: &StubServer,
     wikipedia: &StubServer,
     mode: Mode,
-) -> (App, Arc<MockKeychain>) {
-    let kc = Arc::new(MockKeychain::new());
+) -> (App, Arc<MemoryKeys>) {
+    let kc = Arc::new(MemoryKeys::new());
     let app = App::open(
         t.path().join("data"),
-        kc.as_ref(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -144,8 +145,8 @@ fn searches(t: &TempDir) -> Vec<(String, String)> {
 fn the_engines_are_the_persons_setting_and_braves_key_is_in_the_keychain_alone() {
     let t = TempDir::new("app-search-settings").expect("temp");
     let root = t.path().join("data");
-    let kc = Arc::new(MockKeychain::new());
-    let app = App::open(&root, kc.as_ref(), IfMissing::Create, HOLDER)
+    let (keys, kc) = (Keys::generate(), Arc::new(MemoryKeys::new()));
+    let app = App::open(&root, &keys, IfMissing::Create, HOLDER)
         .expect("open")
         .with_search_keys(kc.clone());
 
@@ -233,7 +234,7 @@ fn the_engines_are_the_persons_setting_and_braves_key_is_in_the_keychain_alone()
     drop(app);
 
     // The next launch has the same engines, the search host admitted from the start, and the key.
-    let again = App::open(&root, kc.as_ref(), IfMissing::Refuse, HOLDER)
+    let again = App::open(&root, &keys, IfMissing::Refuse, HOLDER)
         .expect("reopened")
         .with_search_keys(kc.clone());
     assert_eq!(
@@ -271,10 +272,10 @@ fn the_engines_are_the_persons_setting_and_braves_key_is_in_the_keychain_alone()
 #[test]
 fn a_kept_choice_of_engines_that_cannot_be_read_switches_none_on() {
     let t = TempDir::new("app-search-unreadable").expect("temp");
-    let kc = Arc::new(MockKeychain::new());
+    let kc = Arc::new(MemoryKeys::new());
     let app = App::open(
         t.path().join("data"),
-        kc.as_ref(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -843,7 +844,7 @@ async fn a_private_question_looks_up_no_engine_and_is_not_told_to_add_one() {
     let no_engine = |app: App| {
         app.set_search_engine(crate::SearchEngine::Wikipedia, false)
             .expect("off");
-        app.with_search_keys(Arc::new(MockKeychain::refusing("the keychain is locked")))
+        app.with_search_keys(Arc::new(MemoryKeys::refusing("the keychain is locked")))
     };
     let add = |c: &String| c.starts_with("Add a search engine to research the web.");
 

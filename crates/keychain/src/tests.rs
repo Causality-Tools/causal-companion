@@ -5,23 +5,23 @@ use super::*;
 #[test]
 fn first_run_makes_the_keys_and_later_runs_read_the_same_ones() {
     let kc = MockKeychain::new();
-    let first = unlock(&kc, DataDirState::Empty).expect("first run");
+    let first = unlock(&kc, None, DataDirState::Empty).expect("first run");
     assert!(kc.contains(DATA_KEY) && kc.contains(PERSON_SALT));
     assert_ne!(first.data_key, first.person_salt);
 
-    let later = unlock(&kc, DataDirState::HasData).expect("later run");
+    let later = unlock(&kc, None, DataDirState::HasData).expect("later run");
     assert_eq!(later.data_key, first.data_key);
     assert_eq!(later.person_salt, first.person_salt);
 
     // A first run against a keychain that already holds keys keeps them, never replaces them.
-    let again = unlock(&kc, DataDirState::Empty).expect("again");
+    let again = unlock(&kc, None, DataDirState::Empty).expect("again");
     assert_eq!(again.data_key, first.data_key);
 }
 
 #[test]
 fn a_missing_key_with_existing_data_is_refused_never_replaced() {
     let kc = MockKeychain::new();
-    let err = unlock(&kc, DataDirState::HasData).expect_err("no key");
+    let err = unlock(&kc, None, DataDirState::HasData).expect_err("no key");
     assert_eq!(err, KeychainError::Missing { item: DATA_KEY });
     assert!(
         !kc.contains(DATA_KEY),
@@ -44,7 +44,7 @@ fn a_damaged_key_is_refused_with_the_same_words() {
     let kc = MockKeychain::new();
     kc.put(DATA_KEY, b"too short").expect("put");
     kc.put(PERSON_SALT, &[7; 32]).expect("put");
-    let err = unlock(&kc, DataDirState::HasData).expect_err("damaged");
+    let err = unlock(&kc, None, DataDirState::HasData).expect_err("damaged");
     assert_eq!(err, KeychainError::Damaged { item: DATA_KEY });
     let words = err.entry().words();
     assert!(words.contains("This computer can't unlock your data"));
@@ -54,7 +54,7 @@ fn a_damaged_key_is_refused_with_the_same_words() {
 #[test]
 fn a_refusing_keychain_says_so_and_how_to_go_on() {
     let kc = MockKeychain::refusing("the keychain is locked");
-    let err = unlock(&kc, DataDirState::Empty).expect_err("refused");
+    let err = unlock(&kc, None, DataDirState::Empty).expect_err("refused");
     let e = err.entry();
     assert_eq!(e.problem, "keychain/refused");
     assert!(
@@ -70,7 +70,7 @@ fn a_refusing_keychain_says_so_and_how_to_go_on() {
 
 #[test]
 fn a_computer_with_no_keychain_says_so() {
-    let err = unlock(&NoKeychain, DataDirState::HasData).expect_err("none");
+    let err = unlock(&NoKeychain, None, DataDirState::HasData).expect_err("none");
     assert_eq!(err, KeychainError::NoKeychain);
     assert!(
         err.entry()
@@ -98,6 +98,8 @@ fn every_problem_type_is_the_keychain_s_and_distinct() {
         KeychainError::Damaged { item: DATA_KEY },
         KeychainError::Refused { reason: "x".into() },
         KeychainError::NoKeychain,
+        KeychainError::NoHardware,
+        KeychainError::Hardware { reason: "x".into() },
     ];
     let mut seen = std::collections::BTreeSet::new();
     for e in &all {
@@ -112,5 +114,147 @@ fn secrets_never_print() {
     assert_eq!(
         format!("{:?}", Secret32::from_bytes([1; 32])),
         "Secret32(…)"
+    );
+}
+
+/// S106: with no hardware key the keychain alone guards the data key, and unlocking says so.
+#[test]
+fn with_no_hardware_the_keychain_alone_guards_the_key_and_says_so() {
+    assert!(
+        system_hardware_key().is_none(),
+        "no hardware key of the system's is built yet"
+    );
+    let kc = MockKeychain::new();
+    let first = unlock(&kc, None, DataDirState::Empty).expect("first run");
+    assert_eq!(first.protection, Protection::KeychainAlone);
+    assert!(kc.contains(DATA_KEY) && !kc.contains(DATA_KEY_WRAPPED));
+    let later = unlock(&kc, None, DataDirState::HasData).expect("later run");
+    assert_eq!(later.protection, Protection::KeychainAlone);
+}
+
+/// S106: where there is a hardware key, the data key is kept only wrapped by it, and read back the same.
+#[test]
+fn a_hardware_key_wraps_the_data_key_and_the_keychain_never_holds_it_unwrapped() {
+    let (kc, hw) = (MockKeychain::new(), MockHardwareKey::new());
+    let first = unlock(&kc, Some(&hw), DataDirState::Empty).expect("first run");
+    assert_eq!(first.protection, Protection::Hardware);
+    assert!(kc.contains(DATA_KEY_WRAPPED));
+    assert!(!kc.contains(DATA_KEY), "never kept unwrapped");
+    let wrapped = kc.get(DATA_KEY_WRAPPED).expect("get").expect("held");
+    assert!(
+        !wrapped
+            .windows(32)
+            .any(|w| w == first.data_key.as_bytes().as_slice()),
+        "the wrapped copy does not hold the key as it is"
+    );
+
+    let later = unlock(&kc, Some(&hw), DataDirState::HasData).expect("later run");
+    assert_eq!(later.data_key, first.data_key);
+    assert_eq!(later.protection, Protection::Hardware);
+}
+
+/// S106: a wrapped key is useless without the hardware that wrapped it: no hardware here, another
+/// computer's, or hardware that refuses, each refused in words, and nothing is replaced.
+#[test]
+fn a_wrapped_key_is_refused_without_the_hardware_that_wrapped_it() {
+    let (kc, hw) = (MockKeychain::new(), MockHardwareKey::new());
+    unlock(&kc, Some(&hw), DataDirState::Empty).expect("first run");
+    let wrapped = kc.get(DATA_KEY_WRAPPED).expect("get");
+
+    let none = unlock(&kc, None, DataDirState::HasData).expect_err("no hardware");
+    assert_eq!(none, KeychainError::NoHardware);
+    assert_eq!(
+        none.entry().words(),
+        "This computer can't unlock your data: its key is wrapped by secure hardware that is not here. \
+         Use your recovery code."
+    );
+
+    let other = MockHardwareKey::new();
+    let elsewhere = unlock(&kc, Some(&other), DataDirState::HasData).expect_err("another's");
+    assert_eq!(elsewhere.entry().problem, "keychain/hardware");
+    assert!(
+        elsewhere
+            .entry()
+            .message
+            .contains("another computer's hardware wrapped it")
+    );
+
+    let locked = MockHardwareKey::refusing("it is locked");
+    let refused = unlock(&kc, Some(&locked), DataDirState::HasData).expect_err("refused");
+    assert_eq!(
+        refused.entry().words(),
+        "This computer can't unlock your data: its secure hardware would not unwrap the key (it is locked). \
+         Use your recovery code."
+    );
+    // A first run against it is refused too: a wrapped key is never replaced by a new one.
+    assert!(unlock(&kc, None, DataDirState::Empty).is_err());
+    assert_eq!(kc.get(DATA_KEY_WRAPPED).expect("get"), wrapped);
+    assert!(!kc.contains(DATA_KEY));
+}
+
+/// S106: a key the keychain alone kept is wrapped once there is hardware, and its unwrapped copy deleted;
+/// the data still opens, since the key is the same.
+#[test]
+fn a_key_kept_unwrapped_is_wrapped_once_there_is_hardware() {
+    let kc = MockKeychain::new();
+    let before = unlock(&kc, None, DataDirState::Empty).expect("first run");
+    let hw = MockHardwareKey::new();
+    let after = unlock(&kc, Some(&hw), DataDirState::HasData).expect("wrapped now");
+    assert_eq!(after.data_key, before.data_key);
+    assert_eq!(after.protection, Protection::Hardware);
+    assert!(kc.contains(DATA_KEY_WRAPPED) && !kc.contains(DATA_KEY));
+}
+
+/// S106: where wrapping cannot be done, or the unwrapped copy cannot be deleted, the keychain alone still
+/// guards the key and unlocking says so, never "hardware".
+#[test]
+fn a_key_that_could_not_be_wrapped_or_whose_copy_stays_is_said_to_be_the_keychain_s_alone() {
+    // Hardware that refuses to wrap: the key is kept as before.
+    let kc = MockKeychain::new();
+    let locked = MockHardwareKey::refusing("it is locked");
+    let first = unlock(&kc, Some(&locked), DataDirState::Empty).expect("first run");
+    assert_eq!(first.protection, Protection::KeychainAlone);
+    assert!(kc.contains(DATA_KEY) && !kc.contains(DATA_KEY_WRAPPED));
+
+    // A keychain that will not delete: the wrapped copy is kept, and so is the unwrapped one.
+    let kc = MockKeychain::never_deleting();
+    let before = unlock(&kc, None, DataDirState::Empty).expect("first run");
+    let hw = MockHardwareKey::new();
+    let after = unlock(&kc, Some(&hw), DataDirState::HasData).expect("unlocked");
+    assert_eq!(after.data_key, before.data_key);
+    assert!(kc.contains(DATA_KEY_WRAPPED) && kc.contains(DATA_KEY));
+    assert_eq!(after.protection, Protection::KeychainAlone);
+    let again = unlock(&kc, Some(&hw), DataDirState::HasData).expect("unlocked again");
+    assert_eq!(again.protection, Protection::KeychainAlone);
+}
+
+/// S106: the development build's plain files say what they are.
+#[cfg(feature = "dev-keychain")]
+#[test]
+fn a_development_build_s_keys_are_said_to_be_in_plain_files() {
+    let root = std::env::temp_dir().join(format!("cc-dev-keychain-guards-{}", std::process::id()));
+    let kc = DevKeychain::new(Some(&root), "--data-dir");
+    let first = unlock(&kc, None, DataDirState::Empty).expect("first run");
+    assert_eq!(first.protection, Protection::PlainFiles);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// S106: each protection is said in words of its own, and only the hardware's claims the hardware.
+#[test]
+fn what_protects_the_key_is_said_in_words() {
+    assert_eq!(
+        Protection::KeychainAlone.words(),
+        "Your data is encrypted, and its key is kept in this computer's keychain, which opens when you log \
+         in. No secure hardware key wraps it, so the keychain alone protects it."
+    );
+    assert!(
+        Protection::Hardware
+            .words()
+            .contains("wrapped by this computer's secure hardware")
+    );
+    assert!(
+        Protection::PlainFiles
+            .words()
+            .contains("nothing protects it")
     );
 }

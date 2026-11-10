@@ -120,7 +120,7 @@ fn a_persons_run_of_map_reads_each_file_in_a_worker_in_the_sandbox() {
         let argv = ["harness", "--data-dir", &data]
             .into_iter()
             .chain(args.iter().copied());
-        let code = cc_cli::run_for_person(argv, &keychain, &mut out, &mut err);
+        let code = cc_cli::run_for_person(argv, &keychain, None, &mut out, &mut err);
         (
             code,
             String::from_utf8_lossy(&out).into_owned(),

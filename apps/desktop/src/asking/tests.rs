@@ -1,5 +1,5 @@
-//! Asking, end to end on a stub Ollama with scripted answers, over a temp data folder and
-//! `MockKeychain`. Each asserts what the window is handed.
+//! Asking, end to end on a stub Ollama with scripted answers, over a temp data folder opened with
+//! keys of the test's own. Each asserts what the window is handed.
 
 use super::*;
 use crate::commands::new_project;

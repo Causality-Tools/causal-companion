@@ -12,13 +12,22 @@
 //! [`Keychain`] is the port: get, put and delete a secret by name. [`system_keychain`] is the real one (the
 //! macOS keychain); `MockKeychain` (feature `mock`) is for tests, which never touch the real keychain.
 //!
-//! Not yet: wrapping the data key with a Secure Enclave key, which needs the signed app's entitlements. Until
-//! then the keychain alone guards it, the fallback Data-at-Rest names for a machine without the hardware.
+//! [`HardwareKey`] is the port for a key the computer's secure hardware holds: where there is one,
+//! [`unlock`] keeps the data key only wrapped by it ([`DATA_KEY_WRAPPED`]), and wraps a key kept unwrapped
+//! before. [`Unlocked::protection`] says what guards the data key as it was just read, for Settings to say
+//! ([`Protection`]).
+//!
+//! Only a composition root may depend on this crate (the gate's owner rule, `cargo xtask deps`): it unlocks
+//! the keys and hands them to the app in memory, so no other crate touches the keychain or a hardware key.
+//!
+//! Not yet: a [`HardwareKey`] of the system's ([`system_hardware_key`] gives none). A Secure Enclave key
+//! needs the signed app's keychain entitlement, and a TPM seal a Linux build. Until then the keychain alone
+//! guards the data key, the fallback Data-at-Rest names for a machine without the hardware.
 
 #[cfg(any(test, feature = "mock"))]
 mod mock;
 #[cfg(any(test, feature = "mock"))]
-pub use mock::MockKeychain;
+pub use mock::{MockHardwareKey, MockKeychain};
 
 // The development keychain writes keys to plain files: it must never reach a release build.
 #[cfg(all(feature = "dev-keychain", not(debug_assertions)))]
@@ -39,8 +48,10 @@ pub use macos::MacKeychain;
 use cc_catalogue::{Catalogued, Entry};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-/// The data key's item.
+/// The data key's item, where no hardware key wraps it.
 pub const DATA_KEY: &str = "data-key";
+/// The data key wrapped by a hardware key: only that hardware unwraps it.
+pub const DATA_KEY_WRAPPED: &str = "data-key-wrapped";
 /// The person file's salt.
 pub const PERSON_SALT: &str = "person-salt";
 /// The approval signing key's item.
@@ -64,6 +75,12 @@ pub enum KeychainError {
     /// This platform has no keychain the app can use yet.
     #[error("this computer has no keychain the app can use")]
     NoKeychain,
+    /// The data key is kept wrapped by a hardware key, and this computer has none.
+    #[error("the hardware key that wraps the data key is not here")]
+    NoHardware,
+    /// The hardware would not unwrap the data key: another computer's wrapped it, or it refused.
+    #[error("the hardware would not unwrap the data key: {reason}")]
+    Hardware { reason: String },
 }
 
 impl Catalogued for KeychainError {
@@ -91,6 +108,18 @@ impl Catalogued for KeychainError {
                 "This computer can't unlock your data: it has no keychain the app can use yet.",
                 "Run it on a Mac for now; unlocking with your recovery code on other computers is still to come.",
             ),
+            KeychainError::NoHardware => Entry::new(
+                "keychain/hardware-missing",
+                "This computer can't unlock your data: its key is wrapped by secure hardware that is not here.",
+                "Use your recovery code.",
+            ),
+            KeychainError::Hardware { reason } => Entry::new(
+                "keychain/hardware",
+                format!(
+                    "This computer can't unlock your data: its secure hardware would not unwrap the key ({reason})."
+                ),
+                "Use your recovery code.",
+            ),
         }
     }
 }
@@ -102,6 +131,60 @@ pub trait Keychain: Send + Sync {
     fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>>;
     fn put(&self, name: &str, secret: &[u8]) -> Result<()>;
     fn delete(&self, name: &str) -> Result<()>;
+    /// What guards a secret kept here as it is, with no hardware key wrapping it: the keychain alone,
+    /// unless this is the development build's plain files.
+    fn guards(&self) -> Protection {
+        Protection::KeychainAlone
+    }
+}
+
+/// What guards the data key on this computer (Product/Security/Data-at-Rest.md, Platforms). Settings says
+/// it, so a person whose computer has no secure hardware knows what protects the key instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protection {
+    /// A key the secure hardware holds wraps it; the keychain keeps only the wrapped copy.
+    Hardware,
+    /// The keychain alone: no hardware key wraps it.
+    KeychainAlone,
+    /// Plain files in the data folder: a development build, for scratch data only.
+    PlainFiles,
+}
+
+impl Protection {
+    /// What protects the data key, in the words Settings shows.
+    pub fn words(self) -> &'static str {
+        match self {
+            Protection::Hardware => {
+                "Your data is encrypted, and its key is wrapped by this computer's secure hardware: \
+                 a copy of the disk cannot be opened on another computer."
+            }
+            Protection::KeychainAlone => {
+                "Your data is encrypted, and its key is kept in this computer's keychain, which opens \
+                 when you log in. No secure hardware key wraps it, so the keychain alone protects it."
+            }
+            Protection::PlainFiles => {
+                "This is a development build: the key to your data is in a plain file in the data \
+                 folder, so nothing protects it. Never use it for real data."
+            }
+        }
+    }
+}
+
+/// The port for a key the computer's secure hardware holds and never gives up (a Secure Enclave key, a
+/// TPM's): it wraps the data key, and only the same hardware unwraps it, so a copied disk and its keychain
+/// are useless elsewhere.
+pub trait HardwareKey: Send + Sync {
+    /// `secret`, wrapped: safe to keep in the keychain.
+    fn wrap(&self, secret: &[u8]) -> Result<Vec<u8>>;
+    /// What `wrapped` holds; refused for what another computer's hardware wrapped.
+    fn unwrap(&self, wrapped: &[u8]) -> Result<Zeroizing<Vec<u8>>>;
+}
+
+/// The hardware key of the computer this runs on, where it has one the app can use. None yet on every
+/// platform: the Secure Enclave key needs the signed app's keychain entitlement, the TPM seal a Linux
+/// build. The keychain alone then guards the data key, and [`Unlocked::protection`] says so.
+pub fn system_hardware_key() -> Option<Box<dyn HardwareKey>> {
+    None
 }
 
 /// The keychain of the computer this runs on. Nothing is read until it is asked.
@@ -166,30 +249,86 @@ pub enum DataDirState {
     HasData,
 }
 
-/// What opening the person's file needs: the data key and that file's salt.
+/// What opening the person's file needs: the data key and that file's salt, in memory, and what guards
+/// the data key where it is kept.
 #[derive(Debug, Clone)]
 pub struct Unlocked {
     pub data_key: Secret32,
     pub person_salt: Secret32,
+    /// What guards the data key as it was just read or made.
+    pub protection: Protection,
 }
 
 /// The data key and the person file's salt. On first run they are made and stored; afterwards they are read,
 /// and a missing one is refused, since a new key could never open the existing files.
-pub fn unlock(keychain: &dyn Keychain, state: DataDirState) -> Result<Unlocked> {
-    let (data_key, person_salt) = match state {
-        DataDirState::Empty => (
-            get_or_create(keychain, DATA_KEY)?,
-            get_or_create(keychain, PERSON_SALT)?,
-        ),
-        DataDirState::HasData => (
-            read(keychain, DATA_KEY)?.ok_or(KeychainError::Missing { item: DATA_KEY })?,
-            read(keychain, PERSON_SALT)?.ok_or(KeychainError::Missing { item: PERSON_SALT })?,
-        ),
+///
+/// With `hardware`, the data key is kept only wrapped by it: a new key is wrapped before it is stored, and
+/// one kept unwrapped before is wrapped and its unwrapped copy deleted. Where wrapping cannot be done the
+/// key stays with the keychain alone, and `protection` says so. A wrapped key with no hardware here, or
+/// one this hardware will not unwrap, is refused, never replaced.
+pub fn unlock(
+    keychain: &dyn Keychain,
+    hardware: Option<&dyn HardwareKey>,
+    state: DataDirState,
+) -> Result<Unlocked> {
+    let (data_key, protection) = data_key(keychain, hardware, state)?;
+    let person_salt = match state {
+        DataDirState::Empty => get_or_create(keychain, PERSON_SALT)?,
+        DataDirState::HasData => {
+            read(keychain, PERSON_SALT)?.ok_or(KeychainError::Missing { item: PERSON_SALT })?
+        }
     };
     Ok(Unlocked {
         data_key,
         person_salt,
+        protection,
     })
+}
+
+/// The data key, and what guards it: unwrapped by the hardware where a wrapped copy is kept, else read
+/// from the keychain (or made, on a first run) and wrapped where there is hardware to wrap it.
+fn data_key(
+    keychain: &dyn Keychain,
+    hardware: Option<&dyn HardwareKey>,
+    state: DataDirState,
+) -> Result<(Secret32, Protection)> {
+    if let Some(wrapped) = keychain.get(DATA_KEY_WRAPPED)? {
+        let hardware = hardware.ok_or(KeychainError::NoHardware)?;
+        let key = secret32(&hardware.unwrap(&wrapped)?, DATA_KEY_WRAPPED)?;
+        // An unwrapped copy left behind (its delete failed once) is deleted now; while it is still
+        // there, the keychain alone is what guards the key.
+        let left = keychain.get(DATA_KEY)?.is_some() && keychain.delete(DATA_KEY).is_err();
+        let protection = if left {
+            keychain.guards()
+        } else {
+            Protection::Hardware
+        };
+        return Ok((key, protection));
+    }
+    let kept = read(keychain, DATA_KEY)?;
+    let key = match (kept.clone(), state) {
+        (Some(key), _) => key,
+        (None, DataDirState::Empty) => Secret32::random(),
+        (None, DataDirState::HasData) => return Err(KeychainError::Missing { item: DATA_KEY }),
+    };
+    let wrapped = hardware.is_some_and(|h| {
+        h.wrap(key.as_bytes())
+            .and_then(|w| keychain.put(DATA_KEY_WRAPPED, &w))
+            .is_ok()
+    });
+    if wrapped {
+        let left = kept.is_some() && keychain.delete(DATA_KEY).is_err();
+        let protection = if left {
+            keychain.guards()
+        } else {
+            Protection::Hardware
+        };
+        return Ok((key, protection));
+    }
+    if kept.is_none() {
+        keychain.put(DATA_KEY, key.as_bytes())?;
+    }
+    Ok((key, keychain.guards()))
 }
 
 /// The approval signing key, made and stored on first use. A new one only voids earlier approvals, which
@@ -211,11 +350,15 @@ fn read(keychain: &dyn Keychain, item: &'static str) -> Result<Option<Secret32>>
     let Some(bytes) = keychain.get(item)? else {
         return Ok(None);
     };
+    secret32(&bytes, item).map(Some)
+}
+
+/// `bytes` as a key: refused as damaged unless it is 32 bytes.
+fn secret32(bytes: &[u8], item: &'static str) -> Result<Secret32> {
     let arr: [u8; 32] = bytes
-        .as_slice()
         .try_into()
         .map_err(|_| KeychainError::Damaged { item })?;
-    Ok(Some(Secret32::from_bytes(arr)))
+    Ok(Secret32::from_bytes(arr))
 }
 
 #[cfg(test)]

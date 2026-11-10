@@ -2,14 +2,14 @@
 //! another project's folder offered as that project; made in one go, or not at all.
 
 use super::*;
+use crate::Keys;
 use crate::{IfMissing, Sharing};
-use cc_keychain::MockKeychain;
 use cc_store::testing::TempDir;
 
 fn app(t: &TempDir) -> App {
     App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         "the test",
     )

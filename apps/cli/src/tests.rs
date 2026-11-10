@@ -31,7 +31,7 @@ impl Drop for TempDir {
 fn fixture(name: &str) -> (TempDir, MockKeychain, String) {
     let t = TempDir::new(name);
     let kc = MockKeychain::new();
-    let keys = cc_keychain::unlock(&kc, DataDirState::Empty).expect("keys");
+    let keys = cc_keychain::unlock(&kc, None, DataDirState::Empty).expect("keys");
     let dir = DataDir::new(&t.0);
     let person = PersonStore::open(
         &dir,
@@ -74,6 +74,7 @@ fn harness_given(args: &[&str], kc: &dyn Keychain, data: Option<&TempDir>, secre
     let read = move || Ok(secret.clone());
     let env = Env {
         keychain: kc,
+        hardware: None,
         default_data_dir: data.map(|t| t.0.clone()),
         read_secret: &read,
         parse_in_worker: false,
@@ -143,7 +144,7 @@ fn inspect_prints_the_project_its_file_migrations_and_graph() {
 fn with_the_app_holding_the_project_harness_refuses_it_naming_the_app() {
     let (t, kc, id) = fixture("lock");
     let dir = DataDir::new(&t.0);
-    let keys = cc_keychain::unlock(&kc, DataDirState::HasData).expect("keys");
+    let keys = cc_keychain::unlock(&kc, None, DataDirState::HasData).expect("keys");
     let person = PersonStore::open(
         &dir,
         &Key::from_bytes(*keys.data_key.as_bytes()),
@@ -190,6 +191,56 @@ fn a_missing_data_key_says_this_computer_cannot_unlock_the_data() {
         !empty.contains(cc_keychain::DATA_KEY),
         "harness never makes a key for existing data"
     );
+}
+
+/// S106: the command, a composition root, unlocks the keys itself and hands them to the app in memory.
+/// With a hardware key the data key is kept only wrapped by it; the same data opens on the next run, and
+/// without that hardware it is refused in words, never given a new key.
+#[test]
+fn the_command_unlocks_the_keys_and_a_hardware_key_wraps_the_data_key() {
+    use cc_keychain::{DATA_KEY, DATA_KEY_WRAPPED, MockHardwareKey};
+    let t = TempDir::new("hardware");
+    let kc = MockKeychain::new();
+    let hardware = MockHardwareKey::new();
+    let run_with = |args: &[&str], hardware: Option<&dyn cc_keychain::HardwareKey>| {
+        let read = || Ok(String::new());
+        let env = Env {
+            keychain: &kc,
+            hardware,
+            default_data_dir: Some(t.0.clone()),
+            read_secret: &read,
+            parse_in_worker: false,
+            tailnet: None,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let argv = std::iter::once("harness").chain(args.iter().copied());
+        let code = run(argv, &env, &mut out, &mut err);
+        (
+            code,
+            String::from_utf8(out).expect("utf-8"),
+            String::from_utf8(err).expect("utf-8"),
+        )
+    };
+
+    let (code, _, err) = run_with(
+        &["project", "new", "Demo", "--folder", &demo_folder()],
+        Some(&hardware),
+    );
+    assert_eq!(code, EXIT_OK, "{err}");
+    assert!(kc.contains(DATA_KEY_WRAPPED));
+    assert!(!kc.contains(DATA_KEY), "never kept unwrapped");
+
+    let (code, out, err) = run_with(&["projects"], Some(&hardware));
+    assert_eq!(code, EXIT_OK, "{err}");
+    assert!(out.contains("Demo"), "{out}");
+
+    let (code, _, err) = run_with(&["projects"], None);
+    assert_eq!(code, EXIT_FAILED);
+    assert_eq!(
+        err,
+        "This computer can't unlock your data: its key is wrapped by secure hardware that is not here.\nUse your recovery code.\n"
+    );
+    assert!(!kc.contains(DATA_KEY));
 }
 
 #[test]
@@ -4985,7 +5036,7 @@ fn why_says_each_change_and_what_led_to_it_from_the_record() {
     let key = file.canonicalize().expect("real").display().to_string();
     {
         let dir = DataDir::new(&t.0);
-        let keys = cc_keychain::unlock(&kc, DataDirState::HasData).expect("keys");
+        let keys = cc_keychain::unlock(&kc, None, DataDirState::HasData).expect("keys");
         let person = PersonStore::open(
             &dir,
             &Key::from_bytes(*keys.data_key.as_bytes()),
@@ -5751,6 +5802,10 @@ fn allowlist_add_signs_each_entry_and_show_lists_them() {
         r.out
     );
 
+    assert!(
+        kc.contains(cc_keychain::APPROVAL_KEY),
+        "signed under the keychain's key, which the command reads and hands over (S106)"
+    );
     let r = harness(&["allowlist", "show", &file], &kc, None);
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
     assert_eq!(
@@ -6040,6 +6095,7 @@ fn harness_on_a_tailnet_with(
     let read = move || Ok(secret.clone());
     let env = Env {
         keychain: kc,
+        hardware: None,
         default_data_dir: Some(data.0.clone()),
         read_secret: &read,
         parse_in_worker: false,
@@ -6250,7 +6306,7 @@ fn only_through_the_connection(
     lib: &StandInTailnet,
     stub: &StubServer,
 ) -> String {
-    let keys = cc_keychain::unlock(kc, DataDirState::HasData).expect("keys");
+    let keys = cc_keychain::unlock(kc, None, DataDirState::HasData).expect("keys");
     let person = PersonStore::open(
         &DataDir::new(&t.0),
         &Key::from_bytes(*keys.data_key.as_bytes()),
@@ -6522,7 +6578,12 @@ fn eval_researches_a_key_whose_task_is_research_and_scores_its_answer() {
 
 /// The paths of the research pages in the demo project's casebook.
 fn research_pages(t: &TempDir, kc: &MockKeychain) -> Vec<String> {
-    let app = App::open(&t.0, kc, IfMissing::Create, HOLDER).expect("open");
+    let unlocked = cc_keychain::unlock(kc, None, DataDirState::HasData).expect("keys");
+    let keys = cc_app::Keys::new(
+        *unlocked.data_key.as_bytes(),
+        *unlocked.person_salt.as_bytes(),
+    );
+    let app = App::open(&t.0, &keys, IfMissing::Create, HOLDER).expect("open");
     let project = app.projects().expect("projects").remove(0);
     let store = app.open_project(&project.id).expect("project");
     store
@@ -6578,7 +6639,7 @@ fn the_person_wide_graph_is_shown_and_the_person_decides_a_pair_left_for_them() 
     let t = TempDir::new("person-graph");
     let kc = MockKeychain::new();
     {
-        let keys = cc_keychain::unlock(&kc, DataDirState::Empty).expect("keys");
+        let keys = cc_keychain::unlock(&kc, None, DataDirState::Empty).expect("keys");
         let person = PersonStore::open(
             &DataDir::new(&t.0),
             &Key::from_bytes(*keys.data_key.as_bytes()),

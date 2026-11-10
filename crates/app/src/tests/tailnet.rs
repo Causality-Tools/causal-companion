@@ -10,8 +10,8 @@ use std::sync::Arc;
 /// An auth key, invented.
 const AUTH_KEY: &str = "tskey-auth-invented-0001";
 
-fn open(root: &Path, kc: &MockKeychain, lib: &StandInTailnet) -> App {
-    App::open(root, kc, IfMissing::Create, HOLDER)
+fn open(root: &Path, data_keys: &Keys, lib: &StandInTailnet) -> App {
+    App::open(root, data_keys, IfMissing::Create, HOLDER)
         .expect("open")
         .with_tailnet_library(Arc::new(lib.clone()))
         .expect("the stand-in library")
@@ -42,9 +42,9 @@ fn in_the_clear(root: &Path, needle: &[u8]) -> bool {
 async fn the_nodes_keys_are_kept_in_the_encrypted_person_file_and_leave_deletes_them() {
     let t = TempDir::new("app-tailnet").expect("temp");
     let root = t.path().join("data");
-    let (kc, lib) = (MockKeychain::new(), StandInTailnet::new());
+    let (data_keys, lib) = (Keys::generate(), StandInTailnet::new());
 
-    let app = open(&root, &kc, &lib);
+    let app = open(&root, &data_keys, &lib);
     assert_eq!(app.person().setting(NODE_KEYS).expect("read"), None);
     let view = app
         .tailnet()
@@ -76,7 +76,7 @@ async fn the_nodes_keys_are_kept_in_the_encrypted_person_file_and_leave_deletes_
     drop(app);
 
     // A restart goes on from the kept keys: the same node, nobody signing in again.
-    let app = open(&root, &kc, &lib);
+    let app = open(&root, &data_keys, &lib);
     assert!(app.tailnet().joined());
     let view = app.tailnet().refresh().await;
     assert!(matches!(view.state, TailnetState::On { .. }), "{view:?}");
@@ -90,7 +90,7 @@ async fn the_nodes_keys_are_kept_in_the_encrypted_person_file_and_leave_deletes_
     assert_eq!(app.person().setting(NODE_KEYS).expect("read"), None);
     assert_eq!(lib.stops(), 1);
     drop(app);
-    let app = open(&root, &kc, &lib);
+    let app = open(&root, &data_keys, &lib);
     assert!(!app.tailnet().joined());
     assert_eq!(app.tailnet().refresh().await.state, TailnetState::Off);
     assert_eq!(lib.starts().len(), 2, "nothing starts once left");
@@ -100,8 +100,8 @@ async fn the_nodes_keys_are_kept_in_the_encrypted_person_file_and_leave_deletes_
 #[tokio::test]
 async fn the_state_is_shown_in_a_word_with_what_each_state_carries() {
     let t = TempDir::new("app-tailnet-report").expect("temp");
-    let (kc, lib) = (MockKeychain::new(), StandInTailnet::new());
-    let app = open(&t.path().join("data"), &kc, &lib);
+    let (data_keys, lib) = (Keys::generate(), StandInTailnet::new());
+    let app = open(&t.path().join("data"), &data_keys, &lib);
 
     let off = TailnetReport::from(app.tailnet().status());
     assert!(off.available && !off.joined);
@@ -135,7 +135,7 @@ fn an_app_has_this_builds_library_and_none_without_the_feature() {
     let t = TempDir::new("app-tailnet-build").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -156,11 +156,11 @@ fn an_app_has_this_builds_library_and_none_without_the_feature() {
 /// model: a stub on this machine, so trusted with Private when added.
 async fn joined_with_a_host(
     root: &Path,
-    kc: &MockKeychain,
+    data_keys: &Keys,
     lib: &StandInTailnet,
     stub: &StubServer,
 ) -> (App, ProjectEntry, String) {
-    let app = open(root, kc, lib);
+    let app = open(root, data_keys, lib);
     let view = app
         .tailnet()
         .join(Some(AUTH_KEY.into()))
@@ -191,9 +191,9 @@ async fn a_private_project_waits_for_the_yes_before_a_host_through_the_apps_own_
  {
     let t = TempDir::new("app-tailnet-private").expect("temp");
     let root = t.path().join("data");
-    let (kc, lib) = (MockKeychain::new(), StandInTailnet::new());
+    let (data_keys, lib) = (Keys::generate(), StandInTailnet::new());
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
-    let (app, entry, id) = joined_with_a_host(&root, &kc, &lib, &stub).await;
+    let (app, entry, id) = joined_with_a_host(&root, &data_keys, &lib, &stub).await;
 
     // The host's name is found only by the app's own connection now, as when the Tailscale app on
     // this computer is quit: it is reached over plain HTTP through the preview library.
@@ -303,7 +303,7 @@ async fn a_private_project_waits_for_the_yes_before_a_host_through_the_apps_own_
     drop(app);
 
     // Asked once: the yes is kept with the host in the person's file, so a restart asks nothing.
-    let app = open(&root, &kc, &lib);
+    let app = open(&root, &data_keys, &lib);
     let listed = app.list_hosts().await.expect("hosts");
     assert!(listed[0].trusted_for_private && !listed[0].private_waits);
     let routes = app

@@ -59,6 +59,16 @@ vi.mock("./bindings", () => ({
     meaningBehind: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     inAppModelsNotice: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     sandboxOff: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
+    keyProtection: vi.fn(() =>
+      Promise.resolve({
+        status: "ok",
+        data: {
+          hardware: false,
+          words:
+            "Your data is encrypted, and its key is kept in this computer's keychain, which opens when you log in. No secure hardware key wraps it, so the keychain alone protects it.",
+        },
+      }),
+    ),
     chat: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     graphView: vi.fn(() => Promise.resolve({ status: "ok", data: { mode: "2d", layout: "gravity" } })),
     setGraphView: vi.fn(() => Promise.resolve({ status: "ok", data: null })),

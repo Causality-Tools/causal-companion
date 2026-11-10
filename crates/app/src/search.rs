@@ -9,7 +9,7 @@
 use crate::{App, AppError, Result};
 use cc_catalogue::Catalogued;
 use cc_egress::{Gateway, Mode};
-use cc_keychain::Keychain;
+use cc_research::KeyStore;
 use cc_research::{Endpoints, Engine, Engines, Ordered, Search, Searched};
 use cc_tools::ToolResult;
 use std::sync::Arc;
@@ -51,7 +51,7 @@ pub struct SearchEngines {
 /// person's engines and where each is reached, and the question the results are ordered against.
 pub(crate) struct WebSearch {
     pub(crate) gateway: Gateway,
-    pub(crate) keychain: Option<Arc<dyn Keychain>>,
+    pub(crate) keychain: Option<Arc<dyn KeyStore>>,
     pub(crate) engines: Engines,
     pub(crate) endpoints: Endpoints,
     pub(crate) task: String,
@@ -165,9 +165,9 @@ fn laid_out(
 
 impl App {
     /// The app reading a search engine's API key from `keychain` when a search runs, and keeping one
-    /// there (S079): the shell hands over the system's. Without it Brave is skipped, saying so. Twins made
-    /// after share it.
-    pub fn with_search_keys(mut self, keychain: Arc<dyn Keychain>) -> Self {
+    /// there (S079): the shell hands over the system's, behind the search's own port, so nothing here
+    /// touches it. Without it Brave is skipped, saying so. Twins made after share it.
+    pub fn with_search_keys(mut self, keychain: Arc<dyn KeyStore>) -> Self {
         self.search_keys = Some(keychain);
         self
     }

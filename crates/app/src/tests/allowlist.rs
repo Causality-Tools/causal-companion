@@ -23,17 +23,23 @@ fn entry(tool: &str, args: serde_json::Value) -> AllowEntry {
     }
 }
 
+/// An approval key as a composition root hands one over from the keychain: random, so each call's is
+/// another computer's.
+fn a_key() -> ApprovalKey {
+    ApprovalKey::new(*Key::generate().as_bytes())
+}
+
 /// S069: entries added to a list in a file are signed under the keychain's key, and read back whole.
 #[test]
 fn each_entry_added_is_signed_and_the_list_reads_back_whole() {
     let t = TempDir::new("app-allowlist-add").expect("temp");
-    let kc = MockKeychain::new();
+    let key = a_key();
     let file = t.path().join("nightly.allowlist.json");
 
     // The entry is kept trimmed, its host lower-cased, as a call's host is read.
     let added = add_to_allowlist(
         &file,
-        &kc,
+        &key,
         AllowEntry {
             tool: " resolve ".into(),
             host: " Search.Example.ORG ".into(),
@@ -46,7 +52,7 @@ fn each_entry_added_is_signed_and_the_list_reads_back_whole() {
     assert_eq!(added.entry.host, "search.example.org");
     let again = add_to_allowlist(
         &file,
-        &kc,
+        &key,
         AllowEntry {
             tool: "resolve".into(),
             host: "search.example.org".into(),
@@ -55,20 +61,20 @@ fn each_entry_added_is_signed_and_the_list_reads_back_whole() {
     )
     .expect("again");
     assert!(!again.new);
-    let read = add_to_allowlist(&file, &kc, entry("search_project", json!({"query": "{q}"})))
-        .expect("a read tool");
+    let read = add_to_allowlist(
+        &file,
+        &key,
+        entry("search_project", json!({"query": "{q}"})),
+    )
+    .expect("a read tool");
     assert_eq!(read.class, ApprovalClass::A);
     assert_eq!(read.entries, 2);
 
-    let kept = read_allowlist(&file, &kc).expect("read");
+    let kept = read_allowlist(&file, &key).expect("read");
     assert_eq!(kept.voided, None);
     assert_eq!(kept.entries.len(), 2);
-    let list = open_allowlist(&file, &kc).expect("holds");
+    let list = open_allowlist(&file, &key).expect("holds");
     assert_eq!(list.entries(), kept.entries.as_slice());
-    assert!(
-        kc.contains(cc_keychain::APPROVAL_KEY),
-        "signed under the keychain's key"
-    );
 }
 
 /// S069: editing the list voids its signature: one byte of a template flipped, and it allows nothing; it is
@@ -76,11 +82,11 @@ fn each_entry_added_is_signed_and_the_list_reads_back_whole() {
 #[test]
 fn editing_the_list_voids_it_and_an_edit_is_never_signed_again() {
     let t = TempDir::new("app-allowlist-edit").expect("temp");
-    let kc = MockKeychain::new();
+    let key = a_key();
     let file = t.path().join("list.json");
     add_to_allowlist(
         &file,
-        &kc,
+        &key,
         entry(TOOL, json!({"name": "{who}", "kind": "person"})),
     )
     .expect("added");
@@ -91,7 +97,7 @@ fn editing_the_list_voids_it_and_an_edit_is_never_signed_again() {
     bytes[at + 1] = b'q';
     std::fs::write(&file, &bytes).expect("edited");
 
-    let kept = read_allowlist(&file, &kc).expect("still read");
+    let kept = read_allowlist(&file, &key).expect("still read");
     assert_eq!(kept.entries[0].args["kind"], "qerson");
     let voided = kept.voided.expect("voided");
     assert_eq!(voided.problem, "allowlist/bad-signature");
@@ -100,12 +106,12 @@ fn editing_the_list_voids_it_and_an_edit_is_never_signed_again() {
         "{}",
         voided.message
     );
-    let AppError::Work(refused) = open_allowlist(&file, &kc).unwrap_err() else {
+    let AppError::Work(refused) = open_allowlist(&file, &key).unwrap_err() else {
         panic!("refused in words");
     };
     assert_eq!(refused.problem, "allowlist/bad-signature");
     let AppError::Work(not_added) =
-        add_to_allowlist(&file, &kc, entry("web_search", json!({}))).unwrap_err()
+        add_to_allowlist(&file, &key, entry("web_search", json!({}))).unwrap_err()
     else {
         panic!("refused in words");
     };
@@ -118,9 +124,9 @@ fn editing_the_list_voids_it_and_an_edit_is_never_signed_again() {
 
     // A list signed under another computer's key does not hold here.
     let elsewhere = t.path().join("elsewhere.json");
-    add_to_allowlist(&elsewhere, &MockKeychain::new(), entry(TOOL, json!({}))).expect("added");
+    add_to_allowlist(&elsewhere, &a_key(), entry(TOOL, json!({}))).expect("added");
     assert!(
-        read_allowlist(&elsewhere, &kc)
+        read_allowlist(&elsewhere, &key)
             .expect("read")
             .voided
             .is_some()
@@ -131,11 +137,11 @@ fn editing_the_list_voids_it_and_an_edit_is_never_signed_again() {
 #[test]
 fn no_class_c_entry_can_be_added() {
     let t = TempDir::new("app-allowlist-c").expect("temp");
-    let kc = MockKeychain::new();
+    let key = a_key();
     let file = t.path().join("list.json");
     let AppError::Work(refused) = add_as(
         &file,
-        &kc,
+        &key,
         entry("delete_file", json!({"path": "{p}"})),
         Some(ApprovalClass::C),
     )
@@ -154,7 +160,7 @@ fn no_class_c_entry_can_be_added() {
     assert_eq!(crate::tool_class("delete_file"), None);
     assert_eq!(crate::tool_class("resolve"), Some(ApprovalClass::A));
     let AppError::Work(unknown) =
-        add_to_allowlist(&file, &kc, entry("delete_file", json!({"path": "{p}"}))).unwrap_err()
+        add_to_allowlist(&file, &key, entry("delete_file", json!({"path": "{p}"}))).unwrap_err()
     else {
         panic!("refused in words");
     };
@@ -164,12 +170,12 @@ fn no_class_c_entry_can_be_added() {
         "delete_file was not added: it is not one of the app's own tools, so whether it can be undone cannot be checked, and no allowlist covers it."
     );
     assert!(!file.exists());
-    let AppError::Work(missing) = open_allowlist(&file, &kc).unwrap_err() else {
+    let AppError::Work(missing) = open_allowlist(&file, &key).unwrap_err() else {
         panic!("refused in words");
     };
     assert_eq!(missing.problem, "allowlist/missing");
     std::fs::write(&file, "not json").expect("written");
-    let AppError::Work(unreadable) = open_allowlist(&file, &kc).unwrap_err() else {
+    let AppError::Work(unreadable) = open_allowlist(&file, &key).unwrap_err() else {
         panic!("refused in words");
     };
     assert_eq!(unreadable.problem, "allowlist/unreadable");
@@ -178,7 +184,7 @@ fn no_class_c_entry_can_be_added() {
 fn app_and_project(t: &TempDir) -> (App, cc_store::ProjectEntry) {
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -461,7 +467,7 @@ async fn ask_on(t: &TempDir, list: cc_approvals::Allowlist, private: bool) -> Ap
     script_probe(&stub);
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )

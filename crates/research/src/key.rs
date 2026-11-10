@@ -3,7 +3,18 @@
 //! Supply-Chain.md, named exceptions). Nothing here prints it: errors carry why, never the key.
 
 use crate::ResearchError;
-use cc_keychain::{Keychain, KeychainError};
+
+/// Where a search engine's API key is kept: a secret by name. The shell's keychain is behind it, and only
+/// the shell touches that (Product/Code-Layout.md, Dependency direction), so this crate knows the port
+/// alone. A refusal carries why in plain words, never a secret.
+pub trait KeyStore: Send + Sync {
+    /// The secret kept under `name`; none when there is none.
+    fn get(&self, name: &str) -> Result<Option<Vec<u8>>, String>;
+    /// Keeps `secret` under `name`, in place of any kept before.
+    fn put(&self, name: &str, secret: &[u8]) -> Result<(), String>;
+    /// Removes what is kept under `name`; removing nothing is no error.
+    fn delete(&self, name: &str) -> Result<(), String>;
+}
 
 /// The keychain item Brave Search's API key is kept under.
 pub const BRAVE_KEY: &str = "search-key-brave";
@@ -11,19 +22,14 @@ pub const BRAVE_KEY: &str = "search-key-brave";
 /// The longest key kept, in characters: Brave's are 31.
 const KEY_MAX: usize = 512;
 
-fn refused(e: KeychainError) -> ResearchError {
-    ResearchError::Keychain {
-        reason: match e {
-            KeychainError::Refused { reason } => reason,
-            other => other.to_string(),
-        },
-    }
+fn refused(reason: String) -> ResearchError {
+    ResearchError::Keychain { reason }
 }
 
 /// Keeps a pasted Brave Search API key in the keychain, or removes it with `None`. Spaces and line breaks
 /// around it are dropped; an empty key, or one holding a space or anything but printable ASCII, is
 /// refused before the keychain is asked, since no header could carry it.
-pub fn set_brave_key(keychain: &dyn Keychain, key: Option<&str>) -> Result<(), ResearchError> {
+pub fn set_brave_key(keychain: &dyn KeyStore, key: Option<&str>) -> Result<(), ResearchError> {
     let Some(pasted) = key else {
         return keychain.delete(BRAVE_KEY).map_err(refused);
     };
@@ -44,12 +50,12 @@ pub fn set_brave_key(keychain: &dyn Keychain, key: Option<&str>) -> Result<(), R
 }
 
 /// Whether the keychain holds a Brave Search API key.
-pub fn has_brave_key(keychain: &dyn Keychain) -> Result<bool, ResearchError> {
+pub fn has_brave_key(keychain: &dyn KeyStore) -> Result<bool, ResearchError> {
     Ok(brave_key(keychain)?.is_some())
 }
 
 /// The key as a search sends it; none when the keychain holds none, or one no header could carry.
-pub(crate) fn brave_key(keychain: &dyn Keychain) -> Result<Option<String>, ResearchError> {
+pub(crate) fn brave_key(keychain: &dyn KeyStore) -> Result<Option<String>, ResearchError> {
     let Some(bytes) = keychain.get(BRAVE_KEY).map_err(refused)? else {
         return Ok(None);
     };
@@ -58,4 +64,62 @@ pub(crate) fn brave_key(keychain: &dyn Keychain) -> Result<Option<String>, Resea
         .map(str::trim)
         .filter(|k| !k.is_empty() && k.chars().all(|c| c.is_ascii_graphic()))
         .map(str::to_string))
+}
+
+/// A key store in memory, for tests: it never touches a keychain. `refusing` makes one that answers every
+/// request as a locked keychain would.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Default)]
+pub struct MemoryKeys {
+    items: std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>,
+    refusal: Option<String>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl MemoryKeys {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A store that refuses every request with `reason`.
+    pub fn refusing(reason: &str) -> Self {
+        Self {
+            items: Default::default(),
+            refusal: Some(reason.to_string()),
+        }
+    }
+
+    /// Whether a secret is kept under `name`.
+    pub fn contains(&self, name: &str) -> bool {
+        self.items().contains_key(name)
+    }
+
+    fn items(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, Vec<u8>>> {
+        // A test that panicked while holding the lock leaves the map as it was; carry on with it.
+        self.items.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn check(&self) -> Result<(), String> {
+        self.refusal.clone().map_or(Ok(()), Err)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl KeyStore for MemoryKeys {
+    fn get(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
+        self.check()?;
+        Ok(self.items().get(name).cloned())
+    }
+
+    fn put(&self, name: &str, secret: &[u8]) -> Result<(), String> {
+        self.check()?;
+        self.items().insert(name.to_string(), secret.to_vec());
+        Ok(())
+    }
+
+    fn delete(&self, name: &str) -> Result<(), String> {
+        self.check()?;
+        self.items().remove(name);
+        Ok(())
+    }
 }

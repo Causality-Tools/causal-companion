@@ -360,7 +360,7 @@ mod tests {
     use crate::IfMissing;
 
     const HOLDER: &str = "the test";
-    use cc_keychain::MockKeychain;
+    use crate::Keys;
     use cc_store::testing::TempDir;
 
     fn model_here(models: &Path) {
@@ -373,7 +373,7 @@ mod tests {
         // A stand-in worker that exits at once with a fault.
         let app = App::open(
             t.path().join("data"),
-            &MockKeychain::new(),
+            &Keys::generate(),
             IfMissing::Create,
             HOLDER,
         )
@@ -423,7 +423,7 @@ mod tests {
         let t = TempDir::new("app-meaning-off").expect("temp");
         let app = App::open(
             t.path().join("data"),
-            &MockKeychain::new(),
+            &Keys::generate(),
             IfMissing::Create,
             HOLDER,
         )
@@ -475,7 +475,7 @@ mod tests {
         let t = TempDir::new("app-search-levers").expect("temp");
         let app = App::open(
             t.path().join("data"),
-            &MockKeychain::new(),
+            &Keys::generate(),
             IfMissing::Create,
             HOLDER,
         )
@@ -598,7 +598,7 @@ mod tests {
         let status = r#"{"status":{"confined":false,"why":"the system refused it"}}"#;
         let app = App::open(
             t.path().join("data"),
-            &MockKeychain::new(),
+            &Keys::generate(),
             IfMissing::Create,
             HOLDER,
         )

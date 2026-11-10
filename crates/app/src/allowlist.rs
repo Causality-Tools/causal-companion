@@ -1,6 +1,7 @@
 //! The signed allowlist a run with nobody present answers its asks from (S069, Approvals and sandboxing,
 //! "Unattended runs"): kept in a file the person names, signed under the keychain's approval key, so a
-//! list edited by hand, or signed on another computer, allows nothing. Adding to a list re-signs it only
+//! list edited by hand, or signed on another computer, allows nothing. The key is handed in, in memory:
+//! the composition root reads it from the keychain, which nothing here touches. Adding to a list re-signs it only
 //! when its signature still holds, so an edit is never made good by the next entry.
 //!
 //! An app given a list ([`crate::App::with_allowlist`]) runs unattended: the list answers every ask, and
@@ -12,7 +13,6 @@ use cc_approvals::{
 };
 use cc_catalogue::{Catalogued, Entry};
 use cc_host::{AskRequest, Asked};
-use cc_keychain::Keychain;
 use std::path::Path;
 
 use crate::{AppError, Result};
@@ -55,19 +55,11 @@ pub fn tool_class(tool: &str) -> Option<ApprovalClass> {
     .map(|s| s.class)
 }
 
-/// The key lists are signed under: the keychain's approval key, made on first use. A new key only voids
-/// the lists signed before it, which then allow nothing.
-fn key(keychain: &dyn Keychain) -> Result<SigningKey> {
-    let secret = cc_keychain::approval_key(keychain)?;
-    Ok(SigningKey::new(*secret.as_bytes()))
-}
-
-/// The list in `path`, and whether its signature holds.
-pub fn read_allowlist(path: &Path, keychain: &dyn Keychain) -> Result<KeptAllowlist> {
+/// The list in `path`, and whether its signature holds under `key`: the keychain's approval key, made on
+/// first use. A new key only voids the lists signed before it, which then allow nothing.
+pub fn read_allowlist(path: &Path, key: &SigningKey) -> Result<KeptAllowlist> {
     let signed = read_file(path)?.ok_or_else(|| missing(path))?;
-    let voided = Allowlist::open(&signed, &key(keychain)?)
-        .err()
-        .map(|e| e.entry());
+    let voided = Allowlist::open(&signed, key).err().map(|e| e.entry());
     Ok(KeptAllowlist {
         entries: signed.entries,
         voided,
@@ -75,40 +67,35 @@ pub fn read_allowlist(path: &Path, keychain: &dyn Keychain) -> Result<KeptAllowl
 }
 
 /// The list in `path`, for a run with nobody present: refused unless its signature holds.
-pub fn open_allowlist(path: &Path, keychain: &dyn Keychain) -> Result<Allowlist> {
+pub fn open_allowlist(path: &Path, key: &SigningKey) -> Result<Allowlist> {
     let signed = read_file(path)?.ok_or_else(|| missing(path))?;
-    Allowlist::open(&signed, &key(keychain)?).map_err(listed)
+    Allowlist::open(&signed, key).map_err(listed)
 }
 
 /// Adds `entry` to the list in `path`, making the file if there is none, and signs it again: refused for
 /// a list whose signature no longer holds, a tool that is not one of the app's own ([`tool_class`]), a
 /// class (c) tool, or a template or host that is not one.
-pub fn add_to_allowlist(
-    path: &Path,
-    keychain: &dyn Keychain,
-    entry: AllowEntry,
-) -> Result<AddedEntry> {
+pub fn add_to_allowlist(path: &Path, key: &SigningKey, entry: AllowEntry) -> Result<AddedEntry> {
     let class = tool_class(&entry.tool);
-    add_as(path, keychain, entry, class)
+    add_as(path, key, entry, class)
 }
 
 /// [`add_to_allowlist`] for a tool of `class`, none when its class is not known.
 pub(crate) fn add_as(
     path: &Path,
-    keychain: &dyn Keychain,
+    key: &SigningKey,
     entry: AllowEntry,
     class: Option<ApprovalClass>,
 ) -> Result<AddedEntry> {
-    let key = key(keychain)?;
     let mut list = match read_file(path)? {
-        Some(signed) => Allowlist::open(&signed, &key).map_err(listed)?,
+        Some(signed) => Allowlist::open(&signed, key).map_err(listed)?,
         None => Allowlist::new(),
     };
     let entry = entry.normalised();
     let class = class.ok_or_else(|| unknown_tool(&entry.tool))?;
     let new = list.add(entry.clone(), class).map_err(listed)?;
     if new {
-        write_file(path, &list.sign(&key))?;
+        write_file(path, &list.sign(key))?;
     }
     Ok(AddedEntry {
         entry,

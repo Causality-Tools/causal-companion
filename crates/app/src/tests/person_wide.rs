@@ -70,7 +70,7 @@ async fn each_map_of_a_shared_project_feeds_the_person_wide_graph_and_a_private_
     let t = TempDir::new("app-person-wide").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -299,7 +299,7 @@ fn two_who_know_her(app: &App) -> (ProjectEntry, ProjectEntry) {
 async fn app_with_system_one(t: &TempDir, answers: serde_json::Value) -> (App, StubServer) {
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -320,7 +320,7 @@ async fn an_unsure_match_is_listed_for_the_person_and_one_they_reject_is_not_ask
     let t = TempDir::new("app-person-wide-unsure").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -420,7 +420,7 @@ async fn with_no_system_one_model_nothing_is_joined_across_projects_and_it_says_
     let t = TempDir::new("app-person-wide-none").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )

@@ -508,6 +508,17 @@ pub struct PullOfferView {
     pub licence_limits: Option<String>,
 }
 
+/// What protects the data key on this computer, as Settings › Security says it (S106).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyProtectionView {
+    /// Whether a key the computer's secure hardware holds wraps the data key. Where it does not, the
+    /// words say what protects the key instead.
+    pub hardware: bool,
+    /// What protects the key, in plain words.
+    pub words: String,
+}
+
 /// The saved model replies, as Settings › Model hosts shows them (S153).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

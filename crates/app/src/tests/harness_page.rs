@@ -28,7 +28,7 @@ pub(super) async fn demo(t: &TempDir) -> (StubServer, App, ProjectEntry, Routes)
     script_probe(&stub);
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -207,7 +207,7 @@ fn the_harness_rows_are_gathered_run_by_run_from_the_work_graph() {
     let t = TempDir::new("app-harness-rows").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -439,7 +439,7 @@ fn a_project_drawn_on_never_hands_over_its_harness_page() {
     let t = TempDir::new("app-harness-drawn").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )

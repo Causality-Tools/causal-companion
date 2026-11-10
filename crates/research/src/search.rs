@@ -7,10 +7,9 @@ use crate::engines::{
     brave_request, parse_brave, parse_searxng, parse_wikidata, parse_wikipedia, searxng_request,
     wikidata_request, wikipedia_request,
 };
-use crate::{Endpoints, Engine, Engines, ResearchError, SearchResult};
+use crate::{Endpoints, Engine, Engines, KeyStore, ResearchError, SearchResult};
 use cc_catalogue::Catalogued;
 use cc_egress::{EgressError, Gateway, OutboundRequest};
-use cc_keychain::Keychain;
 use std::collections::BTreeSet;
 
 /// A search to run: the gateway it goes out through, the keychain Brave's key is read from by name (none
@@ -18,7 +17,7 @@ use std::collections::BTreeSet;
 /// recorded against in the outbound log.
 pub struct Search<'a> {
     pub gateway: &'a Gateway,
-    pub keychain: Option<&'a dyn Keychain>,
+    pub keychain: Option<&'a dyn KeyStore>,
     pub engines: &'a Engines,
     pub endpoints: &'a Endpoints,
     pub project: Option<&'a str>,

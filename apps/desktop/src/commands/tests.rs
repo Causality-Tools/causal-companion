@@ -1,4 +1,5 @@
-//! The window's commands over a temp data folder, `MockKeychain` and, for hosts, a stub Ollama. Each
+//! The window's commands over a temp data folder, keys of the test's own (a `MockKeychain` where the
+//! shell's unlock is what is tested) and, for hosts, a stub Ollama. Each
 //! asserts what the window is handed, failures by their words.
 
 use super::*;
@@ -34,7 +35,7 @@ fn core(name: &str) -> (TempDir, Core) {
     let t = TempDir::new(name).expect("temp");
     let root = t.path().join("data");
     let core = Core::start(move || {
-        App::open(root, &MockKeychain::new(), IfMissing::Create, HOLDER).map_err(open_failure)
+        App::open(root, &cc_app::Keys::generate(), IfMissing::Create, HOLDER).map_err(open_failure)
     });
     (t, core)
 }
@@ -201,7 +202,7 @@ async fn the_status_bar_is_told_when_in_app_models_are_off_for_the_session() {
     let models = root.join("models");
     // A stand-in worker that exits at once with a fault.
     let core = Core::start(move || {
-        App::open(root, &MockKeychain::new(), IfMissing::Create, HOLDER)
+        App::open(root, &cc_app::Keys::generate(), IfMissing::Create, HOLDER)
             .map(|app| {
                 app.with_model_worker(cc_sandbox::Launch {
                     program: "/usr/bin/false".into(),
@@ -240,7 +241,7 @@ async fn settings_is_told_when_the_sandbox_fails_its_check_and_why() {
     let root = t.path().join("data");
     // A stand-in trampoline that ignores its profile, so a child reads beside its folder.
     let core = Core::start(move || {
-        App::open(root, &MockKeychain::new(), IfMissing::Create, HOLDER)
+        App::open(root, &cc_app::Keys::generate(), IfMissing::Create, HOLDER)
             .map(|app| {
                 app.with_sandbox(cc_sandbox::Launch {
                     program: "/bin/sh".into(),
@@ -803,10 +804,14 @@ async fn a_models_thinking_effort_is_offered_and_set_from_the_window() {
 async fn when_the_data_cannot_be_opened_every_command_says_why() {
     let t = TempDir::new("cmd-locked").expect("temp");
     let root = t.path().join("data");
-    App::open(&root, &MockKeychain::new(), IfMissing::Create, HOLDER).expect("made with one key");
-    let core = Core::start(move || {
-        App::open(root, &MockKeychain::new(), IfMissing::Create, HOLDER).map_err(open_failure)
-    });
+    // The shell unlocks the keys (S106): made with one keychain's, then opened with a keychain that has
+    // none, which is refused there, never given new keys.
+    let guard = crate::keys::KeyGuard::default();
+    drop(crate::keys::open(&root, &MockKeychain::new(), None, &guard).expect("made with one key"));
+    let core = {
+        let guard = crate::keys::KeyGuard::default();
+        Core::start(move || crate::keys::open(root, &MockKeychain::new(), None, &guard))
+    };
     let e = list_projects(&core).await.unwrap_err();
     assert_eq!(e.problem, "keychain/missing");
     assert!(
@@ -820,12 +825,10 @@ async fn when_the_data_cannot_be_opened_every_command_says_why() {
 async fn a_project_open_in_the_harness_command_is_listed_saying_so() {
     let t = TempDir::new("cmd-locked-one").expect("temp");
     let root = t.path().join("data");
-    let kc = Arc::new(MockKeychain::new());
+    let keys = cc_app::Keys::generate();
     let core = {
-        let (root, kc) = (root.clone(), kc.clone());
-        Core::start(move || {
-            App::open(root, kc.as_ref(), IfMissing::Create, HOLDER).map_err(open_failure)
-        })
+        let (root, keys) = (root.clone(), keys.clone());
+        Core::start(move || App::open(root, &keys, IfMissing::Create, HOLDER).map_err(open_failure))
     };
     let demo = new_project(&core, "Demo".into(), demo_folder())
         .await
@@ -834,7 +837,7 @@ async fn a_project_open_in_the_harness_command_is_listed_saying_so() {
         .await
         .expect("made");
 
-    let harness = App::open(&root, kc.as_ref(), IfMissing::Refuse, "the harness command")
+    let harness = App::open(&root, &keys, IfMissing::Refuse, "the harness command")
         .expect("the harness command opens the same data");
     let held = harness.open_project(&demo.id).expect("and holds Demo");
 
@@ -1809,7 +1812,7 @@ fn core_pulling_from(name: &str, stub: &StubServer) -> (TempDir, Core) {
     let root = t.path().join("data");
     let registry = stub.url();
     let core = Core::start(move || {
-        App::open(root, &MockKeychain::new(), IfMissing::Create, HOLDER)
+        App::open(root, &cc_app::Keys::generate(), IfMissing::Create, HOLDER)
             .map(|app| app.with_pull_registry(registry))
             .map_err(open_failure)
     });
@@ -2218,13 +2221,14 @@ async fn the_search_engines_are_listed_and_set_and_braves_key_is_never_handed_ba
     const KEY: &str = "BSA-invented-key-0123456789";
     let t = TempDir::new("cmd-search-engines").expect("temp");
     let root = t.path().join("data");
+    // As the shell opens it: the keys unlocked from the keychain, and the same keychain behind the
+    // search's port for Brave's key.
     let kc = Arc::new(MockKeychain::new());
     let core = {
-        let kc = kc.clone();
+        let (kc, guard) = (kc.clone(), crate::keys::KeyGuard::default());
         Core::start(move || {
-            App::open(root, kc.as_ref(), IfMissing::Create, HOLDER)
-                .map(|a| a.with_search_keys(kc.clone()))
-                .map_err(open_failure)
+            crate::keys::open(root, kc.as_ref(), None, &guard)
+                .map(|a| a.with_search_keys(Arc::new(crate::keys::SearchKeys(kc.clone()))))
         })
     };
 
@@ -2300,7 +2304,7 @@ fn core_on_a_tailnet(name: &str) -> (TempDir, Core, cc_egress::testing::StandInT
     let lib = cc_egress::testing::StandInTailnet::new();
     let library = lib.clone();
     let core = Core::start(move || {
-        App::open(root, &MockKeychain::new(), IfMissing::Create, HOLDER)
+        App::open(root, &cc_app::Keys::generate(), IfMissing::Create, HOLDER)
             .and_then(|app| app.with_tailnet_library(Arc::new(library)))
             .map_err(open_failure)
     });
@@ -3866,4 +3870,72 @@ async fn a_change_the_agent_made_is_undone_from_the_window_or_says_why_not() {
         .await
         .expect_err("no such change");
     assert_eq!(none.problem, "changes/no-such-change");
+}
+
+/// S106: the shell unlocks the keys and hands them to the app in memory, and Settings is told what
+/// protects the data key: with no hardware key, the keychain alone, in words; with one, the hardware. A
+/// later launch reads the same keys, so the data opens again.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shell_unlocks_the_keys_and_settings_says_what_protects_the_data_key() {
+    use cc_keychain::{DATA_KEY, DATA_KEY_WRAPPED, MockHardwareKey};
+    let t = TempDir::new("cmd-key-protection").expect("temp");
+    let root = t.path().join("data");
+    let kc = Arc::new(MockKeychain::new());
+    let launch = |hardware: Option<Arc<MockHardwareKey>>| {
+        let (root, kc, guard) = (root.clone(), kc.clone(), crate::keys::KeyGuard::default());
+        let found = guard.clone();
+        let core = Core::start(move || {
+            let hardware = hardware
+                .as_deref()
+                .map(|h| h as &dyn cc_keychain::HardwareKey);
+            crate::keys::open(root, kc.as_ref(), hardware, &found)
+        });
+        (core, guard)
+    };
+
+    // No hardware key: the keychain alone protects the key, and Settings says so.
+    let (core, guard) = launch(None);
+    let said = crate::keys::key_protection(&core, &guard)
+        .await
+        .expect("said");
+    assert!(!said.hardware);
+    assert_eq!(
+        said.words,
+        "Your data is encrypted, and its key is kept in this computer's keychain, which opens when you log \
+         in. No secure hardware key wraps it, so the keychain alone protects it."
+    );
+    assert!(
+        kc.contains(DATA_KEY),
+        "the shell made the key in the keychain"
+    );
+    let made = new_project(&core, "Demo".into(), demo_folder())
+        .await
+        .expect("made");
+    drop(core);
+
+    // The next launch, on a computer with a hardware key: the same data opens, its key now wrapped.
+    let hardware = Arc::new(MockHardwareKey::new());
+    let (core, guard) = launch(Some(hardware.clone()));
+    let listed = list_projects(&core).await.expect("the same data opens");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, made.id);
+    let said = crate::keys::key_protection(&core, &guard)
+        .await
+        .expect("said");
+    assert!(said.hardware);
+    assert!(
+        said.words
+            .contains("wrapped by this computer's secure hardware")
+    );
+    assert!(kc.contains(DATA_KEY_WRAPPED) && !kc.contains(DATA_KEY));
+    drop(core);
+
+    // Without that hardware the data cannot be unlocked, and Settings says that instead.
+    let (core, guard) = launch(None);
+    let refused = crate::keys::key_protection(&core, &guard)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.problem, "keychain/hardware-missing");
+    assert_eq!(refused.next_step, "Use your recovery code.");
+    assert_eq!(guard.protection(), None);
 }

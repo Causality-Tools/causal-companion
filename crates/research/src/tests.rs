@@ -10,7 +10,6 @@ use cc_egress::testing::StubServer;
 use cc_egress::{
     Decision, EgressConfig, EgressError, Gateway, MemorySink, Mode, OutboundLog, Purpose,
 };
-use cc_keychain::{Keychain, MockKeychain};
 use cc_models::{Answer, Answers, DecisionModel, ModelsError, Question};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -108,7 +107,7 @@ async fn engined(mode: Mode) -> Engined {
 }
 
 impl Engined {
-    fn search<'a>(&'a self, keychain: Option<&'a dyn Keychain>) -> Search<'a> {
+    fn search<'a>(&'a self, keychain: Option<&'a dyn KeyStore>) -> Search<'a> {
         Search {
             gateway: &self.gateway,
             keychain,
@@ -128,8 +127,8 @@ impl Engined {
     }
 }
 
-fn keyed() -> MockKeychain {
-    let kc = MockKeychain::new();
+fn keyed() -> MemoryKeys {
+    let kc = MemoryKeys::new();
     set_brave_key(&kc, Some(KEY)).expect("kept");
     kc
 }
@@ -257,7 +256,7 @@ async fn every_engine_is_asked_its_own_way_and_each_query_is_logged_as_a_search(
 async fn a_missing_key_skips_brave_and_says_so() {
     let e = engined(Mode::WebOn).await;
     let found = e
-        .search(Some(&MockKeychain::new()))
+        .search(Some(&MemoryKeys::new()))
         .run("harbour lighting")
         .await
         .expect("searched");
@@ -274,7 +273,7 @@ async fn a_missing_key_skips_brave_and_says_so() {
     assert_eq!(found.results.len(), 4);
     assert!(found.results.iter().all(|r| r.engine != Engine::Brave));
 
-    let locked = MockKeychain::refusing("the keychain is locked");
+    let locked = MemoryKeys::refusing("the keychain is locked");
     let found = e
         .search(Some(&locked))
         .run("harbour lighting")
@@ -297,7 +296,7 @@ async fn a_missing_key_skips_brave_and_says_so() {
     );
     assert_eq!(e.asked(), [0, 3, 3, 3], "Brave was never asked");
     assert_eq!(
-        e.search(Some(&MockKeychain::new())).engines_ready().0,
+        e.search(Some(&MemoryKeys::new())).engines_ready().0,
         vec![Engine::Searxng, Engine::Wikipedia, Engine::Wikidata]
     );
     assert_eq!(
@@ -405,7 +404,7 @@ async fn an_engine_that_fails_is_said_and_the_others_kept() {
         brave: true,
         ..off.clone()
     };
-    let unkeyed = MockKeychain::new();
+    let unkeyed = MemoryKeys::new();
     let mut waiting = e.search(Some(&unkeyed));
     waiting.engines = &only_brave;
     let err = waiting
@@ -424,7 +423,7 @@ async fn an_engine_that_fails_is_said_and_the_others_kept() {
 /// refused before the keychain is asked, in words that never hold it; removing it is no error twice.
 #[test]
 fn braves_key_is_kept_in_the_keychain_and_never_printed() {
-    let kc = MockKeychain::new();
+    let kc = MemoryKeys::new();
     assert_eq!(has_brave_key(&kc), Ok(false));
     set_brave_key(&kc, Some(&format!("  {KEY}\n"))).expect("kept, trimmed");
     assert!(kc.contains(BRAVE_KEY));
@@ -472,7 +471,7 @@ fn braves_key_is_kept_in_the_keychain_and_never_printed() {
     set_brave_key(&kc, None).expect("removing none is no error");
     assert_eq!(has_brave_key(&kc), Ok(false));
 
-    let locked = MockKeychain::refusing("the keychain is locked");
+    let locked = MemoryKeys::refusing("the keychain is locked");
     let err = set_brave_key(&locked, Some(KEY)).expect_err("refused");
     assert_eq!(
         err.entry().words(),

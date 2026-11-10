@@ -145,7 +145,7 @@ fn the_windows_map_reads_each_file_in_a_worker_in_the_sandbox() {
     let core: &'static core::Core = Box::leak(Box::new(core::Core::start(move || {
         cc_app::App::open(
             data,
-            &cc_keychain::MockKeychain::new(),
+            &cc_app::Keys::generate(),
             cc_app::IfMissing::Create,
             core::HOLDER,
         )

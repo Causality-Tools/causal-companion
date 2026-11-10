@@ -46,7 +46,7 @@ const TOOL: &str = "resolve";
 fn app_and_project(t: &TempDir) -> (App, cc_store::ProjectEntry) {
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )

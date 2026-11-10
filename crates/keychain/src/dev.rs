@@ -3,7 +3,7 @@
 //! folder can read the data, so every run says so, and with no folder named it refuses, so it can never put
 //! keys beside the app's own data. Both composition roots use this one copy.
 
-use crate::{Keychain, KeychainError, Result};
+use crate::{Keychain, KeychainError, Protection, Result};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
@@ -88,6 +88,10 @@ impl Keychain for DevKeychain {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(refused(e)),
         }
+    }
+
+    fn guards(&self) -> Protection {
+        Protection::PlainFiles
     }
 }
 

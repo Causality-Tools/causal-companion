@@ -591,7 +591,6 @@ dependencies = [
  "cc-graph",
  "cc-host",
  "cc-ingest",
- "cc-keychain",
  "cc-learning",
  "cc-local-models",
  "cc-models",
@@ -866,7 +865,6 @@ version = "0.1.0"
 dependencies = [
  "cc-catalogue",
  "cc-egress",
- "cc-keychain",
  "cc-models",
  "futures-util",
  "serde",

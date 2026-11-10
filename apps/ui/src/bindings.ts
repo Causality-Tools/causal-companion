@@ -219,6 +219,8 @@ export const commands = {
 	inAppModelsNotice: () => typedError<string | null, Failure>(__TAURI_INVOKE("in_app_models_notice")),
 	/**  Why add-ons and project commands are off, when the sandbox failed its self-check, or none (S063). */
 	sandboxOff: () => typedError<string | null, Failure>(__TAURI_INVOKE("sandbox_off")),
+	/**  What protects the data key on this computer, for Settings › Security (S106). */
+	keyProtection: () => typedError<KeyProtectionView, Failure>(__TAURI_INVOKE("key_protection")),
 	/**
 	 *  Embeds the project's passages that wait for the meaning model, streaming progress over `on_frame`;
 	 *  returns the job's id at once, for `cancel_job` (S019).
@@ -1324,6 +1326,17 @@ words?: string } |
  *  unsaved; the other's are kept as a copy beside it.
  */
 export type KeepView = "mine" | "theirs";
+
+/**  What protects the data key on this computer, as Settings › Security says it (S106). */
+export type KeyProtectionView = {
+	/**
+	 *  Whether a key the computer's secure hardware holds wraps the data key. Where it does not, the
+	 *  words say what protects the key instead.
+	 */
+	hardware: boolean,
+	/**  What protects the key, in plain words. */
+	words: string,
+};
 
 /**  The window's panes as the person left them: each open or not, and its width in pixels (S164). */
 export type LayoutView = {

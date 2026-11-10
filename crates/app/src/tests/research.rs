@@ -127,7 +127,7 @@ async fn researched_as(t: &TempDir, setup: Setup) -> Ran {
     let (lights, members, gone) = (address("/lights"), address("/members"), address("/gone"));
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )

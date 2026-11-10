@@ -145,7 +145,7 @@ fn input() -> RunInput {
 fn app_with_folder(t: &TempDir) -> (App, ProjectEntry, PathBuf) {
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )
@@ -785,7 +785,7 @@ fn the_work_graph_never_leaves_its_own_project() {
     let t = TempDir::new("app-work-sealed").expect("temp");
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )

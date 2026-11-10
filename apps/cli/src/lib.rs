@@ -12,14 +12,14 @@ use cc_app::{
 use cc_catalogue::{Catalogued, Entry};
 use cc_core::{Frame, Outcome};
 use cc_ingest::{FileNote, MapReport};
-use cc_keychain::{Keychain, KeychainError};
+use cc_keychain::{DataDirState, Keychain, KeychainError};
 use cc_models::{Abilities, Effort, ModelsError, Role};
 use cc_store::{ProjectEntry, StoreError};
 use clap::{CommandFactory, Parser, Subcommand};
 use serde::Serialize;
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[cfg(feature = "dev-keychain")]
 pub mod dev_keychain;
@@ -948,6 +948,9 @@ fn parse_effort(key: &str) -> Result<Effort, String> {
 /// What a run takes from outside: the keychain, and where the data lives when no folder is named.
 pub struct Env<'a> {
     pub keychain: &'a dyn Keychain,
+    /// The computer's hardware key, where it has one: it wraps the data key in the keychain (S106). None
+    /// in a test, and in a person's run until a system one is built.
+    pub hardware: Option<&'a dyn cc_keychain::HardwareKey>,
     pub default_data_dir: Option<PathBuf>,
     /// Reads a secret the person pastes or pipes in (a host's API key): one line of standard input.
     pub read_secret: &'a dyn Fn() -> std::io::Result<String>,
@@ -4176,10 +4179,11 @@ fn model_words(
 /// Runs the command as a person's own run of `harness` does, which is all the program's `main` does once
 /// it is not a worker: over the app's own data folder unless `--data-dir` names another, a secret asked
 /// for on standard input, and each mapped file read in the parser worker, this program started again in
-/// the sandbox (S042). `keychain` is the system's there.
+/// the sandbox (S042). `keychain` is the system's there, and `hardware` its hardware key, if it has one.
 pub fn run_for_person<I, T>(
     args: I,
     keychain: &dyn cc_keychain::Keychain,
+    hardware: Option<&dyn cc_keychain::HardwareKey>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8
@@ -4202,6 +4206,7 @@ where
     };
     let env = Env {
         keychain,
+        hardware,
         default_data_dir: default_data_dir(),
         read_secret: &read_secret,
         parse_in_worker: true,
@@ -4301,7 +4306,7 @@ fn perform(
 ) -> Result<u8, HarnessError> {
     // An allowlist needs only the keychain's key, not the data folder (S069).
     if let Action::Allowlist { action } = action {
-        return allowlist(action, env.keychain, say);
+        return allowlist(action, env, say);
     }
     let root = args
         .data_dir
@@ -4319,7 +4324,7 @@ fn perform(
     if !creates && !cc_app::has_data(&root) {
         return Err(HarnessError::NoData(root));
     }
-    let app = App::open(&root, env.keychain, IfMissing::Create, HOLDER)?;
+    let app = App::open(&root, &unlock(&root, env)?, IfMissing::Create, HOLDER)?;
     let app = if env.parse_in_worker {
         app.parsing_in_worker()
     } else {
@@ -5278,7 +5283,7 @@ fn perform(
             // On an allowlist the run has nobody present: refused before asking unless its signature holds.
             let app = match allowlist {
                 Some(file) => {
-                    let list = cc_app::open_allowlist(file, env.keychain)?;
+                    let list = cc_app::open_allowlist(file, &approval_key(env)?)?;
                     say(Line::Allowlist {
                         file: file.display().to_string(),
                         entries: list.entries().len(),
@@ -5420,7 +5425,7 @@ fn perform(
             say_why(&why, say);
         }
         // Answered before the data folder is opened, above; the same here.
-        Action::Allowlist { action } => return allowlist(action, env.keychain, say),
+        Action::Allowlist { action } => return allowlist(action, env, say),
         Action::Chat { project } => {
             let p = find(&app, project)?;
             for t in &app.chat(&p)?.chat.turns {
@@ -5596,12 +5601,36 @@ fn closed(words: &str) -> String {
     }
 }
 
+/// The data folder's keys, unlocked here, in the composition root, and handed to the app in memory: the
+/// app and the crates under it never touch the keychain or a hardware key (S106). On a first run the keys
+/// are made; with data there a missing key is refused, never made, since a new key could never open the
+/// existing files.
+fn unlock(root: &Path, env: &Env<'_>) -> Result<cc_app::Keys, HarnessError> {
+    let state = match cc_app::data_folder(root, IfMissing::Create)? {
+        cc_app::DataFolder::Empty => DataDirState::Empty,
+        cc_app::DataFolder::HasData => DataDirState::HasData,
+    };
+    let unlocked = cc_keychain::unlock(env.keychain, env.hardware, state)?;
+    Ok(cc_app::Keys::new(
+        *unlocked.data_key.as_bytes(),
+        *unlocked.person_salt.as_bytes(),
+    ))
+}
+
+/// The key allowlists are signed under: the keychain's approval key, made on first use, read here and
+/// handed to the app in memory. A new key only voids the lists signed before it, which then allow nothing.
+fn approval_key(env: &Env<'_>) -> Result<cc_app::ApprovalKey, HarnessError> {
+    let key = cc_keychain::approval_key(env.keychain)?;
+    Ok(cc_app::ApprovalKey::new(*key.as_bytes()))
+}
+
 /// `harness allowlist`: adds an entry and signs the list again, or shows the list and whether it holds.
 fn allowlist(
     action: &AllowlistAction,
-    keychain: &dyn Keychain,
+    env: &Env<'_>,
     say: &mut dyn FnMut(Line),
 ) -> Result<u8, HarnessError> {
+    let key = approval_key(env)?;
     let compact = |v: &serde_json::Value| v.to_string();
     match action {
         AllowlistAction::Add {
@@ -5613,7 +5642,7 @@ fn allowlist(
             // The entry is kept trimmed, its host lower-cased, as a call's host is read.
             let added = cc_app::add_to_allowlist(
                 file,
-                keychain,
+                &key,
                 cc_app::AllowEntry {
                     tool: tool.clone(),
                     host: host.clone(),
@@ -5636,7 +5665,7 @@ fn allowlist(
             Ok(EXIT_OK)
         }
         AllowlistAction::Show { file } => {
-            let kept = cc_app::read_allowlist(file, keychain)?;
+            let kept = cc_app::read_allowlist(file, &key)?;
             for e in &kept.entries {
                 say(Line::AllowlistEntry {
                     tool: e.tool.clone(),

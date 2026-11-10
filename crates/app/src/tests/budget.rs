@@ -26,7 +26,7 @@ async fn app_with_a_host(t: &TempDir, stub: &StubServer) -> App {
     script_probe(stub);
     let app = App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )

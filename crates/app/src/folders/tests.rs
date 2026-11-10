@@ -3,9 +3,9 @@
 //! failures, each in the core's words.
 
 use super::*;
+use crate::Keys;
 use crate::{App, IfMissing, MIGRATIONS};
 use cc_catalogue::Catalogued;
-use cc_keychain::MockKeychain;
 use cc_store::testing::TempDir;
 
 const HOLDER: &str = "the test";
@@ -13,7 +13,7 @@ const HOLDER: &str = "the test";
 fn app(t: &TempDir) -> App {
     App::open(
         t.path().join("data"),
-        &MockKeychain::new(),
+        &Keys::generate(),
         IfMissing::Create,
         HOLDER,
     )

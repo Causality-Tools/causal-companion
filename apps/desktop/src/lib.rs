@@ -6,6 +6,7 @@ pub mod checks;
 pub mod commands;
 pub mod core;
 pub mod jobs;
+pub mod keys;
 pub mod pickers;
 #[cfg(test)]
 mod testing;
@@ -851,6 +852,16 @@ async fn sandbox_off(core: tauri::State<'_, core::Core>) -> Result<Option<String
     commands::sandbox_off(&core).await
 }
 
+/// What protects the data key on this computer, for Settings › Security (S106).
+#[tauri::command]
+#[specta::specta]
+async fn key_protection(
+    core: tauri::State<'_, core::Core>,
+    guard: tauri::State<'_, keys::KeyGuard>,
+) -> Result<cc_ipc::KeyProtectionView, Failure> {
+    keys::key_protection(&core, &guard).await
+}
+
 /// What the project's search by meaning cannot reach yet, in words, or none (S019).
 #[tauri::command]
 #[specta::specta]
@@ -1611,9 +1622,13 @@ async fn last_answer(
 }
 
 /// Opens the data folder for the window: the app's own with the system keychain, or, in a `dev-keychain`
-/// build, the folder named by `CC_DATA_DIR` with keys in plain files there (refused without it). A class
-/// (c) call is confirmed in `shell`'s native dialog (S067).
-fn open_data(app: &tauri::AppHandle, shell: SharedPickers) -> (core::Core, DataRoot) {
+/// build, the folder named by `CC_DATA_DIR` with keys in plain files there (refused without it). The keys
+/// are unlocked here, in the shell, and handed to the app in memory; what protects the data key is kept
+/// for Settings (S106). A class (c) call is confirmed in `shell`'s native dialog (S067).
+fn open_data(
+    app: &tauri::AppHandle,
+    shell: SharedPickers,
+) -> (core::Core, DataRoot, keys::KeyGuard) {
     #[cfg(feature = "dev-keychain")]
     let (root, keychain): (Option<std::path::PathBuf>, Box<dyn cc_keychain::Keychain>) = {
         let root = std::env::var_os("CC_DATA_DIR").map(std::path::PathBuf::from);
@@ -1627,27 +1642,31 @@ fn open_data(app: &tauri::AppHandle, shell: SharedPickers) -> (core::Core, DataR
         cc_keychain::system_keychain(),
     );
     let _ = app;
+    // The computer's hardware key wraps the data key where there is one; a development build's plain
+    // files are never wrapped.
+    let hardware = if cfg!(feature = "dev-keychain") {
+        None
+    } else {
+        cc_keychain::system_hardware_key()
+    };
     // The keychain is kept, so a search engine's API key is read from it when a search runs (S079).
     let keychain: Arc<dyn cc_keychain::Keychain> = Arc::from(keychain);
     let named = DataRoot(root.clone());
+    let guard = keys::KeyGuard::default();
+    let found = guard.clone();
     let core = core::Core::start(move || {
         let root = root.ok_or_else(|| {
             Failure::from(
                 checks::DataFolderError::NoFolder("no data folder was named".into()).entry(),
             )
         })?;
-        cc_app::App::open(
-            root,
-            keychain.as_ref(),
-            cc_app::IfMissing::Create,
-            core::HOLDER,
-        )
         // The window's app (`for_the_window`), with the keychain a search engine's API key is read from
-        // when a search runs (S079).
-        .map(|a| for_the_window(a, shell).with_search_keys(keychain.clone()))
-        .map_err(commands::open_failure)
+        // when a search runs (S079), behind the search's own port.
+        keys::open(root, keychain.as_ref(), hardware.as_deref(), &found).map(|a| {
+            for_the_window(a, shell).with_search_keys(Arc::new(keys::SearchKeys(keychain.clone())))
+        })
     });
-    (core, named)
+    (core, named, guard)
 }
 
 /// The app as the window runs it: a class (c) call is confirmed in the shell's own dialog, never by the
@@ -1780,6 +1799,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             meaning_behind,
             in_app_models_notice,
             sandbox_off,
+            key_protection,
             embed_project,
             add_host,
             remeasure_host,
@@ -1833,6 +1853,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
         .typ::<cc_ipc::Failure>()
         .typ::<cc_ipc::EditorSettingsView>()
         .typ::<cc_ipc::CacheSettingsView>()
+        .typ::<cc_ipc::KeyProtectionView>()
         .typ::<cc_ipc::SourceView>()
         .typ::<cc_ipc::FolderView>()
         .typ::<cc_ipc::ProjectCacheView>()
@@ -1936,9 +1957,10 @@ pub fn run() {
             ipc.mount_events(app);
             let shell: SharedPickers = Arc::new(TauriPickers(app.handle().clone()));
             app.manage::<SharedPickers>(shell.clone());
-            let (core, root) = open_data(app.handle(), shell);
+            let (core, root, guard) = open_data(app.handle(), shell);
             app.manage(core);
             app.manage(root);
+            app.manage(guard);
             // The person's editor settings, read before the window's first page loads.
             if let Some(core) = app.try_state::<core::Core>()
                 && let Ok(s) = tauri::async_runtime::block_on(commands::editor_settings(&core))
@@ -2054,7 +2076,7 @@ mod tests {
         let core = core::Core::start(move || {
             cc_app::App::open(
                 root,
-                &cc_keychain::MockKeychain::new(),
+                &cc_app::Keys::generate(),
                 cc_app::IfMissing::Create,
                 core::HOLDER,
             )

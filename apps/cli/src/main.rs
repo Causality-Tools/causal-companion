@@ -29,9 +29,17 @@ fn main() -> ExitCode {
     };
     #[cfg(not(feature = "dev-keychain"))]
     let keychain = cc_keychain::system_keychain();
+    // The computer's hardware key wraps the data key where there is one (S106); a development build's
+    // plain files are never wrapped.
+    let hardware = if cfg!(feature = "dev-keychain") {
+        None
+    } else {
+        cc_keychain::system_hardware_key()
+    };
     let code = cc_cli::run_for_person(
         args,
         keychain.as_ref(),
+        hardware.as_deref(),
         &mut std::io::stdout().lock(),
         &mut std::io::stderr().lock(),
     );
