@@ -3636,7 +3636,7 @@ fn system_one_lists_the_gates_passages_to_label_and_says_it_is_learning_from_the
     let r = harness(&["system-one", "status", "Demo"], &kc, Some(&t));
     assert_eq!(
         r.out,
-        "The System One gate (pplx-decider-flash:4b) has answered 16 passages and set none aside, as it is learning from your decisions: of the passages you labelled, you kept 0 and set aside 0; it sets nothing aside until you have kept 40.\n"
+        "The System One gate (pplx-decider-flash:4b) has answered 16 passages; the next map sets none aside, as it is learning from your decisions: of the passages you labelled, you kept 0 and set aside 0; it sets nothing aside until you have kept 40.\n"
     );
     let r = harness(
         &["system-one", "review", "Demo", "--limit", "3", "--json"],
@@ -3659,7 +3659,7 @@ fn system_one_lists_the_gates_passages_to_label_and_says_it_is_learning_from_the
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
     assert!(
         r.out.starts_with(&format!(
-            "Labelled {key} kept.\nThe System One gate (pplx-decider-flash:4b) has answered 16 passages and set none aside, as it is learning from your decisions: of the passages you labelled, you kept 1 and set aside 0;"
+            "Labelled {key} kept.\nThe System One gate (pplx-decider-flash:4b) has answered 16 passages; the next map sets none aside, as it is learning from your decisions: of the passages you labelled, you kept 1 and set aside 0;"
         )),
         "{}",
         r.out

@@ -200,7 +200,7 @@ async fn labels_draw_the_line_and_no_passage_kept_is_set_aside() {
         .words();
     assert!(
         words.starts_with(&format!(
-            "The System One gate read 60 passages; it is calibrated on your decisions: its line is 0.150, 0.050 below the lowest of the 40 passages you kept; it scores a kept one above a set-aside one 100% of the time; 10 of the 10 you set aside are below it. Below its line are 15 passages (25%): it sets aside {}, listed for your review, and sends {} the slow way as the 1 in 20 sample. Extraction reads only the passages that pass; a document read in full before stays as it was read.",
+            "The System One gate read 60 passages; it is calibrated on your decisions: its line is 0.150, 0.050 below the lowest of the 40 passages you kept; it scores a kept one above a set-aside one 100% of the time; 10 of the 10 you set aside are below it. Below its line are 15 passages (25%): it sets aside {}, listed for your review, and sends {} the slow way as the 1 in 20 sample. Extraction reads only the passages that pass; a document already read in full stays as read until it has to be read again.",
             s.set_aside().count(),
             s.sampled()
         )),
@@ -369,6 +369,16 @@ async fn what_is_set_aside_for_extraction_is_kept_only_under_a_calibrated_line()
     // Labels alone set nothing aside: the gate does, when it next runs.
     label_notes(&store, &shadow.state);
     assert!(set_aside(&store, None).unwrap().is_empty());
+    // Between maps the gate says what the next map sets aside, never that it is set aside already.
+    let ahead = gate_state(&store, "m").unwrap();
+    let said = ahead.words_before_a_map();
+    assert!(
+        said.contains(&format!(
+            "Below its line are 15 passages (25%): the next map sets aside {}, listed for your review",
+            ahead.set_aside().count()
+        )) && !said.contains("it sets aside"),
+        "{said}"
+    );
     let acting = gate_chunks(&store, "m", &judge, &|| false).await.unwrap();
     assert_eq!(acting.asked, 0, "no passage is asked again");
     let kept = set_aside(&store, None).unwrap();
@@ -406,6 +416,14 @@ async fn what_is_set_aside_for_extraction_is_kept_only_under_a_calibrated_line()
     let lowest = &acting.state.passages[0];
     assert_eq!(lowest.yes, 0);
     assert!(label_passage(&store, &lowest.item, Label::Kept).unwrap());
+    // Until that map, what the last one set aside is still left unread, and the gate says only what
+    // the next map does.
+    assert!(!set_aside(&store, None).unwrap().is_empty());
+    let said = gate_state(&store, "m").unwrap().words_before_a_map();
+    assert!(
+        said.starts_with("; the next map sets none aside, as it is learning from your decisions"),
+        "{said}"
+    );
     let learning = gate_chunks(&store, "m", &judge, &|| false).await.unwrap();
     assert!(learning.state.calibration.line.is_err());
     assert!(set_aside(&store, None).unwrap().is_empty());

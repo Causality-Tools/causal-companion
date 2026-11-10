@@ -304,6 +304,62 @@ async fn every_chunk_is_read_while_the_gate_learns_when_its_answer_fails_and_whe
             .expect("node")
             .is_some()
     );
+
+    // System One is back, and the gate sets the listing aside again: the agenda, read in full since,
+    // stays as read, so the gate saves nothing on it until it has to be read again.
+    gate(&store).await;
+    assert_eq!(set_aside(&store, Some(&agenda)).expect("aside").len(), 1);
+    assert_eq!(
+        parts_owed(&store, &agenda, &o, Passes::One).expect("owed"),
+        Owed::Nothing
+    );
+    let kept = extract_document(&store, &agenda, &o, reader(&seen3), |_| {})
+        .await
+        .expect("kept");
+    assert_eq!((kept.parts_done, kept.set_aside), (0, 0));
+}
+
+/// A document read whole before the line was drawn stays as read only while every part of that
+/// reading is recorded done as the project is read now. Read in the other number of passes it has to
+/// be read again, so it is read without the chunk set aside, and stays so when switched back.
+#[tokio::test]
+async fn a_document_read_whole_before_is_read_without_what_is_set_aside_once_it_is_read_again() {
+    let (_f, _t, store) = mapped(&[("minutes.md", minutes())]);
+    let o = Ontology::base();
+    let id = doc_id(&store, "minutes.md");
+    gate(&store).await;
+    let seen = RefCell::new(Vec::new());
+    extract_document(&store, &id, &o, reader(&seen), |_| {})
+        .await
+        .expect("whole");
+    assert!(seen.borrow()[0].contains(LISTED));
+    calibrated(&store).await;
+    assert_eq!(
+        parts_owed(&store, &id, &o, Passes::One).expect("owed"),
+        Owed::Nothing
+    );
+
+    set_passes(&store, Passes::Two).expect("passes");
+    assert_eq!(
+        parts_owed(&store, &id, &o, Passes::Two).expect("owed"),
+        Owed::Untried
+    );
+    let before = seen.borrow().len();
+    let two = extract_document(&store, &id, &o, reader(&seen), |_| {})
+        .await
+        .expect("two passes");
+    assert_eq!((two.passages, two.set_aside), (3, 1));
+    assert!(two.reading_changed, "the whole reading is forgotten");
+    assert!(seen.borrow().len() > before);
+    assert!(seen.borrow()[before..].iter().all(|p| !p.contains(LISTED)));
+
+    set_passes(&store, Passes::One).expect("passes");
+    let before = seen.borrow().len();
+    let back = extract_document(&store, &id, &o, reader(&seen), |_| {})
+        .await
+        .expect("one pass");
+    assert_eq!((back.parts_done, back.passages, back.set_aside), (2, 3, 1));
+    assert!(seen.borrow()[before..].iter().all(|p| !p.contains(LISTED)));
 }
 
 /// A document read whole before the line was drawn stays as it was read: nothing is asked again to

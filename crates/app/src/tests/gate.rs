@@ -150,7 +150,7 @@ async fn a_map_reads_only_the_passages_that_pass_and_counts_those_set_aside_on_t
     assert_eq!(ran.gate.line(), Some((S1, 850)));
     let words = ran.gate.words();
     assert!(
-        words.contains("Below its line are 2 passages (4%): it sets aside 2, listed for your review, and sends 0 the slow way as the 1 in 20 sample. Extraction reads only the passages that pass; a document read in full before stays as it was read."),
+        words.contains("Below its line are 2 passages (4%): it sets aside 2, listed for your review, and sends 0 the slow way as the 1 in 20 sample. Extraction reads only the passages that pass; a document already read in full stays as read until it has to be read again."),
         "{words}"
     );
     // The listing went to no call that reads a part, and the estimate, made once the gate had run,

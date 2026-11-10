@@ -425,9 +425,12 @@ struct Reading {
 
 /// How a document is read: whole, unless the gate set some of its chunks aside. Then only the chunks
 /// that pass are read, each run of them between two set aside grouped into parts as a whole document's
-/// chunks are, so a part never holds a chunk set aside and never bridges one. A document every part of
-/// which was read whole before stays as it was read (an `assumption`): reading it again would spend
-/// calls to save none. A chunk whose text is not the one the gate answered on passes.
+/// chunks are, so a part never holds a chunk set aside and never bridges one. A document whose every
+/// whole part is recorded done under `version` (the ontology, the prompt and the passes it is read in
+/// now) stays as it was read (an `assumption`): reading it again would spend calls to save none. Once
+/// any of those parts is owed (its text, the ontology, the prompt or the passes changed, or a part
+/// failed or was never read) it is read without the chunks set aside. A chunk whose text is not the
+/// one the gate answered on passes.
 fn reading(
     store: &ProjectStore,
     doc_id: &str,

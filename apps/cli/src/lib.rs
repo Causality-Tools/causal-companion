@@ -440,13 +440,14 @@ fn parse_template(text: &str) -> Result<serde_json::Value, String> {
 #[derive(Debug, Subcommand)]
 enum SystemOneAction {
     /// Whether the gate is learning from your decisions or calibrated on them: its line, how well it
-    /// tells what you kept from what you set aside, and the share it would set aside.
+    /// tells what you kept from what you set aside, and the share the next map sets aside, which
+    /// extraction then leaves unread.
     Status {
         /// The project's name or id.
         project: String,
     },
-    /// The passages to label next, each with its key: what the gate would set aside first, then those
-    /// it scored lowest, whose labels draw its line.
+    /// The passages to label next, each with its key: what the next map's gate sets aside first, then
+    /// those it scored lowest, whose labels draw its line.
     Review {
         /// The project's name or id.
         project: String,
@@ -2969,7 +2970,7 @@ impl Line {
                 yes / 1000,
                 yes % 1000,
                 if *would_set_aside {
-                    ", would set aside"
+                    ", set aside at the next map"
                 } else {
                     ""
                 }
@@ -8201,7 +8202,7 @@ fn say_gate(p: &ProjectEntry, gate: Option<cc_extract::GateState>, say: &mut dyn
             "The System One gate ({}) has answered {} passages{}",
             g.model,
             g.passages.len(),
-            g.words()
+            g.words_before_a_map()
         ),
     });
 }

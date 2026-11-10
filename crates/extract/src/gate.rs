@@ -103,13 +103,25 @@ impl GateState {
         todo
     }
 
-    /// Its state in the person's words, after "The System One gate read N passages".
+    /// Its state in the person's words, after "The System One gate read N passages", as a map says
+    /// it once its gate has run: what it names as set aside is what was just kept for extraction.
     pub fn words(&self) -> String {
+        self.said(" and set none aside", "it sets aside")
+    }
+
+    /// Its state in the person's words between maps, after "... has answered N passages". The labels
+    /// as they stand draw the line here, while extraction leaves unread what the gate kept when it
+    /// last ran: so this says what the next map sets aside, never that it is set aside already.
+    pub fn words_before_a_map(&self) -> String {
+        self.said("; the next map sets none aside", "the next map sets aside")
+    }
+
+    fn said(&self, none: &str, sets_aside: &str) -> String {
         let calibrated = self.calibration.words("passages");
         match self.saving {
-            None => format!(" and set none aside, as it is {calibrated}."),
+            None => format!("{none}, as it is {calibrated}."),
             Some(s) => format!(
-                "; it is {calibrated}. Below its line are {} passages ({}%): it sets aside {}, listed for your review, and sends {} the slow way as the 1 in 20 sample. Extraction reads only the passages that pass; a document read in full before stays as it was read.",
+                "; it is {calibrated}. Below its line are {} passages ({}%): {sets_aside} {}, listed for your review, and sends {} the slow way as the 1 in 20 sample. Extraction reads only the passages that pass; a document already read in full stays as read until it has to be read again.",
                 s.below,
                 s.percent(),
                 self.set_aside().count(),
@@ -286,8 +298,9 @@ fn keep_set_aside(store: &ProjectStore, state: &GateState) -> Result<(), cc_stor
     })
 }
 
-/// The gate did not run (no System One model): nothing is set aside any more, so every passage is
-/// read.
+/// The gate did not run (no System One model on a host that answers): nothing is set aside any more,
+/// so every passage is read. A document read without its passages set aside is then read again in
+/// full, and stays read in full when the gate next acts ([`crate::estimate`] counts it).
 pub fn gate_not_run(store: &ProjectStore) -> Result<(), cc_store::StoreError> {
     store.migrate(MIGRATIONS)?;
     store.db().exec("DELETE FROM gate_set_aside", &[])?;
