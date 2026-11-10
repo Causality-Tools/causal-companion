@@ -4350,7 +4350,7 @@ fn task_file(
     let bytes = std::fs::read(&path).map_err(|e| unusable(e.to_string()))?;
     let fits = match task {
         eval::Task::Answer => Ok(()),
-        eval::Task::DraftSection { .. } => cc_office::find_slots(&bytes).map(|_| ()),
+        eval::Task::DraftSection { .. } => empty_slot_to_fill(&bytes),
         eval::Task::ReviseClause { paragraph, .. } => cc_office::replace_paragraph_tracked(
             &bytes,
             &cc_office::ParagraphTarget::Index(paragraph - 1),
@@ -4358,7 +4358,8 @@ fn task_file(
             &cc_office::Revision::agent("2000-01-01T00:00:00Z"),
             None,
         )
-        .map(|_| ()),
+        .map(|_| ())
+        .map_err(|e| e.to_string()),
         eval::Task::Deck { .. } => cc_office::write_pptx(
             &cc_office::DeckDraft {
                 title: "-".into(),
@@ -4368,10 +4369,36 @@ fn task_file(
             },
             Some(&bytes),
         )
-        .map(|_| ()),
+        .map(|_| ())
+        .map_err(|e| e.to_string()),
     };
-    fits.map_err(|e| unusable(e.to_string()))?;
+    fits.map_err(unusable)?;
     Ok(Some((path, bytes)))
+}
+
+/// Whether a response document has an empty slot a draft-section run could fill (S095), read as a run reads
+/// it: by the rules, or with System One's calls beside them, at most every paragraph it is asked of called
+/// a question. A file with none by either reading is refused, as its every run would fill nothing.
+fn empty_slot_to_fill(bytes: &[u8]) -> Result<(), String> {
+    let to_fill = |s: &cc_office::Slots| s.slots.iter().any(|s| s.existing.trim().is_empty());
+    let by_rules = cc_office::find_slots(bytes).map_err(|e| e.to_string())?;
+    if to_fill(&by_rules) {
+        return Ok(());
+    }
+    let every: std::collections::BTreeMap<u32, bool> = cc_office::read_blocks_of(bytes)
+        .map_err(|e| e.to_string())?
+        .iter()
+        .filter(|b| slots::askable(&b.label()))
+        .map(|b| (b.index, true))
+        .collect();
+    let widest = cc_office::find_slots_with(bytes, &every).map_err(|e| e.to_string())?;
+    if to_fill(&widest) {
+        Ok(())
+    } else if by_rules.slots.is_empty() && widest.slots.is_empty() {
+        Err("it has no slot to fill".into())
+    } else {
+        Err("every slot it has is answered already, so there is no empty slot to fill".into())
+    }
 }
 
 /// Reads a key and places its rows in its project, the one named or else the key's own; with the rows
@@ -4852,7 +4879,8 @@ fn eval_task(
         // `harness fill` fills it; every other task asks the key's question (S095).
         let (asked, fill) = match (&key.task, &task.document) {
             (eval::Task::DraftSection { .. }, Some((path, bytes))) => {
-                let run = fill_document(
+                // Only reading the file's slots fails here, and that before anything is asked.
+                let mut f = fill_document(
                     app,
                     p,
                     &rt,
@@ -4868,12 +4896,23 @@ fn eval_task(
                     path: path.clone(),
                     why: e.to_string(),
                 })?;
-                let mut run = run;
-                let asks = std::mem::take(&mut run.asked);
-                (
-                    joined_asked(&key.question, asks, &run.empty_slots),
-                    Some(run),
-                )
+                // A slot's ask that failed outright stops the eval, as the question's own ask does.
+                if let Some(e) = f.failed.drain(..).next() {
+                    return Err(e.into());
+                }
+                let asks = std::mem::take(&mut f.asked);
+                // A slot whose ask gave no answer leaves the run no sample of the harness.
+                let unanswered = asks
+                    .iter()
+                    .filter(|a| !matches!(a.outcome, Outcome::Delivered { .. }))
+                    .count();
+                if unanswered > 0 && asks.len() > unanswered {
+                    t.unsampled.push(format!(
+                        "{} in run {run} gave no answer",
+                        plural(unanswered, "slot's ask", "slots' asks")
+                    ));
+                }
+                (joined_asked(&key.question, asks, &f.empty_slots), Some(f))
             }
             _ => (
                 rt.block_on(app.ask(p, &key.question, &routes, |_| {}, &cancel))?,
@@ -4912,7 +4951,26 @@ fn eval_task(
         if !delivered {
             t.unsampled.push(format!("run {run} gave no answer"));
         }
-        let hits = eval::covered(&answer, placed);
+        // A document task's file, written and reopened in the core (S095).
+        let document = match &key.task {
+            eval::Task::Answer => None,
+            kind => Some(document_run(
+                kind,
+                task.document.as_ref().map(|(_, b)| b.as_slice()),
+                asked.answer.as_ref(),
+                fill.as_ref(),
+                answers.as_deref(),
+                run,
+            )?),
+        };
+        // What earns credit: a document task's claims as its file holds them, none when nothing was
+        // written; a claim left out of the file earns nothing, while its faults below are counted over
+        // all the answer said (S095).
+        let held = document
+            .as_ref()
+            .map(|d| eval::holding(&answer, &d.written));
+        let credited = held.as_ref().unwrap_or(&answer);
+        let hits = eval::covered(credited, placed);
         let rows: Vec<EvalRow> = key
             .rows
             .iter()
@@ -4943,13 +5001,13 @@ fn eval_task(
             measure("rows", covered as f64);
         }
         t.sentences_n.push(sentences_covered as f64);
-        let found = eval::names_found(&answer, &key.names);
+        let found = eval::names_found(credited, &key.names);
         t.covered_n.push(covered as f64);
         t.claims_n.push(answer.claims.len() as f64);
         t.secs_n.push(seconds as f64);
         // A key line is made only by a supported claim (S092).
-        let meaning = lines_by_meaning(&rt, &judge, key, &eval::supported_texts(&answer));
-        let requirements = check_requirements(&rt, &judge, key, &eval::candidates_of(&answer));
+        let meaning = lines_by_meaning(&rt, &judge, key, &eval::supported_texts(credited));
+        let requirements = check_requirements(&rt, &judge, key, &eval::candidates_of(credited));
         if let Some(Ok(r)) = &requirements {
             t.answered_n.push(r.answered as f64);
             t.fully_n.push(r.fully as f64);
@@ -4994,18 +5052,6 @@ fn eval_task(
         let unsupported = left_out + withdrawn + not_stated;
         measure("unsupported", unsupported as f64);
         measure("invented", invented.count() as f64);
-        // A document task's file, written and reopened in the core (S095).
-        let document = match &key.task {
-            eval::Task::Answer => None,
-            kind => Some(document_run(
-                kind,
-                task.document.as_ref().map(|(_, b)| b.as_slice()),
-                asked.answer.as_ref(),
-                fill.as_ref(),
-                answers.as_deref(),
-                run,
-            )?),
-        };
         if let Some(d) = &document {
             if d.check.is_some() {
                 t.written += 1;
@@ -5354,6 +5400,9 @@ struct DocumentRun {
     /// The file reopened in the core.
     #[serde(skip_serializing_if = "Option::is_none")]
     check: Option<eval::FileCheck>,
+    /// The words of each claim written into it, what the run is credited for; never in the log.
+    #[serde(skip)]
+    written: Vec<String>,
 }
 
 impl DocumentRun {
@@ -5370,6 +5419,7 @@ impl DocumentRun {
             slots: None,
             tracked: None,
             check: None,
+            written: Vec::new(),
         }
     }
 }
@@ -5384,13 +5434,13 @@ struct SlotsFilled {
 /// A document task's file for one run (S095): the filled response document as the fill wrote it; the Word
 /// file with its paragraph replaced by the answer's supported claims as the agent's tracked change, their
 /// sources in the change's comment; or a deck of those claims, each anchored, in the task's template. The
-/// bytes, and the claims anchored in them; or why nothing was written.
+/// bytes, how many claims are anchored in them, and each claim's words; or why nothing was written.
 fn document_bytes(
     task: &eval::Task,
     file: Option<&[u8]>,
     answer: &AnswerReport,
     fill: Option<&FillRun>,
-) -> Result<(Vec<u8>, usize), String> {
+) -> Result<(Vec<u8>, usize, Vec<String>), String> {
     let harness = format!("harness {}", env!("CARGO_PKG_VERSION"));
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -5398,10 +5448,14 @@ fn document_bytes(
         .unwrap_or_default();
     let (claims, _) = cc_app::supported_claims(answer);
     let none_supported = || "no supported claim to write".to_string();
+    let texts = |c: &[cc_office::ClaimInput]| c.iter().map(|c| c.text.clone()).collect::<Vec<_>>();
     match task {
         eval::Task::Answer => Err("an answer task writes no file".into()),
-        eval::Task::DraftSection { .. } => match fill {
-            Some(f) => Ok((f.filled.bytes.clone(), f.filled.anchors)),
+        eval::Task::DraftSection { .. } => match fill.map(|f| (&f.filled, f)) {
+            Some((Ok(filled), f)) => Ok((filled.bytes.clone(), filled.anchors, f.written.clone())),
+            Some((Err(e), _)) => Err(format!(
+                "the answers could not be written into the response document ({e})"
+            )),
             None => Err("the response document was not filled".into()),
         },
         eval::Task::ReviseClause { paragraph, .. } => {
@@ -5421,7 +5475,7 @@ fn document_bytes(
                 Some(&explanation),
             )
             .map_err(|e| e.to_string())?;
-            Ok((bytes, claims.len()))
+            Ok((bytes, claims.len(), texts(&claims)))
         }
         eval::Task::Deck { .. } => {
             if claims.is_empty() {
@@ -5461,7 +5515,7 @@ fn document_bytes(
                 harness: Some(harness),
             };
             let bytes = cc_office::write_pptx(&deck, file).map_err(|e| e.to_string())?;
-            Ok((bytes, claims.len()))
+            Ok((bytes, claims.len(), texts(&claims)))
         }
     }
 }
@@ -5478,14 +5532,14 @@ fn document_run(
 ) -> Result<DocumentRun, HarnessError> {
     let slots = fill.map(|f| SlotsFilled {
         asked: f.to_ask,
-        answered: f.filled.answered,
+        answered: f.filled.as_ref().map_or(0, |x| x.answered),
         empty: f.empty_slots.clone(),
     });
     let made = match answer {
         Some(a) => document_bytes(task, file, a, fill),
         None => Err("the run gave no answer to write".into()),
     };
-    let (bytes, anchored) = match made {
+    let (bytes, anchored, written) = match made {
         Ok(b) => b,
         Err(why) => {
             return Ok(DocumentRun {
@@ -5512,16 +5566,9 @@ fn document_run(
         None => (bytes, None),
     };
     let tracked = match task {
-        eval::Task::ReviseClause { .. } => Some(cc_office::read_markup(&bytes).is_ok_and(|m| {
-            let by_agent = |k: cc_office::MarkupKind| {
-                m.items.iter().any(|i| {
-                    i.kind == k
-                        && i.author.as_deref()
-                            == Some(cc_office::Revision::agent("").author.as_str())
-                })
-            };
-            by_agent(cc_office::MarkupKind::Insertion) && by_agent(cc_office::MarkupKind::Deletion)
-        })),
+        eval::Task::ReviseClause { paragraph, .. } => {
+            Some(cc_office::read_markup(&bytes).is_ok_and(|m| tracked_at(&m, paragraph - 1)))
+        }
         _ => None,
     };
     Ok(DocumentRun {
@@ -5531,7 +5578,28 @@ fn document_run(
         slots,
         tracked,
         check: Some(eval::file_check(&bytes, deck)),
+        written,
     })
+}
+
+/// Whether a paragraph, counting from 0 as a revise-clause task's target counts, reads back as the agent's
+/// tracked change (S095): an insertion and a deletion of Causal Companion's inside it, not elsewhere in the
+/// file, where an earlier change of the agent's may stand.
+fn tracked_at(m: &cc_office::Markup, index: usize) -> bool {
+    let Some(at) = m.paragraphs.iter().find(|p| p.index as usize == index) else {
+        return false;
+    };
+    let agent = cc_office::Revision::agent("").author;
+    let by_agent_inside = |k: cc_office::MarkupKind| {
+        m.items.iter().any(|i| {
+            i.kind == k
+                && i.author.as_deref() == Some(agent.as_str())
+                && at.start <= i.start
+                && i.end <= at.end
+        })
+    };
+    by_agent_inside(cc_office::MarkupKind::Insertion)
+        && by_agent_inside(cc_office::MarkupKind::Deletion)
 }
 
 /// A document task's run in words (S095).
@@ -6078,7 +6146,8 @@ fn run_fill(
         say,
     )
     .map_err(|e| unread(e.to_string()))?;
-    let (filled, slots, to_ask) = (run.filled, run.slots, run.to_ask);
+    let filled = run.filled.map_err(|e| unread(e.to_string()))?;
+    let (slots, to_ask) = (run.slots, run.to_ask);
     let out = match out {
         Some(o) => o.to_path_buf(),
         None => {
@@ -6104,18 +6173,24 @@ fn run_fill(
 }
 
 /// A response document filled from a project (S148), as `harness fill` fills it and a draft-section task's
-/// runs do (S095): its slots, every ask that came back, the slots left empty with why, and the new file.
+/// runs do (S095): its slots, every ask that came back, those that failed with no reply, the slots left
+/// empty with why, the claims written into it, and the new file or why the answers could not be written.
 struct FillRun {
     slots: usize,
     to_ask: usize,
     asked: Vec<cc_app::Asked>,
+    /// The asks that failed outright: a fill leaves their slots empty and says why; an eval stops (S095).
+    failed: Vec<AppError>,
     empty_slots: Vec<String>,
-    filled: cc_office::Filled,
+    /// Each slot's claims as written, in the slots' order, its word limit kept (S095).
+    written: Vec<String>,
+    filled: Result<cc_office::Filled, cc_office::OfficeError>,
 }
 
 /// Fills a response document's empty slots from a project: each asked as a question of its own, a few at
 /// once, said as each lands; one cut at the reply cap asked again in parts (S155), with a key's
-/// requirements for a template's section. The original bytes are not touched.
+/// requirements for a template's section. The original bytes are not touched. Fails only when the file's
+/// slots cannot be read, before anything is asked.
 #[allow(clippy::too_many_arguments)]
 fn fill_document(
     app: &App,
@@ -6150,7 +6225,9 @@ fn fill_document(
     let mut answers: Vec<Option<cc_office::SlotAnswer>> = vec![None; found.slots.len()];
     let mut run_id = None;
     let mut asked = Vec::new();
+    let mut failed = Vec::new();
     let mut empty_slots = Vec::new();
+    let mut written: Vec<(usize, Vec<String>)> = Vec::new();
     rt.block_on(async {
         let mut asking = futures_util::stream::iter(to_ask.iter().copied().map(|i| {
             let slot = &found.slots[i];
@@ -6201,7 +6278,12 @@ fn fill_document(
             n += 1;
             let slot = found.slots[i].clone();
             let joined = join_tries(&tries, parts);
-            asked.extend(tries.into_iter().filter_map(Result::ok));
+            for t in tries {
+                match t {
+                    Ok(a) => asked.push(a),
+                    Err(e) => failed.push(e),
+                }
+            }
             if let Some(run) = &joined.run {
                 run_id.get_or_insert_with(|| run.clone());
             }
@@ -6229,6 +6311,7 @@ fn fill_document(
             if let Some(why) = &empty {
                 empty_slots.push(format!("{} ({why})", slot.label));
             }
+            written.push((i, claims.iter().map(|c| c.text.clone()).collect()));
             answers[i] = Some(cc_office::SlotAnswer {
                 missing: empty.map(|why| format!("Not answered by Causal Companion: {why}.")),
                 slot,
@@ -6247,12 +6330,18 @@ fn fill_document(
         &cc_office::Revision::agent(iso_seconds(now)),
         run_id,
         Some(format!("harness {}", env!("CARGO_PKG_VERSION"))),
-    )?;
+    );
+    written.sort_by_key(|(i, _)| *i);
     Ok(FillRun {
         slots: found.slots.len(),
         to_ask: to_ask.len(),
         asked,
+        failed,
         empty_slots,
+        written: match &filled {
+            Ok(_) => written.into_iter().flat_map(|(_, w)| w).collect(),
+            Err(_) => Vec::new(),
+        },
         filled,
     })
 }

@@ -3576,6 +3576,154 @@ fn a_draft_section_task_fills_its_response_document_and_reopens_it_cleanly() {
     assert!(text.find("Price") < text.find("Helen Okafor"), "{text}");
 }
 
+/// A response document of the person's own: a section already written, and one to fill within six words.
+fn limited_response() -> Vec<u8> {
+    cc_office::write_docx(
+        &cc_office::DocumentDraft {
+            title: "Our response".into(),
+            sections: vec![
+                cc_office::Section {
+                    heading: "Background".into(),
+                    paragraphs: vec![cc_office::Paragraph::plain(
+                        "We have run the gallery's openings for ten years.",
+                    )],
+                },
+                cc_office::Section {
+                    heading: "The opening date (maximum 6 words)".into(),
+                    paragraphs: Vec::new(),
+                },
+            ],
+            run: None,
+            harness: None,
+        },
+        None,
+    )
+    .expect("a response document")
+}
+
+#[test]
+fn a_draft_section_run_is_credited_only_for_the_claims_its_file_holds() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("eval-draft-limit");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
+    let (_rt1, _s1) = system_one_host(&t, &kc);
+    let keys = t.0.join("keys");
+    std::fs::create_dir_all(&keys).expect("keys");
+    std::fs::write(keys.join("response.docx"), limited_response()).expect("response");
+    // The buyer's limit is ten words: the answer's two claims together pass it, the one the slot's own
+    // limit of six words leaves in the file does not.
+    let key = keys.join("draft.key.md");
+    std::fs::write(
+        &key,
+        document_key("kind: draft-section\nfile: response.docx")
+            .replace("| 50 words |", "| 10 words |"),
+    )
+    .expect("key");
+    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let answers = t.0.join("answers");
+    let r = harness(
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            &key.display().to_string(),
+            "--runs",
+            "1",
+            "--answers",
+            &answers.display().to_string(),
+            "--json",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    let lines = json_lines(&r.out);
+    let run = &lines[1];
+    assert_eq!(run["kind"], "eval_run");
+    let d = &run["document"];
+    assert_eq!(d["slots"]["answered"], 1, "{d}");
+    assert_eq!(
+        d["anchored"], 1,
+        "the claim past the slot's limit is left out: {d}"
+    );
+    let text = cc_office::docx_text(&std::fs::read(answers.join("run-1.docx")).expect("file"))
+        .expect("text");
+    assert!(
+        text.contains("Helen Okafor decided the opening date."),
+        "{text}"
+    );
+    assert!(!text.contains("14 March"), "{text}");
+    // The requirement is scored on the one claim the file holds: six words, within the buyer's ten.
+    let req = &run["requirements"]["Ok"];
+    assert_eq!(req["answered"], 1, "{req}");
+    assert_eq!(req["rows"][0]["words"], 6, "{req}");
+    assert_eq!(req["within"], 1, "{req}");
+}
+
+#[test]
+fn a_draft_section_slot_whose_ask_fails_stops_the_eval_with_no_score() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("eval-draft-failed");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
+    // A second project over the same files, never mapped: each ask of it fails before any model call.
+    let folder = demo_in(&t, "unmapped");
+    assert_eq!(
+        harness(
+            &["project", "new", "Unmapped", "--folder", &folder],
+            &kc,
+            Some(&t)
+        )
+        .code,
+        EXIT_OK
+    );
+    let keys = t.0.join("keys");
+    std::fs::create_dir_all(&keys).expect("keys");
+    copy_sample("template.docx", &keys.join("response.docx"));
+    let key = keys.join("draft.key.md");
+    std::fs::write(
+        &key,
+        document_key("kind: draft-section\nfile: response.docx"),
+    )
+    .expect("key");
+    let before = stub.requests().len();
+    let r = harness(
+        &[
+            "eval",
+            "Unmapped",
+            "--key",
+            &key.display().to_string(),
+            "--runs",
+            "1",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED, "{}\n{}", r.out, r.err);
+    assert!(
+        r.err.starts_with(
+            "The project Unmapped has nothing mapped yet, so there is nothing to answer from."
+        ),
+        "{}",
+        r.err
+    );
+    // The eval stops at the ask: no run scored, no log written.
+    assert!(
+        r.out.ends_with("Run 1 of 1: asking...\n"),
+        "nothing after the ask:\n{}",
+        r.out
+    );
+    let asked: Vec<String> = stub.requests()[before..]
+        .iter()
+        .map(|q| q.path.clone())
+        .filter(|p| p.contains("chat"))
+        .collect();
+    assert!(asked.is_empty(), "no model was asked: {asked:?}");
+}
+
 #[test]
 fn a_revise_clause_task_replaces_its_paragraph_as_a_tracked_change_and_keeps_a_private_log_to_scores()
  {
@@ -3685,6 +3833,39 @@ fn a_revise_clause_task_replaces_its_paragraph_as_a_tracked_change_and_keeps_a_p
 }
 
 #[test]
+fn a_revised_paragraph_is_tracked_only_by_the_agents_change_inside_it() {
+    let sample = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../samples/docx/editor-spike/structured-marked.docx"),
+    )
+    .expect("sample");
+    let revise = |bytes: &[u8], at: usize| {
+        cc_office::replace_paragraph_tracked(
+            bytes,
+            &cc_office::ParagraphTarget::Index(at),
+            "The opening date is the director's to set.",
+            &cc_office::Revision::agent("2026-11-10T00:00:00Z"),
+            None,
+        )
+        .expect("revised")
+    };
+    let m = cc_office::read_markup(&revise(&sample, 1)).expect("markup");
+    assert!(tracked_at(&m, 1), "the revised paragraph");
+    // The file holds the agent's change, but not in the paragraph a later run was to revise.
+    let other = m
+        .paragraphs
+        .iter()
+        .map(|p| p.index as usize)
+        .find(|i| *i != 1)
+        .expect("another paragraph");
+    assert!(
+        !tracked_at(&m, other),
+        "paragraph {other} was never revised"
+    );
+    assert!(!tracked_at(&m, 9999), "no such paragraph");
+}
+
+#[test]
 fn a_deck_task_builds_a_deck_of_the_supported_claims_each_anchored() {
     let (_rt, stub) = stub_host("qwen3.8:27b");
     let t = TempDir::new("eval-deck");
@@ -3785,6 +3966,30 @@ fn a_task_whose_file_cannot_be_used_is_refused_before_anything_is_asked() {
     assert!(
         r.err
             .contains("was not found in the document), so nothing was asked."),
+        "{}",
+        r.err
+    );
+    // A draft-section task whose response document has no empty slot to fill, by the rules or by
+    // System One's calls: every section of a drafted answer is written already.
+    copy_sample(
+        "editor-spike/drafted-answer.docx",
+        &t.0.join("drafted.docx"),
+    );
+    std::fs::write(
+        &key,
+        document_key("kind: draft-section\nfile: drafted.docx"),
+    )
+    .expect("key");
+    let r = harness(
+        &["eval", "Demo", "--key", &key.display().to_string()],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED, "{}", r.out);
+    assert!(
+        r.err.contains(
+            "(every slot it has is answered already, so there is no empty slot to fill), so nothing was asked."
+        ),
         "{}",
         r.err
     );

@@ -1265,6 +1265,19 @@ pub struct Candidate {
     pub supported: Option<bool>,
 }
 
+/// An answer with only the claims a document task's file holds (S095), matched by their words, each
+/// written claim matching one of the answer's: what a run is credited for. A claim left out of the file, as
+/// past a slot's word limit or not supported, is no longer in it; the rest of the answer is kept.
+pub fn holding(answer: &AnswerReport, written: &[String]) -> AnswerReport {
+    let mut left: Vec<&str> = written.iter().map(String::as_str).collect();
+    let mut held = answer.clone();
+    held.claims.retain(|c| {
+        let at = left.iter().position(|w| *w == c.text);
+        at.map(|i| left.remove(i)).is_some()
+    });
+    held
+}
+
 /// An answer's claims as candidates: a claim is supported when it cites, the support check ran, and the
 /// check did not mark it as not stated by its sources; unknown when the check did not run.
 pub fn candidates_of(answer: &AnswerReport) -> Vec<Candidate> {
@@ -1829,6 +1842,51 @@ mod tests {
             &[("Outreach.md", 0, 10), ("Workshop.md", 0, 10)],
         )]);
         assert_eq!(traps_hit(&old, &traps), ["The old offers"]);
+    }
+
+    /// S095: a document task's run is credited for the claims its file holds, each written claim matching
+    /// one of the answer's by its words; the rest of the answer, its support check too, is kept.
+    #[test]
+    fn a_run_is_credited_only_for_the_claims_its_file_holds() {
+        let answer = report(&[
+            ("Helen Okafor decided the opening date.", &[("plan", 0, 10)]),
+            (
+                "The exhibition was to open on 14 March.",
+                &[("plan", 20, 30)],
+            ),
+            (
+                "Helen Okafor decided the opening date.",
+                &[("plan", 40, 50)],
+            ),
+        ]);
+        let held = holding(
+            &answer,
+            &["Helen Okafor decided the opening date.".to_string()],
+        );
+        let texts: Vec<&str> = held.claims.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(texts, ["Helen Okafor decided the opening date."]);
+        assert_eq!(held.claims[0].citations[0].start, 0, "the first of the two");
+        assert!(support_checked(&held), "the support check is kept");
+        assert_eq!(
+            covered(
+                &held,
+                &[
+                    Placed::At {
+                        doc_id: "plan".into(),
+                        start: 0,
+                        end: 5
+                    },
+                    Placed::At {
+                        doc_id: "plan".into(),
+                        start: 20,
+                        end: 25
+                    }
+                ]
+            ),
+            [true, false],
+            "a quote only the claim left out of the file cites is not covered"
+        );
+        assert!(holding(&answer, &[]).claims.is_empty(), "nothing written");
     }
 
     /// A claim's text and its citations, each a document id and a span in characters.
