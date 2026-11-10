@@ -1724,47 +1724,14 @@ async fn a_question_is_answered_while_a_long_job_runs() {
     job.await.expect("joined").expect("the job ends");
 }
 
-/// A host that keeps its connections open, as Ollama, SGLang and vLLM do, answering every request `ok`;
-/// with how many connections it has taken.
-async fn a_host_that_keeps_its_connections_open()
--> (cc_egress::HostPort, Arc<std::sync::atomic::AtomicUsize>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bound");
-    let port = listener.local_addr().expect("address").port();
-    let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counted = connections.clone();
-    tokio::spawn(async move {
-        while let Ok((mut socket, _)) = listener.accept().await {
-            counted.fetch_add(1, Ordering::SeqCst);
-            tokio::spawn(async move {
-                let mut buf = [0u8; 4096];
-                loop {
-                    let mut head = Vec::new();
-                    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
-                        match socket.read(&mut buf).await {
-                            Ok(0) | Err(_) => return,
-                            Ok(n) => head.extend_from_slice(&buf[..n]),
-                        }
-                    }
-                    let reply = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok";
-                    if socket.write_all(reply).await.is_err() {
-                        return;
-                    }
-                }
-            });
-        }
-    });
-    (cc_egress::HostPort::new("127.0.0.1", port), connections)
-}
-
 /// S044: a question's calls go out on connections of the asker's own. A kept connection is driven by the
 /// runtime that opened it, and the core's runs only while a command on its thread waits on it: a question
 /// that took up the connection the core's thread had just used would wait for the core's next command.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_questions_call_never_waits_on_a_connection_the_cores_thread_opened() {
-    let (hp, connections) = a_host_that_keeps_its_connections_open().await;
+    let (hp, connections) = cc_egress::testing::host_that_keeps_its_connections_open()
+        .await
+        .expect("a host");
     let (_t, core) = core("cmd-ask-own-connections");
     let get = {
         let url = format!("http://{hp}/api/version");

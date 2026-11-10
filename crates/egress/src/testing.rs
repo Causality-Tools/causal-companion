@@ -586,6 +586,39 @@ async fn write_ndjson(
     socket.shutdown().await
 }
 
+/// A host on 127.0.0.1 that keeps its connections open, as Ollama, SGLang and vLLM do, answering every
+/// request `ok`; with how many connections it has taken.
+pub async fn host_that_keeps_its_connections_open()
+-> std::io::Result<(HostPort, Arc<std::sync::atomic::AtomicUsize>)> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counted = connections.clone();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            counted.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                loop {
+                    let mut head = Vec::new();
+                    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match socket.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => head.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let reply = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok";
+                    if socket.write_all(reply).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    Ok((HostPort::new("127.0.0.1", port), connections))
+}
+
 /// `http://127.0.0.1:<port>` where nothing listens: a port bound and released at once.
 pub fn unused_local_url() -> std::io::Result<String> {
     let port = std::net::TcpListener::bind("127.0.0.1:0")?
