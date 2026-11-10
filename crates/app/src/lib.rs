@@ -902,7 +902,9 @@ impl App {
         let approval_key = cc_approvals::SigningKey::new(*Key::generate().as_bytes());
         let cache = cc_models::ResponseCache::open(person.reopen()?, holder)?;
         // The model worker is this program started again in model mode (S017), and the sandbox's
-        // trampoline this program started again in sandboxed mode (S063).
+        // trampoline this program started again in sandboxed mode (S063). The sandbox has no sink yet:
+        // nothing in the app runs a child through it but its self-check, whose refusal is its pass. The
+        // first command or add-on gives it one, to the step and the log (S063 remains).
         let program = std::env::current_exe().unwrap_or_default();
         let sandbox = std::sync::Arc::new(cc_sandbox::Sandbox::for_app(
             cc_sandbox::Launch {

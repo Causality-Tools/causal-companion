@@ -34,6 +34,32 @@ fn child() {
     let Some(socket) = args.get(at + 1) else {
         return;
     };
+    // `leave <marker> [stay]`: starts a shell into a process group of its own, as Node's `detached` does,
+    // which touches the marker after a second; then ends, or stays.
+    #[cfg(unix)]
+    if socket == "leave" {
+        use std::os::unix::process::CommandExt;
+        let marker = args.get(at + 2).expect("a marker");
+        let started = Command::new("/bin/sh")
+            .args(["-c", "/bin/sleep 1; /usr/bin/touch \"$0\""])
+            .arg(marker)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        match started {
+            Ok(c) => println!("left as {}", c.id()),
+            Err(e) => {
+                eprintln!("child: {e}");
+                std::process::exit(1);
+            }
+        }
+        if args.get(at + 3).is_some_and(|a| a == "stay") {
+            std::thread::sleep(Duration::from_secs(30));
+        }
+        std::process::exit(0);
+    }
     #[cfg(unix)]
     match std::os::unix::net::UnixStream::connect(socket) {
         Ok(_) => println!("connected"),
@@ -520,6 +546,211 @@ fn nothing_a_child_starts_outlives_it() {
     assert!(!marker.exists(), "what it started ran on after it");
 }
 
+/// This test binary as a child that starts a shell into a process group of its own, then ends or stays.
+#[cfg(target_os = "macos")]
+fn leaving(marker: &Path, stay: bool) -> Vec<OsString> {
+    let mut a = args(&[
+        &"--exact",
+        &"launch::tests::child",
+        &"--nocapture",
+        &"--",
+        &TRY,
+        &"leave",
+        &marker,
+    ]);
+    if stay {
+        a.push("stay".into());
+    }
+    a
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn what_a_child_starts_into_a_group_of_its_own_is_swept_when_it_ends() {
+    let f = Fixture::new();
+    let sandbox = f.sandbox();
+    // The policies whose children write their scratch folder, where the marker would be left.
+    for policy in &f.policies(Some(4711))[3..] {
+        let marker = f.at("data/scratch/left-behind");
+        let _ = std::fs::remove_file(&marker);
+        let ran = sandbox
+            .run(
+                policy,
+                &this_test(),
+                &leaving(&marker, false),
+                &f.scratch(),
+                QUICK,
+            )
+            .expect("ran");
+        assert_eq!(
+            ran.code,
+            Some(0),
+            "{}: {}",
+            policy.name(),
+            text(&ran.stderr)
+        );
+        assert!(text(&ran.stdout).contains("left as "), "{}", policy.name());
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(
+            !marker.exists(),
+            "{}: what it started ran on",
+            policy.name()
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn what_a_child_starts_into_a_group_of_its_own_is_swept_at_its_limit() {
+    let f = Fixture::new();
+    let marker = f.at("data/scratch/left-behind");
+    let started = Instant::now();
+    let ran = f
+        .sandbox()
+        .run(
+            &f.policies(None)[4],
+            &this_test(),
+            &leaving(&marker, true),
+            &f.scratch(),
+            Limits {
+                time: Duration::from_millis(500),
+                output: 64 * 1024,
+            },
+        )
+        .expect("ran");
+    assert_eq!(ran.refusals, [Refusal::Time(Duration::from_millis(500))]);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!marker.exists(), "what it started ran on");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn no_child_may_leave_its_group_by_setsid() {
+    let f = Fixture::new();
+    // Perl's own calls, as a tool that makes itself a daemon would, from a process it forked: one that
+    // leads its group could not leave it even outside the sandbox. A group of its own first, so each call
+    // is refused by its own rule: once one had left, the other would be refused by the system anyway.
+    let script = "my $p = fork; if (!$p) { \
+                  print setpgrp(0, 0) ? \"left\\n\" : \"refused: $!\\n\"; \
+                  print POSIX::setsid() < 0 ? \"refused: $!\\n\" : \"left\\n\"; exit 0 } \
+                  waitpid $p, 0";
+    let ran = f
+        .sandbox()
+        .run(
+            &f.policies(None)[3],
+            Path::new("/usr/bin/perl"),
+            &args(&[&"-MPOSIX", &"-e", &script]),
+            &f.scratch(),
+            QUICK,
+        )
+        .expect("ran");
+    assert_eq!(
+        said(&ran.stdout),
+        "refused: Operation not permitted\nrefused: Operation not permitted\n",
+        "{}",
+        text(&ran.stderr)
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_sweep_ends_only_its_own_runs_processes() {
+    let f = Fixture::new();
+    let sandbox = Arc::new(f.sandbox());
+    assert_eq!(sandbox.self_check(), Ok(()));
+    // One process outside every sandbox, and another run, in a sandbox of its own, still going.
+    let mut outside = Command::new("/bin/sleep")
+        .arg("5")
+        .spawn()
+        .expect("outside");
+    let other = {
+        let (sandbox, policy, scratch) =
+            (sandbox.clone(), f.policies(None)[3].clone(), f.scratch());
+        std::thread::spawn(move || {
+            sandbox.run(
+                &policy,
+                Path::new("/bin/sleep"),
+                &args(&[&"1"]),
+                &scratch,
+                QUICK,
+            )
+        })
+    };
+    std::thread::sleep(Duration::from_millis(200));
+    for policy in &f.policies(None)[2..] {
+        let ran = sandbox
+            .run(policy, Path::new("/usr/bin/true"), &[], &f.scratch(), QUICK)
+            .expect("ran");
+        assert_eq!(ran.code, Some(0));
+    }
+    assert!(
+        outside.try_wait().expect("outside").is_none(),
+        "a process outside the sandbox was ended"
+    );
+    let _ = outside.kill();
+    let _ = outside.wait();
+    let other = other.join().expect("joined").expect("ran");
+    assert_eq!(
+        (other.code, other.refusals),
+        (Some(0), vec![]),
+        "another run was ended"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn what_a_child_writes_is_never_taken_for_the_system() {
+    let f = Fixture::new();
+    std::fs::write(
+        f.at("project/notes.txt"),
+        "cat: /h/elsewhere: Operation not permitted\n",
+    )
+    .expect("notes");
+    let sandbox = f.sandbox();
+    let policy = &f.policies(None)[2];
+    // A file it reads that holds a refusal's words is no refusal.
+    let ran = sandbox
+        .run(
+            policy,
+            Path::new("/bin/cat"),
+            &args(&[&f.at("project/notes.txt")]),
+            &f.scratch(),
+            QUICK,
+        )
+        .expect("ran");
+    assert_eq!(ran.refusals, []);
+    // Nor is the trampoline's line, said by a child that ran: only the trampoline's own, first, with its
+    // own code, says the system refused the sandbox.
+    for code in ["0", "125"] {
+        let ran = sandbox
+            .run(
+                policy,
+                Path::new("/bin/sh"),
+                &args(&[
+                    &"-c",
+                    &format!("echo before >&2; echo '{UNCONFINED}made up' >&2; exit {code}"),
+                ]),
+                &f.scratch(),
+                QUICK,
+            )
+            .expect("not taken for the trampoline's");
+        assert_eq!(ran.code, Some(code.parse().expect("code")));
+    }
+    // What a child reports is said as its own report; a limit as a fact.
+    let reported = Refused {
+        policy: "add-on",
+        program: "/bin/cat".into(),
+        refusal: Refusal::Outside {
+            path: "/h/secret".into(),
+        },
+    };
+    assert_eq!(
+        reported.words(),
+        "The add-on /bin/cat tried to read or write /h/secret, outside its folders, by its own report."
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn what_a_child_starts_is_stopped_with_it() {
@@ -714,4 +945,12 @@ fn only_the_trampolines_own_argument_starts_it() {
         Some(UNCONFINED_CODE),
         "no profile, no child"
     );
+}
+
+#[test]
+fn the_time_a_process_has_run_is_read_as_ps_gives_it() {
+    assert_eq!(seconds("00:07"), Some(7));
+    assert_eq!(seconds("01:02:03"), Some(3723));
+    assert_eq!(seconds("2-01:00:00"), Some(2 * 86_400 + 3600));
+    assert_eq!(seconds("soon"), None);
 }

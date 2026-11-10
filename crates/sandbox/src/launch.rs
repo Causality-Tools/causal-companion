@@ -5,14 +5,24 @@
 //! before its first instruction and everything it starts inherits the sandbox. The one `unsafe` call stays
 //! the model worker's (confine.rs). What the child was refused is told to a sink the caller logs.
 //!
+//! What a child starts is ended with its run twice over. The run is a process group of its own, ended at
+//! the end; no child may leave it by `setsid` or `setpgid` (the profile refuses both). One started into a
+//! group of its own by `posix_spawn`'s own flags (Node's `detached`, Rust's `process_group`) is not in the
+//! group, so before the child runs the trampoline starts a sweeper inside the sandbox, which waits on the
+//! trampoline's standard input. The launcher holds that input for the run; at its end it writes there the
+//! person's processes started during the run, and the sweeper ends each of them that it may: a sandboxed
+//! process may signal only its own sandbox's, so only the run's are ended, whoever else is listed. A child
+//! that ends the sweeper first can still leave a process running after its run, inside its sandbox (the
+//! spike's open gap).
+//!
 //! Where the sandbox fails its self-check, commands and add-ons stay off, with why; the app's own workers
 //! then run as plain children with no network permission asked, and say so (the spike's fallback).
 
 use crate::Launch;
-use crate::policy::{Policy, profile, resolved, unsafe_grant};
+use crate::policy::{Policy, STARTS_OTHERS, profile, resolved, unsafe_grant};
 use cc_catalogue::{Catalogued, Entry};
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -23,11 +33,15 @@ use std::time::{Duration, Instant};
 /// <child> <child's arguments>`.
 pub const MODE: &str = "sandboxed";
 
-/// What the trampoline writes on its error output, before why, when the system refused its sandbox.
+/// What the trampoline writes as the first line of its error output, before why, when the system refused
+/// its sandbox. Trusted only with [`UNCONFINED_CODE`]: a child's own output can say anything.
 const UNCONFINED: &str = "cc-sandbox: not confined: ";
 
 /// The trampoline's exit code when the system refused its sandbox, so the child never ran.
 const UNCONFINED_CODE: u8 = 125;
+
+/// How long the launcher waits, once it lets the trampoline's input go, for the sweeper to end what is left.
+const SWEPT_WITHIN: Duration = Duration::from_secs(2);
 
 /// The trampoline's exit code when the child could not be started inside the sandbox.
 const NOT_EXECUTED_CODE: u8 = 127;
@@ -43,7 +57,9 @@ pub struct Limits {
     pub output: usize,
 }
 
-/// What a child was refused, each in the words a step shows.
+/// What a child was refused, each in the words a step shows. Its limits are the launcher's own; every other
+/// refusal is read from the child's error output, in its own words, so a child can hide one it was refused
+/// or claim one it was not: those are told as its own report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     /// It tried to read or write a path outside every folder its policy gives.
@@ -75,6 +91,12 @@ impl Refusal {
             Self::Output(cap) => format!("stopped at its limit of {cap} bytes of output"),
         }
     }
+
+    /// Whether the refusal is the child's own report, read from its error output, rather than one of the
+    /// launcher's limits.
+    pub fn reported_by_child(&self) -> bool {
+        !matches!(self, Self::Time(_) | Self::Output(_))
+    }
 }
 
 /// One refusal, with the child it was refused: what the sink is told.
@@ -86,10 +108,16 @@ pub struct Refused {
 }
 
 impl Refused {
-    /// The refusal in a sentence: "The add-on /usr/bin/nc tried to open a socket of its own (...)".
+    /// The refusal in a sentence: "The add-on /usr/bin/nc tried to open a socket of its own (...), by its
+    /// own report." A limit is said as a fact.
     pub fn words(&self) -> String {
+        let reported = if self.refusal.reported_by_child() {
+            ", by its own report"
+        } else {
+            ""
+        };
         format!(
-            "The {} {} {}.",
+            "The {} {} {}{reported}.",
             self.policy,
             self.program,
             self.refusal.words()
@@ -306,18 +334,19 @@ impl Sandbox {
             stdout,
             stderr,
             stopped,
-        } = supervise(c, limits)
+        } = supervise(c, limits, confine)
             .map_err(|e| LaunchError::NotStarted(format!("{}: {e}", started.display())))?;
         let said = String::from_utf8_lossy(&stderr);
-        if confine && let Some(why) = said.lines().find_map(|l| l.strip_prefix(UNCONFINED)) {
+        // Only the trampoline's own line, first and with its own code: a child that ran wrote after it.
+        if confine
+            && code == Some(i32::from(UNCONFINED_CODE))
+            && let Some(why) = said.lines().next().and_then(|l| l.strip_prefix(UNCONFINED))
+        {
             return Err(LaunchError::Unconfined(why.trim().to_string()));
         }
+        // The child's error output only, where tools report what the system refused them: what it writes
+        // to its output (a file it read, say) is never taken for a refusal.
         let mut refusals = refusals_in(&said, &policy, &scratch);
-        for r in refusals_in(&String::from_utf8_lossy(&stdout), &policy, &scratch) {
-            if !refusals.contains(&r) {
-                refusals.push(r);
-            }
-        }
         refusals.extend(stopped);
         Ok(Ran {
             code,
@@ -384,18 +413,25 @@ impl Sandbox {
 }
 
 /// Runs `c` with its output piped, stopping it (and everything it started) at its time limit or once its
-/// output passes the cap.
-fn supervise(mut c: Command, limits: Limits) -> std::io::Result<Supervised> {
+/// output passes the cap. A `confined` child is the trampoline, whose input is held for the run: at its end
+/// the trampoline's sweeper is told there what to end.
+fn supervise(mut c: Command, limits: Limits, confined: bool) -> std::io::Result<Supervised> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         // A group of its own, so what it starts is stopped with it.
         c.process_group(0);
     }
-    c.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    c.stdin(if confined {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
     let mut child = c.spawn()?;
+    // Written once, at the end, for the sweeper; the child's own input is empty (the trampoline's doing).
+    let mut held = child.stdin.take();
     let written = Arc::new(AtomicUsize::new(0));
     let over = Arc::new(AtomicBool::new(false));
     let done = Arc::new(AtomicUsize::new(0));
@@ -433,21 +469,22 @@ fn supervise(mut c: Command, limits: Limits) -> std::io::Result<Supervised> {
             stopped = Some(Refusal::Time(limits.time));
         }
         if stopped.is_some() {
-            // Its group is ended while the child is not yet reaped, so the group's id is still its own.
+            // The sweeper ends everything in its sandbox, the child too; then its group is ended, while the
+            // child is not yet reaped, so the group's id is still its own.
+            sweep(&mut held, &done, started.elapsed());
             end_group(&mut child);
             break child.wait()?;
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    // Nothing it started outlives it: its group is ended once it has. A group's id is not handed out again
-    // while any process in it lives, so only what it started is reached.
+    // Nothing it started outlives it: the sweeper ends what is left in its sandbox, which the sweeper's own
+    // hold on the output tells, and then its group is ended. A group's id is not handed out again while
+    // any process in it lives, so only what it started is reached.
     if stopped.is_none() {
+        sweep(&mut held, &done, started.elapsed());
         kill_group(child.id());
     }
-    let waited = Instant::now();
-    while done.load(Ordering::SeqCst) < 2 && waited.elapsed() < Duration::from_secs(2) {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    drained(&done, SWEPT_WITHIN);
     // One that wrote past its cap and ended before it could be stopped was still cut at the cap.
     if stopped.is_none() && over.load(Ordering::SeqCst) {
         stopped = Some(Refusal::Output(limits.output));
@@ -489,6 +526,64 @@ fn read_capped(
     }
 }
 
+/// Tells the trampoline's sweeper the person's processes started during the run, which has lasted `ran`,
+/// and lets its input go: the sweeper ends each of them in the run's sandbox. Then waits until the output
+/// is let go too, which the sweeper holds until it has swept. Nothing to sweep when the child was not the
+/// trampoline.
+fn sweep(held: &mut Option<std::process::ChildStdin>, done: &AtomicUsize, ran: Duration) {
+    let Some(mut input) = held.take() else {
+        return;
+    };
+    // Where the child has ended the sweeper, nothing reads this, and what it left runs on (the open gap).
+    let _ = writeln!(input, "{}", started_within(ran).join(" "));
+    drop(input);
+    drained(done, SWEPT_WITHIN);
+}
+
+/// The person's own processes started within `ran` (with a margin for `ps`'s whole seconds), by id, the
+/// launcher left out. The sweeper may end only those of its own sandbox among them.
+fn started_within(ran: Duration) -> Vec<String> {
+    let Ok(listed) = Command::new("/bin/ps")
+        .args(["-x", "-o", "pid=,etime="])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    let launcher = std::process::id().to_string();
+    let within = ran.as_secs() + 2;
+    String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let (pid, elapsed) = (fields.next()?, fields.next()?);
+            (pid != launcher && seconds(elapsed)? <= within).then(|| pid.to_string())
+        })
+        .collect()
+}
+
+/// `ps`'s elapsed time, `[[dd-]hh:]mm:ss`, in seconds.
+fn seconds(elapsed: &str) -> Option<u64> {
+    let (days, rest) = match elapsed.split_once('-') {
+        Some((d, rest)) => (d.parse::<u64>().ok()?, rest),
+        None => (0, elapsed),
+    };
+    let mut secs = 0;
+    for part in rest.split(':') {
+        secs = secs * 60 + part.parse::<u64>().ok()?;
+    }
+    Some(days * 86_400 + secs)
+}
+
+/// Waits, up to `within`, until both of the child's outputs are read to their end.
+fn drained(done: &AtomicUsize, within: Duration) {
+    let waited = Instant::now();
+    while done.load(Ordering::SeqCst) < 2 && waited.elapsed() < within {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Ends the child and every process in its group.
 fn end_group(child: &mut Child) {
     kill_group(child.id());
@@ -507,9 +602,10 @@ fn kill_group(group: u32) {
     }
 }
 
-/// The refusals a child's output reports: the system's "Operation not permitted" (EPERM, which the sandbox
-/// answers with, where a plain permission is "Permission denied"), in C tools', Python's and Node's words.
-/// A socket's, a path's (a write when the path is one it may read), or another's in its own words.
+/// The refusals a child's error output reports: the system's "Operation not permitted" (EPERM, which the
+/// sandbox answers with, where a plain permission is "Permission denied"), in C tools', Python's and Node's
+/// words. A socket's, a path's (a write when the path is one it may read), or another's in its own words.
+/// The child writes that output, so each is its own report: never proof of what the system refused.
 fn refusals_in(said: &str, policy: &Policy, scratch: &Path) -> Vec<Refusal> {
     let reads = policy.reads(scratch);
     let writes = policy.writes(scratch);
@@ -582,7 +678,10 @@ pub fn serve_sandboxed_if_asked(args: &[OsString]) -> Option<u8> {
 }
 
 /// The trampoline: `rest` is the profile, the child and its arguments. The profile is applied to this
-/// process, which then becomes the child; a child the system will not confine is never run.
+/// process, which then becomes the child; a child the system will not confine is never run. Where the
+/// profile lets the child start others, the sweeper is started first, inside the sandbox, on this process's
+/// input: its launcher holds that for the run and lists there, at its end, what to end. An input that ends
+/// with nothing listed ends nothing.
 pub fn sandboxed(rest: &[OsString]) -> u8 {
     let (Some(profile), Some(program)) = (rest.first().and_then(|p| p.to_str()), rest.get(1))
     else {
@@ -593,13 +692,50 @@ pub fn sandboxed(rest: &[OsString]) -> u8 {
         eprintln!("{UNCONFINED}{why}");
         return UNCONFINED_CODE;
     }
+    if profile.contains(STARTS_OTHERS)
+        && let Err(why) = start_sweeper()
+    {
+        eprintln!("{UNCONFINED}its sweeper could not be started ({why})");
+        return UNCONFINED_CODE;
+    }
     become_child(Path::new(program), &rest[2..])
+}
+
+/// Starts the sweeper in this process's sandbox, apart from the child (no child of its, so a child that
+/// waits for every child of its own is not kept waiting): a shell that reads the processes its launcher
+/// lists on this process's input and ends each but itself, which a sandboxed process may only do to its
+/// own sandbox's. Should it find it may signal the launcher, the sandbox does not keep signals in, and it
+/// ends nothing.
+#[cfg(unix)]
+fn start_sweeper() -> Result<(), String> {
+    let launcher = std::os::unix::process::parent_id();
+    let sweeper = format!(
+        "read listed <&3; kill -0 {launcher} 2>/dev/null && exit 0; \
+         for p in $listed; do [ \"$p\" = \"$$\" ] || kill -KILL \"$p\" 2>/dev/null; done"
+    );
+    // The input is kept on a descriptor of its own, since a shell gives what it starts in the background
+    // an empty input; the sweeper is a shell of its own, so `$$` is its own id.
+    let start = "exec 3<&0 0</dev/null; /bin/sh -c \"$1\" sweeper &";
+    match Command::new("/bin/sh")
+        .args(["-c", start, "sh", &sweeper])
+        .status()
+    {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("its shell ended with {s}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(not(unix))]
+fn start_sweeper() -> Result<(), String> {
+    Err("the sandbox on this system comes with Linux and Windows (E18)".into())
 }
 
 #[cfg(unix)]
 fn become_child(program: &Path, args: &[OsString]) -> u8 {
     use std::os::unix::process::CommandExt;
-    let e = Command::new(program).args(args).exec();
+    // Its input is empty: the trampoline's is the sweeper's to wait on.
+    let e = Command::new(program).args(args).stdin(Stdio::null()).exec();
     eprintln!(
         "cc-sandbox: {} could not be started: {e}",
         program.display()

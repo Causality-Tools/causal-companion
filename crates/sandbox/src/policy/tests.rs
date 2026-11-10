@@ -42,6 +42,11 @@ fn every_profile_refuses_by_default_and_reaches_no_network() {
         assert!(p.starts_with("(version 1)\n(deny default)\n"), "{p}");
         assert!(!p.contains("(allow default)"), "{p}");
         assert!(!p.contains("network"), "{}: {p}", policy.name());
+        // No child leaves its process group by the calls that would take it out of the run's.
+        assert!(
+            p.contains("(deny syscall-unix (syscall-number SYS_setsid SYS_setpgid))\n"),
+            "{p}"
+        );
         // The person's folders are refused, and only then is the policy's own allowed.
         let home = p.find(r#"(deny file-read* (subpath "/h"))"#).expect("home");
         let data = p.find(r#"(deny file-read* (subpath "/d"))"#).expect("data");

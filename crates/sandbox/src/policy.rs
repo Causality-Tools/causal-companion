@@ -4,15 +4,22 @@
 //! (the project folder too when the approval says so), and the network is refused, or allowed only to the
 //! egress gateway's proxy on its local port. The home folder and the app's data folder are refused before
 //! the policy's own folders are allowed, so a project inside the home folder is read and nothing else there.
+//! No child may leave its process group by `setsid` or `setpgid`; one started into a group of its own by
+//! `posix_spawn`'s own flags, which the system does not let a profile refuse, is ended by the trampoline's
+//! sweeper when the run ends (launch.rs).
 
 use std::path::{Path, PathBuf};
 
 /// What a child may reach, by what it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Policy {
-    /// The parser worker: reads the one file it is given, writes nothing, no network.
+    /// The parser worker: reads the one file it is given, writes nothing, no network. Nothing runs under it
+    /// yet: the parser worker is not built.
     Parser { file: PathBuf },
-    /// The model worker run by the launcher: reads the model files, writes nothing, no network.
+    /// The model worker as the launcher would run it: reads the model files, writes nothing, no network.
+    /// The app's model worker (S017) is not started this way yet: it confines itself with confine.rs's own
+    /// profile, which allows by default and refuses only the network, writes, starting others and the
+    /// person's folders.
     ModelWorker { models: PathBuf },
     /// A known read-only command (`ls`, `cat`, `grep`, `git status`): reads the project folder and its
     /// scratch folder, writes nothing, no network.
@@ -128,6 +135,10 @@ impl Policy {
     }
 }
 
+/// The rule that lets a child start others: the trampoline starts its sweeper only under a profile that
+/// holds it, since the workers' profiles let nothing start.
+pub(crate) const STARTS_OTHERS: &str = "(allow process-fork)";
+
 /// The system's own folders every child reads and maps code from: its libraries, its tools and the
 /// dynamic loader's cache. Nothing here is the person's.
 const SYSTEM_READS: &[&str] = &[
@@ -166,7 +177,8 @@ pub fn profile(policy: &Policy, program: &Path, scratch: &Path, never_read: &[Pa
          (allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\"))\n\
          (allow file-read-data (literal \"/\"))\n\
          (allow file-read-metadata (literal \"/var\") (literal \"/tmp\") (literal \"/etc\"))\n\
-         (allow file-write-data (literal \"/dev/null\"))\n",
+         (allow file-write-data (literal \"/dev/null\"))\n\
+         (deny syscall-unix (syscall-number SYS_setsid SYS_setpgid))\n",
     );
     let system: Vec<String> = SYSTEM_READS
         .iter()
@@ -183,7 +195,8 @@ pub fn profile(policy: &Policy, program: &Path, scratch: &Path, never_read: &[Pa
     ));
     if policy.needs_sandbox() {
         // Commands and add-ons start their own tools; the workers start nothing past their program.
-        p.push_str("(allow process-fork)\n(allow process-exec)\n");
+        p.push_str(STARTS_OTHERS);
+        p.push_str("\n(allow process-exec)\n");
     }
     if matches!(policy, Policy::AddOn { .. }) {
         // Runtimes (Python's multiprocessing, Node's settings) need these; none reaches a file.
