@@ -341,7 +341,18 @@ the buyer set ('300 words'). A key may have requirements instead of supporting q
 a supported claim answers it (System One finds the claim answers it, at 0.3); beneath that score, it is said whether \
 any claim answers it (fully at 0.7), whether a cited claim does, and whether it is within its word limit. With \
 --response <file.docx>, nothing is asked: that Word file is scored, its anchored claims cited and supported while \
-their anchors stand, its other paragraphs cited by nothing, and its key lines judged over its supported claims.\n\n\
+their anchors stand, its other paragraphs cited by nothing, and its key lines judged over its supported claims; \
+and it is reopened in the core, as below.\n\n\
+A document key may give its runs a task in a '## Task' section, a line 'kind: <kind>' and the file it needs, beside \
+the key unless its path is whole: 'kind: draft-section' with 'file: <response.docx>' fills the response document's \
+empty slots from the project, as harness fill does; 'kind: revise-clause' with 'file: <file.docx>' and \
+'paragraph: <n>' (counting from 1, as harness revise counts) asks the question and writes its answer's supported \
+claims in place of that paragraph as Causal Companion's tracked change, their sources in its comment; 'kind: deck', \
+with 'template: <file.potx>' or none, asks it and builds a deck of those claims, each anchored. Without one, or with \
+'kind: answer', the question is answered. The task's file is read, and checked to fit the task, before anything is \
+asked. Each run's file is written to the --answers folder as run-<n>.docx or run-<n>.pptx, when one is given, and \
+reopened in the core and read whole, as Word or as PowerPoint, to see that it opens cleanly: a damaged part is \
+named, and an anchor no longer standing is said. Word and PowerPoint themselves are never opened.\n\n\
 A key item counts only when a supported claim carries it: one that cites a source, and that the support check ran \
 over and did not mark as not stated by its sources. A run whose support check did not run (no model for the \
 checker role, or the check failed) credits nothing, and says so. A row whose file no folder of the project holds, or whose read file does not \
@@ -711,6 +722,9 @@ pub enum HarnessError {
     ResponseUnread { path: PathBuf, why: String },
     #[error("{path} could not be written: {why}")]
     NotWritten { path: PathBuf, why: String },
+    /// A key's task names a file that cannot be used for it (S095).
+    #[error("the task's file {path} could not be used: {why}")]
+    TaskFileUnread { path: PathBuf, why: String },
     #[error("arm B is the same as arm A ({0})")]
     ArmUnchanged(String),
     #[error(transparent)]
@@ -846,6 +860,14 @@ impl Catalogued for HarnessError {
                 "harness/not-written",
                 format!("{} could not be written ({why}).", path.display()),
                 "Check the folder exists and you can write to it, then try again.",
+            ),
+            HarnessError::TaskFileUnread { path, why } => Entry::new(
+                "harness/task-file-unread",
+                format!(
+                    "The key's task cannot use {} ({why}), so nothing was asked.",
+                    path.display()
+                ),
+                "Check the key's '## Task' section names its file beside the key, or by its whole path, and that it is the Word or PowerPoint file the task needs.",
             ),
             HarnessError::ArmUnchanged(arm) => Entry::new(
                 "harness/arm-unchanged",
@@ -1325,6 +1347,8 @@ enum Line {
         /// A document key's requirements, and those whose quote is not where the key says (S095).
         requirements: usize,
         requirements_unplaced: Vec<String>,
+        /// What each run makes: an answer, or a document (S095).
+        makes: eval::Task,
     },
     EvalAsking {
         run: u32,
@@ -1383,6 +1407,9 @@ enum Line {
         all_calls: CallCounts,
         /// The models and hosts each role went to.
         models: Vec<eval::Route>,
+        /// A document task's file, and the file's own check (S095); none for an answer.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        document: Option<DocumentRun>,
     },
     EvalSummary {
         /// The task's key, and its project (S092).
@@ -1430,6 +1457,12 @@ enum Line {
         models: Vec<eval::Route>,
         /// Runs whose support check did not run, so that nothing in them was credited (S092).
         support_unchecked: u32,
+        /// A document task's runs that wrote a file, and those whose file opened cleanly (S095); none for
+        /// an answer task.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        written: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opened_cleanly: Option<u32>,
     },
     /// A set's result (S092): each task's means, and the set's.
     EvalSetSummary {
@@ -1534,6 +1567,8 @@ enum Line {
         supported: usize,
         meaning: Result<eval::Meaning, String>,
         requirements: Option<Result<eval::Requirements, String>>,
+        /// The file's own check: read whole in the core, every anchor found (S095).
+        check: eval::FileCheck,
         seconds: u64,
     },
     Drafted {
@@ -2143,6 +2178,7 @@ impl Line {
                 not_scoreable,
                 requirements,
                 requirements_unplaced,
+                makes,
             } => {
                 let mut s = match set {
                     Some(set) => format!("Task {task} of {tasks} in the set {set}. "),
@@ -2170,6 +2206,12 @@ impl Line {
                             requirements_unplaced.join("; ")
                         ));
                     }
+                }
+                if makes.writes() {
+                    s.push_str(&format!(
+                        "\nEach run's task: {}; the file it writes is reopened in the core to see that it opens cleanly.",
+                        makes.words()
+                    ));
                 }
                 s
             }
@@ -2209,11 +2251,13 @@ impl Line {
                 spent,
                 all_calls,
                 models: _,
+                document,
             } => {
                 let head = run_head(*run, *of, arm.as_deref());
                 if !delivered {
                     return format!(
-                        "{head}: no answer ({outcome}); 0 of {scoreable} rows covered, {seconds} s.{}",
+                        "{head}: no answer ({outcome}); 0 of {scoreable} rows covered, {seconds} s.{}{}",
+                        document.as_ref().map(document_words).unwrap_or_default(),
                         spent_words(spent, all_calls)
                     );
                 }
@@ -2242,6 +2286,9 @@ impl Line {
                 }
                 s.push_str(&eval_measures_words(meaning, figures, traps_hit, *traps));
                 s.push_str(&requirements_words(requirements));
+                if let Some(d) = document {
+                    s.push_str(&document_words(d));
+                }
                 match support {
                     Some(sup) => s.push_str(&format!("\n  Support: {}", sup.words())),
                     None => s.push_str("\n  Support: not checked."),
@@ -2291,6 +2338,8 @@ impl Line {
                 cached_tokens,
                 models,
                 support_unchecked,
+                written,
+                opened_cleanly,
             } => {
                 let mut s = format!(
                 "{}: sentences covered {:.1} of {sentences} on average (least {}, most {}, deviation {:.1}); rows {:.1} of {scoreable} (least {}, most {}, deviation {:.1}); claims {:.1} ({} to {}); {:.0} s a run ({} to {} s).",
@@ -2375,6 +2424,12 @@ impl Line {
                     tokens.max,
                     cached_tokens.mean
                 ));
+                if let (Some(w), Some(c)) = (written, opened_cleanly) {
+                    s.push_str(&format!(
+                        "\nThe file was written in {w} of {} and opened cleanly in {c}, read whole in the core with every anchor standing.",
+                        plural(*runs as usize, "run", "runs")
+                    ));
+                }
                 if *support_unchecked > 0 {
                     s.push_str(&format!(
                         "\nThe support check did not run in {support_unchecked} of {}, so nothing in {} was credited.",
@@ -2409,6 +2464,12 @@ impl Line {
                     s.push_str(&format!(
                         "; requirements answered by a supported claim {a:.1} of {}",
                         t.requirements
+                    ));
+                }
+                if t.written > 0 {
+                    s.push_str(&format!(
+                        "; files opening cleanly {} of {} written",
+                        t.opened_cleanly, t.written
                     ));
                 }
                 s.push_str(&format!(
@@ -2772,6 +2833,7 @@ impl Line {
                 supported,
                 meaning,
                 requirements,
+                check,
                 seconds,
             } => {
                 let mut s = format!(
@@ -2789,6 +2851,7 @@ impl Line {
                     ));
                 }
                 s.push_str(&requirements_words(requirements));
+                s.push_str(&format!("\n  The file: {}.", eval::file_check_words(check)));
                 s
             }
             Line::Drafted {
@@ -4255,6 +4318,60 @@ struct EvalTask {
     texts: std::collections::BTreeMap<String, String>,
     /// The SHA-256 of the key's file, which its noise floor is kept against (S093).
     hash: String,
+    /// The file a document task reads, and its bytes, read when the key is loaded (S095).
+    document: Option<(PathBuf, Vec<u8>)>,
+}
+
+/// Where a task's file is: beside its key, unless its path is absolute (S095).
+fn task_file_path(key: &std::path::Path, file: &str) -> PathBuf {
+    let f = std::path::Path::new(file);
+    if f.is_absolute() {
+        f.to_path_buf()
+    } else {
+        key.parent().unwrap_or(std::path::Path::new(".")).join(f)
+    }
+}
+
+/// Reads a document task's file and sees that the task can use it before anything is asked (S095): a
+/// response document its slots can be found in, a Word file holding the paragraph to revise, a deck
+/// template the deck can be written in.
+fn task_file(
+    key: &std::path::Path,
+    task: &eval::Task,
+) -> Result<Option<(PathBuf, Vec<u8>)>, HarnessError> {
+    let Some(file) = task.file() else {
+        return Ok(None);
+    };
+    let path = task_file_path(key, file);
+    let unusable = |why: String| HarnessError::TaskFileUnread {
+        path: path.clone(),
+        why,
+    };
+    let bytes = std::fs::read(&path).map_err(|e| unusable(e.to_string()))?;
+    let fits = match task {
+        eval::Task::Answer => Ok(()),
+        eval::Task::DraftSection { .. } => cc_office::find_slots(&bytes).map(|_| ()),
+        eval::Task::ReviseClause { paragraph, .. } => cc_office::replace_paragraph_tracked(
+            &bytes,
+            &cc_office::ParagraphTarget::Index(paragraph - 1),
+            "-",
+            &cc_office::Revision::agent("2000-01-01T00:00:00Z"),
+            None,
+        )
+        .map(|_| ()),
+        eval::Task::Deck { .. } => cc_office::write_pptx(
+            &cc_office::DeckDraft {
+                title: "-".into(),
+                slides: Vec::new(),
+                run: None,
+                harness: None,
+            },
+            Some(&bytes),
+        )
+        .map(|_| ()),
+    };
+    fits.map_err(|e| unusable(e.to_string()))?;
+    Ok(Some((path, bytes)))
 }
 
 /// Reads a key and places its rows in its project, the one named or else the key's own; with the rows
@@ -4276,11 +4393,21 @@ fn load_task(
             eval::KeyProblem::NoRows => {
                 "rows in its '## Supporting quotes' table or its '## Requirements' table"
             }
+            eval::KeyProblem::TaskKind => {
+                "task kind it knows ('## Task' kind: answer, draft-section, revise-clause or deck)"
+            }
+            eval::KeyProblem::TaskFile => {
+                "file for its task ('## Task' file: the response document, or the Word file to revise)"
+            }
+            eval::KeyProblem::TaskParagraph => {
+                "paragraph for its revise-clause task ('## Task' paragraph: counting from 1)"
+            }
         },
     })?;
     let Some(wanted) = project.or(key.project.as_deref()) else {
         return Err(HarnessError::NoProjectForKey(path.to_path_buf()));
     };
+    let document = task_file(path, &key.task)?;
     let p = find(app, wanted)?;
     let folders: Vec<(PathBuf, String)> = app
         .folders(&p.id)?
@@ -4309,6 +4436,7 @@ fn load_task(
             req_placed,
             texts,
             hash,
+            document,
         },
         refused,
     ))
@@ -4628,6 +4756,7 @@ fn eval_task(
         not_scoreable,
         requirements: key.requirements.len(),
         requirements_unplaced,
+        makes: key.task.clone(),
     });
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -4661,6 +4790,7 @@ fn eval_task(
             supported: texts.len(),
             meaning,
             requirements,
+            check: eval::file_check(&bytes, false),
             seconds: started.elapsed().as_secs(),
         });
         return Ok(Vec::new());
@@ -4718,7 +4848,38 @@ fn eval_task(
         }
         let before = app.cache().counts();
         let started = std::time::Instant::now();
-        let asked = rt.block_on(app.ask(p, &key.question, &routes, |_| {}, &cancel))?;
+        // A draft-section task fills its response document, each empty slot asked on its own, as
+        // `harness fill` fills it; every other task asks the key's question (S095).
+        let (asked, fill) = match (&key.task, &task.document) {
+            (eval::Task::DraftSection { .. }, Some((path, bytes))) => {
+                let run = fill_document(
+                    app,
+                    p,
+                    &rt,
+                    &routes,
+                    &judge,
+                    path,
+                    bytes,
+                    1,
+                    Some(key),
+                    &mut |_| {},
+                )
+                .map_err(|e| HarnessError::TaskFileUnread {
+                    path: path.clone(),
+                    why: e.to_string(),
+                })?;
+                let mut run = run;
+                let asks = std::mem::take(&mut run.asked);
+                (
+                    joined_asked(&key.question, asks, &run.empty_slots),
+                    Some(run),
+                )
+            }
+            _ => (
+                rt.block_on(app.ask(p, &key.question, &routes, |_| {}, &cancel))?,
+                None,
+            ),
+        };
         let seconds = started.elapsed().as_secs();
         let dropped: &[cc_core::Dropped] = match &asked.outcome {
             Outcome::Delivered { dropped, .. } => dropped,
@@ -4833,6 +4994,27 @@ fn eval_task(
         let unsupported = left_out + withdrawn + not_stated;
         measure("unsupported", unsupported as f64);
         measure("invented", invented.count() as f64);
+        // A document task's file, written and reopened in the core (S095).
+        let document = match &key.task {
+            eval::Task::Answer => None,
+            kind => Some(document_run(
+                kind,
+                task.document.as_ref().map(|(_, b)| b.as_slice()),
+                asked.answer.as_ref(),
+                fill.as_ref(),
+                answers.as_deref(),
+                run,
+            )?),
+        };
+        if let Some(d) = &document {
+            if d.check.is_some() {
+                t.written += 1;
+                measure("opens", if d.clean() { 1.0 } else { 0.0 });
+            }
+            if d.clean() {
+                t.clean += 1;
+            }
+        }
         t.measures.push(measures);
         t.unsupported_n.push(unsupported as f64);
         t.not_stated_n.push(not_stated as f64);
@@ -4894,6 +5076,7 @@ fn eval_task(
             spent,
             all_calls,
             models: models.clone(),
+            document,
         });
     }
     app.cache().end_refresh();
@@ -4942,6 +5125,8 @@ fn eval_task(
             cached_tokens: eval::spread(&t.cached_tokens_n),
             models: models.clone(),
             support_unchecked: t.support_unchecked,
+            written: key.task.writes().then_some(t.written),
+            opened_cleanly: key.task.writes().then_some(t.clean),
         });
         scores.push(eval::TaskScore {
             key: task.name.clone(),
@@ -4959,6 +5144,8 @@ fn eval_task(
             spent: t.spent_all,
             seconds: t.seconds_all,
             models: models.clone(),
+            written: t.written,
+            opened_cleanly: t.clean,
         });
     }
     let floor_at = eval::floor_path(
@@ -5043,6 +5230,355 @@ fn eval_task(
     Ok(scores)
 }
 
+/// A draft-section run's asks taken as one answer (S095): each slot's claims, caveats and warnings in
+/// turn; the support check run only when it ran on every slot's answer, so that a slot it missed credits
+/// nothing; delivered when any slot's ask was, with what the verifier left out of each; and what they all
+/// spent. With no ask back, the run failed and says why.
+fn joined_asked(question: &str, asks: Vec<cc_app::Asked>, empty: &[String]) -> cc_app::Asked {
+    let mut spent = cc_core::Meter::default();
+    let mut answer: Option<AnswerReport> = None;
+    let mut delivered: Option<Outcome> = None;
+    let mut other: Option<Outcome> = None;
+    let mut dropped_all: Vec<cc_core::Dropped> = Vec::new();
+    for a in asks {
+        spent.add(a.spent);
+        match a.outcome {
+            Outcome::Delivered { ref dropped, .. } => {
+                dropped_all.extend(dropped.iter().cloned());
+                if delivered.is_none() {
+                    delivered = Some(a.outcome.clone());
+                }
+            }
+            o => {
+                other.get_or_insert(o);
+            }
+        }
+        if let Some(r) = a.answer {
+            answer = Some(match answer {
+                None => AnswerReport {
+                    question: question.to_string(),
+                    ..r
+                },
+                Some(mut j) => {
+                    j.claims.extend(r.claims);
+                    j.caveats.extend(r.caveats);
+                    j.warnings.extend(r.warnings);
+                    j.verified &= r.verified;
+                    j.supported += r.supported;
+                    j.unsupported += r.unsupported;
+                    j.support = match (j.support.take(), r.support) {
+                        (Some(a), Some(b)) if a.ran() && b.ran() => Some(cc_app::SupportReport {
+                            claims: a.claims + b.claims,
+                            stated: a.stated + b.stated,
+                            repaired: a.repaired + b.repaired,
+                            withdrawn: a.withdrawn + b.withdrawn,
+                            recited: a.recited + b.recited,
+                            marked: a.marked + b.marked,
+                            facts: a.facts + b.facts,
+                            note: a.note.or(b.note),
+                        }),
+                        (a, b) => Some(cc_app::SupportReport {
+                            note: Some(
+                                a.into_iter()
+                                    .chain(b)
+                                    .find(|s| !s.ran())
+                                    .and_then(|s| s.note)
+                                    .unwrap_or_else(|| {
+                                        "the support check did not run on every slot's answer"
+                                            .into()
+                                    }),
+                            ),
+                            ..cc_app::SupportReport::default()
+                        }),
+                    };
+                    j
+                }
+            });
+        }
+    }
+    let outcome = match delivered {
+        Some(Outcome::Delivered {
+            delivery,
+            verification,
+            cut_short,
+            reading,
+            ..
+        }) => Outcome::Delivered {
+            delivery,
+            verification,
+            dropped: dropped_all,
+            cut_short,
+            reading,
+        },
+        _ => other.unwrap_or_else(|| Outcome::Failed {
+            failure: Entry::new(
+                "harness/nothing-filled",
+                format!(
+                    "No slot of the response document was answered: {}.",
+                    if empty.is_empty() {
+                        "it has no empty slot to fill".to_string()
+                    } else {
+                        empty.join("; ")
+                    }
+                ),
+                "Check the response document has the empty slots the key expects, then run the eval again.",
+            )
+            .into(),
+        }),
+    };
+    cc_app::Asked {
+        outcome,
+        answer,
+        spent,
+    }
+}
+
+/// What a document task's run wrote, and the file's own check (S095).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct DocumentRun {
+    /// Where it was written, in the folder for answers; none without one, the file checked as written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    written_to: Option<String>,
+    /// Why nothing was written: no supported claim to write, or the writer refused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    not_written: Option<String>,
+    /// The claims written into it, each anchored to its sources (a revised paragraph's in the change's
+    /// comment).
+    anchored: usize,
+    /// A response document's slots asked, those answered, and each left empty with why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slots: Option<SlotsFilled>,
+    /// The new paragraph reads back as the agent's tracked change, the old one as its tracked deletion.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tracked: Option<bool>,
+    /// The file reopened in the core.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    check: Option<eval::FileCheck>,
+}
+
+impl DocumentRun {
+    /// It was written, opens, and every anchor stands; a revised paragraph's change tracked too.
+    fn clean(&self) -> bool {
+        self.check.as_ref().is_some_and(eval::FileCheck::clean) && self.tracked != Some(false)
+    }
+
+    fn not_written(why: String) -> Self {
+        DocumentRun {
+            written_to: None,
+            not_written: Some(why),
+            anchored: 0,
+            slots: None,
+            tracked: None,
+            check: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct SlotsFilled {
+    asked: usize,
+    answered: usize,
+    empty: Vec<String>,
+}
+
+/// A document task's file for one run (S095): the filled response document as the fill wrote it; the Word
+/// file with its paragraph replaced by the answer's supported claims as the agent's tracked change, their
+/// sources in the change's comment; or a deck of those claims, each anchored, in the task's template. The
+/// bytes, and the claims anchored in them; or why nothing was written.
+fn document_bytes(
+    task: &eval::Task,
+    file: Option<&[u8]>,
+    answer: &AnswerReport,
+    fill: Option<&FillRun>,
+) -> Result<(Vec<u8>, usize), String> {
+    let harness = format!("harness {}", env!("CARGO_PKG_VERSION"));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default();
+    let (claims, _) = cc_app::supported_claims(answer);
+    let none_supported = || "no supported claim to write".to_string();
+    match task {
+        eval::Task::Answer => Err("an answer task writes no file".into()),
+        eval::Task::DraftSection { .. } => match fill {
+            Some(f) => Ok((f.filled.bytes.clone(), f.filled.anchors)),
+            None => Err("the response document was not filled".into()),
+        },
+        eval::Task::ReviseClause { paragraph, .. } => {
+            if claims.is_empty() {
+                return Err(none_supported());
+            }
+            let text: Vec<&str> = claims.iter().map(|c| c.text.as_str()).collect();
+            let explanation = cc_office::Explanation {
+                why: format!("Asked: {}", answer.question),
+                sources: claims.iter().flat_map(|c| c.evidence.clone()).collect(),
+            };
+            let bytes = cc_office::replace_paragraph_tracked(
+                file.unwrap_or_default(),
+                &cc_office::ParagraphTarget::Index(paragraph - 1),
+                &text.join(" "),
+                &cc_office::Revision::agent(iso_seconds(now)),
+                Some(&explanation),
+            )
+            .map_err(|e| e.to_string())?;
+            Ok((bytes, claims.len()))
+        }
+        eval::Task::Deck { .. } => {
+            if claims.is_empty() {
+                return Err(none_supported());
+            }
+            const BULLETS: usize = 5;
+            let parts = claims.len().div_ceil(BULLETS);
+            let slides = claims
+                .chunks(BULLETS)
+                .enumerate()
+                .map(|(i, chunk)| cc_office::SlideDraft {
+                    title: if parts > 1 {
+                        format!("{} ({} of {parts})", answer.question, i + 1)
+                    } else {
+                        answer.question.clone()
+                    },
+                    bullets: chunk
+                        .iter()
+                        .enumerate()
+                        .map(|(j, c)| {
+                            cc_office::Paragraph::claim(
+                                c.text.clone(),
+                                cc_office::Anchor {
+                                    id: format!("claim-{}", i * BULLETS + j + 1),
+                                    evidence: c.evidence.clone(),
+                                },
+                            )
+                        })
+                        .collect(),
+                    notes: None,
+                })
+                .collect();
+            let deck = cc_office::DeckDraft {
+                title: answer.question.clone(),
+                slides,
+                run: Some(answer.run.clone()),
+                harness: Some(harness),
+            };
+            let bytes = cc_office::write_pptx(&deck, file).map_err(|e| e.to_string())?;
+            Ok((bytes, claims.len()))
+        }
+    }
+}
+
+/// Writes a document task's file for one run into the folder for answers, when there is one, and reopens
+/// what was written in the core, or the bytes as written without one (S095).
+fn document_run(
+    task: &eval::Task,
+    file: Option<&[u8]>,
+    answer: Option<&AnswerReport>,
+    fill: Option<&FillRun>,
+    answers: Option<&std::path::Path>,
+    run: u32,
+) -> Result<DocumentRun, HarnessError> {
+    let slots = fill.map(|f| SlotsFilled {
+        asked: f.to_ask,
+        answered: f.filled.answered,
+        empty: f.empty_slots.clone(),
+    });
+    let made = match answer {
+        Some(a) => document_bytes(task, file, a, fill),
+        None => Err("the run gave no answer to write".into()),
+    };
+    let (bytes, anchored) = match made {
+        Ok(b) => b,
+        Err(why) => {
+            return Ok(DocumentRun {
+                slots,
+                ..DocumentRun::not_written(why)
+            });
+        }
+    };
+    let deck = matches!(task, eval::Task::Deck { .. });
+    let (bytes, written_to) = match answers {
+        Some(dir) => {
+            let to = dir.join(format!("run-{run}.{}", if deck { "pptx" } else { "docx" }));
+            let not_written = |e: std::io::Error| HarnessError::NotWritten {
+                path: to.clone(),
+                why: e.to_string(),
+            };
+            std::fs::write(&to, &bytes).map_err(not_written)?;
+            // What is checked is what the folder now holds.
+            (
+                std::fs::read(&to).map_err(not_written)?,
+                Some(to.display().to_string()),
+            )
+        }
+        None => (bytes, None),
+    };
+    let tracked = match task {
+        eval::Task::ReviseClause { .. } => Some(cc_office::read_markup(&bytes).is_ok_and(|m| {
+            let by_agent = |k: cc_office::MarkupKind| {
+                m.items.iter().any(|i| {
+                    i.kind == k
+                        && i.author.as_deref()
+                            == Some(cc_office::Revision::agent("").author.as_str())
+                })
+            };
+            by_agent(cc_office::MarkupKind::Insertion) && by_agent(cc_office::MarkupKind::Deletion)
+        })),
+        _ => None,
+    };
+    Ok(DocumentRun {
+        written_to,
+        not_written: None,
+        anchored,
+        slots,
+        tracked,
+        check: Some(eval::file_check(&bytes, deck)),
+    })
+}
+
+/// A document task's run in words (S095).
+fn document_words(d: &DocumentRun) -> String {
+    let mut s = String::from("\n  The file: ");
+    if let Some(slots) = &d.slots {
+        s.push_str(&format!(
+            "{} of {} empty {} answered",
+            slots.answered,
+            slots.asked,
+            if slots.asked == 1 { "slot" } else { "slots" }
+        ));
+        if !slots.empty.is_empty() {
+            s.push_str(&format!(" (left empty: {})", slots.empty.join("; ")));
+        }
+        s.push_str("; ");
+    }
+    if let Some(why) = &d.not_written {
+        s.push_str(&format!("not written: {why}."));
+        return s;
+    }
+    let its = if d.anchored == 1 { "its" } else { "their" };
+    match d.tracked {
+        None => s.push_str(&format!(
+            "{} anchored to {its} sources",
+            plural(d.anchored, "claim", "claims")
+        )),
+        Some(tracked) => s.push_str(&format!(
+            "{} written in place of the paragraph, {its} sources in the change's comment, {}",
+            plural(d.anchored, "claim", "claims"),
+            if tracked {
+                "as Causal Companion's tracked change"
+            } else {
+                "but the change does not read back as a tracked change"
+            }
+        )),
+    }
+    if let Some(to) = &d.written_to {
+        s.push_str(&format!(", written to {to}"));
+    }
+    if let Some(c) = &d.check {
+        s.push_str(&format!("; {}", eval::file_check_words(c)));
+    }
+    s.push('.');
+    s
+}
+
 /// One arm's runs of a task, measure by measure (S092, S093).
 #[derive(Default)]
 struct Tally {
@@ -5076,6 +5612,9 @@ struct Tally {
     measures: Vec<eval::Measures>,
     /// Why a run is no sample of the harness: it gave no answer, or its support check did not run.
     unsampled: Vec<String>,
+    /// A document task's runs that wrote a file, and those whose file opened cleanly (S095).
+    written: u32,
+    clean: u32,
 }
 
 /// The meaning check over one answer (S135): for each key line, the highest probability System One
@@ -5502,7 +6041,6 @@ fn run_fill(
     key: Option<&std::path::Path>,
     say: &mut dyn FnMut(Line),
 ) -> Result<u8, HarnessError> {
-    use futures_util::StreamExt;
     let unread = |why: String| HarnessError::ResponseUnread {
         path: file.to_path_buf(),
         why,
@@ -5527,8 +6065,72 @@ fn run_fill(
         .map_err(|e| HarnessError::Runtime(e.to_string()))?;
     let routes: Routes = rt.block_on(app.routes(app.ask_level(p)))?;
     let judge = system_one(&routes, Some(p.id.clone()));
-    let (found, decided_by) =
-        slots_by_system_one(&rt, &judge, &bytes).map_err(|e| unread(e.to_string()))?;
+    let run = fill_document(
+        app,
+        p,
+        &rt,
+        &routes,
+        &judge,
+        file,
+        &bytes,
+        at_once,
+        key.as_ref(),
+        say,
+    )
+    .map_err(|e| unread(e.to_string()))?;
+    let (filled, slots, to_ask) = (run.filled, run.slots, run.to_ask);
+    let out = match out {
+        Some(o) => o.to_path_buf(),
+        None => {
+            let stem = file
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "response".into());
+            file.with_file_name(format!("{stem} - filled by Causal Companion.docx"))
+        }
+    };
+    std::fs::write(&out, &filled.bytes).map_err(|e| HarnessError::NotWritten {
+        path: out.clone(),
+        why: e.to_string(),
+    })?;
+    say(Line::Filled {
+        file: out.display().to_string(),
+        answered: filled.answered,
+        anchors: filled.anchors,
+        left_empty: filled.left_empty,
+        kept: filled.kept + (slots - to_ask),
+    });
+    Ok(EXIT_OK)
+}
+
+/// A response document filled from a project (S148), as `harness fill` fills it and a draft-section task's
+/// runs do (S095): its slots, every ask that came back, the slots left empty with why, and the new file.
+struct FillRun {
+    slots: usize,
+    to_ask: usize,
+    asked: Vec<cc_app::Asked>,
+    empty_slots: Vec<String>,
+    filled: cc_office::Filled,
+}
+
+/// Fills a response document's empty slots from a project: each asked as a question of its own, a few at
+/// once, said as each lands; one cut at the reply cap asked again in parts (S155), with a key's
+/// requirements for a template's section. The original bytes are not touched.
+#[allow(clippy::too_many_arguments)]
+fn fill_document(
+    app: &App,
+    p: &ProjectEntry,
+    rt: &tokio::runtime::Runtime,
+    routes: &Routes,
+    judge: &Result<(cc_models::OllamaSystemOne, String), String>,
+    file: &std::path::Path,
+    bytes: &[u8],
+    at_once: usize,
+    key: Option<&eval::Key>,
+    say: &mut dyn FnMut(Line),
+) -> Result<FillRun, cc_office::OfficeError> {
+    use futures_util::StreamExt;
+    let (found, decided_by) = slots_by_system_one(rt, judge, bytes)?;
     let to_ask: Vec<usize> = found
         .slots
         .iter()
@@ -5547,14 +6149,13 @@ fn run_fill(
     let of = to_ask.len();
     let mut answers: Vec<Option<cc_office::SlotAnswer>> = vec![None; found.slots.len()];
     let mut run_id = None;
+    let mut asked = Vec::new();
+    let mut empty_slots = Vec::new();
     rt.block_on(async {
         let mut asking = futures_util::stream::iter(to_ask.iter().copied().map(|i| {
             let slot = &found.slots[i];
             let question = slot_question(slot);
-            let routes = &routes;
             let cancel = &cancel;
-            let judge = &judge;
-            let key = key.as_ref();
             async move {
                 let started = std::time::Instant::now();
                 let asked = app.ask(p, &question, routes, |_| {}, cancel).await;
@@ -5600,6 +6201,7 @@ fn run_fill(
             n += 1;
             let slot = found.slots[i].clone();
             let joined = join_tries(&tries, parts);
+            asked.extend(tries.into_iter().filter_map(Result::ok));
             if let Some(run) = &joined.run {
                 run_id.get_or_insert_with(|| run.clone());
             }
@@ -5624,6 +6226,9 @@ fn run_fill(
                 empty: empty.clone(),
                 seconds,
             });
+            if let Some(why) = &empty {
+                empty_slots.push(format!("{} ({why})", slot.label));
+            }
             answers[i] = Some(cc_office::SlotAnswer {
                 missing: empty.map(|why| format!("Not answered by Causal Companion: {why}.")),
                 slot,
@@ -5637,35 +6242,19 @@ fn run_fill(
         .map(|d| d.as_secs())
         .unwrap_or_default();
     let filled = cc_office::fill_slots(
-        &bytes,
+        bytes,
         &answers,
         &cc_office::Revision::agent(iso_seconds(now)),
         run_id,
         Some(format!("harness {}", env!("CARGO_PKG_VERSION"))),
-    )
-    .map_err(|e| unread(e.to_string()))?;
-    let out = match out {
-        Some(o) => o.to_path_buf(),
-        None => {
-            let stem = file
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "response".into());
-            file.with_file_name(format!("{stem} - filled by Causal Companion.docx"))
-        }
-    };
-    std::fs::write(&out, &filled.bytes).map_err(|e| HarnessError::NotWritten {
-        path: out.clone(),
-        why: e.to_string(),
-    })?;
-    say(Line::Filled {
-        file: out.display().to_string(),
-        answered: filled.answered,
-        anchors: filled.anchors,
-        left_empty: filled.left_empty,
-        kept: filled.kept + (found.slots.len() - to_ask.len()),
-    });
-    Ok(EXIT_OK)
+    )?;
+    Ok(FillRun {
+        slots: found.slots.len(),
+        to_ask: to_ask.len(),
+        asked,
+        empty_slots,
+        filled,
+    })
 }
 
 /// Seconds since 1970 as an ISO 8601 time in UTC, as Word dates its changes.

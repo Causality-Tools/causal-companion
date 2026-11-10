@@ -34,6 +34,11 @@
 //! passed the support check) and within its limit (the words of the claims that answer it). A key may have
 //! requirements, supporting quotes or both.
 //!
+//! **A document task** (S095): a key's optional `## Task` section gives its runs a [`Task`], filling a response
+//! document's slots, revising a paragraph of a Word file as a tracked change, or building a deck; each run's
+//! file is reopened in the core and read whole ([`file_check`]), a damaged part named and an anchor no longer
+//! standing said, Word and PowerPoint never opened (ADR 0087).
+//!
 //! **Paired runs and the noise floor** (S093): each run's [`Measures`] by name; the floor, each measure's
 //! difference between two runs of the same harness ([`floor_of`]), kept per task against its key's hash
 //! ([`Floor`]); two arms, the levers each sets ([`Arm`]), compared measure by measure ([`compare`]), each
@@ -72,6 +77,186 @@ pub struct Key {
     pub requirements: Vec<Requirement>,
     /// The mapped project the key is asked of, from its `## Project` section (S092).
     pub project: Option<String>,
+    /// What a run does with the question, from its `## Task` section: an answer when there is none (S095).
+    pub task: Task,
+}
+
+/// What a key's runs make (S095), from its `## Task` section: an answer, as a research key's; or a document,
+/// written by the app's own paths and then reopened in the core to see that it opens cleanly. A file it
+/// names is found beside the key unless its path is absolute.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Task {
+    /// The question asked and its answer scored.
+    Answer,
+    /// A response document's empty slots filled from the project, as `harness fill` fills them.
+    DraftSection { file: String },
+    /// One paragraph of a Word file, counted from 1 as `harness revise` counts, replaced as the agent's
+    /// tracked change by the answer's supported claims, its sources in the change's comment.
+    ReviseClause { file: String, paragraph: usize },
+    /// A deck of the answer's supported claims, each anchored, in a template when one is named.
+    Deck { template: Option<String> },
+}
+
+impl Task {
+    /// Whether the run writes a document.
+    pub fn writes(&self) -> bool {
+        !matches!(self, Task::Answer)
+    }
+
+    /// The task in the person's words.
+    pub fn words(&self) -> String {
+        match self {
+            Task::Answer => "answer the question".into(),
+            Task::DraftSection { file } => format!("fill the response document {file}"),
+            Task::ReviseClause { file, paragraph } => {
+                format!("revise paragraph {paragraph} of {file} as a tracked change")
+            }
+            Task::Deck { template: None } => "build a deck".into(),
+            Task::Deck {
+                template: Some(t), ..
+            } => format!("build a deck in the template {t}"),
+        }
+    }
+
+    /// The file the task reads, when it reads one: the response document, the Word file to revise or the
+    /// deck's template.
+    pub fn file(&self) -> Option<&str> {
+        match self {
+            Task::Answer | Task::Deck { template: None } => None,
+            Task::DraftSection { file } | Task::ReviseClause { file, .. } => Some(file),
+            Task::Deck { template: Some(t) } => Some(t),
+        }
+    }
+}
+
+/// Reads a key's `## Task` section: `kind: answer | draft-section | revise-clause | deck`, then the file the
+/// kind needs (`file:` for a response document or a Word file to revise, `paragraph:` for the one revised,
+/// `template:` for a deck's), each on a line of its own.
+fn task_of(section: Option<&str>) -> Result<Task, KeyProblem> {
+    let Some(section) = section else {
+        return Ok(Task::Answer);
+    };
+    let field = |name: &str| {
+        section.lines().find_map(|l| {
+            let l = l.trim().trim_start_matches(['-', '*']).trim();
+            let (k, v) = l.split_once(':')?;
+            let v = v.trim().trim_matches('`').trim();
+            (k.trim().eq_ignore_ascii_case(name) && !v.is_empty()).then(|| v.to_string())
+        })
+    };
+    let file = || field("file").ok_or(KeyProblem::TaskFile);
+    match field("kind").map(|k| k.to_lowercase()).as_deref() {
+        None | Some("answer") => Ok(Task::Answer),
+        Some("draft-section") => Ok(Task::DraftSection { file: file()? }),
+        Some("revise-clause") => Ok(Task::ReviseClause {
+            file: file()?,
+            paragraph: field("paragraph")
+                .and_then(|p| p.parse().ok())
+                .filter(|p| *p >= 1)
+                .ok_or(KeyProblem::TaskParagraph)?,
+        }),
+        Some("deck") => Ok(Task::Deck {
+            template: field("template"),
+        }),
+        Some(_) => Err(KeyProblem::TaskKind),
+    }
+}
+
+/// The file's own check (S095): a document a run wrote, reopened in the core and read whole, as Word or as
+/// PowerPoint, and each claim its citation map anchors found where it was written. The app never opens
+/// Word or PowerPoint to see it (ADR 0087).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FileCheck {
+    /// `Word` or `PowerPoint`.
+    pub format: String,
+    /// Every part read; else what failed, naming the damaged part when one is.
+    pub opens: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// The claims its citation map anchors, and those found standing.
+    pub anchors: usize,
+    pub standing: usize,
+    /// Each anchor not standing, by its id, with what became of it.
+    pub lost: Vec<String>,
+}
+
+impl FileCheck {
+    /// It opens, and every anchor stands.
+    pub fn clean(&self) -> bool {
+        self.opens && self.lost.is_empty()
+    }
+}
+
+/// Reopens a written document in the core (S095): a Word file read whole, its text, comments, notes,
+/// headers and footers, its structure with its styles and numbering, and its anchors; a deck, its slides'
+/// text and notes and its anchors. A file with no citation map has no anchors to lose.
+pub fn file_check(bytes: &[u8], deck: bool) -> FileCheck {
+    use cc_office::OfficeError;
+    let format = if deck { "PowerPoint" } else { "Word" };
+    let read = || -> Result<Vec<cc_office::AnchorState>, OfficeError> {
+        let anchors = if deck {
+            cc_office::deck_text(bytes)?;
+            cc_office::read_deck_anchors(bytes)
+        } else {
+            cc_office::read_markup(bytes)?;
+            cc_office::read_blocks_of(bytes)?;
+            cc_office::read_anchors(bytes)
+        };
+        match anchors {
+            Err(OfficeError::NoAnchorMap) => Ok(Vec::new()),
+            other => other,
+        }
+    };
+    match read() {
+        Ok(states) => {
+            let lost: Vec<String> = states
+                .iter()
+                .filter_map(|s| match s {
+                    cc_office::AnchorState::Standing { .. } => None,
+                    cc_office::AnchorState::Edited { id } => Some(format!("{id} (changed)")),
+                    cc_office::AnchorState::Gone { id } => Some(format!("{id} (gone)")),
+                })
+                .collect();
+            FileCheck {
+                format: format.into(),
+                opens: true,
+                problem: None,
+                anchors: states.len(),
+                standing: states.len() - lost.len(),
+                lost,
+            }
+        }
+        Err(e) => FileCheck {
+            format: format.into(),
+            opens: false,
+            problem: Some(e.to_string()),
+            anchors: 0,
+            standing: 0,
+            lost: Vec::new(),
+        },
+    }
+}
+
+/// The file's own check in a sentence (S095).
+pub fn file_check_words(c: &FileCheck) -> String {
+    match (&c.problem, c.lost.is_empty()) {
+        (Some(why), _) => format!("it does not open cleanly as {}: {why}", c.format),
+        (None, true) if c.anchors == 0 => {
+            format!("it opens cleanly as {}, with no claim anchored", c.format)
+        }
+        (None, true) => format!(
+            "it opens cleanly as {}, all {} anchors standing",
+            c.format, c.anchors
+        ),
+        (None, false) => format!(
+            "it opens as {}, but {} of its {} anchors are lost: {}",
+            c.format,
+            c.lost.len(),
+            c.anchors,
+            c.lost.join(", ")
+        ),
+    }
 }
 
 /// One requirement of a document key (S095): the buyer's words, the quote that places them in the
@@ -173,6 +358,12 @@ pub struct TrapPhrase {
 pub enum KeyProblem {
     NoQuestion,
     NoRows,
+    /// Its `## Task` names a kind the eval does not know (S095).
+    TaskKind,
+    /// Its task needs a file and names none.
+    TaskFile,
+    /// Its revise-clause task names no paragraph, counting from 1.
+    TaskParagraph,
 }
 
 fn section<'a>(md: &'a str, heading: &str) -> Option<&'a str> {
@@ -229,6 +420,7 @@ pub fn parse_key(md: &str) -> Result<Key, KeyProblem> {
     if rows.is_empty() && requirements.is_empty() {
         return Err(KeyProblem::NoRows);
     }
+    let task = task_of(section(md, "Task"))?;
     let expected = section(md, "Expected answer").unwrap_or("");
     let names = names_in(expected);
     Ok(Key {
@@ -244,6 +436,7 @@ pub fn parse_key(md: &str) -> Result<Key, KeyProblem> {
                 .find(|l| !l.is_empty())
                 .map(str::to_string)
         }),
+        task,
     })
 }
 
@@ -702,6 +895,9 @@ pub struct TaskScore {
     pub spent: cc_core::Meter,
     pub seconds: u64,
     pub models: Vec<Route>,
+    /// A document task's runs that wrote a file, and those whose file opened cleanly (S095).
+    pub written: u32,
+    pub opened_cleanly: u32,
 }
 
 /// A set's result (S092): its tasks' means added up, against what they could make, and what all their
@@ -725,6 +921,9 @@ pub struct SetTotals {
     pub spent: cc_core::Meter,
     pub seconds: u64,
     pub models: Vec<Route>,
+    /// The document tasks' runs that wrote a file, and those whose file opened cleanly (S095).
+    pub written: u32,
+    pub opened_cleanly: u32,
 }
 
 /// Adds up a set's tasks.
@@ -761,6 +960,8 @@ pub fn set_totals(tasks: &[TaskScore]) -> SetTotals {
         spent,
         seconds: tasks.iter().map(|t| t.seconds).sum(),
         models,
+        written: tasks.iter().map(|t| t.written).sum(),
+        opened_cleanly: tasks.iter().map(|t| t.opened_cleanly).sum(),
     }
 }
 
@@ -1247,7 +1448,7 @@ pub fn score_requirements(
 
 /// The measures two runs are compared on (S093), in the order they are said, each with its words: the
 /// scores, then what a run should keep at none.
-pub const MEASURES: [(&str, &str); 14] = [
+pub const MEASURES: [(&str, &str); 15] = [
     ("sentences", "sentences covered"),
     ("rows", "rows covered"),
     ("made", "key lines made"),
@@ -1263,6 +1464,7 @@ pub const MEASURES: [(&str, &str); 14] = [
     ("fully", "requirements answered fully"),
     ("requirements_cited", "requirements a cited claim answers"),
     ("committed", "requirements committed to"),
+    ("opens", "written files opening cleanly"),
     ("unsupported", "unsupported claims"),
     ("invented", "invented evidence"),
 ];
@@ -2159,6 +2361,8 @@ mod tests {
             },
             seconds: 4,
             models: vec![route("Planner", "m")],
+            written: 0,
+            opened_cleanly: 0,
         };
         let t = set_totals(&[task(3, 2.0, 5, Some(4.0), 6), task(4, 1.5, 0, None, 4)]);
         assert_eq!((t.tasks, t.runs, t.sentences), (2, 4, 7));
@@ -2201,6 +2405,14 @@ mod tests {
         );
         let t = set_totals(&[doc(4, Some(2.5), 0), doc(3, None, 0)]);
         assert_eq!(t.requirements_supported, None, "not measured on every task");
+        // A document task's files written and opened cleanly add up over the set (S095).
+        let files = |written, opened_cleanly| TaskScore {
+            written,
+            opened_cleanly,
+            ..task(0, 0.0, 0, None, 1)
+        };
+        let t = set_totals(&[files(2, 2), files(2, 1), task(3, 2.0, 5, None, 1)]);
+        assert_eq!((t.written, t.opened_cleanly), (4, 3));
         assert_eq!(
             routes_words(&[
                 route("Planner", "m"),
@@ -2576,6 +2788,212 @@ mod tests {
             stored_floor(Some("{}"), "abc")
                 .expect_err("not a floor")
                 .starts_with("the task's noise floor could not be read (")
+        );
+    }
+
+    // ---- Document tasks and the file's own check (S095) ----
+
+    #[test]
+    fn a_keys_task_reads_its_kind_and_the_file_it_needs() {
+        let key = |task: &str| {
+            parse_key(&format!(
+                "## Question\n\nWhat do we offer?\n\n## Requirements\n\n| n | requirement | file | quote |\n| --- | --- | --- | --- |\n| 1 | Say what you offer. | terms.md | what you offer |\n\n{task}"
+            ))
+        };
+        assert_eq!(key("").map(|k| k.task), Ok(Task::Answer));
+        assert_eq!(
+            key("## Task\n\nkind: draft-section\nfile: `response form.docx`\n").map(|k| k.task),
+            Ok(Task::DraftSection {
+                file: "response form.docx".into()
+            })
+        );
+        assert_eq!(
+            key("## Task\n\n- kind: revise-clause\n- file: contract.docx\n- paragraph: 4\n")
+                .map(|k| k.task),
+            Ok(Task::ReviseClause {
+                file: "contract.docx".into(),
+                paragraph: 4
+            })
+        );
+        assert_eq!(
+            key("## Task\n\nkind: deck\ntemplate: brand.potx\n").map(|k| k.task),
+            Ok(Task::Deck {
+                template: Some("brand.potx".into())
+            })
+        );
+        assert_eq!(
+            key("## Task\n\nkind: Deck\n").map(|k| k.task),
+            Ok(Task::Deck { template: None })
+        );
+        assert_eq!(
+            key("## Task\n\nkind: answer\n").map(|k| k.task),
+            Ok(Task::Answer)
+        );
+        // What a task cannot run without is refused when the key is read.
+        assert_eq!(key("## Task\n\nkind: poem\n"), Err(KeyProblem::TaskKind));
+        assert_eq!(
+            key("## Task\n\nkind: draft-section\n"),
+            Err(KeyProblem::TaskFile)
+        );
+        assert_eq!(
+            key("## Task\n\nkind: revise-clause\nfile: c.docx\nparagraph: 0\n"),
+            Err(KeyProblem::TaskParagraph)
+        );
+        let t = Task::ReviseClause {
+            file: "c.docx".into(),
+            paragraph: 2,
+        };
+        assert!(t.writes() && !Task::Answer.writes());
+        assert_eq!(
+            t.words(),
+            "revise paragraph 2 of c.docx as a tracked change"
+        );
+        assert_eq!(t.file(), Some("c.docx"));
+        assert_eq!(Task::Deck { template: None }.file(), None);
+        assert_eq!(
+            serde_json::to_value(&t).expect("JSON"),
+            serde_json::json!({"kind": "revise-clause", "file": "c.docx", "paragraph": 2})
+        );
+    }
+
+    fn sample(name: &str) -> Vec<u8> {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../samples")
+                .join(name),
+        )
+        .expect("the sample")
+    }
+
+    /// A copy of a package with the stored bytes of one part overwritten, as a disk or a copy might damage
+    /// them: its name, its place and the package's directory still there.
+    fn damaged(package: &[u8], part: &str) -> Vec<u8> {
+        let mut out = package.to_vec();
+        let name = part.as_bytes();
+        let at = (0..out.len().saturating_sub(30 + name.len()))
+            .find(|&i| {
+                out[i..i + 4] == *b"PK\x03\x04"
+                    && u16::from_le_bytes([out[i + 26], out[i + 27]]) as usize == name.len()
+                    && &out[i + 30..i + 30 + name.len()] == name
+            })
+            .expect("the part's header");
+        let extra = u16::from_le_bytes([out[at + 28], out[at + 29]]) as usize;
+        let data = at + 30 + name.len() + extra;
+        let stored =
+            u32::from_le_bytes([out[at + 18], out[at + 19], out[at + 20], out[at + 21]]) as usize;
+        let len = stored.clamp(1, 64);
+        for b in &mut out[data..data + len] {
+            *b ^= 0xA5;
+        }
+        out
+    }
+
+    #[test]
+    fn a_word_file_the_app_wrote_reopens_cleanly_with_every_anchor_standing() {
+        let c = file_check(&sample("docx/editor-spike/drafted-answer.docx"), false);
+        assert!(c.clean(), "{c:?}");
+        assert_eq!((c.anchors, c.standing), (7, 7));
+        assert_eq!(
+            file_check_words(&c),
+            "it opens cleanly as Word, all 7 anchors standing"
+        );
+        // A file the app did not write has no anchors to lose.
+        let plain = file_check(&sample("docx/form.docx"), false);
+        assert!(plain.clean(), "{plain:?}");
+        assert_eq!(
+            file_check_words(&plain),
+            "it opens cleanly as Word, with no claim anchored"
+        );
+    }
+
+    #[test]
+    fn a_damaged_or_truncated_word_file_is_named_and_a_lost_anchor_said() {
+        let bytes = sample("docx/editor-spike/drafted-answer.docx");
+        let c = file_check(&damaged(&bytes, "word/document.xml"), false);
+        assert!(!c.opens && !c.clean());
+        assert_eq!(
+            file_check_words(&c),
+            "it does not open cleanly as Word: the file is damaged: word/document.xml"
+        );
+        let cut = file_check(&bytes[..bytes.len() / 2], false);
+        assert!(!cut.opens);
+        assert_eq!(
+            file_check_words(&cut),
+            "it does not open cleanly as Word: not a Word file"
+        );
+        // A claim's paragraph replaced as a tracked change: the file opens, but the anchors of the claims
+        // it held no longer stand (the drafted answer's seven run on as one paragraph).
+        let replaced = cc_office::replace_paragraph_tracked(
+            &bytes,
+            &cc_office::ParagraphTarget::Anchor("claim-1".into()),
+            "Something else entirely.",
+            &cc_office::Revision::agent("2026-11-10T00:00:00Z"),
+            None,
+        )
+        .expect("replaced");
+        let edited = file_check(&replaced, false);
+        assert!(edited.opens && !edited.clean(), "{edited:?}");
+        assert_eq!(edited.lost.len(), 7, "{edited:?}");
+        assert!(
+            file_check_words(&edited).starts_with(
+                "it opens as Word, but 7 of its 7 anchors are lost: claim-1 (changed), "
+            ),
+            "{}",
+            file_check_words(&edited)
+        );
+    }
+
+    #[test]
+    fn a_deck_reopens_cleanly_and_a_damaged_slide_is_named() {
+        let claim = |id: &str, text: &str| {
+            cc_office::Paragraph::claim(
+                text,
+                cc_office::Anchor {
+                    id: id.into(),
+                    evidence: vec![cc_office::EvidenceRef {
+                        doc: "plan.md".into(),
+                        start: 0,
+                        end: 10,
+                        snippet_hash: "ab".into(),
+                    }],
+                },
+            )
+        };
+        let deck = cc_office::write_pptx(
+            &cc_office::DeckDraft {
+                title: "The plan".into(),
+                slides: vec![cc_office::SlideDraft {
+                    title: "What changed".into(),
+                    bullets: vec![
+                        claim("claim-1", "The opening moved to May."),
+                        claim("claim-2", "The cases arrived late."),
+                    ],
+                    notes: None,
+                }],
+                run: None,
+                harness: None,
+            },
+            None,
+        )
+        .expect("a deck");
+        let c = file_check(&deck, true);
+        assert!(c.clean(), "{c:?}");
+        assert_eq!(
+            file_check_words(&c),
+            "it opens cleanly as PowerPoint, all 2 anchors standing"
+        );
+        let broken = file_check(&damaged(&deck, "ppt/slides/slide2.xml"), true);
+        assert_eq!(
+            broken.problem.as_deref(),
+            Some("the file is damaged: ppt/slides/slide2.xml"),
+            "{broken:?}"
+        );
+        // A Word file is no deck.
+        assert_eq!(
+            file_check(&sample("docx/form.docx"), true)
+                .problem
+                .as_deref(),
+            Some("not a PowerPoint file")
         );
     }
 }

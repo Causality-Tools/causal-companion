@@ -3470,3 +3470,336 @@ fn revise_writes_a_tracked_change_beside_the_file() {
         )
     );
 }
+
+// ---- harness eval: document tasks, the file each run writes reopened in the core (S095) ----
+
+/// A document key over the demo: one requirement the plan places, and its task.
+fn document_key(task: &str) -> String {
+    format!(
+        "# A document key\n\n## Question\n\nWho sets the opening date?\n\n## Requirements\n\n\
+| n | requirement | file | quote | limit |\n| --- | --- | --- | --- | --- |\n\
+| 1 | Say who sets the opening date. | `01-exhibition-plan.md` | holds delegated authority to set and change the opening date | 50 words |\n\n\
+## Task\n\n{task}\n"
+    )
+}
+
+/// A host serving System One, which says yes to every requirement and commitment it is asked of, added
+/// after the project is mapped.
+fn system_one_host(t: &TempDir, kc: &MockKeychain) -> (tokio::runtime::Runtime, StubServer) {
+    let (rt, s1) = stub_host("pplx-decider-flash:4b");
+    s1.respond_json(
+        "/api/show",
+        200,
+        &serde_json::json!({"details": {}, "model_info": {}, "capabilities": ["decision"]}),
+    );
+    s1.respond_json(
+        "/v1/systemone",
+        200,
+        &serde_json::json!({"answers": {
+            "makes": {"type": "noul", "noul": 0.9},
+            "commits": {"type": "noul", "noul": 0.8}
+        }}),
+    );
+    assert_eq!(
+        harness(&["host", "add", &s1.url()], kc, Some(t)).code,
+        EXIT_OK
+    );
+    (rt, s1)
+}
+
+fn copy_sample(name: &str, to: &std::path::Path) {
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../samples/docx")
+            .join(name),
+        to,
+    )
+    .expect("copy");
+}
+
+#[test]
+fn a_draft_section_task_fills_its_response_document_and_reopens_it_cleanly() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("eval-draft");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
+    let (_rt1, _s1) = system_one_host(&t, &kc);
+    let keys = t.0.join("keys");
+    std::fs::create_dir_all(&keys).expect("keys");
+    copy_sample("template.docx", &keys.join("response.docx"));
+    let key = keys.join("draft.key.md");
+    std::fs::write(
+        &key,
+        document_key("kind: draft-section\nfile: response.docx"),
+    )
+    .expect("key");
+    let answers = t.0.join("answers");
+    // The template's one empty section, "4 Price", is asked as a question of its own.
+    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let key_s = key.display().to_string();
+    let r = harness(
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            &key_s,
+            "--runs",
+            "1",
+            "--answers",
+            &answers.display().to_string(),
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    let written = answers.join("run-1.docx");
+    for words in [
+        "Each run's task: fill the response document response.docx; the file it writes is reopened in the core to see that it opens cleanly.\n".to_string(),
+        "Requirements answered by a supported claim: 1 of 1; by any claim 1 (1 fully), cited 1, committed 1".into(),
+        format!(
+            "\n  The file: 1 of 1 empty slot answered; 2 claims anchored to their sources, written to {}; it opens cleanly as Word, all 2 anchors standing.\n",
+            written.display()
+        ),
+        "\nThe file was written in 1 of 1 run and opened cleanly in 1, read whole in the core with every anchor standing.\n".into(),
+    ] {
+        assert!(r.out.contains(&words), "missing {words:?} in:\n{}", r.out);
+    }
+    // What the folder holds is the filled response, its claims under the section it was asked for.
+    let filled = std::fs::read(&written).expect("the filled response");
+    let text = cc_office::docx_text(&filled).expect("text");
+    assert!(
+        text.contains("Helen Okafor decided the opening date."),
+        "{text}"
+    );
+    assert!(text.find("Price") < text.find("Helen Okafor"), "{text}");
+}
+
+#[test]
+fn a_revise_clause_task_replaces_its_paragraph_as_a_tracked_change_and_keeps_a_private_log_to_scores()
+ {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("eval-revise");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
+    let (_rt1, _s1) = system_one_host(&t, &kc);
+    let keys = t.0.join("keys");
+    std::fs::create_dir_all(&keys).expect("keys");
+    let contract = keys.join("contract.docx");
+    copy_sample("editor-spike/structured-marked.docx", &contract);
+    let key = keys.join("revise.key.md");
+    std::fs::write(
+        &key,
+        format!(
+            "private: true\n\n{}",
+            document_key(&format!(
+                "kind: revise-clause\nfile: {}\nparagraph: 2",
+                contract.display()
+            ))
+        ),
+    )
+    .expect("key");
+    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let answers = t.0.join("answers");
+    let r = harness(
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            &key.display().to_string(),
+            "--runs",
+            "1",
+            "--answers",
+            &answers.display().to_string(),
+            "--json",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    let lines = json_lines(&r.out);
+    assert_eq!(
+        lines[0]["makes"],
+        serde_json::json!({"kind": "revise-clause", "file": contract.display().to_string(), "paragraph": 2})
+    );
+    let run = &lines[1];
+    assert_eq!(run["kind"], "eval_run");
+    assert_eq!(run["requirements"]["Ok"]["supported"], 1, "{run}");
+    let d = &run["document"];
+    assert_eq!(d["anchored"], 2, "{d}");
+    assert_eq!(d["tracked"], true, "{d}");
+    assert_eq!(d["check"]["opens"], true, "{d}");
+    assert_eq!(d["check"]["lost"], serde_json::json!([]), "{d}");
+    assert_eq!(lines[2]["written"], 1);
+    assert_eq!(lines[2]["opened_cleanly"], 1);
+    // The revised file reads back with the claims as the agent's insertion and the old paragraph as its
+    // deletion, the other side's changes and comment kept.
+    let revised = std::fs::read(answers.join("run-1.docx")).expect("the revised file");
+    let m = cc_office::read_markup(&revised).expect("markup");
+    let agent = |k: cc_office::MarkupKind| {
+        m.items
+            .iter()
+            .filter(|i| i.kind == k && i.author.as_deref() == Some("Causal Companion"))
+            .map(|i| i.text.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        agent(cc_office::MarkupKind::Insertion),
+        ["Helen Okafor decided the opening date. The exhibition was to open on 14 March."]
+    );
+    assert_eq!(agent(cc_office::MarkupKind::Deletion).len(), 1);
+    let comment = agent(cc_office::MarkupKind::Comment).join(" ");
+    assert!(
+        comment.starts_with("Asked: Who sets the opening date?"),
+        "{comment}"
+    );
+    assert!(
+        m.items
+            .iter()
+            .any(|i| i.author.as_deref() != Some("Causal Companion")),
+        "the other side's kept"
+    );
+    // A private key's log keeps its scores: the file's check by its numbers and marks, never its path.
+    let kept = lines
+        .iter()
+        .find(|l| l["kind"] == "eval_log")
+        .and_then(|l| l["path"].as_str())
+        .expect("the log");
+    let log = std::fs::read_to_string(kept).expect("the log");
+    for private in [
+        "Who sets the opening date",
+        "contract.docx",
+        "run-1.docx",
+        "Helen Okafor",
+    ] {
+        assert!(!log.contains(private), "{private} kept in the log:\n{log}");
+    }
+    let log: serde_json::Value = serde_json::from_str(&log).expect("JSON");
+    let run = &log["lines"][1];
+    assert_eq!(run["document"]["check"]["opens"], true, "{run}");
+    assert_eq!(run["document"]["tracked"], true, "{run}");
+    assert_eq!(log["lines"][0]["makes"]["kind"], "revise-clause");
+}
+
+#[test]
+fn a_deck_task_builds_a_deck_of_the_supported_claims_each_anchored() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("eval-deck");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
+    let key = t.0.join("deck.key.md");
+    std::fs::write(&key, document_key("kind: deck")).expect("key");
+    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let r = harness(
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            &key.display().to_string(),
+            "--runs",
+            "1",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    // With no folder for answers the deck is checked as written, and with no System One the requirement
+    // check is said not to have run while the file's own check stands.
+    for words in [
+        "Each run's task: build a deck; the file it writes is reopened in the core to see that it opens cleanly.\n",
+        "\n  The file: 2 claims anchored to their sources; it opens cleanly as PowerPoint, all 2 anchors standing.\n",
+        "\nThe file was written in 1 of 1 run and opened cleanly in 1, read whole in the core with every anchor standing.\n",
+    ] {
+        assert!(r.out.contains(words), "missing {words:?} in:\n{}", r.out);
+    }
+    // A response written elsewhere, scored with nothing asked, has the file's own check too.
+    let response = t.0.join("drafted.docx");
+    copy_sample("editor-spike/drafted-answer.docx", &response);
+    std::fs::write(&key, document_key("kind: answer")).expect("key");
+    let r = harness(
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            &key.display().to_string(),
+            "--response",
+            &response.display().to_string(),
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    assert!(
+        r.out
+            .contains("\n  The file: it opens cleanly as Word, all 7 anchors standing.\n"),
+        "{}",
+        r.out
+    );
+}
+
+#[test]
+fn a_task_whose_file_cannot_be_used_is_refused_before_anything_is_asked() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("eval-taskfile");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
+    let key = t.0.join("missing.key.md");
+    std::fs::write(&key, document_key("kind: draft-section\nfile: gone.docx")).expect("key");
+    let before = stub.requests().len();
+    let r = harness(
+        &["eval", "Demo", "--key", &key.display().to_string()],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED, "{}", r.out);
+    let gone = t.0.join("gone.docx");
+    assert!(
+        r.err
+            .starts_with(&format!("The key's task cannot use {} (", gone.display())),
+        "{}",
+        r.err
+    );
+    assert!(
+        r.err.contains("), so nothing was asked.\nCheck the key's '## Task' section names its file beside the key, or by its whole path, and that it is the Word or PowerPoint file the task needs."),
+        "{}",
+        r.err
+    );
+    // A revise-clause task whose paragraph the file does not hold.
+    copy_sample("form.docx", &t.0.join("short.docx"));
+    std::fs::write(
+        &key,
+        document_key("kind: revise-clause\nfile: short.docx\nparagraph: 999"),
+    )
+    .expect("key");
+    let r = harness(
+        &["eval", "Demo", "--key", &key.display().to_string()],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED, "{}", r.out);
+    assert!(
+        r.err
+            .contains("was not found in the document), so nothing was asked."),
+        "{}",
+        r.err
+    );
+    // An unknown kind is refused when the key is read.
+    std::fs::write(&key, document_key("kind: poem")).expect("key");
+    let r = harness(
+        &["eval", "Demo", "--key", &key.display().to_string()],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.err.contains("has no task kind it knows ('## Task' kind: answer, draft-section, revise-clause or deck)."),
+        "{}",
+        r.err
+    );
+    assert_eq!(stub.requests().len(), before, "nothing was asked");
+}
