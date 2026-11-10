@@ -1185,3 +1185,160 @@ fn keep_other(store: &ProjectStore, scratch: &cc_store::testing::TempDir) -> cc_
     .expect("kept")
     .0
 }
+
+/// One research run's rows (S082): a search made and one refused, a page read, one refused and one
+/// that failed, and a span taken from the page and from a file.
+fn inquiry() -> Inquiry {
+    let not_done = |what: &str, why: &str| NotDone {
+        what: what.into(),
+        why: why.into(),
+    };
+    Inquiry {
+        run: "ask-1794319320".into(),
+        question: "What marks the channel, and when did the quay lights fail?".into(),
+        ended: "Delivered, with every claim backed by a source".into(),
+        questions: vec![
+            "what marks the channel".into(),
+            "when the quay lights failed".into(),
+        ],
+        queries: vec!["leading lights channel".into()],
+        sources: vec![
+            "the memo in the project".into(),
+            "a pilotage guide on the web".into(),
+        ],
+        searched: vec!["leading lights channel".into()],
+        not_searched: vec![not_done(
+            "quay lights failure",
+            "Not allowed: Don't allow, chosen in the app's own dialog",
+        )],
+        read: vec!["https://pilot.example/lights".into()],
+        not_read: vec![
+            not_done(
+                "https://pilot.example/members",
+                "Not allowed: Don't allow, chosen in the app's own dialog",
+            ),
+            not_done("https://pilot.example/gone", "Its host answered 404."),
+        ],
+        taken: vec![
+            Taken {
+                source: "memo.md".into(),
+                web: false,
+                place: "characters 0–32".into(),
+                claim: "The quay lights failed in March.".into(),
+            },
+            Taken {
+                source: "https://pilot.example/lights".into(),
+                web: true,
+                place: "characters 0–56".into(),
+                claim: "Leading lights are a pair of beacons that mark a channel".into(),
+            },
+        ],
+    }
+}
+
+/// S082: a research run's page lists its searches, the pages read and not read with why, and what
+/// was taken, under its series' folder; it is the research writer's alone, and another run of the
+/// same question adds a page beside it.
+#[test]
+fn a_research_page_lists_the_searches_the_pages_read_and_not_read_with_why_and_what_was_taken() {
+    let (_t, store) = temp_project("codex-inquiry").expect("project");
+    let codex = Codex::new(&store).expect("codex").at(WHEN);
+    let rows = inquiry();
+    let path = codex.write_inquiry(&rows).expect("written");
+    assert_eq!(
+        path,
+        "research/what-marks-the-channel-and-when-did-the-quay-lights-fail/ask-1794319320.md"
+    );
+    assert!(Writer::Research.owns(&path));
+    let written = codex.page(&path).expect("read").expect("a page");
+    assert_eq!(written.written_by_run, "ask-1794319320");
+    assert_eq!(written.body_md, inquiry_body(&rows));
+    assert_eq!(
+        written.body_md,
+        "# Research: What marks the channel, and when did the quay lights fail?\n\n\
+         _What run `ask-1794319320` searched, read and took. Each search and each page read asked before it ran; its plan approved none of them. This page is a record, never a source to cite._\n\n\
+         - Ended: Delivered, with every claim backed by a source.\n\n\
+         ## The inquiry\n\n\
+         - Questions to answer: what marks the channel; when the quay lights failed.\n\
+         - Seed queries: leading lights channel.\n\
+         - Sources that bear: the memo in the project; a pilotage guide on the web.\n\n\
+         ## Searches\n\n\
+         - \"leading lights channel\": searched.\n\
+         - \"quay lights failure\": not searched. Not allowed: Don't allow, chosen in the app's own dialog.\n\n\
+         ## Pages read\n\n\
+         - https://pilot.example/lights\n\n\
+         ## Pages not read, and why\n\n\
+         - https://pilot.example/members: Not allowed: Don't allow, chosen in the app's own dialog.\n\
+         - https://pilot.example/gone: Its host answered 404.\n\n\
+         ## What was taken\n\n\
+         Each span a claim of the answer rests on.\n\n\
+         ### From the web\n\n\
+         - https://pilot.example/lights, characters 0–56: Leading lights are a pair of beacons that mark a channel.\n\n\
+         ### From the project's files\n\n\
+         - memo.md, characters 0–32: The quay lights failed in March.\n"
+    );
+
+    // A second run of the same question is a page of the same series; the first is left as it is.
+    let mut again = inquiry();
+    again.run = "ask-1794319999".into();
+    again.read.clear();
+    again.taken.clear();
+    let second = codex.write_inquiry(&again).expect("written");
+    assert_eq!(
+        second,
+        "research/what-marks-the-channel-and-when-did-the-quay-lights-fail/ask-1794319999.md"
+    );
+    assert_eq!(
+        codex.page(&path).expect("read").expect("kept").body_md,
+        inquiry_body(&rows)
+    );
+    let body = codex.page(&second).expect("read").expect("a page").body_md;
+    assert!(body.contains("## Pages read\n\nNo page was read from the web.\n"));
+    assert!(
+        body.contains("### From the web\n\nNothing.\n\n### From the project's files\n\nNothing.\n")
+    );
+
+    // A run that planned nothing and asked for nothing says so in each section.
+    let bare = inquiry_body(&Inquiry {
+        run: "ask-1".into(),
+        question: "?".into(),
+        ended: "Stopped.".into(),
+        ..Inquiry::default()
+    });
+    assert!(bare.contains("## The inquiry\n\nThe run made no plan.\n"));
+    assert!(bare.contains("## Searches\n\nNo search of the web was asked for.\n"));
+    assert!(bare.contains("## Pages not read, and why\n\nNone: every page asked for was read.\n"));
+
+    // No other writer may write or clear a research page.
+    let e = codex
+        .write(Writer::Answers, &page(&path, "Research", "x"))
+        .expect_err("not its page");
+    assert!(matches!(e, CodexError::NotYours { .. }));
+    assert_eq!(codex.clear(Writer::Answers, &[]).expect("cleared"), 0);
+    assert!(codex.page(&path).expect("read").is_some());
+}
+
+/// S082: a series is named from its question, within 60 characters and cut at a word; a run's name
+/// is kept to what a path may hold.
+#[test]
+fn a_series_is_named_from_its_question() {
+    assert_eq!(
+        series_of("  Leading lights: what are they?  "),
+        "leading-lights-what-are-they"
+    );
+    assert_eq!(series_of("?!"), "inquiry");
+    let long = series_of(
+        "What marks the channel into the harbour, and when did the quay lights last fail outright?",
+    );
+    assert_eq!(
+        long,
+        "what-marks-the-channel-into-the-harbour-and-when-did-the"
+    );
+    assert!(long.chars().count() <= 60);
+    assert_eq!(series_of(&"a".repeat(80)), "a".repeat(60));
+    assert_eq!(
+        inquiry_path("Leading lights", "ask 1/../x"),
+        "research/leading-lights/ask-1----x.md"
+    );
+    assert_eq!(inquiry_path("", ""), "research/inquiry/run.md");
+}

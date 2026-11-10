@@ -127,6 +127,12 @@ enum Action {
         /// with a project document, a web page or a tool's output in view waits there for review.
         #[arg(long, value_name = "ON|OFF", default_value = "off", value_parser = ["on", "off"])]
         lessons: String,
+        /// Research the question (S082): the run plans an inquiry, reads the project's files as any
+        /// question does and, under "Web search on", searches the web and reads pages, each call
+        /// asking on its own. What it searched, read and took is kept as a page of the project's
+        /// casebook and printed after the answer. It is kept in no chat.
+        #[arg(long, conflicts_with_all = ["chat", "after"])]
+        research: bool,
     },
     /// Make or show a signed allowlist: the calls a run with nobody present may make, each binding a tool,
     /// the host it reaches and its arguments (S069). Signed with this computer's keychain key, so an edit
@@ -1780,6 +1786,12 @@ enum Line {
         project: String,
         question: String,
     },
+    /// A research run's page in the project's casebook (S082): what it searched, the pages it read and
+    /// did not read with why, and what its answer took.
+    ResearchPage {
+        path: String,
+        body: String,
+    },
     /// One frame of the run's step list; `model` names the model its role routed to.
     Frame {
         frame: Frame,
@@ -2870,6 +2882,10 @@ impl Line {
             ),
             Line::Joining { words, .. } => words.clone(),
             Line::Asking { project, question } => format!("Asking {project}: {question}"),
+            Line::ResearchPage { path, body } => format!(
+                "\nKept in the project's casebook as {path}\n\n{}",
+                body.trim_end()
+            ),
             Line::Frame { frame, model } => frame_words(frame, model.as_deref()),
             Line::Answer { answer } => answer_words(answer),
             Line::EvalStart {
@@ -2918,6 +2934,11 @@ impl Line {
                         "\nEach run's task: {}; the file it writes is reopened in the core to see that it opens cleanly.",
                         makes.words()
                     ));
+                }
+                if matches!(makes, eval::Task::Research) {
+                    s.push_str(
+                        "\nEach run's task: research the question; it is planned as an inquiry, and its answer is scored as any answer's.",
+                    );
                 }
                 s
             }
@@ -4981,6 +5002,7 @@ fn perform(
             after,
             allowlist,
             lessons,
+            research,
         } => {
             // On an allowlist the run has nobody present: refused before asking unless its signature holds.
             let app = match allowlist {
@@ -5009,7 +5031,15 @@ fn perform(
                 (None, true) => Some(app.chat(&p)?.latest()),
                 (None, false) => None,
             };
-            let code = ask(&app, &p, question, in_chat, args.json && args.tokens, say)?;
+            let code = ask(
+                &app,
+                &p,
+                question,
+                in_chat,
+                *research,
+                args.json && args.tokens,
+                say,
+            )?;
             said_cache(&app, say);
             return Ok(code);
         }
@@ -5346,12 +5376,14 @@ fn allowlist(
 }
 
 /// Asks, printing the step list as it streams, then the answer or why there is none. With `in_chat`, the
-/// question is a turn of the project's chat after the turn it names (none for a new line).
+/// question is a turn of the project's chat after the turn it names (none for a new line). With
+/// `research`, the question is researched (S082), and its page in the casebook is printed after its answer.
 fn ask(
     app: &App,
     p: &ProjectEntry,
     question: &str,
     in_chat: Option<Option<u32>>,
+    research: bool,
     tokens: bool,
     say: &mut dyn FnMut(Line),
 ) -> Result<u8, HarnessError> {
@@ -5376,6 +5408,10 @@ fn ask(
                 .ask_in_chat(p, question, &routes, after, frames, &cancel)
                 .await
                 .map(|(asked, turn)| (asked, Some((turn, after)))),
+            None if research => app
+                .research(p, question, &routes, frames, &cancel)
+                .await
+                .map(|asked| (asked, None)),
             None => app
                 .ask(p, question, &routes, frames, &cancel)
                 .await
@@ -5400,7 +5436,18 @@ fn ask(
         // The review comes once the answer is said (S099), and never fails the ask. With lesson writing
         // off it asks nothing, so nothing is kept for it.
         let to_review = app.lessons_on().then(|| answer.clone());
+        // What the research searched, read and took, as its page in the casebook says it (S082).
+        let page = match research {
+            true => app.research_page(p, &answer.run)?,
+            false => None,
+        };
         say(Line::Answer { answer });
+        if let Some(page) = page {
+            say(Line::ResearchPage {
+                path: page.path,
+                body: page.body,
+            });
+        }
         if let Some(answer) = to_review {
             review_said(&rt, app, p, &answer, &routes, &cancel, say);
         }
@@ -5524,7 +5571,7 @@ fn task_file(
     };
     let bytes = std::fs::read(&path).map_err(|e| unusable(e.to_string()))?;
     let fits = match task {
-        eval::Task::Answer => Ok(()),
+        eval::Task::Answer | eval::Task::Research => Ok(()),
         eval::Task::DraftSection { .. } => empty_slot_to_fill(&bytes),
         eval::Task::ReviseClause { paragraph, .. } => cc_office::replace_paragraph_tracked(
             &bytes,
@@ -5596,7 +5643,7 @@ fn load_task(
                 "rows in its '## Supporting quotes' table or its '## Requirements' table"
             }
             eval::KeyProblem::TaskKind => {
-                "task kind it knows ('## Task' kind: answer, draft-section, revise-clause or deck)"
+                "task kind it knows ('## Task' kind: answer, research, draft-section, revise-clause or deck)"
             }
             eval::KeyProblem::TaskFile => {
                 "file for its task ('## Task' file: the response document, or the Word file to revise)"
@@ -6325,6 +6372,11 @@ fn eval_runs(
                 }
                 (joined_asked(&key.question, asks, &f.empty_slots), Some(f))
             }
+            // A research task researches the key's question (S082); its answer is scored as any other.
+            (eval::Task::Research, _) => (
+                rt.block_on(app.research(p, &key.question, &routes, |_| {}, &cancel))?,
+                None,
+            ),
             _ => (
                 rt.block_on(app.ask(p, &key.question, &routes, |_| {}, &cancel))?,
                 None,
@@ -6375,7 +6427,7 @@ fn eval_runs(
         }
         // A document task's file, written and reopened in the core (S095).
         let document = match &key.task {
-            eval::Task::Answer => None,
+            eval::Task::Answer | eval::Task::Research => None,
             kind => Some(document_run(
                 kind,
                 task.document.as_ref().map(|(_, b)| b.as_slice()),
@@ -6872,7 +6924,9 @@ fn document_bytes(
     let none_supported = || "no supported claim to write".to_string();
     let texts = |c: &[cc_office::ClaimInput]| c.iter().map(|c| c.text.clone()).collect::<Vec<_>>();
     match task {
-        eval::Task::Answer => Err("an answer task writes no file".into()),
+        eval::Task::Answer | eval::Task::Research => {
+            Err("an answer or a research task writes no file".into())
+        }
         eval::Task::DraftSection { .. } => match fill.map(|f| (&f.filled, f)) {
             Some((Ok(filled), f)) => Ok((filled.bytes.clone(), filled.anchors, f.written.clone())),
             Some((Err(e), _)) => Err(format!(

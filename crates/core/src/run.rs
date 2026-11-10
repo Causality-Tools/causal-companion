@@ -4,6 +4,9 @@
 //! 1. **Budget**, before every model or tool effect.
 //! 2. **Orient**: the project's case index, within its own budget, in the prompts until there is a plan.
 //! 3. **Plan**: a typed step before the tool rounds, whose words are the reason of the steps after it.
+//!    A research task's plan is an inquiry's, with its seed queries and the sources that bear, and its
+//!    steps work by the answer's contract and how an inquiry goes (S082). A plan approves nothing: the
+//!    tools it names that ask are said on the step list as asking first.
 //! 4. **Read**: the material in full when it fits one reading; otherwise in parts, each part an
 //!    independent part-reader effect whose notes keep only that part's handles, run as a sub-run with
 //!    its own share of the budget (S032).
@@ -36,13 +39,13 @@ use crate::ledger::Ledger;
 use crate::turn::{
     AskedCall, MAX_PARTS, Plan, PlanPart, Reply, ToolOffer, check_call, delivery_step,
     notes_schema, notes_so_far, parse_notes, parse_plan, parse_reply, plan_schema,
-    turn_schema_with_parts,
+    research_plan_schema, turn_schema_with_parts,
 };
 
 // The prompts are the pinned core's text (S030), read from the harness tree's `core/`.
 use crate::harness::{
     ANSWER as ANSWER_SYSTEM, Assembled, DRAFT as DRAFT_SYSTEM, PART_READER as PART_READER_SYSTEM,
-    PLAN as PLAN_SYSTEM, REPAIR, SUMMARISER as SUMMARISER_SYSTEM,
+    PLAN as PLAN_SYSTEM, REPAIR, RESEARCH, RESEARCH_PLAN, SUMMARISER as SUMMARISER_SYSTEM,
 };
 
 /// How many replies running may fail their schema before the run fails: one retry.
@@ -56,6 +59,29 @@ pub(crate) const LEAST_READER_ROOM: usize = 200;
 /// The last line of the notes of a part reader that went past its share of the budget (S032).
 const STOPPED_AT_SHARE: &str =
     "- Its reader went past its share of the budget, so these notes may stop short.";
+
+/// Names in words: "a", "a and b", "a, b and c".
+fn names(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// What the step list says of a plan that names tools which ask (S082): a plan approves nothing, so
+/// each call still asks when it is made.
+fn plan_asks_words(asking: &[String]) -> String {
+    match asking {
+        [one] => format!(
+            "The plan names {one}, which asks before it runs: each call asks on its own, and the plan approves none."
+        ),
+        _ => format!(
+            "The plan names {}, which ask before they run: each call asks on its own, and the plan approves none.",
+            names(asking)
+        ),
+    }
+}
 
 /// Numbers in words: "2", "2 and 3", "1, 2 and 3".
 fn numbers(parts: &[u32]) -> String {
@@ -1144,6 +1170,11 @@ impl Run {
         &self.input
     }
 
+    /// The task kind the run works as: the kind given, or the one routing or the planner chose (S031).
+    pub fn kind(&self) -> TaskKind {
+        self.kind
+    }
+
     /// The summary this run wrote of its chat's earlier turns, if it compacted them.
     pub fn summary(&self) -> Option<&str> {
         self.summary.as_deref()
@@ -1767,6 +1798,19 @@ impl Run {
         p.push('\n');
         let budget = self.budget_words();
         p.push_str(&budget);
+        // A research task is planned as an inquiry, with its seed queries and the sources that bear
+        // (S082), once its kind is settled: a plan that still chooses the kind is planned as any task.
+        let (system, schema) = if self.kind == TaskKind::Research && !self.planner_routes {
+            (
+                format!("{PLAN_SYSTEM}{RESEARCH_PLAN}"),
+                research_plan_schema(&self.input.tools),
+            )
+        } else {
+            (
+                PLAN_SYSTEM.to_string(),
+                plan_schema(&self.input.tools, self.planner_routes),
+            )
+        };
         let effects = vec![
             Effect::Emit(Frame::StepStarted {
                 step: self.step,
@@ -1783,9 +1827,9 @@ impl Run {
             Effect::Model {
                 id,
                 role: Role::Planner,
-                system: PLAN_SYSTEM.to_string(),
+                system,
                 prompt: p,
-                schema: Some(plan_schema(&self.input.tools, self.planner_routes)),
+                schema: Some(schema),
                 sub_run: None,
             },
         ];
@@ -1898,10 +1942,13 @@ impl Run {
                 self.reason("what the task rests on has been read"),
             ),
         };
+        // A research task works by the answer's contract and, after it, how an inquiry goes (S082).
         let system = match self.kind {
-            TaskKind::Draft => DRAFT_SYSTEM,
-            TaskKind::Answer | TaskKind::Research | TaskKind::General => ANSWER_SYSTEM,
+            TaskKind::Draft => DRAFT_SYSTEM.to_string(),
+            TaskKind::Research => format!("{ANSWER_SYSTEM}{RESEARCH}"),
+            TaskKind::Answer | TaskKind::General => ANSWER_SYSTEM.to_string(),
         };
+        let system = system.as_str();
         let schema = {
             let parts = count(self.plan_parts().len());
             let call_parts = self
@@ -2467,6 +2514,18 @@ impl Run {
                         StepRecord::new(self.step, Operation::Route, Some(Role::Planner), "");
                     record.reason = format!("the planner chose {}", kind_key(kind));
                     self.records.push(record);
+                    // An inquiry is planned as one: with its kind settled, the plan step is asked
+                    // again, for the seed queries and the sources that bear (S082).
+                    if kind == TaskKind::Research {
+                        self.planner_routes = false;
+                        self.unreadable = 0;
+                        return Phase::Plan;
+                    }
+                }
+                // A plan approves nothing: the tools it names that ask are said, as asking first.
+                let asking = plan.asking(&self.input.tools);
+                if !asking.is_empty() {
+                    self.noted.push(plan_asks_words(&asking));
                 }
                 self.plan = Some(plan);
                 self.planned = true;
@@ -2798,6 +2857,12 @@ impl Run {
             p.push_str(&format!("Your plan: {}\n", plan.approach.trim()));
             if !plan.look_for.is_empty() {
                 p.push_str(&format!("Look for: {}\n", plan.look_for.join("; ")));
+            }
+            if !plan.queries.is_empty() {
+                p.push_str(&format!("Seed queries: {}\n", plan.queries.join("; ")));
+            }
+            if !plan.sources.is_empty() {
+                p.push_str(&format!("Sources that bear: {}\n", plan.sources.join("; ")));
             }
             p.push('\n');
         }

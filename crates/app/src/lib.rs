@@ -1761,6 +1761,8 @@ pub mod figures;
 pub mod folders;
 pub use folders::Folder;
 pub mod draft;
+mod inquiry;
+pub use inquiry::ResearchPage;
 pub mod modules;
 mod pages;
 mod search;

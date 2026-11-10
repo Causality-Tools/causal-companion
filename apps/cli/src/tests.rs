@@ -5462,7 +5462,7 @@ fn a_task_whose_file_cannot_be_used_is_refused_before_anything_is_asked() {
     );
     assert_eq!(r.code, EXIT_FAILED);
     assert!(
-        r.err.contains("has no task kind it knows ('## Task' kind: answer, draft-section, revise-clause or deck)."),
+        r.err.contains("has no task kind it knows ('## Task' kind: answer, research, draft-section, revise-clause or deck)."),
         "{}",
         r.err
     );
@@ -6186,5 +6186,123 @@ fn trusting_a_host_through_the_apps_own_connection_gives_the_warning_and_takes_t
     assert_ne!(
         run(&["host", "trust", &id, "--off", "--accept-preview"]).code,
         EXIT_OK
+    );
+}
+
+/// S082: `harness ask --research` researches the question: the run is planned as an inquiry, and what it
+/// searched, read and took is printed after the answer, as its page in the project's casebook says it.
+/// It is kept in no chat.
+#[test]
+fn ask_research_plans_an_inquiry_and_prints_its_page_in_the_casebook() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("ask-research");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
+    let chats = |stub: &StubServer| {
+        stub.requests()
+            .into_iter()
+            .filter(|q| q.path == "/api/chat")
+            .map(|q| String::from_utf8_lossy(&q.body).into_owned())
+            .collect::<Vec<_>>()
+    };
+    let before = chats(&stub).len();
+    let plan = r#"{"approach":"Find who decided the opening date.","look_for":["the decision"],"tools":["resolve","neighbourhood"],"queries":[],"sources":["the exhibition plan"]}"#;
+    for reply in [plan, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let r = harness(
+        &["ask", "Demo", "Who set the opening date?", "--research"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    let told = chats(&stub);
+    assert!(
+        told[before].contains("the plan is the plan of an inquiry"),
+        "the plan step is the inquiry's"
+    );
+    assert!(
+        told[before + 1].contains("This task is research: an inquiry answered from the project")
+    );
+    let out = &r.out;
+    for words in [
+        "\nAnswer\n1. Helen Okafor decided the opening date. [1]\n",
+        "\nKept in the project's casebook as research/who-set-the-opening-date/ask-",
+        "\n# Research: Who set the opening date?\n",
+        "\n- Sources that bear: the exhibition plan.\n",
+        "\n## Searches\n\nNo search of the web was asked for.\n",
+        "\n## Pages read\n\nNo page was read from the web.\n",
+        "\n### From the web\n\nNothing.\n",
+        "\n### From the project's files\n\n- 01-exhibition-plan.md, ",
+        ": Helen Okafor decided the opening date.\n",
+    ] {
+        assert!(out.contains(words), "missing {words:?} in:\n{out}");
+    }
+
+    // An answer prints no such page; and research is kept in no chat, so it is refused with one.
+    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let r = harness(&["ask", "Demo", "Who set the opening date?"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    assert!(!r.out.contains("casebook as research/"), "{}", r.out);
+    for with in ["--chat", "--after=1"] {
+        assert!(
+            Args::try_parse_from(["harness", "ask", "Demo", "Who?", "--research", with]).is_err(),
+            "--research with {with}"
+        );
+    }
+    let parsed =
+        Args::try_parse_from(["harness", "ask", "Demo", "Who?", "--research"]).expect("parses");
+    assert!(matches!(
+        parsed.action,
+        Some(Action::Ask { research: true, .. })
+    ));
+}
+
+/// S082: a key whose task is `kind: research` has its question researched, each run planned as an
+/// inquiry, and its answer scored against the key as any answer's is.
+#[test]
+fn eval_researches_a_key_whose_task_is_research_and_scores_its_answer() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("eval-research");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
+    let key = t.0.join("research.key.md");
+    std::fs::write(&key, format!("{EVAL_KEY}\n## Task\n\nkind: research\n")).expect("key");
+    let key = key.display().to_string();
+    let chats = |stub: &StubServer| {
+        stub.requests()
+            .into_iter()
+            .filter(|q| q.path == "/api/chat")
+            .map(|q| String::from_utf8_lossy(&q.body).into_owned())
+            .collect::<Vec<_>>()
+    };
+    let before = chats(&stub).len();
+    let plan = r#"{"approach":"Find who decided the opening date.","look_for":["the decision"],"tools":["resolve","neighbourhood"],"queries":[],"sources":["the exhibition plan"]}"#;
+    for reply in [plan, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let r = harness(
+        &["eval", "Demo", "--key", &key, "--runs", "1"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    for words in [
+        "\nEach run's task: research the question; it is planned as an inquiry, and its answer is scored as any answer's.\n",
+        "Run 1 of 1: 2 of 3 sentences covered (2 of 3 rows), 2 claims, verified, ",
+    ] {
+        assert!(r.out.contains(words), "missing {words:?} in:\n{}", r.out);
+    }
+    assert!(
+        !r.out.contains("the file it writes"),
+        "a research task writes no file:\n{}",
+        r.out
+    );
+    let told = chats(&stub);
+    assert!(
+        told[before].contains("the plan is the plan of an inquiry"),
+        "the run is planned as an inquiry"
     );
 }

@@ -385,6 +385,26 @@ pub struct Plan {
     /// The task kind, when routing left the choice to the planner.
     #[serde(default)]
     pub kind: Option<TaskKind>,
+    /// A research task's seed queries: the first searches worth making (S082).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queries: Vec<String>,
+    /// A research task's sources that bear: which of the project's files, and which kinds of page.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+}
+
+impl Plan {
+    /// The tools the plan names that ask before they run, in the plan's order, each once: what a plan
+    /// card marks as asking first. Naming one approves nothing: each call asks when it is made.
+    pub fn asking(&self, tools: &[ToolOffer]) -> Vec<String> {
+        let mut asking: Vec<String> = Vec::new();
+        for name in &self.tools {
+            if !asking.contains(name) && tools.iter().any(|t| t.name == *name && t.class.asks()) {
+                asking.push(name.clone());
+            }
+        }
+        asking
+    }
 }
 
 /// One part of the question, as the plan split it.
@@ -430,6 +450,19 @@ pub fn plan_schema(tools: &[ToolOffer], choose_kind: bool) -> Value {
             json!({ "type": "string", "enum": ["answer", "research", "draft", "general"] });
         schema["required"] = json!(["approach", "look_for", "tools", "parts", "kind"]);
     }
+    schema
+}
+
+/// The schema of a research task's plan step (S082): the plan's own fields, the seed queries and the
+/// sources that bear. The kind is settled before an inquiry is planned, so it never chooses one.
+pub fn research_plan_schema(tools: &[ToolOffer]) -> Value {
+    let mut schema = plan_schema(tools, false);
+    let list = json!({ "type": "array", "items": { "type": "string" } });
+    schema["properties"]["queries"] = list.clone();
+    schema["properties"]["sources"] = list;
+    schema["required"] = json!([
+        "approach", "look_for", "tools", "parts", "queries", "sources"
+    ]);
     schema
 }
 

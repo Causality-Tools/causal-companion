@@ -11,11 +11,13 @@
 mod blocks;
 mod gather;
 mod harness;
+mod inquiry;
 mod writer;
 
 pub use blocks::{Block, blocks};
 pub use gather::{gather_case_facts, gather_source, gather_sources};
 pub use harness::{DroppedClaim, HARNESS_PATH, HarnessRows, ReadBehind, ToolReads, harness_body};
+pub use inquiry::{Inquiry, NotDone, Taken, inquiry_body, inquiry_path, series_of};
 pub use writer::{Extracted, ExtractionRow, SourceRow, SourceSummary, Writer};
 
 use cc_catalogue::{Catalogued, Entry};

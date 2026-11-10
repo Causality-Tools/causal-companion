@@ -1374,7 +1374,15 @@ impl App {
         cancel: &Cancel,
     ) -> Result<Asked> {
         Ok(self
-            .ask_with(project, question, routes, How::Afresh, frames, cancel)
+            .ask_with(
+                project,
+                question,
+                TaskKind::Answer,
+                routes,
+                How::Afresh,
+                frames,
+                cancel,
+            )
             .await?
             .0)
     }
@@ -1393,7 +1401,42 @@ impl App {
         cancel: &Cancel,
     ) -> Result<Asked> {
         Ok(self
-            .ask_with(project, question, routes, How::Probe(probe), frames, cancel)
+            .ask_with(
+                project,
+                question,
+                TaskKind::Answer,
+                routes,
+                How::Probe(probe),
+                frames,
+                cancel,
+            )
+            .await?
+            .0)
+    }
+
+    /// Researches a question of a project (S082): as [`App::ask`], but the run works as research, the
+    /// kind the person chose, so it is not routed. It plans an inquiry, reads the project's files as
+    /// any question does and, where it is offered them, searches the web and reads pages, each call
+    /// asking on its own. However it ends, what it searched, read and took is kept as a page of the
+    /// project's casebook, `research/<series>/<run>.md`, written from the run's own log.
+    pub async fn research(
+        &self,
+        project: &ProjectEntry,
+        question: &str,
+        routes: &Routes,
+        frames: impl FnMut(Frame) + Send,
+        cancel: &Cancel,
+    ) -> Result<Asked> {
+        Ok(self
+            .ask_with(
+                project,
+                question,
+                TaskKind::Research,
+                routes,
+                How::Afresh,
+                frames,
+                cancel,
+            )
             .await?
             .0)
     }
@@ -1416,6 +1459,7 @@ impl App {
             .ask_with(
                 project,
                 question,
+                TaskKind::Answer,
                 routes,
                 How::InChat(after),
                 frames,
@@ -1425,10 +1469,12 @@ impl App {
         Ok((asked, turn.unwrap_or(0)))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn ask_with(
         &self,
         project: &ProjectEntry,
         question: &str,
+        as_kind: TaskKind,
         routes: &Routes,
         how: How<'_>,
         frames: impl FnMut(Frame) + Send,
@@ -1520,7 +1566,7 @@ impl App {
             };
             (index, draft)
         };
-        let mut input = RunInput::new(TaskKind::Answer, question);
+        let mut input = RunInput::new(as_kind, question);
         // The harness it works by: the pinned core and the base of the modules switched on (S030). A
         // probe of an improve pass runs on its candidate's harness, under what the pass has left (S101).
         input.harness = match probe {
@@ -1645,6 +1691,10 @@ impl App {
         input.material = material;
         // The orientation, the follow-up, the investigation after parts and routing, as the levers say.
         apply_levers(&mut input, &levers, index, draft);
+        // A kind the person chose themselves is not routed (S031).
+        if as_kind != TaskKind::Answer {
+            input.route = cc_core::RouteMode::Off;
+        }
         // The project's lessons, with lesson writing on (S100): only those out of quarantine, for every
         // run alike, an unattended one included. Off, as it is until measured to help, no run reads one,
         // so an eval's arm without lessons is not steered by the lessons its other arm wrote.
@@ -1750,12 +1800,13 @@ impl App {
             .into_inner()
             .unwrap_or_else(|p| p.into_inner());
         let drawn = drawn_of(&drawn_files);
+        // The run as it ended, rebuilt from its log: its book, its plan and the kind it worked as.
+        let ran = run_of(&log);
         // The turn kept in the chat, with the run its answer is saved under (S028). A probe starts from
         // the chat's line and is no turn of it.
         let turn = match chat.filter(|_| probe.is_none()) {
             Some((mut chat, after)) => {
-                let run = run_of(&log);
-                let id = chat.chat.record(after, &run, &outcome);
+                let id = chat.chat.record(after, &ran, &outcome);
                 if let Some(t) = chat.chat.turn(id) {
                     crate::chat::keep(&store, t, &run_id)?;
                 }
@@ -1770,7 +1821,7 @@ impl App {
                 reading,
                 ..
             } => {
-                let book = book_of(&log);
+                let book = ran.book().clone();
                 let report = AnswerReport {
                     harness: Some(log.harness().to_string()),
                     run: run_id.clone(),
@@ -1828,10 +1879,40 @@ impl App {
                 )
                 .await?;
                 place_citations(&store, &drawn, &mut report.claims);
+                // A research run's page (S082), from its log and this checked answer. It is a record of
+                // rows already kept, so one that could not be written never costs the person their
+                // answer: it is said beside it.
+                if ran.kind() == TaskKind::Research
+                    && let Err(e) = crate::inquiry::write_page(
+                        &store,
+                        &run_id,
+                        question,
+                        &log,
+                        &ran,
+                        &outcome,
+                        Some(&report),
+                    )
+                {
+                    report.caveats.push(format!(
+                        "This research's page could not be written to the casebook ({}); the answer and its sources are as shown.",
+                        cc_catalogue::Catalogued::entry(&e)
+                            .message
+                            .trim_end_matches('.')
+                    ));
+                }
                 save_answer(&store, &report, probe.is_none())?;
                 Some(report)
             }
-            _ => None,
+            // A research run that ended without an answer still says what it searched and read. There
+            // is no answer to say a failed write beside, and the run's own steps are in its work graph.
+            _ => {
+                if ran.kind() == TaskKind::Research {
+                    let _ = crate::inquiry::write_page(
+                        &store, &run_id, question, &log, &ran, &outcome, None,
+                    );
+                }
+                None
+            }
         };
         let spent = log.spent();
         // What the run cost, kept by its run: what an improve pass on it is estimated from (S101).
@@ -2117,7 +2198,7 @@ fn extract_error(e: cc_extract::ExtractError) -> AppError {
     AppError::Work(e.entry())
 }
 
-fn codex_error(e: cc_codex::CodexError) -> AppError {
+pub(crate) fn codex_error(e: cc_codex::CodexError) -> AppError {
     AppError::Work(e.entry())
 }
 

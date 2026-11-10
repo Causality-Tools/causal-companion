@@ -4692,6 +4692,7 @@ mod improve;
 mod lessons;
 mod quarantine;
 mod read_page;
+mod research;
 mod tailnet;
 mod triage;
 mod web_search;

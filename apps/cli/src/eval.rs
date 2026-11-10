@@ -89,6 +89,9 @@ pub struct Key {
 pub enum Task {
     /// The question asked and its answer scored.
     Answer,
+    /// The question researched (S082): its run is planned as an inquiry and may search the web and read
+    /// pages where it is offered them, and its answer is scored as an answer's.
+    Research,
     /// A response document's empty slots filled from the project, as `harness fill` fills them.
     DraftSection { file: String },
     /// One paragraph of a Word file, counted from 1 as `harness revise` counts, replaced as the agent's
@@ -101,13 +104,14 @@ pub enum Task {
 impl Task {
     /// Whether the run writes a document.
     pub fn writes(&self) -> bool {
-        !matches!(self, Task::Answer)
+        !matches!(self, Task::Answer | Task::Research)
     }
 
     /// The task in the person's words.
     pub fn words(&self) -> String {
         match self {
             Task::Answer => "answer the question".into(),
+            Task::Research => "research the question".into(),
             Task::DraftSection { file } => format!("fill the response document {file}"),
             Task::ReviseClause { file, paragraph } => {
                 format!("revise paragraph {paragraph} of {file} as a tracked change")
@@ -123,14 +127,14 @@ impl Task {
     /// deck's template.
     pub fn file(&self) -> Option<&str> {
         match self {
-            Task::Answer | Task::Deck { template: None } => None,
+            Task::Answer | Task::Research | Task::Deck { template: None } => None,
             Task::DraftSection { file } | Task::ReviseClause { file, .. } => Some(file),
             Task::Deck { template: Some(t) } => Some(t),
         }
     }
 }
 
-/// Reads a key's `## Task` section: `kind: answer | draft-section | revise-clause | deck`, then the file the
+/// Reads a key's `## Task` section: `kind: answer | research | draft-section | revise-clause | deck`, then the file the
 /// kind needs (`file:` for a response document or a Word file to revise, `paragraph:` for the one revised,
 /// `template:` for a deck's), each on a line of its own.
 fn task_of(section: Option<&str>) -> Result<Task, KeyProblem> {
@@ -148,6 +152,7 @@ fn task_of(section: Option<&str>) -> Result<Task, KeyProblem> {
     let file = || field("file").ok_or(KeyProblem::TaskFile);
     match field("kind").map(|k| k.to_lowercase()).as_deref() {
         None | Some("answer") => Ok(Task::Answer),
+        Some("research") => Ok(Task::Research),
         Some("draft-section") => Ok(Task::DraftSection { file: file()? }),
         Some("revise-clause") => Ok(Task::ReviseClause {
             file: file()?,
@@ -3458,6 +3463,14 @@ mod tests {
             key("## Task\n\nkind: answer\n").map(|k| k.task),
             Ok(Task::Answer)
         );
+        // A research task asks the question as research (S082); it writes no file and names none.
+        assert_eq!(
+            key("## Task\n\nkind: research\n").map(|k| k.task),
+            Ok(Task::Research)
+        );
+        assert!(!Task::Research.writes());
+        assert_eq!(Task::Research.file(), None);
+        assert_eq!(Task::Research.words(), "research the question");
         // What a task cannot run without is refused when the key is read.
         assert_eq!(key("## Task\n\nkind: poem\n"), Err(KeyProblem::TaskKind));
         assert_eq!(

@@ -53,7 +53,7 @@ fn the_pinned_core_is_the_shipped_text_and_its_hash_is_committed() {
     );
     assert_eq!(pinned.pinned_hash(), PINNED_HASH);
     assert!(pinned.files().keys().all(|p| p.starts_with(CORE)));
-    assert_eq!(pinned.files().len(), 6);
+    assert_eq!(pinned.files().len(), 8);
     assert_eq!(
         pinned.get("core/answer.md"),
         Some(include_str!("../../prompts/core/answer.md"))

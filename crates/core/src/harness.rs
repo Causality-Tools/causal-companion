@@ -32,6 +32,12 @@ pub(crate) const PART_READER: &str = include_str!("../prompts/core/part_reader.m
 pub(crate) const PLAN: &str = include_str!("../prompts/core/plan.md");
 /// What the repair round is told.
 pub(crate) const REPAIR: &str = include_str!("../prompts/core/repair.md");
+/// What a research task's steps are told after [`ANSWER`]: how an inquiry over the project's files and
+/// the web goes (S082).
+pub(crate) const RESEARCH: &str = include_str!("../prompts/core/research.md");
+/// What a research task's plan step is told after [`PLAN`]: the seed queries and the sources that
+/// bear (S082).
+pub(crate) const RESEARCH_PLAN: &str = include_str!("../prompts/core/research_plan.md");
 /// The summariser's system prompt.
 pub(crate) const SUMMARISER: &str = include_str!("../prompts/core/summariser.md");
 
@@ -39,18 +45,20 @@ pub(crate) const SUMMARISER: &str = include_str!("../prompts/core/summariser.md"
 pub const CORE: &str = "core/";
 
 /// The pinned core's files, by their path in the tree.
-const PINNED: [(&str, &str); 6] = [
+const PINNED: [(&str, &str); 8] = [
     ("core/answer.md", ANSWER),
     ("core/draft.md", DRAFT),
     ("core/part_reader.md", PART_READER),
     ("core/plan.md", PLAN),
     ("core/repair.md", REPAIR),
+    ("core/research.md", RESEARCH),
+    ("core/research_plan.md", RESEARCH_PLAN),
     ("core/summariser.md", SUMMARISER),
 ];
 
 /// The hash of the pinned core as this version ships it. A test holds it to the text, so a change to
 /// the pinned text changes this line too, where review sees it.
-pub const PINNED_HASH: &str = "0d52dd5e9f00993f3ab0c22c1996742aecafd944124bb7bfe306eb09cfe503b9";
+pub const PINNED_HASH: &str = "650d753520e06d9f6ecb9de57f9eac9eb287717558c6cc399b498fd3ef2ae0a2";
 
 /// The roles a run cannot work without: their `agents/<role>.md` cannot be removed.
 const REQUIRED_ROLES: [Role; 3] = [Role::Planner, Role::PartReader, Role::Summariser];

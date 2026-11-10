@@ -348,6 +348,7 @@ mod fit;
 mod harness;
 mod investigate;
 mod parts;
+mod research;
 mod route;
 mod tool_loop;
 mod triage;
