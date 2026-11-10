@@ -369,7 +369,8 @@ enum PersonGraphAction {
         thing_b: String,
     },
     /// Say two things in two Shared projects are not the same: a join is undone, a listed pair is
-    /// rejected, and the pair is never put forward again.
+    /// rejected, and the pair is never put forward again. Two that are one through other things are
+    /// refused, naming them: part one of those joins first.
     Different {
         /// The first thing's project, by name or id.
         project_a: String,
@@ -1680,6 +1681,10 @@ enum Line {
         thing_b: String,
         probability: u16,
     },
+    /// Pairs System One was fairly sure are different: kept, not listed, and not asked again.
+    PersonWideDifferent {
+        pairs: usize,
+    },
     /// What the person decided of a pair: joined, or kept apart.
     PersonWideDecided {
         same: bool,
@@ -2896,6 +2901,11 @@ impl Line {
                 plural(*things, "thing", "things"),
                 plural(*links, "link", "links"),
                 plural(*quotes, "quote", "quotes")
+            ),
+            Line::PersonWideDifferent { pairs } => format!(
+                "System One judged {} different: {} not listed here, and not asked about again.",
+                plural(*pairs, "more pair", "more pairs"),
+                if *pairs == 1 { "it is" } else { "they are" }
             ),
             Line::PersonWideEmpty => {
                 "Your person-wide graph is empty: a Shared project joins it when it is next mapped."
@@ -5122,6 +5132,11 @@ fn perform(
                         thing_a: u.a.id,
                         project_b: u.b.project_name,
                         thing_b: u.b.id,
+                    });
+                }
+                if state.different > 0 {
+                    say(Line::PersonWideDifferent {
+                        pairs: state.different,
                     });
                 }
             }

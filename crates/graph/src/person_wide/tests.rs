@@ -7,6 +7,7 @@ use cc_store::{DataDir, Key, ProjectStore};
 
 struct Fixture {
     _t: TempDir,
+    dir: DataDir,
     person: PersonStore,
 }
 
@@ -14,7 +15,7 @@ fn fixture(name: &str) -> Fixture {
     let t = TempDir::new(name).expect("temp");
     let dir = DataDir::new(t.path().join("data"));
     let person = PersonStore::open(&dir, &Key::generate(), &[7; 32]).expect("person");
-    Fixture { _t: t, person }
+    Fixture { _t: t, dir, person }
 }
 
 impl Fixture {
@@ -62,6 +63,17 @@ fn feed(pw: &PersonWide<'_>, project: &str, store: &ProjectStore) -> PwCounts {
         .contribution()
         .expect("read");
     pw.replace(project, &given).expect("fed")
+}
+
+/// The size of the person's file's write-ahead log, where pages wait before they reach the file.
+fn log_bytes(f: &Fixture) -> u64 {
+    std::fs::metadata(f.dir.person_db().with_extension("db-wal"))
+        .expect("the log")
+        .len()
+}
+
+fn never() -> bool {
+    false
 }
 
 fn at(project: &str, id: &NodeId) -> PwRef {
@@ -131,7 +143,13 @@ fn a_project_gives_its_things_links_and_evidence_with_itself_as_provenance_and_t
     assert_eq!(feed(&pw, &one, &one_store), fed);
 
     // Taking the project out leaves the other's facts alone.
+    assert!(log_bytes(&f) > 0, "what was fed waits in the log");
     assert_eq!(pw.remove(&one).expect("removed"), fed);
+    assert_eq!(
+        log_bytes(&f),
+        0,
+        "the log, which held the pages as they were, is emptied"
+    );
     assert!(pw.named("brackwater ltd").expect("named").is_empty());
     assert!(pw.node(&at(&one, &org)).expect("node").is_none());
     assert!(pw.links_of(&at(&one, &org)).expect("links").is_empty());
@@ -145,7 +163,7 @@ fn a_project_gives_its_things_links_and_evidence_with_itself_as_provenance_and_t
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].0, two);
     assert_eq!(pw.remove(&one).expect("again"), PwCounts::default());
-    // What was taken out is overwritten in the file, not left in a freed page.
+    // What is deleted is overwritten in the file's pages, not left readable in a freed one.
     let rows = f
         .person
         .db()
@@ -177,7 +195,13 @@ async fn a_sure_match_is_joined_with_its_probability_in_the_reason_and_an_unsure
         })
     };
     let report = pw
-        .join(&judge, "System One", PERSON_WIDE_LINE, PERSON_WIDE_PAIR_CAP)
+        .join(
+            &judge,
+            "System One",
+            PERSON_WIDE_LINE,
+            PERSON_WIDE_PAIR_CAP,
+            never,
+        )
         .await
         .expect("joined");
     assert_eq!((report.judged, report.waiting), (2, 0));
@@ -238,7 +262,13 @@ async fn a_sure_match_is_joined_with_its_probability_in_the_reason_and_an_unsure
     // A second pass asks nothing again: one pair is joined, the other waits for the person.
     let asked = std::cell::Cell::new(0);
     let again = pw
-        .join(always(0.99, &asked), "System One", PERSON_WIDE_LINE, 10)
+        .join(
+            always(0.99, &asked),
+            "System One",
+            PERSON_WIDE_LINE,
+            10,
+            never,
+        )
         .await
         .expect("again");
     assert_eq!((asked.get(), again.judged), (0, 0));
@@ -276,18 +306,30 @@ async fn an_undone_merge_is_never_proposed_again_even_after_the_project_leaves_a
 
     let asked = std::cell::Cell::new(0);
     let report = pw
-        .join(always(0.95, &asked), "System One", PERSON_WIDE_LINE, 10)
+        .join(
+            always(0.95, &asked),
+            "System One",
+            PERSON_WIDE_LINE,
+            10,
+            never,
+        )
         .await
         .expect("joined");
     assert_eq!((asked.get(), report.linked.len()), (1, 1));
 
     // Undone: the link goes, and the pair is not put forward again.
-    assert!(pw.undo(&b, &a).expect("undone"));
+    assert_eq!(pw.undo(&b, &a).expect("undone"), PwUndone::Ended);
     assert!(pw.merges().expect("merges").is_empty());
     assert_eq!(pw.identity(&a).expect("identity"), vec![a.clone()]);
     assert!(pw.pairs(10).expect("pairs").0.is_empty());
     let again = pw
-        .join(always(0.99, &asked), "System One", PERSON_WIDE_LINE, 10)
+        .join(
+            always(0.99, &asked),
+            "System One",
+            PERSON_WIDE_LINE,
+            10,
+            never,
+        )
         .await
         .expect("again");
     assert_eq!(
@@ -295,7 +337,10 @@ async fn an_undone_merge_is_never_proposed_again_even_after_the_project_leaves_a
         (1, 0),
         "the judge is not asked"
     );
-    assert!(!pw.undo(&a, &b).expect("nothing left to undo"));
+    assert_eq!(
+        pw.undo(&a, &b).expect("nothing left to undo"),
+        PwUndone::Remembered
+    );
 
     // The project leaves (marked Private, say) and comes back: still not proposed, and nothing
     // readable of the pair was kept meanwhile.
@@ -311,7 +356,13 @@ async fn an_undone_merge_is_never_proposed_again_even_after_the_project_leaves_a
     feed(&pw, &one, &one_store);
     assert!(pw.pairs(10).expect("pairs").0.is_empty());
     let back = pw
-        .join(always(0.99, &asked), "System One", PERSON_WIDE_LINE, 10)
+        .join(
+            always(0.99, &asked),
+            "System One",
+            PERSON_WIDE_LINE,
+            10,
+            never,
+        )
         .await
         .expect("back");
     assert_eq!((asked.get(), back.judged), (1, 0));
@@ -330,13 +381,20 @@ async fn an_undone_merge_is_never_proposed_again_even_after_the_project_leaves_a
     feed(&pw, &one, &one_store);
     feed(&pw, &two, &two_store);
     let report = pw
-        .join(always(0.4, &asked), "System One", PERSON_WIDE_LINE, 10)
+        .join(
+            always(0.5, &asked),
+            "System One",
+            PERSON_WIDE_LINE,
+            10,
+            never,
+        )
         .await
         .expect("unsure");
     assert_eq!((asked.get(), report.unsure.len()), (2, 1));
-    assert!(
+    assert_eq!(
         pw.undo(&at(&one, &head_one), &at(&two, &head_two))
-            .expect("rejected")
+            .expect("rejected"),
+        PwUndone::Ended
     );
     assert!(pw.unsure().expect("unsure").is_empty());
     assert!(pw.pairs(10).expect("pairs").0.is_empty());
@@ -412,7 +470,7 @@ async fn only_things_of_one_kind_in_two_projects_are_put_forward_and_a_failed_an
         ))
     };
     let report = pw
-        .join(&failing, "System One", PERSON_WIDE_LINE, 10)
+        .join(&failing, "System One", PERSON_WIDE_LINE, 10, never)
         .await
         .expect("ran");
     assert_eq!(report.judged, 0);
@@ -427,6 +485,13 @@ async fn only_things_of_one_kind_in_two_projects_are_put_forward_and_a_failed_an
     let mercer = at(&one, &NodeId::of("ORGANISATION", "Halvey"));
     let e = pw
         .confirm(
+            &mercer,
+            &at(&one, &NodeId::of("ORGANISATION", "Halvey Ltd")),
+        )
+        .expect_err("one project");
+    assert!(matches!(e, GraphError::NotAcrossProjects));
+    let e = pw
+        .undo(
             &mercer,
             &at(&one, &NodeId::of("ORGANISATION", "Halvey Ltd")),
         )
@@ -453,9 +518,15 @@ async fn a_join_goes_when_a_new_reading_no_longer_holds_what_it_joined() {
     feed(&pw, &one, &one_store);
     feed(&pw, &two, &two_store);
     let asked = std::cell::Cell::new(0);
-    pw.join(always(0.95, &asked), "System One", PERSON_WIDE_LINE, 10)
-        .await
-        .expect("joined");
+    pw.join(
+        always(0.95, &asked),
+        "System One",
+        PERSON_WIDE_LINE,
+        10,
+        never,
+    )
+    .await
+    .expect("joined");
     assert_eq!(pw.merges().expect("merges").len(), 1);
 
     // The second project's document is gone from its folder, and its map forgot what it held up.
@@ -469,5 +540,313 @@ async fn a_join_goes_when_a_new_reading_no_longer_holds_what_it_joined() {
     assert_eq!(
         pw.identity(&at(&one, &org_one)).expect("identity"),
         vec![at(&one, &org_one)]
+    );
+}
+
+/// A bare thing of a kind, as a project's map holds it.
+fn thing(store: &ProjectStore, kind: &str, name: &str) -> NodeId {
+    Graph::new(store)
+        .expect("graph")
+        .add_node(NewNode::new(kind, name))
+        .expect("thing")
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_join_never_makes_two_things_of_one_project_one_that_the_project_holds_apart() {
+    let f = fixture("pw-apart");
+    let (one, one_store) = f.project("One");
+    let (two, two_store) = f.project("Two");
+    // One holds the company and its namesake as two things; its own map has not joined them, or the
+    // person parted them there.
+    let ltd = at(&one, &thing(&one_store, "ORGANISATION", "Brackwater Ltd"));
+    let plain = at(&one, &thing(&one_store, "ORGANISATION", "Brackwater"));
+    let other = at(&two, &thing(&two_store, "ORGANISATION", "Brackwater"));
+    let pw = PersonWide::open(&f.person).expect("open");
+    feed(&pw, &one, &one_store);
+    feed(&pw, &two, &two_store);
+
+    // The judge is sure of both pairs: only one is joined, or One's two would be one through Two's.
+    let asked = std::cell::Cell::new(0);
+    let report = pw
+        .join(
+            always(0.95, &asked),
+            "System One",
+            PERSON_WIDE_LINE,
+            10,
+            never,
+        )
+        .await
+        .expect("joined");
+    assert_eq!(
+        (asked.get(), report.judged, report.linked.len()),
+        (2, 2, 1),
+        "{report:?}"
+    );
+    assert_eq!(report.unsure.len(), 1);
+    let class = pw.identity(&other).expect("identity");
+    assert_eq!(class.len(), 2, "{class:?}");
+    assert!(
+        !(class.contains(&ltd) && class.contains(&plain)),
+        "the two of One stay two"
+    );
+    let joined = if class.contains(&ltd) { &ltd } else { &plain };
+    let held = if class.contains(&ltd) { &plain } else { &ltd };
+
+    // The other pair is listed for the person, with the judge's probability and the two it would
+    // have made one.
+    let listed = pw.unsure().expect("unsure");
+    assert_eq!(listed, report.unsure);
+    assert_eq!(listed[0].probability, 0.95);
+    let ends = [listed[0].a.at.clone(), listed[0].b.at.clone()];
+    assert!(ends.contains(held) && ends.contains(&other), "{ends:?}");
+    assert_eq!(listed[0].apart.len(), 1);
+    let apart = [
+        listed[0].apart[0].0.at.clone(),
+        listed[0].apart[0].1.at.clone(),
+    ];
+    assert!(apart.contains(joined) && apart.contains(held), "{apart:?}");
+
+    // It is not asked again, and stays listed.
+    let again = pw
+        .join(
+            always(0.99, &asked),
+            "System One",
+            PERSON_WIDE_LINE,
+            10,
+            never,
+        )
+        .await
+        .expect("again");
+    assert_eq!((asked.get(), again.judged), (2, 0));
+    assert_eq!(pw.identity(&other).expect("identity").len(), 2);
+
+    // Once One's own map says its two are the same, the three are one and nothing waits.
+    Graph::new(&one_store)
+        .expect("graph")
+        .add_edge(NewEdge {
+            from: ltd.id.clone(),
+            kind: "SAME_AS".into(),
+            to: plain.id.clone(),
+            reason: Reason::new("the same company, by its registered name").expect("reason"),
+            deterministic: true,
+            evidence: vec![],
+        })
+        .expect("joined in One");
+    feed(&pw, &one, &one_store);
+    assert_eq!(pw.identity(&other).expect("identity").len(), 3);
+    assert!(pw.unsure().expect("unsure").is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_pair_the_judge_is_fairly_sure_is_different_is_kept_and_not_listed() {
+    let f = fixture("pw-different");
+    let (one, one_store) = f.project("One");
+    let (two, two_store) = f.project("Two");
+    let a = at(&one, &thing(&one_store, "PERSON", "Ana Petrova"));
+    let b = at(&two, &thing(&two_store, "PERSON", "Ana Petrova"));
+    let pw = PersonWide::open(&f.person).expect("open");
+    feed(&pw, &one, &one_store);
+    feed(&pw, &two, &two_store);
+
+    let asked = std::cell::Cell::new(0);
+    let report = pw
+        .join(
+            always(PERSON_WIDE_DIFFERENT_LINE, &asked),
+            "System One",
+            PERSON_WIDE_LINE,
+            10,
+            never,
+        )
+        .await
+        .expect("judged");
+    assert_eq!(
+        (report.judged, report.different, report.unsure.len()),
+        (1, 1, 0)
+    );
+    assert!(report.linked.is_empty());
+    assert!(
+        pw.unsure().expect("unsure").is_empty(),
+        "not listed for the person"
+    );
+    assert_eq!(pw.different().expect("different"), 1);
+    assert_eq!(pw.identity(&a).expect("identity"), vec![a.clone()]);
+
+    // The answer is kept: the pair is not asked again.
+    assert_eq!(pw.pairs(10).expect("pairs"), (Vec::new(), 0));
+    pw.join(
+        always(0.99, &asked),
+        "System One",
+        PERSON_WIDE_LINE,
+        10,
+        never,
+    )
+    .await
+    .expect("again");
+    assert_eq!(asked.get(), 1);
+
+    // The person can still say they are the same.
+    let joined = pw.confirm(&a, &b).expect("joined by the person");
+    assert!(
+        joined.reason.starts_with("confirmed by you: "),
+        "{}",
+        joined.reason
+    );
+    assert_eq!(pw.different().expect("different"), 0);
+    assert_eq!(pw.identity(&a).expect("identity").len(), 2);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn two_that_are_one_through_a_third_are_not_said_to_be_parted() {
+    let f = fixture("pw-through");
+    let pw = PersonWide::open(&f.person).expect("open");
+    let mut all = Vec::new();
+    for name in ["One", "Two", "Three"] {
+        let (id, store) = f.project(name);
+        all.push(at(&id, &thing(&store, "ORGANISATION", "Brackwater")));
+        feed(&pw, &id, &store);
+    }
+    // Three pairs meet by name; two joins make the three one, so the third pair is never joined
+    // itself.
+    let asked = std::cell::Cell::new(0);
+    let report = pw
+        .join(
+            always(0.95, &asked),
+            "System One",
+            PERSON_WIDE_LINE,
+            10,
+            never,
+        )
+        .await
+        .expect("joined");
+    assert_eq!(report.linked.len(), 2, "{report:?}");
+    assert_eq!(pw.identity(&all[0]).expect("identity").len(), 3);
+    let direct = |x: &PwRef, y: &PwRef| {
+        report
+            .linked
+            .iter()
+            .any(|j| (&j.a.at == x && &j.b.at == y) || (&j.a.at == y && &j.b.at == x))
+    };
+    // The middle one is joined to both others.
+    let middle = all
+        .iter()
+        .find(|m| all.iter().filter(|x| x != m).all(|x| direct(m, x)))
+        .expect("a middle")
+        .clone();
+    let ends: Vec<PwRef> = all.iter().filter(|x| **x != middle).cloned().collect();
+    assert!(!direct(&ends[0], &ends[1]));
+
+    // "Different" for the two ends changes nothing and remembers nothing: it names the one between.
+    let PwUndone::StillOne(between) = pw.undo(&ends[0], &ends[1]).expect("answered") else {
+        panic!("they are one through the middle");
+    };
+    assert_eq!(between.len(), 1);
+    assert_eq!(between[0].at, middle);
+    assert_eq!(pw.identity(&ends[0]).expect("identity").len(), 3);
+    assert_eq!(pw.merges().expect("merges").len(), 2);
+    assert!(
+        f.person
+            .db()
+            .rows("SELECT pair FROM pw_undone", &[])
+            .expect("rows")
+            .is_empty()
+    );
+
+    // Parting one join on the way parts them; then the two ends can be kept apart for good.
+    assert_eq!(pw.undo(&ends[0], &middle).expect("parted"), PwUndone::Ended);
+    assert_eq!(
+        pw.identity(&ends[0]).expect("identity"),
+        vec![ends[0].clone()]
+    );
+    assert_eq!(pw.identity(&ends[1]).expect("identity").len(), 2);
+    assert_eq!(
+        pw.undo(&ends[0], &ends[1]).expect("remembered"),
+        PwUndone::Remembered
+    );
+    assert!(pw.pairs(10).expect("pairs").0.is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_pair_that_could_not_be_answered_waits_behind_the_rest_and_a_stop_ends_the_pass() {
+    let f = fixture("pw-behind");
+    let (one, one_store) = f.project("One");
+    let (two, two_store) = f.project("Two");
+    for store in [&one_store, &two_store] {
+        thing(store, "PERSON", "Ana Petrova");
+        thing(store, "PERSON", "Tomas Reyes");
+    }
+    let pw = PersonWide::open(&f.person).expect("open");
+    feed(&pw, &one, &one_store);
+    feed(&pw, &two, &two_store);
+    let (first, waiting) = pw.pairs(1).expect("pairs");
+    assert_eq!((first.len(), waiting), (1, 1));
+    let stuck = first[0].a.name.clone();
+
+    // The first pair in order cannot be answered, twice over.
+    let seen = std::cell::RefCell::new(Vec::new());
+    let judge = async |_: &str, a: &str, _: &str| -> std::result::Result<f64, Entry> {
+        seen.borrow_mut().push(a.to_string());
+        if a.contains(&stuck) {
+            Err(Entry::new(
+                "test/unanswered",
+                "No answer came.",
+                "Try again.",
+            ))
+        } else {
+            Ok(0.95)
+        }
+    };
+    let report = pw
+        .join(&judge, "System One", PERSON_WIDE_LINE, 1, never)
+        .await
+        .expect("ran");
+    assert_eq!((report.failures.len(), report.waiting), (1, 1));
+
+    // Next time it is the other pair that is asked: the one that failed has gone behind it.
+    let next = pw.pairs(1).expect("pairs").0;
+    assert_eq!(next.len(), 1);
+    assert_ne!(next[0].a.name, stuck);
+    let report = pw
+        .join(&judge, "System One", PERSON_WIDE_LINE, 1, never)
+        .await
+        .expect("ran");
+    assert_eq!((report.linked.len(), report.failures.len()), (1, 0));
+    assert_eq!(seen.borrow().len(), 2);
+
+    // Only a digest of the failed pair is kept.
+    let kept = f
+        .person
+        .db()
+        .rows("SELECT pair, times FROM pw_unanswered", &[])
+        .expect("rows");
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].text(0).expect("digest").len(), 64);
+
+    // A stop before the pass asks nothing, and the pair waits.
+    let stopped = pw
+        .join(&judge, "System One", PERSON_WIDE_LINE, 10, || true)
+        .await
+        .expect("stopped");
+    assert!(stopped.stopped);
+    assert_eq!((stopped.judged, stopped.waiting), (0, 1));
+    assert_eq!(seen.borrow().len(), 2, "nothing was asked");
+
+    // Answered at last, it is forgotten as a failure.
+    let asked = std::cell::Cell::new(0);
+    pw.join(
+        always(0.5, &asked),
+        "System One",
+        PERSON_WIDE_LINE,
+        10,
+        never,
+    )
+    .await
+    .expect("answered");
+    assert_eq!(asked.get(), 1);
+    assert!(
+        f.person
+            .db()
+            .rows("SELECT pair FROM pw_unanswered", &[])
+            .expect("rows")
+            .is_empty()
     );
 }

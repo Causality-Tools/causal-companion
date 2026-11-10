@@ -141,7 +141,7 @@ async fn each_map_of_a_shared_project_feeds_the_person_wide_graph_and_a_private_
     assert!(
         ran.person_wide
             .words()
-            .starts_with("Your person-wide graph holds this project's 2 things and 1 links, with "),
+            .starts_with("Your person-wide graph holds this project's 2 things and 1 link, with "),
         "{}",
         ran.person_wide.words()
     );
@@ -165,7 +165,7 @@ async fn each_map_of_a_shared_project_feeds_the_person_wide_graph_and_a_private_
     assert_eq!(ran.person_wide.note(), Some(joining.words()));
     assert!(
         joining.words().starts_with(
-            "The same people and organisations across your Shared projects: 1 joined and 0 left for you to decide, of 1 pairs judged by System One (pplx-decider-flash:4b at 127.0.0.1:"
+            "The same people and organisations across your Shared projects: 1 joined, 0 left for you to decide and 0 judged different, of 1 pair judged by System One (pplx-decider-flash:4b at 127.0.0.1:"
         ),
         "{}",
         joining.words()
@@ -248,7 +248,7 @@ async fn each_map_of_a_shared_project_feeds_the_person_wide_graph_and_a_private_
         .await
         .expect("routes");
     let again = app
-        .join_person_wide(None, &routes)
+        .join_person_wide(None, &routes, &|| false)
         .await
         .expect("joined again");
     assert!(
@@ -264,28 +264,55 @@ async fn each_map_of_a_shared_project_feeds_the_person_wide_graph_and_a_private_
     assert!(state.joined.is_empty());
 }
 
-/// Two Shared projects that each know a Helen Okafor, fed as their maps would feed them.
-fn two_who_know_her(app: &App) -> (ProjectEntry, ProjectEntry) {
-    let made = |name: &str, called: &str| {
-        let p = app.person().create_project(name).expect("made");
-        let store = app.open_project(&p.id).expect("open");
+/// A Shared project that knows things of one kind by these names, fed as its map would feed it.
+fn shared_with(app: &App, name: &str, kind: &str, called: &[&str]) -> ProjectEntry {
+    let p = app.person().create_project(name).expect("made");
+    let store = app.open_project(&p.id).expect("open");
+    for called in called {
         Graph::new(&store)
             .expect("graph")
-            .add_node(NewNode::new("PERSON", called).with_evidence(NewEvidence {
+            .add_node(NewNode::new(kind, *called).with_evidence(NewEvidence {
                 doc_id: "d0".into(),
                 start: 0,
                 end: called.chars().count(),
-                snippet: called.into(),
+                snippet: (*called).into(),
             }))
-            .expect("person");
-        assert!(
-            feed_person_wide(app.person(), &p.id, &store)
-                .expect("fed")
-                .is_some()
-        );
-        p
-    };
-    (made("One", "Helen Okafor"), made("Two", "Dr Helen Okafor"))
+            .expect("thing");
+    }
+    assert!(
+        feed_person_wide(app.person(), &p.id, &store)
+            .expect("fed")
+            .is_some()
+    );
+    p
+}
+
+/// Two Shared projects that each know a Helen Okafor, fed as their maps would feed them.
+fn two_who_know_her(app: &App) -> (ProjectEntry, ProjectEntry) {
+    (
+        shared_with(app, "One", "PERSON", &["Helen Okafor"]),
+        shared_with(app, "Two", "PERSON", &["Dr Helen Okafor"]),
+    )
+}
+
+/// An app with a System One host that gives every pair this probability of "same".
+async fn app_with_system_one(t: &TempDir, answers: serde_json::Value) -> (App, StubServer) {
+    let app = App::open(
+        t.path().join("data"),
+        &MockKeychain::new(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let s1 = system_one_host("pplx-decider-flash:4b", answers).await;
+    app.add_host(&s1.url(), false, |_| {})
+        .await
+        .expect("System One host");
+    (app, s1)
+}
+
+fn same(probability: f64) -> serde_json::Value {
+    serde_json::json!({"same": {"type": "noul", "noul": probability}})
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -313,7 +340,7 @@ async fn an_unsure_match_is_listed_for_the_person_and_one_they_reject_is_not_ask
         .expect("routes");
 
     let joining = app
-        .join_person_wide(Some(&one.id), &routes)
+        .join_person_wide(Some(&one.id), &routes, &|| false)
         .await
         .expect("judged");
     let PersonWideJoining::Ran(j) = &joining else {
@@ -343,6 +370,7 @@ async fn an_unsure_match_is_listed_for_the_person_and_one_they_reject_is_not_ask
     let state = app.person_wide().expect("state");
     assert!(state.joined.is_empty());
     assert_eq!(state.unsure.len(), 1);
+    assert!(state.unsure[0].apart.is_empty());
     let words = state.unsure[0].words();
     assert!(
         words
@@ -353,7 +381,7 @@ async fn an_unsure_match_is_listed_for_the_person_and_one_they_reject_is_not_ask
     );
 
     // A second pass asks nothing: the pair waits for the person.
-    app.join_person_wide(Some(&one.id), &routes)
+    app.join_person_wide(Some(&one.id), &routes, &|| false)
         .await
         .expect("again");
     assert_eq!(same_asked(&s1), 1);
@@ -369,7 +397,7 @@ async fn an_unsure_match_is_listed_for_the_person_and_one_they_reject_is_not_ask
     );
     assert!(app.person_wide().expect("state").unsure.is_empty());
     let after = app
-        .join_person_wide(Some(&one.id), &routes)
+        .join_person_wide(Some(&one.id), &routes, &|| false)
         .await
         .expect("after");
     assert_eq!(after, PersonWideJoining::Nothing);
@@ -399,7 +427,7 @@ async fn with_no_system_one_model_nothing_is_joined_across_projects_and_it_says_
     .expect("open");
     two_who_know_her(&app);
     let joining = app
-        .join_person_wide(None, &Routes::default())
+        .join_person_wide(None, &Routes::default(), &|| false)
         .await
         .expect("skipped, not failed");
     assert_eq!(
@@ -409,4 +437,233 @@ async fn with_no_system_one_model_nothing_is_joined_across_projects_and_it_says_
     let state = app.person_wide().expect("state");
     assert_eq!(state.feeds.len(), 2, "both still feed it");
     assert!(state.joined.is_empty() && state.unsure.is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_sure_match_that_would_make_two_things_of_one_project_one_waits_for_the_person() {
+    let t = TempDir::new("app-person-wide-apart").expect("temp");
+    let (app, s1) = app_with_system_one(&t, same(0.97)).await;
+    // One holds the company and its namesake as two; Two's meets both by name.
+    shared_with(
+        &app,
+        "One",
+        "ORGANISATION",
+        &["Brackwater Ltd", "Brackwater"],
+    );
+    shared_with(&app, "Two", "ORGANISATION", &["Brackwater"]);
+    let routes = app
+        .routes(cc_models::Sensitivity::Confidential)
+        .await
+        .expect("routes");
+    let joining = app
+        .join_person_wide(None, &routes, &|| false)
+        .await
+        .expect("judged");
+    let PersonWideJoining::Ran(j) = &joining else {
+        panic!("a System One model is there: {joining:?}");
+    };
+    assert_eq!((j.judged, j.linked, j.unsure, j.different), (2, 1, 1, 0));
+    assert_eq!(same_asked(&s1), 2);
+    let state = app.person_wide().expect("state");
+    assert_eq!((state.joined.len(), state.unsure.len()), (1, 1));
+    let words = state.unsure[0].words();
+    assert!(
+        words.contains(" may be the same: System One gave it a probability of 0.97; "),
+        "{words}"
+    );
+    assert!(
+        words.ends_with(
+            " They were not joined for you: that would also make Brackwater and Brackwater Ltd one, and One holds them as two."
+        ) || words.ends_with(
+            " They were not joined for you: that would also make Brackwater Ltd and Brackwater one, and One holds them as two."
+        ),
+        "{words}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_pair_system_one_is_fairly_sure_is_different_is_not_listed_and_a_stop_ends_the_asking() {
+    let t = TempDir::new("app-person-wide-different").expect("temp");
+    let (app, s1) = app_with_system_one(&t, same(0.02)).await;
+    let (one, two) = two_who_know_her(&app);
+    let routes = app
+        .routes(cc_models::Sensitivity::Confidential)
+        .await
+        .expect("routes");
+
+    // Stopped before the first pair: nothing is asked, and it waits.
+    let joining = app
+        .join_person_wide(None, &routes, &|| true)
+        .await
+        .expect("stopped");
+    assert_eq!(same_asked(&s1), 0);
+    assert!(
+        joining.words().ends_with(
+            ": 0 joined, 0 left for you to decide and 0 judged different, of 0 pairs judged by System One (pplx-decider-flash:4b at {}). It was stopped before the rest were asked. 1 more waits for the next map."
+                .replace("{}", s1.url().trim_start_matches("http://"))
+                .as_str()
+        ),
+        "{}",
+        joining.words()
+    );
+
+    let joining = app
+        .join_person_wide(None, &routes, &|| false)
+        .await
+        .expect("judged");
+    let PersonWideJoining::Ran(j) = &joining else {
+        panic!("a System One model is there: {joining:?}");
+    };
+    assert_eq!((j.judged, j.linked, j.unsure, j.different), (1, 0, 0, 1));
+    assert!(
+        joining.words().contains(
+            ": 0 joined, 0 left for you to decide and 1 judged different, of 1 pair judged by System One ("
+        ),
+        "{}",
+        joining.words()
+    );
+    let state = app.person_wide().expect("state");
+    assert!(state.joined.is_empty() && state.unsure.is_empty());
+    assert_eq!(state.different, 1);
+
+    // Kept, so it is not asked again; the person can still join the two.
+    assert_eq!(
+        app.join_person_wide(None, &routes, &|| false)
+            .await
+            .expect("again"),
+        PersonWideJoining::Nothing
+    );
+    assert_eq!(same_asked(&s1), 1);
+    let (a, b) = (
+        NodeId::of("PERSON", "Helen Okafor"),
+        NodeId::of("PERSON", "Dr Helen Okafor"),
+    );
+    app.confirm_same((&one.id, a.as_str()), (&two.id, b.as_str()))
+        .expect("joined by the person");
+    let state = app.person_wide().expect("state");
+    assert_eq!((state.joined.len(), state.different), (1, 0));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn two_that_are_one_through_a_third_are_not_parted_and_the_person_is_told_what_joins_them() {
+    let t = TempDir::new("app-person-wide-through").expect("temp");
+    let (app, _s1) = app_with_system_one(&t, same(0.97)).await;
+    for name in ["One", "Two", "Three"] {
+        shared_with(&app, name, "ORGANISATION", &["Brackwater"]);
+    }
+    let routes = app
+        .routes(cc_models::Sensitivity::Confidential)
+        .await
+        .expect("routes");
+    app.join_person_wide(None, &routes, &|| false)
+        .await
+        .expect("judged");
+    let state = app.person_wide().expect("state");
+    assert_eq!(state.joined.len(), 2, "two joins make the three one");
+    // The project in both joins is the one between the other two.
+    let ends_of = |j: &crate::SharedJoin| [j.a.project.clone(), j.b.project.clone()];
+    let listed = app.projects().expect("list");
+    let middle = listed
+        .iter()
+        .find(|p| state.joined.iter().all(|j| ends_of(j).contains(&p.id)))
+        .expect("a middle");
+    let ends: Vec<&ProjectEntry> = listed.iter().filter(|p| p.id != middle.id).collect();
+    let key = NodeId::of("ORGANISATION", "Brackwater");
+
+    let e = app
+        .undo_same((&ends[0].id, key.as_str()), (&ends[1].id, key.as_str()))
+        .expect_err("still one");
+    assert_eq!(
+        e.entry().message,
+        format!(
+            "Those two are one through Brackwater (organisation, in {}), so nothing was changed.",
+            middle.name
+        )
+    );
+    assert_eq!(e.entry().problem, "app/still-one-through-others");
+    assert_eq!(app.person_wide().expect("state").joined.len(), 2);
+
+    // Parting a join on the way works, and then the two ends are kept apart.
+    assert!(
+        app.undo_same((&ends[0].id, key.as_str()), (&middle.id, key.as_str()))
+            .expect("parted")
+    );
+    assert!(
+        !app.undo_same((&ends[0].id, key.as_str()), (&ends[1].id, key.as_str()))
+            .expect("remembered")
+    );
+    assert_eq!(app.person_wide().expect("state").joined.len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_pair_system_one_cannot_judge_is_noted_and_a_graph_that_cannot_be_fed_does_not_fail_the_map()
+ {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    script_probe(&stub);
+    let t = TempDir::new("app-person-wide-failed").expect("temp");
+    // A System One that answers, but not the question.
+    let (app, _s1) = app_with_system_one(&t, serde_json::json!({})).await;
+    app.add_host(&stub.url(), false, |_| {})
+        .await
+        .expect("host");
+    two_who_know_her(&app);
+    let routes = app
+        .routes(cc_models::Sensitivity::Confidential)
+        .await
+        .expect("routes");
+    let joining = app
+        .join_person_wide(None, &routes, &|| false)
+        .await
+        .expect("ran");
+    assert!(
+        joining
+            .words()
+            .ends_with(" 1 could not be judged and is asked again next time."),
+        "{}",
+        joining.words()
+    );
+    let fed = PersonWideFed::Fed {
+        counts: cc_graph::PwCounts::default(),
+        joining,
+    };
+    let notes = fed.unjudged();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].starts_with("A pair across your Shared projects was not judged: ")
+            && notes[0].contains("Helen Okafor / ")
+            && notes[0].ends_with(" could not be read (no usable answer to `same`)."),
+        "{}",
+        notes[0]
+    );
+    assert!(PersonWideFed::Private.unjudged().is_empty());
+
+    // The person-wide graph's tables cannot be written: the map still ends, and says so.
+    app.person()
+        .db()
+        .exec("DROP TABLE pw_node", &[])
+        .expect("broken");
+    let three = app
+        .new_project(
+            "Three",
+            &folder_with(&t, "three", "# Note\n\nHelen Okafor runs Brackwater Ltd."),
+        )
+        .expect("three");
+    let ran = mapped(
+        &app,
+        &stub,
+        &three.id,
+        r#"{"entities":[{"type":"PERSON","name":"Helen Okafor","quote":"Helen Okafor"}],"relations":[]}"#,
+    )
+    .await;
+    assert_eq!(ran.report.nodes_added, 1, "{:?}", ran.report);
+    let PersonWideFed::Failed(why) = &ran.person_wide else {
+        panic!("it could not be fed: {:?}", ran.person_wide);
+    };
+    assert!(!why.trim().is_empty());
+    let note = ran.person_wide.note().expect("said in the map's summary");
+    assert!(
+        note.starts_with("Your person-wide graph was not updated: ")
+            && note.ends_with(" The next map tries again."),
+        "{note}"
+    );
 }

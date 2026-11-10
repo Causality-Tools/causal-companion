@@ -2179,12 +2179,13 @@ async fn a_shared_project_is_read_as_confidential_and_a_private_one_only_by_trus
     );
     assert!(words.contains("stay in its own file and go when it is deleted"));
     assert!(words.ends_with(
-        "nothing it learns will leave it. What it gave your person-wide graph will be taken out."
+        "nothing it learns will leave it. What it gave your person-wide graph will be taken out, with every join that rests on it, those you made yourself too."
     ));
+    // Shared says when it joins the person-wide graph, and that its joins are judged afresh.
     assert!(
-        crate::Sharing::Shared
-            .change_words("Kept apart")
-            .ends_with("will join your person-wide graph.")
+        crate::Sharing::Shared.change_words("Kept apart").ends_with(
+            "will join your person-wide graph: now, or at its next map if its map is from an older version of the app. What is the same as something in your other projects is judged afresh at the next map of a Shared project."
+        )
     );
     assert_eq!(
         app.set_sharing("no-such-project", crate::Sharing::Private)

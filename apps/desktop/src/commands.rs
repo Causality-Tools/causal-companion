@@ -1541,9 +1541,7 @@ async fn map_as(
                     summary.push(' ');
                     summary.push_str(&words);
                 }
-                if let cc_app::PersonWideFed::Fed { joining: cc_app::PersonWideJoining::Ran(j), .. } = &ran.person_wide {
-                    notes.extend(j.failures.iter().map(|f| format!("A pair across your Shared projects was not judged: {f}")));
-                }
+                notes.extend(ran.person_wide.unjudged());
                 notes.extend(x.drops.iter().map(|(key, n)| drop_note(key, *n)));
                 notes.extend(x.failures.iter().map(|f| {
                     let doc = paths.get(&f.doc_id).unwrap_or(&f.doc_id);

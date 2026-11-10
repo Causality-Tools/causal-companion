@@ -1211,6 +1211,7 @@ impl App {
                     Joining::Skipped(why) if stopped => Some(why.as_str()),
                     _ => None,
                 },
+                stop,
             )
             .await;
         let codex = Codex::new(&store)

@@ -1535,6 +1535,8 @@ impl App {
         person_wide::leave_person_wide(&self.person, id)?;
         // A project another draws on keeps its row there, by name, so it shows as gone (S157).
         self.person.delete_project(id)?;
+        // Again, for a map that finished between the two: nothing else would take out what it fed.
+        person_wide::leave_person_wide(&self.person, id)?;
         self.cache.forget_project(id)?;
         adopt::project_deleted(&self.person, id)?;
         Ok(())

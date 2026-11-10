@@ -4,8 +4,10 @@
 //! organisation in two projects is put forward when their names meet after normalisation, and asked of
 //! a yes-or-no judge the caller passes in (System One, ADR 0054): at or above the line the two are
 //! joined by a same-as link whose reason holds the probability and what matched; below it the pair is
-//! listed for the person. A link can be undone, and an undone pair is never put forward again: only a
-//! digest of it is kept, so nothing readable of a project stays once it has left.
+//! listed for the person, unless the judge was fairly sure they are different, when it is kept and not
+//! listed. A join never makes two things of one project one that the project itself holds apart: such
+//! a pair is listed instead. A link can be undone, and an undone pair is never put forward again: only
+//! a digest of it is kept, so nothing readable of a project stays once it has left.
 //!
 //! Specified on the Causal Companion wiki: Product/Knowledge/Causal-Graph.md (the person-wide graph).
 
@@ -23,7 +25,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// step; never edit one.
 pub const PERSON_WIDE_MIGRATIONS: Migrations = (
     "person_wide",
-    &["CREATE TABLE pw_node (
+    &[
+        "CREATE TABLE pw_node (
             project TEXT NOT NULL CHECK (length(project) > 0),
             id TEXT NOT NULL,
             type TEXT NOT NULL CHECK (length(type) > 0),
@@ -91,7 +94,13 @@ pub const PERSON_WIDE_MIGRATIONS: Migrations = (
         CREATE TABLE pw_undone (
             pair TEXT PRIMARY KEY CHECK (length(pair) = 64),
             undone_at TEXT NOT NULL DEFAULT (datetime('now'))
-        );"],
+        );",
+        // Pairs the judge could not answer, as digests: they are asked after the rest next time.
+        "CREATE TABLE pw_unanswered (
+            pair TEXT PRIMARY KEY CHECK (length(pair) = 64),
+            times INTEGER NOT NULL DEFAULT 1 CHECK (times > 0)
+        );",
+    ],
 );
 
 /// The question each pair is put, worded for a System One yes-or-no (`noul`). The state it is asked
@@ -103,6 +112,11 @@ the same one, not two that share a name, and not one and a part of it.";
 /// The probability of "same" at or above which a pair is joined. An `assumption`: it is not yet drawn
 /// from the person's labels (S021), so it is set high.
 pub const PERSON_WIDE_LINE: f64 = 0.9;
+
+/// The probability of "same" at or below which the judge is taken to say the two are different: the
+/// answer is kept, so the pair is not asked again, and the pair is not listed for the person. An
+/// `assumption`, the line a "different" stands at when events are joined (0.6 sure of it, S138).
+pub const PERSON_WIDE_DIFFERENT_LINE: f64 = 0.4;
 
 /// The most pairs one run puts to the judge; the rest wait for the next.
 pub const PERSON_WIDE_PAIR_CAP: usize = 200;
@@ -241,6 +255,9 @@ pub struct PwUnsure {
     pub probability: f64,
     /// What matched in their names.
     pub matched: String,
+    /// Two things of one project that joining the pair would also make one, though that project
+    /// holds them as two: why a pair the judge was sure of is listed and not joined. Empty otherwise.
+    pub apart: Vec<(PwNode, PwNode)>,
 }
 
 /// Two things that may be one, with what the judge is shown.
@@ -267,17 +284,38 @@ pub struct PwReport {
     pub judged: usize,
     pub linked: Vec<PwSameAs>,
     pub unsure: Vec<PwUnsure>,
-    /// Pairs the judge could not answer, with its words; they are asked again next time.
+    /// Pairs the judge was fairly sure are different: kept, not listed, and not asked again.
+    pub different: usize,
+    /// Pairs the judge could not answer, with its words; they are asked again next time, after
+    /// the rest.
     pub failures: Vec<String>,
-    /// Pairs past the cap, left for the next pass.
+    /// Pairs past the cap, or left when the pass was stopped, for the next pass.
     pub waiting: usize,
+    /// The pass was stopped before every pair was asked.
+    pub stopped: bool,
 }
 
 /// What became of one judged pair.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PwDecided {
     Joined(PwSameAs),
+    /// Listed for the person: the judge was not sure enough, or the join would make two things of
+    /// one project one ([`PwUnsure::apart`]).
     Unsure(PwUnsure),
+    /// The judge was fairly sure they are different: kept, and not listed.
+    Different,
+}
+
+/// What became of the person's "these two are different".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PwUndone {
+    /// A join between the two was undone, or a listed pair rejected; the pair is remembered.
+    Ended,
+    /// Nothing joined or listed the two; the pair is remembered all the same.
+    Remembered,
+    /// The two are one through other things, given in order from the first to the second: nothing
+    /// was changed, since parting them means parting one of the joins on the way.
+    StillOne(Vec<PwNode>),
 }
 
 /// The person-wide graph, over the person's file.
@@ -365,33 +403,72 @@ struct Classes {
     members: Vec<Vec<PwRef>>,
 }
 
+/// Every same-as link: those each project holds within itself, and those across projects.
+fn same_as_links(tx: &Tx<'_>) -> Result<Vec<(PwRef, PwRef)>> {
+    let mut links: Vec<(PwRef, PwRef)> = Vec::new();
+    for r in &tx.rows(
+        "SELECT project, from_id, to_id FROM pw_edge WHERE type = 'SAME_AS'",
+        &[],
+    )? {
+        let p = r.text(0)?;
+        links.push((
+            PwRef::new(p, NodeId::from_stored(r.text(1)?)),
+            PwRef::new(p, NodeId::from_stored(r.text(2)?)),
+        ));
+    }
+    for r in &tx.rows(
+        "SELECT a_project, a_id, b_project, b_id FROM pw_same_as",
+        &[],
+    )? {
+        links.push((
+            PwRef::new(r.text(0)?, NodeId::from_stored(r.text(1)?)),
+            PwRef::new(r.text(2)?, NodeId::from_stored(r.text(3)?)),
+        ));
+    }
+    Ok(links)
+}
+
+fn neighbours(links: &[(PwRef, PwRef)]) -> BTreeMap<&PwRef, Vec<&PwRef>> {
+    let mut near: BTreeMap<&PwRef, Vec<&PwRef>> = BTreeMap::new();
+    for (a, b) in links {
+        near.entry(a).or_default().push(b);
+        near.entry(b).or_default().push(a);
+    }
+    near
+}
+
+/// The things between `a` and `b` on the shortest chain of same-as links that joins them without
+/// the link between the two themselves, in order from `a`; none when no such chain does.
+fn chain_between(links: &[(PwRef, PwRef)], a: &PwRef, b: &PwRef) -> Option<Vec<PwRef>> {
+    let direct = |x: &PwRef, y: &PwRef| (x == a && y == b) || (x == b && y == a);
+    let near = neighbours(links);
+    let mut from: BTreeMap<&PwRef, &PwRef> = BTreeMap::new();
+    let mut todo = std::collections::VecDeque::from([a]);
+    while let Some(x) = todo.pop_front() {
+        for &y in near.get(x).into_iter().flatten() {
+            if y == a || direct(x, y) || from.contains_key(y) {
+                continue;
+            }
+            from.insert(y, x);
+            if y == b {
+                let (mut chain, mut at) = (Vec::new(), from[b]);
+                while at != a {
+                    chain.push(at.clone());
+                    at = from[at];
+                }
+                chain.reverse();
+                return Some(chain);
+            }
+            todo.push_back(y);
+        }
+    }
+    None
+}
+
 impl Classes {
     fn load(tx: &Tx<'_>) -> Result<Self> {
-        let mut links: Vec<(PwRef, PwRef)> = Vec::new();
-        for r in &tx.rows(
-            "SELECT project, from_id, to_id FROM pw_edge WHERE type = 'SAME_AS'",
-            &[],
-        )? {
-            let p = r.text(0)?;
-            links.push((
-                PwRef::new(p, NodeId::from_stored(r.text(1)?)),
-                PwRef::new(p, NodeId::from_stored(r.text(2)?)),
-            ));
-        }
-        for r in &tx.rows(
-            "SELECT a_project, a_id, b_project, b_id FROM pw_same_as",
-            &[],
-        )? {
-            links.push((
-                PwRef::new(r.text(0)?, NodeId::from_stored(r.text(1)?)),
-                PwRef::new(r.text(2)?, NodeId::from_stored(r.text(3)?)),
-            ));
-        }
-        let mut near: BTreeMap<&PwRef, Vec<&PwRef>> = BTreeMap::new();
-        for (a, b) in &links {
-            near.entry(a).or_default().push(b);
-            near.entry(b).or_default().push(a);
-        }
+        let links = same_as_links(tx)?;
+        let near = neighbours(&links);
         let (mut of, mut members) = (BTreeMap::new(), Vec::new());
         for start in near.keys() {
             if of.contains_key(*start) {
@@ -439,6 +516,51 @@ fn rejoins_undone(classes: &Classes, undone: &BTreeSet<String>, a: &PwRef, b: &P
     let (ca, cb) = (classes.class(a), classes.class(b));
     ca.iter()
         .any(|x| cb.iter().any(|y| undone.contains(&pair_digest(x, y))))
+}
+
+/// The things of one project that joining `a` and `b` would make one, though the project holds them
+/// as two: one is already the same as `a` and the other as `b`. A project's own map decides what is
+/// one within it, a merge undone there included, so no join across projects decides it instead.
+fn folded(classes: &Classes, a: &PwRef, b: &PwRef) -> Vec<(PwRef, PwRef)> {
+    let (ca, cb) = (classes.class(a), classes.class(b));
+    ca.iter()
+        .flat_map(|x| {
+            cb.iter()
+                .filter(move |y| y.project == x.project)
+                .map(move |y| (x.clone(), y.clone()))
+        })
+        .collect()
+}
+
+fn folded_nodes(
+    tx: &Tx<'_>,
+    classes: &Classes,
+    a: &PwRef,
+    b: &PwRef,
+) -> Result<Vec<(PwNode, PwNode)>> {
+    let mut out = Vec::new();
+    for (x, y) in folded(classes, a, b) {
+        if let (Some(x), Some(y)) = (node_in(tx, &x)?, node_in(tx, &y)?) {
+            out.push((x, y));
+        }
+    }
+    Ok(out)
+}
+
+/// The pairs the judge could not answer, by digest, and how often.
+fn unanswered_pairs(tx: &Tx<'_>) -> Result<BTreeMap<String, i64>> {
+    tx.rows("SELECT pair, times FROM pw_unanswered", &[])?
+        .iter()
+        .map(|r| Ok((r.text(0)?.to_string(), r.int(1)?)))
+        .collect()
+}
+
+fn answered(tx: &Tx<'_>, a: &PwRef, b: &PwRef) -> Result<()> {
+    tx.exec(
+        "DELETE FROM pw_unanswered WHERE pair = ?",
+        &[pair_digest(a, b).into()],
+    )?;
+    Ok(())
 }
 
 fn probability_of(p: f64) -> f64 {
@@ -548,7 +670,7 @@ impl<'s> PersonWide<'s> {
     /// forward again if the project comes back.
     pub fn remove(&self, project: &str) -> Result<PwCounts> {
         self.overwrite_what_is_deleted()?;
-        self.store.db().tx(|tx| {
+        let had = self.store.db().tx(|tx| -> Result<PwCounts> {
             let had = counts(tx, project)?;
             for table in CONTRIBUTED {
                 tx.exec(
@@ -563,11 +685,16 @@ impl<'s> PersonWide<'s> {
                 )?;
             }
             Ok(had)
-        })
+        })?;
+        // The write-ahead log still holds the pages as they were before: it is written into the
+        // file and emptied now. A reader in the way leaves that to the next checkpoint, so its
+        // answer is not waited on as an error.
+        let _ = self.store.db().rows("PRAGMA wal_checkpoint(TRUNCATE)", &[]);
+        Ok(had)
     }
 
-    /// What a project gave is overwritten in the file when it is taken out, not left in a freed page:
-    /// a deleted project's quotes are not kept on under the person's key.
+    /// What a project gave is deleted with the freed space overwritten, not left readable in a freed
+    /// page of the person's file: a deleted project's quotes are not kept on under the person's key.
     fn overwrite_what_is_deleted(&self) -> Result<()> {
         self.store.db().rows("PRAGMA secure_delete = ON", &[])?;
         Ok(())
@@ -672,8 +799,9 @@ impl<'s> PersonWide<'s> {
 
     /// The pairs to put to the judge, at most `cap`, and how many more wait: two things of one kind in
     /// two projects whose names meet after normalisation (the name, another name the source gives, or
-    /// the name without a title or a company suffix), not already one, not listed as unsure, and not
-    /// undone.
+    /// the name without a title or a company suffix), not already one, not judged before, and not
+    /// undone. A pair the judge could not answer before comes after the rest, the oftener the later,
+    /// so it never keeps another from being asked.
     pub fn pairs(&self, cap: usize) -> Result<(Vec<PwPair>, usize)> {
         self.store.db().tx(|tx| {
             // Each thing's keys, and how each was come by.
@@ -754,6 +882,11 @@ impl<'s> PersonWide<'s> {
                 }
             }
             let waiting = found.len().saturating_sub(cap);
+            let unanswered = unanswered_pairs(tx)?;
+            let mut found: Vec<_> = found.into_iter().collect();
+            found.sort_by_key(|((a, b), _)| {
+                unanswered.get(&pair_digest(a, b)).copied().unwrap_or(0)
+            });
             let mut pairs = Vec::new();
             for ((a, b), matched) in found.into_iter().take(cap) {
                 let node = |at: &PwRef| {
@@ -777,8 +910,11 @@ impl<'s> PersonWide<'s> {
     }
 
     /// Keeps the judge's answer on one pair: at or above `line` the two are joined, with the
-    /// probability and what matched in the reason; below it the pair is listed for the person. Nothing
-    /// is kept, and nothing returned, for a pair that became one meanwhile or was undone.
+    /// probability and what matched in the reason; below it the pair is listed for the person, or,
+    /// at or below [`PERSON_WIDE_DIFFERENT_LINE`], kept as different and not listed. A join that
+    /// would make two things of one project one, which that project holds as two, is not made: the
+    /// pair is listed, saying which two. Nothing is kept, and nothing returned, for a pair that
+    /// became one meanwhile or was undone.
     pub fn decide(
         &self,
         pair: &PwPair,
@@ -798,8 +934,14 @@ impl<'s> PersonWide<'s> {
             {
                 return Ok(None);
             }
+            answered(tx, a, b)?;
+            let apart = if probability < line {
+                Vec::new()
+            } else {
+                folded_nodes(tx, &classes, a, b)?
+            };
             let mut params = pair_params(a, b).to_vec();
-            if probability < line {
+            if probability < line || !apart.is_empty() {
                 params.extend([probability.into(), pair.matched.as_str().into()]);
                 tx.exec(
                     "INSERT INTO pw_unsure (a_project, a_id, b_project, b_id, probability, matched)
@@ -809,11 +951,15 @@ impl<'s> PersonWide<'s> {
                          judged_at = datetime('now')",
                     &params,
                 )?;
+                if probability < line && probability <= PERSON_WIDE_DIFFERENT_LINE {
+                    return Ok(Some(PwDecided::Different));
+                }
                 return Ok(Some(PwDecided::Unsure(PwUnsure {
                     a: pair.a.clone(),
                     b: pair.b.clone(),
                     probability,
                     matched: pair.matched.clone(),
+                    apart,
                 })));
             }
             let reason = format!(
@@ -840,26 +986,39 @@ impl<'s> PersonWide<'s> {
 
     /// Puts each candidate pair to `judge`, which gives the probability that the two are the same,
     /// and keeps each answer ([`PersonWide::decide`]). A pair the judge cannot answer is asked again
-    /// next time. `by` names the judge in each join's reason.
+    /// next time, after the rest. `by` names the judge in each join's reason. `stop` is asked before
+    /// each pair: once it says yes no more are asked, and the rest wait for the next pass.
     pub async fn join(
         &self,
         judge: impl AsyncFn(&str, &str, &str) -> std::result::Result<f64, Entry>,
         by: &str,
         line: f64,
         cap: usize,
+        stop: impl Fn() -> bool,
     ) -> Result<PwReport> {
         let (pairs, waiting) = self.pairs(cap)?;
         let mut report = PwReport {
             waiting,
             ..PwReport::default()
         };
-        for p in pairs {
+        let total = pairs.len();
+        for (i, p) in pairs.into_iter().enumerate() {
+            if stop() {
+                report.stopped = true;
+                report.waiting += total - i;
+                break;
+            }
             let probability = match judge(PERSON_WIDE_QUESTION, &p.a_summary, &p.b_summary).await {
                 Ok(probability) => probability,
                 Err(e) => {
                     report
                         .failures
                         .push(format!("{} / {}: {}", p.a.name, p.b.name, e.message));
+                    self.store.db().exec(
+                        "INSERT INTO pw_unanswered (pair) VALUES (?)
+                         ON CONFLICT (pair) DO UPDATE SET times = times + 1",
+                        &[pair_digest(&p.a.at, &p.b.at).into()],
+                    )?;
                     continue;
                 }
             };
@@ -871,6 +1030,10 @@ impl<'s> PersonWide<'s> {
                 Some(PwDecided::Unsure(u)) => {
                     report.judged += 1;
                     report.unsure.push(u);
+                }
+                Some(PwDecided::Different) => {
+                    report.judged += 1;
+                    report.different += 1;
                 }
                 None => {}
             }
@@ -902,25 +1065,50 @@ impl<'s> PersonWide<'s> {
         })
     }
 
-    /// The pairs left for the person to confirm or reject, the likeliest first.
+    /// The pairs left for the person to confirm or reject, the likeliest first: those the judge was
+    /// not sure enough of, and those it was sure of whose join would make two things of one project
+    /// one ([`PwUnsure::apart`]). A pair it was fairly sure is different is not listed, nor one that
+    /// has become one since through other joins.
     pub fn unsure(&self) -> Result<Vec<PwUnsure>> {
         self.store.db().tx(|tx| {
-            tx.rows(
+            let classes = Classes::load(tx)?;
+            let mut out = Vec::new();
+            for r in &tx.rows(
                 "SELECT a_project, a_id, b_project, b_id, probability, matched FROM pw_unsure
+                 WHERE probability > ?
                  ORDER BY probability DESC, a_project, a_id, b_project, b_id",
-                &[],
-            )?
-            .iter()
-            .map(|r| {
-                Ok(PwUnsure {
-                    a: must_node(tx, &PwRef::new(r.text(0)?, NodeId::from_stored(r.text(1)?)))?,
-                    b: must_node(tx, &PwRef::new(r.text(2)?, NodeId::from_stored(r.text(3)?)))?,
+                &[PERSON_WIDE_DIFFERENT_LINE.into()],
+            )? {
+                let a = PwRef::new(r.text(0)?, NodeId::from_stored(r.text(1)?));
+                let b = PwRef::new(r.text(2)?, NodeId::from_stored(r.text(3)?));
+                if classes.same(&a, &b) {
+                    continue;
+                }
+                out.push(PwUnsure {
+                    apart: folded_nodes(tx, &classes, &a, &b)?,
+                    a: must_node(tx, &a)?,
+                    b: must_node(tx, &b)?,
                     probability: r.real(4)?,
                     matched: r.text(5)?.to_string(),
-                })
-            })
-            .collect()
+                });
+            }
+            Ok(out)
         })
+    }
+
+    /// How many pairs the judge was fairly sure are different: kept, so they are not asked again,
+    /// and not listed. The person can still join one.
+    pub fn different(&self) -> Result<usize> {
+        let rows = self.store.db().rows(
+            "SELECT count(*) FROM pw_unsure WHERE probability <= ?",
+            &[PERSON_WIDE_DIFFERENT_LINE.into()],
+        )?;
+        Ok(rows
+            .first()
+            .map(|r| r.int(0))
+            .transpose()?
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(0))
     }
 
     /// The person says two things in two projects are the same: they are joined, whatever the judge
@@ -968,6 +1156,7 @@ impl<'s> PersonWide<'s> {
                 "DELETE FROM pw_undone WHERE pair = ?",
                 &[pair_digest(a, b).into()],
             )?;
+            answered(tx, a, b)?;
             let mut row = params;
             row.extend([reason.as_str().into(), probability.into()]);
             tx.exec(
@@ -986,11 +1175,23 @@ impl<'s> PersonWide<'s> {
         })
     }
 
-    /// The person says two things are not the same: a join between them is undone, an unsure pair is
-    /// rejected, and the pair is remembered so it is never put forward again. Says whether there was a
-    /// join or a listed pair to end.
-    pub fn undo(&self, a: &PwRef, b: &PwRef) -> Result<bool> {
+    /// The person says two things in two projects are not the same: a join between them is undone, a
+    /// listed pair is rejected, and the pair is remembered so it is never put forward again. Two that
+    /// are one through other things stay so, and nothing is changed or remembered: the answer names
+    /// what stands between them, since one of those joins is the one to part.
+    pub fn undo(&self, a: &PwRef, b: &PwRef) -> Result<PwUndone> {
+        if a.project == b.project {
+            return Err(GraphError::NotAcrossProjects);
+        }
         self.store.db().tx(|tx| {
+            if let Some(chain) = chain_between(&same_as_links(tx)?, a, b) {
+                let mut between = Vec::new();
+                for at in &chain {
+                    between.extend(node_in(tx, at)?);
+                }
+                return Ok(PwUndone::StillOne(between));
+            }
+            answered(tx, a, b)?;
             let params = pair_params(a, b).to_vec();
             let mut ended = 0;
             for table in ["pw_same_as", "pw_unsure"] {
@@ -1006,7 +1207,11 @@ impl<'s> PersonWide<'s> {
                 "INSERT OR IGNORE INTO pw_undone (pair) VALUES (?)",
                 &[pair_digest(a, b).into()],
             )?;
-            Ok(ended > 0)
+            Ok(if ended > 0 {
+                PwUndone::Ended
+            } else {
+                PwUndone::Remembered
+            })
         })
     }
 }

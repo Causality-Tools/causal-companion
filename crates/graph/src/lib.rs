@@ -27,9 +27,9 @@ pub use events::{
 pub use identity::{IdentityReport, SameAs, Unsure, is_web_address};
 pub use ontology::{BASE_EDGES, BASE_TYPES, Ontology, OverlayError};
 pub use person_wide::{
-    Contribution, PERSON_WIDE_LINE, PERSON_WIDE_MIGRATIONS, PERSON_WIDE_PAIR_CAP,
-    PERSON_WIDE_QUESTION, PersonWide, PwCounts, PwDecided, PwEdge, PwNode, PwPair, PwRef, PwReport,
-    PwSameAs, PwUnsure,
+    Contribution, PERSON_WIDE_DIFFERENT_LINE, PERSON_WIDE_LINE, PERSON_WIDE_MIGRATIONS,
+    PERSON_WIDE_PAIR_CAP, PERSON_WIDE_QUESTION, PersonWide, PwCounts, PwDecided, PwEdge, PwNode,
+    PwPair, PwRef, PwReport, PwSameAs, PwUndone, PwUnsure,
 };
 pub use shape::GraphShape;
 pub use work::{
@@ -224,8 +224,8 @@ impl Catalogued for GraphError {
             ),
             GraphError::NotAcrossProjects => Entry::new(
                 "graph/not-across-projects",
-                "These two are in the same project, so they were not joined across projects.",
-                "Two things in one project are joined in that project's own map.",
+                "These two are in the same project, so nothing across projects joins or parts them.",
+                "Two things in one project are joined or parted in that project's own map.",
             ),
             GraphError::Store(e) => e.entry(),
         }

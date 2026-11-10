@@ -66,13 +66,16 @@ impl Sharing {
             Sharing::Private => format!(
                 "{project} will be Private: only this computer and the hosts you trust with Private will read it, \
                  its saved model replies will stay in its own file and go when it is deleted, and nothing it \
-                 learns will leave it. What it gave your person-wide graph will be taken out."
+                 learns will leave it. What it gave your person-wide graph will be taken out, with every \
+                 join that rests on it, those you made yourself too."
             ),
             Sharing::Shared => format!(
                 "{project} will be Shared: hosts on this computer, on your private network or behind HTTPS may \
                  read it, its saved model replies will join those your other projects share, so no call is made \
                  twice, and lessons it learns may help your other projects, with no names in them. The \
-                 people, organisations and other things it knows will join your person-wide graph."
+                 people, organisations and other things it knows will join your person-wide graph: now, \
+                 or at its next map if its map is from an older version of the app. What is the same \
+                 as something in your other projects is judged afresh at the next map of a Shared project."
             ),
         }
     }

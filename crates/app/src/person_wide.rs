@@ -2,7 +2,9 @@
 //! and evidence replace what it gave before, in the person's own file; a Private project gives
 //! nothing, and marking a project Private or deleting it takes out what it gave. The same person or
 //! organisation in two Shared projects is asked of System One and joined when it is sure, else listed
-//! for the person, who confirms or rejects; a pair they part is never put forward again.
+//! for the person, who confirms or rejects; a pair they part is never put forward again. A pair System
+//! One is fairly sure is different is kept and not listed, and no join makes two things of one project
+//! one that the project holds as two.
 //!
 //! Specified on the Causal Companion wiki: Product/Knowledge/Causal-Graph.md (the person-wide graph).
 
@@ -11,6 +13,7 @@ use crate::{App, Result};
 use cc_catalogue::{Catalogued, Entry};
 use cc_graph::{
     Graph, NodeId, PERSON_WIDE_LINE, PERSON_WIDE_PAIR_CAP, PersonWide, PwCounts, PwNode, PwRef,
+    PwUndone,
 };
 use cc_models::{Answer, DecisionModel, OllamaSystemOne};
 use cc_store::{PersonStore, ProjectEntry, ProjectStore};
@@ -47,12 +50,22 @@ pub struct PersonWideJoined {
     pub host: String,
     pub judged: usize,
     pub linked: usize,
-    /// Pairs it was not sure enough of, left for the person to decide.
+    /// Pairs left for the person to decide: it was not sure enough, or the join would have made two
+    /// things of one project one.
     pub unsure: usize,
-    /// Pairs past one pass's cap, asked at the next.
+    /// Pairs it was fairly sure are different: kept, not listed, not asked again.
+    pub different: usize,
+    /// Pairs past one pass's cap, or left when the pass was stopped, asked at the next.
     pub waiting: usize,
-    /// Pairs that could not be judged, each with why; they are asked again next time.
+    /// The person stopped the pass before every pair was asked.
+    pub stopped: bool,
+    /// Pairs that could not be judged, each with why; they are asked again next time, after the rest.
     pub failures: Vec<String>,
+}
+
+/// "1 pair", "3 pairs".
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 impl PersonWideJoining {
@@ -69,16 +82,29 @@ impl PersonWideJoining {
             }
             PersonWideJoining::Ran(j) => {
                 let mut words = format!(
-                    "The same people and organisations across your Shared projects: {} joined and {} left for you to decide, of {} pairs judged by System One ({} at {}).",
-                    j.linked, j.unsure, j.judged, j.model, j.host
+                    "The same people and organisations across your Shared projects: {} joined, {} left for you to decide and {} judged different, of {} judged by System One ({} at {}).",
+                    j.linked,
+                    j.unsure,
+                    j.different,
+                    count(j.judged, "pair", "pairs"),
+                    j.model,
+                    j.host
                 );
+                if j.stopped {
+                    words.push_str(" It was stopped before the rest were asked.");
+                }
                 if j.waiting > 0 {
-                    words.push_str(&format!(" {} more wait for the next map.", j.waiting));
+                    words.push_str(&format!(
+                        " {} more {} for the next map.",
+                        j.waiting,
+                        if j.waiting == 1 { "waits" } else { "wait" }
+                    ));
                 }
                 if !j.failures.is_empty() {
                     words.push_str(&format!(
-                        " {} could not be judged and are asked again next time.",
-                        j.failures.len()
+                        " {} could not be judged and {} asked again next time.",
+                        j.failures.len(),
+                        if j.failures.len() == 1 { "is" } else { "are" }
                     ));
                 }
                 words
@@ -95,10 +121,10 @@ impl PersonWideFed {
                 "This project is Private, so nothing of it is in your person-wide graph.".into()
             }
             PersonWideFed::Fed { counts, joining } => format!(
-                "Your person-wide graph holds this project's {} things and {} links, with {} quotes. {}",
-                counts.nodes,
-                counts.edges,
-                counts.evidence,
+                "Your person-wide graph holds this project's {} and {}, with {}. {}",
+                count(counts.nodes, "thing", "things"),
+                count(counts.edges, "link", "links"),
+                count(counts.evidence, "quote", "quotes"),
                 joining.words()
             ),
             PersonWideFed::Failed(why) => format!(
@@ -118,6 +144,21 @@ impl PersonWideFed {
             } => None,
             PersonWideFed::Fed { joining, .. } => Some(joining.words()),
             PersonWideFed::Failed(_) => Some(self.words()),
+        }
+    }
+
+    /// A line for each pair that could not be judged, with why, for a map's notes.
+    pub fn unjudged(&self) -> Vec<String> {
+        match self {
+            PersonWideFed::Fed {
+                joining: PersonWideJoining::Ran(j),
+                ..
+            } => j
+                .failures
+                .iter()
+                .map(|f| format!("A pair across your Shared projects was not judged: {f}"))
+                .collect(),
+            _ => Vec::new(),
         }
     }
 }
@@ -162,18 +203,29 @@ pub struct SharedUnsure {
     pub b: SharedThing,
     pub probability: f64,
     pub matched: String,
+    /// Two things of one project that joining the pair would also make one, though that project
+    /// holds them as two: why a pair System One was sure of waits for the person. Empty otherwise.
+    pub apart: Vec<(SharedThing, SharedThing)>,
 }
 
 impl SharedUnsure {
-    /// "Helen Okafor (person, in One) and Dr Helen Okafor (person, in Two) may be the same: …".
+    /// "Helen Okafor (person, in One) and Dr Helen Okafor (person, in Two) may be the same: …", and
+    /// why it was not joined when joining it would make two things of one project one.
     pub fn words(&self) -> String {
-        format!(
+        let mut words = format!(
             "{} and {} may be the same: System One gave it a probability of {:.2}; they match on {}.",
             self.a.words(),
             self.b.words(),
             self.probability,
             self.matched
-        )
+        );
+        if let Some((x, y)) = self.apart.first() {
+            words.push_str(&format!(
+                " They were not joined for you: that would also make {} and {} one, and {} holds them as two.",
+                x.name, y.name, x.project_name
+            ));
+        }
+        words
     }
 }
 
@@ -191,6 +243,9 @@ pub struct PersonWideState {
     pub feeds: Vec<SharedFeed>,
     pub joined: Vec<SharedJoin>,
     pub unsure: Vec<SharedUnsure>,
+    /// Pairs System One was fairly sure are different: kept, so they are not asked again, and not
+    /// listed.
+    pub different: usize,
 }
 
 /// Takes everything `project` gave out of the person-wide graph: when it is marked Private, and when
@@ -259,13 +314,15 @@ impl App {
     /// Feeds the person-wide graph after a map of `project`, then asks System One about the same
     /// people and organisations across the Shared projects. A Private project gives nothing. Nothing
     /// here fails the map: what went wrong is said, and the next map tries again. With `not_joined`
-    /// (why: the map was stopped, or lost its host) only the copy is made.
+    /// (why: the map was stopped, or lost its host) only the copy is made. `stop` ends the asking
+    /// between two pairs.
     pub(crate) async fn feed_after_map(
         &self,
         project: &ProjectEntry,
         store: &ProjectStore,
         routes: &Routes,
         not_joined: Option<&str>,
+        stop: &dyn Fn() -> bool,
     ) -> PersonWideFed {
         let counts = match feed_person_wide(&self.person, &project.id, store) {
             Ok(Some(counts)) => counts,
@@ -278,7 +335,7 @@ impl App {
                 Ok(_) => PersonWideJoining::Skipped(why.to_string()),
                 Err(e) => return PersonWideFed::Failed(e.entry().message),
             },
-            None => match self.join_person_wide(Some(&project.id), routes).await {
+            None => match self.join_person_wide(Some(&project.id), routes, stop).await {
                 Ok(joining) => joining,
                 Err(e) => return PersonWideFed::Failed(e.entry().message),
             },
@@ -296,13 +353,15 @@ impl App {
     }
 
     /// Asks System One about each pair of things in two Shared projects whose names meet, and keeps
-    /// its answers: joined at or above the line, else listed for the person. With no pair waiting
-    /// nothing is asked; with no System One model it is skipped, and says so. Its calls are recorded
-    /// against `project` in the outbound log.
+    /// its answers: joined at or above the line, else listed for the person, or kept as different.
+    /// With no pair waiting nothing is asked; with no System One model it is skipped, and says so.
+    /// Its calls are recorded against `project` in the outbound log. `stop` is asked before each
+    /// pair: once it says yes the rest wait for the next map.
     pub async fn join_person_wide(
         &self,
         project: Option<&str>,
         routes: &Routes,
+        stop: &dyn Fn() -> bool,
     ) -> Result<PersonWideJoining> {
         if self.pairs_waiting()? == 0 {
             return Ok(PersonWideJoining::Nothing);
@@ -341,7 +400,13 @@ impl App {
         };
         let r = PersonWide::open(&self.person)
             .map_err(graph_error)?
-            .join(&judge, "System One", PERSON_WIDE_LINE, PERSON_WIDE_PAIR_CAP)
+            .join(
+                &judge,
+                "System One",
+                PERSON_WIDE_LINE,
+                PERSON_WIDE_PAIR_CAP,
+                stop,
+            )
             .await
             .map_err(graph_error)?;
         Ok(PersonWideJoining::Ran(PersonWideJoined {
@@ -350,7 +415,9 @@ impl App {
             judged: r.judged,
             linked: r.linked.len(),
             unsure: r.unsure.len(),
+            different: r.different,
             waiting: r.waiting,
+            stopped: r.stopped,
             failures: r.failures,
         }))
     }
@@ -363,7 +430,7 @@ impl App {
         let place = |id: &str| listed.iter().position(|p| p.id == id);
         let name_of =
             |id: &str| place(id).map_or_else(|| id.to_string(), |i| listed[i].name.clone());
-        let thing = |n: PwNode| SharedThing {
+        let thing = &|n: PwNode| SharedThing {
             project_name: name_of(&n.at.project),
             project: n.at.project,
             id: n.at.id.to_string(),
@@ -404,8 +471,14 @@ impl App {
                     b: thing(u.b),
                     probability: u.probability,
                     matched: u.matched,
+                    apart: u
+                        .apart
+                        .into_iter()
+                        .map(|(x, y)| (thing(x), thing(y)))
+                        .collect(),
                 })
                 .collect(),
+            different: pw.different().map_err(graph_error)?,
         })
     }
 
@@ -423,7 +496,9 @@ impl App {
     }
 
     /// The person says two things in two Shared projects are not the same: a join is undone, a listed
-    /// pair rejected, and the pair is never put forward again. Whether there was either to end.
+    /// pair rejected, and the pair is never put forward again. Whether there was either to end. Two
+    /// that are one through other things are refused, naming what stands between them: nothing is
+    /// changed, since one of the joins on the way is the one to part.
     pub fn undo_same(&self, a: (&str, &str), b: (&str, &str)) -> Result<bool> {
         let pw = PersonWide::open(&self.person).map_err(graph_error)?;
         // A thing no Shared project gives is refused, so a mistyped key decides nothing.
@@ -442,10 +517,36 @@ impl App {
                 )));
             }
         }
-        pw.undo(
-            &PwRef::new(a.0, NodeId::from_stored(a.1)),
-            &PwRef::new(b.0, NodeId::from_stored(b.1)),
-        )
-        .map_err(graph_error)
+        let undone = pw
+            .undo(
+                &PwRef::new(a.0, NodeId::from_stored(a.1)),
+                &PwRef::new(b.0, NodeId::from_stored(b.1)),
+            )
+            .map_err(graph_error)?;
+        match undone {
+            PwUndone::Ended => Ok(true),
+            PwUndone::Remembered => Ok(false),
+            PwUndone::StillOne(between) => {
+                let listed = self.projects()?;
+                let through: Vec<String> = between
+                    .into_iter()
+                    .map(|n| {
+                        let project = listed
+                            .iter()
+                            .find(|p| p.id == n.at.project)
+                            .map_or(n.at.project.as_str(), |p| p.name.as_str());
+                        format!("{} ({}, in {project})", n.name, n.kind.to_lowercase())
+                    })
+                    .collect();
+                Err(crate::AppError::Work(Entry::new(
+                    "app/still-one-through-others",
+                    format!(
+                        "Those two are one through {}, so nothing was changed.",
+                        through.join(", then ")
+                    ),
+                    "Part one of the joins on the way first: `harness person-graph` lists those across projects with how to part each, and a project's own map holds those within it.",
+                )))
+            }
+        }
     }
 }

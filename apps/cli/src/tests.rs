@@ -6420,23 +6420,38 @@ fn the_person_wide_graph_is_shown_and_the_person_decides_a_pair_left_for_them() 
             graph
                 .add_node(NewNode::new("PERSON", called))
                 .expect("node");
+            graph
+                .add_node(NewNode::new("PERSON", "Ana Petrova"))
+                .expect("node");
             pw.replace(&p.id, &graph.contribution().expect("read"))
                 .expect("fed");
         }
-        // System One was not sure of the pair, so it waits for the person.
+        // System One was not sure of one pair, so it waits for the person; of the other it was
+        // fairly sure they are two people, so it is kept and not listed.
         let (pairs, _) = pw.pairs(10).expect("pairs");
-        assert_eq!(pairs.len(), 1);
-        pw.decide(&pairs[0], 0.55, "System One", PERSON_WIDE_LINE)
-            .expect("kept");
+        assert_eq!(pairs.len(), 2);
+        for p in &pairs {
+            let probability = if p.a.name == "Ana Petrova" {
+                0.02
+            } else {
+                0.55
+            };
+            pw.decide(p, probability, "System One", PERSON_WIDE_LINE)
+                .expect("kept");
+        }
     }
 
     let r = harness(&["person-graph"], &kc, Some(&t));
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
     let lines: Vec<&str> = r.out.lines().collect();
-    assert_eq!(lines.len(), 3, "{}", r.out);
+    assert_eq!(lines.len(), 4, "{}", r.out);
+    assert_eq!(
+        lines[3],
+        "System One judged 1 more pair different: it is not listed here, and not asked about again."
+    );
     for project in ["One", "Two"] {
         let line =
-            format!("{project} gives your person-wide graph 1 thing and 0 links, with 0 quotes.");
+            format!("{project} gives your person-wide graph 2 things and 0 links, with 0 quotes.");
         assert!(lines[..2].contains(&line.as_str()), "{}", r.out);
     }
     assert!(
@@ -6494,7 +6509,7 @@ fn the_person_wide_graph_is_shown_and_the_person_decides_a_pair_left_for_them() 
         "They are kept apart, and will not be put forward as the same again.\n"
     );
     let r = harness(&["person-graph"], &kc, Some(&t));
-    assert_eq!(r.out.lines().count(), 2, "{}", r.out);
+    assert_eq!(r.out.lines().count(), 3, "{}", r.out);
 
     // Joined by the person after all, and shown with its reason and how to part them.
     let r = harness(
@@ -6510,7 +6525,7 @@ fn the_person_wide_graph_is_shown_and_the_person_decides_a_pair_left_for_them() 
         r.out
     );
     let r = harness(&["person-graph"], &kc, Some(&t));
-    let last = r.out.lines().last().expect("a line");
+    let last = r.out.lines().nth(2).expect("a line");
     assert!(
         last.contains(" is the same as ")
             && last.contains(": joined by you: ")
