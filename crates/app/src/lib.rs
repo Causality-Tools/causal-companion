@@ -1565,6 +1565,9 @@ impl App {
         person_wide::leave_person_wide(&self.person, id)?;
         self.cache.forget_project(id)?;
         adopt::project_deleted(&self.person, id)?;
+        // What its turns taught the profile is the person's and stays; it no longer names them (S104).
+        cc_learning::Profile::project_deleted(&self.person, id)
+            .map_err(|e| AppError::Work(cc_catalogue::Catalogued::entry(&e)))?;
         Ok(())
     }
 
@@ -1851,6 +1854,11 @@ pub use cc_learning::cost_words as improve_cost_words;
 pub use cc_learning::pass_words as improve_pass_words;
 pub use cc_learning::{Editor, Who as PoolEntrant, shuffled as pool_order};
 pub use improve::{ImproveEnding, ImproveEstimate, Improved, Lane, LaneState};
+mod profile;
+pub use cc_learning::{
+    Field as ProfileField, NOTES_CAP as PROFILE_NOTES_CAP, Note as ProfileNote, Preference,
+};
+pub use profile::{ProfileState, Remembered, Taught};
 mod curation;
 pub use cc_learning::{
     Action as LedgerAction, Author as LedgerAuthor, Curator, LedgerEntry, Listed as LedgerChange,

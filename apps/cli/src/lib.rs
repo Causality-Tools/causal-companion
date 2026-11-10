@@ -1897,6 +1897,13 @@ enum Line {
     ResearchPageNotKept {
         words: String,
     },
+    /// What a chat turn's question taught the person's profile (S104): each thing remembered, and why
+    /// something heard was not kept.
+    Remembered {
+        remembered: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        not_kept: Option<String>,
+    },
     /// One frame of the run's step list; `model` names the model its role routed to.
     Frame {
         frame: Frame,
@@ -3038,6 +3045,19 @@ impl Line {
             Line::ResearchPageNotKept { words } => {
                 format!("{words}; what the run did is in its step list above.")
             }
+            Line::Remembered {
+                remembered,
+                not_kept,
+            } => remembered
+                .iter()
+                .map(|words| {
+                    format!(
+                        "Remembered: {words}. Change or remove it in the app, under Memory, About you."
+                    )
+                })
+                .chain(not_kept.clone())
+                .collect::<Vec<_>>()
+                .join("\n"),
             Line::Frame { frame, model } => frame_words(frame, model.as_deref()),
             Line::Answer { answer } => answer_words(answer),
             Line::EvalStart {
@@ -5703,6 +5723,18 @@ fn ask(
     if let Some(answer) = asked.answer {
         say(Line::Answer { answer });
     }
+    // What the question taught the person's profile, in a chat (S104): said, never written silently.
+    if !asked.taught.remembered.is_empty() || asked.taught.not_kept.is_some() {
+        say(Line::Remembered {
+            remembered: asked
+                .taught
+                .remembered
+                .into_iter()
+                .map(|r| r.words)
+                .collect(),
+            not_kept: asked.taught.not_kept,
+        });
+    }
     // What the research searched, read and took, as its page in the casebook says it (S082): after the
     // answer, which is said first whatever became of the page, and alone when the run gave none, as when
     // nobody was there to allow a search. A page that was not written is a caveat of the answer already;
@@ -7122,6 +7154,7 @@ fn joined_asked(question: &str, asks: Vec<cc_app::Asked>, empty: &[String]) -> c
         outcome,
         answer,
         spent,
+        taught: cc_app::Taught::default(),
     }
 }
 

@@ -226,6 +226,11 @@ button { font: inherit; color: inherit; }
 .adopted-harness { margin: 6px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; }
 .adopted-harness p { margin: 0 0 4px; }
 .start-fresh { margin: 6px 0; }
+.about-you .keep-learning { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
+.profile-fields { list-style: none; margin: 6px 0; padding: 0; }
+.profile-fields label { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; padding: 4px 0; }
+.turn .remembered p { margin: 4px 0; }
+.turn .remembered button.link { margin-left: 6px; }
 .change-list { list-style: none; margin: 6px 0; padding: 0; }
 .change-list .change { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; padding: 4px 0; border-top: 1px solid var(--line); }
 .earlier-changes { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; }

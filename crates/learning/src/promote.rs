@@ -29,7 +29,8 @@ use sha2::{Digest, Sha256};
 /// The tables this crate owns in the person's file. Append a step; never edit one.
 pub const PERSON_MIGRATIONS: cc_store::Migrations = (
     "learning",
-    &["CREATE TABLE promotion (
+    &[
+        "CREATE TABLE promotion (
             id INTEGER PRIMARY KEY,
             key TEXT NOT NULL CHECK (length(key) = 16),
             kind TEXT NOT NULL CHECK (length(trim(kind)) > 0),
@@ -43,7 +44,10 @@ pub const PERSON_MIGRATIONS: cc_store::Migrations = (
             at TEXT NOT NULL DEFAULT (datetime('now')),
             ended_at TEXT
         );
-        CREATE UNIQUE INDEX promotion_kind ON promotion(kind, h0) WHERE state = 'promoted';"],
+        CREATE UNIQUE INDEX promotion_kind ON promotion(kind, h0) WHERE state = 'promoted';",
+        // The user profile (S104).
+        crate::profile::TABLES,
+    ],
 );
 
 /// The most steps a closed form's walk may have (`assumption`).

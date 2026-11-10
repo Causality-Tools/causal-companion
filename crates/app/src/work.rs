@@ -473,6 +473,9 @@ pub struct Asked {
     /// What the run spent on its own model calls, as the core counted it: calls, tokens, time, and those
     /// answered from the response cache (S092). The checks after the run are not in it.
     pub spent: Meter,
+    /// What the turn's question taught the person's profile (S104): each change, to show as
+    /// "Remembered: …" with its undo, and why something heard was not kept. Empty outside a chat.
+    pub taught: crate::Taught,
 }
 
 /// A research run's page as kept in the casebook, or why it could not be written (S082).
@@ -1820,6 +1823,14 @@ impl App {
             planned_with = read.iter().map(|l| l.id.clone()).collect();
             input.lessons = read.iter().map(cc_learning::Lesson::line).collect();
         }
+        // The person's profile as it stands now, when the turn begins (S104): what this turn's own
+        // question teaches is written after it, so it steers the next turn and never this one. Only a
+        // chat's turn reads it: an ask outside a chat, an eval's or a fill's, asks the same of the
+        // models every time, and a probe is measured against an answer, not the person's taste.
+        let own_turn = in_chat.is_some() && probe.is_none();
+        if own_turn {
+            input.profile = self.profile_lines()?;
+        }
         // What the run begins with beside the question, kept on its outcome: all of it is made from the
         // project's documents, and a lesson learned beside it is quarantined (S100).
         let began = (
@@ -2071,11 +2082,18 @@ impl App {
         let spent = log.spent();
         // What the run cost, kept by its run: what an improve pass on it is estimated from (S101).
         crate::improve::keep_cost(&store, &run_id, &spent)?;
+        // The turn's question, heard for the person's profile once the turn is kept (S104): only
+        // their own words, in their own chat, and never a Private project's.
+        let taught = match turn.filter(|_| own_turn) {
+            Some(id) => self.hear(project, id, private, question, routes).await,
+            None => crate::Taught::default(),
+        };
         Ok((
             Asked {
                 outcome,
                 answer,
                 spent,
+                taught,
             },
             turn,
             page,

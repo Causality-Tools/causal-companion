@@ -159,6 +159,16 @@ export const commands = {
 	undoChange: (project: string, id: string) => typedError<MemoryView_Serialize, Failure>(__TAURI_INVOKE("undo_change", { project, id })),
 	/**  A project's writes beyond the newest Memory lists first (S103), each with whether it can be undone. */
 	earlierChanges: (project: string) => typedError<ChangeView[], Failure>(__TAURI_INVOKE("earlier_changes", { project })),
+	/**  The person's profile, for Memory's About you (S104). */
+	profile: () => typedError<ProfileView_Serialize, Failure>(__TAURI_INVOKE("profile")),
+	/**  The person's own choice of a typed preference, or of none (S104). */
+	setPreference: (field: string, value: string | null) => typedError<ProfileView_Serialize, Failure>(__TAURI_INVOKE("set_preference", { field, value })),
+	/**  Removes one of the person's own sentences from their profile (S104). */
+	forgetPreference: (id: number) => typedError<ProfileView_Serialize, Failure>(__TAURI_INVOKE("forget_preference", { id })),
+	/**  Keep learning, on or off: off, nothing new is remembered from what the person says (S104). */
+	keepLearning: (on: boolean) => typedError<ProfileView_Serialize, Failure>(__TAURI_INVOKE("keep_learning", { on })),
+	/**  Undoes one thing a turn taught the person's profile, on its own (S104). */
+	undoRemembered: (id: number) => typedError<ProfileView_Serialize, Failure>(__TAURI_INVOKE("undo_remembered", { id })),
 	/**  Every saved model host, with its models and what each was measured to do. */
 	listHosts: () => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("list_hosts")),
 	/**  Each in-app model on offer, with its name, purpose, size and licence (S018). */
@@ -420,6 +430,10 @@ export type AskResult_Deserialize = {
 	answer?: AnswerView_Deserialize | null,
 	/**  The turn the question made in the project's chat (S028). */
 	turn: number,
+	/**  What the question taught the person's profile (S104), each shown as "Remembered: …" with Undo. */
+	remembered?: RememberedView[],
+	/**  Why something heard in the question was not remembered, in a sentence, when it was not. */
+	notRemembered?: string | null,
 };
 
 /**  How an ask ended: the ending, its words, and the answer when one was delivered. */
@@ -429,6 +443,10 @@ export type AskResult_Serialize = {
 	answer: AnswerView_Serialize | null,
 	/**  The turn the question made in the project's chat (S028). */
 	turn: number,
+	/**  What the question taught the person's profile (S104), each shown as "Remembered: …" with Undo. */
+	remembered?: RememberedView[],
+	/**  Why something heard in the question was not remembered, in a sentence, when it was not. */
+	notRemembered?: string,
 };
 
 /**  What the person answered to the backup warning. */
@@ -475,6 +493,8 @@ export type ChatTurnView_Deserialize = {
 	 *  the chosen output to show beside the answer, never in its place.
 	 */
 	improved?: ImprovedView_Deserialize | null,
+	/**  What this turn's question taught the person's profile and still stands (S104). */
+	remembered?: RememberedView[],
 };
 
 /**
@@ -492,6 +512,8 @@ export type ChatTurnView_Serialize = {
 	 *  the chosen output to show beside the answer, never in its place.
 	 */
 	improved?: ImprovedView_Serialize,
+	/**  What this turn's question taught the person's profile and still stands (S104). */
+	remembered?: RememberedView[],
 };
 
 /**  One check behind an answer (files opened, sensitivity, internet access, sources) and its result. */
@@ -1579,6 +1601,66 @@ export type PlannedAnchorView = {
 	text: string,
 };
 
+/**  A typed field of the profile, as About you shows it (S104): what it holds, and what it may. */
+export type ProfileFieldView = ProfileFieldView_Serialize | ProfileFieldView_Deserialize;
+
+/**  A typed field of the profile, as About you shows it (S104): what it holds, and what it may. */
+export type ProfileFieldView_Deserialize = {
+	key: string,
+	label: string,
+	/**  The key of the value it holds; none when the person has no preference. */
+	value?: string | null,
+	options: ProfileOptionView[],
+};
+
+/**  A typed field of the profile, as About you shows it (S104): what it holds, and what it may. */
+export type ProfileFieldView_Serialize = {
+	key: string,
+	label: string,
+	/**  The key of the value it holds; none when the person has no preference. */
+	value?: string,
+	options: ProfileOptionView[],
+};
+
+/**  A preference kept in the person's own words (S104). */
+export type ProfileNoteView = {
+	id: number,
+	text: string,
+};
+
+/**  A value a typed field of the profile may hold (S104). */
+export type ProfileOptionView = {
+	key: string,
+	label: string,
+};
+
+/**  The person's profile, as Memory shows it under About you (S104). */
+export type ProfileView = ProfileView_Serialize | ProfileView_Deserialize;
+
+/**  The person's profile, as Memory shows it under About you (S104). */
+export type ProfileView_Deserialize = {
+	/**  Keep learning: whether what the person says in a chat is heard for preferences. */
+	learning: boolean,
+	fields: ProfileFieldView_Deserialize[],
+	notes: ProfileNoteView[],
+	/**  What the profile is and how it stands, in a sentence or two. */
+	note: string,
+	/**  How full the list of the person's own sentences is, in a sentence. */
+	room: string,
+};
+
+/**  The person's profile, as Memory shows it under About you (S104). */
+export type ProfileView_Serialize = {
+	/**  Keep learning: whether what the person says in a chat is heard for preferences. */
+	learning: boolean,
+	fields: ProfileFieldView_Serialize[],
+	notes: ProfileNoteView[],
+	/**  What the profile is and how it stands, in a sentence or two. */
+	note: string,
+	/**  How full the list of the person's own sentences is, in a sentence. */
+	room: string,
+};
+
 /**  One project's saved replies, as its settings show them (S153). */
 export type ProjectCacheView = {
 	replies: number,
@@ -1761,6 +1843,14 @@ export type ReadingView = {
 /**  Sent once the app's window is ready. */
 export type Ready = {
 	version: string,
+};
+
+/**  One thing a turn's question taught the person's profile (S104), as the thread shows it. */
+export type RememberedView = {
+	/**  The change, by which it is undone. */
+	id: number,
+	/**  What was remembered, in words, after "Remembered: ". */
+	words: string,
 };
 
 /**

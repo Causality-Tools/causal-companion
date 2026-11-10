@@ -25,6 +25,11 @@
 //! pinned one exempt, with the time given by its caller ([`Curator`], [`Lessons::curate`]). Start
 //! fresh archives every lesson and sets the adopted harness aside in one write ([`Ledger::start_fresh`]).
 //!
+//! The user profile (S104): how the person likes work done, typed preferences and a capped list of
+//! their own sentences, in the person's file ([`Profile`]). Its writer is given the person's own words
+//! and nothing else ([`PersonWords`]), and what was made of them carries no text ([`Heard`]); each
+//! change is undone on its own ([`Profile::undo`]), and the person can pause it.
+//!
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Harness/Learning.md.
 
 mod adopt;
@@ -32,6 +37,7 @@ mod curator;
 mod improve;
 mod ledger;
 mod lesson;
+mod profile;
 mod promote;
 mod review;
 
@@ -42,6 +48,11 @@ pub use adopt::{
 pub use curator::{Age, Curator, DAY};
 pub use ledger::{
     Action, Author, Learned, Ledger, LedgerEntry, LessonState, Listed, StandingVersion, Target,
+};
+pub use profile::{
+    Change, Field, HEARD_LINE, Heard, Kept, NONE_KEY, NOTE_CHARS, NOTES_CAP, Note, OTHER_KEY,
+    Origin, PersonWords, Preference, Profile, SENTENCES_CAP, Said, instructions, options,
+    state as said_state,
 };
 pub use promote::{
     Arg, Bound, Call, ClosedForm, Contribution, Harm, PERSON_MIGRATIONS, Promotion, PromotionState,
@@ -88,6 +99,10 @@ pub enum LearningError {
     NothingLearned,
     #[error("the lesson would take the project past its cap: {0}")]
     NoRoom(String),
+    #[error("the profile holds no change {0}")]
+    NoSuchChange(i64),
+    #[error("the profile's {0} has changed since")]
+    ProfileChangedSince(String),
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -141,6 +156,18 @@ impl Catalogued for LearningError {
                 "learning/no-room",
                 "Undoing that would take this project's lessons past their cap.",
                 "Nothing was changed. Pin the lesson instead: it comes back and waits for room.",
+            ),
+            LearningError::NoSuchChange(_) => Entry::new(
+                "learning/no-such-profile-change",
+                "Nothing remembered about you matches that.",
+                "Nothing was changed. Open Memory, About you, to see what is remembered now.",
+            ),
+            LearningError::ProfileChangedSince(field) => Entry::new(
+                "learning/profile-changed-since",
+                format!(
+                    "That cannot be undone on its own: your preference for {field} has been changed again since."
+                ),
+                "Nothing was changed. Set it as you like under Memory, About you.",
             ),
             LearningError::Store(e) => e.entry(),
         }

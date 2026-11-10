@@ -1073,6 +1073,59 @@ pub struct AnswerView {
     pub made: Option<MadeView>,
 }
 
+/// One thing a turn's question taught the person's profile (S104), as the thread shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RememberedView {
+    /// The change, by which it is undone.
+    pub id: u32,
+    /// What was remembered, in words, after "Remembered: ".
+    pub words: String,
+}
+
+/// A value a typed field of the profile may hold (S104).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileOptionView {
+    pub key: String,
+    pub label: String,
+}
+
+/// A typed field of the profile, as About you shows it (S104): what it holds, and what it may.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileFieldView {
+    pub key: String,
+    pub label: String,
+    /// The key of the value it holds; none when the person has no preference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub value: Option<String>,
+    pub options: Vec<ProfileOptionView>,
+}
+
+/// A preference kept in the person's own words (S104).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileNoteView {
+    pub id: u32,
+    pub text: String,
+}
+
+/// The person's profile, as Memory shows it under About you (S104).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileView {
+    /// Keep learning: whether what the person says in a chat is heard for preferences.
+    pub learning: bool,
+    pub fields: Vec<ProfileFieldView>,
+    pub notes: Vec<ProfileNoteView>,
+    /// What the profile is and how it stands, in a sentence or two.
+    pub note: String,
+    /// How full the list of the person's own sentences is, in a sentence.
+    pub room: String,
+}
+
 /// How an ask ended: the ending, its words, and the answer when one was delivered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1082,6 +1135,14 @@ pub struct AskResult {
     pub answer: Option<AnswerView>,
     /// The turn the question made in the project's chat (S028).
     pub turn: u32,
+    /// What the question taught the person's profile (S104), each shown as "Remembered: …" with Undo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub remembered: Vec<RememberedView>,
+    /// Why something heard in the question was not remembered, in a sentence, when it was not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub not_remembered: Option<String>,
 }
 
 /// One turn of a project's chat on the line the window shows (S028): the question, its answer when it was
@@ -1103,6 +1164,10 @@ pub struct ChatTurnView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub improved: Option<ImprovedView>,
+    /// What this turn's question taught the person's profile and still stands (S104).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub remembered: Vec<RememberedView>,
 }
 
 /// What ticking "Improve the harness with this task" would cost (S101), for the tip beside the box.

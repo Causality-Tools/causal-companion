@@ -749,6 +749,7 @@ impl App {
                     outcome,
                     answer,
                     spent,
+                    ..
                 }) => {
                     pass.spent.add(spent);
                     match (outcome.ending(), answer) {

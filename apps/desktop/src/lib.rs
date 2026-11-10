@@ -1147,6 +1147,54 @@ async fn pin_lesson(
     commands::pin_lesson(&core, project, id, pinned).await
 }
 
+/// The person's profile, for Memory's About you (S104).
+#[tauri::command]
+#[specta::specta]
+async fn profile(core: tauri::State<'_, core::Core>) -> Result<cc_ipc::ProfileView, Failure> {
+    commands::profile(&core).await
+}
+
+/// The person's own choice of a typed preference, or of none (S104).
+#[tauri::command]
+#[specta::specta]
+async fn set_preference(
+    field: String,
+    value: Option<String>,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::ProfileView, Failure> {
+    commands::set_preference(&core, field, value).await
+}
+
+/// Removes one of the person's own sentences from their profile (S104).
+#[tauri::command]
+#[specta::specta]
+async fn forget_preference(
+    id: u32,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::ProfileView, Failure> {
+    commands::forget_preference(&core, id).await
+}
+
+/// Keep learning, on or off: off, nothing new is remembered from what the person says (S104).
+#[tauri::command]
+#[specta::specta]
+async fn keep_learning(
+    on: bool,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::ProfileView, Failure> {
+    commands::keep_learning(&core, on).await
+}
+
+/// Undoes one thing a turn taught the person's profile, on its own (S104).
+#[tauri::command]
+#[specta::specta]
+async fn undo_remembered(
+    id: u32,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::ProfileView, Failure> {
+    commands::undo_remembered(&core, id).await
+}
+
 /// Start fresh: archives every lesson of a project and sets its adopted harness aside, in one write
 /// that can be undone (S103), and lists Memory again.
 #[tauri::command]
@@ -1711,6 +1759,11 @@ pub fn ipc() -> Builder<tauri::Wry> {
             start_fresh,
             undo_change,
             earlier_changes,
+            profile,
+            set_preference,
+            forget_preference,
+            keep_learning,
+            undo_remembered,
             list_hosts,
             models_offered,
             download_model,

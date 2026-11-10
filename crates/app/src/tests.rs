@@ -4998,6 +4998,7 @@ mod harness_page;
 mod improve;
 mod lessons;
 mod person_wide;
+mod profile;
 mod quarantine;
 mod read_page;
 mod references;

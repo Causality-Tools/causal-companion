@@ -2434,6 +2434,94 @@ pub async fn go_back(core: &Core, project: String) -> Result<cc_ipc::MemoryView,
     .await
 }
 
+/// The person's profile as About you shows it (S104): each typed field with what it holds and may
+/// hold, their own sentences, and how it stands, every word the core's.
+fn profile_view(state: cc_app::ProfileState) -> cc_ipc::ProfileView {
+    let held = state.notes.len();
+    cc_ipc::ProfileView {
+        learning: state.learning,
+        fields: state
+            .typed
+            .into_iter()
+            .map(|(field, value)| cc_ipc::ProfileFieldView {
+                key: field.key().to_string(),
+                label: field.label().to_string(),
+                value: value.map(|v| v.key().to_string()),
+                options: field
+                    .values()
+                    .into_iter()
+                    .map(|v| cc_ipc::ProfileOptionView {
+                        key: v.key().to_string(),
+                        label: v.label().to_string(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+        notes: state
+            .notes
+            .into_iter()
+            .map(|n| cc_ipc::ProfileNoteView {
+                id: u32::try_from(n.id).unwrap_or(u32::MAX),
+                text: n.text,
+            })
+            .collect(),
+        note: match state.learning {
+            true => "How you like work done, remembered from what you say in a chat: never from what your documents say, and nothing from a Private project. Each thing remembered is shown in the thread with Undo, and steers answers from your next question on.".into(),
+            false => "Paused: nothing new is remembered from what you say. What is listed here still steers answers, and is yours to change or remove.".into(),
+        },
+        room: format!(
+            "{held} of {} preferences kept in your own words.",
+            cc_app::PROFILE_NOTES_CAP
+        ),
+    }
+}
+
+/// The person's profile, for Memory's About you (S104).
+pub async fn profile(core: &Core) -> Result<cc_ipc::ProfileView, Failure> {
+    core.call(move |app, _| app.profile().map(profile_view).map_err(fail))
+        .await
+}
+
+/// The person's own choice of a typed preference, or of none (S104), and the profile as it now stands.
+pub async fn set_preference(
+    core: &Core,
+    field: String,
+    value: Option<String>,
+) -> Result<cc_ipc::ProfileView, Failure> {
+    core.call(move |app, _| {
+        app.set_preference(&field, value.as_deref())
+            .map(profile_view)
+            .map_err(fail)
+    })
+    .await
+}
+
+/// Removes one of the person's own sentences from their profile (S104), and gives it as it now stands.
+pub async fn forget_preference(core: &Core, id: u32) -> Result<cc_ipc::ProfileView, Failure> {
+    core.call(move |app, _| {
+        app.forget_preference(i64::from(id))
+            .map(profile_view)
+            .map_err(fail)
+    })
+    .await
+}
+
+/// Keep learning, on or off (S104): off, nothing new is remembered from what the person says.
+pub async fn keep_learning(core: &Core, on: bool) -> Result<cc_ipc::ProfileView, Failure> {
+    core.call(move |app, _| app.keep_learning(on).map(profile_view).map_err(fail))
+        .await
+}
+
+/// Undoes one thing a turn taught the profile, on its own (S104): from the next question it steers
+/// nothing. Gives the profile as it now stands.
+pub async fn undo_remembered(core: &Core, id: u32) -> Result<cc_ipc::ProfileView, Failure> {
+    core.call(move |app, _| {
+        app.undo_remembered(i64::from(id)).map_err(fail)?;
+        app.profile().map(profile_view).map_err(fail)
+    })
+    .await
+}
+
 /// Pins a lesson, or unpins it (S103): pinned, the curator never retires it, and an archived one comes
 /// back as it stood. Gives Memory's list as it now stands.
 pub async fn pin_lesson(

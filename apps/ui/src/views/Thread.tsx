@@ -1,5 +1,14 @@
 import { useState } from "react";
-import type { AnswerView, CitationView, Ending, Failure, ImprovedView, TurnFrame, UndoneView } from "../bindings";
+import type {
+  AnswerView,
+  CitationView,
+  Ending,
+  Failure,
+  ImprovedView,
+  RememberedView,
+  TurnFrame,
+  UndoneView,
+} from "../bindings";
 import { Answer, type InsertInto } from "./Answer";
 import { FailureNotice } from "./FailureNotice";
 import { HowMade } from "./HowMade";
@@ -31,6 +40,10 @@ export type TurnView = {
    * answer; or, read back while it still runs, the stage it is at.
    */
   improved?: ImprovedView | null;
+  /** What its question taught the person's profile (S104), each drawn as "Remembered: …" with Undo. */
+  remembered?: RememberedView[];
+  /** Why something heard in its question was not remembered, in the core's words. */
+  notRemembered?: string | null;
 };
 
 export type TurnEvents = {
@@ -50,7 +63,62 @@ export type TurnEvents = {
   onBranch?: (turn: number) => void;
   /** Stops the turn's improve pass: its own Stop, not the question's (S101). */
   onStopImproving?: () => void;
+  /** Undoes one thing the turn taught the profile, through the core; gives the failure when it could not (S104). */
+  onUndoRemembered?: (id: number) => Promise<Failure | null>;
 };
+
+/**
+ * What a turn's question taught the person's profile (S104): each change as "Remembered: …" with Undo, which
+ * the core applies to that change alone; undone, the line says so. It steers answers from the next question.
+ */
+function Remembered({
+  items,
+  note,
+  onUndo,
+}: {
+  items: RememberedView[];
+  note: string | null;
+  onUndo?: (id: number) => Promise<Failure | null>;
+}) {
+  const [undone, setUndone] = useState<number[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  if (items.length === 0 && !note) return null;
+  const undo = (id: number) => {
+    if (!onUndo) return;
+    setBusy(true);
+    setFailure(null);
+    void onUndo(id)
+      .then((f) => (f ? setFailure(f) : setUndone((u) => [...u, id])))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <div className="remembered" aria-label="Remembered about you">
+      {items.map((r) =>
+        undone.includes(r.id) ? (
+          <p key={r.id} role="status" className="muted small">
+            Undone. It is not remembered: {r.words}.
+          </p>
+        ) : (
+          <p key={r.id} role="status" className="small">
+            Remembered: {r.words}.
+            {onUndo ? (
+              <button type="button" className="link" disabled={busy} onClick={() => undo(r.id)}>
+                Undo
+              </button>
+            ) : null}
+          </p>
+        ),
+      )}
+      {note ? (
+        <p role="note" className="muted small">
+          {note}
+        </p>
+      ) : null}
+      {failure ? <FailureNotice failure={failure} /> : null}
+    </div>
+  );
+}
 
 export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
   const [editing, setEditing] = useState<string | null>(null);
@@ -148,6 +216,7 @@ export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
       ) : pass ? (
         <Improved pass={pass} onOpenCitation={events.onOpenCitation} />
       ) : null}
+      <Remembered items={turn.remembered ?? []} note={turn.notRemembered ?? null} onUndo={events.onUndoRemembered} />
       {turn.ending && turn.ending.ending !== "delivered" ? (
         <p role="status" className={`turn-ending ${turn.ending.ending}`}>
           {turn.ending.words}
@@ -178,6 +247,8 @@ export type ThreadProps = {
   onBranch?: (turn: number, to: number) => void;
   /** Stops a turn's improve pass (S101). */
   onStopImproving?: (turn: number) => void;
+  /** Undoes one thing a turn taught the person's profile (S104). */
+  onUndoRemembered?: (id: number) => Promise<Failure | null>;
 };
 
 /** The chat thread: each turn in order, or the empty state. */
@@ -194,6 +265,7 @@ export function Thread({
   onEdit,
   onBranch,
   onStopImproving,
+  onUndoRemembered,
 }: ThreadProps) {
   if (turns.length === 0) return <p className="empty thread-empty">{empty}</p>;
   return (
@@ -212,6 +284,7 @@ export function Thread({
           onEdit={onEdit ? (q) => onEdit(i, q) : undefined}
           onBranch={onBranch ? (to) => onBranch(i, to) : undefined}
           onStopImproving={onStopImproving ? () => onStopImproving(i) : undefined}
+          onUndoRemembered={onUndoRemembered}
         />
       ))}
     </div>

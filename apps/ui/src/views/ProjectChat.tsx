@@ -89,6 +89,7 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
           answer: t.answer ?? null,
           siblings: t.siblings,
           improved: t.improved ?? null,
+          remembered: t.remembered ?? [],
         }),
       );
     });
@@ -204,6 +205,8 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
           id: r.data.turn,
           answer: r.data.answer ?? null,
           ending: { ending: r.data.ending, words: r.data.words },
+          remembered: r.data.remembered ?? [],
+          notRemembered: r.data.notRemembered ?? null,
         }));
         // Its branches, now that it is one of them; the steps just watched stay.
         return line(r.data.turn)
@@ -239,6 +242,12 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
   };
   const stop = () => void commands.cancelAsk(project);
   const stopImproving = () => void commands.cancelImprove(project);
+  // Undo of one thing a question taught the person's profile (S104): the core's, on that change alone.
+  const undoRemembered = (id: number): Promise<Failure | null> =>
+    commands
+      .undoRemembered(id)
+      .then((r) => (r.status === "ok" ? null : r.error))
+      .catch((e: unknown) => notAnswering("It could not be undone; nothing changed", e));
   const ignore = () => undefined;
 
   return (
@@ -265,6 +274,7 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
         onEdit={running ? undefined : edit}
         onBranch={running ? undefined : branch}
         onStopImproving={stopImproving}
+        onUndoRemembered={undoRemembered}
       />
       {added.length > 0 ? (
         <ul className="added-documents" role="status" aria-label="Documents added">

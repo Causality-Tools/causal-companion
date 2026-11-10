@@ -36,6 +36,7 @@ fn input(kind: TaskKind) -> RunInput {
         history: History::default(),
         harness: Assembled::default(),
         lessons: Vec::new(),
+        profile: Vec::new(),
     }
 }
 

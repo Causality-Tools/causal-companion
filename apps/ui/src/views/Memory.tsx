@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { commands, type ChangeView, type Failure, type LessonView, type MemoryView } from "../bindings";
+import { AboutYou } from "./AboutYou";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 
 /**
- * Memory (S100, S102, S103): under From your projects, the lessons each project holds and the harness it
+ * Memory (S100, S102, S103, S104): under About you, the person's profile ({@link AboutYou}); under From your projects, the lessons each project holds and the harness it
  * adopted from a win, with Go back; under Across your projects, the wins shared with every project in
  * closed form, and each one taken back, saying why and the run that showed harm. A lesson learned while a
  * project document, a web page or a tool's output was in view waits first in its project's list, with Keep
@@ -125,6 +126,7 @@ export function Memory() {
 
   return (
     <div className="memory">
+      <AboutYou />
       <section className="settings-section" aria-label="From your projects">
         <h3>From your projects</h3>
         {memory ? <p className="muted small">{memory.note}</p> : null}

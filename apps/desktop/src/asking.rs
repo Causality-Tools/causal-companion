@@ -371,6 +371,14 @@ fn words_only(words: &str) -> ReadingView {
     }
 }
 
+/// One thing a turn taught the person's profile, as the thread shows it (S104).
+fn remembered(r: cc_app::Remembered) -> cc_ipc::RememberedView {
+    cc_ipc::RememberedView {
+        id: u32::try_from(r.id).unwrap_or(u32::MAX),
+        words: r.words,
+    }
+}
+
 /// Asks `question` of `project` in its chat after the turn `after` (none for a new line) under `cancel`,
 /// sending each step to `send` as it happens. The result carries the ending in words, the turn it made,
 /// and, when delivered, the answer.
@@ -405,6 +413,13 @@ pub async fn ask(
             words: asked.outcome.words(),
             answer,
             turn,
+            remembered: asked
+                .taught
+                .remembered
+                .into_iter()
+                .map(remembered)
+                .collect(),
+            not_remembered: asked.taught.not_kept,
         })
     })
     .await
@@ -566,6 +581,8 @@ pub async fn chat(
         else {
             return Ok(Vec::new());
         };
+        // What each turn's question taught the person's profile and still stands (S104).
+        let taught = app.remembered_in(&entry.id).map_err(fail)?;
         let mut out = Vec::new();
         for t in chat.line(tip) {
             let answer = match chat.run_of(t.id) {
@@ -590,6 +607,11 @@ pub async fn chat(
                 answer,
                 siblings: chat.siblings(t.id),
                 improved,
+                remembered: taught
+                    .iter()
+                    .filter(|(turn, _)| *turn == t.id)
+                    .map(|(_, r)| remembered(r.clone()))
+                    .collect(),
             });
         }
         Ok(out)

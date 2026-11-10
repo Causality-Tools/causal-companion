@@ -15,6 +15,7 @@ vi.mock("../bindings", () => ({
     improveEstimate: vi.fn(),
     improve: vi.fn(),
     cancelImprove: vi.fn(),
+    undoRemembered: vi.fn(),
     createDocument: vi.fn(() =>
       Promise.resolve({ status: "ok", data: "Written to outputs/What are A and B.docx: 2 claims, each anchored to its sources." }),
     ),
@@ -445,5 +446,87 @@ describe("the improve box (S101)", () => {
     // The first project's estimate arrives late: the tip stays the shown project's.
     await act(async () => late({ status: "ok", data: { words: TIP, over: false } }));
     expect(box().closest("label")?.getAttribute("title")).toBe("The other project's tip.");
+  });
+});
+
+describe("what a question taught the person's profile (S104)", () => {
+  const PROFILE = { learning: true, fields: [], notes: [], note: "", room: "" };
+  beforeEach(() => {
+    vi.mocked(commands.chat).mockReset();
+    vi.mocked(commands.ask).mockReset();
+    vi.mocked(commands.undoRemembered).mockReset();
+    vi.mocked(commands.improveEstimate).mockReset();
+    vi.mocked(commands.improveEstimate).mockResolvedValue({ status: "ok", data: { words: TIP, over: false } });
+    vi.mocked(commands.chat).mockResolvedValue({ status: "ok", data: [] });
+  });
+
+  it("shows Remembered with Undo under the turn just asked, and undoes that change through the core", async () => {
+    vi.mocked(commands.ask).mockResolvedValue({
+      status: "ok",
+      data: {
+        turn: 1,
+        ending: "delivered",
+        words: "Answered.",
+        answer: null,
+        remembered: [
+          { id: 7, words: "you like short answers" },
+          { id: 8, words: '"Always name the page."' },
+        ],
+        notRemembered: "Not remembered: a preference kept in your own words is at most 300 characters, and that sentence is longer.",
+      },
+    });
+    vi.mocked(commands.chat).mockImplementation((_, through) =>
+      Promise.resolve({
+        status: "ok",
+        data: through === 1 ? [{ id: 1, question: "Keep answers short. Who decided?", siblings: [1] }] : [],
+      }),
+    );
+    vi.mocked(commands.undoRemembered).mockResolvedValue({ status: "ok", data: PROFILE });
+    chat();
+    fireEvent.change(await screen.findByLabelText("Your question"), { target: { value: "Keep answers short. Who decided?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    const turn = await screen.findByRole("article", { name: "Turn: Keep answers short. Who decided?" });
+    const said = await within(turn).findByLabelText("Remembered about you");
+    const lines = within(said).getAllByRole("status");
+    expect(lines.map((l) => l.textContent)).toEqual([
+      "Remembered: you like short answers.Undo",
+      'Remembered: "Always name the page.".Undo',
+    ]);
+    expect(within(said).getByRole("note").textContent).toContain("Not remembered: a preference kept in your own words");
+    // Undo is the core's, for that change alone; the other line stays as it was.
+    fireEvent.click(within(lines[0]).getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(commands.undoRemembered).toHaveBeenCalledWith(7));
+    expect(await within(said).findByText("Undone. It is not remembered: you like short answers.")).toBeTruthy();
+    expect(within(said).getAllByRole("button", { name: "Undo" })).toHaveLength(1);
+    expect(commands.undoRemembered).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows what a reopened chat's turn taught, and says why an undo was refused, the line left as it was", async () => {
+    vi.mocked(commands.chat).mockResolvedValue({
+      status: "ok",
+      data: [
+        { id: 1, question: "Keep answers short. Who decided?", siblings: [1], remembered: [{ id: 7, words: "you like short answers" }] },
+        { id: 2, parent: 1, question: "And why?", siblings: [2] },
+      ],
+    });
+    vi.mocked(commands.undoRemembered).mockResolvedValue({
+      status: "error",
+      error: {
+        problem: "learning/profile-changed-since",
+        message: "That cannot be undone on its own: your preference for length has been changed again since.",
+        nextStep: "Nothing was changed. Set it as you like under Memory, About you.",
+      },
+    });
+    chat();
+    const first = await screen.findByRole("article", { name: "Turn: Keep answers short. Who decided?" });
+    expect(within(first).getByText(/Remembered: you like short answers\./)).toBeTruthy();
+    // A turn that taught nothing shows no such line.
+    const second = screen.getByRole("article", { name: "Turn: And why?" });
+    expect(within(second).queryByLabelText("Remembered about you")).toBeNull();
+    fireEvent.click(within(first).getByRole("button", { name: "Undo" }));
+    expect(
+      await within(first).findByText(/your preference for length has been changed again since/),
+    ).toBeTruthy();
+    expect(within(first).getByRole("button", { name: "Undo" })).toBeTruthy();
   });
 });

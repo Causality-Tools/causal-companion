@@ -807,3 +807,129 @@ fn a_changed_file_reaches_the_step_list_with_its_number_and_its_diff() {
     assert_eq!(json["change"]["id"], 3);
     assert!(json["change"].get("before").is_none(), "{json}");
 }
+
+/// S104: what a turn's question taught the person's profile reaches the window with the turn, to
+/// show as "Remembered: …" with Undo, and again when the chat is reopened; undone, the reopened chat
+/// no longer shows it and About you no longer holds it. About you gives each typed field with what it
+/// may hold, the person's own choice and the Keep learning switch, every word the core's.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_turn_taught_the_profile_reaches_the_thread_with_its_undo() {
+    use crate::commands::{
+        add_host, forget_preference, keep_learning, profile, set_preference, undo_remembered,
+    };
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("ask-profile").expect("temp");
+    let core = core(&t);
+    let (project, _) = mapped_with_a_model(&core, &stub).await;
+    let choice = |key: &str| serde_json::json!({"type": "choice", "probabilities": {key: 0.95, "none": 0.05}});
+    let s1 = StubServer::ollama("pplx-decider-flash:4b")
+        .await
+        .expect("stub");
+    s1.respond_json(
+        "/api/show",
+        200,
+        &serde_json::json!({"details": {}, "model_info": {}, "capabilities": ["decision"]}),
+    );
+    s1.respond_json(
+        "/v1/systemone",
+        200,
+        &serde_json::json!({"answers": {
+            "said_1": choice("length_short"), "said_2": choice("other"), "said_3": choice("none")}}),
+    );
+    add_host(&core, s1.url(), false, None)
+        .await
+        .expect("System One's host");
+
+    let before = profile(&core).await.expect("profile");
+    assert!(before.learning);
+    assert_eq!(
+        before
+            .fields
+            .iter()
+            .map(|f| (
+                f.key.as_str(),
+                f.label.as_str(),
+                f.value.as_deref(),
+                f.options.len()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("length", "Length", None, 2),
+            ("tone", "Tone", None, 2),
+            ("lead", "What comes first", None, 2),
+            ("dates", "Dates", None, 3),
+        ]
+    );
+    assert_eq!(before.room, "0 of 20 preferences kept in your own words.");
+    assert!(
+        before
+            .note
+            .starts_with("How you like work done, remembered from what you say in a chat")
+    );
+
+    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let asked = ask(
+        &core,
+        project.clone(),
+        "Keep answers short. Always name the page. Who decided the opening date?".into(),
+        None,
+        Cancel::new(),
+        |_| {},
+    )
+    .await
+    .expect("asked");
+    assert_eq!(asked.not_remembered, None);
+    assert_eq!(
+        asked
+            .remembered
+            .iter()
+            .map(|r| r.words.as_str())
+            .collect::<Vec<_>>(),
+        ["you like short answers", "\"Always name the page.\""]
+    );
+    // Reopened, the chat hands the same back with its turn.
+    let line = chat(&core, project.clone(), None).await.expect("chat");
+    assert_eq!(line[0].remembered, asked.remembered);
+    let held = profile(&core).await.expect("profile");
+    assert_eq!(held.fields[0].value.as_deref(), Some("length_short"));
+    assert_eq!(held.notes.len(), 1);
+    assert_eq!(held.room, "1 of 20 preferences kept in your own words.");
+
+    // Undo, from the thread: that one change alone.
+    let undone = undo_remembered(&core, asked.remembered[0].id)
+        .await
+        .expect("undone");
+    assert_eq!(undone.fields[0].value, None);
+    assert_eq!(undone.notes.len(), 1);
+    let line = chat(&core, project.clone(), None).await.expect("chat");
+    assert_eq!(line[0].remembered, asked.remembered[1..]);
+    let none = undo_remembered(&core, 9_999).await.expect_err("no such");
+    assert_eq!(none.problem, "learning/no-such-profile-change");
+
+    // The person's own choices under About you, and the switch.
+    let set = set_preference(&core, "dates".into(), Some("dates_year_first".into()))
+        .await
+        .expect("set");
+    assert_eq!(set.fields[3].value.as_deref(), Some("dates_year_first"));
+    let refused = set_preference(&core, "dates".into(), Some("tone_formal".into()))
+        .await
+        .expect_err("no value of it");
+    assert_eq!(refused.problem, "app/no-such-preference");
+    let cleared = set_preference(&core, "dates".into(), None)
+        .await
+        .expect("cleared");
+    assert_eq!(cleared.fields[3].value, None);
+    let removed = forget_preference(&core, held.notes[0].id)
+        .await
+        .expect("removed");
+    assert!(removed.notes.is_empty());
+    // Removed by the person, it is no longer shown in the thread with an undo.
+    let line = chat(&core, project.clone(), None).await.expect("chat");
+    assert!(line[0].remembered.is_empty());
+    let paused = keep_learning(&core, false).await.expect("paused");
+    assert!(!paused.learning);
+    assert!(paused.note.starts_with("Paused: nothing new is remembered"));
+    assert!(keep_learning(&core, true).await.expect("resumed").learning);
+}

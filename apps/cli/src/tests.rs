@@ -4409,6 +4409,7 @@ fn cut() -> Result<cc_app::Asked, AppError> {
         },
         answer: None,
         spent: cc_core::Meter::default(),
+        taught: cc_app::Taught::default(),
     })
 }
 
@@ -4426,6 +4427,7 @@ fn a_slot_cut_at_the_cap_is_written_from_its_parts_in_order_and_left_empty_only_
             },
             answer: Some(answer_of(run, claims)),
             spent: cc_core::Meter::default(),
+            taught: cc_app::Taught::default(),
         })
     };
     assert!(!cut_at_cap(&delivered("r", &["A."])));
@@ -6708,5 +6710,37 @@ fn the_person_wide_graph_is_shown_and_the_person_decides_a_pair_left_for_them() 
             && last.contains(": joined by you: ")
             && last.contains(". To part them: harness person-graph different \""),
         "{last}"
+    );
+}
+
+/// S104: what a chat turn's question taught the person's profile is said after the answer, each
+/// thing with where to change it, and why something heard was not kept; for scripts, one object.
+#[test]
+fn what_a_question_taught_the_profile_is_said_in_plain_words() {
+    let line = Line::Remembered {
+        remembered: vec![
+            "you like short answers".into(),
+            "\"Always name the page.\"".into(),
+        ],
+        not_kept: Some("Not remembered: that sentence is longer than one may be.".into()),
+    };
+    assert_eq!(
+        line.plain(),
+        "Remembered: you like short answers. Change or remove it in the app, under Memory, About you.\n\
+         Remembered: \"Always name the page.\". Change or remove it in the app, under Memory, About you.\n\
+         Not remembered: that sentence is longer than one may be."
+    );
+    let json = serde_json::to_value(&line).expect("json");
+    assert_eq!(json["kind"], "remembered");
+    assert_eq!(json["remembered"][0], "you like short answers");
+    let none = Line::Remembered {
+        remembered: vec!["you like a formal tone".into()],
+        not_kept: None,
+    };
+    assert!(
+        serde_json::to_value(&none)
+            .expect("json")
+            .get("not_kept")
+            .is_none()
     );
 }

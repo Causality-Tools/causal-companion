@@ -429,6 +429,58 @@ fn the_lessons_given_steer_the_plan_and_a_run_with_none_reads_none() {
     assert!(json.get("lessons").is_none(), "{json}");
 }
 
+/// S104: the profile a run is given is in the plan's prompt and every step's after it, the answer's
+/// among them, between the tools and the orientation, and told apart from sources. A run given none
+/// says nothing of it, and its log is written as it was before a run could be given one.
+#[test]
+fn the_profile_given_is_in_every_steps_prompt_and_a_run_with_none_reads_none() {
+    const HEAD: &str = "How the person asking likes work done (their standing preferences: follow them wherever the task allows; they state nothing about the project and are never a source to cite):\n- Keep answers short.\n- In their words: \"Always name the page.\"\n\n";
+    let mut i = demo_input();
+    i.orientation = Some("Casebook: the delay".into());
+    i.profile = vec![
+        "Keep answers short.".into(),
+        " ".into(),
+        "In their words: \"Always name the page.\"".into(),
+    ];
+    let log = drive_with(
+        i,
+        &[PLAN, ROUND_1, ROUND_2, FIRST, REPAIR_CALL, SECOND],
+        tools,
+    );
+    let all = prompts(&log);
+    assert!(
+        all[0]
+            .0
+            .contains(&format!("{HEAD}What this project holds (orientation only")),
+        "{}",
+        all[0].0
+    );
+    assert!(all.len() > 3);
+    for (p, _) in &all {
+        assert!(p.contains(HEAD), "{p}");
+    }
+    assert!(matches!(log.outcome, Some(Outcome::Delivered { .. })));
+    // The log keeps what the run was given, so it replays.
+    let json = serde_json::to_string(&log).expect("serialise");
+    let back: RunLog = serde_json::from_str(&json).expect("reads back");
+    assert_eq!(back.input.profile.len(), 3);
+    assert_eq!(replay(&back).ok(), log.outcome);
+
+    // None given: no prompt names it, and the log has no such key.
+    let none = drive_with(
+        demo_input(),
+        &[PLAN, ROUND_1, ROUND_2, FIRST, REPAIR_CALL, SECOND],
+        tools,
+    );
+    assert!(
+        prompts(&none)
+            .iter()
+            .all(|(p, _)| !p.contains("How the person asking"))
+    );
+    let json = serde_json::to_value(&none.input).expect("serialise");
+    assert!(json.get("profile").is_none(), "{json}");
+}
+
 // ---- S170 the model told its budget once, and warned near its end (ADR 0086) ----
 
 #[test]

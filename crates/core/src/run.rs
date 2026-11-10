@@ -303,6 +303,11 @@ pub struct RunInput {
     /// them reads back with none, and a run with none is logged as before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lessons: Vec<String>,
+    /// The person's profile (S104), a preference a line: how they like work done, never a source. It
+    /// is the profile as it stood when the run began, so a change made during the run steers the next
+    /// one. A log written before it reads back with none, and a run with none is logged as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profile: Vec<String>,
 }
 
 /// How the run routes its task kind with a System One choice (S031, ADR 0054).
@@ -536,6 +541,7 @@ impl RunInput {
             history: History::default(),
             harness: Assembled::default(),
             lessons: Vec::new(),
+            profile: Vec::new(),
         }
     }
 }
@@ -1787,6 +1793,7 @@ impl Run {
         self.model_step = self.step;
         let id = self.next_id();
         let mut p = self.tools_section();
+        p.push_str(&self.profile_section());
         p.push_str(&self.orientation_section());
         p.push_str(&self.lessons_section());
         // In a chat, the plan reads the earlier turns too, so a follow-up is planned as one (S028).
@@ -2814,6 +2821,30 @@ impl Run {
         p
     }
 
+    /// The person's profile, in the plan's prompt and every step's after it, the answer's among them:
+    /// before the orientation, since it changes less often (ADR 0023). It says how they like work done
+    /// and is never a source.
+    fn profile_section(&self) -> String {
+        let lines: Vec<&str> = self
+            .input
+            .profile
+            .iter()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect();
+        if lines.is_empty() {
+            return String::new();
+        }
+        let mut p = String::from(
+            "How the person asking likes work done (their standing preferences: follow them wherever the task allows; they state nothing about the project and are never a source to cite):\n",
+        );
+        for line in lines {
+            p.push_str(&format!("- {line}\n"));
+        }
+        p.push('\n');
+        p
+    }
+
     /// One line on how the material will be read, for the plan step.
     fn material_line(&self) -> String {
         if !self.parts.is_empty() {
@@ -2844,13 +2875,14 @@ impl Run {
     }
 
     /// The prompt, rebuilt from state in a fixed order, from what changes least to what changes most:
-    /// the tools, orientation (until there is a plan), the plan, the task, the material or the parts'
+    /// the tools, the person's profile, orientation (until there is a plan), the plan, the task, the material or the parts'
     /// notes, the tools' results, the repair, corrections, then what is left, in words.
     fn render_prompt(&self, may_call: bool, budget: &str) -> String {
         let mut p = String::new();
         if may_call {
             p.push_str(&self.tools_section());
         }
+        p.push_str(&self.profile_section());
         p.push_str(&self.orientation_section());
         p.push_str(&self.lessons_section());
         if let Some(plan) = &self.plan {
