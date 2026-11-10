@@ -1610,6 +1610,270 @@ fn eval_credits_nothing_when_the_support_check_did_not_run() {
     assert_eq!(summary["covered"]["mean"], 0.0);
 }
 
+/// One claim of [`EVAL_ANSWER`]'s two, covering one row of [`EVAL_KEY`] where it covers two; and its split.
+const EVAL_ONE_CLAIM: &str = r#"{"step":"final_answer","claims":[
+  {"text":"The exhibition was to open on 14 March.","cites":["N2"]}],"caveats":[]}"#;
+const EVAL_ONE_SPLIT: &str = r#"{"claims":[{"n":1,"facts":[]}]}"#;
+
+/// Scripts one run of [`EVAL_KEY`]'s question: both claims, or one.
+fn script_eval_run(stub: &StubServer, both: bool) {
+    let (answer, split) = if both {
+        (EVAL_ANSWER, EVAL_SPLIT)
+    } else {
+        (EVAL_ONE_CLAIM, EVAL_ONE_SPLIT)
+    };
+    for reply in [PLAN, ROUND_1, ROUND_2, answer, split] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+}
+
+/// S093: `--noise` asks a task twice on the same harness and keeps each measure's difference as its floor,
+/// none when a run is no sample of it; `--pairs N --arm-b` asks arm A and arm B in turn, gives each arm's
+/// mean and spread, and marks each difference within or beyond the floor, or says none is stored.
+#[test]
+fn eval_noise_keeps_a_floor_that_paired_runs_mark_each_difference_against() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("eval-pairs");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
+    let keys = t.0.join("keys");
+    std::fs::create_dir_all(&keys).expect("keys");
+    let key = keys.join("opening.key.md");
+    std::fs::write(&key, EVAL_KEY).expect("key");
+    let key = key.display().to_string();
+    let floor_file = t.0.join("eval-log/noise/keys/opening.json");
+
+    // A run whose support check did not run is no sample of the harness, so no floor is kept.
+    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    stub.script_chat(ChatScript::error(400, "the checker is down"));
+    script_eval_run(&stub, true);
+    let r = harness(&["eval", "Demo", "--key", &key, "--noise"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    assert!(
+        r.out.contains("\nIt was not kept: the support check did not run in run 1, so the two runs are not two samples of the harness.\n"),
+        "{}",
+        r.out
+    );
+    assert!(!floor_file.exists(), "no floor kept");
+
+    // Paired runs with no floor stored say so, and mark nothing.
+    script_eval_run(&stub, true);
+    script_eval_run(&stub, false);
+    let r = harness(
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            &key,
+            "--pairs",
+            "1",
+            "--arm-b",
+            "follow-up=off",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    for words in [
+        "Paired runs: arm A (follow-up on) against arm B (follow-up off), 1 run a task on each, asked in turn.\n",
+        "Every run asks the planner and answerer, ",
+        "Run 1 of 2, arm A: 2 of 3 sentences covered (2 of 3 rows)",
+        "Run 2 of 2, arm B: 1 of 3 sentences covered (1 of 3 rows)",
+        "Arm A, across 1 run: sentences covered 2.0 of 3",
+        "Arm B, across 1 run: sentences covered 1.0 of 3",
+        "Arm B (follow-up off) against arm A (follow-up on) on opening, no difference marked: no noise floor is stored for the task; run `harness eval --noise` over the task to measure it first:\n  sentences covered: A 2.0 (2.0 to 2.0), B 1.0 (1.0 to 1.0); difference -1.0\n  rows covered: A 2.0 (2.0 to 2.0), B 1.0 (1.0 to 1.0); difference -1.0\n",
+    ] {
+        assert!(r.out.contains(words), "missing {words:?} in:\n{}", r.out);
+    }
+
+    // Two runs of the same harness: the floor, kept against the key's file.
+    script_eval_run(&stub, true);
+    script_eval_run(&stub, true);
+    let r = harness(&["eval", "Demo", "--key", &key, "--noise"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    for words in [
+        "Run 1 of 2: 2 of 3 sentences covered".to_string(),
+        "Run 2 of 2: 2 of 3 sentences covered".to_string(),
+        "The noise floor of opening, how far two runs of the same harness came apart: sentences covered 0.0 (2.0 and 2.0); rows covered 0.0 (2.0 and 2.0); ".to_string(),
+        "; unsupported claims 0.0 (0.0 and 0.0); invented evidence 0.0 (0.0 and 0.0).\n".to_string(),
+        format!(
+            "\nIt is kept in {}; paired runs of the task read it until its key changes.\n",
+            floor_file.display()
+        ),
+    ] {
+        assert!(r.out.contains(&words), "missing {words:?} in:\n{}", r.out);
+    }
+    let kept: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&floor_file).expect("the floor"))
+            .expect("JSON");
+    assert_eq!(
+        kept["key_hash"],
+        cc_app::working::stamp_of(EVAL_KEY.as_bytes())
+    );
+    assert_eq!(kept["floor"]["rows"], 0.0);
+    assert_eq!(kept["runs"][1]["rows"], 2.0);
+    assert_eq!(kept["arm"]["follow_up"], true);
+
+    // Paired runs read it: the arms' difference in rows is beyond a floor of none, in unsupported claims
+    // within it; each JSON line carries its arm, and each difference its mark.
+    for both in [true, false, true, false] {
+        script_eval_run(&stub, both);
+    }
+    let r = harness(
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            &key,
+            "--pairs",
+            "2",
+            "--arm-b",
+            "follow-up=off",
+            "--json",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    let lines = json_lines(&r.out);
+    let of = |kind: &str| -> Vec<&serde_json::Value> {
+        lines.iter().filter(|l| l["kind"] == kind).collect()
+    };
+    let arms = of("eval_arms");
+    assert_eq!(arms[0]["a"]["follow_up"], true);
+    assert_eq!(arms[0]["b"]["follow_up"], false);
+    assert_eq!(arms[0]["runs"], 2);
+    let runs: Vec<(&str, u64)> = of("eval_run")
+        .iter()
+        .map(|l| {
+            (
+                l["arm"].as_str().unwrap_or("none"),
+                l["covered"].as_u64().unwrap_or(9),
+            )
+        })
+        .collect();
+    assert_eq!(runs, [("A", 2), ("B", 1), ("A", 2), ("B", 1)]);
+    let summaries = of("eval_summary");
+    assert_eq!(summaries.len(), 2);
+    assert_eq!(summaries[0]["arm"], "A");
+    assert_eq!(summaries[0]["covered"]["mean"], 2.0);
+    assert_eq!(summaries[1]["arm"], "B");
+    assert_eq!(summaries[1]["covered"]["mean"], 1.0);
+    let pairs = of("eval_pairs");
+    let pairs = pairs[0];
+    let measured = kept["date"].as_str().expect("the floor's date");
+    assert_eq!(pairs["floor"]["Ok"], measured);
+    let measure = |name: &str| {
+        pairs["compared"]
+            .as_array()
+            .and_then(|c| c.iter().find(|c| c["measure"] == name))
+            .unwrap_or_else(|| panic!("{name} compared: {pairs}"))
+    };
+    let rows = measure("rows");
+    assert_eq!(rows["a"]["mean"], 2.0);
+    assert_eq!(rows["b"]["mean"], 1.0);
+    assert_eq!(rows["difference"], -1.0);
+    assert_eq!(rows["floor"], 0.0);
+    assert_eq!(rows["mark"], "beyond");
+    assert_eq!(measure("unsupported")["mark"], "within");
+    assert!(pairs.get("floor_models").is_none(), "the same models");
+
+    // The same question in words.
+    for both in [true, false, true, false] {
+        script_eval_run(&stub, both);
+    }
+    let r = harness(
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            &key,
+            "--pairs",
+            "2",
+            "--arm-b",
+            "follow-up=off",
+        ],
+        &kc,
+        Some(&t),
+    );
+    for words in [
+        format!("Arm B (follow-up off) against arm A (follow-up on) on opening, each difference read against the noise floor measured on {measured}:\n"),
+        "\n  rows covered: A 2.0 (2.0 to 2.0), B 1.0 (1.0 to 1.0); difference -1.0, beyond the floor of 0.0\n".into(),
+        "\n  unsupported claims: A 0.0 (0.0 to 0.0), B 0.0 (0.0 to 0.0); difference +0.0, within the floor of 0.0".into(),
+    ] {
+        assert!(r.out.contains(&words), "missing {words:?} in:\n{}", r.out);
+    }
+}
+
+/// S093: arm B must set something apart from arm A; a lever not known, paired runs without arm B, and noise
+/// runs with a count of their own are refused before anything is asked.
+#[test]
+fn paired_runs_refuse_an_arm_b_that_changes_nothing_or_names_no_lever() {
+    let (t, kc, _) = fixture("eval-arms");
+    let r = harness(
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            "k.md",
+            "--pairs",
+            "2",
+            "--arm-b",
+            "follow-up=on",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED, "{}", r.out);
+    assert_eq!(
+        r.err,
+        "Arm B sets nothing apart from arm A (follow-up on), so there is nothing to pair.\n\
+         Set a lever to another value with --arm-b, such as --arm-b follow-up=off; to measure how much the same harness varies, use --noise.\n"
+    );
+    let r = harness(
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            "k.md",
+            "--pairs",
+            "2",
+            "--arm-b",
+            "orientation=off",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_USAGE);
+    assert!(
+        r.err
+            .contains("no lever is called `orientation`; the levers are follow-up"),
+        "{}",
+        r.err
+    );
+    for args in [
+        &["eval", "Demo", "--key", "k.md", "--pairs", "2"][..],
+        &["eval", "Demo", "--key", "k.md", "--arm-b", "follow-up=off"][..],
+        &["eval", "Demo", "--key", "k.md", "--noise", "--runs", "3"][..],
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            "k.md",
+            "--noise",
+            "--pairs",
+            "2",
+            "--arm-b",
+            "follow-up=off",
+        ][..],
+    ] {
+        let r = harness(args, &kc, Some(&t));
+        assert_eq!(r.code, EXIT_USAGE, "{args:?}: {}", r.err);
+    }
+}
+
 /// S092: a requirement scores only when a supported claim answers it; any claim and a cited claim are said
 /// beneath that score.
 #[test]

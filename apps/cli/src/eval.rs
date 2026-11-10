@@ -33,11 +33,16 @@
 //! the meaning check finds a line), cited (a claim that answers it cites a source), supported (such a claim
 //! passed the support check) and within its limit (the words of the claims that answer it). A key may have
 //! requirements, supporting quotes or both.
+//!
+//! **Paired runs and the noise floor** (S093): each run's [`Measures`] by name; the floor, each measure's
+//! difference between two runs of the same harness ([`floor_of`]), kept per task against its key's hash
+//! ([`Floor`]); two arms, the levers each sets ([`Arm`]), compared measure by measure ([`compare`]), each
+//! difference marked within or beyond the floor ([`mark`]).
 
 use cc_app::figures::{Figure, claim_figures, figures, holds};
 use cc_app::{AnswerReport, CitedClaim};
 use cc_store::ProjectStore;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// One row of the key.
@@ -643,7 +648,7 @@ pub fn not_stated(answer: &AnswerReport) -> usize {
 }
 
 /// A model a role went to, and its host's address (S092).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Route {
     pub role: String,
     pub model: String,
@@ -804,23 +809,8 @@ pub fn log_path(
     date: &str,
     name: &str,
 ) -> Result<std::path::PathBuf, String> {
-    if let Some(repo) = data.ancestors().find(|a| a.join(".git").exists()) {
-        return Err(format!(
-            "the data folder is inside the repository {}, and results are never committed",
-            repo.display()
-        ));
-    }
-    let name: String = name
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let dir = data.join("eval-log");
+    let dir = eval_log_dir(data)?;
+    let name = file_safe(name);
     let mut path = dir.join(format!("{date}-{name}.json"));
     let mut n = 2;
     while path.exists() {
@@ -828,6 +818,31 @@ pub fn log_path(
         n += 1;
     }
     Ok(path)
+}
+
+/// The data folder's `eval-log` folder, or why results cannot be kept there: a data folder inside a
+/// repository, since results are never committed.
+fn eval_log_dir(data: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    if let Some(repo) = data.ancestors().find(|a| a.join(".git").exists()) {
+        return Err(format!(
+            "the data folder is inside the repository {}, and results are never committed",
+            repo.display()
+        ));
+    }
+    Ok(data.join("eval-log"))
+}
+
+/// A name as a file may carry it: letters, digits, `-`, `_` and `.`, every other character a `-`.
+fn file_safe(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
 }
 
 /// The same words once each, in order, with how many times each came: "x" or "x, 3 rows".
@@ -1094,6 +1109,237 @@ pub fn score_requirements(
             .collect(),
         rows,
     }
+}
+
+// ---- Paired runs and the noise floor (S093) ----
+
+/// The measures two runs are compared on (S093), in the order they are said, each with its words: the
+/// scores, then what a run should keep at none.
+pub const MEASURES: [(&str, &str); 14] = [
+    ("sentences", "sentences covered"),
+    ("rows", "rows covered"),
+    ("made", "key lines made"),
+    ("stated", "key lines stated"),
+    ("figures_cited", "figures in a cited passage"),
+    ("figures_folder", "figures in the folder"),
+    ("traps", "traps hit"),
+    (
+        "requirements_supported",
+        "requirements answered by a supported claim",
+    ),
+    ("answered", "requirements answered by any claim"),
+    ("fully", "requirements answered fully"),
+    ("requirements_cited", "requirements a cited claim answers"),
+    ("committed", "requirements committed to"),
+    ("unsupported", "unsupported claims"),
+    ("invented", "invented evidence"),
+];
+
+/// The words a measure is said in.
+pub fn measure_words(name: &str) -> &str {
+    MEASURES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map_or(name, |(_, w)| w)
+}
+
+/// A measure that is a share of a run's figures, said as a percentage.
+pub fn is_share(name: &str) -> bool {
+    name.starts_with("figures_")
+}
+
+/// One run's measures by name (S093); one the run could not take, or the key does not score, is absent.
+pub type Measures = BTreeMap<String, f64>;
+
+/// The noise floor (S093): each measure's absolute difference between two runs of the same harness, over
+/// the measures both took.
+pub fn floor_of(a: &Measures, b: &Measures) -> Measures {
+    a.iter()
+        .filter_map(|(name, x)| b.get(name).map(|y| (name.clone(), (x - y).abs())))
+        .collect()
+}
+
+/// A difference read against the noise floor (S093).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mark {
+    /// No larger than the floor: two runs of the same harness differ as much, so it is not a result.
+    Within,
+    /// Larger than the floor.
+    Beyond,
+    /// No floor is stored for the measure.
+    NoFloor,
+}
+
+/// How far apart two means may be and still be equal, as means of the same runs need not come out exact.
+const SAME: f64 = 1e-9;
+
+/// Marks a difference within or beyond its floor; one no larger than the floor is within it.
+pub fn mark(difference: f64, floor: Option<f64>) -> Mark {
+    match floor {
+        None => Mark::NoFloor,
+        Some(f) if difference.abs() <= f + SAME => Mark::Within,
+        Some(_) => Mark::Beyond,
+    }
+}
+
+/// One measure across a paired eval's two arms (S093): each arm's spread over its runs, the difference
+/// of their means (arm B's less arm A's), and that difference read against the floor.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Compared {
+    pub measure: String,
+    pub a: Spread,
+    pub b: Spread,
+    pub difference: f64,
+    pub floor: Option<f64>,
+    pub mark: Mark,
+}
+
+/// Compares two arms' runs on each measure both took, in [`MEASURES`]' order, each difference marked
+/// against the floor's measure when a floor is given.
+pub fn compare(a: &[Measures], b: &[Measures], floor: Option<&Measures>) -> Vec<Compared> {
+    let values = |runs: &[Measures], name: &str| -> Vec<f64> {
+        runs.iter().filter_map(|m| m.get(name).copied()).collect()
+    };
+    MEASURES
+        .iter()
+        .filter_map(|(name, _)| {
+            let (va, vb) = (values(a, name), values(b, name));
+            if va.is_empty() || vb.is_empty() {
+                return None;
+            }
+            let (a, b) = (spread(&va), spread(&vb));
+            let difference = b.mean - a.mean;
+            let floor = floor.and_then(|f| f.get(*name).copied());
+            Some(Compared {
+                measure: (*name).to_string(),
+                a,
+                b,
+                difference,
+                floor,
+                mark: mark(difference, floor),
+            })
+        })
+        .collect()
+}
+
+/// The levers an arm of a paired eval can set (S093), as `lever=value`.
+pub const LEVERS: [&str; 1] = ["follow-up"];
+
+/// One lever an arm sets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lever {
+    /// The follow-up after what an answer, or its reading's parts, found missing (S035): on or off.
+    FollowUp(bool),
+}
+
+/// The levers arm B sets apart from arm A, as `--arm-b` names them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Levers(pub Vec<Lever>);
+
+/// The levers `spec` sets, `lever=value,...`, such as `follow-up=off` (S093).
+pub fn parse_levers(spec: &str) -> Result<Levers, String> {
+    let mut out = Vec::new();
+    for part in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let Some((lever, value)) = part.split_once('=') else {
+            return Err(format!(
+                "`{part}` sets no value: write lever=value, such as follow-up=off"
+            ));
+        };
+        match (lever.trim(), value.trim()) {
+            ("follow-up", "on") => out.push(Lever::FollowUp(true)),
+            ("follow-up", "off") => out.push(Lever::FollowUp(false)),
+            ("follow-up", other) => return Err(format!("follow-up is on or off, not `{other}`")),
+            (other, _) => {
+                return Err(format!(
+                    "no lever is called `{other}`; the levers are {}",
+                    LEVERS.join(", ")
+                ));
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err("it sets no lever: write lever=value, such as follow-up=off".into());
+    }
+    Ok(Levers(out))
+}
+
+/// An arm of a paired eval (S093): the levers its runs are asked with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Arm {
+    pub follow_up: bool,
+}
+
+impl Arm {
+    /// This arm with `levers` set.
+    pub fn with(self, levers: &Levers) -> Arm {
+        let mut arm = self;
+        for lever in &levers.0 {
+            match lever {
+                Lever::FollowUp(on) => arm.follow_up = *on,
+            }
+        }
+        arm
+    }
+
+    /// The arm in the person's words: "follow-up on".
+    pub fn words(&self) -> String {
+        format!("follow-up {}", if self.follow_up { "on" } else { "off" })
+    }
+}
+
+/// A task's noise floor as kept (S093), in `<data>/eval-log/noise/<set>/<task>.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Floor {
+    /// The SHA-256 of the key's file when the floor was measured: a changed key's floor is not read.
+    pub key_hash: String,
+    pub key: String,
+    pub date: String,
+    /// The arm both runs were asked on, and the models and hosts they went to.
+    pub arm: Arm,
+    pub models: Vec<Route>,
+    /// The two runs' measures, and the floor drawn from them.
+    pub runs: Vec<Measures>,
+    pub floor: Measures,
+}
+
+/// The set a key's floor is kept under (S093): the name of the folder holding the key, so that a key asked
+/// alone and as a task of its set share one floor.
+pub fn floor_set(key: &std::path::Path) -> String {
+    let key = key.canonicalize().unwrap_or_else(|_| key.to_path_buf());
+    key.parent()
+        .and_then(|p| p.file_name())
+        .map_or_else(|| "keys".to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Where a task's noise floor is kept (S093): `<data>/eval-log/noise/<set>/<task>.json`; or why not, when
+/// the data folder is inside a repository.
+pub fn floor_path(
+    data: &std::path::Path,
+    set: &str,
+    task: &str,
+) -> Result<std::path::PathBuf, String> {
+    Ok(eval_log_dir(data)?
+        .join("noise")
+        .join(file_safe(set))
+        .join(format!("{}.json", file_safe(task))))
+}
+
+/// The floor kept for a task, from its file's text when there is one, or why none can be read: none kept,
+/// the key changed since it was measured, or the file not a floor (S093).
+pub fn stored_floor(text: Option<&str>, key_hash: &str) -> Result<Floor, String> {
+    let Some(text) = text else {
+        return Err("no noise floor is stored for the task".into());
+    };
+    let floor: Floor = serde_json::from_str(text)
+        .map_err(|e| format!("the task's noise floor could not be read ({e})"))?;
+    if floor.key_hash != key_hash {
+        return Err(format!(
+            "the key has changed since its noise floor was measured on {}",
+            floor.date
+        ));
+    }
+    Ok(floor)
 }
 
 #[cfg(test)]
@@ -1874,5 +2120,157 @@ mod tests {
             "no paragraph makes a key line"
         );
         assert!(candidates_of_docx(b"not a zip").is_err());
+    }
+
+    fn measures(pairs: &[(&str, f64)]) -> Measures {
+        pairs.iter().map(|(n, v)| ((*n).to_string(), *v)).collect()
+    }
+
+    /// S093: the floor is each measure's absolute difference between two runs of the same harness, over the
+    /// measures both took.
+    #[test]
+    fn the_floor_is_each_measures_difference_between_two_runs() {
+        let one = measures(&[("rows", 4.0), ("made", 6.0), ("figures_cited", 0.5)]);
+        let two = measures(&[("rows", 2.0), ("made", 7.0), ("traps", 1.0)]);
+        assert_eq!(
+            floor_of(&one, &two),
+            measures(&[("made", 1.0), ("rows", 2.0)])
+        );
+        assert_eq!(floor_of(&one, &one).get("rows"), Some(&0.0));
+    }
+
+    /// S093: a difference no larger than its floor is within it, a larger one beyond, either way round;
+    /// with no floor, it is marked as having none.
+    #[test]
+    fn a_difference_is_marked_within_or_beyond_its_floor() {
+        assert_eq!(mark(1.0, Some(1.0)), Mark::Within);
+        assert_eq!(mark(-0.5, Some(1.0)), Mark::Within);
+        assert_eq!(mark(1.5, Some(1.0)), Mark::Beyond);
+        assert_eq!(mark(-1.5, Some(1.0)), Mark::Beyond);
+        assert_eq!(mark(0.0, Some(0.0)), Mark::Within);
+        assert_eq!(mark(0.1, Some(0.0)), Mark::Beyond);
+        // Means of the same runs that do not come out exact are still equal.
+        assert_eq!(mark((0.1 + 0.2) - 0.3, Some(0.0)), Mark::Within);
+        assert_eq!(mark(3.0, None), Mark::NoFloor);
+    }
+
+    /// S093: two arms compared on the measures both took, in the order they are said, each difference
+    /// (arm B's mean less arm A's) marked against the floor's measure.
+    #[test]
+    fn two_arms_are_compared_measure_by_measure_against_the_floor() {
+        let a = [
+            measures(&[("rows", 4.0), ("unsupported", 1.0), ("made", 5.0)]),
+            measures(&[("rows", 2.0), ("unsupported", 1.0), ("made", 7.0)]),
+        ];
+        let b = [
+            measures(&[("rows", 6.0), ("unsupported", 2.0)]),
+            measures(&[("rows", 6.0), ("unsupported", 1.0)]),
+        ];
+        let floor = measures(&[("rows", 1.0), ("unsupported", 1.0)]);
+        let c = compare(&a, &b, Some(&floor));
+        let names: Vec<&str> = c.iter().map(|c| c.measure.as_str()).collect();
+        assert_eq!(
+            names,
+            ["rows", "unsupported"],
+            "only measures both arms took"
+        );
+        assert_eq!(c[0].a.mean, 3.0);
+        assert_eq!(c[0].a.min, 2.0);
+        assert_eq!(c[0].b.mean, 6.0);
+        assert_eq!(c[0].difference, 3.0);
+        assert_eq!(c[0].floor, Some(1.0));
+        assert_eq!(c[0].mark, Mark::Beyond);
+        assert_eq!(c[1].difference, 0.5);
+        assert_eq!(c[1].mark, Mark::Within);
+        let none = compare(&a, &b, None);
+        assert!(
+            none.iter()
+                .all(|c| c.mark == Mark::NoFloor && c.floor.is_none())
+        );
+        let partial = compare(&a, &b, Some(&measures(&[("rows", 4.0)])));
+        assert_eq!(partial[0].mark, Mark::Within);
+        assert_eq!(
+            partial[1].mark,
+            Mark::NoFloor,
+            "the floor lacks that measure"
+        );
+    }
+
+    /// S093: arm B is arm A with the levers `--arm-b` sets; a lever or value not known is refused, saying
+    /// which there are.
+    #[test]
+    fn arm_b_sets_the_levers_named_and_refuses_others() {
+        let a = Arm { follow_up: true };
+        let b = a.with(&parse_levers("follow-up=off").expect("levers"));
+        assert_eq!(b, Arm { follow_up: false });
+        assert_eq!(b.words(), "follow-up off");
+        assert_eq!(a.words(), "follow-up on");
+        assert_eq!(
+            a.with(&parse_levers(" follow-up = on ,").expect("levers")),
+            a
+        );
+        assert_eq!(
+            parse_levers("orientation=off"),
+            Err("no lever is called `orientation`; the levers are follow-up".into())
+        );
+        assert_eq!(
+            parse_levers("follow-up=sideways"),
+            Err("follow-up is on or off, not `sideways`".into())
+        );
+        assert_eq!(
+            parse_levers("follow-up"),
+            Err("`follow-up` sets no value: write lever=value, such as follow-up=off".into())
+        );
+        assert!(parse_levers(" , ").is_err());
+    }
+
+    /// S093: a task's floor is kept under its key's folder and name, never inside a repository, and read
+    /// only while its key is the one it was measured on.
+    #[test]
+    fn a_floor_is_kept_per_task_and_read_only_for_the_same_key() {
+        let data = std::env::temp_dir().join(format!("cc-floor-{}", std::process::id()));
+        let path = floor_path(&data, "my keys", "who-decided").expect("a place");
+        assert_eq!(
+            path,
+            data.join("eval-log")
+                .join("noise")
+                .join("my-keys")
+                .join("who-decided.json")
+        );
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(
+            floor_path(repo, "s", "t")
+                .expect_err("inside the repository")
+                .starts_with("the data folder is inside the repository")
+        );
+        assert_eq!(
+            floor_set(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")),
+            "cli"
+        );
+
+        let floor = Floor {
+            key_hash: "abc".into(),
+            key: "keys/who-decided.key.md".into(),
+            date: "2026-11-10".into(),
+            arm: Arm { follow_up: true },
+            models: vec![],
+            runs: vec![measures(&[("rows", 2.0)]), measures(&[("rows", 3.0)])],
+            floor: measures(&[("rows", 1.0)]),
+        };
+        let text = serde_json::to_string(&floor).expect("JSON");
+        assert_eq!(stored_floor(Some(&text), "abc"), Ok(floor));
+        assert_eq!(
+            stored_floor(Some(&text), "def"),
+            Err("the key has changed since its noise floor was measured on 2026-11-10".into())
+        );
+        assert_eq!(
+            stored_floor(None, "abc"),
+            Err("no noise floor is stored for the task".into())
+        );
+        assert!(
+            stored_floor(Some("{}"), "abc")
+                .expect_err("not a floor")
+                .starts_with("the task's noise floor could not be read (")
+        );
     }
 }

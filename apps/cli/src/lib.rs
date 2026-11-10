@@ -206,6 +206,26 @@ enum Action {
         /// `on` (the default) or `off`, to compare the answers without it.
         #[arg(long, value_name = "ON|OFF", default_value = "on", value_parser = ["on", "off"])]
         follow_up: String,
+        /// Paired runs (S093): each task asked N times on arm A, as the other options set it, and N times
+        /// on arm B, alternately; each arm's mean and spread, and their difference read against the task's
+        /// noise floor.
+        #[arg(
+            long,
+            value_name = "N",
+            requires = "arm_b",
+            conflicts_with_all = ["runs", "response", "noise"],
+            value_parser = clap::value_parser!(u32).range(1..=25)
+        )]
+        pairs: Option<u32>,
+        /// Arm B of paired runs: the levers it sets apart from arm A, `lever=value,...`. The lever so far
+        /// is follow-up (on or off): `--arm-b follow-up=off`.
+        #[arg(long, value_name = "LEVER=VALUE,...", requires = "pairs", value_parser = eval::parse_levers)]
+        arm_b: Option<eval::Levers>,
+        /// The noise floor (S093): each task asked twice on the same harness, and each measure's difference
+        /// between the two runs kept as the task's floor, which paired runs of the task read until its key
+        /// changes.
+        #[arg(long, conflicts_with_all = ["runs", "response", "pairs"])]
+        noise: bool,
     },
     /// Show the saved model replies: how long each is kept, how many there are and their size.
     Cache {
@@ -332,7 +352,14 @@ tokens, those answered from the saved replies, time, and the models and hosts ea
 A key may name its mapped project in a '## Project' section, whose first line is the project's name or id. With \
 --set <folder>, every '*.key.md' in the folder is a task, each naming its project so; the folder's name is the set's. \
 The results are kept as JSON in the data folder's eval-log folder, <date>-<set or key>.json, whose place is said; \
-never in a repository.";
+never in a repository.\n\n\
+Paired runs and the noise floor (S093). --noise asks each task twice on the same harness and keeps each measure's \
+difference between the two runs as the task's noise floor, in eval-log/noise/<the key's folder>/<task>.json, until \
+the key's file changes; a run that gave no answer, or whose support check did not run, keeps none. --pairs N \
+--arm-b follow-up=off asks each task N times on arm A, as the other options set it, and N times on arm B, \
+alternately, and gives each arm's mean and spread, and the difference of the means, marked within or beyond the \
+task's floor, or saying that no floor is stored. In paired and noise runs every run asks the roles under test \
+again, the first too, so that no run is a replay of an earlier one.";
 
 #[derive(Debug, Subcommand)]
 enum HostAction {
@@ -666,6 +693,8 @@ pub enum HarnessError {
     ResponseUnread { path: PathBuf, why: String },
     #[error("{path} could not be written: {why}")]
     NotWritten { path: PathBuf, why: String },
+    #[error("arm B is the same as arm A ({0})")]
+    ArmUnchanged(String),
     #[error(transparent)]
     Keychain(#[from] KeychainError),
     #[error(transparent)]
@@ -768,6 +797,13 @@ impl Catalogued for HarnessError {
                 "harness/not-written",
                 format!("{} could not be written ({why}).", path.display()),
                 "Check the folder exists and you can write to it, then try again.",
+            ),
+            HarnessError::ArmUnchanged(arm) => Entry::new(
+                "harness/arm-unchanged",
+                format!(
+                    "Arm B sets nothing apart from arm A ({arm}), so there is nothing to pair."
+                ),
+                "Set a lever to another value with --arm-b, such as --arm-b follow-up=off; to measure how much the same harness varies, use --noise.",
             ),
             HarnessError::Runtime(why) => Entry::new(
                 "harness/runtime",
@@ -1244,10 +1280,16 @@ enum Line {
     EvalAsking {
         run: u32,
         of: u32,
+        /// The arm of a paired eval the run is asked on (S093).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        arm: Option<String>,
     },
     EvalRun {
         run: u32,
         of: u32,
+        /// The arm of a paired eval the run was asked on, `A` or `B` (S093).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        arm: Option<String>,
         /// The meaning check (S135), or why it did not run.
         meaning: Result<eval::Meaning, String>,
         /// The requirement check (S095), or why it did not run; none for a key without requirements.
@@ -1292,6 +1334,9 @@ enum Line {
         /// The task's key, and its project (S092).
         key: String,
         project: String,
+        /// The arm of a paired eval the runs were asked on (S093).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        arm: Option<String>,
         runs: u32,
         scoreable: usize,
         sentences: usize,
@@ -1335,8 +1380,37 @@ enum Line {
     /// A set's result (S092): each task's means, and the set's.
     EvalSetSummary {
         set: String,
+        /// The arm of a paired eval its tasks' runs were asked on (S093).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        arm: Option<String>,
         tasks: Vec<eval::TaskScore>,
         totals: eval::SetTotals,
+    },
+    /// Paired runs (S093): what each arm sets, and how many runs each task gets on each.
+    EvalArms {
+        a: eval::Arm,
+        b: eval::Arm,
+        runs: u32,
+    },
+    /// A task's noise floor (S093): each measure's difference between two runs of the same harness, and
+    /// where it was kept, or why not.
+    EvalNoise {
+        key: String,
+        runs: Vec<eval::Measures>,
+        floor: eval::Measures,
+        kept: Result<String, String>,
+    },
+    /// A task's two arms compared (S093): each measure's difference, marked within or beyond the task's
+    /// noise floor; the floor's date, or why none was read.
+    EvalPairs {
+        key: String,
+        a: eval::Arm,
+        b: eval::Arm,
+        compared: Vec<eval::Compared>,
+        floor: Result<String, String>,
+        /// The floor's models and hosts, when they are not those the arms went to.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        floor_models: Option<Vec<eval::Route>>,
     },
     /// Where an eval's results were kept (S092).
     EvalLog {
@@ -2039,10 +2113,13 @@ impl Line {
                 }
                 s
             }
-            Line::EvalAsking { run, of } => format!("Run {run} of {of}: asking..."),
+            Line::EvalAsking { run, of, arm } => {
+                format!("{}: asking...", run_head(*run, *of, arm.as_deref()))
+            }
             Line::EvalRun {
                 run,
                 of,
+                arm,
                 meaning,
                 requirements,
                 figures,
@@ -2072,14 +2149,15 @@ impl Line {
                 all_calls,
                 models: _,
             } => {
+                let head = run_head(*run, *of, arm.as_deref());
                 if !delivered {
                     return format!(
-                        "Run {run} of {of}: no answer ({outcome}); 0 of {scoreable} rows covered, {seconds} s.{}",
+                        "{head}: no answer ({outcome}); 0 of {scoreable} rows covered, {seconds} s.{}",
                         spent_words(spent, all_calls)
                     );
                 }
                 let mut s = format!(
-                    "Run {run} of {of}: {sentences_covered} of {sentences} sentences covered ({covered} of {scoreable} rows), {}, {}, {left_out} left out, {}, {seconds} s.",
+                    "{head}: {sentences_covered} of {sentences} sentences covered ({covered} of {scoreable} rows), {}, {}, {left_out} left out, {}, {seconds} s.",
                     plural(*claims, "claim", "claims"),
                     if *verified { "verified" } else { "not verified" },
                     plural(*warnings, "warning", "warnings")
@@ -2122,6 +2200,7 @@ impl Line {
             Line::EvalSummary {
                 key: _,
                 project: _,
+                arm,
                 runs,
                 scoreable,
                 sentences,
@@ -2153,8 +2232,11 @@ impl Line {
                 support_unchecked,
             } => {
                 let mut s = format!(
-                "Across {}: sentences covered {:.1} of {sentences} on average (least {}, most {}, deviation {:.1}); rows {:.1} of {scoreable} (least {}, most {}, deviation {:.1}); claims {:.1} ({} to {}); {:.0} s a run ({} to {} s).",
-                plural(*runs as usize, "run", "runs"),
+                "{}: sentences covered {:.1} of {sentences} on average (least {}, most {}, deviation {:.1}); rows {:.1} of {scoreable} (least {}, most {}, deviation {:.1}); claims {:.1} ({} to {}); {:.0} s a run ({} to {} s).",
+                match arm {
+                    Some(a) => format!("Arm {a}, across {}", plural(*runs as usize, "run", "runs")),
+                    None => format!("Across {}", plural(*runs as usize, "run", "runs")),
+                },
                 sentences_covered.mean,
                 sentences_covered.min,
                 sentences_covered.max,
@@ -2244,10 +2326,16 @@ impl Line {
                 }
                 s
             }
-            Line::EvalSetSummary { set, tasks, totals } => {
+            Line::EvalSetSummary {
+                set,
+                arm,
+                tasks,
+                totals,
+            } => {
                 let t = totals;
                 let mut s = format!(
-                    "The set {set}, {} over {}: sentences covered {:.1} of {} on average",
+                    "The set {set}, {}{} over {}: sentences covered {:.1} of {} on average",
+                    arm.as_ref().map_or_else(String::new, |a| format!("arm {a}, ")),
                     plural(t.tasks, "task", "tasks"),
                     plural(t.runs as usize, "run", "runs"),
                     t.sentences_covered,
@@ -2302,6 +2390,114 @@ impl Line {
                 }
                 if !t.models.is_empty() {
                     s.push_str(&format!("\nModels: {}.", eval::routes_words(&t.models)));
+                }
+                s
+            }
+            Line::EvalArms { a, b, runs } => format!(
+                "Paired runs: arm A ({}) against arm B ({}), {} a task on each, asked in turn.",
+                a.words(),
+                b.words(),
+                plural(*runs as usize, "run", "runs")
+            ),
+            Line::EvalNoise {
+                key,
+                runs,
+                floor,
+                kept,
+            } => {
+                let parts: Vec<String> = eval::MEASURES
+                    .iter()
+                    .filter_map(|(name, words)| {
+                        let f = floor.get(*name)?;
+                        let at = |i: usize| {
+                            runs.get(i)
+                                .and_then(|m| m.get(*name))
+                                .map_or_else(|| "-".to_string(), |v| measure_value(name, *v))
+                        };
+                        Some(format!(
+                            "{words} {} ({} and {})",
+                            measure_value(name, *f),
+                            at(0),
+                            at(1)
+                        ))
+                    })
+                    .collect();
+                let mut s = format!(
+                    "The noise floor of {key}, how far two runs of the same harness came apart: {}.",
+                    if parts.is_empty() {
+                        "no measure both runs took".to_string()
+                    } else {
+                        parts.join("; ")
+                    }
+                );
+                match kept {
+                    Ok(path) => s.push_str(&format!(
+                        "\nIt is kept in {path}; paired runs of the task read it until its key changes."
+                    )),
+                    Err(why) => s.push_str(&format!("\nIt was not kept: {why}.")),
+                }
+                s
+            }
+            Line::EvalPairs {
+                key,
+                a,
+                b,
+                compared,
+                floor,
+                floor_models,
+            } => {
+                let mut s = format!(
+                    "Arm B ({}) against arm A ({}) on {key}, ",
+                    b.words(),
+                    a.words()
+                );
+                match floor {
+                    Ok(date) => s.push_str(&format!(
+                        "each difference read against the noise floor measured on {date}:"
+                    )),
+                    Err(why) => s.push_str(&format!(
+                        "no difference marked: {why}; run `harness eval --noise` over the task to measure it first:"
+                    )),
+                }
+                for c in compared {
+                    let sp = |x: &eval::Spread| {
+                        format!(
+                            "{} ({} to {})",
+                            measure_value(&c.measure, x.mean),
+                            measure_value(&c.measure, x.min),
+                            measure_value(&c.measure, x.max)
+                        )
+                    };
+                    let diff = if eval::is_share(&c.measure) {
+                        format!("{:+.0}%", c.difference * 100.0)
+                    } else {
+                        format!("{:+.1}", c.difference)
+                    };
+                    let marked = match (c.mark, c.floor) {
+                        (eval::Mark::Within, Some(f)) => {
+                            format!(", within the floor of {}", measure_value(&c.measure, f))
+                        }
+                        (eval::Mark::Beyond, Some(f)) => {
+                            format!(", beyond the floor of {}", measure_value(&c.measure, f))
+                        }
+                        _ if floor.is_ok() => ", no floor for it".to_string(),
+                        _ => String::new(),
+                    };
+                    s.push_str(&format!(
+                        "\n  {}: A {}, B {}; difference {diff}{marked}",
+                        eval::measure_words(&c.measure),
+                        sp(&c.a),
+                        sp(&c.b)
+                    ));
+                }
+                if compared.is_empty() {
+                    s.push_str("\n  No measure was taken on both arms.");
+                }
+                if let Some(models) = floor_models {
+                    s.push_str(&format!(
+                        "\nThe floor was measured on other models: {}.",
+                        eval::routes_words(models)
+                    ));
                 }
                 s
             }
@@ -2547,6 +2743,23 @@ impl Line {
 }
 
 /// The requirement check of one response, in words (S095).
+/// The head of a run's line: "Run 2 of 4", and its arm in a paired eval (S093): "Run 2 of 4, arm B".
+fn run_head(run: u32, of: u32, arm: Option<&str>) -> String {
+    match arm {
+        Some(a) => format!("Run {run} of {of}, arm {a}"),
+        None => format!("Run {run} of {of}"),
+    }
+}
+
+/// A measure's value as said: a share of figures as a percentage, any other to one place (S093).
+fn measure_value(name: &str, v: f64) -> String {
+    if eval::is_share(name) {
+        format!("{:.0}%", v * 100.0)
+    } else {
+        format!("{v:.1}")
+    }
+}
+
 fn requirements_words(r: &Option<Result<eval::Requirements, String>>) -> String {
     match r {
         None => String::new(),
@@ -3744,7 +3957,24 @@ fn perform(
             response,
             fresh,
             follow_up,
+            pairs,
+            arm_b,
+            noise,
         } => {
+            let arm = eval::Arm {
+                follow_up: follow_up == "on",
+            };
+            let (mode, runs) = match (pairs, arm_b) {
+                (Some(n), Some(levers)) => {
+                    let b = arm.with(levers);
+                    if b == arm {
+                        return Err(HarnessError::ArmUnchanged(arm.words()));
+                    }
+                    (EvalMode::Pairs { b }, *n)
+                }
+                _ if *noise => (EvalMode::Noise, 2),
+                _ => (EvalMode::Runs, *runs),
+            };
             let of = match (set, key) {
                 (Some(dir), _) => EvalOf::Set(dir),
                 (None, Some(key)) => EvalOf::Key {
@@ -3754,15 +3984,17 @@ fn perform(
                 // clap asks for one of them.
                 (None, None) => return Ok(EXIT_USAGE),
             };
-            app.set_follow_up(follow_up == "on");
-            if follow_up == "off" {
+            app.set_follow_up(arm.follow_up);
+            if !arm.follow_up {
                 say(Line::FollowUpOff);
             }
             let opts = EvalOpts {
-                runs: *runs,
+                runs,
                 answers: answers.as_deref(),
                 response: response.as_deref(),
                 fresh,
+                arm,
+                mode,
             };
             let code = run_eval(&app, of, opts, args.json, say)?;
             said_cache(&app, say);
@@ -3910,11 +4142,27 @@ enum EvalOf<'a> {
 
 /// How `harness eval` runs: asked several times, or scoring one Word file (S095).
 struct EvalOpts<'a> {
+    /// The runs of each task, on each arm of a paired eval.
     runs: u32,
     answers: Option<&'a std::path::Path>,
     response: Option<&'a std::path::Path>,
     /// The roles asked again from the second run on; none for the default.
     fresh: &'a [String],
+    /// Arm A: the levers as the options set them (S093).
+    arm: eval::Arm,
+    mode: EvalMode,
+}
+
+/// What `harness eval`'s runs measure (S093): the harness as set, two arms paired, or the noise floor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EvalMode {
+    Runs,
+    /// Each task asked on arm A and arm B in turn, compared against its noise floor.
+    Pairs {
+        b: eval::Arm,
+    },
+    /// Each task asked twice on the same harness, the difference kept as its floor.
+    Noise,
 }
 
 /// One task of an eval: a key read, its project found, and its rows placed in what the project read.
@@ -3927,6 +4175,8 @@ struct EvalTask {
     req_placed: Vec<eval::Placed>,
     /// Every document's parsed text by id, for the figure check (S135).
     texts: std::collections::BTreeMap<String, String>,
+    /// The SHA-256 of the key's file, which its noise floor is kept against (S093).
+    hash: String,
 }
 
 /// Reads a key and places its rows in its project, the one named or else the key's own; with the rows
@@ -3940,6 +4190,7 @@ fn load_task(
         path: path.to_path_buf(),
         why: e.to_string(),
     })?;
+    let hash = cc_app::working::stamp_of(md.as_bytes());
     let key = eval::parse_key(&md).map_err(|e| HarnessError::KeyFormat {
         path: path.to_path_buf(),
         what: match e {
@@ -3979,6 +4230,7 @@ fn load_task(
             placed,
             req_placed,
             texts,
+            hash,
         },
         refused,
     ))
@@ -4053,7 +4305,8 @@ fn run_eval(
     }
     let name = eval::task_name(&target);
     let mut log: Vec<serde_json::Value> = Vec::new();
-    let mut scores = Vec::new();
+    // Each arm's task scores: one arm, or two in a paired eval (S093).
+    let mut scores: Vec<Vec<eval::TaskScore>> = Vec::new();
     {
         let mut kept = |line: Line| {
             if !matches!(line, Line::EvalAsking { .. })
@@ -4063,25 +4316,37 @@ fn run_eval(
             }
             say(line);
         };
+        if let EvalMode::Pairs { b } = opts.mode {
+            kept(Line::EvalArms {
+                a: opts.arm,
+                b,
+                runs: opts.runs,
+            });
+        }
         let of_n = tasks.len();
         for (i, task) in tasks.iter().enumerate() {
             let place = set.then(|| (name.as_str(), i + 1, of_n));
-            if let Some(score) = eval_task(app, task, &opts, place, json, &mut kept)? {
-                scores.push(score);
+            let arms = eval_task(app, task, &opts, place, json, &mut kept)?;
+            for (n, score) in arms.into_iter().enumerate() {
+                if scores.len() <= n {
+                    scores.push(Vec::new());
+                }
+                scores[n].push(score);
             }
         }
         if set {
-            kept(Line::EvalSetSummary {
-                set: name.clone(),
-                totals: eval::set_totals(&scores),
-                tasks: scores,
-            });
+            let paired = scores.len() > 1;
+            for (n, arm) in scores.into_iter().enumerate() {
+                kept(Line::EvalSetSummary {
+                    set: name.clone(),
+                    arm: paired.then(|| arm_label(n).to_string()),
+                    totals: eval::set_totals(&arm),
+                    tasks: arm,
+                });
+            }
         }
     }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let date = eval::utc_date(now);
+    let date = today();
     match eval::log_path(app.data_dir().root(), &date, &name) {
         Ok(path) => {
             let body = serde_json::json!({
@@ -4112,6 +4377,19 @@ fn run_eval(
     Ok(EXIT_OK)
 }
 
+/// Today, `YYYY-MM-DD`, in UTC.
+fn today() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    eval::utc_date(now)
+}
+
+/// A paired eval's arms by their place: A, then B (S093).
+fn arm_label(n: usize) -> &'static str {
+    if n == 0 { "A" } else { "B" }
+}
+
 fn file_name(path: &std::path::Path) -> String {
     path.file_name().map_or_else(
         || path.display().to_string(),
@@ -4120,7 +4398,8 @@ fn file_name(path: &std::path::Path) -> String {
 }
 
 /// Asks one task's question `runs` times over its project as mapped and scores each answer, or scores a
-/// Word file with nothing asked; the task's score for a set, none for a Word file.
+/// Word file with nothing asked; the task's score for a set, one for each arm of a paired eval, and none
+/// for a Word file. A noise run keeps the task's floor, and a paired one reads it (S093).
 fn eval_task(
     app: &App,
     task: &EvalTask,
@@ -4128,12 +4407,14 @@ fn eval_task(
     place: Option<(&str, usize, usize)>,
     json: bool,
     say: &mut dyn FnMut(Line),
-) -> Result<Option<eval::TaskScore>, HarnessError> {
+) -> Result<Vec<eval::TaskScore>, HarnessError> {
     let EvalOpts {
         runs,
         answers,
         response,
         fresh,
+        arm,
+        mode,
     } = *opts;
     let fresh: Vec<String> = if fresh.is_empty() {
         FRESH_ROLES.iter().map(|r| r.to_string()).collect()
@@ -4230,46 +4511,57 @@ fn eval_task(
             requirements,
             seconds: started.elapsed().as_secs(),
         });
-        return Ok(None);
+        return Ok(Vec::new());
     }
+    // A paired eval's arms, asked in turn; else the one arm the options set (S093).
+    let arms: Vec<(Option<&'static str>, eval::Arm)> = match mode {
+        EvalMode::Pairs { b } => vec![(Some(arm_label(0)), arm), (Some(arm_label(1)), b)],
+        EvalMode::Runs | EvalMode::Noise => vec![(None, arm)],
+    };
+    // In paired and noise runs every run is a new sample of the roles under test, the first too, so that
+    // no run is a replay of an earlier one (S093).
+    let sampled = mode != EvalMode::Runs;
+    let total = runs * arms.len() as u32;
     let cancel = cc_host::Cancel::new();
-    let (mut covered_n, mut claims_n, mut secs_n) = (Vec::new(), Vec::new(), Vec::new());
-    let mut sentences_n = Vec::new();
+    let mut tallies: Vec<Tally> = arms.iter().map(|_| Tally::default()).collect();
     let mut sentences_total = 0;
-    let (mut made_n, mut stated_n, mut traps_n) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut cited_n, mut folder_n) = (Vec::new(), Vec::new());
-    let mut meaning_every_run = true;
-    let (mut answered_n, mut fully_n) = (Vec::new(), Vec::new());
-    let (mut req_cited_n, mut req_supported_n) = (Vec::new(), Vec::new());
-    let mut req_committed_n: Vec<f64> = Vec::new();
-    let (mut unsupported_n, mut not_stated_n, mut invented_n) =
-        (Vec::new(), Vec::new(), Vec::new());
-    let (mut calls_n, mut tokens_n) = (Vec::new(), Vec::new());
-    let (mut cached_calls_n, mut cached_tokens_n) = (Vec::new(), Vec::new());
-    let mut spent_all = cc_core::Meter::default();
-    let mut seconds_all = 0;
-    let mut support_unchecked: u32 = 0;
     let traps_total = {
         let mut t: Vec<&str> = key.traps.iter().map(|t| t.trap.as_str()).collect();
         t.dedup();
         t.len()
     };
-    if runs > 1 {
+    if total > 1 {
         let named: Vec<String> = fresh.iter().map(|r| role_words(r)).collect();
         say(Line::EvalFresh {
             roles: fresh.clone(),
-            words: format!(
-                "From run 2, the {} are asked again; every other call is answered from the saved replies where it can be.",
-                and_list(&named)
-            ),
+            words: if sampled {
+                format!(
+                    "Every run asks the {} again, the first too; every other call is answered from the saved replies where it can be.",
+                    and_list(&named)
+                )
+            } else {
+                format!(
+                    "From run 2, the {} are asked again; every other call is answered from the saved replies where it can be.",
+                    and_list(&named)
+                )
+            },
         });
     }
-    for run in 1..=runs {
+    for run in 1..=total {
+        let at = (run as usize - 1) % arms.len();
+        let (label, levers) = arms[at];
+        let label = label.map(str::to_string);
+        let t = &mut tallies[at];
+        app.set_follow_up(levers.follow_up);
         if !json {
-            say(Line::EvalAsking { run, of: runs });
+            say(Line::EvalAsking {
+                run,
+                of: total,
+                arm: label.clone(),
+            });
         }
         // Each run after the first is a new sample of the roles under test (S153).
-        if run > 1 {
+        if run > 1 || sampled {
             app.cache().refresh(fresh.iter().cloned());
         }
         let before = app.cache().counts();
@@ -4300,7 +4592,12 @@ fn eval_task(
         // Only a supported claim is credited, so nothing is when the support check did not run (S092).
         let support_checked = !delivered || eval::support_checked(&answer);
         if !support_checked {
-            support_unchecked += 1;
+            t.support_unchecked += 1;
+            t.unsampled
+                .push(format!("the support check did not run in run {run}"));
+        }
+        if !delivered {
+            t.unsampled.push(format!("run {run} gave no answer"));
         }
         let hits = eval::covered(&answer, placed);
         let rows: Vec<EvalRow> = key
@@ -4323,52 +4620,78 @@ fn eval_task(
         let covered = hits.iter().filter(|h| **h).count();
         let (sentences_covered, sentences) = eval::sentences(key, placed, &hits);
         sentences_total = sentences;
-        sentences_n.push(sentences_covered as f64);
+        // The run's measures by name, for the noise floor and paired runs (S093).
+        let mut measures = eval::Measures::new();
+        let mut measure = |name: &str, v: f64| {
+            measures.insert(name.to_string(), v);
+        };
+        if scoreable > 0 {
+            measure("sentences", sentences_covered as f64);
+            measure("rows", covered as f64);
+        }
+        t.sentences_n.push(sentences_covered as f64);
         let found = eval::names_found(&answer, &key.names);
-        covered_n.push(covered as f64);
-        claims_n.push(answer.claims.len() as f64);
-        secs_n.push(seconds as f64);
+        t.covered_n.push(covered as f64);
+        t.claims_n.push(answer.claims.len() as f64);
+        t.secs_n.push(seconds as f64);
         // A key line is made only by a supported claim (S092).
         let meaning = lines_by_meaning(&rt, &judge, key, &eval::supported_texts(&answer));
         let requirements = check_requirements(&rt, &judge, key, &eval::candidates_of(&answer));
         if let Some(Ok(r)) = &requirements {
-            answered_n.push(r.answered as f64);
-            fully_n.push(r.fully as f64);
-            req_cited_n.push(r.cited as f64);
+            t.answered_n.push(r.answered as f64);
+            t.fully_n.push(r.fully as f64);
+            t.req_cited_n.push(r.cited as f64);
             // The score: none when the support check did not run (S092).
-            req_supported_n.push(r.supported.unwrap_or(0) as f64);
+            t.req_supported_n.push(r.supported.unwrap_or(0) as f64);
+            measure("requirements_supported", r.supported.unwrap_or(0) as f64);
+            measure("answered", r.answered as f64);
+            measure("fully", r.fully as f64);
+            measure("requirements_cited", r.cited as f64);
             if let Some(n) = r.committed {
-                req_committed_n.push(n as f64);
+                t.req_committed_n.push(n as f64);
+                measure("committed", n as f64);
             }
         }
         match &meaning {
             Ok(m) => {
-                made_n.push(m.made as f64);
-                stated_n.push(m.stated as f64);
+                t.made_n.push(m.made as f64);
+                t.stated_n.push(m.stated as f64);
+                measure("made", m.made as f64);
+                measure("stated", m.stated as f64);
             }
-            Err(_) => meaning_every_run = false,
+            Err(_) => t.meaning_missed = true,
         }
         let figures = eval::figure_check(&answer, texts);
         if figures.figures > 0 {
-            cited_n.push(figures.in_cited as f64 / figures.figures as f64);
-            folder_n.push(figures.in_folder as f64 / figures.figures as f64);
+            let cited = figures.in_cited as f64 / figures.figures as f64;
+            let folder = figures.in_folder as f64 / figures.figures as f64;
+            t.cited_n.push(cited);
+            t.folder_n.push(folder);
+            measure("figures_cited", cited);
+            measure("figures_folder", folder);
         }
         let traps_hit = eval::traps_hit(&answer, &key.traps);
-        traps_n.push(traps_hit.len() as f64);
+        t.traps_n.push(traps_hit.len() as f64);
+        if traps_total > 0 {
+            measure("traps", traps_hit.len() as f64);
+        }
         let invented = eval::invented(&figures, dropped);
         let not_stated = eval::not_stated(&answer);
         let withdrawn = answer.support.as_ref().map_or(0, |s| s.withdrawn);
         let unsupported = left_out + withdrawn + not_stated;
-        unsupported_n.push(unsupported as f64);
-        not_stated_n.push(not_stated as f64);
-        invented_n.push(invented.count() as f64);
+        measure("unsupported", unsupported as f64);
+        measure("invented", invented.count() as f64);
+        t.measures.push(measures);
+        t.unsupported_n.push(unsupported as f64);
+        t.not_stated_n.push(not_stated as f64);
+        t.invented_n.push(invented.count() as f64);
         let spent = asked.spent;
-        calls_n.push(f64::from(spent.calls));
-        tokens_n.push(spent.tokens as f64);
-        cached_calls_n.push(f64::from(spent.cached));
-        cached_tokens_n.push(spent.cached_tokens as f64);
-        spent_all.add(spent);
-        seconds_all += seconds;
+        t.calls_n.push(f64::from(spent.calls));
+        t.tokens_n.push(spent.tokens as f64);
+        t.cached_calls_n.push(f64::from(spent.cached));
+        t.cached_tokens_n.push(spent.cached_tokens as f64);
+        t.spent_all.add(spent);
+        t.seconds_all += seconds;
         let after = app.cache().counts();
         let all_calls = CallCounts {
             asked: after.asked.saturating_sub(before.asked),
@@ -4383,7 +4706,8 @@ fn eval_task(
         }
         say(Line::EvalRun {
             run,
-            of: runs,
+            of: total,
+            arm: label,
             meaning,
             requirements,
             figures,
@@ -4420,64 +4744,184 @@ fn eval_task(
         });
     }
     app.cache().end_refresh();
+    app.set_follow_up(arm.follow_up);
     let every_run = |n: &[f64]| !key.requirements.is_empty() && n.len() == runs as usize;
-    let made = meaning_every_run.then(|| eval::spread(&made_n));
-    let answered = every_run(&answered_n).then(|| eval::spread(&answered_n));
-    let requirements_supported =
-        every_run(&req_supported_n).then(|| eval::spread(&req_supported_n));
-    let sentences_covered = eval::spread(&sentences_n);
-    let unsupported = eval::spread(&unsupported_n);
-    let invented = eval::spread(&invented_n);
-    say(Line::EvalSummary {
-        key: task.name.clone(),
-        project: p.name.clone(),
-        runs,
-        scoreable,
-        sentences: sentences_total,
-        covered: eval::spread(&covered_n),
-        sentences_covered,
-        claims: eval::spread(&claims_n),
-        seconds: eval::spread(&secs_n),
-        lines: key.lines.len(),
-        made,
-        stated: meaning_every_run.then(|| eval::spread(&stated_n)),
-        figures_cited: (!cited_n.is_empty()).then(|| eval::spread(&cited_n)),
-        figures_folder: (!folder_n.is_empty()).then(|| eval::spread(&folder_n)),
-        traps_hit: eval::spread(&traps_n),
-        traps: traps_total,
-        requirements: key.requirements.len(),
-        answered,
-        fully: every_run(&fully_n).then(|| eval::spread(&fully_n)),
-        requirements_cited: every_run(&req_cited_n).then(|| eval::spread(&req_cited_n)),
-        requirements_supported,
-        requirements_committed: every_run(&req_committed_n).then(|| eval::spread(&req_committed_n)),
-        unsupported,
-        not_stated: eval::spread(&not_stated_n),
-        invented,
-        calls: eval::spread(&calls_n),
-        tokens: eval::spread(&tokens_n),
-        cached_calls: eval::spread(&cached_calls_n),
-        cached_tokens: eval::spread(&cached_tokens_n),
-        models: models.clone(),
-        support_unchecked,
-    });
-    Ok(Some(eval::TaskScore {
-        key: task.name.clone(),
-        project: p.name.clone(),
-        runs,
-        sentences: sentences_total,
-        sentences_covered: sentences_covered.mean,
-        lines: key.lines.len(),
-        made: made.filter(|_| !key.lines.is_empty()).map(|m| m.mean),
-        requirements: key.requirements.len(),
-        requirements_supported: requirements_supported.map(|a| a.mean),
-        support_unchecked,
-        unsupported: unsupported.mean,
-        invented: invented.mean,
-        spent: spent_all,
-        seconds: seconds_all,
-        models,
-    }))
+    let mut scores = Vec::new();
+    for ((label, _), t) in arms.iter().zip(&tallies) {
+        let made = (!t.meaning_missed).then(|| eval::spread(&t.made_n));
+        let answered = every_run(&t.answered_n).then(|| eval::spread(&t.answered_n));
+        let requirements_supported =
+            every_run(&t.req_supported_n).then(|| eval::spread(&t.req_supported_n));
+        let sentences_covered = eval::spread(&t.sentences_n);
+        let unsupported = eval::spread(&t.unsupported_n);
+        let invented = eval::spread(&t.invented_n);
+        say(Line::EvalSummary {
+            key: task.name.clone(),
+            project: p.name.clone(),
+            arm: label.map(str::to_string),
+            runs,
+            scoreable,
+            sentences: sentences_total,
+            covered: eval::spread(&t.covered_n),
+            sentences_covered,
+            claims: eval::spread(&t.claims_n),
+            seconds: eval::spread(&t.secs_n),
+            lines: key.lines.len(),
+            made,
+            stated: (!t.meaning_missed).then(|| eval::spread(&t.stated_n)),
+            figures_cited: (!t.cited_n.is_empty()).then(|| eval::spread(&t.cited_n)),
+            figures_folder: (!t.folder_n.is_empty()).then(|| eval::spread(&t.folder_n)),
+            traps_hit: eval::spread(&t.traps_n),
+            traps: traps_total,
+            requirements: key.requirements.len(),
+            answered,
+            fully: every_run(&t.fully_n).then(|| eval::spread(&t.fully_n)),
+            requirements_cited: every_run(&t.req_cited_n).then(|| eval::spread(&t.req_cited_n)),
+            requirements_supported,
+            requirements_committed: every_run(&t.req_committed_n)
+                .then(|| eval::spread(&t.req_committed_n)),
+            unsupported,
+            not_stated: eval::spread(&t.not_stated_n),
+            invented,
+            calls: eval::spread(&t.calls_n),
+            tokens: eval::spread(&t.tokens_n),
+            cached_calls: eval::spread(&t.cached_calls_n),
+            cached_tokens: eval::spread(&t.cached_tokens_n),
+            models: models.clone(),
+            support_unchecked: t.support_unchecked,
+        });
+        scores.push(eval::TaskScore {
+            key: task.name.clone(),
+            project: p.name.clone(),
+            runs,
+            sentences: sentences_total,
+            sentences_covered: sentences_covered.mean,
+            lines: key.lines.len(),
+            made: made.filter(|_| !key.lines.is_empty()).map(|m| m.mean),
+            requirements: key.requirements.len(),
+            requirements_supported: requirements_supported.map(|a| a.mean),
+            support_unchecked: t.support_unchecked,
+            unsupported: unsupported.mean,
+            invented: invented.mean,
+            spent: t.spent_all,
+            seconds: t.seconds_all,
+            models: models.clone(),
+        });
+    }
+    let floor_at = eval::floor_path(
+        app.data_dir().root(),
+        &eval::floor_set(key_path),
+        &task.name,
+    );
+    match mode {
+        EvalMode::Runs => {}
+        EvalMode::Noise => {
+            let t = &tallies[0];
+            let floor = match (t.measures.first(), t.measures.get(1)) {
+                (Some(a), Some(b)) => eval::floor_of(a, b),
+                _ => eval::Measures::new(),
+            };
+            let kept = match (t.unsampled.first(), floor_at) {
+                (Some(why), _) => Err(format!(
+                    "{why}, so the two runs are not two samples of the harness"
+                )),
+                (None, Err(why)) => Err(why),
+                (None, Ok(path)) => {
+                    let stored = eval::Floor {
+                        key_hash: task.hash.clone(),
+                        key: key_path.display().to_string(),
+                        date: today(),
+                        arm,
+                        models: models.clone(),
+                        runs: t.measures.clone(),
+                        floor: floor.clone(),
+                    };
+                    path.parent()
+                        .map_or(Ok(()), std::fs::create_dir_all)
+                        .and_then(|()| {
+                            std::fs::write(
+                                &path,
+                                serde_json::to_string_pretty(&stored).unwrap_or_default(),
+                            )
+                        })
+                        .map_err(|e| HarnessError::NotWritten {
+                            path: path.clone(),
+                            why: e.to_string(),
+                        })?;
+                    Ok(path.display().to_string())
+                }
+            };
+            say(Line::EvalNoise {
+                key: task.name.clone(),
+                runs: t.measures.clone(),
+                floor,
+                kept,
+            });
+        }
+        EvalMode::Pairs { b } => {
+            let floor = floor_at.and_then(|path| match std::fs::read_to_string(&path) {
+                Ok(text) => eval::stored_floor(Some(&text), &task.hash),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    eval::stored_floor(None, &task.hash)
+                }
+                Err(e) => Err(format!("the task's noise floor could not be read ({e})")),
+            });
+            let compared = eval::compare(
+                &tallies[0].measures,
+                &tallies[1].measures,
+                floor.as_ref().ok().map(|f| &f.floor),
+            );
+            let floor_models = floor
+                .as_ref()
+                .ok()
+                .filter(|f| f.models != models)
+                .map(|f| f.models.clone());
+            say(Line::EvalPairs {
+                key: task.name.clone(),
+                a: arm,
+                b,
+                compared,
+                floor: floor.map(|f| f.date),
+                floor_models,
+            });
+        }
+    }
+    Ok(scores)
+}
+
+/// One arm's runs of a task, measure by measure (S092, S093).
+#[derive(Default)]
+struct Tally {
+    covered_n: Vec<f64>,
+    sentences_n: Vec<f64>,
+    claims_n: Vec<f64>,
+    secs_n: Vec<f64>,
+    made_n: Vec<f64>,
+    stated_n: Vec<f64>,
+    /// A run whose meaning check did not run, so that no spread of lines made is given.
+    meaning_missed: bool,
+    traps_n: Vec<f64>,
+    cited_n: Vec<f64>,
+    folder_n: Vec<f64>,
+    answered_n: Vec<f64>,
+    fully_n: Vec<f64>,
+    req_cited_n: Vec<f64>,
+    req_supported_n: Vec<f64>,
+    req_committed_n: Vec<f64>,
+    unsupported_n: Vec<f64>,
+    not_stated_n: Vec<f64>,
+    invented_n: Vec<f64>,
+    calls_n: Vec<f64>,
+    tokens_n: Vec<f64>,
+    cached_calls_n: Vec<f64>,
+    cached_tokens_n: Vec<f64>,
+    spent_all: cc_core::Meter,
+    seconds_all: u64,
+    support_unchecked: u32,
+    /// Each run's measures by name (S093).
+    measures: Vec<eval::Measures>,
+    /// Why a run is no sample of the harness: it gave no answer, or its support check did not run.
+    unsampled: Vec<String>,
 }
 
 /// The meaning check over one answer (S135): for each key line, the highest probability System One

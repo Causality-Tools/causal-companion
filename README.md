@@ -174,6 +174,10 @@ Results from `qwen3.8:27b` on a network GPU machine:
   from the saved replies apart), its time, and the models and hosts it went to. A key row that nothing in the
   folder holds is refused when the key is loaded. `--set <folder>` runs every `*.key.md` in a folder, each naming
   its project in a `## Project` section. The results are kept as JSON in the data folder's `eval-log/`.
+- **Read a comparison against the noise floor:** `--noise` asks each task twice on the same harness and keeps
+  each measure's difference as the task's floor, until its key changes. `--pairs N --arm-b follow-up=off` asks
+  arm A (as the other options set it) and arm B in turn, N times each, and marks each difference of the means
+  within or beyond the floor, or says that no floor is stored.
 
 ## Scratch data folders, for development
 
