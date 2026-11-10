@@ -38,6 +38,15 @@ const unreachable: TailnetView_Serialize = {
   state: "unreachable",
   words: "The tailnet cannot be reached just now (no route to the control server). The app tries again when it is next needed.",
 };
+const signingInAgain: TailnetView_Serialize = {
+  available: true,
+  joined: true,
+  state: "signing-in",
+  words:
+    "The tailnet asks for this computer to be signed in again: open the link, or scan the code, on a device already signed in to Tailscale. The app never asks for your password. Its keys are kept until you leave.",
+  link: "https://login.tailnet.example/a/1a2b3c4d",
+  code: ["#.#", ".#.", "##."],
+};
 const LEFT = "Left the tailnet: the app's own connection is stopped and its keys are deleted. This computer stays in your tailnet's list of machines until you remove it there.";
 
 beforeEach(() => {
@@ -132,6 +141,34 @@ describe("the app's own tailnet connection in the Model hosts tab (S130)", () =>
     render(<Tailnet looking />);
     expect(await screen.findByText("Leave")).toBeTruthy();
     expect(screen.queryByText("Join my tailnet")).toBeNull();
+  });
+
+  it("asks before leaving a joined connection that waits to be signed in again, and offers no Cancel", async () => {
+    vi.mocked(commands.tailnetStatus).mockResolvedValue(ok(signingInAgain));
+    vi.mocked(commands.leaveTailnet).mockResolvedValue(ok({ ...off, said: LEFT }));
+    render(<Tailnet looking />);
+    // The link and its code to sign in again by, in the core's words.
+    expect(await screen.findByText(signingInAgain.words)).toBeTruthy();
+    expect(screen.getByText("https://login.tailnet.example/a/1a2b3c4d")).toBeTruthy();
+    expect(screen.getByRole("img", { name: "The sign-in link as a QR code" })).toBeTruthy();
+    // Its keys are kept, so nothing here deletes them without the ask.
+    expect(screen.queryByText("Cancel")).toBeNull();
+    expect(screen.queryByText("Join my tailnet")).toBeNull();
+    fireEvent.click(screen.getByText("Leave"));
+    expect(commands.leaveTailnet).not.toHaveBeenCalled();
+    const ask = screen.getByRole("group", { name: "Leave the tailnet?" });
+    expect(ask.textContent).toContain("its keys are deleted");
+    // Saying no leaves it as it was.
+    fireEvent.click(screen.getByText("Cancel"));
+    expect(commands.leaveTailnet).not.toHaveBeenCalled();
+    expect(screen.queryByRole("group", { name: "Leave the tailnet?" })).toBeNull();
+    fireEvent.click(screen.getByText("Leave"));
+    vi.mocked(commands.tailnetStatus).mockResolvedValue(ok(off));
+    await act(async () => {
+      fireEvent.click(screen.getByText("Yes, leave"));
+    });
+    expect(commands.leaveTailnet).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText(LEFT)).toBeTruthy();
   });
 
   it("shows the core's refusal in its words", async () => {

@@ -86,6 +86,297 @@ fn connection_entries(sink: &MemorySink) -> Vec<(Decision, String)> {
         .collect()
 }
 
+/// DER: a tag, the length of what it holds, and that.
+fn der(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
+    let held = parts.concat();
+    let mut out = vec![tag];
+    match held.len() {
+        n if n < 0x80 => out.push(n as u8),
+        n if n <= 0xff => out.extend([0x81, n as u8]),
+        n => out.extend([0x82, (n >> 8) as u8, n as u8]),
+    }
+    out.extend(held);
+    out
+}
+
+/// A key and a certificate for `name`, signed by itself, made here so that none is kept in the
+/// repository: an X.509 certificate with the name as its one alternative name.
+fn certificate_for(
+    name: &str,
+) -> (
+    rustls::pki_types::CertificateDer<'static>,
+    rustls::pki_types::PrivateKeyDer<'static>,
+) {
+    use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
+    const ECDSA_WITH_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+    const EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+    const P256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+    const COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
+    const ALTERNATIVE_NAME: &[u8] = &[0x55, 0x1d, 0x11];
+    let rng = ring::rand::SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+    let pair =
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+    let algorithm = der(0x30, &[&der(0x06, &[ECDSA_WITH_SHA256])]);
+    let who = der(
+        0x30,
+        &[&der(
+            0x31,
+            &[&der(
+                0x30,
+                &[&der(0x06, &[COMMON_NAME]), &der(0x0c, &[name.as_bytes()])],
+            )],
+        )],
+    );
+    let valid = der(
+        0x30,
+        &[
+            &der(0x17, &[b"250101000000Z"]),
+            &der(0x18, &[b"20991231235959Z"]),
+        ],
+    );
+    let key = der(
+        0x30,
+        &[
+            &der(0x30, &[&der(0x06, &[EC_PUBLIC_KEY]), &der(0x06, &[P256])]),
+            &der(0x03, &[&[0], pair.public_key().as_ref()]),
+        ],
+    );
+    let names = der(0x30, &[&der(0x82, &[name.as_bytes()])]);
+    let extensions = der(
+        0xa3,
+        &[&der(
+            0x30,
+            &[&der(
+                0x30,
+                &[&der(0x06, &[ALTERNATIVE_NAME]), &der(0x04, &[&names])],
+            )],
+        )],
+    );
+    let body = der(
+        0x30,
+        &[
+            // Version 3, serial number 1.
+            &der(0xa0, &[&der(0x02, &[&[2]])]),
+            &der(0x02, &[&[1]]),
+            &algorithm,
+            &who,
+            &valid,
+            &who,
+            &key,
+            &extensions,
+        ],
+    );
+    let signature = pair.sign(&rng, &body).unwrap();
+    let certificate = der(
+        0x30,
+        &[&body, &algorithm, &der(0x03, &[&[0], signature.as_ref()])],
+    );
+    (
+        certificate.into(),
+        rustls::pki_types::PrivateKeyDer::Pkcs8(pkcs8.as_ref().to_vec().into()),
+    )
+}
+
+/// A TLS host in front of a stub server, holding a certificate for `name`: what reaches the stub
+/// came inside TLS, and anything else is dropped. Gives where it listens and its certificate.
+async fn tls_in_front_of(
+    stub: &StubServer,
+    name: &str,
+) -> (HostPort, rustls::pki_types::CertificateDer<'static>) {
+    let (certificate, key) = certificate_for(name);
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let server = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![certificate.clone()], key)
+        .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let behind = format!("127.0.0.1:{}", stub.host_port().port);
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let (acceptor, behind) = (acceptor.clone(), behind.clone());
+            tokio::spawn(async move {
+                let Ok(mut secured) = acceptor.accept(socket).await else {
+                    return;
+                };
+                let Ok(mut plain) = tokio::net::TcpStream::connect(behind).await else {
+                    return;
+                };
+                let _ = tokio::io::copy_bidirectional(&mut secured, &mut plain).await;
+            });
+        }
+    });
+    (HostPort::new("127.0.0.1", at.port()), certificate)
+}
+
+fn trusting(certificate: rustls::pki_types::CertificateDer<'static>) -> rustls::RootCertStore {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(certificate).unwrap();
+    roots
+}
+
+/// A host that speaks no TLS: it takes what arrives on its first connection, answers as a plain
+/// HTTP server would, and gives what arrived.
+async fn plain_host() -> (HostPort, tokio::sync::oneshot::Receiver<Vec<u8>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let (tell, told) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let mut arrived = Vec::new();
+        let mut buf = [0u8; 4096];
+        if let Ok(n) = socket.read(&mut buf).await {
+            arrived.extend_from_slice(&buf[..n]);
+        }
+        let _ = socket
+            .write_all(
+                b"HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\n\r\n",
+            )
+            .await;
+        // Whatever else is sent before the caller gives up.
+        while let Ok(Ok(n)) =
+            tokio::time::timeout(Duration::from_millis(300), socket.read(&mut buf)).await
+        {
+            if n == 0 {
+                break;
+            }
+            arrived.extend_from_slice(&buf[..n]);
+        }
+        let _ = tell.send(arrived);
+    });
+    (HostPort::new("127.0.0.1", at.port()), told)
+}
+
+/// A call to the peer at its `https` address, carrying a host's key, a query and a body.
+fn https_call() -> OutboundRequest {
+    OutboundRequest {
+        method: Method::Post,
+        url: format!("https://{PEER}/api/version?q=secret-query"),
+        headers: vec![("authorization".into(), "Bearer invented-host-key".into())],
+        body: b"the confidential paragraph".to_vec(),
+        purpose: Purpose::ModelCall,
+        project: Some("p-1".into()),
+    }
+}
+
+#[tokio::test]
+async fn an_https_host_is_reached_over_tls_through_the_connection() {
+    let (f, stub) = joined(roomy()).await;
+    let (front, certificate) = tls_in_front_of(&stub, PEER).await;
+    f.lib.peer(PEER, 443, &front);
+    f.gw.allow_model_host(HostPort::new(PEER, 443));
+    f.gw.trust_only_through_tailnet(trusting(certificate));
+
+    let resp = f.gw.send(https_call()).await.unwrap();
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.text(), r#"{"version":"0.40.13"}"#);
+    // The host got the call whole, and only inside TLS: its front takes nothing else.
+    let got = stub.requests();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].method, "POST");
+    assert_eq!(got[0].target, "/api/version?q=secret-query");
+    assert_eq!(got[0].body, b"the confidential paragraph");
+    let header = |name: &str| {
+        got[0]
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    };
+    assert_eq!(header("host"), Some("spark-1.invalid:443"));
+    assert_eq!(header("authorization"), Some("Bearer invented-host-key"));
+    let entries = f.sink.entries();
+    let e = entries.last().unwrap();
+    assert_eq!(
+        (e.decision, e.reason.as_str()),
+        (Decision::Allowed, THROUGH)
+    );
+    assert_eq!(e.host, "spark-1.invalid:443");
+
+    // A streamed chat comes through the same way.
+    stub.script_chat(ChatScript::answer("Hello through TLS"));
+    let chat = OutboundRequest::post_json(
+        format!("https://{PEER}/api/chat"),
+        Purpose::ModelCall,
+        &serde_json::json!({"model": "stub:1b", "messages": []}),
+    );
+    let body = f.gw.stream(chat).await.unwrap().collect().await.unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("Hello"));
+    assert_eq!(stub.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn an_https_host_whose_certificate_does_not_check_is_sent_nothing_of_the_call() {
+    let (f, stub) = joined(roomy()).await;
+    f.gw.allow_model_host(HostPort::new(PEER, 443));
+    let unreachable = |err: EgressError| match err {
+        EgressError::Unreachable { host, detail } => {
+            assert_eq!(host, "spark-1.invalid:443");
+            assert!(detail.starts_with("TLS could not be agreed: "), "{detail}");
+            detail
+        }
+        other => panic!("{other:?}"),
+    };
+
+    // A certificate nobody this gateway trusts signed.
+    let (front, _its_own) = tls_in_front_of(&stub, PEER).await;
+    f.lib.peer(PEER, 443, &front);
+    let (another, _) = certificate_for(PEER);
+    f.gw.trust_only_through_tailnet(trusting(another));
+    unreachable(f.gw.send(https_call()).await.unwrap_err());
+    assert!(stub.requests().is_empty());
+
+    // A certificate for another computer's name, though one the gateway trusts.
+    let other = StandInTailnet::new();
+    let g = fixture_over(&other, &MemoryKeys::new(), Mode::Standard, roomy());
+    g.tailnet.join(Some(AUTH_KEY.into())).await.unwrap();
+    g.gw.allow_model_host(HostPort::new(PEER, 443));
+    let (front, for_another_name) = tls_in_front_of(&stub, "spark-2.invalid").await;
+    other.peer(PEER, 443, &front);
+    g.gw.trust_only_through_tailnet(trusting(for_another_name));
+    let detail = unreachable(g.gw.send(https_call()).await.unwrap_err());
+    assert!(detail.contains("certificate"), "{detail}");
+    assert!(stub.requests().is_empty());
+    // The call was allowed and logged as going through the connection; it then failed.
+    assert_eq!(g.sink.entries().last().unwrap().reason, THROUGH);
+}
+
+#[tokio::test]
+async fn an_https_host_that_speaks_no_tls_is_never_sent_the_call_in_the_clear() {
+    // The gateway's own TLS settings here: this computer's verifier, as the app runs.
+    let (f, _stub) = joined(roomy()).await;
+    let (plain, arrived) = plain_host().await;
+    f.lib.peer(PEER, 443, &plain);
+    f.gw.allow_model_host(HostPort::new(PEER, 443));
+
+    let err = f.gw.send(https_call()).await.unwrap_err();
+    assert!(
+        matches!(&err, EgressError::Unreachable { detail, .. } if detail.starts_with("TLS could not be agreed: ")),
+        "{err:?}"
+    );
+    // What the host was sent: the opening of a TLS handshake, and nothing of the call.
+    let arrived = arrived.await.unwrap();
+    assert_eq!(arrived.first(), Some(&0x16), "a TLS handshake record");
+    let sent = String::from_utf8_lossy(&arrived).to_ascii_lowercase();
+    for leaked in [
+        "authorization",
+        "invented-host-key",
+        "confidential",
+        "secret-query",
+        "/api/version",
+        "post ",
+    ] {
+        assert!(!sent.contains(leaked), "{leaked} was sent in the clear");
+    }
+}
+
 #[tokio::test]
 async fn join_shows_a_link_and_its_code_and_signing_in_on_another_device_joins() {
     let f = fixture(roomy());
@@ -698,4 +989,177 @@ async fn the_connections_own_purpose_is_never_a_call_through_the_gateway() {
         .unwrap_err();
     assert!(matches!(err, EgressError::InvalidAddress { .. }), "{err:?}");
     assert_eq!(f.sink.entries()[0].decision, Decision::Blocked);
+}
+
+/// A fixture over a connection joined before: the app opened again on its kept keys.
+async fn opened_again(limits: Limits) -> Fixture {
+    let (lib, keys) = (StandInTailnet::new(), MemoryKeys::new());
+    {
+        let before = fixture_over(&lib, &keys, Mode::Standard, roomy());
+        before.tailnet.join(Some(AUTH_KEY.into())).await.unwrap();
+    }
+    fixture_over(&lib, &keys, Mode::Standard, limits)
+}
+
+#[tokio::test]
+async fn a_joined_connection_whose_control_server_does_not_answer_is_unreachable_and_keeps_its_keys()
+ {
+    let f = opened_again(Limits {
+        ask: Duration::from_millis(200),
+        ..roomy()
+    })
+    .await;
+    let kept = f.keys.kept().unwrap();
+    // The stand-in still counts the node of the app that closed, which ended with its thread.
+    let closed = f.lib.running();
+    // The node starts on its kept keys, and Tailscale's server never says whether it is signed in.
+    f.lib.silence_new(true);
+    let view = f.tailnet.refresh().await;
+    assert_eq!(
+        view.state,
+        TailnetState::Unreachable {
+            why: "Tailscale's server took longer than 0.2 s".into()
+        }
+    );
+    assert_eq!(
+        view.words,
+        "The tailnet cannot be reached just now (Tailscale's server took longer than 0.2 s). The \
+         app tries again when it is next needed."
+    );
+    assert!(view.joined, "not a sign-in: the app has joined");
+    assert_eq!(f.keys.kept(), Some(kept.clone()));
+    // The node that did not answer is stopped, not left waiting.
+    assert_eq!((f.lib.stops(), f.lib.running()), (1, closed));
+
+    // Joining again is no sign-in to wait for or give up: it says the tailnet cannot be reached.
+    let err = f.tailnet.join(None).await.unwrap_err();
+    assert_eq!(
+        err,
+        TailnetError::Unreachable {
+            detail: "Tailscale's server took longer than 0.2 s".into()
+        }
+    );
+    let view = f.tailnet.status();
+    assert!(matches!(view.state, TailnetState::Unreachable { .. }) && view.joined);
+    assert_eq!(f.keys.kept(), Some(kept.clone()));
+    // A call meanwhile is the name not found it would be with no connection.
+    let err = f.gw.send(version_call()).await.unwrap_err();
+    assert!(matches!(err, EgressError::NotFound { .. }), "{err:?}");
+    assert_eq!(f.lib.running(), closed);
+
+    // The server answering again, the same node goes on, nobody signing in.
+    f.lib.silence_new(false);
+    assert!(matches!(
+        f.tailnet.refresh().await.state,
+        TailnetState::On { .. }
+    ));
+    assert_eq!(f.lib.starts().last().unwrap(), &(kept.clone(), None));
+    assert_eq!(f.keys.kept(), Some(kept));
+    let reasons: Vec<String> = connection_entries(&f.sink)
+        .into_iter()
+        .map(|e| e.1)
+        .collect();
+    assert!(!reasons.iter().any(|r| r == SIGNED_IN), "{reasons:?}");
+    assert_eq!(reasons.last().map(String::as_str), Some(STARTED));
+}
+
+#[tokio::test]
+async fn a_silent_control_server_is_not_asked_again_at_once_by_every_call() {
+    let f = opened_again(Limits {
+        ask: Duration::from_millis(200),
+        retry_after: Duration::from_secs(3600),
+        ..Limits::default()
+    })
+    .await;
+    f.lib.silence_new(true);
+    for _ in 0..3 {
+        let _ = f.gw.send(version_call()).await.unwrap_err();
+    }
+    assert_eq!(f.lib.starts().len(), 2, "the join, then one start");
+}
+
+#[tokio::test]
+async fn a_joined_connection_asked_to_sign_in_again_says_so_and_keeps_its_keys() {
+    let f = opened_again(roomy()).await;
+    let kept = f.keys.kept().unwrap();
+    // Its keys have expired, or the computer was removed from the tailnet's list.
+    f.lib.expire();
+    let view = f.tailnet.refresh().await;
+    let TailnetState::SigningIn { link, code } = &view.state else {
+        panic!("{view:?}");
+    };
+    assert_eq!(link.as_deref(), Some(StandInTailnet::LINK));
+    assert!(code.is_some());
+    assert!(view.joined, "joined still: its keys are kept");
+    assert_eq!(
+        view.words,
+        "The tailnet asks for this computer to be signed in again: open the link, or scan the \
+         code, on a device already signed in to Tailscale. The app never asks for your password. \
+         Its keys are kept until you leave."
+    );
+    assert_eq!(f.tailnet.join(None).await.unwrap(), view);
+    assert_eq!(f.keys.kept(), Some(kept.clone()));
+
+    // Giving the sign-in up stops the node and deletes nothing: only Leave deletes the keys.
+    let stopped = f.tailnet.stop().await;
+    assert_eq!(stopped.state, TailnetState::Off);
+    assert!(stopped.joined);
+    assert_eq!(f.keys.kept(), Some(kept.clone()));
+    assert!(matches!(
+        f.tailnet.refresh().await.state,
+        TailnetState::SigningIn { .. }
+    ));
+
+    // Signed in again on another device, it is the same node on the same keys.
+    f.lib.approve();
+    assert!(matches!(
+        f.tailnet.refresh().await.state,
+        TailnetState::On { .. }
+    ));
+    assert_eq!(f.keys.kept(), Some(kept.clone()));
+    assert!(f.lib.starts().iter().all(|(keys, _)| keys == &kept));
+    assert_eq!(
+        connection_entries(&f.sink).last(),
+        Some(&(Decision::Allowed, SIGNED_IN.to_string()))
+    );
+}
+
+#[tokio::test]
+async fn a_start_that_answers_after_the_apps_limit_is_stopped_not_left_running() {
+    let f = fixture(Limits {
+        start: Duration::from_millis(200),
+        ..roomy()
+    });
+    f.lib.slow_starts(Some(Duration::from_millis(700)));
+    let err = f.tailnet.join(Some(AUTH_KEY.into())).await.unwrap_err();
+    assert_eq!(
+        err,
+        TailnetError::Unreachable {
+            detail: "starting the connection took longer than 0.2 s".into()
+        }
+    );
+    assert!(!f.tailnet.joined() && f.keys.kept().is_none());
+    // The start goes on, and the node it gives late is stopped at once: nothing is left running
+    // that the app has no way to stop.
+    for _ in 0..500 {
+        if f.lib.stops() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!((f.lib.stops(), f.lib.running()), (1, 0));
+    assert_eq!(
+        connection_entries(&f.sink),
+        vec![
+            (Decision::Allowed, STARTED.to_string()),
+            (Decision::Allowed, STOPPED.to_string()),
+        ]
+    );
+    assert!(!f.tailnet.joined() && f.keys.kept().is_none());
+
+    // The next start, in time, is the one node that runs.
+    f.lib.slow_starts(None);
+    let view = f.tailnet.join(Some(AUTH_KEY.into())).await.unwrap();
+    assert!(matches!(view.state, TailnetState::On { .. }), "{view:?}");
+    assert_eq!(f.lib.running(), 1);
 }

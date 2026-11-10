@@ -675,12 +675,15 @@ dependencies = [
  "hyper-util",
  "qrcode",
  "reqwest",
+ "ring",
  "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "sha2",
  "tailscale",
  "tokio",
+ "tokio-rustls",
  "url",
 ]
 

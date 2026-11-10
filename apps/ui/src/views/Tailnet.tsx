@@ -26,8 +26,9 @@ function LinkCode({ rows }: { rows: string[] }) {
 
 /** The app's own connection to a tailnet (S130), in the Model hosts tab: its state in the core's words, Join
  * with the link and QR code to sign in on another device, an auth key pasted instead, and Leave, which asks
- * first. Nothing shows in a build that cannot join. The key goes to the core and is never shown again. View
- * state only. */
+ * first whenever the app has joined, since it deletes the connection's keys: also while a joined connection
+ * waits to be signed in again. Cancel gives up only a first sign-in, which has kept nothing. Nothing shows in
+ * a build that cannot join. The key goes to the core and is never shown again. View state only. */
 export function Tailnet({ looking }: { looking: boolean }) {
   const [view, setView] = useState<TailnetView | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
@@ -87,6 +88,8 @@ export function Tailnet({ looking }: { looking: boolean }) {
   if (!view?.available) return null;
   const on = view.state === "on";
   const started = on || signingIn || view.joined;
+  // A first sign-in has kept nothing, so giving it up asks nothing; anything joined has keys to delete.
+  const firstSignIn = signingIn && !view.joined;
   return (
     <div className="tailnet" role="group" aria-label="Tailscale in the app">
       <h3>Tailscale in the app</h3>
@@ -110,8 +113,8 @@ export function Tailnet({ looking }: { looking: boolean }) {
           </button>
         ) : null}
         {started && !leaving ? (
-          <button type="button" disabled={busy} onClick={() => (signingIn ? leave() : setLeaving(true))}>
-            {signingIn ? "Cancel" : "Leave"}
+          <button type="button" disabled={busy} onClick={() => (firstSignIn ? leave() : setLeaving(true))}>
+            {firstSignIn ? "Cancel" : "Leave"}
           </button>
         ) : null}
       </div>

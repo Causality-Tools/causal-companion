@@ -4603,13 +4603,18 @@ use cc_egress::testing::StandInTailnet;
 /// been printed.
 struct SignsInOnSeeingTheLink {
     lib: StandInTailnet,
+    /// Whether the person signs in at all: one who does not leaves the command to give up.
+    signs_in: bool,
     seen: Vec<u8>,
 }
+
+/// How long a test's `harness tailnet join` waits for a sign-in nobody makes.
+const SIGN_IN_GIVEN_UP_MS: u64 = 300;
 
 impl std::io::Write for SignsInOnSeeingTheLink {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         self.seen.extend_from_slice(buf);
-        if String::from_utf8_lossy(&self.seen).contains(StandInTailnet::LINK) {
+        if self.signs_in && String::from_utf8_lossy(&self.seen).contains(StandInTailnet::LINK) {
             self.lib.approve();
         }
         Ok(buf.len())
@@ -4620,13 +4625,25 @@ impl std::io::Write for SignsInOnSeeingTheLink {
     }
 }
 
-/// [`harness_given`] over the stand-in tailnet library.
+/// [`harness_given`] over the stand-in tailnet library, the person signing in once they see the link.
 fn harness_on_a_tailnet(
     args: &[&str],
     kc: &dyn Keychain,
     data: &TempDir,
     lib: &StandInTailnet,
     secret: &str,
+) -> Ran {
+    harness_on_a_tailnet_with(args, kc, data, lib, secret, true)
+}
+
+/// [`harness_on_a_tailnet`], with whether the person signs in when the link is shown.
+fn harness_on_a_tailnet_with(
+    args: &[&str],
+    kc: &dyn Keychain,
+    data: &TempDir,
+    lib: &StandInTailnet,
+    secret: &str,
+    signs_in: bool,
 ) -> Ran {
     let secret = secret.to_string();
     let read = move || Ok(secret.clone());
@@ -4638,10 +4655,12 @@ fn harness_on_a_tailnet(
         tailnet: Some(TailnetEnv {
             library: std::sync::Arc::new(lib.clone()),
             look_every: std::time::Duration::from_millis(10),
+            give_up_after: std::time::Duration::from_millis(SIGN_IN_GIVEN_UP_MS),
         }),
     };
     let mut out = SignsInOnSeeingTheLink {
         lib: lib.clone(),
+        signs_in,
         seen: Vec::new(),
     };
     let mut err = Vec::new();
@@ -4743,6 +4762,66 @@ fn tailnet_join_takes_an_auth_key_from_standard_input_and_never_prints_or_keeps_
     let r = harness_on_a_tailnet(&["tailnet", "status"], &kc, &t, &lib, "");
     assert_eq!(r.out, "On, as causal-companion at 100.64.0.1.\n");
     assert_eq!(lib.starts()[1].1, None);
+}
+
+#[test]
+fn tailnet_join_given_up_deletes_no_keys_of_a_connection_joined_before() {
+    let (t, kc, _) = fixture("tailnet-again");
+    let lib = StandInTailnet::new();
+    let join = |signs_in: bool| {
+        harness_on_a_tailnet_with(&["tailnet", "join"], &kc, &t, &lib, "", signs_in)
+    };
+
+    // A first sign-in nobody makes: the app has not joined and nothing was kept.
+    let r = join(false);
+    assert_ne!(r.code, EXIT_OK);
+    assert!(r.out.contains(StandInTailnet::LINK), "{}", r.out);
+    assert_eq!(
+        r.err,
+        "Nobody signed the app in to the tailnet within five minutes, so it has not joined and nothing \
+         was kept.\nRun `harness tailnet join` again and open the link on a device already signed in to \
+         Tailscale.\n"
+    );
+    let r = harness_on_a_tailnet(&["tailnet", "status"], &kc, &t, &lib, "");
+    assert!(r.out.starts_with("Not joined."), "{}", r.out);
+
+    // Joined, and then the tailnet asks for this computer to be signed in again.
+    let r = join(true);
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let kept = lib.starts().last().expect("a start").0.clone();
+    lib.expire();
+    let r = join(false);
+    assert_ne!(r.code, EXIT_OK);
+    assert!(
+        r.out.starts_with(
+            "The tailnet asks for this computer to be signed in again: open the link, or scan the code, \
+             on a device already signed in to Tailscale. The app never asks for your password. Its keys \
+             are kept until you leave.\n\n  https://login.tailnet.example/a/1a2b3c4d\n\n"
+        ),
+        "{}",
+        r.out
+    );
+    assert_eq!(
+        r.err,
+        "Nobody signed the app in to the tailnet again within five minutes. It is still joined: its keys \
+         are kept.\nRun `harness tailnet join` again and open the link on a device already signed in to \
+         Tailscale, or `harness tailnet leave` to delete its keys.\n"
+    );
+    // Giving up deleted nothing: the next run starts on the same keys, and signing in goes on as
+    // the same node.
+    let r = harness_on_a_tailnet(&["tailnet", "status", "--json"], &kc, &t, &lib, "");
+    let lines = json_lines(&r.out);
+    assert_eq!(lines[0]["joined"], true);
+    assert_eq!(lines[0]["state"], "signing-in");
+    assert_eq!(lib.starts().last().expect("a start"), &(kept.clone(), None));
+    let r = join(true);
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(
+        r.out.ends_with("On, as causal-companion at 100.64.0.1.\n"),
+        "{}",
+        r.out
+    );
+    assert!(lib.starts().iter().skip(1).all(|(keys, _)| keys == &kept));
 }
 
 #[test]

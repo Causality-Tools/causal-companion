@@ -715,6 +715,10 @@ struct StandIn {
     peers: Vec<StandInPeer>,
     start_fails: Option<String>,
     start_hangs: bool,
+    /// How long each start takes before it answers.
+    start_takes: Option<std::time::Duration>,
+    /// Nodes started from now on never answer their asks.
+    new_nodes_silent: bool,
     connect_hangs: bool,
     nodes: Vec<Arc<StandInNode>>,
 }
@@ -813,6 +817,33 @@ impl StandInTailnet {
         self.with(|s| s.start_hangs = hanging);
     }
 
+    /// Makes every later start take this long to answer (or answer at once again).
+    pub fn slow_starts(&self, takes: Option<std::time::Duration>) {
+        self.with(|s| s.start_takes = takes);
+    }
+
+    /// Makes the asks of every node started from now on never answer, as the library's do while
+    /// its control server cannot be reached (or answer again).
+    pub fn silence_new(&self, silent: bool) {
+        self.with(|s| s.new_nodes_silent = silent);
+    }
+
+    /// The tailnet no longer knows its nodes, as when their keys expire or the computer is removed
+    /// there: each is given the sign-in link again until the person signs it in.
+    pub fn expire(&self) {
+        self.with(|s| s.signed_in.clear());
+    }
+
+    /// How many nodes run now: started and not stopped.
+    pub fn running(&self) -> usize {
+        self.with(|s| {
+            s.nodes
+                .iter()
+                .filter(|n| !n.stopped.load(Ordering::SeqCst))
+                .count()
+        })
+    }
+
     /// Makes every later stream wait without end to open.
     pub fn hang_connects(&self, hanging: bool) {
         self.with(|s| s.connect_hangs = hanging);
@@ -859,12 +890,20 @@ impl Library for StandInTailnet {
     ) -> Fut<'static, Result<Arc<dyn Node>, String>> {
         let tailnet = self.clone();
         Box::pin(async move {
-            let (hangs, fails) = tailnet.with(|s| {
+            let (hangs, takes, fails, silent) = tailnet.with(|s| {
                 s.starts.push((keys.clone(), auth_key.clone()));
-                (s.start_hangs, s.start_fails.clone())
+                (
+                    s.start_hangs,
+                    s.start_takes,
+                    s.start_fails.clone(),
+                    s.new_nodes_silent,
+                )
             });
             if hangs {
                 std::future::pending::<()>().await;
+            }
+            if let Some(takes) = takes {
+                tokio::time::sleep(takes).await;
             }
             if let Some(why) = fails {
                 return Err(why);
@@ -874,7 +913,7 @@ impl Library for StandInTailnet {
                 keys: keys.clone(),
                 lost: AtomicBool::new(false),
                 stopped: AtomicBool::new(false),
-                silent: AtomicBool::new(false),
+                silent: AtomicBool::new(silent),
             });
             tailnet.with(|s| {
                 // An auth key signs the node in at once.

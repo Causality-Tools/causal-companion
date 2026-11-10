@@ -35,8 +35,15 @@ tokio = { workspace = true, features = ["rt", "net", "io-util", "sync", "time"] 
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 http-body-util = "0.1"
+# An `https` host reached that way has TLS over the stream, its certificate checked by this computer's
+# own verifier: the versions reqwest already brings, on ring.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls-platform-verifier = "0.7"
 tailscale = { version = "0.6", default-features = false, optional = true }
 qrcode = { version = "0.14", default-features = false, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "sync", "time"] }
+# A test's TLS host makes its own key and certificate, so none is kept in the repository: the version
+# rustls already brings.
+ring = "0.17"

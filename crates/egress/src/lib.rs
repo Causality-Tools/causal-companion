@@ -14,7 +14,8 @@
 //!
 //! A model host whose name this computer's own lookup does not find is reached through the app's own
 //! tailnet connection ([`tailnet`], S130), when the app has joined one: the same five steps, the log
-//! entry saying which way the call went.
+//! entry saying which way the call went. An `https` host is reached there over TLS, its certificate
+//! checked as on the other way out; nothing of a call is written to such a host before that.
 //!
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Security/Sensitivity-and-Egress.md.
 
@@ -446,6 +447,28 @@ struct Inner {
     /// The app's own tailnet connection, when the composition root gave one; shared with every
     /// gateway over the same settings.
     tailnet: Arc<RwLock<Option<Tailnet>>>,
+    /// How an `https` host is reached through that connection ([`tls_through`]), made when first
+    /// needed; shared as the connection is.
+    tailnet_tls: Arc<RwLock<Option<Arc<rustls::ClientConfig>>>>,
+}
+
+/// TLS for an `https` host reached through the app's own tailnet connection: on ring, the host's
+/// certificate checked by this computer's own verifier, as reqwest checks it on the other way out,
+/// and HTTP/1.1 asked for, the one protocol that way speaks.
+fn tls_through() -> Result<Arc<rustls::ClientConfig>, EgressError> {
+    use rustls_platform_verifier::BuilderVerifierExt;
+    let setup = |e: rustls::Error| EgressError::Setup {
+        detail: e.to_string(),
+    };
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(setup)?
+        .with_platform_verifier()
+        .map_err(setup)?
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(Arc::new(tls))
 }
 
 /// The HTTP client every call goes out on, its lookups checked by the guard against `cfg`.
@@ -486,6 +509,7 @@ impl Gateway {
                 client,
                 body_limit: AtomicU64::new(DEFAULT_BODY_LIMIT),
                 tailnet: Arc::default(),
+                tailnet_tls: Arc::default(),
             }),
         })
     }
@@ -501,6 +525,7 @@ impl Gateway {
                 client: client_for(&self.inner.cfg)?,
                 body_limit: AtomicU64::new(self.inner.body_limit.load(Ordering::Relaxed)),
                 tailnet: self.inner.tailnet.clone(),
+                tailnet_tls: self.inner.tailnet_tls.clone(),
             }),
         })
     }
@@ -799,10 +824,72 @@ impl Gateway {
 }
 
 impl Gateway {
+    /// The TLS settings for an `https` host reached through the app's own tailnet connection.
+    fn tailnet_tls(&self) -> Result<Arc<rustls::ClientConfig>, EgressError> {
+        if let Some(tls) = self.inner.tailnet_tls.read().ok().and_then(|t| t.clone()) {
+            return Ok(tls);
+        }
+        let tls = tls_through()?;
+        if let Ok(mut slot) = self.inner.tailnet_tls.write() {
+            *slot = Some(tls.clone());
+        }
+        Ok(tls)
+    }
+
+    /// Tests only: `https` hosts reached through the app's own tailnet connection are checked
+    /// against `roots` alone, in place of this computer's own.
+    #[cfg(test)]
+    pub(crate) fn trust_only_through_tailnet(&self, roots: rustls::RootCertStore) {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("ring has the default protocol versions")
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+        if let Ok(mut slot) = self.inner.tailnet_tls.write() {
+            *slot = Some(Arc::new(tls));
+        }
+    }
+
+    /// TLS over a stream of the app's own tailnet connection, for an `https` host: the host is
+    /// named to it and its certificate checked before anything of the call is written. Agreed on
+    /// the connection's own thread, within the limit for opening a stream.
+    async fn secure(
+        &self,
+        tailnet: &Tailnet,
+        io: Box<dyn tailnet::Io>,
+        target: &HostPort,
+    ) -> Result<Box<dyn tailnet::Io>, EgressError> {
+        let host = target.to_string();
+        let name = rustls::pki_types::ServerName::try_from(target.host.clone()).map_err(|_| {
+            EgressError::InvalidAddress {
+                detail: "its host is not a name a certificate can be checked against".into(),
+            }
+        })?;
+        let connector = tokio_rustls::TlsConnector::from(self.tailnet_tls()?);
+        tailnet
+            .on_own_thread(tailnet.limits().connect, async move {
+                match connector.connect(name, io).await {
+                    Ok(secured) => Ok(Box::new(secured) as Box<dyn tailnet::Io>),
+                    Err(e) => Err(format!("TLS could not be agreed: {}", chain(&e))),
+                }
+            })
+            .await
+            .map_err(|(late, detail)| {
+                if late {
+                    EgressError::TimedOut { host }
+                } else {
+                    EgressError::Unreachable { host, detail }
+                }
+            })
+    }
+
     /// Makes a call through the app's own tailnet connection: HTTP over the connection's stream to
-    /// the peer, under the app's own time limits, which the library's streams lack. Opening the
-    /// stream has the connection's limit, each read its read limit, and a call that is not streamed
-    /// its purpose's limit for the whole of it, as on the other way out.
+    /// the peer, inside TLS when the host's address is `https`, under the app's own time limits,
+    /// which the library's streams lack. Opening the stream has the connection's limit, each read
+    /// its read limit, and a call that is not streamed its purpose's limit for the whole of it, as
+    /// on the other way out.
     async fn perform_through(
         &self,
         via: &tailnet::Via,
@@ -833,6 +920,12 @@ impl Gateway {
                 }
             }
         })?;
+        // Never plain HTTP to an `https` host: the library's own encryption is a preview's, and the
+        // call carries the host's key.
+        let io = match url.scheme() {
+            "https" => self.secure(&tailnet, io, target).await?,
+            _ => io,
+        };
         let (mut sender, connection) =
             hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(io))
                 .await

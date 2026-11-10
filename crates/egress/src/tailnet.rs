@@ -11,11 +11,15 @@
 //!   without end while the network is down.
 //! - **The node made again from its kept keys**, both when it has stopped and when it runs on with no
 //!   control connection: found by asking it for its own node, which then fails, before each call.
+//! - **A start that passes its limit is never dropped part way**, which could leave what the library
+//!   had begun running with nothing to stop it by: it goes on, and a node it gives late is stopped.
 //! - **Never in Offline**: it does not start, and a running one is stopped.
 //! - **The outbound log**: its start, the sign-in and its stop are entries; a start that cannot be
 //!   logged is refused.
 //! - **The keys**: kept (through [`KeyStore`], the encrypted person's file) only once the node is
-//!   signed in. An auth key is handed to the library once and kept nowhere.
+//!   signed in, and deleted only by [`Tailnet::leave`]: a joined node whose control server does not
+//!   answer is unreachable, and one that must be signed in again waits for that, its keys kept. An
+//!   auth key is handed to the library once and kept nowhere.
 //!
 //! The node lives on a thread and runtime of its own: the app's runtimes run only while a command
 //! waits, and the node's tasks must go on between them.
@@ -157,7 +161,8 @@ pub enum TailnetState {
     /// No node runs.
     Off,
     /// A node waits to be signed in: at this link, once the control server gave one, drawn as
-    /// `code` ([`Library::code`]).
+    /// `code` ([`Library::code`]). A joined node is here when the tailnet asks for it to be signed
+    /// in again; one whose control server does not answer is [`TailnetState::Unreachable`].
     SigningIn {
         link: Option<String>,
         code: Option<Vec<String>>,
@@ -316,6 +321,25 @@ pub struct Tailnet {
     inner: Arc<Inner>,
 }
 
+/// Writes one of the connection's own entries to the outbound log, naming the control server.
+fn entry(
+    log: &OutboundLog,
+    control: String,
+    decision: Decision,
+    reason: &str,
+) -> Result<(), EgressError> {
+    log.record(Draft {
+        project: None,
+        purpose: Purpose::Tailnet,
+        method: Method::Post,
+        host: control,
+        body: &[],
+        decision,
+        reason: reason.into(),
+    })
+    .map(|_| ())
+}
+
 fn seconds(d: Duration) -> String {
     if d.subsec_millis() == 0 {
         format!("{} s", d.as_secs())
@@ -333,22 +357,12 @@ impl Inner {
     }
 
     fn record(&self, decision: Decision, reason: &str) -> Result<(), EgressError> {
-        let host = self
+        let control = self
             .library
             .as_ref()
             .map(|l| l.control())
             .unwrap_or_default();
-        self.log
-            .record(Draft {
-                project: None,
-                purpose: Purpose::Tailnet,
-                method: Method::Post,
-                host,
-                body: &[],
-                decision,
-                reason: reason.into(),
-            })
-            .map(|_| ())
+        entry(&self.log, control, decision, reason)
     }
 
     fn runner(&self) -> Result<&Runner, String> {
@@ -376,6 +390,42 @@ impl Inner {
         }
     }
 
+    /// Starts a node on the connection's own thread, within the start limit. A start that passes the
+    /// limit is not dropped part way: the library may by then have begun a node that nothing could
+    /// stop. It goes on there instead, and a node it gives late is stopped at once, its stop logged.
+    async fn start_within(
+        &self,
+        library: Arc<dyn Library>,
+        keys: Vec<u8>,
+        auth_key: Option<String>,
+    ) -> Result<Arc<dyn Node>, String> {
+        let (limit, stop_within) = (self.limits.start, self.limits.stop);
+        let (log, control) = (self.log.clone(), library.control());
+        let task = self.runner()?.handle.spawn(async move {
+            let mut starting = library.start(keys, auth_key);
+            match tokio::time::timeout(limit, &mut starting).await {
+                Ok(started) => Some(started),
+                Err(_) => {
+                    tokio::spawn(async move {
+                        if let Ok(node) = starting.await {
+                            let _ = entry(&log, control, Decision::Allowed, STOPPED);
+                            let _ = tokio::time::timeout(stop_within, node.stop()).await;
+                        }
+                    });
+                    None
+                }
+            }
+        });
+        match task.await {
+            Ok(Some(started)) => started,
+            Ok(None) => Err(format!(
+                "starting the connection took longer than {}",
+                seconds(limit)
+            )),
+            Err(_) => Err("starting the connection stopped part way".into()),
+        }
+    }
+
     fn view_of(&self, st: &State) -> TailnetView {
         let joined = self.joined.load(Ordering::SeqCst);
         let (state, words) = match (&self.library, &st.live) {
@@ -398,9 +448,15 @@ impl Inner {
                         link: Some(link.clone()),
                         code: lib.code(link),
                     },
-                    "Signing in: open the link, or scan the code, on a device already signed in to \
-                     Tailscale. The app never asks for your password."
-                        .to_string(),
+                    if joined {
+                        "The tailnet asks for this computer to be signed in again: open the link, or \
+                         scan the code, on a device already signed in to Tailscale. The app never \
+                         asks for your password. Its keys are kept until you leave."
+                    } else {
+                        "Signing in: open the link, or scan the code, on a device already signed in to \
+                         Tailscale. The app never asks for your password."
+                    }
+                    .to_string(),
                 ),
                 None => (
                     TailnetState::SigningIn {
@@ -501,12 +557,7 @@ impl Inner {
         self.record(Decision::Allowed, STARTED)
             .map_err(TailnetError::Log)?;
         let asked = asked || auth_key.is_some();
-        let on = keys.clone();
-        let started = self
-            .within(self.limits.start, "starting the connection", async move {
-                library.start(on, auth_key).await
-            })
-            .await;
+        let started = self.start_within(library, keys.clone(), auth_key).await;
         match started {
             Ok(node) => {
                 st.trouble = None;
@@ -547,7 +598,17 @@ impl Inner {
                 }
                 Ok(())
             }
-            // No answer yet: the next look asks again, and the state says what is waited for.
+            // No answer, from a node of the tailnet already (its keys are kept): the tailnet cannot
+            // be reached, as when its start fails. It is stopped, its keys kept, and made again when
+            // next needed; nobody is signing in, so nothing here may be given up as a sign-in.
+            Err(detail) if self.joined.load(Ordering::SeqCst) => {
+                self.stop_node(st).await;
+                st.trouble = Some(detail.clone());
+                st.failed_at = Some(Instant::now());
+                Err(TailnetError::Unreachable { detail })
+            }
+            // No answer yet to a new sign-in: the next look asks again, and the state says what is
+            // waited for.
             Err(why) => {
                 st.trouble = Some(why);
                 Ok(())
@@ -737,7 +798,8 @@ impl Tailnet {
 
     /// Joins a tailnet: with no `auth_key`, the state then carries the link to sign in at; with
     /// one, the node is signed in by it. The key goes to the library once and is kept nowhere.
-    /// Already joined, the connection is started from its kept keys.
+    /// Already joined, the connection is started from its kept keys: unreachable when its control
+    /// server does not answer, and signing in, still joined, when the tailnet asks for it again.
     pub async fn join(&self, auth_key: Option<String>) -> Result<TailnetView, TailnetError> {
         let Some(library) = self.inner.library.clone() else {
             return Err(TailnetError::NotBuilt);
@@ -790,7 +852,8 @@ impl Tailnet {
         forgotten.map(|()| view)
     }
 
-    /// Stops the connection, its keys kept: it starts again when next needed.
+    /// Stops the connection, its keys kept: it starts again when next needed. A sign-in not yet
+    /// made is given up by it, with nothing kept to delete.
     pub async fn stop(&self) -> TailnetView {
         let mut st = self.inner.state.lock().await;
         self.inner.stop_node(&mut st).await;
@@ -841,15 +904,29 @@ impl Tailnet {
 
     /// Opens a stream to a peer, within the connect limit; an error is whether it timed out, and why.
     pub(crate) async fn open(&self, via: &Via) -> Result<Box<dyn Io>, (bool, String)> {
-        let (node, to, limit) = (via.node.clone(), via.to, self.inner.limits.connect);
+        let (node, to) = (via.node.clone(), via.to);
+        self.on_own_thread(
+            self.inner.limits.connect,
+            async move { node.connect(to).await },
+        )
+        .await
+    }
+
+    /// Does a step of opening a stream on the connection's own thread, where its streams are driven,
+    /// within `limit`; an error is whether it timed out, and why.
+    pub(crate) async fn on_own_thread<T: Send + 'static>(
+        &self,
+        limit: Duration,
+        step: impl Future<Output = Result<T, String>> + Send + 'static,
+    ) -> Result<T, (bool, String)> {
         let task = self
             .inner
             .runner()
             .map_err(|e| (false, e))?
             .handle
-            .spawn(async move { tokio::time::timeout(limit, node.connect(to)).await });
+            .spawn(async move { tokio::time::timeout(limit, step).await });
         match task.await {
-            Ok(Ok(Ok(io))) => Ok(io),
+            Ok(Ok(Ok(done))) => Ok(done),
             Ok(Ok(Err(why))) => Err((false, why)),
             Ok(Err(_)) => Err((true, format!("no connection within {}", seconds(limit)))),
             Err(_) => Err((false, "the connection stopped part way".into())),

@@ -767,10 +767,12 @@ pub struct Env<'a> {
     pub tailnet: Option<TailnetEnv>,
 }
 
-/// A tailnet library given to the command, and how often a join looks whether the person has signed in.
+/// A tailnet library given to the command, how often a join looks whether the person has signed in,
+/// and how long it waits for that.
 pub struct TailnetEnv {
     pub library: std::sync::Arc<dyn cc_app::TailnetLibrary>,
     pub look_every: std::time::Duration,
+    pub give_up_after: std::time::Duration,
 }
 
 /// How often `harness tailnet join` looks whether the person has signed in, and how long it waits.
@@ -799,6 +801,8 @@ pub enum HarnessError {
     SecretNotRead(String),
     #[error("nobody signed the app in to the tailnet in time")]
     NotSignedIn,
+    #[error("nobody signed the app in to the tailnet again in time")]
+    NotSignedInAgain,
     #[error("nothing named to draft from")]
     NothingToDraft,
     #[error("the answer key {path} could not be read: {why}")]
@@ -995,6 +999,11 @@ impl Catalogued for HarnessError {
                 "harness/tailnet-not-signed-in",
                 "Nobody signed the app in to the tailnet within five minutes, so it has not joined and nothing was kept.",
                 "Run `harness tailnet join` again and open the link on a device already signed in to Tailscale.",
+            ),
+            HarnessError::NotSignedInAgain => Entry::new(
+                "harness/tailnet-not-signed-in-again",
+                "Nobody signed the app in to the tailnet again within five minutes. It is still joined: its keys are kept.",
+                "Run `harness tailnet join` again and open the link on a device already signed in to Tailscale, or `harness tailnet leave` to delete its keys.",
             ),
             HarnessError::SecretNotRead(why) => Entry::new(
                 "harness/secret-not-read",
@@ -3883,13 +3892,21 @@ fn perform(
             } else {
                 None
             };
-            let look_every = env.tailnet.as_ref().map_or(SIGN_IN_LOOK, |t| t.look_every);
+            let (look_every, give_up_after) = env
+                .tailnet
+                .as_ref()
+                .map_or((SIGN_IN_LOOK, SIGN_IN_WAIT), |t| {
+                    (t.look_every, t.give_up_after)
+                });
             let tailnet = app.tailnet();
             // The link is shown, then the command waits here for the person to sign in on another
             // device: a node not yet signed in keeps nothing, so it cannot be gone back to later.
+            // A sign-in nobody made is given up by stopping the node, which deletes nothing: a
+            // connection joined before, asked to sign in again, keeps its keys. Only
+            // `harness tailnet leave` deletes them.
             let joined: Result<cc_app::TailnetReport, AppError> = block_on(async {
                 let mut report = cc_app::TailnetReport::from(tailnet.join(key).await?);
-                let until = std::time::Instant::now() + SIGN_IN_WAIT;
+                let until = std::time::Instant::now() + give_up_after;
                 let mut shown = None;
                 while report.state == "signing-in" && std::time::Instant::now() < until {
                     if report.link.is_some() && report.link != shown {
@@ -3902,13 +3919,17 @@ fn perform(
                     report = tailnet.refresh().await.into();
                 }
                 if report.state == "signing-in" {
-                    tailnet.leave().await?;
+                    tailnet.stop().await;
                 }
                 Ok(report)
             })?;
             let report = joined?;
             if report.state == "signing-in" {
-                return Err(HarnessError::NotSignedIn);
+                return Err(if report.joined {
+                    HarnessError::NotSignedInAgain
+                } else {
+                    HarnessError::NotSignedIn
+                });
             }
             say(Line::Tailnet { report });
         }
