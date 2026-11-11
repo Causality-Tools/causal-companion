@@ -198,14 +198,17 @@ export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
           </button>
         </nav>
       ) : null}
-      <StepList
-        frames={turn.frames}
-        onApprove={events.onApprove}
-        onDeny={events.onDeny}
-        onUndo={events.undoChange}
-        openAt={events.openAt}
-        onOpenCodexPage={events.onOpenCodexPage}
-      />
+      {/* A turn read back from the chat has an answer and no steps: its list would only say "Starting". */}
+      {turn.frames.length > 0 || !turn.answer || events.openAt ? (
+        <StepList
+          frames={turn.frames}
+          onApprove={events.onApprove}
+          onDeny={events.onDeny}
+          onUndo={events.undoChange}
+          openAt={events.openAt}
+          onOpenCodexPage={events.onOpenCodexPage}
+        />
+      ) : null}
       {turn.answer ? (
         <>
           <Answer

@@ -22,6 +22,17 @@ describe("the chat thread", () => {
     expect(screen.getByText("Choose a folder to start a project.")).toBeTruthy();
   });
 
+  it("lists no steps for a turn read back from the chat, which has its answer and none: nothing says Starting", () => {
+    render(<Turn turn={{ question, frames: [], answer: verifiedAnswer }} {...events()} />);
+    expect(screen.getByText(question)).toBeTruthy();
+    expect(screen.queryByText("Starting")).toBeNull();
+  });
+
+  it("says Starting for a turn just asked, before its first step", () => {
+    render(<Turn turn={{ question, frames: [], answer: null }} {...events()} />);
+    expect(screen.getByText("Starting")).toBeTruthy();
+  });
+
   it("draws a turn streaming mid-way: its steps, the tool it used, and quiet work in place of raw output", () => {
     render(<Turn turn={{ question, frames: midwayFrames, answer: null }} {...events()} />);
     expect(screen.getByText(question)).toBeTruthy();

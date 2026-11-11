@@ -363,6 +363,11 @@ button { font: inherit; color: inherit; }
 .companion-pane { border-left: 1px solid var(--line); }
 .companion-chat { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 12px 16px; overflow-y: auto; }
 .companion-chat[hidden] { display: none; }
+/* The composer ends the Companion pane: the question takes the pane's width, its buttons the row beneath, and
+   nothing of the thread shows under it. */
+.companion-chat { padding-bottom: 0; }
+.companion-chat .ask { margin: 0 -16px; padding: 10px 16px 12px; background: var(--panel); border-top: 1px solid var(--line); justify-content: flex-end; }
+.companion-chat .ask textarea { flex: 1 1 100%; min-width: 0; box-sizing: border-box; }
 .over { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; flex: 1; min-height: 0; overflow-y: auto; }
 .back { align-self: flex-start; }
 .centre { flex: 1; min-width: 0; overflow: auto; display: flex; flex-direction: column; }
@@ -382,7 +387,14 @@ button { font: inherit; color: inherit; }
 .small { font-size: 12px; }
 .muted { color: var(--muted); }
 .status-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 4px 16px; border-top: 1px solid var(--line); background: var(--panel); font-size: 12px; min-height: 28px; }
-.status-jobs { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.status-jobs { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1; }
+/* A job in the status bar is one line: its words, a short bar and Stop (S164); what it ends with may take two. */
+.status-jobs .job { flex-direction: row; align-items: center; gap: 10px; padding: 0; font-size: 12px; min-width: 0; }
+.status-jobs .job p { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status-jobs .job p[role="status"] { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.status-jobs .job progress { flex: none; width: 120px; }
+.status-jobs .job button { flex: none; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 2px 10px; cursor: pointer; }
+.status-jobs .job-notes { flex: none; max-width: 40%; max-height: 3.2em; overflow-y: auto; }
 .status-level { color: var(--muted); }
 .editor-strip { display: flex; justify-content: flex-end; align-items: center; gap: 12px; padding: 6px 16px; font-size: 13px; }
 .save-state { color: var(--muted); }
@@ -391,7 +403,7 @@ button { font: inherit; color: inherit; }
 /* The claims in the margin, beside their text (S166) */
 .working-editor .word-body { display: flex; }
 .working-editor .word-page { flex: 1; min-width: 0; }
-.working-editor .word-claims { position: relative; width: 220px; flex: none; overflow: hidden; border-left: 1px solid var(--line); background: var(--panel); font-size: 12px; }
+.working-editor .word-claims { position: relative; width: 220px; flex: none; overflow-x: hidden; overflow-y: auto; border-left: 1px solid var(--line); background: var(--panel); font-size: 12px; }
 .working-editor .word-claims .empty { padding: 12px; }
 .margin-claim { position: absolute; left: 8px; right: 8px; display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-left: 3px solid var(--accent); border-radius: 4px; background: var(--bg, var(--panel)); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08); }
 .margin-claim.claim-edited, .margin-rest .claim-edited { border-left-color: #b54708; }

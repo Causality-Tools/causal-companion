@@ -107,7 +107,11 @@ export function HowMade({ answer, frames, onOpenCitation, onAskAgainInFull }: Ho
       )}
 
       <h3>Steps</h3>
-      <StepList frames={frames} />
+      {frames.length > 0 ? (
+        <StepList frames={frames} />
+      ) : (
+        <p className="empty">A turn's steps are listed as it runs, and not kept once the chat is reopened.</p>
+      )}
     </details>
   );
 }
