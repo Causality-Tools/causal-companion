@@ -32,6 +32,8 @@ async fn an_answer_streams_its_steps_and_comes_back_with_numbered_sources_and_a_
         project.clone(),
         "What led to the delay, and who decided it?".into(),
         None,
+        None,
+        None,
         Cancel::new(),
         move |f| sink.lock().expect("frames").push(f),
     )
@@ -136,6 +138,8 @@ async fn a_cancelled_ask_stops_and_says_so() {
         project.clone(),
         "Who decided?".into(),
         None,
+        None,
+        None,
         cancel,
         |_| {},
     )
@@ -160,6 +164,8 @@ async fn with_no_chat_model_an_ask_says_what_is_missing() {
         p.id.clone(),
         "Who decided?".into(),
         None,
+        None,
+        None,
         Cancel::new(),
         |_| {},
     )
@@ -182,7 +188,17 @@ async fn a_document_opens_while_a_slow_ask_is_running_and_the_ask_still_stops() 
     let asking = {
         let (core, project, cancel) = (core.clone(), project.clone(), cancel.clone());
         tokio::spawn(async move {
-            ask(&core, project, "Who decided?".into(), None, cancel, |_| {}).await
+            ask(
+                &core,
+                project,
+                "Who decided?".into(),
+                None,
+                None,
+                None,
+                cancel,
+                |_| {},
+            )
+            .await
         })
     };
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
@@ -266,6 +282,8 @@ async fn system_one_s_shadow_route_shows_in_how_the_answer_was_made() {
         project,
         "Who decided?".into(),
         None,
+        None,
+        None,
         Cancel::new(),
         |_| {},
     )
@@ -325,6 +343,8 @@ async fn an_untrusted_host_is_refused_for_a_private_project_in_words_that_say_wh
         project.clone(),
         "Who decided?".into(),
         None,
+        None,
+        None,
         Cancel::new(),
         |_| {},
     )
@@ -344,6 +364,8 @@ async fn an_untrusted_host_is_refused_for_a_private_project_in_words_that_say_wh
         &core,
         project,
         "Who decided?".into(),
+        None,
+        None,
         None,
         Cancel::new(),
         |_| {},
@@ -377,6 +399,8 @@ async fn a_review_follows_the_answer_asks_nothing_while_off_and_a_new_question_s
         &core,
         project.clone(),
         "What led to the delay, and who decided it?".into(),
+        None,
+        None,
         None,
         Cancel::new(),
         |_| {},
@@ -423,6 +447,8 @@ async fn a_review_follows_the_answer_asks_nothing_while_off_and_a_new_question_s
             &core,
             project.clone(),
             "And who set the opening date?".into(),
+            None,
+            None,
             None,
             Cancel::new(),
             |_| {},
@@ -492,6 +518,8 @@ async fn an_improve_pass_streams_its_stages_and_hands_back_the_chosen_output_bes
         &core,
         project.clone(),
         "What led to the delay, and who decided it?".into(),
+        None,
+        None,
         None,
         Cancel::new(),
         |_| {},
@@ -684,6 +712,8 @@ async fn a_stopped_pass_ends_saying_so_and_the_first_result_stands() {
         project.clone(),
         "What led to the delay, and who decided it?".into(),
         None,
+        None,
+        None,
         Cancel::new(),
         |_| {},
     )
@@ -875,6 +905,8 @@ async fn what_a_turn_taught_the_profile_reaches_the_thread_with_its_undo() {
         project.clone(),
         "Keep answers short. Always name the page. Who decided the opening date?".into(),
         None,
+        None,
+        None,
         Cancel::new(),
         |_| {},
     )
@@ -973,6 +1005,8 @@ async fn a_search_across_chats_finds_a_turn_and_opens_the_chat_at_it() {
         project.clone(),
         "What led to the delay, and who decided it?".into(),
         None,
+        None,
+        None,
         Cancel::new(),
         |_| {},
     )
@@ -1016,4 +1050,34 @@ async fn a_search_across_chats_finds_a_turn_and_opens_the_chat_at_it() {
         json,
         serde_json::json!({"project": "p", "name": "Quay", "private": true, "title": "Who decided?", "titleOnly": true})
     );
+}
+
+/// S194: the open file as a run is shown it: the whole text when short, else the section at the cursor;
+/// the selection, or that nothing is selected.
+#[test]
+fn the_open_file_is_shown_whole_when_short_and_by_its_section_when_long() {
+    let short = cc_ipc::OpenFileView {
+        file: "Opening delay report.docx".into(),
+        outline: vec!["Summary".into(), "Causes".into()],
+        selection: "The storm soaked the circuit.".into(),
+        section: Some("Causes".into()),
+        text: "Summary\nIt was late.\nCauses\nThe storm soaked the circuit.".into(),
+        section_text: "Causes\nThe storm soaked the circuit.".into(),
+    };
+    let words = super::open_words(&short);
+    assert_eq!(
+        words,
+        "File: Opening delay report.docx\nOutline: Summary; Causes\nThe cursor is in the section: Causes\nSelected, what \"this\" means: The storm soaked the circuit.\nIts whole text:\nSummary\nIt was late.\nCauses\nThe storm soaked the circuit.\n"
+    );
+    let long = cc_ipc::OpenFileView {
+        selection: String::new(),
+        text: "x".repeat(super::OPEN_WHOLE_CHARS + 1),
+        ..short
+    };
+    let words = super::open_words(&long);
+    assert!(words.contains("Nothing is selected.\n"));
+    assert!(words.ends_with(
+        "It is too long to show whole; the section the cursor is in:\nCauses\nThe storm soaked the circuit.\n"
+    ));
+    assert!(!words.contains("xxxx"));
 }

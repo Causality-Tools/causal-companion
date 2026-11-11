@@ -10,7 +10,8 @@ use cc_core::{Frame, Outcome, ToolClass};
 use cc_host::Cancel;
 use cc_ipc::{
     AnswerView, AnswererView, ApprovalClassView, AskResult, CheckView, CitationView, ClaimView,
-    Ending, Failure, MadeView, ReadingView, TurnFrame, VerificationView,
+    Ending, Failure, KindView, MadeView, ReadingView, TurnFrame, VerificationView,
+    WrittenSectionView, WrittenView,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -267,6 +268,80 @@ fn count(n: usize) -> u32 {
 
 /// An answer as the thread shows it: claims with numbered sources (`doc` for `document_text`, `title` the
 /// document's path), caveats, the verdict, and how it was made.
+/// The kinds a person can choose for a task, in order (S184), each with its key and words.
+pub fn kind_views() -> Vec<KindView> {
+    cc_core::TaskKind::ALL.iter().map(|k| kind_of(*k)).collect()
+}
+
+fn kind_of(kind: cc_core::TaskKind) -> KindView {
+    KindView {
+        key: cc_core::kind_key(kind).to_string(),
+        words: kind.words().to_string(),
+        checked: kind.checked(),
+    }
+}
+
+/// A kind by its key, as the turn shows it; an older run's `general`, or no key, reads as an answer.
+pub fn kind_view(key: Option<&str>) -> KindView {
+    kind_of(
+        key.and_then(cc_core::kind_from_key)
+            .unwrap_or(cc_core::TaskKind::Answer),
+    )
+}
+
+/// The most characters of the open file a run is shown whole (S194): past it, its outline and the
+/// section at the cursor (`assumption`).
+pub const OPEN_WHOLE_CHARS: usize = 12_000;
+
+/// The open file as a run is shown it (S194): its name and outline, the selection or that there is none,
+/// the section the cursor is in, and the whole text when short, otherwise that section's text.
+pub fn open_words(o: &cc_ipc::OpenFileView) -> String {
+    let mut w = format!("File: {}\n", o.file);
+    if !o.outline.is_empty() {
+        w.push_str(&format!("Outline: {}\n", o.outline.join("; ")));
+    }
+    if let Some(section) = o.section.as_deref().filter(|s| !s.trim().is_empty()) {
+        w.push_str(&format!("The cursor is in the section: {section}\n"));
+    }
+    if o.selection.trim().is_empty() {
+        w.push_str("Nothing is selected.\n");
+    } else {
+        w.push_str(&format!(
+            "Selected, what \"this\" means: {}\n",
+            o.selection.trim()
+        ));
+    }
+    if o.text.chars().count() <= OPEN_WHOLE_CHARS {
+        if !o.text.trim().is_empty() {
+            w.push_str(&format!("Its whole text:\n{}\n", o.text.trim()));
+        }
+    } else if !o.section_text.trim().is_empty() {
+        w.push_str(&format!(
+            "It is too long to show whole; the section the cursor is in:\n{}\n",
+            o.section_text.trim()
+        ));
+    }
+    w
+}
+
+/// What an unchecked kind delivered, as the window shows it (S182).
+fn written_view(w: cc_app::Written) -> WrittenView {
+    WrittenView {
+        title: w.title,
+        sections: w
+            .sections
+            .into_iter()
+            .map(|s| WrittenSectionView {
+                heading: s.heading,
+                paragraphs: s.paragraphs,
+            })
+            .collect(),
+        done: w.done,
+        files: w.files,
+        label: cc_core::NOT_SOURCE_CHECKED.to_string(),
+    }
+}
+
 pub fn answer_view(
     r: AnswerReport,
     reading: ReadingView,
@@ -283,7 +358,11 @@ pub fn answer_view(
             r.supported, r.unsupported
         )
     };
+    let kind = Some(kind_view(r.kind.as_deref()));
+    let written = r.written.clone().map(written_view);
     AnswerView {
+        kind,
+        written,
         run: r.run.clone(),
         claims: r
             .claims
@@ -382,11 +461,14 @@ fn remembered(r: cc_app::Remembered) -> cc_ipc::RememberedView {
 /// Asks `question` of `project` in its chat after the turn `after` (none for a new line) under `cancel`,
 /// sending each step to `send` as it happens. The result carries the ending in words, the turn it made,
 /// and, when delivered, the answer.
+#[allow(clippy::too_many_arguments)]
 pub async fn ask(
     core: &Core,
     project: String,
     question: String,
     after: Option<u32>,
+    kind: Option<String>,
+    open: Option<cc_ipc::OpenFileView>,
     cancel: Cancel,
     send: impl Fn(TurnFrame) + Send + Sync + 'static,
 ) -> Result<AskResult, Failure> {
@@ -400,8 +482,18 @@ pub async fn ask(
             let (routes, used) = (routes.clone(), used.clone());
             move |f: Frame| send(turn_frame(f, &routes, &used))
         };
+        // The kind the person chose, if any (S184); an unknown key is no choice.
+        let kind = kind.as_deref().and_then(cc_core::kind_from_key);
+        // The open file as the run is shown it (S194).
+        let open = open.as_ref().map(open_words);
+        let asking = cc_app::Asking {
+            kind,
+            open: open.as_deref(),
+        };
         let (asked, turn) = rt
-            .block_on(app.ask_in_chat(&entry, &question, &routes, after, frames, &cancel))
+            .block_on(
+                app.ask_in_chat_as(&entry, &question, &routes, after, asking, frames, &cancel),
+            )
             .map_err(fail)?;
         let answered_by = used.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let answer = asked.answer.map(|r| {

@@ -415,7 +415,9 @@ export const commands = {
 	 *  Asks a question of a project, streaming each step over `on_frame` as it happens; returns how it
 	 *  ended and, when delivered, the answer with numbered sources and how it was made.
 	 */
-	ask: (project: string, question: string, after: number | null, onFrame: Channel<TurnFrame_Deserialize>) => typedError<AskResult_Serialize, Failure>(__TAURI_INVOKE("ask", { project, question, after, onFrame })),
+	ask: (project: string, question: string, after: number | null, kind: string | null, open: OpenFileView_Deserialize | null, onFrame: Channel<TurnFrame_Deserialize>) => typedError<AskResult_Serialize, Failure>(__TAURI_INVOKE("ask", { project, question, after, kind, open, onFrame })),
+	/**  The kinds a person can choose for a task, in order, each with whether it is source-checked (S184). */
+	taskKinds: () => __TAURI_INVOKE<KindView[]>("task_kinds"),
 	/**  Stops the question running on a project; its run ends "Stopped" within a second. False if none runs. */
 	cancelAsk: (project: string) => __TAURI_INVOKE<boolean>("cancel_ask", { project }),
 	/**  What ticking "Improve the harness with this task" would cost, for the tip beside the box (S101). */
@@ -684,6 +686,10 @@ export type AnswerView_Deserialize = {
 	verification: VerificationView,
 	/**  What "How this answer was made" shows beyond the claims and the verdict. */
 	made?: MadeView | null,
+	/**  The kind the run worked as, shown on the turn (S181); none for an answer kept before kinds were. */
+	kind?: KindView | null,
+	/**  What an unchecked kind delivered (S182): never shown as checked, and it holds no claims. */
+	written?: WrittenView | null,
 };
 
 /**  An answer as the thread shows it. */
@@ -695,6 +701,10 @@ export type AnswerView_Serialize = {
 	verification: VerificationView,
 	/**  What "How this answer was made" shows beyond the claims and the verdict. */
 	made?: MadeView,
+	/**  The kind the run worked as, shown on the turn (S181); none for an answer kept before kinds were. */
+	kind?: KindView,
+	/**  What an unchecked kind delivered (S182): never shown as checked, and it holds no claims. */
+	written?: WrittenView,
 };
 
 /**  Who answered: a model and its host, by role. */
@@ -1980,6 +1990,13 @@ export type KeyProtectionView = {
 	words: string,
 };
 
+/**  A task's kind as the turn shows it (S181): its key, its words, and whether it is source-checked. */
+export type KindView = {
+	key: string,
+	words: string,
+	checked: boolean,
+};
+
 /**  The window's panes as the person left them: each open or not, and its width in pixels (S164). */
 export type LayoutView = {
 	projectOpen: boolean,
@@ -2213,6 +2230,41 @@ export type OfferedModuleView = {
 	name: string,
 	title: string,
 	about: string,
+};
+
+/**
+ *  The file open in front of the person as the window reads it when a task is sent (S194): its name,
+ *  its outline's headings, the selection, the heading of the section the cursor is in, the whole text,
+ *  and the section's text. The core decides how much of it a run is shown.
+ */
+export type OpenFileView = OpenFileView_Serialize | OpenFileView_Deserialize;
+
+/**
+ *  The file open in front of the person as the window reads it when a task is sent (S194): its name,
+ *  its outline's headings, the selection, the heading of the section the cursor is in, the whole text,
+ *  and the section's text. The core decides how much of it a run is shown.
+ */
+export type OpenFileView_Deserialize = {
+	file: string,
+	outline: string[],
+	selection: string,
+	section?: string | null,
+	text: string,
+	sectionText: string,
+};
+
+/**
+ *  The file open in front of the person as the window reads it when a task is sent (S194): its name,
+ *  its outline's headings, the selection, the heading of the section the cursor is in, the whole text,
+ *  and the section's text. The core decides how much of it a run is shown.
+ */
+export type OpenFileView_Serialize = {
+	file: string,
+	outline: string[],
+	selection: string,
+	section?: string,
+	text: string,
+	sectionText: string,
 };
 
 /**
@@ -3479,6 +3531,26 @@ export type WorkspaceFolderView_Serialize = {
 	notice: string | null,
 	/**  By their path inside the folder: left as the person made them, never read back. */
 	edited: string[],
+};
+
+/**  A heading and its paragraphs. */
+export type WrittenSectionView = {
+	heading: string,
+	paragraphs: string[],
+};
+
+/**
+ *  What an unchecked kind delivered (S182): a draft's, an edit's or a transformation's title and
+ *  sections, each gap marked `[missing: …]` where it goes; or a chat's reply, or what file work did, in
+ *  `done`, with the files it changed.
+ */
+export type WrittenView = {
+	title: string,
+	sections: WrittenSectionView[],
+	done: string,
+	files: string[],
+	/**  The words every unchecked result carries: "Not source-checked". */
+	label: string,
 };
 
 /* Tauri Specta runtime */

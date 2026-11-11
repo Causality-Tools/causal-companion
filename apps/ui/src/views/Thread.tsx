@@ -5,6 +5,7 @@ import type {
   Ending,
   Failure,
   ImprovedView,
+  KindView,
   RememberedView,
   TurnFrame,
   UndoneView,
@@ -44,6 +45,8 @@ export type TurnView = {
   remembered?: RememberedView[];
   /** Why something heard in its question was not remembered, in the core's words. */
   notRemembered?: string | null;
+  /** What became of the Companion's change to the open document (S195, S196), in words. */
+  applied?: string | null;
   /** When a scheduled task asked it (S114), the core's words: "Scheduled", or "Scheduled, ran late". */
   scheduled?: string | null;
   /** The turn a search hit opened the chat at (S115): highlighted, and scrolled to. */
@@ -63,6 +66,10 @@ export type TurnEvents = {
   undoChange?: (change: number) => Promise<UndoneView>;
   /** Sends the question edited, after the turn's parent: a branch (S028). None while a question runs. */
   onEdit?: (question: string) => void;
+  /** The kinds a task can be, for "Ask again as…" (S184). */
+  kinds?: KindView[];
+  /** Asks the turn's question again as another kind; none while a question runs (S184). */
+  onAskAs?: (kind: string) => void;
   /** Shows the line through another of the turn's branches. */
   onBranch?: (turn: number) => void;
   /** Stops the turn's improve pass: its own Stop, not the question's (S101). */
@@ -224,6 +231,32 @@ export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
             onOpenCitation={events.onOpenCitation}
             onAskAgainInFull={events.onAskAgainInFull}
           />
+          {turn.applied ? (
+            <p role="status" className="applied">
+              {turn.applied}
+            </p>
+          ) : null}
+          {events.onAskAs && events.kinds && events.kinds.length > 0 ? (
+            <label className="ask-as muted small">
+              Ask again as{" "}
+              <select
+                aria-label="Ask again as"
+                value=""
+                onChange={(e) => {
+                  if (e.target.value) events.onAskAs?.(e.target.value);
+                }}
+              >
+                <option value="">…</option>
+                {events.kinds
+                  .filter((k) => k.key !== turn.answer?.kind?.key)
+                  .map((k) => (
+                    <option key={k.key} value={k.key}>
+                      {k.words}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          ) : null}
         </>
       ) : null}
       {live ? (
@@ -272,6 +305,10 @@ export type ThreadProps = {
   undoChange?: (change: number) => Promise<UndoneView>;
   /** Sends a turn's question edited, as a branch; none while a question runs (S028). */
   onEdit?: (turn: number, question: string) => void;
+  /** The kinds a task can be, for "Ask again as…" (S184). */
+  kinds?: KindView[];
+  /** Asks a turn's question again as another kind (S184). */
+  onAskAs?: (turn: number, kind: string) => void;
   /** Shows the line through another branch of a turn. */
   onBranch?: (turn: number, to: number) => void;
   /** Stops a turn's improve pass (S101). */
@@ -296,6 +333,8 @@ export function Thread({
   create,
   undoChange,
   onEdit,
+  kinds,
+  onAskAs,
   onBranch,
   onStopImproving,
   onUndoRemembered,
@@ -317,6 +356,8 @@ export function Thread({
           create={create}
           undoChange={undoChange}
           onEdit={onEdit ? (q) => onEdit(i, q) : undefined}
+          kinds={kinds}
+          onAskAs={onAskAs ? (k) => onAskAs(i, k) : undefined}
           onBranch={onBranch ? (to) => onBranch(i, to) : undefined}
           onStopImproving={onStopImproving ? () => onStopImproving(i) : undefined}
           onUndoRemembered={onUndoRemembered}

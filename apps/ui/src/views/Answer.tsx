@@ -21,9 +21,85 @@ export type AnswerProps = {
   create?: (answer: AnswerView) => Promise<string | null>;
 };
 
+/** The kind the turn worked as, and whether it was source-checked (S181, S182). */
+export function KindTag({ answer }: { answer: AnswerView }) {
+  const kind = answer.kind;
+  if (!kind) return null;
+  return (
+    <p className="kind-tag" aria-label="Kind of task">
+      <span className="tag">{kind.words}</span>{" "}
+      {answer.written ? (
+        <span className="not-checked">{answer.written.label}</span>
+      ) : kind.checked ? (
+        <span className="muted small">Source-checked</span>
+      ) : null}
+    </p>
+  );
+}
+
+/**
+ * What an unchecked kind delivered (S182): a draft's, an edit's or a transformation's text, each gap the
+ * core marked `[missing: …]` shown as missing, or a chat's reply; the files it changed; caveats. It says
+ * "Not source-checked" and is never drawn with a verdict.
+ */
+function WrittenResult({ label, answer }: { label: string; answer: AnswerView }) {
+  const w = answer.written!;
+  const missing = /\[missing: ([^\]]*)\]/g;
+  const words = (text: string) =>
+    text.split(missing).map((part, i) =>
+      i % 2 === 1 ? (
+        <mark key={i} className="gap" title="Nothing the run read holds this">
+          {`missing: ${part}`}
+        </mark>
+      ) : (
+        part
+      ),
+    );
+  return (
+    <section className="answer written" aria-label={label}>
+      <KindTag answer={answer} />
+      {w.done ? <p className="done">{w.done}</p> : null}
+      {w.title && w.sections.length > 1 ? <h4 className="written-title">{w.title}</h4> : null}
+      {w.sections.map((s, i) => (
+        <div key={i} className="written-section">
+          {s.heading ? <h5>{s.heading}</h5> : null}
+          {s.paragraphs.map((p, j) => (
+            <p key={j}>{words(p)}</p>
+          ))}
+        </div>
+      ))}
+      {w.files.length > 0 ? (
+        <div className="files-changed">
+          <p className="caveats-head">Files changed</p>
+          <ul>
+            {w.files.map((f) => (
+              <li key={f}>{f}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {answer.caveats.length > 0 ? (
+        <div className="caveats">
+          <p className="caveats-head">Caveats</p>
+          <ul>
+            {answer.caveats.map((c, i) => (
+              <li key={i}>{c}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 /** The delivery: each claim with its numbered sources, unbacked claims and unverified references marked,
- * caveats and the verdict. */
+ * caveats and the verdict. An unchecked kind's is drawn as what it wrote, saying it was not checked. */
 export function Answer({ label = "Answer", answer, onOpenCitation, onAskAgainInFull, insert, create }: AnswerProps) {
+  if (answer.written) return <WrittenResult label={label} answer={answer} />;
+  return <CheckedAnswer label={label} answer={answer} onOpenCitation={onOpenCitation} onAskAgainInFull={onAskAgainInFull} insert={insert} create={create} />;
+}
+
+function CheckedAnswer({ label = "Answer", answer, onOpenCitation, onAskAgainInFull, insert, create }: AnswerProps) {
   const first = firstNumbers(answer.claims);
   const { unsupported, verified } = answer.verification;
   // Each reference the core could not verify, in its words: tagged beside its claim and listed whole (S083).
@@ -50,6 +126,7 @@ export function Answer({ label = "Answer", answer, onOpenCitation, onAskAgainInF
   };
   return (
     <section className="answer" aria-label={label}>
+      <KindTag answer={answer} />
       <p className="claims">
         {answer.claims.map((claim, i) => (
           <span key={i} className={claim.supported ? "claim" : "claim unbacked"}>

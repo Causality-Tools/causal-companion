@@ -6,8 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::*;
 
-const DRAFTED: &str =
-    r#"{"title":"The delay","sections":[{"heading":"Cause","claims":[]}],"caveats":[]}"#;
+const DRAFTED: &str = r#"{"title":"The delay","sections":[{"heading":"Cause","paragraphs":[]}],"missing":[],"caveats":[]}"#;
 const ANSWERED: &str = r#"{"claims":[],"caveats":[]}"#;
 
 fn input(route: RouteMode) -> RunInput {
@@ -112,7 +111,7 @@ fn a_confident_choice_routes_the_run_and_is_kept_with_its_probabilities() {
     ));
     let first = &log.turns[0].effects;
     assert!(
-        matches!(&first[1], Effect::Decide { question: Question::Choice { criteria, .. }, .. } if criteria.len() == 4)
+        matches!(&first[1], Effect::Decide { question: Question::Choice { criteria, .. }, .. } if criteria.len() == 8)
     );
     let r = route_record(&log);
     assert_eq!(
@@ -233,7 +232,16 @@ fn neither_routing_nor_the_planner_makes_a_change() {
     // The plan's kind is held to those a planner may choose.
     assert_eq!(
         plan_schema(&[], true)["properties"]["kind"]["enum"],
-        serde_json::json!(["answer", "research", "draft", "general"])
+        serde_json::json!([
+            "answer",
+            "research",
+            "fill",
+            "draft",
+            "edit",
+            "transform",
+            "organise",
+            "chat"
+        ])
     );
 }
 
@@ -379,4 +387,45 @@ fn routing_reads_back_only_a_line_that_holds_together_as_calibration_draws_one()
             .reason
             .starts_with("learning from your decisions: ")
     );
+}
+
+/// S184: a task typed into the composer with no kind chosen goes to the planner while System One is in
+/// shadow; System One's choice is recorded and acts on nothing. A kind given stands.
+#[test]
+fn in_shadow_an_open_kind_is_the_planners_to_choose_and_a_given_one_stands() {
+    let tools = vec![ToolOffer {
+        name: "resolve".into(),
+        description: "Finds a name.".into(),
+        schema: serde_json::json!({"type": "object", "properties": {"name": {"type": "string"}}}),
+        class: ToolClass::A,
+    }];
+    let plan =
+        r#"{"approach":"Talk it through.","look_for":[],"tools":[],"parts":[],"kind":"chat"}"#;
+    let replied = r#"{"step":"final_result","done":"List each risk with its owner.","files":[],"caveats":[]}"#;
+    let mut open = input(RouteMode::Shadow);
+    open.tools = tools.clone();
+    open.kind_open = true;
+    let log = drive(open, chose("draft", 0.9), &[plan, replied]);
+    assert!(matches!(
+        log.outcome,
+        Some(Outcome::Delivered {
+            delivery: Delivery::Result { .. },
+            ..
+        })
+    ));
+    let r = route_record(&log);
+    assert!(!r.routed, "System One's choice acts on nothing in shadow");
+    assert!(r.reason.ends_with("the planner chooses"), "{}", r.reason);
+
+    let mut given = input(RouteMode::Shadow);
+    given.tools = tools;
+    let plan = r#"{"approach":"Answer it.","look_for":["the delay"],"tools":["resolve"]}"#;
+    let log = drive(given, chose("draft", 0.9), &[plan, ANSWERED]);
+    assert!(matches!(
+        log.outcome,
+        Some(Outcome::Delivered {
+            delivery: Delivery::Answer { .. },
+            ..
+        })
+    ));
 }

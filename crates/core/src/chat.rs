@@ -109,6 +109,18 @@ impl Chat {
     pub fn record(&mut self, parent: Option<u32>, run: &Run, outcome: &Outcome) -> u32 {
         let id = self.turns.iter().map(|t| t.id).max().map_or(1, |m| m + 1);
         let (claims, caveats) = match outcome {
+            // A chat's reply, or what file work did, is carried into the next turns as its words, with
+            // no source (S183).
+            Outcome::Delivered {
+                delivery: crate::Delivery::Result { done, caveats, .. },
+                ..
+            } => (
+                vec![crate::Claim {
+                    text: done.clone(),
+                    cites: Vec::new(),
+                }],
+                caveats.clone(),
+            ),
             Outcome::Delivered { delivery, .. } => (
                 delivery.claims().into_iter().cloned().collect(),
                 delivery.caveats().to_vec(),

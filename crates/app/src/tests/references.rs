@@ -119,6 +119,9 @@ fn claim(text: &str) -> crate::CitedClaim {
 
 fn answer(claims: &[&str], caveats: &[&str]) -> AnswerReport {
     AnswerReport {
+        kind: None,
+        written: None,
+        open: false,
         harness: None,
         run: "ask-1".into(),
         question: "What moves the night tide?".into(),

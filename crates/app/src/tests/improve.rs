@@ -460,6 +460,9 @@ async fn the_first_answer_stays_in_the_pool_with_an_unsupported_claim_of_its_own
     marked.claims[1].support = Some("Its source does not state it.".into());
     assert!(!crate::improve::output_of(&marked).claims[1].supported);
     let counted = AnswerReport {
+        kind: None,
+        written: None,
+        open: false,
         unsupported: 1,
         ..first.clone()
     };

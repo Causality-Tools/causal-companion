@@ -8348,6 +8348,9 @@ fn eval_runs(
         };
         let left_out = dropped.len();
         let empty = AnswerReport {
+            kind: None,
+            written: None,
+            open: false,
             harness: None,
             run: String::new(),
             question: key.question.clone(),
@@ -8738,6 +8741,9 @@ fn joined_asked(question: &str, asks: Vec<cc_app::Asked>, empty: &[String]) -> c
         if let Some(r) = a.answer {
             answer = Some(match answer {
                 None => AnswerReport {
+                    kind: None,
+                    written: None,
+                    open: false,
                     question: question.to_string(),
                     ..r
                 },

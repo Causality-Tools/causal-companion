@@ -1353,6 +1353,61 @@ pub struct AnswerView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub made: Option<MadeView>,
+    /// The kind the run worked as, shown on the turn (S181); none for an answer kept before kinds were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub kind: Option<KindView>,
+    /// What an unchecked kind delivered (S182): never shown as checked, and it holds no claims.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub written: Option<WrittenView>,
+}
+
+/// The file open in front of the person as the window reads it when a task is sent (S194): its name,
+/// its outline's headings, the selection, the heading of the section the cursor is in, the whole text,
+/// and the section's text. The core decides how much of it a run is shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenFileView {
+    pub file: String,
+    pub outline: Vec<String>,
+    pub selection: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub section: Option<String>,
+    pub text: String,
+    pub section_text: String,
+}
+
+/// A task's kind as the turn shows it (S181): its key, its words, and whether it is source-checked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct KindView {
+    pub key: String,
+    pub words: String,
+    pub checked: bool,
+}
+
+/// What an unchecked kind delivered (S182): a draft's, an edit's or a transformation's title and
+/// sections, each gap marked `[missing: …]` where it goes; or a chat's reply, or what file work did, in
+/// `done`, with the files it changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WrittenView {
+    pub title: String,
+    pub sections: Vec<WrittenSectionView>,
+    pub done: String,
+    pub files: Vec<String>,
+    /// The words every unchecked result carries: "Not source-checked".
+    pub label: String,
+}
+
+/// A heading and its paragraphs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WrittenSectionView {
+    pub heading: String,
+    pub paragraphs: Vec<String>,
 }
 
 /// One thing a turn's question taught the person's profile (S104), as the thread shows it.

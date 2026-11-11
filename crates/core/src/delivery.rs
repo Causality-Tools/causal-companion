@@ -42,6 +42,13 @@ pub enum Delivery {
         claims: Vec<Claim>,
         caveats: Vec<String>,
     },
+    /// `final_result` (S181; the name is an `assumption`): a chat's reply or what file work did, in
+    /// plain words, and the files it changed. It holds no claims: it is never source-checked.
+    Result {
+        done: String,
+        files: Vec<String>,
+        caveats: Vec<String>,
+    },
 }
 
 impl Delivery {
@@ -54,6 +61,7 @@ impl Delivery {
             Delivery::Document { sections, .. } => {
                 sections.iter().flat_map(|s| s.claims.iter()).collect()
             }
+            Delivery::Result { .. } => Vec::new(),
         }
     }
 
@@ -61,7 +69,8 @@ impl Delivery {
         match self {
             Delivery::Answer { caveats, .. }
             | Delivery::Document { caveats, .. }
-            | Delivery::Change { caveats, .. } => caveats,
+            | Delivery::Change { caveats, .. }
+            | Delivery::Result { caveats, .. } => caveats,
         }
     }
 
@@ -75,6 +84,7 @@ impl Delivery {
                 .iter_mut()
                 .flat_map(|s| s.claims.iter_mut())
                 .collect(),
+            Delivery::Result { .. } => Vec::new(),
         }
     }
 
@@ -82,7 +92,8 @@ impl Delivery {
         match self {
             Delivery::Answer { caveats, .. }
             | Delivery::Document { caveats, .. }
-            | Delivery::Change { caveats, .. } => caveats,
+            | Delivery::Change { caveats, .. }
+            | Delivery::Result { caveats, .. } => caveats,
         }
     }
 
@@ -127,7 +138,7 @@ impl Delivery {
             Delivery::Change { claims, .. } => !claims
                 .iter()
                 .any(|c| c.cites.iter().any(|h| h.kind() == Some(HandleKind::Output))),
-            Delivery::Answer { .. } | Delivery::Document { .. } => false,
+            Delivery::Answer { .. } | Delivery::Document { .. } | Delivery::Result { .. } => false,
         }
     }
 
@@ -274,6 +285,10 @@ pub struct Judgement {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Verification {
     pub verified: bool,
+    /// Whether the delivery was checked at all: false for an unchecked kind (S182), whose result says
+    /// "Not source-checked" and is never shown as checked. Older runs, all checked, read back as true.
+    #[serde(default = "checked_by_default")]
+    pub checked: bool,
     pub claims: Vec<ClaimCheck>,
     #[serde(default)]
     pub judged: Option<Vec<Judgement>>,
@@ -476,7 +491,23 @@ pub fn name_warnings(
     warnings
 }
 
+fn checked_by_default() -> bool {
+    true
+}
+
 impl Verification {
+    /// The record of a delivery of an unchecked kind (S182): nothing was checked, so nothing is
+    /// verified and no claim is listed.
+    pub fn unchecked() -> Verification {
+        Verification {
+            verified: false,
+            checked: false,
+            claims: Vec::new(),
+            judged: None,
+            warnings: Vec::new(),
+        }
+    }
+
     /// Reports a model-judged check beside the verdict. `verified` and every claim's check stay
     /// exactly as they were, whatever the judgements say.
     pub fn judge(&mut self, judgements: Vec<Judgement>) {
@@ -559,6 +590,7 @@ pub fn drop_unsupported(
                 s.claims.retain(&mut keep);
             }
         }
+        Delivery::Result { .. } => {}
     }
     let caveats: Vec<String> = dropped.iter().map(Dropped::caveat).collect();
     kept.caveats_mut().extend(caveats);
@@ -581,6 +613,7 @@ pub fn verify(delivery: &Delivery, ledger: &Ledger) -> Verification {
         .collect();
     Verification {
         verified: claims.iter().all(ClaimCheck::supported),
+        checked: true,
         claims,
         judged: None,
         warnings: Vec::new(),

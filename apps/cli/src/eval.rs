@@ -2360,6 +2360,9 @@ mod tests {
 
     fn report(claims: &[TestClaim<'_>]) -> AnswerReport {
         AnswerReport {
+            kind: None,
+            written: None,
+            open: false,
             harness: None,
             run: String::new(),
             question: String::new(),

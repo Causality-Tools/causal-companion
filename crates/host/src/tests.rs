@@ -856,7 +856,8 @@ impl Performer for Router {
     }
 }
 
-const DRAFT: &str = r#"{"title":"The delay","sections":[{"heading":"Cause","claims":[{"text":"The supplier missed the delivery.","cites":["ev_1"]}]}],"caveats":[]}"#;
+/// A draft is not source-checked (S182): paragraphs, no sources.
+const DRAFT: &str = r#"{"title":"The delay","sections":[{"heading":"Cause","paragraphs":["The supplier missed the delivery."]}],"missing":[],"caveats":[]}"#;
 
 /// A line calibrated on invented labels that routes once the confidence passes `confidence` (S021).
 fn acting_above(confidence: u16) -> cc_core::Calibrated {

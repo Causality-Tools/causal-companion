@@ -47,7 +47,7 @@ use crate::turn::{
 use crate::harness::{
     ANSWER as ANSWER_SYSTEM, Assembled, CHANGE as CHANGE_SYSTEM, DRAFT as DRAFT_SYSTEM,
     PART_READER as PART_READER_SYSTEM, PLAN as PLAN_SYSTEM, REPAIR, RESEARCH, RESEARCH_PLAN,
-    SUMMARISER as SUMMARISER_SYSTEM,
+    RESULT as RESULT_SYSTEM, SUMMARISER as SUMMARISER_SYSTEM, WRITE as WRITE_SYSTEM,
 };
 
 /// How many replies running may fail their schema before the run fails: one retry.
@@ -142,13 +142,80 @@ fn unstarted_words(parts: &[u32]) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskKind {
+    /// A question answered from the project, each claim citing its sources. Checked.
     Answer,
+    /// An inquiry over the files and the web, reported with its sources. Checked.
     Research,
+    /// A response document's questions answered in place, each claim anchored to its sources (S181).
+    /// Checked.
+    Fill,
+    /// A document written for the person from what the project holds. Not source-checked.
     Draft,
+    /// The open document or its selection rewritten, shortened, translated or restructured (S181).
+    /// Not source-checked.
+    Edit,
+    /// Material turned into another form: a report into a deck, quotes into a table (S181). Not
+    /// source-checked.
+    Transform,
+    /// Files renamed, moved or tidied (S181). Not source-checked.
+    Organise,
+    /// A plain conversation (S183). Not source-checked.
+    Chat,
+    /// Before the eight kinds (S181), a task that was none of the others; kept so older runs read back,
+    /// and worked as an answer. Never routed to.
     General,
     /// A change to the project's files, delivered as `final_change` with the command outputs that
     /// show it worked (S073). Only the kind given makes one: routing and the plan never choose it.
+    /// Parked with the coding tools (ADR 0102).
     Change,
+}
+
+/// What an unchecked result says where the person reads it (S182, ADR 0101). Pinned: no setting,
+/// lesson, skill or module text changes it.
+pub const NOT_SOURCE_CHECKED: &str = "Not source-checked";
+
+impl TaskKind {
+    /// The eight kinds a task can be, in the order the window offers them (S181).
+    pub const ALL: [TaskKind; 8] = [
+        TaskKind::Answer,
+        TaskKind::Research,
+        TaskKind::Fill,
+        TaskKind::Draft,
+        TaskKind::Edit,
+        TaskKind::Transform,
+        TaskKind::Organise,
+        TaskKind::Chat,
+    ];
+
+    /// Whether the kind is source-checked: every claim cites what the run was shown, and the verifier
+    /// and the support check run (ADR 0101). Held here, in the pinned core: nothing a person, a
+    /// lesson, a skill or a module writes reaches it.
+    pub const fn checked(self) -> bool {
+        matches!(
+            self,
+            TaskKind::Answer
+                | TaskKind::Research
+                | TaskKind::Fill
+                | TaskKind::General
+                | TaskKind::Change
+        )
+    }
+
+    /// The kind in the person's words, as the turn shows it.
+    pub const fn words(self) -> &'static str {
+        match self {
+            TaskKind::Answer => "Answer",
+            TaskKind::Research => "Research",
+            TaskKind::Fill => "Fill a response",
+            TaskKind::Draft => "Draft",
+            TaskKind::Edit => "Edit",
+            TaskKind::Transform => "Transform",
+            TaskKind::Organise => "Organise files",
+            TaskKind::Chat => "Chat",
+            TaskKind::General => "Answer",
+            TaskKind::Change => "Change",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -294,6 +361,17 @@ pub struct Material {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunInput {
     pub task: Task,
+    /// Whether the task's kind is still open (S184): typed into the composer, with no kind chosen by the
+    /// person, a skill or an action. While System One's route is in shadow, the planner then chooses the
+    /// kind, and the kind given is only where the run starts. A log written before it reads back as a
+    /// kind given.
+    #[serde(default)]
+    pub kind_open: bool,
+    /// The file open in front of the person, as the window gives it (S194): its name, its outline, and in
+    /// Word the selection and the section the cursor is in, or the whole text when it is short. It is
+    /// the person's work in progress, shown to the plan and to every step, and never a source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<String>,
     pub budget: Budget,
     pub material: Vec<Material>,
     /// The run's closed tool set. Empty: the run delivers from its material alone.
@@ -427,20 +505,23 @@ pub fn kind_key(kind: TaskKind) -> &'static str {
     match kind {
         TaskKind::Answer => "answer",
         TaskKind::Research => "research",
+        TaskKind::Fill => "fill",
         TaskKind::Draft => "draft",
+        TaskKind::Edit => "edit",
+        TaskKind::Transform => "transform",
+        TaskKind::Organise => "organise",
+        TaskKind::Chat => "chat",
         TaskKind::General => "general",
         TaskKind::Change => "change",
     }
 }
 
-fn kind_from_key(key: &str) -> Option<TaskKind> {
+/// A kind routing or the plan may choose: one of the eight (S181). A change is never routed (S073),
+/// and `general`, kept for older runs, is read as an answer.
+pub fn kind_from_key(key: &str) -> Option<TaskKind> {
     match key.trim() {
-        "answer" => Some(TaskKind::Answer),
-        "research" => Some(TaskKind::Research),
-        "draft" => Some(TaskKind::Draft),
-        "general" => Some(TaskKind::General),
-        // A change is never routed (S073): only the kind given makes one.
-        _ => None,
+        "general" => Some(TaskKind::Answer),
+        k => TaskKind::ALL.into_iter().find(|kind| kind_key(*kind) == k),
     }
 }
 
@@ -449,19 +530,32 @@ pub fn route_question() -> Question {
     let criteria = [
         (
             "answer",
-            "A question to answer from what the project holds.",
+            "A question about what the project's files say, answered with sources.",
         ),
         (
             "research",
             "A research brief: find, read and gather sources, then report.",
         ),
         (
-            "draft",
-            "A document to draft or update from the project's material.",
+            "fill",
+            "A response document's questions to answer in place, from the project's files.",
         ),
         (
-            "general",
-            "Anything else: a task that needs tools or several steps of work.",
+            "draft",
+            "A new document or section to write, such as a letter or a report.",
+        ),
+        (
+            "edit",
+            "The open document or its selection to rewrite, shorten, translate or restructure.",
+        ),
+        (
+            "transform",
+            "Material to turn into another form, such as a report into a deck or quotes into a table.",
+        ),
+        ("organise", "Files to rename, move, convert or tidy."),
+        (
+            "chat",
+            "A plain conversation or general advice, not about what the files say.",
         ),
     ];
     Question::Choice {
@@ -635,6 +729,8 @@ impl RunInput {
                 kind,
                 text: text.to_string(),
             },
+            kind_open: false,
+            open: None,
             budget: Budget::default(),
             material: Vec::new(),
             tools: Vec::new(),
@@ -1180,6 +1276,11 @@ enum Phase {
         asked: Vec<(EffectId, Triaged)>,
         pending: Vec<Effect>,
     },
+    /// A delivery of an unchecked kind (S182): delivered as it is, with no verifier step, no support
+    /// check and no repair round.
+    Unchecked {
+        delivery: Delivery,
+    },
     Checked {
         delivery: Delivery,
         verification: Verification,
@@ -1470,6 +1571,7 @@ impl Run {
                 verification,
                 labels,
             } => Next::Effects(self.after_check(delivery, verification, labels)),
+            Phase::Unchecked { delivery } => Next::Effects(self.unchecked(delivery)),
             other => {
                 if let Some(c) = self.input.budget.reached(&self.spent) {
                     return self.over_budget(c);
@@ -1854,6 +1956,11 @@ impl Run {
                 self.planner_routes = plan_step;
                 format!("{what}, so {fallback}")
             }
+            // A kind still open goes to the planner while System One learns (S184).
+            (RouteMode::Shadow, _) if self.input.kind_open && plan_step => {
+                self.planner_routes = true;
+                format!("{LEARNING}: {what}; the planner chooses")
+            }
             (RouteMode::Shadow, _) => format!(
                 "{LEARNING}: {what}; the kind given stands ({})",
                 kind_key(given)
@@ -2007,6 +2114,7 @@ impl Run {
         p.push_str(&self.lessons_section());
         // In a chat, the plan reads the earlier turns too, so a follow-up is planned as one (S028).
         p.push_str(&self.history_section());
+        p.push_str(&self.open_section());
         p.push_str(&format!("Task: {}\n", self.input.task.text));
         p.push_str(&self.material_line());
         p.push_str(&self.corrections_section());
@@ -2162,7 +2270,9 @@ impl Run {
         };
         // A research task works by the answer's contract and, after it, how an inquiry goes (S082).
         let system = match self.kind {
-            TaskKind::Draft => DRAFT_SYSTEM.to_string(),
+            TaskKind::Fill => DRAFT_SYSTEM.to_string(),
+            TaskKind::Draft | TaskKind::Edit | TaskKind::Transform => WRITE_SYSTEM.to_string(),
+            TaskKind::Organise | TaskKind::Chat => RESULT_SYSTEM.to_string(),
             TaskKind::Change => CHANGE_SYSTEM.to_string(),
             TaskKind::Research => format!("{ANSWER_SYSTEM}{RESEARCH}"),
             TaskKind::Answer | TaskKind::General => ANSWER_SYSTEM.to_string(),
@@ -2481,6 +2591,46 @@ impl Run {
         self.phase = Phase::AwaitingTools {
             calls: asked,
             pending: effects.clone(),
+        };
+        effects
+    }
+
+    /// The file open in front of the person (S194), as its own block before the task: their work in
+    /// progress, which "this" in the task refers to, and never a source to cite.
+    fn open_section(&self) -> String {
+        match self.input.open.as_deref().map(str::trim) {
+            Some(open) if !open.is_empty() => format!(
+                "The file open in front of the person, their work in progress (never a source to cite):\n{open}\n\n"
+            ),
+            _ => String::new(),
+        }
+    }
+
+    /// An unchecked delivery (S182): no Verify step runs and nothing is repaired. The step list says it
+    /// was not source-checked, and the outcome carries a verification that checked nothing.
+    fn unchecked(&mut self, mut delivery: Delivery) -> Vec<Effect> {
+        for claim in delivery.claims_mut() {
+            claim.text = strip_list_number(&claim.text).to_string();
+        }
+        self.noted.push(format!(
+            "{NOT_SOURCE_CHECKED}: {} is delivered as written, with no verifier and no support check.",
+            match self.kind {
+                TaskKind::Chat => "a chat",
+                TaskKind::Organise => "file work",
+                TaskKind::Edit => "an edit",
+                TaskKind::Transform => "a transformation",
+                _ => "a draft",
+            }
+        ));
+        let effects = self.with_records(Vec::new());
+        self.phase = Phase::Closing {
+            outcome: Outcome::Delivered {
+                delivery,
+                verification: Verification::unchecked(),
+                dropped: Vec::new(),
+                cut_short: None,
+                reading: self.reading(),
+            },
         };
         effects
     }
@@ -2922,7 +3072,16 @@ impl Run {
             Ok(plan) => {
                 // The planner never chooses a change (S073): only the kind given makes one.
                 if self.planner_routes
-                    && let Some(kind) = plan.kind.filter(|k| *k != TaskKind::Change)
+                    && let Some(kind) = plan
+                        .kind
+                        .map(|k| {
+                            if k == TaskKind::General {
+                                TaskKind::Answer
+                            } else {
+                                k
+                            }
+                        })
+                        .filter(|k| *k != TaskKind::Change)
                 {
                     self.kind = kind;
                     let mut record =
@@ -2987,6 +3146,12 @@ impl Run {
     fn read_reply(&mut self, text: &str) -> Phase {
         let may_call = self.may_call();
         match parse_reply(text, self.kind, may_call) {
+            // An unchecked kind is delivered as written (S182): nothing pushes it back to look further
+            // and nothing verifies it.
+            Ok(Reply::Deliver { delivery, .. }) if !self.kind.checked() => {
+                self.unreadable = 0;
+                Phase::Unchecked { delivery }
+            }
             Ok(Reply::Deliver {
                 delivery,
                 parts,
@@ -3350,6 +3515,7 @@ impl Run {
         }
         p.push_str(&self.parts_section(may_call));
         p.push_str(&self.history_section());
+        p.push_str(&self.open_section());
         p.push_str(&format!("Task: {}\n", self.input.task.text));
         if !self.material.is_empty() {
             p.push_str("\nMaterial, each with its handle in square brackets:\n");

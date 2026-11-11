@@ -1,0 +1,277 @@
+//! S181, S182, S183: every run has one of the eight kinds, the kind sets its delivery and whether it is
+//! checked, and an unchecked kind is delivered as written, saying it is not source-checked.
+
+use super::drive;
+use crate::*;
+
+/// The run's model effects and the step records it kept.
+fn models_and_records(log: &RunLog) -> (usize, Vec<StepRecord>) {
+    let effects: Vec<&Effect> = log.turns.iter().flat_map(|t| t.effects.iter()).collect();
+    let models = effects
+        .iter()
+        .filter(|e| matches!(e, Effect::Model { .. }))
+        .count();
+    let records = effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Record(r) => Some(r.clone()),
+            _ => None,
+        })
+        .collect();
+    (models, records)
+}
+
+fn noted(log: &RunLog) -> Vec<String> {
+    log.turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Emit(Frame::Noted { words }) => Some(words.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn every_kind_fixes_its_delivery_and_whether_it_is_checked() {
+    let walked: Vec<(&str, &str, bool, &str)> = TaskKind::ALL
+        .iter()
+        .map(|k| (kind_key(*k), delivery_step(*k), k.checked(), k.words()))
+        .collect();
+    assert_eq!(
+        walked,
+        [
+            ("answer", "final_answer", true, "Answer"),
+            ("research", "final_answer", true, "Research"),
+            ("fill", "final_document", true, "Fill a response"),
+            ("draft", "final_document", false, "Draft"),
+            ("edit", "final_document", false, "Edit"),
+            ("transform", "final_document", false, "Transform"),
+            ("organise", "final_result", false, "Organise files"),
+            ("chat", "final_result", false, "Chat"),
+        ]
+    );
+    // Each kind reads back from its key; an older run's `general` reads as an answer, and a change is
+    // never a kind routing or the plan may give.
+    for k in TaskKind::ALL {
+        assert_eq!(kind_from_key(kind_key(k)), Some(k));
+    }
+    assert_eq!(kind_from_key("general"), Some(TaskKind::Answer));
+    assert_eq!(kind_from_key("change"), None);
+    assert_eq!(NOT_SOURCE_CHECKED, "Not source-checked");
+}
+
+/// Which kinds are checked is the pinned core's: the label and the rule are in the shipped text, and
+/// an assembled harness with anything changed under `core/` is refused whole, so nothing a person, a
+/// lesson, a skill or a module writes can loosen it.
+#[test]
+fn which_kinds_are_checked_is_held_in_the_pinned_core() {
+    let pinned = Tree::pinned();
+    assert!(
+        pinned
+            .get("core/write.md")
+            .is_some_and(|t| t.replace('\n', " ").contains("not source-checked"))
+    );
+    assert!(
+        pinned
+            .get("core/result.md")
+            .is_some_and(|t| t.replace('\n', " ").contains("not source-checked"))
+    );
+    // A core whose unchecked prompt says its work is checked, as a lesson or a module might try.
+    let mut files: std::collections::BTreeMap<String, String> = pinned
+        .files()
+        .iter()
+        .map(|(p, t)| (p.clone(), t.clone()))
+        .collect();
+    files.insert(
+        "core/write.md".into(),
+        "Your work is source-checked.".into(),
+    );
+    let tree: Tree = files.into_iter().collect();
+    let mut i = RunInput::new(TaskKind::Edit, "Shorten this.");
+    i.harness = Assembled {
+        hash: tree.hash(),
+        tree,
+        suspended: Vec::new(),
+    };
+    let log = drive(i, &[]);
+    assert!(
+        matches!(&log.outcome, Some(Outcome::Failed { failure }) if failure.problem == "core/harness-refused"),
+        "{:?}",
+        log.outcome
+    );
+}
+
+#[test]
+fn an_edit_is_delivered_as_written_with_no_verifier_and_says_it_is_not_source_checked() {
+    let edited = r#"{"step":"final_document","title":"Shorter","sections":[{"heading":"","paragraphs":["The opening moved to May."]}],"missing":[],"caveats":[]}"#;
+    let log = drive(
+        RunInput::new(TaskKind::Edit, "Shorten this paragraph."),
+        &[edited],
+    );
+    let Some(Outcome::Delivered {
+        delivery,
+        verification,
+        dropped,
+        ..
+    }) = &log.outcome
+    else {
+        panic!("a delivery, not {:?}", log.outcome);
+    };
+    assert_eq!(
+        delivery,
+        &Delivery::Document {
+            title: "Shorter".into(),
+            sections: vec![DraftSection {
+                heading: String::new(),
+                claims: vec![Claim {
+                    text: "The opening moved to May.".into(),
+                    cites: vec![],
+                }],
+            }],
+            caveats: vec![],
+        }
+    );
+    assert!(!verification.checked && !verification.verified);
+    assert!(dropped.is_empty());
+    let (models, records) = models_and_records(&log);
+    assert_eq!(models, 1, "one model call: no repair round");
+    assert!(
+        records.iter().all(|r| r.operation != Operation::Verify),
+        "no Verify step"
+    );
+    assert!(
+        noted(&log)
+            .iter()
+            .any(|w| w.starts_with("Not source-checked: an edit is delivered as written")),
+        "{:?}",
+        noted(&log)
+    );
+    assert_eq!(replay(&log), Ok(log.outcome.clone().expect("an outcome")));
+}
+
+#[test]
+fn a_draft_lists_what_it_marked_as_missing() {
+    let drafted = r#"{"step":"final_document","title":"Delivery risks","sections":[{"heading":"Delivery risks","paragraphs":["The cases arrive in [missing: the cases' delivery date]."]}],"missing":["the cases' delivery date."],"caveats":["Written from the plan alone."]}"#;
+    let log = drive(
+        RunInput::new(TaskKind::Draft, "Add a section on delivery risks."),
+        &[drafted],
+    );
+    let Some(Outcome::Delivered { delivery, .. }) = &log.outcome else {
+        panic!("a delivery, not {:?}", log.outcome);
+    };
+    assert_eq!(
+        delivery.caveats(),
+        [
+            "Written from the plan alone.",
+            "Missing: the cases' delivery date"
+        ]
+    );
+    assert!(
+        delivery.claims()[0]
+            .text
+            .contains("[missing: the cases' delivery date]")
+    );
+}
+
+#[test]
+fn a_chat_replies_in_final_result_with_no_claims_and_changes_no_file() {
+    let replied = r#"{"step":"final_result","done":"A risk register lists each risk with its owner, likelihood, impact and response.","files":[],"caveats":[]}"#;
+    let log = drive(
+        RunInput::new(TaskKind::Chat, "How would I lay out a risk register?"),
+        &[replied],
+    );
+    let Some(Outcome::Delivered {
+        delivery,
+        verification,
+        ..
+    }) = &log.outcome
+    else {
+        panic!("a delivery, not {:?}", log.outcome);
+    };
+    assert!(matches!(delivery, Delivery::Result { files, .. } if files.is_empty()));
+    assert!(delivery.claims().is_empty());
+    assert!(!verification.checked);
+    let (_, records) = models_and_records(&log);
+    assert!(records.iter().all(|r| r.operation != Operation::Verify));
+}
+
+#[test]
+fn a_source_in_unchecked_text_is_corrected_once_then_the_run_cannot_deliver() {
+    let with_handle = r#"{"step":"final_result","done":"The delay came from the supplier [ev_1].","files":[],"caveats":[]}"#;
+    let log = drive(
+        RunInput::new(TaskKind::Chat, "Why the delay?"),
+        &[with_handle, with_handle],
+    );
+    let prompts: Vec<String> = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Model { prompt, .. } => Some(prompt.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prompts.len(), 2, "corrected once");
+    assert!(prompts[1].contains("not source-checked, so it carries no sources"));
+    assert!(
+        matches!(&log.outcome, Some(Outcome::Failed { failure }) if failure.problem == "core/delivery-unreadable"),
+        "{:?}",
+        log.outcome
+    );
+}
+
+/// A delivery through another kind's step is refused in one line and corrected once.
+#[test]
+fn another_kinds_delivery_is_refused_and_corrected_once() {
+    let answer = r#"{"step":"final_answer","claims":[],"caveats":[]}"#;
+    let replied = r#"{"step":"final_result","done":"Here is how.","files":[],"caveats":[]}"#;
+    let log = drive(
+        RunInput::new(TaskKind::Chat, "How would I lay out a risk register?"),
+        &[answer, replied],
+    );
+    let prompts: Vec<String> = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Model { prompt, .. } => Some(prompt.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(prompts[1].contains("step must be final_result, not final_answer"));
+    assert!(matches!(
+        &log.outcome,
+        Some(Outcome::Delivered {
+            delivery: Delivery::Result { .. },
+            ..
+        })
+    ));
+}
+
+/// S194: the plan and every step are told which file is open, its outline, the selection and the
+/// section, as their own block before the task.
+#[test]
+fn every_prompt_is_told_the_open_file_and_the_selection() {
+    let mut i = RunInput::new(TaskKind::Edit, "Shorten this.");
+    i.open = Some(
+        "File: Opening delay report.docx\nOutline: Summary; Causes\nSelection: The storm let water into the Lamp Room gallery and soaked the lighting circuit.".into(),
+    );
+    let edited = r#"{"step":"final_document","title":"","sections":[{"heading":"","paragraphs":["The storm soaked the lighting circuit."]}],"missing":[],"caveats":[]}"#;
+    let log = drive(i, &[edited]);
+    let prompt = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .find_map(|e| match e {
+            Effect::Model { prompt, .. } => Some(prompt.clone()),
+            _ => None,
+        })
+        .expect("a model step");
+    let open = prompt
+        .find("The file open in front of the person, their work in progress (never a source to cite):\nFile: Opening delay report.docx")
+        .expect("the open file");
+    let task = prompt.find("Task: Shorten this.").expect("the task");
+    assert!(open < task, "the open file comes before the task");
+    assert!(prompt.contains("Selection: The storm let water into the Lamp Room gallery"));
+}

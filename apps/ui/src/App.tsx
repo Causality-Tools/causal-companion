@@ -564,6 +564,16 @@ export function App() {
                   onAsked={(q) => setQuestions((qs) => ({ ...qs, [current.id]: q }))}
                   onOpenCitation={(c) => setOver({ citation: c, file: false })}
                   insert={insert}
+                  document={
+                    showEditor && doc
+                      ? {
+                          name: doc.name,
+                          selection: doc.selection ?? "",
+                          read: () => editor.current?.openFile() ?? null,
+                          apply: (written, how, why) => editor.current?.propose(written, how, why).words ?? "Open the Working Document first.",
+                        }
+                      : undefined
+                  }
                   at={at?.project === current.id ? at : null}
                   openStep={openStep?.project === current.id ? openStep : null}
                   onOpenCodexPage={(path) => openInCodex({ path })}

@@ -25,6 +25,13 @@ vi.mock("../bindings", () => ({
     takeDocumentType: vi.fn(),
     chooseDocumentType: vi.fn(),
     swapAngle: vi.fn(),
+    taskKinds: vi.fn(() =>
+      Promise.resolve([
+        { key: "answer", words: "Answer", checked: true },
+        { key: "edit", words: "Edit", checked: false },
+        { key: "chat", words: "Chat", checked: false },
+      ]),
+    ),
     addDroppedDocuments: vi.fn(() =>
       Promise.resolve({ status: "ok", data: ["notes.md is now one of Demo's documents: ask about it, and the answer can cite it."] }),
     ),
@@ -101,7 +108,7 @@ describe("a project's chat with branches (S028)", () => {
     expect(commands.lastAnswer).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText("Your question"), { target: { value: "Who signed it off?" } });
     fireEvent.click(screen.getByRole("button", { name: "Ask" }));
-    await waitFor(() => expect(commands.ask).toHaveBeenCalledWith("p1", "Who signed it off?", 2, expect.anything()));
+    await waitFor(() => expect(commands.ask).toHaveBeenCalledWith("p1", "Who signed it off?", 2, null, null, expect.anything()));
   });
 
   it("marks a turn a scheduled task asked, and one that ran late (S114)", async () => {
@@ -129,7 +136,7 @@ describe("a project's chat with branches (S028)", () => {
     fireEvent.click(within(second).getByRole("button", { name: "Edit" }));
     fireEvent.change(screen.getByLabelText("Your question, edited"), { target: { value: "And who moved it?" } });
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send" })));
-    expect(commands.ask).toHaveBeenCalledWith("p1", "And who moved it?", 1, expect.anything());
+    expect(commands.ask).toHaveBeenCalledWith("p1", "And who moved it?", 1, null, null, expect.anything());
     expect(screen.queryByText("And why was it moved?")).toBeNull();
     expect(screen.getByText("And who moved it?")).toBeTruthy();
     expect(screen.getByText("Who decided the opening date?")).toBeTruthy();
@@ -259,7 +266,7 @@ describe("a file the agent changed (S070)", () => {
       data: { restored: true, words: "Undone: notes/plan.md, which the agent created, was removed." },
     });
     // The run sends the change on the turn's channel and has not ended yet.
-    vi.mocked(commands.ask).mockImplementation((_p, _q, _after, channel) => {
+    vi.mocked(commands.ask).mockImplementation((_p, _q, _after, _kind, _open, channel) => {
       const send = (channel as { onmessage: ((f: unknown) => void) | null }).onmessage;
       send?.({ kind: "changed", effect: 3, change: { id: 9, path: "notes/plan.md", after: "aabbccdd", diff: "+plan\n" } });
       return new Promise(() => undefined);
@@ -279,7 +286,7 @@ describe("a file the agent changed (S070)", () => {
       status: "error",
       error: { problem: "changes/no-such-change", message: "This project keeps no change numbered 9.", nextStep: "Undo a change from the step that made it." },
     });
-    vi.mocked(commands.ask).mockImplementation((_p, _q, _after, channel) => {
+    vi.mocked(commands.ask).mockImplementation((_p, _q, _after, _kind, _open, channel) => {
       const send = (channel as { onmessage: ((f: unknown) => void) | null }).onmessage;
       send?.({ kind: "changed", effect: 3, change: { id: 9, path: "notes/plan.md", after: "aabbccdd", diff: "+plan\n" } });
       return new Promise(() => undefined);
@@ -596,3 +603,135 @@ describe("what a question taught the person's profile (S104)", () => {
     expect(within(first).getByRole("button", { name: "Undo" })).toBeTruthy();
   });
 });
+
+describe("the kind of task (S181, S182, S184)", () => {
+  beforeEach(() => {
+    vi.mocked(commands.chat).mockReset();
+    vi.mocked(commands.ask).mockReset();
+    vi.mocked(commands.chat).mockResolvedValue({ status: "ok", data: [] });
+    vi.mocked(commands.improveEstimate).mockResolvedValue({ status: "ok", data: { words: TIP, over: false } });
+  });
+
+  it("lets the Companion decide unless a kind is chosen, and sends the one chosen", async () => {
+    vi.mocked(commands.ask).mockResolvedValue({ status: "ok", data: { turn: 1, ending: "delivered", words: "Answered.", answer: null } });
+    chat();
+    const picker = (await screen.findByLabelText("Kind of task")) as HTMLSelectElement;
+    expect(picker.value).toBe("");
+    expect(within(picker).getByRole("option", { name: "Edit (not source-checked)" })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Your question"), { target: { value: "How would I lay out a risk register?" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask" })));
+    expect(commands.ask).toHaveBeenLastCalledWith("p1", "How would I lay out a risk register?", null, null, null, expect.anything());
+    fireEvent.change(picker, { target: { value: "chat" } });
+    fireEvent.change(screen.getByLabelText("Your question"), { target: { value: "And for a small project?" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask" })));
+    expect(commands.ask).toHaveBeenLastCalledWith("p1", "And for a small project?", 1, "chat", null, expect.anything());
+  });
+
+  it("shows an unchecked result as written, its kind, Not source-checked and its gaps, with no verdict", async () => {
+    vi.mocked(commands.ask).mockResolvedValue({
+      status: "ok",
+      data: {
+        turn: 1,
+        ending: "delivered",
+        words: "Delivered.",
+        answer: {
+          run: "ask-1",
+          claims: [],
+          caveats: ["Missing: the cases' delivery date"],
+          verification: { verified: false, supported: 0, unsupported: 0 },
+          kind: { key: "draft", words: "Draft", checked: false },
+          written: {
+            title: "Delivery risks",
+            sections: [{ heading: "Delivery risks", paragraphs: ["The cases arrive in [missing: the cases' delivery date]."] }],
+            done: "",
+            files: [],
+            label: "Not source-checked",
+          },
+        },
+      },
+    });
+    chat();
+    fireEvent.change(await screen.findByLabelText("Your question"), { target: { value: "Add a section on delivery risks." } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask" })));
+    const result = await screen.findByRole("region", { name: "Answer" });
+    expect(within(result).getByText("Draft")).toBeTruthy();
+    expect(within(result).getByText("Not source-checked")).toBeTruthy();
+    expect(within(result).getByText("missing: the cases' delivery date").tagName).toBe("MARK");
+    expect(within(result).getByText("Missing: the cases' delivery date")).toBeTruthy();
+    expect(within(result).queryByText(/✓|✗/)).toBeNull();
+  });
+
+  it("asks a turn's question again as the kind picked", async () => {
+    vi.mocked(commands.ask).mockResolvedValue({
+      status: "ok",
+      data: {
+        turn: 1,
+        ending: "delivered",
+        words: "Delivered.",
+        answer: {
+          run: "ask-1",
+          claims: [],
+          caveats: [],
+          verification: { verified: false, supported: 0, unsupported: 0 },
+          kind: { key: "chat", words: "Chat", checked: false },
+          written: { title: "", sections: [], done: "Each risk with its owner.", files: [], label: "Not source-checked" },
+        },
+      },
+    });
+    chat();
+    fireEvent.change(await screen.findByLabelText("Your question"), { target: { value: "What does the plan say about risks?" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask" })));
+    const again = (await screen.findByLabelText("Ask again as")) as HTMLSelectElement;
+    expect(within(again).queryByRole("option", { name: "Chat" })).toBeNull();
+    await act(async () => fireEvent.change(again, { target: { value: "answer" } }));
+    expect(commands.ask).toHaveBeenLastCalledWith("p1", "What does the plan say about risks?", null, "answer", null, expect.anything());
+  });
+});
+
+describe("the open document (S194, S195)", () => {
+  beforeEach(() => {
+    vi.mocked(commands.chat).mockReset();
+    vi.mocked(commands.ask).mockReset();
+    vi.mocked(commands.chat).mockResolvedValue({ status: "ok", data: [] });
+    vi.mocked(commands.improveEstimate).mockResolvedValue({ status: "ok", data: { words: TIP, over: false } });
+  });
+
+  it("says what the turn reads, sends the open file, and puts an edit back into it as tracked changes", async () => {
+    const open = {
+      file: "Opening delay report.docx",
+      outline: ["Causes"],
+      selection: "The storm let water in.",
+      section: "Causes",
+      text: "Causes\nThe storm let water in.",
+      sectionText: "Causes\nThe storm let water in.",
+    };
+    const apply = vi.fn(() => "Put in as a tracked change for you to accept or reject. Save to keep it.");
+    const written = { title: "", sections: [{ heading: "", paragraphs: ["Water got in during the storm."] }], done: "", files: [], label: "Not source-checked" };
+    vi.mocked(commands.ask).mockResolvedValue({
+      status: "ok",
+      data: {
+        turn: 1,
+        ending: "delivered",
+        words: "Delivered.",
+        answer: { run: "ask-1", claims: [], caveats: [], verification: { verified: false, supported: 0, unsupported: 0 }, kind: { key: "edit", words: "Edit", checked: false }, written },
+      },
+    });
+    render(
+      <ProjectChat
+        project="p1"
+        name="Demo"
+        lastQuestion={null}
+        onAsked={() => undefined}
+        onOpenCitation={() => undefined}
+        document={{ name: "Opening delay report.docx", selection: "The storm let water in.", read: () => open, apply }}
+      />,
+    );
+    expect((await screen.findByLabelText("What the turn reads")).textContent).toBe("Reads Opening delay report.docx · the selection “The storm let water in.”");
+    fireEvent.change(screen.getByLabelText("Your question"), { target: { value: "Rewrite this more plainly." } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask" })));
+    expect(commands.ask).toHaveBeenLastCalledWith("p1", "Rewrite this more plainly.", null, null, open, expect.anything());
+    expect(apply).toHaveBeenCalledWith(written, { edit: "The storm let water in." }, 'Asked: "Rewrite this more plainly.". Not source-checked.');
+    expect(await screen.findByText("Put in as a tracked change for you to accept or reject. Save to keep it.")).toBeTruthy();
+  });
+});
+

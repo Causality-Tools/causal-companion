@@ -9,7 +9,10 @@ import {
   type Failure,
   type ImproveEstimateView,
   type ImproveFrame,
+  type KindView,
+  type OpenFileView,
   type TurnFrame,
+  type WrittenView,
 } from "../bindings";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
@@ -17,7 +20,20 @@ import { Thread, type TurnView } from "./Thread";
 import { Perspectives, completions, typingHandle } from "./Perspectives";
 import type { InsertInto } from "./Answer";
 
+/** The Word document open at the centre, as a turn reads it and the Companion changes it (S194, S195, S196). */
+export type OpenDocument = {
+  /** Its name, and the text selected now, for what the composer says the turn reads. */
+  name: string;
+  selection: string;
+  /** The open file as a turn is told it; null while the editor is not ready. */
+  read: () => OpenFileView | null;
+  /** Puts the Companion's change in as tracked changes; the words say what happened. */
+  apply: (written: WrittenView, how: { edit: string } | "section", why: string) => string;
+};
+
 export type ProjectChatProps = {
+  /** The Word document open at the centre, when one is (S194). */
+  document?: OpenDocument;
   project: string;
   name: string;
   /** The question last asked in this project during this session, if the window still knows it. */
@@ -56,13 +72,26 @@ export type ProjectChatProps = {
 /** How often a pass handed back as running is read again. */
 const PASS_EVERY_MS = 2000;
 
-export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitation, insert, at, openStep, onOpenCodexPage }: ProjectChatProps) {
+export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitation, insert, at, openStep, onOpenCodexPage, document: openDoc }: ProjectChatProps) {
   const [turns, setTurns] = useState<TurnView[]>([]);
   const [question, setQuestion] = useState("");
   const [running, setRunning] = useState(false);
   const [reopenFailure, setReopenFailure] = useState<Failure | null>(null);
   const [added, setAdded] = useState<string[]>([]);
   const [improve, setImprove] = useState(false);
+  // The kinds a task can be, from the core, and the one chosen for the next question (S184): none chosen
+  // lets the Companion decide.
+  const [kinds, setKinds] = useState<KindView[]>([]);
+  const [kind, setKind] = useState("");
+  useEffect(() => {
+    let live = true;
+    void Promise.resolve(commands.taskKinds?.())
+      .then((k) => live && Array.isArray(k) && setKinds(k))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
   const [estimate, setEstimate] = useState<ImproveEstimateView | null>(null);
   const composer = useRef<HTMLFormElement | null>(null);
   // The project's perspectives as the picker read them, and where the caret is, for @ completion (S119).
@@ -249,7 +278,7 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
     setTurns((ts) => ts.map((t, i) => (i === ts.length - 1 ? change(t) : t)));
 
   /** Asks `q` after the turn `after`, the shown line cut to `before` turns first. */
-  const send = (q: string, after: number | null, before: TurnView[]) => {
+  const send = (q: string, after: number | null, before: TurnView[], as: string | null = kind === "" ? null : kind) => {
     // The box is for this question: read now, and unticked for the next.
     const improving = improve;
     setImprove(false);
@@ -258,12 +287,23 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
     setTurns([...before, { question: q, frames: [], answer: null, parent: after }]);
     const channel = new Channel<TurnFrame>();
     channel.onmessage = (f) => updateLast((t) => ({ ...t, frames: [...t.frames, f] }));
+    // The open file as it is now (S194): the turn reads it, and the Companion's change goes back into it.
+    const open = openDoc?.read() ?? null;
     commands
-      .ask(project, q, after, channel)
+      .ask(project, q, after, as, open, channel)
       .then((r) => {
         if (r.status !== "ok") return updateLast((t) => ({ ...t, failure: r.error }));
+        // An edit or a draft asked on the open document goes into it, tracked: the request is the yes (S190).
+        const written = r.data.answer?.written;
+        const key = r.data.answer?.kind?.key;
+        let applied: string | null = null;
+        if (open && openDoc && written && (key === "edit" || key === "draft")) {
+          const why = `Asked: "${q.trim()}". ${written.label}.`;
+          applied = openDoc.apply(written, key === "edit" ? { edit: open.selection } : "section", why);
+        }
         updateLast((t) => ({
           ...t,
+          applied,
           id: r.data.turn,
           answer: r.data.answer ?? null,
           ending: { ending: r.data.ending, words: r.data.words },
@@ -297,6 +337,8 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
     send(q, tip, turns);
   };
   const edit = (i: number, q: string) => send(q, turns[i].parent ?? null, turns.slice(0, i));
+  // "Ask again as…" (S184): the same question again, as the kind the person picks, beside the first.
+  const askAs = (i: number, as: string) => send(turns[i].question, turns[i].parent ?? null, turns.slice(0, i + 1), as);
   const branch = (_: number, to: number) => {
     line(to)
       .then((shown) => shown && setTurns(shown))
@@ -343,6 +385,8 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
             .then((r) => (r.status === "ok" ? r.data : { restored: false, words: `${r.error.message} ${r.error.nextStep}`.trim() }))
         }
         onEdit={running ? undefined : edit}
+        kinds={kinds}
+        onAskAs={running ? undefined : askAs}
         onBranch={running ? undefined : branch}
         onStopImproving={stopImproving}
         onUndoRemembered={undoRemembered}
@@ -412,6 +456,25 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
           <button type="button" onClick={stop}>
             Stop
           </button>
+        ) : null}
+        {openDoc ? (
+          <p className="reads muted small" aria-label="What the turn reads">
+            {`Reads ${openDoc.name}`}
+            {openDoc.selection.trim() ? ` · the selection “${openDoc.selection.trim().slice(0, 80)}${openDoc.selection.trim().length > 80 ? "…" : ""}”` : ""}
+          </p>
+        ) : null}
+        {kinds.length > 0 ? (
+          <label className="kind-choice muted small">
+            <span className="visually-hidden">Kind of task</span>
+            <select aria-label="Kind of task" value={kind} disabled={running} onChange={(e) => setKind(e.target.value)}>
+              <option value="">Let the Companion decide</option>
+              {kinds.map((k) => (
+                <option key={k.key} value={k.key}>
+                  {k.checked ? k.words : `${k.words} (not source-checked)`}
+                </option>
+              ))}
+            </select>
+          </label>
         ) : null}
         <button type="submit" disabled={running || question.trim() === ""}>
           Ask

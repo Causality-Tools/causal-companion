@@ -1933,14 +1933,24 @@ async fn set_editor_settings(
 #[derive(Default, Clone)]
 struct SharedEditorSettings(Arc<std::sync::RwLock<EditorSettings>>);
 
+/// The kinds a person can choose for a task, in order, each with whether it is source-checked (S184).
+#[tauri::command]
+#[specta::specta]
+fn task_kinds() -> Vec<cc_ipc::KindView> {
+    asking::kind_views()
+}
+
 /// Asks a question of a project, streaming each step over `on_frame` as it happens; returns how it
 /// ended and, when delivered, the answer with numbered sources and how it was made.
 #[tauri::command]
 #[specta::specta]
+#[allow(clippy::too_many_arguments)]
 async fn ask(
     project: String,
     question: String,
     after: Option<u32>,
+    kind: Option<String>,
+    open: Option<cc_ipc::OpenFileView>,
     on_frame: Channel<TurnFrame>,
     core: tauri::State<'_, core::Core>,
     asks: tauri::State<'_, Arc<asking::Asks>>,
@@ -1950,9 +1960,18 @@ async fn ask(
     // (S101): both work on the asker's thread, and a question never waits for them.
     after_answer.stop();
     let cancel = asks.start(&project);
-    let answer = asking::ask(&core, project.clone(), question, after, cancel, move |f| {
-        let _ = on_frame.send(f);
-    })
+    let answer = asking::ask(
+        &core,
+        project.clone(),
+        question,
+        after,
+        kind,
+        open,
+        cancel,
+        move |f| {
+            let _ = on_frame.send(f);
+        },
+    )
     .await;
     asks.end(&project);
     // A delivered answer's run is reviewed in the background, once this command has handed the answer
@@ -2322,6 +2341,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             ask_to_schedule,
             delete_task,
             ask,
+            task_kinds,
             cancel_ask,
             improve_estimate,
             improve,

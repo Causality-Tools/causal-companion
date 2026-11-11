@@ -3,13 +3,14 @@ import { DocxEditor, useFonts, type DocxEditorRef } from "@docx-editor.dev/react
 import { packagedFonts } from "@docx-editor.dev/fonts";
 import "@docx-editor.dev/core/styles/editor.css";
 import "@docx-editor.dev/react/styles.css";
-import { commands, events, type AnswerInsertView, type CitationView, type ClaimStateView, type Failure, type KeepView } from "../bindings";
+import { commands, events, type AnswerInsertView, type CitationView, type ClaimStateView, type Failure, type KeepView, type OpenFileView, type WrittenView } from "../bindings";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 import { ClaimsMargin, type Highlighter, type MarginClaim } from "./ClaimsMargin";
 import { OWN_AUTHOR, OWN_TRACKED, THEIR_TEXT_EVENT, TheirText } from "./TheirText";
 import { REVIEW_MODULES, ReviewMargin, Reviewing, Unresolved, useReviewing, type ReviewEngine } from "./Review";
 import { bookmarkNames, insertAnswer, sectionAt, type InsertEngine, type InsertOutcome } from "./insertAnswer";
+import { proposeEdit, proposeSection, readOpenFile, type ChangeEngine, type ChangeOutcome } from "./companionChange";
 
 /** Why a formatted paste came in as plain text, in the person's words (S180). */
 export function pastedWhy(reason: string): string {
@@ -47,6 +48,10 @@ export type WorkingEditorHandle = {
   bookmarkNames: () => string[];
   /** Puts a planned answer in at the cursor or over the section under it; `sources` by bookmark, for the margin. */
   insertAnswer: (plan: AnswerInsertView, mode: "cursor" | "section", sources: Record<string, CitationView[]>) => InsertOutcome;
+  /** The open file as a turn is told it (S194); null until the editor is ready. */
+  openFile: () => OpenFileView | null;
+  /** The Companion's change to the open document as tracked changes under its name (S195, S196). */
+  propose: (written: WrittenView, how: { edit: string } | "section", why: string) => ChangeOutcome;
 };
 
 export type OutlineItem = { text: string; level: number; blockId: string };
@@ -59,6 +64,8 @@ export type WorkingEditorState = {
   section: string | null;
   /** "Pasted as plain text: <why>", until the next edit (S180). */
   notice?: string | null;
+  /** The text selected now, which a turn reads as "this" (S194); empty when nothing is. */
+  selection?: string;
 };
 
 type Opened = { name: string; bytes: Uint8Array; stamp: string; claims: ClaimStateView[] };
@@ -99,6 +106,7 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
   const [loads, setLoads] = useState(0);
   const [outline, setOutline] = useState<OutlineItem[]>([]);
   const [section, setSection] = useState<string | null>(null);
+  const [selection, setSelection] = useState("");
   // A formatted paste that came in plain, said until the next edit (S180). The editor says so before the plain
   // text goes in, so the paste's own change is let pass.
   const [notice, setNotice] = useState<string | null>(null);
@@ -137,6 +145,12 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
       setSection(sectionAt(e as InsertEngine)?.heading ?? null);
     } catch {
       setSection(null);
+    }
+    try {
+      const s = e.query({ type: "selectedText" } as never) as unknown;
+      setSelection(typeof s === "string" ? s : "");
+    } catch {
+      setSelection("");
     }
   };
   const readOutline = () => {
@@ -183,9 +197,9 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
   }, [open]);
 
   useEffect(() => {
-    if (doc) onState?.({ name: doc.name, unsaved, outline, section, notice });
+    if (doc) onState?.({ name: doc.name, unsaved, outline, section, notice, selection });
     void commands.setUnsaved(doc && unsaved ? doc.name : null).catch(() => undefined);
-  }, [doc, unsaved, outline, section, notice, onState]);
+  }, [doc, unsaved, outline, section, notice, selection, onState]);
   useEffect(() => () => void commands.setUnsaved(null).catch(() => undefined), []);
   useEffect(
     () => () => {
@@ -246,6 +260,24 @@ const WorkingEditor = forwardRef<WorkingEditorHandle, Props>(function WorkingEdi
             ...ins,
             ...plan.anchors.map((a) => ({ key: a.name, text: a.text, state: "standing", sources: sources[a.name] ?? [] })),
           ]);
+        return out;
+      },
+      openFile: () => {
+        const e = engine.current;
+        const name = live.current.doc?.name;
+        if (!e?.query || !e.getOutline || !e.snapshot || !name) return null;
+        try {
+          return readOpenFile(e as InsertEngine, name);
+        } catch {
+          return null;
+        }
+      },
+      propose: (written, how, why) => {
+        const e = engine.current as Partial<ChangeEngine> | null;
+        if (!e?.exec || !e.query || !e.beginHistoryGroup || !e.getReviewItems || !e.addComment || !e.setEditingMode)
+          return { ok: false, words: "The editor is not ready yet, so nothing was changed." };
+        const out = how === "section" ? proposeSection(e as ChangeEngine, written, why) : proposeEdit(e as ChangeEngine, how.edit, written, why);
+        if (out.ok) setUnsaved(true);
         return out;
       },
     }),

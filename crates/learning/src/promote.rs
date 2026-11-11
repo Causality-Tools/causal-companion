@@ -99,15 +99,10 @@ fn is_word(s: &str) -> bool {
 }
 
 fn is_kind(kind: &str) -> bool {
-    [
-        TaskKind::Answer,
-        TaskKind::Research,
-        TaskKind::Draft,
-        TaskKind::General,
-        TaskKind::Change,
-    ]
-    .into_iter()
-    .any(|k| kind_key(k) == kind)
+    TaskKind::ALL
+        .into_iter()
+        .chain([TaskKind::General, TaskKind::Change])
+        .any(|k| kind_key(k) == kind)
 }
 
 impl ClosedForm {

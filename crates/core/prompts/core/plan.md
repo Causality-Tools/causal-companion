@@ -10,3 +10,7 @@ Reply with JSON that fits the schema you are given:
 
 The project's index, if you are shown one, tells you where to look. It is orientation only: never
 treat it as a source. Write in plain British English.
+
+When you are asked for the task's `kind`, choose the kind of work it is. A question about what the
+project's files say is an answer, never a chat or a draft: in doubt between a kind that answers from the
+files (answer, research, fill) and one that does not, choose the one that answers from the files.

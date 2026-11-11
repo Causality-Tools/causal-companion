@@ -488,6 +488,9 @@ fn a_span_a_tool_showed_resolves_to_its_document_text_with_one_number() {
     );
 
     let report = AnswerReport {
+        kind: None,
+        written: None,
+        open: false,
         harness: None,
         run: "ask-1".into(),
         question: "What is planned?".into(),
@@ -511,6 +514,9 @@ fn a_span_a_tool_showed_resolves_to_its_document_text_with_one_number() {
     );
     // The citation map records the hash of the harness the answer's run ran on (S030).
     let hashed = AnswerReport {
+        kind: None,
+        written: None,
+        open: false,
         harness: Some(cc_core::PINNED_HASH.into()),
         ..report.clone()
     };
@@ -3436,6 +3442,9 @@ fn two_claims() -> AnswerReport {
         place: None,
     };
     AnswerReport {
+        kind: None,
+        written: None,
+        open: false,
         harness: None,
         run: "ask-1".into(),
         question: "What are A and B?".into(),
@@ -5231,6 +5240,7 @@ mod files;
 mod gate;
 mod harness_page;
 mod improve;
+mod kinds;
 mod lessons;
 mod person_wide;
 mod profile;

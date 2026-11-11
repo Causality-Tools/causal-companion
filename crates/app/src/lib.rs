@@ -1954,9 +1954,10 @@ pub use cc_extract::Passes;
 /// A drop's words by its key, for the roots that show an extraction report.
 pub use cc_extract::drop_words;
 pub use work::{
-    AnswerReport, Asked, Citation, CitedClaim, Drafted, EXTRACT_CTX, ExtractStep, Extraction,
-    ExtractionRan, Gate, JoinedEvents, Joining, Routed, Routes, SYSTEM_ONE_MODEL, SummaryReport,
-    answer_draft, book_of, decision_words, is_system_one, pool_role, supported_claims,
+    AnswerReport, Asked, Asking, Citation, CitedClaim, Drafted, EXTRACT_CTX, ExtractStep,
+    Extraction, ExtractionRan, Gate, JoinedEvents, Joining, Routed, Routes, SYSTEM_ONE_MODEL,
+    SummaryReport, Written, WrittenSection, answer_draft, book_of, decision_words, is_system_one,
+    pool_role, supported_claims,
 };
 pub use work_graph::{WORK_VIEW_RUNS, WorkView, WorkViewEdge, work_view};
 

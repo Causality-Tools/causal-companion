@@ -10,6 +10,8 @@ fn input(kind: TaskKind) -> RunInput {
             kind,
             text: "What led to the delay?".into(),
         },
+        kind_open: false,
+        open: None,
         budget: Budget::default(),
         material: vec![
             Material {
@@ -254,9 +256,9 @@ fn an_unreadable_delivery_is_retried_once_with_the_validators_words_then_fails()
 }
 
 #[test]
-fn a_draft_run_delivers_a_document() {
+fn a_fill_run_delivers_a_checked_document() {
     let doc = r#"{"title":"The delay","sections":[{"heading":"Cause","claims":[{"text":"The delivery was missed.","cites":["ev_1"]}]}],"caveats":[]}"#;
-    let log = drive(input(TaskKind::Draft), &[doc]);
+    let log = drive(input(TaskKind::Fill), &[doc]);
     assert!(matches!(
         log.outcome,
         Some(Outcome::Delivered {
@@ -359,6 +361,7 @@ mod doubt;
 mod fit;
 mod harness;
 mod investigate;
+mod kinds;
 mod parts;
 mod research;
 mod route;
@@ -373,6 +376,7 @@ fn a_delivery_with_no_claims_says_there_is_no_answer_not_that_every_claim_is_bac
             caveats: vec!["Part 1 of the question is not answered.".into()],
         },
         verification: Verification {
+            checked: true,
             verified: true,
             claims: Vec::new(),
             judged: None,

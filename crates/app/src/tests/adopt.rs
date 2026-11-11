@@ -708,6 +708,9 @@ fn a_run_reverts_only_a_win_it_worked_by() {
     let store = app.open_project(&entry.id).expect("store");
     let worked_by = app.harness_of(&store).expect("assembled");
     let answer = |unsupported: usize| AnswerReport {
+        kind: None,
+        written: None,
+        open: false,
         harness: Some(worked_by.hash.clone()),
         run: "ask-20".into(),
         question: QUESTION.into(),

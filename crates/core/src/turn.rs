@@ -193,7 +193,8 @@ pub(crate) const CALL_TOOLS: &str = "call_tools";
 /// The name of a kind's delivery step.
 pub fn delivery_step(kind: TaskKind) -> &'static str {
     match kind {
-        TaskKind::Draft => "final_document",
+        TaskKind::Fill | TaskKind::Draft | TaskKind::Edit | TaskKind::Transform => "final_document",
+        TaskKind::Organise | TaskKind::Chat => "final_result",
         TaskKind::Change => "final_change",
         TaskKind::Answer | TaskKind::Research | TaskKind::General => "final_answer",
     }
@@ -240,7 +241,40 @@ pub fn turn_schema_with_parts(
     );
     let mut required = vec!["step"];
     match kind {
-        TaskKind::Draft => {
+        TaskKind::Draft | TaskKind::Edit | TaskKind::Transform => {
+            // Not source-checked (S182): paragraphs of plain text, no claim and no source, and what
+            // the text needs that nothing shown holds, each marked where it goes (S196).
+            props.insert("title".into(), json!({ "type": "string" }));
+            props.insert(
+                "sections".into(),
+                json!({
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "heading": { "type": "string" },
+                            "paragraphs": { "type": "array", "items": { "type": "string" } }
+                        },
+                        "required": ["heading", "paragraphs"],
+                        "additionalProperties": false
+                    }
+                }),
+            );
+            props.insert(
+                "missing".into(),
+                json!({ "type": "array", "items": { "type": "string" } }),
+            );
+            required.extend(["title", "sections", "missing", "caveats"]);
+        }
+        TaskKind::Organise | TaskKind::Chat => {
+            props.insert("done".into(), json!({ "type": "string" }));
+            props.insert(
+                "files".into(),
+                json!({ "type": "array", "items": { "type": "string" } }),
+            );
+            required.extend(["done", "files", "caveats"]);
+        }
+        TaskKind::Fill => {
             props.insert("title".into(), json!({ "type": "string" }));
             props.insert(
                 "sections".into(),
@@ -340,6 +374,10 @@ struct Raw {
     summary: Option<String>,
     #[serde(default)]
     gaps: Vec<RawGap>,
+    done: Option<String>,
+    files: Option<Vec<String>>,
+    #[serde(default)]
+    missing: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -364,7 +402,9 @@ struct RawClaim {
 #[derive(Deserialize)]
 struct RawSection {
     heading: String,
+    #[serde(default)]
     claims: Vec<RawClaim>,
+    paragraphs: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -426,8 +466,69 @@ pub(crate) fn parse_reply(text: &str, kind: TaskKind, may_call: bool) -> Result<
     let caveats = raw.caveats.unwrap_or_default();
     let gaps = raw.gaps.into_iter().map(|g| (g.part, g.words)).collect();
     let mut parts = Vec::new();
+    // An unchecked kind carries no sources (S182): a handle written into its text is corrected once.
+    let no_handles = |text: &str| -> Result<(), String> {
+        let (_, found) = crate::delivery::strip_handles(text);
+        if found.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "this work is not source-checked, so it carries no sources: take {} out of its text",
+                found.join(", ")
+            ))
+        }
+    };
     let delivery = match kind {
-        TaskKind::Draft => match (raw.title, raw.sections) {
+        TaskKind::Draft | TaskKind::Edit | TaskKind::Transform => match (raw.title, raw.sections) {
+            (Some(title), Some(sections)) => {
+                let mut out = Vec::new();
+                for s in sections {
+                    let Some(paragraphs) = s.paragraphs else {
+                        return Err(format!("{deliver} needs each section's paragraphs"));
+                    };
+                    no_handles(&s.heading)?;
+                    let mut claims = Vec::new();
+                    for text in paragraphs {
+                        no_handles(&text)?;
+                        claims.push(Claim {
+                            text,
+                            cites: Vec::new(),
+                        });
+                    }
+                    out.push(DraftSection {
+                        heading: s.heading,
+                        claims,
+                    });
+                }
+                let mut caveats = caveats;
+                // Each gap the text marks is listed on the turn (S196).
+                caveats.extend(
+                    raw.missing
+                        .iter()
+                        .map(|m| m.trim())
+                        .filter(|m| !m.is_empty())
+                        .map(|m| format!("Missing: {}", m.trim_end_matches('.'))),
+                );
+                Delivery::Document {
+                    title,
+                    sections: out,
+                    caveats,
+                }
+            }
+            _ => return Err(format!("{deliver} needs a title and its sections")),
+        },
+        TaskKind::Organise | TaskKind::Chat => match raw.done {
+            Some(done) => {
+                no_handles(&done)?;
+                Delivery::Result {
+                    done,
+                    files: raw.files.unwrap_or_default(),
+                    caveats,
+                }
+            }
+            None => return Err(format!("{deliver} needs what was done, in `done`")),
+        },
+        TaskKind::Fill => match (raw.title, raw.sections) {
             (Some(title), Some(sections)) => Delivery::Document {
                 title,
                 sections: sections
@@ -606,8 +707,12 @@ pub fn plan_schema(tools: &[ToolOffer], choose_kind: bool) -> Value {
         "additionalProperties": false
     });
     if choose_kind {
-        schema["properties"]["kind"] =
-            json!({ "type": "string", "enum": ["answer", "research", "draft", "general"] });
+        // One of the eight kinds (S181); a change is never the plan's to choose (S073).
+        let kinds: Vec<&str> = TaskKind::ALL
+            .iter()
+            .map(|k| crate::run::kind_key(*k))
+            .collect();
+        schema["properties"]["kind"] = json!({ "type": "string", "enum": kinds });
         schema["required"] = json!(["approach", "look_for", "tools", "parts", "kind"]);
     }
     schema

@@ -232,7 +232,7 @@ describe("asking in the window", () => {
   it("streams the turn's steps, then delivers the answer with its numbered, titled sources", async () => {
     const settle = held();
     const { chat, form } = await chooseAndAsk();
-    expect(commands.ask).toHaveBeenCalledWith("p1", question, null, expect.anything());
+    expect(commands.ask).toHaveBeenCalledWith("p1", question, null, null, null, expect.anything());
     expect(within(chat).getByText(question)).toBeTruthy();
     expect(within(form).getByRole("button", { name: "Ask" })).toHaveProperty("disabled", true);
     send({ kind: "stepStarted", step: 1, words: "Reading 2 documents in full", role: "part reader", model: "qwen3.8:27b", host: "studio.local:31434" });

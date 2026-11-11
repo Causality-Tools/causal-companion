@@ -42,12 +42,17 @@ pub(crate) const RESEARCH: &str = include_str!("../prompts/core/research.md");
 pub(crate) const RESEARCH_PLAN: &str = include_str!("../prompts/core/research_plan.md");
 /// The summariser's system prompt.
 pub(crate) const SUMMARISER: &str = include_str!("../prompts/core/summariser.md");
+/// The writing model's system prompt for the unchecked kinds that end in a document: a draft, an edit
+/// or a transformation (S182).
+pub(crate) const WRITE: &str = include_str!("../prompts/core/write.md");
+/// The system prompt for the unchecked kinds that end in `final_result`: a chat, or file work (S183).
+pub(crate) const RESULT: &str = include_str!("../prompts/core/result.md");
 
 /// The folder the pinned core sits under. Nothing under it is on the surface.
 pub const CORE: &str = "core/";
 
 /// The pinned core's files, by their path in the tree.
-const PINNED: [(&str, &str); 9] = [
+const PINNED: [(&str, &str); 11] = [
     ("core/answer.md", ANSWER),
     ("core/change.md", CHANGE),
     ("core/draft.md", DRAFT),
@@ -56,12 +61,14 @@ const PINNED: [(&str, &str); 9] = [
     ("core/repair.md", REPAIR),
     ("core/research.md", RESEARCH),
     ("core/research_plan.md", RESEARCH_PLAN),
+    ("core/result.md", RESULT),
     ("core/summariser.md", SUMMARISER),
+    ("core/write.md", WRITE),
 ];
 
 /// The hash of the pinned core as this version ships it. A test holds it to the text, so a change to
 /// the pinned text changes this line too, where review sees it.
-pub const PINNED_HASH: &str = "d8627c8c217d3f88dea76e19dee380aa9f837fac0798192b67361b7cd8e0dc57";
+pub const PINNED_HASH: &str = "70b801c8e4303e17bd342befe4e253f9cc5e5dafdb4c24d0424f6d19f5048cdc";
 
 /// The roles a run cannot work without: their `agents/<role>.md` cannot be removed.
 const REQUIRED_ROLES: [Role; 3] = [Role::Planner, Role::PartReader, Role::Summariser];
@@ -445,7 +452,12 @@ impl Surface {
         let kinds = [
             TaskKind::Answer,
             TaskKind::Research,
+            TaskKind::Fill,
             TaskKind::Draft,
+            TaskKind::Edit,
+            TaskKind::Transform,
+            TaskKind::Organise,
+            TaskKind::Chat,
             TaskKind::General,
             TaskKind::Change,
         ];

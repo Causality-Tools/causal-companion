@@ -470,11 +470,117 @@ pub struct AnswerReport {
     /// The hash of the harness tree the run ran on (S030); none for an answer kept before it was recorded.
     #[serde(default)]
     pub harness: Option<String>,
+    /// The kind the run worked as, by its key (S181); none for an answer kept before kinds were kept,
+    /// which was an answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Whether its kind was open when it was asked (S184): typed with no kind chosen, so the planner
+    /// chose it. An improve pass's probe asks as it was asked, so it replays the same requests.
+    #[serde(default)]
+    pub open: bool,
+    /// What an unchecked kind delivered (S182): its text or its reply, and the files it changed. Its
+    /// result is not source-checked, holds no claims and is never shown as checked. None for a checked
+    /// kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<Written>,
+}
+
+impl AnswerReport {
+    /// Whether the result was source-checked: every checked kind's is, and no unchecked kind's is.
+    pub fn checked(&self) -> bool {
+        self.written.is_none()
+    }
+}
+
+/// What an unchecked kind delivered (S182): for a draft, an edit or a transformation, its title and
+/// its sections, each a heading and paragraphs, a gap marked `[missing: …]` where it goes (S196); for a
+/// chat or file work, its reply in `done` and the files it changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Written {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub sections: Vec<WrittenSection>,
+    #[serde(default)]
+    pub done: String,
+    #[serde(default)]
+    pub files: Vec<String>,
+}
+
+/// A heading and its paragraphs, in order.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WrittenSection {
+    pub heading: String,
+    pub paragraphs: Vec<String>,
+}
+
+impl Written {
+    /// What an unchecked delivery holds, or none for a checked one.
+    pub fn of(delivery: &cc_core::Delivery, checked: bool) -> Option<Written> {
+        if checked {
+            return None;
+        }
+        Some(match delivery {
+            cc_core::Delivery::Document {
+                title, sections, ..
+            } => Written {
+                title: title.clone(),
+                sections: sections
+                    .iter()
+                    .map(|s| WrittenSection {
+                        heading: s.heading.clone(),
+                        paragraphs: s.claims.iter().map(|c| c.text.clone()).collect(),
+                    })
+                    .collect(),
+                ..Written::default()
+            },
+            cc_core::Delivery::Result { done, files, .. } => Written {
+                done: done.clone(),
+                files: files.clone(),
+                ..Written::default()
+            },
+            other => Written {
+                sections: vec![WrittenSection {
+                    heading: String::new(),
+                    paragraphs: other.claims().iter().map(|c| c.text.clone()).collect(),
+                }],
+                ..Written::default()
+            },
+        })
+    }
 }
 
 /// How a question is asked: afresh, in the project's chat after a turn (none for a new line), or as a
 /// probe of an improve pass, which starts from the line of the chat its first answer did and is no turn
 /// of it (S101).
+/// What the window says of a task beside its words: the kind the person chose, if any (S184), and the
+/// file open in front of them, its outline and selection (S194).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Asking<'a> {
+    pub kind: Option<TaskKind>,
+    pub open: Option<&'a str>,
+}
+
+/// Where a run's kind comes from (S184).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KindGiven {
+    /// Given by the code that asks, such as an eval's answer: routed in shadow, and it stands.
+    Given(TaskKind),
+    /// Chosen by the person, a skill or an action: not routed.
+    Chosen(TaskKind),
+    /// Typed into the composer with no kind chosen: the planner chooses.
+    Open,
+}
+
+impl KindGiven {
+    fn kind(self) -> TaskKind {
+        match self {
+            KindGiven::Given(k) | KindGiven::Chosen(k) => k,
+            KindGiven::Open => TaskKind::Answer,
+        }
+    }
+}
+
 enum How<'a> {
     Afresh,
     InChat(Option<u32>),
@@ -1600,7 +1706,8 @@ impl App {
             .ask_with(
                 project,
                 question,
-                TaskKind::Answer,
+                None,
+                KindGiven::Given(TaskKind::Answer),
                 routes,
                 How::Afresh,
                 frames,
@@ -1627,7 +1734,12 @@ impl App {
             .ask_with(
                 project,
                 question,
-                TaskKind::Answer,
+                None,
+                if probe.open {
+                    KindGiven::Open
+                } else {
+                    KindGiven::Given(TaskKind::Answer)
+                },
                 routes,
                 How::Probe(probe),
                 frames,
@@ -1655,7 +1767,8 @@ impl App {
             .ask_with(
                 project,
                 question,
-                TaskKind::Research,
+                None,
+                KindGiven::Chosen(TaskKind::Research),
                 routes,
                 How::Afresh,
                 frames,
@@ -1687,7 +1800,38 @@ impl App {
             .ask_with(
                 project,
                 question,
-                TaskKind::Answer,
+                None,
+                KindGiven::Given(TaskKind::Answer),
+                routes,
+                How::InChat(after),
+                frames,
+                cancel,
+            )
+            .await?;
+        Ok((asked, turn.unwrap_or(0)))
+    }
+
+    /// As [`App::ask_in_chat`] for a task from the window (S184): with `kind` the kind the person chose,
+    /// which is not routed; with none, the kind is open and the planner chooses it while System One's
+    /// route learns in shadow. A task whose kind is open, or unchecked, needs nothing mapped (S183).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn ask_in_chat_as(
+        &self,
+        project: &ProjectEntry,
+        question: &str,
+        routes: &Routes,
+        after: Option<u32>,
+        asking: Asking<'_>,
+        frames: impl FnMut(Frame) + Send,
+        cancel: &Cancel,
+    ) -> Result<(Asked, u32)> {
+        let given = asking.kind.map_or(KindGiven::Open, KindGiven::Chosen);
+        let (asked, turn, _) = self
+            .ask_with(
+                project,
+                question,
+                asking.open,
+                given,
                 routes,
                 How::InChat(after),
                 frames,
@@ -1702,12 +1846,16 @@ impl App {
         &self,
         project: &ProjectEntry,
         question: &str,
-        as_kind: TaskKind,
+        open: Option<&str>,
+        given: KindGiven,
         routes: &Routes,
         how: How<'_>,
         frames: impl FnMut(Frame) + Send,
         cancel: &Cancel,
     ) -> Result<(Asked, Option<u32>, Option<PageKept>)> {
+        // The kind the run starts as: the one given or chosen, or an answer while the kind is open.
+        let as_kind = given.kind();
+        let kind_open = given == KindGiven::Open;
         // The line of the chat it starts from, if any, and the probe it is, if it is one.
         let (in_chat, probe) = match how {
             How::Afresh => (None, None),
@@ -1725,8 +1873,9 @@ impl App {
         // The levers the question is asked with: all on unless an eval switched one off (S097), and
         // as the settings hold them: lesson writing, and a System One use kept to shadow.
         let levers = crate::settings::levers_under(self.levers(), &settings, self.is_arm());
-        // Nothing read means nothing to answer from: refuse before any model call, never run blind.
-        let mut read_any = false;
+        // Nothing read means nothing to answer from: a checked kind given or chosen is refused before any
+        // model call, never run blind. An unchecked kind, or one still open, needs no map (S183).
+        let mut read_any = given == KindGiven::Open || !as_kind.checked();
         for d in cc_ingest::documents(&store)? {
             if cc_ingest::parsed(&store, &d.id)?.is_some() {
                 read_any = true;
@@ -1959,9 +2108,13 @@ impl App {
         input.material = material;
         // The orientation, the follow-up, the investigation after parts and routing, as the levers say.
         apply_levers(&mut input, &levers, index, index_from, draft);
-        // A kind the person chose themselves is not routed (S031).
-        if as_kind != TaskKind::Answer {
-            input.route = cc_core::RouteMode::Off;
+        // A kind the person chose themselves is not routed (S031); one still open is the planner's to
+        // choose while System One's route is in shadow (S184).
+        input.open = open.map(str::to_string);
+        match given {
+            KindGiven::Chosen(_) => input.route = cc_core::RouteMode::Off,
+            KindGiven::Open => input.kind_open = true,
+            KindGiven::Given(_) => {}
         }
         // The project's lessons, with lesson writing on (S100): only those out of quarantine, for every
         // run alike, an unattended one included. Off, as it is until measured to help, no run reads one,
@@ -2131,11 +2284,20 @@ impl App {
                 ..
             } => {
                 let book = ran.book().clone();
+                // An unchecked kind's result holds no claims and is not checked (S182).
+                let checked = verification.checked;
                 let report = AnswerReport {
+                    kind: Some(cc_core::kind_key(ran.kind()).to_string()),
+                    open: kind_open,
+                    written: Written::of(delivery, checked),
                     harness: Some(log.harness().to_string()),
                     run: run_id.clone(),
                     question: question.to_string(),
-                    claims: resolve(&store, &drawn, &book, delivery)?,
+                    claims: if checked {
+                        resolve(&store, &drawn, &book, delivery)?
+                    } else {
+                        Vec::new()
+                    },
                     caveats: delivery
                         .caveats()
                         .iter()
@@ -2150,7 +2312,11 @@ impl App {
                     verified: verification.verified,
                     supported: verification.supported(),
                     unsupported: verification.unsupported(),
-                    verdict: verdict(verification.verified, verification.supported()),
+                    verdict: if checked {
+                        verdict(verification.verified, verification.supported())
+                    } else {
+                        format!("{}.", cc_core::NOT_SOURCE_CHECKED)
+                    },
                     warnings: verification
                         .warnings
                         .iter()
@@ -2180,50 +2346,60 @@ impl App {
                 };
                 let chunks_of =
                     |doc: &str| cc_ingest::chunks_across(&store, &drawn, doc).unwrap_or_default();
-                crate::support::check_answer(
-                    &mut report,
-                    crate::support::Checkers::with_levers(routes, &project.id, &levers),
-                    &text_of,
-                    &chunks_of,
-                )
-                .await?;
-                place_citations(&store, &drawn, &mut report.claims);
-                // The first unsupported claim in a run that worked by a promoted win reverts it
-                // (S102). A candidate's run is its candidate's to answer for, not the win's, and a
-                // run asked as another kind of task (S082) is not one a win was measured on.
-                // With the revert switched off in the settings (S105), no claim reverts one.
-                if probe.is_none()
-                    && settings.revert
-                    && as_kind == crate::adopt::ASKED
-                    && let Err(e) = self.revert_on_harm(project, &worked_by, &report)
-                {
-                    report.caveats.push(format!(
+                // An unchecked kind has no support check, no revert, no lesson's use and no reference
+                // looked up: nothing in it was checked (S182).
+                if checked {
+                    crate::support::check_answer(
+                        &mut report,
+                        crate::support::Checkers::with_levers(routes, &project.id, &levers),
+                        &text_of,
+                        &chunks_of,
+                    )
+                    .await?;
+                    place_citations(&store, &drawn, &mut report.claims);
+                    // The first unsupported claim in a run that worked by a promoted win reverts it
+                    // (S102). A candidate's run is its candidate's to answer for, not the win's, and a
+                    // run asked as another kind of task (S082) is not one a win was measured on.
+                    // With the revert switched off in the settings (S105), no claim reverts one.
+                    if probe.is_none()
+                        && settings.revert
+                        && as_kind == crate::adopt::ASKED
+                        && let Err(e) = self.revert_on_harm(project, &worked_by, &report)
+                    {
+                        report.caveats.push(format!(
                         "A claim here is not supported by its sources, and whether a win shared with your projects should be taken back for it could not be recorded. {}",
                         e.entry().message
                     ));
-                }
-                // A supported delivery planned with a lesson is that lesson's use (S103): its count
-                // for the curator starts again, and a stale one is fresh again. Supported is the
-                // verifier's word: the check passed and a claim stood. A candidate's run is an
-                // experiment, and counts as no use. The record never costs the person their answer.
-                if probe.is_none()
-                    && report.verified
-                    && report.supported > 0
-                    && !planned_with.is_empty()
-                    && let Err(e) = cc_learning::Lessons::new(&store)
-                        .and_then(|l| l.used_by(&run_id, &planned_with, now_i64()))
-                {
-                    report.caveats.push(format!(
+                    }
+                    // A supported delivery planned with a lesson is that lesson's use (S103): its count
+                    // for the curator starts again, and a stale one is fresh again. Supported is the
+                    // verifier's word: the check passed and a claim stood. A candidate's run is an
+                    // experiment, and counts as no use. The record never costs the person their answer.
+                    if probe.is_none()
+                        && report.verified
+                        && report.supported > 0
+                        && !planned_with.is_empty()
+                        && let Err(e) = cc_learning::Lessons::new(&store)
+                            .and_then(|l| l.used_by(&run_id, &planned_with, now_i64()))
+                    {
+                        report.caveats.push(format!(
                         "That this answer was planned with the project's lessons could not be recorded, so they may go stale sooner. {}",
                         e.entry().message
                     ));
-                }
-                // Each scholarly reference the answer gives, checked against Crossref, then OpenAlex,
-                // and marked beside its claim when it is not verified (S083). A probe of an improve
-                // pass has nobody to ask, so it looks nothing up. The run's Stop stops the lookups, not
-                // the answer: it is shown and kept with what was not looked up marked.
-                self.check_references(&project.id, private, probe.is_none(), cancel, &mut report)
+                    }
+                    // Each scholarly reference the answer gives, checked against Crossref, then OpenAlex,
+                    // and marked beside its claim when it is not verified (S083). A probe of an improve
+                    // pass has nobody to ask, so it looks nothing up. The run's Stop stops the lookups, not
+                    // the answer: it is shown and kept with what was not looked up marked.
+                    self.check_references(
+                        &project.id,
+                        private,
+                        probe.is_none(),
+                        cancel,
+                        &mut report,
+                    )
                     .await;
+                }
                 // A research run's page (S082), from its log and this checked answer. It is a record of
                 // rows already kept, so one that could not be written never costs the person their
                 // answer: it is said beside it.
@@ -2477,7 +2653,12 @@ fn task_type_words(choice: &str) -> String {
     match choice {
         "answer" => "a question to answer".into(),
         "research" => "research to do".into(),
+        "fill" => "a response to fill".into(),
         "draft" => "a document to draft".into(),
+        "edit" => "an edit to make".into(),
+        "transform" => "material to transform".into(),
+        "organise" => "files to organise".into(),
+        "chat" => "a conversation".into(),
         "general" => "a general task".into(),
         other => format!("the task type {other}"),
     }

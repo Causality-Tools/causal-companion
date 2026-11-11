@@ -59,6 +59,8 @@ pub(crate) struct Probe {
     pub(crate) after: Option<Option<u32>>,
     /// The person's profile as the first answer's run was given it (S104), a preference a line.
     pub(crate) profile: Vec<String>,
+    /// Whether the first answer's kind was open (S184), so the probe asks as it did.
+    pub(crate) open: bool,
 }
 
 fn work_error(e: impl Catalogued) -> AppError {
@@ -728,6 +730,7 @@ impl App {
                 run: format!("{run}-improve-{}", editor.key()),
                 after,
                 profile: profile.to_vec(),
+                open: first.open,
             };
             pass.lanes[i].run = Some(probe.run.clone());
             let said = format!("Running the task on {}'s candidate", editor.words());
