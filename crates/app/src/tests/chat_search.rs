@@ -38,14 +38,30 @@ fn keep_turns(app: &App, project: &str, turns: &[ChatTurn]) {
 
 /// Leaves the project's file as an app before S115 did: no chat index, and its step not run.
 fn unindex(app: &App, project: &str) {
+    // The file is put back to the step before the index, so every step after it is undone too, and the
+    // next open runs them all again.
+    let steps = crate::MIGRATIONS.1;
+    let at = steps
+        .iter()
+        .position(|s| *s == crate::chat_search::FTS_STEP)
+        .expect("the index is a step");
+    assert_eq!(
+        &steps[at + 1..],
+        &[crate::angles::STEP],
+        "a step added after the chat's index must be undone here too"
+    );
     let store = app.open_project(project).expect("open");
+    let back = format!("UPDATE store_migration SET step = {at} WHERE owner = 'app'");
     for sql in [
+        "DROP TABLE project_angle",
+        "DROP TABLE project_angle_filled",
+        "ALTER TABLE run_framing DROP COLUMN angles",
         "DROP TRIGGER chat_fts_kept",
         "DROP TRIGGER chat_fts_gone",
         "DROP TABLE chat_fts",
-        "UPDATE store_migration SET step = step - 1 WHERE owner = 'app'",
+        back.as_str(),
     ] {
-        store.db().exec(sql, &[]).expect("one step back");
+        store.db().exec(sql, &[]).expect("steps back");
     }
     assert!(
         store
