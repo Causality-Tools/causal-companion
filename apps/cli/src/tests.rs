@@ -2458,6 +2458,212 @@ fn eval_pairs_with_a_lever_off_ask_arm_b_without_it() {
     assert_eq!(read(2).matches("reordering").count(), 1, "{}", read(2));
 }
 
+/// S054: `--orientation both` asks the task's runs with the case index and as many without, in turn, and
+/// compares them: the scores, invented evidence and what each run cost, beside each other. Every run says
+/// the orientation it had, or why it had none; and `both` takes no other pairing.
+#[test]
+fn eval_orientation_both_compares_runs_with_and_without_the_case_index() {
+    let (_rt, stub) = stub_host("qwen3.8:27b");
+    let t = TempDir::new("eval-orientation");
+    let kc = MockKeychain::new();
+    mapped_demo(&stub, &t, &kc);
+    let keys = t.0.join("keys");
+    std::fs::create_dir_all(&keys).expect("keys");
+    let key = keys.join("opening.key.md");
+    std::fs::write(&key, EVAL_KEY).expect("key");
+    let key = key.display().to_string();
+    script_eval_run(&stub);
+    script_eval_run(&stub);
+    let before = stub.requests().len();
+    let r = harness(
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            &key,
+            "--orientation",
+            "both",
+            "--runs",
+            "1",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    for words in [
+        "Paired runs: arm A (follow-up on) against arm B (follow-up on, orientation off), 1 run a task on each, asked in turn.\n",
+        "Arm B (follow-up on, orientation off) against arm A (follow-up on) on opening, ",
+        "\n  Oriented by the case index: ",
+        "\n  No orientation: the case index's orientation was switched off for this run.",
+        "\n  invented evidence: A 0.0 (0.0 to 0.0), B 0.0 (0.0 to 0.0); difference +0.0",
+        "\n  model calls a run: A ",
+        "\n  tokens a run: A ",
+    ] {
+        assert!(r.out.contains(words), "missing {words:?} in:\n{}", r.out);
+    }
+    assert!(
+        !r.out.contains("invented evidence, as much as"),
+        "{}",
+        r.out
+    );
+    // Arm A's run is said oriented and arm B's not, each in its own run's lines.
+    let run_b = r.out.find("Run 2 of 2, arm B").expect("arm B's run");
+    let (a_lines, b_lines) = r.out.split_at(run_b);
+    assert!(a_lines.contains("Oriented by the case index"), "{a_lines}");
+    assert!(b_lines.contains("No orientation: "), "{b_lines}");
+    // Only arm A's planner was shown the case index.
+    let oriented = stub.requests()[before..]
+        .iter()
+        .filter(|r| {
+            r.path == "/api/chat"
+                && r.json()
+                    .to_string()
+                    .contains("What this project holds (orientation only")
+        })
+        .count();
+    assert_eq!(oriented, 1, "arm A's planner alone was oriented");
+    // The log keeps each run's orientation and the arms' cost, in JSON as in words.
+    let log = std::fs::read_dir(t.0.join("eval-log"))
+        .expect("the eval log")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|x| x == "json"))
+        .expect("a log file");
+    let log: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(log).expect("read")).expect("JSON");
+    let lines = log["lines"].as_array().expect("lines");
+    let runs: Vec<&serde_json::Value> = lines.iter().filter(|l| l["kind"] == "eval_run").collect();
+    assert_eq!(runs[0]["oriented"]["had"], "given");
+    assert_eq!(runs[1]["oriented"]["had"], "none");
+    let pairs = lines
+        .iter()
+        .find(|l| l["kind"] == "eval_pairs")
+        .expect("the pairs");
+    let cost: Vec<&str> = pairs["cost"]
+        .as_array()
+        .expect("cost")
+        .iter()
+        .filter_map(|c| c["measure"].as_str())
+        .collect();
+    assert_eq!(cost, ["calls", "tokens"]);
+
+    // `both` pairs the runs itself, so it takes no other pairing.
+    let r = harness(
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            &key,
+            "--orientation",
+            "both",
+            "--pairs",
+            "1",
+            "--arm-b",
+            "follow-up=off",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_ne!(r.code, EXIT_OK);
+    assert!(
+        r.err.contains("--orientation both pairs each task's runs with the case index against as many without it, so it cannot be given with --pairs."),
+        "{}",
+        r.err
+    );
+    let r = harness(
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            &key,
+            "--orientation",
+            "both",
+            "--noise",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert!(r.err.contains("cannot be given with --noise"), "{}", r.err);
+
+    // Off, every run is asked without it, and says why.
+    script_eval_run(&stub);
+    let r = harness(
+        &[
+            "eval",
+            "Demo",
+            "--key",
+            &key,
+            "--orientation",
+            "off",
+            "--runs",
+            "1",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    assert!(
+        r.out.contains(
+            "No orientation: the case index's orientation was switched off for this run."
+        ),
+        "{}",
+        r.out
+    );
+}
+
+/// S054: an arm that invented evidence is said to have, as it must invent none.
+#[test]
+fn paired_runs_say_an_arm_that_invented_evidence() {
+    let spread = |x: f64| eval::spread(&[x]);
+    let invented = eval::Compared {
+        measure: "invented".into(),
+        a: spread(0.0),
+        b: spread(2.0),
+        difference: 2.0,
+        floor: None,
+        mark: eval::Mark::NoFloor,
+    };
+    let line = Line::EvalPairs {
+        key: "opening".into(),
+        a: eval::Arm::default(),
+        b: eval::Arm {
+            orientation: false,
+            ..eval::Arm::default()
+        },
+        compared: vec![invented],
+        cost: eval::compare_cost(
+            &[eval::Measures::from([
+                ("calls".into(), 4.0),
+                ("tokens".into(), 900.0),
+            ])],
+            &[eval::Measures::from([
+                ("calls".into(), 3.0),
+                ("tokens".into(), 600.0),
+            ])],
+            None,
+        ),
+        floor: Err("no noise floor is stored for the task".into()),
+        floor_models: None,
+        floor_arm: None,
+    };
+    let words = line.plain();
+    assert!(
+        words.contains("\nArm B invented evidence, as much as 2.0 in a run: it must be none."),
+        "{words}"
+    );
+    assert!(!words.contains("Arm A invented"), "{words}");
+    assert!(
+        words.contains(
+            "\n  model calls a run: A 4.0 (4.0 to 4.0), B 3.0 (3.0 to 3.0); difference -1.0"
+        ),
+        "{words}"
+    );
+    assert!(
+        words.contains("\n  tokens a run: A 900.0 (900.0 to 900.0), B 600.0 (600.0 to 600.0); difference -300.0"),
+        "{words}"
+    );
+}
+
 /// The first pass's answer for the demo's first document (S046): the two things [`EXTRACTED`] holds.
 const THINGS: &str = r#"{"entities":[
   {"type":"PERSON","name":"Helen Okafor","quote":"Helen Okafor"},
@@ -4766,6 +4972,9 @@ fn cut() -> Result<cc_app::Asked, AppError> {
         answer: None,
         spent: cc_core::Meter::default(),
         taught: cc_app::Taught::default(),
+        oriented: cc_core::Oriented::Without {
+            why: cc_core::NO_ORIENTATION.into(),
+        },
     })
 }
 
@@ -4784,6 +4993,9 @@ fn a_slot_cut_at_the_cap_is_written_from_its_parts_in_order_and_left_empty_only_
             answer: Some(answer_of(run, claims)),
             spent: cc_core::Meter::default(),
             taught: cc_app::Taught::default(),
+            oriented: cc_core::Oriented::Without {
+                why: cc_core::NO_ORIENTATION.into(),
+            },
         })
     };
     assert!(!cut_at_cap(&delivered("r", &["A."])));

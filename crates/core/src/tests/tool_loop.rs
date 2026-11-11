@@ -385,6 +385,93 @@ fn the_case_index_orients_the_plan_within_its_budget_and_the_plan_gives_the_reas
     );
 }
 
+/// The orientation a run's first step and its log record (S054).
+fn first_oriented(log: &RunLog) -> Option<Oriented> {
+    log.turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .find_map(|e| match e {
+            Effect::Record(r) => Some(r.oriented.clone()),
+            _ => None,
+        })
+        .flatten()
+}
+
+/// S054: a run records the orientation it had: what it was made of, its characters, how many the
+/// first prompt showed and that it was cut, on its first step and in its log, and on no later step.
+#[test]
+fn a_run_records_the_orientation_it_had_and_whether_it_was_cut() {
+    let mut i = demo_input();
+    i.orientation = Some(
+        "Reference: the project overview\nCasebook: the delay\nCasebook: the board's decisions"
+            .into(),
+    );
+    i.orientation_from = vec!["the case index".into(), "the case index of Other".into()];
+    i.limits.orientation_chars = 52;
+    let log = drive_with(
+        i,
+        &[PLAN, ROUND_1, ROUND_2, FIRST, REPAIR_CALL, SECOND],
+        tools,
+    );
+    let had = Oriented::Given {
+        from: vec!["the case index".into(), "the case index of Other".into()],
+        chars: 83,
+        shown: 51,
+        cut: true,
+    };
+    assert_eq!(first_oriented(&log), Some(had.clone()));
+    assert_eq!(log.oriented(), had);
+    assert_eq!(
+        had.words(),
+        "Oriented by the case index and the case index of Other: 83 characters, cut to the first 51."
+    );
+    let later = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter(|e| matches!(e, Effect::Record(r) if r.oriented.is_some()))
+        .count();
+    assert_eq!(later, 1, "only the first step carries it");
+    // The log reads back with it, and replays.
+    let back: RunLog = serde_json::from_str(&serde_json::to_string(&log).unwrap()).unwrap();
+    assert_eq!(back.oriented(), had);
+    assert!(replay(&back).is_ok());
+}
+
+/// S054: a run with no orientation records why: the reason the composition root gave, or that none
+/// was given; an orientation of spaces alone is none.
+#[test]
+fn a_run_without_orientation_records_why() {
+    let mut i = demo_input();
+    i.orientation_none = Some("switched off for this run".into());
+    let log = drive_with(
+        i,
+        &[PLAN, ROUND_1, ROUND_2, FIRST, REPAIR_CALL, SECOND],
+        tools,
+    );
+    let none = Oriented::Without {
+        why: "switched off for this run".into(),
+    };
+    assert_eq!(first_oriented(&log), Some(none.clone()));
+    assert_eq!(none.words(), "No orientation: switched off for this run.");
+    assert!(!prompts(&log)[0].0.contains("What this project holds"));
+
+    let mut blank = demo_input();
+    blank.orientation = Some("  \n ".into());
+    assert_eq!(
+        blank.oriented(),
+        Oriented::Without {
+            why: NO_ORIENTATION.into()
+        }
+    );
+    let mut whole = demo_input();
+    whole.orientation = Some("Casebook: the delay".into());
+    assert_eq!(
+        whole.oriented().words(),
+        "Oriented: 19 characters, shown whole."
+    );
+}
+
 /// S100: the lessons a run is given are read with the orientation, before the plan, and by no step
 /// after it; they are told apart from sources. A run given none says nothing of lessons, and its log
 /// is written as it was before a run could be given any.

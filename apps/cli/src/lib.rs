@@ -353,6 +353,12 @@ enum Action {
         /// Write lessons is set to in the app's settings: off, its runs read and write no lesson.
         #[arg(long, value_name = "ON|OFF", default_value = "off", value_parser = ["on", "off"])]
         lessons: String,
+        /// Whether the case index orients each run (S054): `on` (the default), `off`, or `both`, which
+        /// asks each task --runs times with it and as many without, in turn, and compares them: key
+        /// lines stated, invented evidence (which must be none) and what each run cost, beside each other.
+        /// `both` is `--pairs N --arm-b orientation=off` with N from --runs.
+        #[arg(long, value_name = "ON|OFF|BOTH", default_value = "on", value_parser = ["on", "off", "both"])]
+        orientation: String,
         /// Paired runs (S093): each task asked N times on arm A, as the other options set it, and N times
         /// on arm B, alternately; each arm's mean and spread, and their difference read against the task's
         /// noise floor.
@@ -627,7 +633,12 @@ task N times on arm A, as the other options set it, and N times on arm B, altern
 and spread, and the difference of the means, marked within or beyond the task's floor, or saying that no floor is \
 stored or that the key has changed since; and says when the floor was measured on other models or another arm. \
 In paired and noise runs every run asks the roles under test \
-again, the first too, so that no run is a replay of an earlier one.\n\n\
+again, the first too, so that no run is a replay of an earlier one. Beside the measures, each pair compares what \
+a run cost, model calls and tokens; and an arm that invented any evidence is said to have, as it must invent none.\n\n\
+Orientation, measured (S054). --orientation both asks each task --runs times with the case index orienting it \
+and as many without, in turn, as --pairs with --arm-b orientation=off does; --orientation off asks every run \
+without it. Every run says the orientation it had: what it was made of (the project's case index, and each \
+project drawn on), its size and whether it was cut to fit, or why it had none.\n\n\
 The levers arm B can set (S097), each on by default, as the person's questions run: orientation (the case index \
 orients the run), summaries (the project's, folders' and documents' summaries a question starts from), meaning \
 (search by meaning beside words), follow-up (what an answer names missing looked for), after-parts (after a \
@@ -1076,6 +1087,9 @@ pub enum HarnessError {
     TaskFileUnread { path: PathBuf, why: String },
     #[error("arm B is the same as arm A ({0})")]
     ArmUnchanged(String),
+    /// `--orientation both` pairs the runs itself, so it takes no other pairing (S054).
+    #[error("--orientation both cannot be given with {0}")]
+    OrientationBothWith(&'static str),
     /// A paired eval could not read the project as one of its arms reads it, or, with no arm, as it is
     /// set again once an arm had read it otherwise (S046).
     #[error("{project} could not be read in {passes} passes: {why}")]
@@ -1261,6 +1275,13 @@ impl Catalogued for HarnessError {
                     "Arm B sets nothing apart from arm A ({arm}), so there is nothing to pair."
                 ),
                 "Set a lever to another value with --arm-b, such as --arm-b follow-up=off; to measure how much the same harness varies, use --noise.",
+            ),
+            HarnessError::OrientationBothWith(option) => Entry::new(
+                "harness/orientation-both",
+                format!(
+                    "--orientation both pairs each task's runs with the case index against as many without it, so it cannot be given with {option}."
+                ),
+                "Give --orientation both with --runs for how many runs each arm gets, or pair other levers with --pairs and --arm-b, where --arm-b orientation=off pairs the orientation too.",
             ),
             HarnessError::ArmNotRead {
                 project,
@@ -2147,6 +2168,8 @@ enum Line {
         /// A document task's file, and the file's own check (S095); none for an answer.
         #[serde(skip_serializing_if = "Option::is_none")]
         document: Option<DocumentRun>,
+        /// The orientation the run had, or why it had none (S054).
+        oriented: cc_core::Oriented,
     },
     EvalSummary {
         /// The task's key, and its project (S092).
@@ -2231,6 +2254,9 @@ enum Line {
         a: eval::Arm,
         b: eval::Arm,
         compared: Vec<eval::Compared>,
+        /// What the arms' runs cost, model calls and tokens a run, compared the same way (S054).
+        #[serde(default)]
+        cost: Vec<eval::Compared>,
         floor: Result<String, String>,
         /// The floor's models and hosts, when they are not those the arms went to.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -3364,13 +3390,15 @@ impl Line {
                 all_calls,
                 models: _,
                 document,
+                oriented,
             } => {
                 let head = run_head(*run, *of, arm.as_deref());
                 if !delivered {
                     return format!(
-                        "{head}: no answer ({outcome}); 0 of {scoreable} rows covered, {seconds} s.{}{}",
+                        "{head}: no answer ({outcome}); 0 of {scoreable} rows covered, {seconds} s.{}{}\n  {}",
                         document.as_ref().map(document_words).unwrap_or_default(),
-                        spent_words(spent, all_calls)
+                        spent_words(spent, all_calls),
+                        oriented.words()
                     );
                 }
                 let mut s = format!(
@@ -3415,6 +3443,7 @@ impl Line {
                     invented_words(invented)
                 ));
                 s.push_str(&spent_words(spent, all_calls));
+                s.push_str(&format!("\n  {}", oriented.words()));
                 s
             }
             Line::EvalSummary {
@@ -3683,6 +3712,7 @@ impl Line {
                 a,
                 b,
                 compared,
+                cost,
                 floor,
                 floor_models,
                 floor_arm,
@@ -3700,7 +3730,7 @@ impl Line {
                         "no difference marked: {why}; run `harness eval --noise` over the task to measure it first:"
                     )),
                 }
-                for c in compared {
+                for c in compared.iter().chain(cost) {
                     let sp = |x: &eval::Spread| {
                         format!(
                             "{} ({} to {})",
@@ -3733,6 +3763,18 @@ impl Line {
                 }
                 if compared.is_empty() {
                     s.push_str("\n  No measure was taken on both arms.");
+                }
+                // Invented evidence must be none on either arm (S092, S054): an arm that invented any is
+                // said in so many words, whatever its other scores.
+                if let Some(c) = compared.iter().find(|c| c.measure == "invented") {
+                    for (name, x) in [("A", &c.a), ("B", &c.b)] {
+                        if x.max > 0.0 {
+                            s.push_str(&format!(
+                                "\nArm {name} invented evidence, as much as {} in a run: it must be none.",
+                                measure_value("invented", x.max)
+                            ));
+                        }
+                    }
                 }
                 if let Some(models) = floor_models {
                     s.push_str(&format!(
@@ -5678,6 +5720,7 @@ fn perform(
             fresh,
             follow_up,
             lessons,
+            orientation,
             pairs,
             arm_b,
             noise,
@@ -5685,9 +5728,30 @@ fn perform(
             let arm = eval::Arm {
                 follow_up: follow_up == "on",
                 lessons: lessons == "on",
+                orientation: orientation != "off",
                 ..eval::Arm::default()
             };
+            // Both: the task's runs with the case index and as many without, paired (S054).
+            let both = orientation == "both";
+            if both {
+                let with = [
+                    (pairs.is_some(), "--pairs"),
+                    (arm_b.is_some(), "--arm-b"),
+                    (*noise, "--noise"),
+                    (response.is_some(), "--response"),
+                ];
+                if let Some((_, option)) = with.iter().find(|(given, _)| *given) {
+                    return Err(HarnessError::OrientationBothWith(option));
+                }
+            }
             let (mode, runs) = match (pairs, arm_b) {
+                _ if both => {
+                    let b = eval::Arm {
+                        orientation: false,
+                        ..arm
+                    };
+                    (EvalMode::Pairs { b }, *runs)
+                }
                 (Some(n), Some(levers)) => {
                     let b = arm.with(levers);
                     if b == arm {
@@ -7157,6 +7221,9 @@ fn eval_runs(
         let unsupported = left_out + withdrawn + not_stated;
         measure("unsupported", unsupported as f64);
         measure("invented", invented.count() as f64);
+        // What the run cost, compared beside the scores (S054).
+        measure("calls", f64::from(asked.spent.calls));
+        measure("tokens", asked.spent.tokens as f64);
         if let Some(d) = &document {
             if d.check.is_some() {
                 t.written += 1;
@@ -7228,6 +7295,7 @@ fn eval_runs(
             all_calls,
             models: models.clone(),
             document,
+            oriented: asked.oriented.clone(),
         });
     }
     app.cache().end_refresh();
@@ -7361,6 +7429,11 @@ fn eval_runs(
                 &tallies[1].measures,
                 floor.as_ref().ok().map(|f| &f.floor),
             );
+            let cost = eval::compare_cost(
+                &tallies[0].measures,
+                &tallies[1].measures,
+                floor.as_ref().ok().map(|f| &f.floor),
+            );
             let floor_models = floor
                 .as_ref()
                 .ok()
@@ -7372,6 +7445,7 @@ fn eval_runs(
                 a: arm,
                 b,
                 compared,
+                cost,
                 floor: floor.map(|f| f.date),
                 floor_models,
                 floor_arm,
@@ -7391,8 +7465,11 @@ fn joined_asked(question: &str, asks: Vec<cc_app::Asked>, empty: &[String]) -> c
     let mut delivered: Option<Outcome> = None;
     let mut other: Option<Outcome> = None;
     let mut dropped_all: Vec<cc_core::Dropped> = Vec::new();
+    // Every slot's ask is oriented alike; the first one's orientation stands for them all (S054).
+    let mut oriented: Option<cc_core::Oriented> = None;
     for a in asks {
         spent.add(a.spent);
+        oriented.get_or_insert(a.oriented);
         match a.outcome {
             Outcome::Delivered { ref dropped, .. } => {
                 dropped_all.extend(dropped.iter().cloned());
@@ -7482,6 +7559,9 @@ fn joined_asked(question: &str, asks: Vec<cc_app::Asked>, empty: &[String]) -> c
         answer,
         spent,
         taught: cc_app::Taught::default(),
+        oriented: oriented.unwrap_or_else(|| cc_core::Oriented::Without {
+            why: "no slot was asked".into(),
+        }),
     }
 }
 

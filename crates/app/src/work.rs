@@ -489,6 +489,8 @@ pub struct Asked {
     /// What the turn's question taught the person's profile (S104): each change, to show as
     /// "Remembered: …" with its undo, and why something heard was not kept. Empty outside a chat.
     pub taught: crate::Taught,
+    /// The orientation the run had, or why it had none, as its log records it (S054).
+    pub oriented: cc_core::Oriented,
 }
 
 /// A research run's page as kept in the casebook, or why it could not be written (S082).
@@ -1733,14 +1735,19 @@ impl App {
                 }
             }
         }
-        let (index, draft) = {
+        let (index, index_from, draft) = {
             let codex = Codex::new(&store).map_err(codex_error)?;
-            let mut index = match codex.page(INDEX_PATH).map_err(codex_error)? {
+            let page = codex.page(INDEX_PATH).map_err(codex_error)?;
+            let mut index_from = vec![own_index_words(page.is_some()).to_string()];
+            let mut index = match page {
                 Some(p) => p.body_md,
                 None => codex
                     .index(&cc_codex::gather_case_facts(&store).map_err(codex_error)?)
                     .map_err(codex_error)?,
             };
+            if index.trim().is_empty() {
+                index_from.clear();
+            }
             // Each project drawn on, by its own case index, so the plan knows what it holds.
             for d in &drawn {
                 let theirs = Codex::new(d.store)
@@ -1753,6 +1760,10 @@ impl App {
                             .take(DRAWN_INDEX_CHARS)
                             .collect::<String>()
                     });
+                index_from.push(match theirs.is_some() {
+                    true => format!("the case index of {}", d.name),
+                    false => format!("the name of {}, which holds no case index yet", d.name),
+                });
                 index.push_str(&format!(
                     "\n\n## Also read: the project {}\n\nsearch_project and read_document reach its documents, named \"{} › path\".\n\n{}",
                     d.name,
@@ -1768,7 +1779,7 @@ impl App {
                 }
                 None => None,
             };
-            (index, draft)
+            (index, index_from, draft)
         };
         let mut input = RunInput::new(as_kind, question);
         // The harness it works by: the pinned core and the base of the modules switched on (S030). A
@@ -1915,7 +1926,7 @@ impl App {
         started.switched_off = levers.off_words();
         input.material = material;
         // The orientation, the follow-up, the investigation after parts and routing, as the levers say.
-        apply_levers(&mut input, &levers, index, draft);
+        apply_levers(&mut input, &levers, index, index_from, draft);
         // A kind the person chose themselves is not routed (S031).
         if as_kind != TaskKind::Answer {
             input.route = cc_core::RouteMode::Off;
@@ -2229,6 +2240,7 @@ impl App {
                 answer,
                 spent,
                 taught,
+                oriented: log.oriented(),
             },
             turn,
             page,
@@ -2868,17 +2880,31 @@ pub(crate) async fn rerank_as(
 /// the orientation is on, the person's draft going with it either way; with the follow-up off it has no
 /// rounds to look for what is missing; the investigation after parts; how System One routes its kind;
 /// and how it triages what the run's tools return (S081).
+///
+/// The run records what its orientation is made of (S054): `from` names the indexes `index` holds, the
+/// project's own and each drawn on, and the draft is named when it goes too; with none, why.
 pub(crate) fn apply_levers(
     input: &mut RunInput,
     levers: &crate::Levers,
     index: String,
+    from: Vec<String>,
     draft: Option<String>,
 ) {
-    let orientation: Vec<String> = [levers.orientation.then_some(index), draft]
-        .into_iter()
-        .flatten()
-        .filter(|s| !s.is_empty())
-        .collect();
+    let index = Some(index).filter(|i| levers.orientation && !i.trim().is_empty());
+    let draft = draft.filter(|d| !d.trim().is_empty());
+    input.orientation_from = match &index {
+        Some(_) => from,
+        None => Vec::new(),
+    };
+    if draft.is_some() {
+        input.orientation_from.push(DRAFT_ORIENTS.into());
+    }
+    let why = match levers.orientation {
+        false => ORIENTATION_OFF,
+        true => NO_CASE_INDEX,
+    };
+    input.orientation_none = (index.is_none() && draft.is_none()).then(|| why.into());
+    let orientation: Vec<String> = [index, draft].into_iter().flatten().collect();
     input.orientation = (!orientation.is_empty()).then(|| orientation.join("\n\n"));
     if !levers.follow_up {
         input.limits.investigate_rounds = 0;
@@ -2886,6 +2912,24 @@ pub(crate) fn apply_levers(
     input.limits.investigate_parts = levers.after_parts;
     input.route = levers.route;
     input.triage = levers.triage;
+}
+
+/// Why a run had no orientation when an eval's arm switched it off (S054).
+pub const ORIENTATION_OFF: &str = "the case index's orientation was switched off for this run";
+
+/// Why a run had no orientation when the project holds no case index to give it (S054).
+pub const NO_CASE_INDEX: &str = "the project has no case index yet";
+
+/// What the orientation holds beside the case index when the person has a draft open (S168, S054).
+pub const DRAFT_ORIENTS: &str = "the person's draft";
+
+/// The case index a run is oriented by, named as its orientation records it (S054): the one a map
+/// wrote, or one gathered from the rows for this run when no map has written it yet.
+fn own_index_words(written: bool) -> &'static str {
+    match written {
+        true => "the case index",
+        false => "the case index, gathered from the rows for this run as no map has written it yet",
+    }
 }
 
 /// Search's first [`RERANK_DEPTH`] passages reordered by System One's yes to [`RERANK_QUESTION`],

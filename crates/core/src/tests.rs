@@ -33,6 +33,8 @@ fn input(kind: TaskKind) -> RunInput {
         doubted: vec![],
         limits: Limits::default(),
         orientation: None,
+        orientation_from: Vec::new(),
+        orientation_none: None,
         route: RouteMode::Off,
         triage: TriageMode::Off,
         history: History::default(),

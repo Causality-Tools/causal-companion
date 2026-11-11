@@ -296,6 +296,14 @@ pub struct RunInput {
     /// The project's case index (the Codex's index text), to orient the run. Never evidence.
     #[serde(default)]
     pub orientation: Option<String>,
+    /// What the orientation is made of, each in a few words, as the composition root gives it (S054):
+    /// "the case index", "the case index of <project>". A log written before it reads back with none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub orientation_from: Vec<String>,
+    /// Why the run has no orientation, when it has none (S054), as the composition root says it:
+    /// "switched off for this run", "the project has no case index yet".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orientation_none: Option<String>,
     /// How the task kind is routed (S031). The composition root sets `Off` when the person chose the
     /// kind themselves.
     #[serde(default)]
@@ -538,6 +546,21 @@ fn halves(text: &str) -> Option<(String, String)> {
     Some((text[..at].to_string(), text[at..].to_string()))
 }
 
+/// The orientation as the first prompt shows it within `limit` characters, cut at the last line break
+/// that fits when it is longer, and its whole length in characters.
+fn orientation_cut(index: &str, limit: usize) -> (String, usize) {
+    let total = index.chars().count();
+    if total <= limit {
+        return (index.to_string(), total);
+    }
+    let cut: String = index.chars().take(limit).collect();
+    let cut = match cut.rfind('\n') {
+        Some(at) if at > 0 => cut[..at].to_string(),
+        _ => cut,
+    };
+    (cut, total)
+}
+
 impl RunInput {
     /// A task with the default budget and limits, no material, no tools and no orientation.
     pub fn new(kind: TaskKind, text: &str) -> Self {
@@ -553,12 +576,39 @@ impl RunInput {
             doubted: Vec::new(),
             limits: Limits::default(),
             orientation: None,
+            orientation_from: Vec::new(),
+            orientation_none: None,
             route: RouteMode::default(),
             triage: TriageMode::default(),
             history: History::default(),
             harness: Assembled::default(),
             lessons: Vec::new(),
             profile: Vec::new(),
+        }
+    }
+
+    /// The orientation the run has, or why it has none (S054): what it is made of, its characters and
+    /// how many of them the first prompt shows, cut as [`Run`]'s prompt cuts it.
+    pub fn oriented(&self) -> crate::Oriented {
+        let text = self.orientation.as_deref().map_or("", str::trim);
+        if text.is_empty() {
+            let why = self
+                .orientation_none
+                .as_deref()
+                .map(str::trim)
+                .filter(|w| !w.is_empty())
+                .unwrap_or(crate::NO_ORIENTATION);
+            return crate::Oriented::Without { why: why.into() };
+        }
+        let limit = usize::try_from(self.limits.orientation_chars).unwrap_or(usize::MAX);
+        let (shown, total) = orientation_cut(text, limit);
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let shown = shown.chars().count();
+        crate::Oriented::Given {
+            from: self.orientation_from.clone(),
+            chars: count(total),
+            shown: count(shown),
+            cut: shown < total,
         }
     }
 
@@ -1532,6 +1582,8 @@ impl Run {
         {
             if let Some(Effect::Record(r)) = out.get_mut(at) {
                 r.harness = Some(self.input.harness.hash.clone());
+                // And the orientation it had, or why it had none (S054).
+                r.oriented = Some(self.input.oriented());
             }
             let noted = self.input.harness.suspended.iter().map(|s| {
                 Effect::Emit(Frame::Noted {
@@ -2979,18 +3031,13 @@ impl Run {
             return String::new();
         }
         let limit = usize::try_from(self.input.limits.orientation_chars).unwrap_or(usize::MAX);
-        let total = index.chars().count();
+        let (cut, total) = orientation_cut(index, limit);
         let mut p = String::from(
             "What this project holds (orientation only: it shows where to look and is never a source to cite):\n",
         );
         if total <= limit {
             p.push_str(index);
         } else {
-            let cut: String = index.chars().take(limit).collect();
-            let cut = match cut.rfind('\n') {
-                Some(at) if at > 0 => cut[..at].to_string(),
-                _ => cut,
-            };
             let rest = total - cut.chars().count();
             p.push_str(&cut);
             p.push_str(&format!(
@@ -3439,6 +3486,11 @@ impl RunLog {
     /// The hash of the harness tree the run ran on (S030).
     pub fn harness(&self) -> &str {
         &self.input.harness.hash
+    }
+
+    /// The orientation the run had, or why it had none (S054).
+    pub fn oriented(&self) -> crate::Oriented {
+        self.input.oriented()
     }
 
     /// What the run spent, from the meters of every result fed back, as [`Run::spent`] counts it (S092).

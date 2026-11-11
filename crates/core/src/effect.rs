@@ -471,6 +471,64 @@ pub struct StepRecord {
     /// On the run's first step, the hash of the harness tree it ran on (S030).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
+    /// On the run's first step, the orientation it had, or why it had none (S054).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oriented: Option<Oriented>,
+}
+
+/// What orientation a run had, or why it had none (S054): kept on its first step and in its log, so
+/// every run says whether the case index oriented it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "had", rename_all = "snake_case")]
+pub enum Oriented {
+    /// Oriented: what the orientation is made of, as the composition root named it ("the case index",
+    /// "the case index of <project>"), its characters, how many of them the first prompt shows, and
+    /// whether it was cut to fit.
+    Given {
+        #[serde(default)]
+        from: Vec<String>,
+        chars: u32,
+        shown: u32,
+        cut: bool,
+    },
+    /// None, and why: "switched off for this run", "the project has no case index yet".
+    #[serde(rename = "none")]
+    Without { why: String },
+}
+
+/// Why a run had no orientation when nobody said why.
+pub const NO_ORIENTATION: &str = "none was given";
+
+impl Oriented {
+    /// Whether the run was oriented.
+    pub fn given(&self) -> bool {
+        matches!(self, Oriented::Given { .. })
+    }
+
+    /// In the person's words: "Oriented by the case index: 2140 characters, shown whole." or "No
+    /// orientation: switched off for this run."
+    pub fn words(&self) -> String {
+        match self {
+            Oriented::Given {
+                from,
+                chars,
+                shown,
+                cut,
+            } => {
+                let by = match from.as_slice() {
+                    [] => String::new(),
+                    [one] => format!(" by {one}"),
+                    [rest @ .., last] => format!(" by {} and {last}", rest.join(", ")),
+                };
+                let size = match cut {
+                    true => format!("{chars} characters, cut to the first {shown}"),
+                    false => format!("{chars} characters, shown whole"),
+                };
+                format!("Oriented{by}: {size}.")
+            }
+            Oriented::Without { why } => format!("No orientation: {}.", why.trim_end_matches('.')),
+        }
+    }
 }
 
 /// The reason recorded when none was given.
@@ -495,6 +553,7 @@ impl StepRecord {
             flagged: false,
             call: None,
             harness: None,
+            oriented: None,
         }
     }
 }

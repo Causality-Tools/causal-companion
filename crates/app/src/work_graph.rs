@@ -192,6 +192,10 @@ impl Recorder {
         if let Some(h) = &step.harness {
             props["harness"] = json!(h);
         }
+        // And the orientation it had, or why it had none (S054).
+        if let Some(o) = &step.oriented {
+            props["oriented"] = json!(o);
+        }
         let words = format!("{} (step {})", step.operation.words(), step.step);
         let id = w.add(run, WorkKind::Step, &words, &reason, &props)?;
         if let Some(after) = step.after.and_then(|a| st.steps.get(&a).copied()) {

@@ -224,6 +224,10 @@ async fn a_scripted_run_writes_every_kind_of_node_and_edge_with_its_reason() {
     let steps: Vec<_> = nodes.iter().filter(|n| n.kind == WorkKind::Step).collect();
     assert_eq!(steps[0].props["harness"], cc_core::PINNED_HASH);
     assert!(steps[1..].iter().all(|s| s.props.get("harness").is_none()));
+    // And the orientation it had, here none and why (S054).
+    assert_eq!(steps[0].props["oriented"]["had"], "none");
+    assert_eq!(steps[0].props["oriented"]["why"], cc_core::NO_ORIENTATION);
+    assert!(steps[1..].iter().all(|s| s.props.get("oriented").is_none()));
     let decision = nodes
         .iter()
         .find(|n| n.kind == WorkKind::Decision)
@@ -999,6 +1003,17 @@ async fn an_ask_keeps_its_steps_and_outcome_in_the_work_graph() {
         .find(|n| n.kind == WorkKind::Step)
         .expect("a step");
     assert_eq!(first.props["harness"], cc_core::PINNED_HASH);
+    // The app's run is oriented by the project's case index, gathered for it as no map has written
+    // one, and its first step says so with the index's size (S054).
+    assert_eq!(first.props["oriented"]["had"], "given", "{}", first.props);
+    assert!(
+        first.props["oriented"]["from"][0]
+            .as_str()
+            .is_some_and(|f| f.starts_with("the case index")),
+        "{}",
+        first.props
+    );
+    assert!(first.props["oriented"]["chars"].as_u64().unwrap_or(0) > 0);
     let outcome = w
         .latest(&run, WorkKind::Outcome)
         .expect("read")

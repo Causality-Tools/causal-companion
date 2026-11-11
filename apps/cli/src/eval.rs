@@ -1487,10 +1487,11 @@ pub const MEASURES: [(&str, &str); 15] = [
     ("invented", "invented evidence"),
 ];
 
-/// The words a measure is said in.
+/// The words a measure, or a cost (S054), is said in.
 pub fn measure_words(name: &str) -> &str {
     MEASURES
         .iter()
+        .chain(COST.iter())
         .find(|(n, _)| *n == name)
         .map_or(name, |(_, w)| w)
 }
@@ -1547,13 +1548,32 @@ pub struct Compared {
     pub mark: Mark,
 }
 
+/// What a run cost (S054), compared beside the measures in a paired eval, each with its words: kept
+/// apart from [`MEASURES`], which are what a run scores.
+pub const COST: [(&str, &str); 2] = [("calls", "model calls a run"), ("tokens", "tokens a run")];
+
 /// Compares two arms' runs on each measure both took, in [`MEASURES`]' order, each difference marked
 /// against the floor's measure when a floor is given.
 pub fn compare(a: &[Measures], b: &[Measures], floor: Option<&Measures>) -> Vec<Compared> {
+    compare_on(&MEASURES, a, b, floor)
+}
+
+/// Compares two arms' runs on what they cost (S054), as [`compare`] does their measures: model calls
+/// and tokens a run, marked against a floor that holds them.
+pub fn compare_cost(a: &[Measures], b: &[Measures], floor: Option<&Measures>) -> Vec<Compared> {
+    compare_on(&COST, a, b, floor)
+}
+
+fn compare_on(
+    names: &[(&str, &str)],
+    a: &[Measures],
+    b: &[Measures],
+    floor: Option<&Measures>,
+) -> Vec<Compared> {
     let values = |runs: &[Measures], name: &str| -> Vec<f64> {
         runs.iter().filter_map(|m| m.get(name).copied()).collect()
     };
-    MEASURES
+    names
         .iter()
         .filter_map(|(name, _)| {
             let (va, vb) = (values(a, name), values(b, name));

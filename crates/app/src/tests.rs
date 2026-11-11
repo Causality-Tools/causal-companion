@@ -4680,12 +4680,23 @@ fn each_lever_switches_the_run_input_the_app_builds() {
             &mut input,
             &levers,
             "# Case index".into(),
+            vec!["the case index".into()],
             draft.map(str::to_string),
         );
         input
     };
     let on = built(Levers::default(), None);
     assert_eq!(on.orientation.as_deref(), Some("# Case index"));
+    // S054: the run records what its orientation is made of, and with none, why.
+    assert_eq!(
+        on.oriented(),
+        cc_core::Oriented::Given {
+            from: vec!["the case index".into()],
+            chars: 12,
+            shown: 12,
+            cut: false,
+        }
+    );
     assert_eq!(on.limits, cc_core::Limits::default());
     assert!(on.limits.investigate_rounds > 0 && on.limits.investigate_parts);
     assert_eq!(on.route, cc_core::RouteMode::Shadow);
@@ -4712,11 +4723,41 @@ fn each_lever_switches_the_run_input_the_app_builds() {
     };
     assert_eq!(built(orientation_off, None).orientation, None);
     assert_eq!(
+        built(orientation_off, None).oriented(),
+        cc_core::Oriented::Without {
+            why: crate::work::ORIENTATION_OFF.into()
+        }
+    );
+    assert_eq!(
         built(orientation_off, Some("The draft"))
             .orientation
             .as_deref(),
         Some("The draft"),
         "the person's draft is no orientation"
+    );
+    assert_eq!(
+        built(orientation_off, Some("The draft")).orientation_from,
+        [crate::work::DRAFT_ORIENTS],
+        "only the draft orients it"
+    );
+    assert_eq!(
+        built(Levers::default(), Some("The draft")).orientation_from,
+        ["the case index", crate::work::DRAFT_ORIENTS]
+    );
+    // An empty case index is none, and says so.
+    let mut empty = cc_core::RunInput::new(cc_core::TaskKind::Answer, "Who decided?");
+    crate::work::apply_levers(
+        &mut empty,
+        &Levers::default(),
+        " \n".into(),
+        vec!["the case index".into()],
+        None,
+    );
+    assert_eq!(
+        empty.oriented(),
+        cc_core::Oriented::Without {
+            why: crate::work::NO_CASE_INDEX.into()
+        }
     );
     let follow_up_off = built(
         Levers {
