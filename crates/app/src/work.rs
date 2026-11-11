@@ -2227,6 +2227,9 @@ impl App {
         let spent = log.spent();
         // What the run cost, kept by its run: what an improve pass on it is estimated from (S101).
         crate::improve::keep_cost(&store, &run_id, &spent)?;
+        // The angle and modules the run worked within, kept by its run (S118): the general angle in a
+        // project using no module, whose ontology is the base alone.
+        crate::modules::keep_framing(&store, &run_id, &self.modules.framing(&store)?)?;
         // The profile the turn's run was given, kept by its run and by reference alone, never in
         // words: what an improve pass on its answer gives each candidate (S104).
         crate::profile::keep_given(&store, &run_id, &given)?;

@@ -225,6 +225,11 @@ button { font: inherit; color: inherit; }
 .modules > summary { cursor: pointer; width: max-content; }
 .module-list { list-style: none; margin: 6px 0; padding: 0; }
 .module-list .muted { margin: 0 0 6px 22px; }
+.pack-role { margin-left: 8px; font-size: 11px; color: var(--muted); }
+.pack-main { margin-left: 8px; font-size: 12px; padding: 1px 8px; }
+.pack-card { margin: 0 0 10px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.pack-card .module-list { flex-basis: 100%; }
+.pack-said { margin: 0 0 10px; }
 .add-ons .module-list .muted { margin-left: 0; }
 .add-ons .module-off { margin: 0 0 6px; padding: 6px 10px; border: 1px dashed var(--line); border-radius: 6px; }
 .add-ons .module-refused { padding: 6px 10px; border: 1px solid var(--accent); border-radius: 6px; }

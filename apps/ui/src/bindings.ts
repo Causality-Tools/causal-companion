@@ -146,6 +146,16 @@ export const commands = {
 	projectModules: (project: string) => typedError<ModuleView[], Failure>(__TAURI_INVOKE("project_modules", { project })),
 	/**  Switches a module on or off for a project; the next map reads every document again with it. */
 	setProjectModule: (project: string, name: string, on: boolean) => typedError<ModuleView[], Failure>(__TAURI_INVOKE("set_project_module", { project, name, on })),
+	/**  Makes a module the project's Main pack; the one before stays on as Also used (S118). */
+	setMainModule: (project: string, name: string) => typedError<ModuleView[], Failure>(__TAURI_INVOKE("set_main_module", { project, name })),
+	/**  What the project's suggestion card shows now (S118); nothing is asked. */
+	moduleSuggestion: (project: string) => typedError<ModuleSuggestionView, Failure>(__TAURI_INVOKE("module_suggestion", { project })),
+	/**  Asks System One which packs fit the project's files, once files have arrived (S118). */
+	suggestModules: (project: string) => typedError<ModuleSuggestionView, Failure>(__TAURI_INVOKE("suggest_modules", { project })),
+	/**  Accepts packs from the suggestion card (S118). */
+	acceptModules: (project: string, names: string[]) => typedError<ModuleView[], Failure>(__TAURI_INVOKE("accept_modules", { project, names })),
+	/**  Declines the suggestion card; its packs are never offered to the project again (S118). */
+	declineModules: (project: string) => typedError<ModuleSuggestionView, Failure>(__TAURI_INVOKE("decline_modules", { project })),
 	/**  The lessons the person's projects hold, for Memory: those waiting for review first (S100). */
 	lessons: () => typedError<MemoryView_Serialize, Failure>(__TAURI_INVOKE("lessons")),
 	/**  Keeps or discards a lesson waiting for the person's review, and lists Memory again (S100). */
@@ -1841,8 +1851,21 @@ export type ModelView_Serialize = {
 };
 
 /**
+ *  The suggestion card in the Companion pane (S118). `kind` is `nothing` (no card), `offer` (packs
+ *  that fit the files, the best accepted becoming the Main pack), `adds` (one pack that fits better
+ *  than those the project uses, to add as Also used, asked once), `none-fits` or `cannot` ("Choose a
+ *  pack yourself", with what the suggestion needs). `words` are the card's.
+ */
+export type ModuleSuggestionView = {
+	kind: string,
+	words: string,
+	modules: OfferedModuleView[],
+};
+
+/**
  *  A module the person may switch on for a project (S139): its name, what it is about, its kinds of
- *  thing and link, and whether the project has it on.
+ *  thing and link, whether the project has it on and, when it is on, whether it is the project's
+ *  primary, its Main pack, rather than Also used (S118).
  */
 export type ModuleView = {
 	name: string,
@@ -1850,6 +1873,7 @@ export type ModuleView = {
 	about: string,
 	kinds: string[],
 	on: boolean,
+	primary: boolean,
 };
 
 /**  A new project as the three-step sheet holds it (S165). Paths are those the core handed the window. */
@@ -1901,6 +1925,13 @@ export type NewProjectMade_Serialize = {
 	project?: ProjectSummary_Serialize,
 	step?: number,
 	failure?: Failure,
+};
+
+/**  A pack the suggestion card offers, best first. */
+export type OfferedModuleView = {
+	name: string,
+	title: string,
+	about: string,
 };
 
 /**

@@ -1,0 +1,469 @@
+//! Story S118: modules in a project (E16-Modules-and-Angles.md). A project with no module runs on the
+//! base ontology and the general angle, kept on its runs; when files arrive, System One suggests the
+//! modules that fit on one card, and the best accepted becomes primary, the rest secondary; a better
+//! fit later is offered once, and a decline is remembered. Every module and file here is invented.
+
+use super::harness_page::{ANSWER, PLAN, ROUND_1, ROUND_2, demo};
+use super::*;
+use crate::modules::{Framing, GENERAL_ANGLE, OFFER_LINE, Role, Suggestion, roles};
+use serde_json::json;
+
+fn manifest(id: &str, about: &str, extra: &str) -> String {
+    format!(
+        r#"{{"id":"{id}","version":"1.0.0","tier":"D","publisher":"An invented publisher","title":"Invented {id}","about":"{about}","overlays":[{{"name":"{id}.ITEM","refines":"TASK"}}]{extra}}}"#
+    )
+}
+
+/// Adds an invented tier D module to the app's data folder.
+fn add_module(app: &App, id: &str, about: &str, extra: &str) {
+    let dir = app.data_dir().added_modules().join(id);
+    std::fs::create_dir_all(&dir).expect("folder");
+    std::fs::write(dir.join("module.json"), manifest(id, about, extra)).expect("manifest");
+}
+
+/// System One's answer to the suggestion's question, the probability of each option.
+fn fits(probabilities: serde_json::Value) -> serde_json::Value {
+    json!({"pack": {"type": "choice", "probabilities": probabilities}})
+}
+
+/// The suggestion's requests to System One so far.
+fn asked(s1: &StubServer) -> Vec<serde_json::Value> {
+    s1.requests()
+        .iter()
+        .filter(|r| r.path == "/v1/systemone")
+        .map(|r| r.json())
+        .filter(|v| v["questions"].get("pack").is_some())
+        .collect()
+}
+
+/// An app with three invented modules, a System One host answering `said`, and a project over a folder
+/// of two notes, not yet mapped.
+async fn setup(t: &TempDir, said: serde_json::Value) -> (App, StubServer, String, PathBuf) {
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    add_module(&app, "jots", "For a folder of jotted notes.", "");
+    add_module(&app, "tallies", "For a folder of counts kept by hand.", "");
+    add_module(&app, "marks", "For a folder of marked-up drafts.", "");
+    let folder = t.path().join("notes");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(
+        folder.join("monday.md"),
+        "# Monday\n\nJotted: buy string, call the plumber.",
+    )
+    .expect("note");
+    std::fs::write(folder.join("count.txt"), "Birds at the feeder: 4, 7, 2.").expect("note");
+    let s1 = system_one_host("pplx-decider-flash:4b", said).await;
+    app.add_host(&s1.url(), false, |_| {}).await.expect("s1");
+    let id = app.new_project("Notes", &folder).expect("made").id;
+    (app, s1, id, folder)
+}
+
+fn names(s: &Suggestion) -> Vec<String> {
+    match s {
+        Suggestion::Offer { modules, .. } => modules.iter().map(|m| m.name.clone()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// S118, criterion 1: a project with no module asks on the base ontology alone, and its run keeps the
+/// general angle and no module; once a module whose manifest gives a default angle is its primary, a
+/// run keeps that angle and the module.
+#[tokio::test(flavor = "current_thread")]
+async fn a_project_with_no_module_runs_on_the_base_ontology_and_the_general_angle() {
+    let t = TempDir::new("app-s118-general").expect("temp");
+    let (stub, app, entry, routes) = demo(&t).await;
+    let store = app.open_project(&entry.id).expect("store");
+    assert_eq!(
+        app.modules().ontology_of(&store).expect("ontology"),
+        cc_graph::Ontology::base()
+    );
+    let ask = async |q: &str| {
+        for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+            stub.script_chat(ChatScript::answer(reply));
+        }
+        app.ask(&entry, q, &routes, |_| {}, &cc_host::Cancel::new())
+            .await
+            .expect("asked")
+            .answer
+            .expect("a delivery")
+            .run
+    };
+    let run = ask("Who decided the opening date?").await;
+    assert_eq!(
+        app.framing_of_run(&entry.id, &run).expect("framing"),
+        Some(Framing {
+            angle: GENERAL_ANGLE.to_string(),
+            modules: Vec::new(),
+        })
+    );
+
+    add_module(
+        &app,
+        "jots",
+        "For a folder of jotted notes.",
+        r#","angles":[{"id":"tidy","name":"Tidy","handle":"@tidy"},{"id":"review","name":"Review","default":true,"handle":"@review"}]"#,
+    );
+    add_module(&app, "tallies", "For a folder of counts.", "");
+    app.modules().set(&store, "tallies", true).expect("on");
+    // A secondary sets no angle; the first module on is the primary, and one with no default angle
+    // leaves the general one.
+    assert_eq!(
+        app.modules().framing(&store).expect("framing").angle,
+        GENERAL_ANGLE
+    );
+    app.modules().set_primary(&store, "jots").expect("primary");
+    let run = ask("Who decided the opening date, again?").await;
+    assert_eq!(
+        app.framing_of_run(&entry.id, &run).expect("framing"),
+        Some(Framing {
+            angle: "jots.review".to_string(),
+            modules: vec!["jots".to_string(), "tallies".to_string()],
+        })
+    );
+}
+
+/// S118: at most one primary. The first module on is the primary, any after it secondary; making
+/// another the primary keeps the first on as a secondary; a second primary is refused by the file.
+#[test]
+fn a_project_has_at_most_one_primary_module() {
+    let t = TempDir::new("app-s118-roles").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    add_module(&app, "jots", "For jotted notes.", "");
+    add_module(&app, "tallies", "For counts.", "");
+    let (_p, store) = cc_store::testing::temp_project("s118-roles").expect("project");
+    app.modules().set(&store, "jots", true).expect("on");
+    app.modules().set(&store, "tallies", true).expect("on");
+    assert_eq!(
+        roles(&store).expect("roles"),
+        [
+            ("jots".to_string(), Role::Primary),
+            ("tallies".to_string(), Role::Secondary)
+        ]
+    );
+    app.modules()
+        .set_primary(&store, "tallies")
+        .expect("primary");
+    assert_eq!(
+        roles(&store).expect("roles"),
+        [
+            ("tallies".to_string(), Role::Primary),
+            ("jots".to_string(), Role::Secondary)
+        ]
+    );
+    assert!(
+        store
+            .db()
+            .exec(
+                "UPDATE project_module SET role = 'primary' WHERE name = 'jots'",
+                &[]
+            )
+            .is_err(),
+        "two primaries are refused"
+    );
+    assert!(app.modules().set_primary(&store, "nothing-here").is_err());
+}
+
+/// S118, criterion 2: files arriving ask System One once, from their names and opening text, over the
+/// modules' descriptions; the card offers those over the line, best first, and nothing is switched on
+/// until the person accepts. The best accepted becomes primary, the rest secondary, and one offered
+/// but not accepted is declined.
+#[tokio::test(flavor = "current_thread")]
+async fn files_arriving_bring_one_card_and_the_best_accepted_becomes_primary() {
+    let t = TempDir::new("app-s118-card").expect("temp");
+    let (app, s1, id, _) = setup(
+        &t,
+        fits(json!({"jots": 0.55, "tallies": 0.3, "marks": 0.1, "(none)": 0.05})),
+    )
+    .await;
+    let card = app.suggest_modules(&id).await.expect("suggested");
+    assert_eq!(
+        names(&card),
+        ["jots", "tallies"],
+        "over the line, best first"
+    );
+    assert!(matches!(card, Suggestion::Offer { adds: false, .. }));
+    assert!(
+        card.words()
+            .contains("the best match becomes the Main pack")
+    );
+    let sent = asked(&s1);
+    assert_eq!(sent.len(), 1);
+    let state = sent[0]["state"].as_str().expect("state");
+    assert!(
+        state.contains("monday.md") && state.contains("buy string"),
+        "{state}"
+    );
+    assert!(state.contains("count.txt") && state.contains("Birds at the feeder"));
+    let criteria = &sent[0]["questions"]["pack"]["criteria"];
+    assert!(
+        criteria["jots"]
+            .as_str()
+            .is_some_and(|c| c.contains("For a folder of jotted notes."))
+    );
+    assert!(criteria.get("(none)").is_some());
+    let store = app.open_project(&id).expect("store");
+    assert!(
+        crate::modules::active(&store).expect("on").is_empty(),
+        "nothing unasked"
+    );
+
+    // The card waits: asking again asks nothing and shows the same card.
+    assert_eq!(app.suggest_modules(&id).await.expect("again"), card);
+    assert_eq!(asked(&s1).len(), 1);
+    assert_eq!(
+        crate::modules::suggestion(app.modules(), &store).expect("card"),
+        card
+    );
+
+    // A pack not on the card is refused, and nothing changes.
+    assert!(crate::modules::accept(app.modules(), &store, &["marks".to_string()]).is_err());
+    // Accepted in either order, the better fit is the primary.
+    crate::modules::accept(
+        app.modules(),
+        &store,
+        &["tallies".to_string(), "jots".to_string()],
+    )
+    .expect("accepted");
+    assert_eq!(
+        roles(&store).expect("roles"),
+        [
+            ("jots".to_string(), Role::Primary),
+            ("tallies".to_string(), Role::Secondary)
+        ]
+    );
+    assert_eq!(
+        crate::modules::suggestion(app.modules(), &store).expect("card"),
+        Suggestion::Nothing
+    );
+}
+
+/// S118, criterion 2: of the modules on the card, the best one accepted is the primary: accepting only
+/// the second makes it primary, and the first is declined.
+#[tokio::test(flavor = "current_thread")]
+async fn the_best_accepted_module_is_primary_and_the_rest_are_declined() {
+    let t = TempDir::new("app-s118-some").expect("temp");
+    let (app, _s1, id, _) = setup(&t, fits(json!({"jots": 0.5, "tallies": 0.4}))).await;
+    app.suggest_modules(&id).await.expect("suggested");
+    let store = app.open_project(&id).expect("store");
+    crate::modules::accept(app.modules(), &store, &["tallies".to_string()]).expect("accepted");
+    assert_eq!(
+        roles(&store).expect("roles"),
+        [("tallies".to_string(), Role::Primary)]
+    );
+    let state: String = store
+        .db()
+        .rows("SELECT state FROM module_offer WHERE name = 'jots'", &[])
+        .expect("rows")[0]
+        .text(0)
+        .expect("state")
+        .to_string();
+    assert_eq!(state, "declined");
+}
+
+/// S118, criterion 3: once a project uses a module, a module that fits newly arrived files better than
+/// it is offered alone, as Also used; accepted, it joins as a secondary and the primary stays. A module
+/// that fits less well is not offered, and one declined is never offered again, so nothing is asked.
+#[tokio::test(flavor = "current_thread")]
+async fn a_better_fit_later_is_offered_once_and_a_decline_is_remembered() {
+    let t = TempDir::new("app-s118-drift").expect("temp");
+    let (app, s1, id, folder) = setup(&t, fits(json!({"jots": 0.8, "tallies": 0.1}))).await;
+    app.suggest_modules(&id).await.expect("suggested");
+    let store = app.open_project(&id).expect("store");
+    crate::modules::accept(app.modules(), &store, &["jots".to_string()]).expect("accepted");
+    // tallies was under the line, so it was not offered: it can still be offered later.
+    assert_eq!(
+        roles(&store).expect("roles"),
+        [("jots".to_string(), Role::Primary)]
+    );
+
+    // New files, which fit marks less well than jots: nothing offered.
+    s1.respond_json(
+        "/v1/systemone",
+        200,
+        &json!({"answers": fits(json!({"jots": 0.6, "tallies": 0.1, "marks": 0.3}))}),
+    );
+    std::fs::write(folder.join("tuesday.md"), "More jotted notes.").expect("file");
+    assert_eq!(
+        app.suggest_modules(&id).await.expect("asked"),
+        Suggestion::Nothing
+    );
+    assert_eq!(asked(&s1).len(), 2);
+    // Nothing new arrived: nothing asked.
+    app.suggest_modules(&id).await.expect("not asked");
+    assert_eq!(asked(&s1).len(), 2);
+
+    // Files that fit marks better than jots: marks offered alone, as Also used.
+    s1.respond_json(
+        "/v1/systemone",
+        200,
+        &json!({"answers": fits(json!({"jots": 0.2, "tallies": 0.3, "marks": 0.45}))}),
+    );
+    std::fs::write(folder.join("draft.md"), "A marked-up draft.").expect("file");
+    let card = app.suggest_modules(&id).await.expect("offered");
+    assert_eq!(names(&card), ["marks"], "the better fit alone");
+    assert!(matches!(card, Suggestion::Offer { adds: true, .. }));
+    assert!(
+        card.words()
+            .contains("Add it as Also used? You are asked once.")
+    );
+    crate::modules::decline(&store).expect("declined");
+    assert_eq!(
+        crate::modules::suggestion(app.modules(), &store).expect("card"),
+        Suggestion::Nothing
+    );
+
+    // More such files: marks is never offered again; tallies, never offered, is the one asked about.
+    std::fs::write(folder.join("draft2.md"), "Another marked-up draft.").expect("file");
+    s1.respond_json(
+        "/v1/systemone",
+        200,
+        &json!({"answers": fits(json!({"jots": 0.2, "tallies": 0.5, "marks": 0.9}))}),
+    );
+    let card = app.suggest_modules(&id).await.expect("offered");
+    assert_eq!(names(&card), ["tallies"]);
+    let last = asked(&s1).pop().expect("asked");
+    assert!(
+        last["questions"]["pack"]["criteria"].get("marks").is_none(),
+        "a declined module is not asked about"
+    );
+    crate::modules::accept(app.modules(), &store, &["tallies".to_string()]).expect("accepted");
+    assert_eq!(
+        roles(&store).expect("roles"),
+        [
+            ("jots".to_string(), Role::Primary),
+            ("tallies".to_string(), Role::Secondary)
+        ],
+        "the primary stays"
+    );
+
+    // New files again: the modules on and those never offered, the ones the app carries, are asked
+    // about; marks never again. Nothing fits better, so no card.
+    let carried: Vec<String> = crate::modules::Modules::carried()
+        .available()
+        .expect("carried")
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+    std::fs::write(folder.join("draft3.md"), "A third draft.").expect("file");
+    assert_eq!(
+        app.suggest_modules(&id).await.expect("nothing"),
+        Suggestion::Nothing
+    );
+    let last = asked(&s1).pop().expect("asked");
+    let options: Vec<String> = last["questions"]["pack"]["criteria"]
+        .as_object()
+        .expect("criteria")
+        .keys()
+        .cloned()
+        .collect();
+    let mut expected = vec!["(none)".to_string(), "jots".into(), "tallies".into()];
+    expected.extend(carried.iter().cloned());
+    expected.sort();
+    assert_eq!(options, expected);
+
+    // Once every module is on or has been offered, new files ask nothing.
+    for name in &carried {
+        store
+            .db()
+            .exec(
+                "INSERT INTO module_offer (name, fit, state, offered_at) VALUES (?1, 0, 'declined', 0)",
+                &[name.clone().into()],
+            )
+            .expect("declined");
+    }
+    let before = asked(&s1).len();
+    std::fs::write(folder.join("draft4.md"), "A fourth draft.").expect("file");
+    assert_eq!(
+        app.suggest_modules(&id).await.expect("nothing"),
+        Suggestion::Nothing
+    );
+    assert_eq!(asked(&s1).len(), before);
+}
+
+/// S118, failures: with no module over the line the card says so and the project goes on with the
+/// general angle; with no System One model it says "Choose a pack yourself" and what the suggestion
+/// needs, and asks again once one is there.
+#[tokio::test(flavor = "current_thread")]
+async fn no_fit_and_no_system_one_are_said_on_the_card() {
+    let t = TempDir::new("app-s118-none").expect("temp");
+    let (app, s1, id, _) = setup(&t, fits(json!({"jots": OFFER_LINE - 0.05, "(none)": 0.7}))).await;
+    let card = app.suggest_modules(&id).await.expect("asked");
+    assert_eq!(card, Suggestion::NoneFits);
+    assert_eq!(card.words(), crate::modules::NONE_FITS);
+    let store = app.open_project(&id).expect("store");
+    crate::modules::decline(&store).expect("put away");
+    assert_eq!(
+        crate::modules::suggestion(app.modules(), &store).expect("card"),
+        Suggestion::Nothing
+    );
+    drop(s1);
+
+    // A project with no System One host to use.
+    let t2 = TempDir::new("app-s118-cannot").expect("temp");
+    let app = App::open(
+        t2.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    add_module(&app, "jots", "For jotted notes.", "");
+    let folder = t2.path().join("notes");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("a.md"), "A note.").expect("note");
+    let id = app.new_project("Notes", &folder).expect("made").id;
+    let card = app.suggest_modules(&id).await.expect("said");
+    assert!(matches!(card, Suggestion::Cannot { .. }), "{card:?}");
+    assert!(
+        card.words()
+            .starts_with("Choose a pack yourself: the suggestion needs the System One decision model, pplx-decider-flash"),
+        "{}",
+        card.words()
+    );
+    let s1 = system_one_host("pplx-decider-flash:4b", fits(json!({"jots": 0.9}))).await;
+    app.add_host(&s1.url(), false, |_| {}).await.expect("s1");
+    assert_eq!(
+        names(&app.suggest_modules(&id).await.expect("asked")),
+        ["jots"]
+    );
+}
+
+/// What the suggestion knows files by: their names, so a new file changes it and nothing else does.
+#[test]
+fn files_arriving_change_what_the_suggestion_was_asked_from() {
+    let t = TempDir::new("app-s118-files").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let folder = t.path().join("notes");
+    std::fs::create_dir_all(folder.join(".hidden")).expect("folder");
+    std::fs::write(folder.join("a.md"), "First   note,\n\nspread out.").expect("note");
+    std::fs::write(folder.join(".hidden/b.md"), "Hidden.").expect("note");
+    let id = app.new_project("Notes", &folder).expect("made").id;
+    let store = app.open_project(&id).expect("store");
+    let (files, before) = crate::modules::files_of(&store).expect("files");
+    assert_eq!(
+        files,
+        [("a.md".to_string(), "First note, spread out.".to_string())]
+    );
+    assert_eq!(crate::modules::files_of(&store).expect("files").1, before);
+    std::fs::write(folder.join("b.pdf"), "not read as text").expect("file");
+    let (files, after) = crate::modules::files_of(&store).expect("files");
+    assert_ne!(after, before);
+    assert!(files.contains(&("b.pdf".to_string(), String::new())));
+}

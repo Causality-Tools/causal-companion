@@ -112,6 +112,11 @@ vi.mock("./bindings", () => ({
     leaveTailnet: vi.fn(),
     projectModules: vi.fn().mockResolvedValue({ status: "ok", data: [] }),
     setProjectModule: vi.fn(),
+    setMainModule: vi.fn(),
+    moduleSuggestion: vi.fn(() => Promise.resolve({ status: "ok", data: { kind: "nothing", words: "", modules: [] } })),
+    suggestModules: vi.fn(() => Promise.resolve({ status: "ok", data: { kind: "nothing", words: "", modules: [] } })),
+    acceptModules: vi.fn(),
+    declineModules: vi.fn(),
     lessons: vi.fn().mockResolvedValue({ status: "ok", data: { note: "", projects: [], shared: [] } }),
     reviewLesson: vi.fn(),
     goBack: vi.fn(),
@@ -354,9 +359,10 @@ describe("projects in the window", () => {
       about: "For a folder an organisation keeps about itself.",
       kinds: ["org.OFFER", "org.SELLS"],
       on: false,
+      primary: false,
     };
     vi.mocked(commands.projectModules).mockResolvedValue({ status: "ok", data: [org] });
-    vi.mocked(commands.setProjectModule).mockResolvedValue({ status: "ok", data: [{ ...org, on: true }] });
+    vi.mocked(commands.setProjectModule).mockResolvedValue({ status: "ok", data: [{ ...org, on: true, primary: true }] });
     vi.mocked(commands.mapProject).mockResolvedValue(5);
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
@@ -373,6 +379,7 @@ describe("projects in the window", () => {
       "An organisation's own knowledge is on. The next map reads every document again with it.",
     );
     expect(within(head).getByText("Modules: 1 on")).toBeTruthy();
+    expect(within(head).getByText("Main pack: An organisation's own knowledge.")).toBeTruthy();
 
     fireEvent.click(within(status).getByRole("button", { name: "Map this folder" }));
     const channel = channels[channels.length - 1];

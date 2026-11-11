@@ -2247,12 +2247,14 @@ fn module_views(
     store: &ProjectStore,
 ) -> Result<Vec<ModuleView>, Failure> {
     let on = cc_app::modules::active(store).map_err(fail)?;
+    let primary = cc_app::modules::primary(store).map_err(fail)?;
     Ok(modules
         .available()
         .map_err(fail)?
         .into_iter()
         .map(|m| ModuleView {
             on: on.contains(&m.name),
+            primary: primary.as_deref() == Some(m.name.as_str()),
             name: m.name,
             title: m.title,
             about: m.about,
@@ -2308,6 +2310,119 @@ pub async fn set_project_module(
             .map_err(fail)?;
         app.modules().set(&store, &name, on).map_err(fail)?;
         module_views(app.modules(), &store)
+    })
+    .await
+}
+
+/// Makes a module the project's Main pack, switching it on when it is not; the one before stays on as
+/// Also used (S118). Lists the modules again.
+pub async fn set_main_module(
+    core: &Core,
+    project: String,
+    name: String,
+) -> Result<Vec<ModuleView>, Failure> {
+    core.call(move |app, _| {
+        let entry = entry_of(app, &project)?;
+        let store = app
+            .person()
+            .open_project(&entry.id, app.holder())
+            .map_err(fail)?;
+        app.modules().set_primary(&store, &name).map_err(fail)?;
+        module_views(app.modules(), &store)
+    })
+    .await
+}
+
+fn suggestion_view(s: &cc_app::modules::Suggestion) -> cc_ipc::ModuleSuggestionView {
+    use cc_app::modules::Suggestion;
+    let (kind, modules) = match s {
+        Suggestion::Nothing => ("nothing", Vec::new()),
+        Suggestion::Offer { modules, adds } => (
+            if *adds { "adds" } else { "offer" },
+            modules
+                .iter()
+                .map(|m| cc_ipc::OfferedModuleView {
+                    name: m.name.clone(),
+                    title: m.title.clone(),
+                    about: m.about.clone(),
+                })
+                .collect(),
+        ),
+        Suggestion::NoneFits => ("none-fits", Vec::new()),
+        Suggestion::Cannot { .. } => ("cannot", Vec::new()),
+    };
+    cc_ipc::ModuleSuggestionView {
+        kind: kind.to_string(),
+        words: s.words(),
+        modules,
+    }
+}
+
+/// What the project's suggestion card shows now (S118), read beside any long job; nothing is asked.
+pub async fn module_suggestion(
+    core: &Core,
+    project: String,
+) -> Result<cc_ipc::ModuleSuggestionView, Failure> {
+    core.read(move |reader| {
+        let store = open(reader, &project)?;
+        cc_app::modules::suggestion(reader.modules(), &store)
+            .map(|s| suggestion_view(&s))
+            .map_err(fail)
+    })
+    .await
+}
+
+/// Asks System One which packs fit the project's files, when files have arrived since it was last
+/// asked, and gives the card (S118). Nothing is switched on.
+pub async fn suggest_modules(
+    core: &Core,
+    project: String,
+) -> Result<cc_ipc::ModuleSuggestionView, Failure> {
+    core.call(move |app, rt| {
+        let entry = entry_of(app, &project)?;
+        rt.block_on(app.suggest_modules(&entry.id))
+            .map(|s| suggestion_view(&s))
+            .map_err(fail)
+    })
+    .await
+}
+
+/// Accepts packs from the suggestion card (S118): the best accepted becomes the Main pack when the
+/// project has none, the rest Also used; any other on the card is declined and never offered again.
+/// Lists the modules again.
+pub async fn accept_modules(
+    core: &Core,
+    project: String,
+    names: Vec<String>,
+) -> Result<Vec<ModuleView>, Failure> {
+    core.call(move |app, _| {
+        let entry = entry_of(app, &project)?;
+        let store = app
+            .person()
+            .open_project(&entry.id, app.holder())
+            .map_err(fail)?;
+        cc_app::modules::accept(app.modules(), &store, &names).map_err(fail)?;
+        module_views(app.modules(), &store)
+    })
+    .await
+}
+
+/// Declines the suggestion card (S118): each pack on it is remembered as declined and never offered to
+/// the project again. Gives the card, now empty.
+pub async fn decline_modules(
+    core: &Core,
+    project: String,
+) -> Result<cc_ipc::ModuleSuggestionView, Failure> {
+    core.call(move |app, _| {
+        let entry = entry_of(app, &project)?;
+        let store = app
+            .person()
+            .open_project(&entry.id, app.holder())
+            .map_err(fail)?;
+        cc_app::modules::decline(&store).map_err(fail)?;
+        cc_app::modules::suggestion(app.modules(), &store)
+            .map(|s| suggestion_view(&s))
+            .map_err(fail)
     })
     .await
 }

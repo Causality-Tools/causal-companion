@@ -804,7 +804,8 @@ pub struct HostView {
 }
 
 /// A module the person may switch on for a project (S139): its name, what it is about, its kinds of
-/// thing and link, and whether the project has it on.
+/// thing and link, whether the project has it on and, when it is on, whether it is the project's
+/// primary, its Main pack, rather than Also used (S118).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ModuleView {
@@ -813,6 +814,28 @@ pub struct ModuleView {
     pub about: String,
     pub kinds: Vec<String>,
     pub on: bool,
+    pub primary: bool,
+}
+
+/// The suggestion card in the Companion pane (S118). `kind` is `nothing` (no card), `offer` (packs
+/// that fit the files, the best accepted becoming the Main pack), `adds` (one pack that fits better
+/// than those the project uses, to add as Also used, asked once), `none-fits` or `cannot` ("Choose a
+/// pack yourself", with what the suggestion needs). `words` are the card's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ModuleSuggestionView {
+    pub kind: String,
+    pub words: String,
+    pub modules: Vec<OfferedModuleView>,
+}
+
+/// A pack the suggestion card offers, best first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OfferedModuleView {
+    pub name: String,
+    pub title: String,
+    pub about: String,
 }
 
 /// A module, as Settings › Add-ons lists it (S116, S117): what it says of itself and, when the

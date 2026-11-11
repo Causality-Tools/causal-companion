@@ -90,6 +90,9 @@ pub const MIGRATIONS: Migrations = (
         profile::STEP,
         // The chat turns a scheduled task's runs asked, by turn (S114).
         chat::SCHEDULED_STEP,
+        // Each module a project uses with its role, the modules offered to it, and each run's framing
+        // (S118).
+        modules::ROLE_STEP,
     ],
 );
 

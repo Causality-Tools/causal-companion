@@ -5230,6 +5230,7 @@ mod improve;
 mod lessons;
 mod person_wide;
 mod profile;
+mod project_modules;
 mod quarantine;
 mod read_page;
 mod references;

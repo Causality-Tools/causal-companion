@@ -1210,6 +1210,52 @@ async fn add_ons_list_every_module_the_app_carries_with_its_state() {
 
 // ---- S139 the window lists a project's modules and switches one ----
 
+/// S118: the first pack on is the Main pack; the suggestion card, with no System One model, says
+/// "Choose a pack yourself" and what it needs, and is put away; a pack not on the card is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_s_main_pack_and_its_suggestion_card() {
+    let (_t, core) = core("cmd-s118");
+    let p = new_project(&core, "Demo".into(), demo_folder())
+        .await
+        .expect("made");
+    let on = set_project_module(&core, p.id.clone(), "org".into(), true)
+        .await
+        .expect("on");
+    assert!(
+        on.iter().any(|m| m.name == "org" && m.on && m.primary),
+        "{on:?}"
+    );
+    let main = set_main_module(&core, p.id.clone(), "org".into())
+        .await
+        .expect("main");
+    assert_eq!(main, on);
+    set_project_module(&core, p.id.clone(), "org".into(), false)
+        .await
+        .expect("off");
+
+    let card = module_suggestion(&core, p.id.clone()).await.expect("card");
+    assert_eq!(card.kind, "nothing");
+    let card = suggest_modules(&core, p.id.clone()).await.expect("card");
+    assert_eq!(card.kind, "cannot", "{card:?}");
+    assert!(
+        card.words
+            .starts_with("Choose a pack yourself: the suggestion needs"),
+        "{card:?}"
+    );
+    assert_eq!(
+        module_suggestion(&core, p.id.clone()).await.expect("card"),
+        card
+    );
+    let refused = accept_modules(&core, p.id.clone(), vec!["org".into()])
+        .await
+        .unwrap_err();
+    assert_eq!(refused.problem, "app/module-not-offered");
+    let card = decline_modules(&core, p.id.clone())
+        .await
+        .expect("put away");
+    assert_eq!(card.kind, "nothing");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_project_s_modules_are_listed_and_one_is_switched_on_and_off() {
     let (_t, core) = core("cmd-modules");

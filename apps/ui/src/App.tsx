@@ -20,6 +20,7 @@ import { NoDocument } from "./views/NoDocument";
 import { Outline } from "./views/Outline";
 import { PaneBoundary } from "./views/PaneBoundary";
 import { ProjectChat } from "./views/ProjectChat";
+import { ModuleSuggestion } from "./views/ModuleSuggestion";
 import { ProjectCodex } from "./views/ProjectCodex";
 import { ProjectDocument } from "./views/ProjectDocument";
 import { ProjectGraph } from "./views/ProjectGraph";
@@ -73,6 +74,8 @@ export function App() {
   const [fresh, setFresh] = useState<string | null>(null);
   // Counts finished maps, so the project's graph, Codex and files load afresh after each.
   const [maps, setMaps] = useState(0);
+  // Counts folders added, so the suggestion card asks whether packs fit the files that arrived (S118).
+  const [arrivals, setArrivals] = useState(0);
   // Counts a running map's steps, at most one every three seconds, so the graph grows as it is built (S046).
   const [grown, setGrown] = useState(0);
   const lastGrown = useRef(0);
@@ -355,6 +358,7 @@ export function App() {
                 acceptDrops={!making && !projectSettingsOpen && !memoryOpen}
                 refresh={maps}
                 onMapNow={mapping === null ? () => setMapNow((n) => n + 1) : undefined}
+                onFoldersAdded={() => setArrivals((n) => n + 1)}
               />
               {working !== undefined ? (
                 <WorkingFiles
@@ -475,6 +479,7 @@ export function App() {
                 </div>
               ) : null}
               <div className="companion-chat" hidden={over !== null}>
+                <ModuleSuggestion key={`packs-${current.id}`} project={current.id} refresh={maps + arrivals} />
                 <ProjectChat
                   key={current.id}
                   project={current.id}

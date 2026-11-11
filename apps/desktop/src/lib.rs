@@ -1239,6 +1239,58 @@ async fn project_modules(
     commands::project_modules(&core, project).await
 }
 
+/// Makes a module the project's Main pack; the one before stays on as Also used (S118).
+#[tauri::command]
+#[specta::specta]
+async fn set_main_module(
+    project: String,
+    name: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::ModuleView>, Failure> {
+    commands::set_main_module(&core, project, name).await
+}
+
+/// What the project's suggestion card shows now (S118); nothing is asked.
+#[tauri::command]
+#[specta::specta]
+async fn module_suggestion(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::ModuleSuggestionView, Failure> {
+    commands::module_suggestion(&core, project).await
+}
+
+/// Asks System One which packs fit the project's files, once files have arrived (S118).
+#[tauri::command]
+#[specta::specta]
+async fn suggest_modules(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::ModuleSuggestionView, Failure> {
+    commands::suggest_modules(&core, project).await
+}
+
+/// Accepts packs from the suggestion card (S118).
+#[tauri::command]
+#[specta::specta]
+async fn accept_modules(
+    project: String,
+    names: Vec<String>,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::ModuleView>, Failure> {
+    commands::accept_modules(&core, project, names).await
+}
+
+/// Declines the suggestion card; its packs are never offered to the project again (S118).
+#[tauri::command]
+#[specta::specta]
+async fn decline_modules(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::ModuleSuggestionView, Failure> {
+    commands::decline_modules(&core, project).await
+}
+
 /// Switches a module on or off for a project; the next map reads every document again with it.
 #[tauri::command]
 #[specta::specta]
@@ -2053,6 +2105,11 @@ pub fn ipc() -> Builder<tauri::Wry> {
             add_on_modules,
             project_modules,
             set_project_module,
+            set_main_module,
+            module_suggestion,
+            suggest_modules,
+            accept_modules,
+            decline_modules,
             lessons,
             review_lesson,
             go_back,

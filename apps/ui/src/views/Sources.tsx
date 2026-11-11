@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   commands,
   events,
@@ -28,6 +28,7 @@ export function Sources({
   acceptDrops = true,
   refresh = 0,
   onMapNow,
+  onFoldersAdded,
 }: {
   project: ProjectSummary;
   projects: ProjectSummary[];
@@ -35,6 +36,8 @@ export function Sources({
   acceptDrops?: boolean;
   /** Counts what may have changed the files that wait (a map finished, the budget set): they are read again. */
   refresh?: number;
+  /** Told when folders were added, so the suggestion card can ask whether packs fit their files (S118). */
+  onFoldersAdded?: () => void;
   /** Starts the person's own map of the files that wait; without it they are only named. */
   onMapNow?: () => void;
 }) {
@@ -86,6 +89,10 @@ export function Sources({
       .catch((e: unknown) => setFailure(notAnswering("The change could not be saved; nothing changed", e)));
   };
 
+  // Told when folders were added (S118), kept in a ref so the drop listener is not made again each render.
+  const foldersAdded = useRef(onFoldersAdded);
+  foldersAdded.current = onFoldersAdded;
+
   // Folders dragged in from the Finder: the core holds the drop and adds it here (S161).
   useEffect(() => {
     if (!acceptDrops) return;
@@ -99,6 +106,7 @@ export function Sources({
           if (r.status !== "ok") return setFailure(r.error);
           setFolders(r.data.folders);
           setRefused(r.data.refused);
+          foldersAdded.current?.();
         })
         .catch((err: unknown) => setFailure(notAnswering("The folders could not be added; nothing changed", err)));
     });
@@ -113,7 +121,11 @@ export function Sources({
     setRefused([]);
     commands
       .addFolder(project.id)
-      .then((r) => (r.status === "ok" ? setFolders(r.data) : setFailure(r.error)))
+      .then((r) => {
+        if (r.status !== "ok") return setFailure(r.error);
+        setFolders(r.data);
+        onFoldersAdded?.();
+      })
       .catch((e: unknown) => setFailure(notAnswering("The folder could not be added; nothing changed", e)));
   };
 

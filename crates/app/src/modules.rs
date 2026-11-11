@@ -11,6 +11,11 @@
 //! removed counts with no restart. A tier B module's code is a crate the composition roots compile in
 //! and register under its id ([`Registry`]); nothing here names one. A tier X module is installed but
 //! off: its server runs only in the add-on sandbox, which no platform has proven yet.
+//!
+//! Modules in a project (S118): a module a project uses is its `primary`, at most one, or a
+//! `secondary`. A project with none runs on the base ontology and the built-in general angle, kept on
+//! each of its runs ([`Framing`]). When files arrive, System One suggests the modules that fit them, on
+//! one card the person accepts or declines ([`suggest`]); nothing is switched on unasked.
 
 use crate::{AppError, Result};
 use cc_catalogue::Entry;
@@ -23,6 +28,127 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 include!(concat!(env!("OUT_DIR"), "/modules.rs"));
+
+mod suggest;
+pub use suggest::{
+    NONE_FITS, OFFER_LINE, OFFER_MAX, Offered, Suggestion, accept, decline, files_of, suggestion,
+};
+
+/// The steps of a project's migrations S118 adds: each module a project uses with its role, at most
+/// one `primary` (a project using modules already makes the first by name its primary); the modules
+/// offered to it, each once, and what the person said; what the last suggestion was asked from and
+/// what it said when it offered nothing; and the framing each run had.
+pub(crate) const ROLE_STEP: &str = "ALTER TABLE project_module ADD COLUMN role TEXT NOT NULL
+        DEFAULT 'secondary' CHECK (role IN ('primary', 'secondary'));
+    UPDATE project_module SET role = 'primary' WHERE name = (SELECT min(name) FROM project_module);
+    CREATE UNIQUE INDEX project_module_one_primary ON project_module (role) WHERE role = 'primary';
+    CREATE TABLE module_offer (
+        name TEXT PRIMARY KEY CHECK (length(trim(name)) > 0),
+        fit REAL NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('pending', 'accepted', 'declined')),
+        offered_at INTEGER NOT NULL,
+        decided_at INTEGER
+    );
+    CREATE TABLE module_asked (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        files TEXT NOT NULL,
+        said TEXT CHECK (said IN ('none-fits', 'cannot')),
+        why TEXT
+    );
+    CREATE TABLE run_framing (
+        run TEXT PRIMARY KEY CHECK (length(trim(run)) > 0),
+        angle TEXT NOT NULL CHECK (length(trim(angle)) > 0),
+        modules TEXT NOT NULL CHECK (json_valid(modules))
+    );";
+
+/// The built-in angle a project runs on when no module it uses brings a default angle (S118).
+pub const GENERAL_ANGLE: &str = "general";
+
+/// A module's place in a project (S118): the Main pack, at most one, whose default angle is the
+/// project's; or Also used, whose overlays and checks join but which never sets the default angle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Primary,
+    Secondary,
+}
+
+impl Role {
+    fn as_str(self) -> &'static str {
+        match self {
+            Role::Primary => "primary",
+            Role::Secondary => "secondary",
+        }
+    }
+}
+
+/// The modules a project uses and how (S118): its primary first, then the rest by name.
+pub fn roles(store: &ProjectStore) -> Result<Vec<(String, Role)>> {
+    store.migrate(crate::MIGRATIONS)?;
+    store
+        .db()
+        .rows(
+            "SELECT name, role FROM project_module ORDER BY role = 'secondary', name",
+            &[],
+        )?
+        .iter()
+        .map(|r| {
+            let role = if r.text(1)? == "primary" {
+                Role::Primary
+            } else {
+                Role::Secondary
+            };
+            Ok((r.text(0)?.to_string(), role))
+        })
+        .collect()
+}
+
+/// The module a project uses as its primary, if any.
+pub fn primary(store: &ProjectStore) -> Result<Option<String>> {
+    Ok(roles(store)?
+        .into_iter()
+        .find(|(_, r)| *r == Role::Primary)
+        .map(|(n, _)| n))
+}
+
+/// What a run worked within (S118): its angle, the general one when the project's primary module
+/// brings no default angle or there is none, and the modules on, primary first. Kept by its run.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Framing {
+    pub angle: String,
+    pub modules: Vec<String>,
+}
+
+/// Keeps the framing a run had, by its run.
+pub(crate) fn keep_framing(store: &ProjectStore, run: &str, framing: &Framing) -> Result<()> {
+    store.db().exec(
+        "INSERT INTO run_framing (run, angle, modules) VALUES (?1, ?2, ?3)
+         ON CONFLICT(run) DO UPDATE SET angle = excluded.angle, modules = excluded.modules",
+        &[
+            run.into(),
+            framing.angle.clone().into(),
+            serde_json::to_string(&framing.modules)
+                .unwrap_or_else(|_| "[]".into())
+                .into(),
+        ],
+    )?;
+    Ok(())
+}
+
+/// The framing a run had, as kept; none for a run kept before S118 or never run.
+pub fn framing_of_run(store: &ProjectStore, run: &str) -> Result<Option<Framing>> {
+    store.migrate(crate::MIGRATIONS)?;
+    let rows = store.db().rows(
+        "SELECT angle, modules FROM run_framing WHERE run = ?1",
+        &[run.into()],
+    )?;
+    let Some(r) = rows.first() else {
+        return Ok(None);
+    };
+    Ok(Some(Framing {
+        angle: r.text(0)?.to_string(),
+        modules: serde_json::from_str(r.text(1)?).unwrap_or_default(),
+    }))
+}
 
 /// A module as the binary carries it: its folder's name, its manifest, its text files and every file in
 /// its folder by size.
@@ -505,8 +631,10 @@ impl Modules {
         }
         store.migrate(crate::MIGRATIONS)?;
         if on {
+            // The first module a project uses is its primary; any after it is a secondary (S118).
             store.db().exec(
-                "INSERT OR IGNORE INTO project_module (name) VALUES (?)",
+                "INSERT OR IGNORE INTO project_module (name, role) VALUES (?1, CASE WHEN EXISTS
+                 (SELECT 1 FROM project_module WHERE role = 'primary') THEN 'secondary' ELSE 'primary' END)",
                 &[name.into()],
             )?;
         } else {
@@ -515,6 +643,44 @@ impl Modules {
                 .exec("DELETE FROM project_module WHERE name = ?", &[name.into()])?;
         }
         Ok(())
+    }
+
+    /// Makes `name` the project's primary module, its Main pack, switching it on when it is not; the
+    /// primary before it stays on as a secondary (S118). A module that does not load is refused.
+    pub fn set_primary(&self, store: &ProjectStore, name: &str) -> Result<()> {
+        self.set(store, name, true)?;
+        store.db().tx(|tx| -> Result<()> {
+            tx.exec(
+                "UPDATE project_module SET role = 'secondary' WHERE role = 'primary' AND name <> ?1",
+                &[name.into()],
+            )?;
+            tx.exec(
+                "UPDATE project_module SET role = 'primary' WHERE name = ?1",
+                &[name.into()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// What a run in this project works within now (S118): the general angle with no primary module,
+    /// or one whose manifest gives no default angle; else the primary's default angle, by
+    /// `module.angle`. Its modules, primary first.
+    pub fn framing(&self, store: &ProjectStore) -> Result<Framing> {
+        let roles = roles(store)?;
+        let loaded = self.loaded();
+        let angle = roles
+            .iter()
+            .find(|(_, r)| *r == Role::Primary)
+            .and_then(|(name, _)| {
+                let l = loaded.iter().find(|l| &l.manifest.id == name)?;
+                let a = l.manifest.angles.iter().find(|a| a.default)?;
+                Some(format!("{name}.{}", a.id))
+            })
+            .unwrap_or_else(|| GENERAL_ANGLE.to_string());
+        Ok(Framing {
+            angle,
+            modules: roles.into_iter().map(|(n, _)| n).collect(),
+        })
     }
 
     /// What the tier B checks of the modules switched on find in `view` (S117), each finding accepted
