@@ -235,9 +235,13 @@ fn a_map_a_save_gave_a_prefix_keeps_it_for_the_anchors_added() {
 }
 
 #[test]
-fn an_empty_map_takes_the_anchors_put_in() {
+fn a_file_with_no_map_takes_the_anchors_put_in() {
+    // A draft with no claim carries no citation map (S204); the first anchors put in make one.
     let file = write_docx(&draft(false), None).expect("writes");
-    assert!(read_anchors(&file).expect("an empty map").is_empty());
+    assert!(matches!(
+        read_anchors(&file),
+        Err(cc_office::OfficeError::NoAnchorMap)
+    ));
     let saved = bookmarked(&file, NEW, "_cc_1");
     let out = map_new_anchors(&saved, &[put_in("_cc_1", NEW)], None).expect("maps");
     assert_eq!(

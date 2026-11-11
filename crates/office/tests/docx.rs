@@ -529,7 +529,8 @@ fn a_draft_with_no_anchors_reads_back_with_none() {
         harness: None,
     };
     let docx = write_docx(&d, None).expect("writes");
-    assert_eq!(read_anchors(&docx), Ok(vec![]));
+    // It carries no citation map at all (S204), which reads as no anchor map.
+    assert_eq!(read_anchors(&docx), Err(OfficeError::NoAnchorMap));
 }
 
 const WHEN: &str = "2026-11-04T23:50:00Z";
@@ -969,5 +970,42 @@ fn a_table_inside_a_cell_reads_as_its_own_table_after_its_outer_one() {
             insertion.text.as_str()
         ),
         ("6".to_string(), "6")
+    );
+}
+
+/// S204: a draft with no claim, an unchecked kind's, is written with no anchor and no citation map: no
+/// custom XML part, no relationship to one and no content type for one; and it reads back with no anchor.
+#[test]
+fn a_draft_with_no_claim_carries_no_citation_map() {
+    let plain = DocumentDraft {
+        title: "Covering letter".into(),
+        sections: vec![Section {
+            heading: "Dear Panel".into(),
+            paragraphs: vec![Paragraph {
+                spans: vec![Span::Plain(
+                    "We enclose our response, due by [missing: the deadline].".into(),
+                )],
+            }],
+        }],
+        run: None,
+        harness: None,
+    };
+    let bytes = write_docx(&plain, None).expect("writes");
+    let p = parts(&bytes);
+    assert!(
+        p.keys().all(|n| !n.starts_with("customXml/")),
+        "{:?}",
+        p.keys().collect::<Vec<_>>()
+    );
+    assert!(!p["word/_rels/document.xml.rels"].contains("customXml"));
+    assert!(!p["[Content_Types].xml"].contains("customXml"));
+    assert_eq!(read_anchors(&bytes), Err(OfficeError::NoAnchorMap));
+    assert_eq!(
+        document_text(&p["word/document.xml"]),
+        vec![
+            "Covering letter",
+            "Dear Panel",
+            "We enclose our response, due by [missing: the deadline]."
+        ]
     );
 }

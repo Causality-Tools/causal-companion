@@ -659,6 +659,11 @@ describe("the kind of task (S181, S182, S184)", () => {
     expect(within(result).getByText("missing: the cases' delivery date").tagName).toBe("MARK");
     expect(within(result).getByText("Missing: the cases' delivery date")).toBeTruthy();
     expect(within(result).queryByText(/✓|✗/)).toBeNull();
+    // Written as a Word file, with no sources (S204).
+    vi.mocked(commands.createDocument).mockResolvedValueOnce({ status: "ok", data: "Written to outputs/Delivery risks.docx. Not source-checked: it carries no sources." });
+    await act(async () => fireEvent.click(within(result).getByRole("button", { name: "Create a Word document" })));
+    expect(commands.createDocument).toHaveBeenLastCalledWith("p1", "ask-1", null);
+    expect(await within(result).findByText("Written to outputs/Delivery risks.docx. Not source-checked: it carries no sources.")).toBeTruthy();
   });
 
   it("asks a turn's question again as the kind picked", async () => {

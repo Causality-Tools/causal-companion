@@ -4486,15 +4486,26 @@ pub async fn create_document(
     run: String,
     doc_type: Option<String>,
 ) -> Result<Option<String>, Failure> {
-    let name = core
+    let (name, checked) = core
         .call({
-            let project = project.clone();
-            move |app, _| Ok(entry_of(app, &project)?.name)
+            let (project, run) = (project.clone(), run.clone());
+            move |app, _| {
+                let entry = entry_of(app, &project)?;
+                let checked = app.answer_checked(&entry, &run).map_err(fail)?;
+                Ok((entry.name, checked))
+            }
         })
         .await?;
-    let words = format!(
-        "Write this answer as a Word document in {name}'s outputs folder, each claim anchored to its sources?"
-    );
+    // An unchecked kind's text is written with no sources, and the question says so (S204).
+    let words = if checked {
+        format!(
+            "Write this answer as a Word document in {name}'s outputs folder, each claim anchored to its sources?"
+        )
+    } else {
+        format!(
+            "Write this as a Word document in {name}'s outputs folder? It is not source-checked, and carries no sources."
+        )
+    };
     let asked = words.clone();
     if !dialog(pickers, move |p| {
         p.ask("Create a Word document?", &asked, "Create it")
@@ -4520,10 +4531,17 @@ pub async fn create_document(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        Ok(Some(format!(
-            "Written to outputs/{file}: {} claims, each anchored to its sources.",
-            made.drafted.claims
-        )))
+        Ok(Some(if checked {
+            format!(
+                "Written to outputs/{file}: {} claims, each anchored to its sources.",
+                made.drafted.claims
+            )
+        } else {
+            format!(
+                "Written to outputs/{file}. {}: it carries no sources.",
+                cc_core::NOT_SOURCE_CHECKED
+            )
+        }))
     })
     .await
 }

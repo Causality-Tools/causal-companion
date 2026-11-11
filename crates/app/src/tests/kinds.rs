@@ -152,3 +152,55 @@ async fn an_open_kind_is_the_planners_to_choose() {
     assert_eq!(answer.kind.as_deref(), Some("chat"));
     assert!(!answer.checked());
 }
+
+/// S204: an unchecked draft is written as a Word file into the outputs folder with no anchor, no citation
+/// map and no source; the answer it came from says it was not checked.
+#[test]
+fn an_unchecked_draft_is_written_as_word_with_no_sources() {
+    let t = TempDir::new("app-kind-write").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let folder = t.path().join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    app.new_project("Demo", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    let store = app.open_project(&entry.id).expect("store");
+    let mut draft = two_claims();
+    draft.claims.clear();
+    draft.question = "Write a covering letter".into();
+    draft.kind = Some("draft".into());
+    draft.written = Some(crate::Written {
+        title: "Covering letter".into(),
+        sections: vec![crate::WrittenSection {
+            heading: String::new(),
+            paragraphs: vec![
+                "Dear Panel,".into(),
+                "We enclose our response, due by [missing: the deadline].".into(),
+            ],
+        }],
+        ..crate::Written::default()
+    });
+    crate::work::save_last_answer(&store, &draft).expect("saved");
+    drop(store);
+    assert!(!app.answer_checked(&entry, "ask-1").expect("read"));
+    let made = app
+        .create_document(&entry, "ask-1", None, "harness 0.1.0", None)
+        .expect("written");
+    assert_eq!(made.drafted.claims, 0);
+    let bytes = std::fs::read(&made.path).expect("the file");
+    assert_eq!(
+        cc_office::read_anchors(&bytes),
+        Err(cc_office::OfficeError::NoAnchorMap)
+    );
+    let text = cc_office::docx_text(&bytes).expect("text");
+    assert!(
+        text.contains("Covering letter")
+            && text.contains("We enclose our response, due by [missing: the deadline]."),
+        "{text}"
+    );
+}

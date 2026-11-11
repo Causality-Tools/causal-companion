@@ -135,27 +135,30 @@ pub(crate) fn write_in_template(
     // The new body, the map and its parts.
     let (body, map) = body_and_map(draft, &ids);
     let document = with_body(&document, &body).map_err(unreadable)?;
-    let props_name = (1..)
-        .map(|n| format!("customXml/itemProps{n}.xml"))
-        .find(|p| !names.contains(p) || removed.contains(p))
-        .unwrap_or_default();
-    let props_target = props_name.trim_start_matches("customXml/").to_string();
-    let id = fresh_id(&doc_rels);
-    doc_rels.push(Rel::new(
-        &id,
-        &format!("{OFFICE_REL}/customXml"),
-        &relative(&main, MAP_PART),
-    ));
-    types.set(&props_name, PROPS_TYPE);
-    changed.insert(props_name.clone(), map_props(&map).into_bytes());
-    changed.insert(MAP_RELS_PART.into(), map_rels(&props_target).into_bytes());
-    changed.insert(MAP_PART.into(), map.into_bytes());
-    for p in [
-        &props_name,
-        &MAP_PART.to_string(),
-        &MAP_RELS_PART.to_string(),
-    ] {
-        removed.remove(p);
+    // A draft with no claim, an unchecked kind's (S204), carries no citation map at all.
+    if draft.anchors().next().is_some() {
+        let props_name = (1..)
+            .map(|n| format!("customXml/itemProps{n}.xml"))
+            .find(|p| !names.contains(p) || removed.contains(p))
+            .unwrap_or_default();
+        let props_target = props_name.trim_start_matches("customXml/").to_string();
+        let id = fresh_id(&doc_rels);
+        doc_rels.push(Rel::new(
+            &id,
+            &format!("{OFFICE_REL}/customXml"),
+            &relative(&main, MAP_PART),
+        ));
+        types.set(&props_name, PROPS_TYPE);
+        changed.insert(props_name.clone(), map_props(&map).into_bytes());
+        changed.insert(MAP_RELS_PART.into(), map_rels(&props_target).into_bytes());
+        changed.insert(MAP_PART.into(), map.into_bytes());
+        for p in [
+            &props_name,
+            &MAP_PART.to_string(),
+            &MAP_RELS_PART.to_string(),
+        ] {
+            removed.remove(p);
+        }
     }
     if let Some(core) = package_rels
         .iter()

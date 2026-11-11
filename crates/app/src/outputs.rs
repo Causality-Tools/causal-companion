@@ -24,6 +24,15 @@ impl App {
     /// office crate's default when the type has none; a type written in PowerPoint is refused. `approved`
     /// is what the person said yes to, in the words they were shown; the write is kept in the work graph
     /// as an action of the run, led to by its outcome, under that yes.
+    /// Whether the answer of `run` was source-checked (S204): an unchecked kind's is written with no
+    /// sources, and asking to write it says so.
+    pub fn answer_checked(&self, project: &ProjectEntry, run: &str) -> Result<bool> {
+        let store = self.open_project(&project.id)?;
+        let answer =
+            answer_in(&store, run)?.ok_or_else(|| AppError::NoLastAnswer(project.name.clone()))?;
+        Ok(answer.checked())
+    }
+
     pub fn create_document(
         &self,
         project: &ProjectEntry,

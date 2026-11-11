@@ -42,8 +42,16 @@ export function KindTag({ answer }: { answer: AnswerView }) {
  * core marked `[missing: …]` shown as missing, or a chat's reply; the files it changed; caveats. It says
  * "Not source-checked" and is never drawn with a verdict.
  */
-function WrittenResult({ label, answer }: { label: string; answer: AnswerView }) {
+function WrittenResult({ label, answer, create }: { label: string; answer: AnswerView; create?: (answer: AnswerView) => Promise<string | null> }) {
   const w = answer.written!;
+  const [created, setCreated] = useState<string | null>(null);
+  const write = () => {
+    if (!create) return;
+    setCreated(null);
+    void create(answer)
+      .then((said) => said && setCreated(said))
+      .catch(() => setCreated("The document could not be written."));
+  };
   const missing = /\[missing: ([^\]]*)\]/g;
   const words = (text: string) =>
     text.split(missing).map((part, i) =>
@@ -88,6 +96,18 @@ function WrittenResult({ label, answer }: { label: string; answer: AnswerView })
           </ul>
         </div>
       ) : null}
+      {create && w.sections.length > 0 ? (
+        <div className="create-document">
+          <button type="button" onClick={write}>
+            Create a Word document
+          </button>
+          {created ? (
+            <p role="status" className="created-said">
+              {created}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -95,7 +115,7 @@ function WrittenResult({ label, answer }: { label: string; answer: AnswerView })
 /** The delivery: each claim with its numbered sources, unbacked claims and unverified references marked,
  * caveats and the verdict. An unchecked kind's is drawn as what it wrote, saying it was not checked. */
 export function Answer({ label = "Answer", answer, onOpenCitation, onAskAgainInFull, insert, create }: AnswerProps) {
-  if (answer.written) return <WrittenResult label={label} answer={answer} />;
+  if (answer.written) return <WrittenResult label={label} answer={answer} create={create} />;
   return <CheckedAnswer label={label} answer={answer} onOpenCitation={onOpenCitation} onAskAgainInFull={onAskAgainInFull} insert={insert} create={create} />;
 }
 

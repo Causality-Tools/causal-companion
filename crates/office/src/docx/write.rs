@@ -79,19 +79,25 @@ fn write_plain(draft: &DocumentDraft) -> Result<Vec<u8>, OfficeError> {
     let document = format!(
         r#"{XML_DECL}<w:document xmlns:w="{W_NS}" xmlns:r="{OFFICE_REL}"><w:body>{body}{PLAIN_SECTION}</w:body></w:document>"#
     );
-    let parts: [(&str, String); 11] = [
-        ("[Content_Types].xml", content_types()),
+    // A draft with no claim, an unchecked kind's (S204), carries no citation map at all.
+    let mapped = draft.anchors().next().is_some();
+    let mut parts: Vec<(&str, String)> = vec![
+        ("[Content_Types].xml", content_types(mapped)),
         ("_rels/.rels", package_rels()),
         ("docProps/core.xml", core_props(&draft.title)),
         ("docProps/app.xml", app_props()),
         ("word/document.xml", document),
         ("word/styles.xml", styles()),
         ("word/settings.xml", settings()),
-        ("word/_rels/document.xml.rels", document_rels()),
-        (MAP_PROPS_PART, map_props(&map)),
-        (MAP_RELS_PART, map_rels("itemProps1.xml")),
-        (MAP_PART, map),
+        ("word/_rels/document.xml.rels", document_rels(mapped)),
     ];
+    if mapped {
+        parts.extend([
+            (MAP_PROPS_PART, map_props(&map)),
+            (MAP_RELS_PART, map_rels("itemProps1.xml")),
+            (MAP_PART, map),
+        ]);
+    }
     zip_parts(&parts)
 }
 
@@ -238,7 +244,7 @@ pub(crate) fn run(out: &mut String, text: &str) {
     out.push_str("</w:r>");
 }
 
-fn content_types() -> String {
+fn content_types(mapped: bool) -> String {
     let o = |part: &str, ty: &str| format!(r#"<Override PartName="/{part}" ContentType="{ty}"/>"#);
     let ooxml = "application/vnd.openxmlformats-officedocument";
     format!(
@@ -255,7 +261,11 @@ fn content_types() -> String {
             "word/settings.xml",
             &format!("{ooxml}.wordprocessingml.settings+xml")
         ),
-        o(MAP_PROPS_PART, &format!("{ooxml}.customXmlProperties+xml")),
+        if mapped {
+            o(MAP_PROPS_PART, &format!("{ooxml}.customXmlProperties+xml"))
+        } else {
+            String::new()
+        },
         o(
             "docProps/core.xml",
             "application/vnd.openxmlformats-package.core-properties+xml"
@@ -299,16 +309,22 @@ fn package_rels() -> String {
     ])
 }
 
-fn document_rels() -> String {
-    rels(&[
-        ("rId1", &format!("{OFFICE_REL}/styles"), "styles.xml"),
-        ("rId2", &format!("{OFFICE_REL}/settings"), "settings.xml"),
-        (
+fn document_rels(mapped: bool) -> String {
+    let custom = format!("{OFFICE_REL}/customXml");
+    let mut items = vec![
+        ("rId1", format!("{OFFICE_REL}/styles"), "styles.xml"),
+        ("rId2", format!("{OFFICE_REL}/settings"), "settings.xml"),
+    ];
+    if mapped {
+        items.push((
             "rId3",
-            &format!("{OFFICE_REL}/customXml"),
+            custom,
             "../customXml/causal-companion-citations.xml",
-        ),
-    ])
+        ));
+    }
+    let items: Vec<(&str, &str, &str)> =
+        items.iter().map(|(a, b, c)| (*a, b.as_str(), *c)).collect();
+    rels(&items)
 }
 
 pub(crate) fn map_rels(props_target: &str) -> String {

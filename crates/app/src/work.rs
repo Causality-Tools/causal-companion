@@ -2517,6 +2517,40 @@ pub struct Drafted {
 /// Returns the draft and how many claims were moved. The citation map records the hash of the harness the
 /// answer's run ran on (S030); `harness` stands in for an answer kept before it was recorded.
 pub fn answer_draft(answer: &AnswerReport, harness: &str) -> (cc_office::DocumentDraft, usize) {
+    // An unchecked kind's text is written as it is (S204): plain paragraphs, each gap as it was marked,
+    // with no anchor, no citation map and no source, and no run or harness recorded in the file.
+    if let Some(w) = &answer.written {
+        let mut sections: Vec<cc_office::Section> = w
+            .sections
+            .iter()
+            .map(|s| cc_office::Section {
+                heading: s.heading.clone(),
+                paragraphs: s
+                    .paragraphs
+                    .iter()
+                    .map(|p| cc_office::Paragraph::plain(p.clone()))
+                    .collect(),
+            })
+            .collect();
+        if !w.done.trim().is_empty() {
+            sections.push(cc_office::Section {
+                heading: String::new(),
+                paragraphs: vec![cc_office::Paragraph::plain(w.done.clone())],
+            });
+        }
+        let title = if w.title.trim().is_empty() {
+            answer.question.clone()
+        } else {
+            w.title.clone()
+        };
+        let draft = cc_office::DocumentDraft {
+            title,
+            sections,
+            run: None,
+            harness: None,
+        };
+        return (draft, 0);
+    }
     let mut claims = Vec::new();
     let mut caveats = answer.caveats.clone();
     let mut unanchored = 0;
