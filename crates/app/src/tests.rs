@@ -3379,17 +3379,18 @@ async fn without_system_one_search_keeps_its_own_order_and_says_why() {
     let model = cc_models::OllamaSystemOne::new(client, "pplx-decider-flash:4b");
     let (out, note) = crate::work::rerank(Some(&model), "Who?", vec![hit("a"), hit("b")]).await;
     assert_eq!((out.len(), note), (2, None));
+    // Each passage is asked about at once, so the requests arrive in either order: passage a's is found.
     let sent = s1
         .requests()
         .into_iter()
-        .find(|r| r.path == "/v1/systemone")
-        .expect("asked")
-        .json();
+        .filter(|r| r.path == "/v1/systemone")
+        .map(|r| r.json())
+        .find(|j| j["state"] == "Question: Who?\n\nPassage:\npassage a")
+        .expect("asked about passage a");
     assert_eq!(
         sent["questions"]["answers"]["instructions"],
         crate::work::RERANK_QUESTION
     );
-    assert_eq!(sent["state"], "Question: Who?\n\nPassage:\npassage a");
 
     // S097: with System One's reordering off, search's own order stands and System One is not asked;
     // "How this answer was made" says it once, in the run's switched-off line.
