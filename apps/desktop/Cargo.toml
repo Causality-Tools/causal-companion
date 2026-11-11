@@ -69,6 +69,17 @@ cc-sandbox = { path = "../../crates/sandbox" }
 zip = { workspace = true, optional = true }
 quick-xml = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt", "net", "time", "sync"] }
+# Updates (S112, ADR 0099): the feed and the download through the gateway, the download's minisign
+# signature checked with ring's Ed25519 over BLAKE2b-512, and the version read from the bundle's
+# Info.plist inside its .tar.gz. Each is a version the lockfile already holds: no new crate.
+cc-egress = { path = "../../crates/egress" }
+futures-util.workspace = true
+ring = "0.17"
+blake2 = { version = "0.10", default-features = false }
+base64 = "0.22"
+semver = "1"
+plist = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 
 [dev-dependencies]
 cc-app = { path = "../../crates/app", features = ["test-support"] }

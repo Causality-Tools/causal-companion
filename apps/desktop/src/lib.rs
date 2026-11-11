@@ -11,6 +11,7 @@ pub mod pickers;
 pub mod recovery;
 #[cfg(test)]
 mod testing;
+pub mod updates;
 
 use cc_catalogue::Catalogued;
 use cc_ipc::{
@@ -1570,6 +1571,49 @@ async fn editor_settings(
     commands::editor_settings(&core).await
 }
 
+/// Updates as Settings › About shows them (S112): whether this build can update, the person's choice to
+/// check automatically, and where the last check left things.
+#[tauri::command]
+#[specta::specta]
+async fn updates(
+    core: tauri::State<'_, core::Core>,
+    updates: tauri::State<'_, Arc<updates::Updates>>,
+) -> Result<cc_ipc::UpdatesView, Failure> {
+    updates.view(&core).await
+}
+
+/// Records whether the app checks for updates when it starts; off until the person turns it on.
+#[tauri::command]
+#[specta::specta]
+async fn set_update_checks(
+    automatic: bool,
+    core: tauri::State<'_, core::Core>,
+    updates: tauri::State<'_, Arc<updates::Updates>>,
+) -> Result<cc_ipc::UpdatesView, Failure> {
+    updates.set_automatic(&core, automatic).await
+}
+
+/// "Check now": the feed read through the egress gateway, which logs the check.
+#[tauri::command]
+#[specta::specta]
+async fn check_for_update(
+    core: tauri::State<'_, core::Core>,
+    updates: tauri::State<'_, Arc<updates::Updates>>,
+) -> Result<cc_ipc::UpdatesView, Failure> {
+    updates.check_now(&core).await
+}
+
+/// "Download and check": the offered version downloaded through the gateway, checked as signed with this
+/// build's key and the version inside it read; one not so signed, or older, is refused and said.
+#[tauri::command]
+#[specta::specta]
+async fn download_update(
+    core: tauri::State<'_, core::Core>,
+    updates: tauri::State<'_, Arc<updates::Updates>>,
+) -> Result<cc_ipc::UpdatesView, Failure> {
+    updates.fetch_offered(&core).await
+}
+
 /// Records the Word editor's settings, and reloads the window so its content security policy takes them.
 #[tauri::command]
 #[specta::specta]
@@ -1927,6 +1971,10 @@ pub fn ipc() -> Builder<tauri::Wry> {
             open_in_word,
             editor_settings,
             set_editor_settings,
+            updates,
+            set_update_checks,
+            check_for_update,
+            download_update,
             ask,
             cancel_ask,
             improve_estimate,
@@ -2051,6 +2099,7 @@ pub fn run() {
         .manage(Arc::new(asking::Asks::default()))
         .manage(Arc::new(asking::AfterAnswer::default()))
         .manage(editor.clone())
+        .manage(Arc::new(updates::Updates::for_this_build()))
         .invoke_handler(ipc.invoke_handler())
         .setup(move |app| {
             ipc.mount_events(app);
@@ -2070,6 +2119,14 @@ pub fn run() {
                     pictures: s.pictures,
                     harfbuzz: s.harfbuzz,
                 };
+            }
+            // Updates are checked at launch only when the person's setting allows it (S112).
+            if let Some(core) = app.try_state::<core::Core>() {
+                let core = core.inner().clone();
+                let updates = app.state::<Arc<updates::Updates>>().inner().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = updates.at_launch(&core).await;
+                });
             }
             let settings = editor.clone();
             tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())

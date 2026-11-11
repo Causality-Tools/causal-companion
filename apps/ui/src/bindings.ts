@@ -332,6 +332,20 @@ export const commands = {
 	/**  Records the Word editor's settings, and reloads the window so its content security policy takes them. */
 	setEditorSettings: (settings: EditorSettingsView) => typedError<EditorSettingsView, Failure>(__TAURI_INVOKE("set_editor_settings", { settings })),
 	/**
+	 *  Updates as Settings › About shows them (S112): whether this build can update, the person's choice to
+	 *  check automatically, and where the last check left things.
+	 */
+	updates: () => typedError<UpdatesView_Serialize, Failure>(__TAURI_INVOKE("updates")),
+	/**  Records whether the app checks for updates when it starts; off until the person turns it on. */
+	setUpdateChecks: (automatic: boolean) => typedError<UpdatesView_Serialize, Failure>(__TAURI_INVOKE("set_update_checks", { automatic })),
+	/**  "Check now": the feed read through the egress gateway, which logs the check. */
+	checkForUpdate: () => typedError<UpdatesView_Serialize, Failure>(__TAURI_INVOKE("check_for_update")),
+	/**
+	 *  "Download and check": the offered version downloaded through the gateway, checked as signed with this
+	 *  build's key and the version inside it read; one not so signed, or older, is refused and said.
+	 */
+	downloadUpdate: () => typedError<UpdatesView_Serialize, Failure>(__TAURI_INVOKE("download_update")),
+	/**
 	 *  Asks a question of a project, streaming each step over `on_frame` as it happens; returns how it
 	 *  ended and, when delivered, the answer with numbered sources and how it was made.
 	 */
@@ -2409,6 +2423,78 @@ export type UnreadView = {
 
 /**  What the person answered to "Save changes to <name>?" (S163). */
 export type UnsavedAnswer = "save" | "dontSave" | "cancel";
+
+/**  Where the last update check or download left things. */
+export type UpdateStateView = UpdateStateView_Serialize | UpdateStateView_Deserialize;
+
+/**  Where the last update check or download left things. */
+export type UpdateStateView_Deserialize = 
+/**  No check since the app started. */
+{ kind: "notChecked" } | 
+/**  The feed offers nothing newer than the version running. */
+{ kind: "upToDate" } | 
+/**  The feed offers a newer version; nothing is downloaded until the person asks. */
+{ kind: "available"; version: string; notes?: string | null } | 
+/**  Downloaded, signed with this build's key, and the version inside it newer than this one. */
+{ kind: "ready"; version: string; words: string } | 
+/**
+ *  A check or a download failed, or a download was refused (not signed with this build's key, or older):
+ *  nothing was installed, and the failure says why.
+ */
+{ kind: "failed"; failure: Failure };
+
+/**  Where the last update check or download left things. */
+export type UpdateStateView_Serialize = 
+/**  No check since the app started. */
+{ kind: "notChecked" } | 
+/**  The feed offers nothing newer than the version running. */
+{ kind: "upToDate" } | 
+/**  The feed offers a newer version; nothing is downloaded until the person asks. */
+{ kind: "available"; version: string; notes: string | null } | 
+/**  Downloaded, signed with this build's key, and the version inside it newer than this one. */
+{ kind: "ready"; version: string; words: string } | 
+/**
+ *  A check or a download failed, or a download was refused (not signed with this build's key, or older):
+ *  nothing was installed, and the failure says why.
+ */
+{ kind: "failed"; failure: Failure };
+
+/**
+ *  Updates as Settings › About shows them (S112): whether this build can update at all, the person's
+ *  choice to check automatically (off until they turn it on), the version running, when a check last
+ *  succeeded, and where the last check or download left things.
+ */
+export type UpdatesView = UpdatesView_Serialize | UpdatesView_Deserialize;
+
+/**
+ *  Updates as Settings › About shows them (S112): whether this build can update at all, the person's
+ *  choice to check automatically (off until they turn it on), the version running, when a check last
+ *  succeeded, and where the last check or download left things.
+ */
+export type UpdatesView_Deserialize = {
+	/**  False in a build with no update feed or key built in: it never checks. */
+	setUp: boolean,
+	automatic: boolean,
+	running: string,
+	/**  When a check last reached the feed, in words (`2026-11-11 14:02 UTC`). */
+	lastChecked?: string | null,
+	state: UpdateStateView_Deserialize,
+};
+
+/**
+ *  Updates as Settings › About shows them (S112): whether this build can update at all, the person's
+ *  choice to check automatically (off until they turn it on), the version running, when a check last
+ *  succeeded, and where the last check or download left things.
+ */
+export type UpdatesView_Serialize = {
+	/**  False in a build with no update feed or key built in: it never checks. */
+	setUp: boolean,
+	automatic: boolean,
+	running: string,
+	/**  When a check last reached the feed, in words (`2026-11-11 14:02 UTC`). */
+	lastChecked: string | null,
+	state: UpdateStateView_Serialize,
+};
 
 /**  The verifier's verdict, counted. */
 export type VerificationView = {

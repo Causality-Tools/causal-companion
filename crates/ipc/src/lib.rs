@@ -574,6 +574,41 @@ pub struct EditorSettingsView {
     pub harfbuzz: bool,
 }
 
+/// Updates as Settings › About shows them (S112): whether this build can update at all, the person's
+/// choice to check automatically (off until they turn it on), the version running, when a check last
+/// succeeded, and where the last check or download left things.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdatesView {
+    /// False in a build with no update feed or key built in: it never checks.
+    pub set_up: bool,
+    pub automatic: bool,
+    pub running: String,
+    /// When a check last reached the feed, in words (`2026-11-11 14:02 UTC`).
+    pub last_checked: Option<String>,
+    pub state: UpdateStateView,
+}
+
+/// Where the last update check or download left things.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum UpdateStateView {
+    /// No check since the app started.
+    NotChecked,
+    /// The feed offers nothing newer than the version running.
+    UpToDate,
+    /// The feed offers a newer version; nothing is downloaded until the person asks.
+    Available {
+        version: String,
+        notes: Option<String>,
+    },
+    /// Downloaded, signed with this build's key, and the version inside it newer than this one.
+    Ready { version: String, words: String },
+    /// A check or a download failed, or a download was refused (not signed with this build's key, or older):
+    /// nothing was installed, and the failure says why.
+    Failed { failure: Failure },
+}
+
 /// One search engine as Settings lists it (S079).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

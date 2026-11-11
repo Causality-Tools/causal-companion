@@ -33,6 +33,10 @@ vi.mock("../bindings", () => ({
       }),
     ),
     appInfo: vi.fn(() => Promise.resolve({ name: "Causal Companion", version: "0.1.0" })),
+    updates: vi.fn(() => Promise.resolve({ status: "ok", data: { setUp: false, automatic: false, running: "0.1.0", lastChecked: null, state: { kind: "notChecked" } } })),
+    setUpdateChecks: vi.fn(),
+    checkForUpdate: vi.fn(),
+    downloadUpdate: vi.fn(),
     fontLicences: vi.fn(() =>
       Promise.resolve([{ font: "Carlito", licence: "SIL Open Font Licence 1.1", text: "SIL OPEN FONT LICENSE Version 1.1" }]),
     ),

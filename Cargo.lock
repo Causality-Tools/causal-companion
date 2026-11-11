@@ -548,6 +548,8 @@ dependencies = [
 name = "causal-companion"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "blake2",
  "cc-app",
  "cc-catalogue",
  "cc-codex",
@@ -563,7 +565,12 @@ dependencies = [
  "cc-office",
  "cc-sandbox",
  "cc-store",
+ "flate2",
+ "futures-util",
+ "plist",
  "quick-xml 0.42.0",
+ "ring",
+ "semver",
  "serde",
  "serde_json",
  "specta",

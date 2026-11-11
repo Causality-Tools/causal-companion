@@ -573,8 +573,8 @@ pub(crate) fn now_millis() -> u64 {
 }
 
 /// Now, as an ISO 8601 UTC date and time to the second (`2026-11-05T01:02:03Z`), for the Codex's
-/// written-at times.
-pub(crate) fn utc_now_iso() -> String {
+/// written-at times and the app's last update check.
+pub fn utc_now_iso() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
