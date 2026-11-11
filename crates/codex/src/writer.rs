@@ -31,6 +31,9 @@ pub enum Writer {
     Chapters,
     /// `harness/`: how the harness worked here.
     Harness,
+    /// `reference/<module>/`: a module's Reference, rendered by the app into the person's file and
+    /// never a project's ([`crate::Reference`]). A project's Codex refuses it.
+    Reference,
 }
 
 /// The folder of the harness's own pages, which no run is shown.
@@ -64,6 +67,10 @@ impl Writer {
             Writer::Research => under("research/"),
             Writer::Chapters => under("chapters/"),
             Writer::Harness => under(HARNESS_DIR),
+            Writer::Reference => path
+                .strip_prefix(crate::REFERENCE_DIR)
+                .and_then(|rest| rest.split_once('/'))
+                .is_some_and(|(module, page)| !module.is_empty() && !page.is_empty()),
         }
     }
 
@@ -80,6 +87,7 @@ impl Writer {
             Writer::Research => "research writer",
             Writer::Chapters => "chapter writer",
             Writer::Harness => "harness writer",
+            Writer::Reference => "Reference writer",
         }
     }
 }

@@ -2057,10 +2057,35 @@ pub async fn graph_slice(
     .await
 }
 
-/// The project's Codex as folders of pages, each marked when out of date.
+/// The project's Codex as folders of pages, each marked when out of date: first the Reference of each
+/// module the project has switched on (S055), from the person's file, its front page first; then the
+/// project's own folders.
 pub async fn codex_tree(core: &Core, project: String) -> Result<CodexTree, Failure> {
     core.read(move |reader| {
         let store = open(reader, &project)?;
+        let mut tree = Vec::new();
+        let reference = cc_codex::Reference::new(reader.person()).map_err(fail)?;
+        let listed = reference.list().map_err(fail)?;
+        for module in cc_app::modules::active(&store).map_err(fail)? {
+            let dir = cc_codex::reference_dir(&module);
+            let front = format!("{dir}index.md");
+            let mut pages: Vec<CodexEntryView> = listed
+                .iter()
+                .filter(|p| p.path.starts_with(&dir))
+                .map(|p| CodexEntryView {
+                    path: p.path.clone(),
+                    title: p.title.clone(),
+                    stale: false,
+                })
+                .collect();
+            pages.sort_by_key(|p| p.path != front);
+            if !pages.is_empty() {
+                tree.push(CodexFolderView {
+                    name: format!("Reference: {module}"),
+                    pages,
+                });
+            }
+        }
         let pages = Codex::new(&store).map_err(fail)?.list().map_err(fail)?;
         let mut folders: BTreeMap<String, Vec<CodexEntryView>> = BTreeMap::new();
         for p in pages {
@@ -2075,12 +2100,12 @@ pub async fn codex_tree(core: &Core, project: String) -> Result<CodexTree, Failu
                 stale: p.stale.is_some(),
             });
         }
-        Ok(CodexTree {
-            folders: folders
+        tree.extend(
+            folders
                 .into_iter()
-                .map(|(name, pages)| CodexFolderView { name, pages })
-                .collect(),
-        })
+                .map(|(name, pages)| CodexFolderView { name, pages }),
+        );
+        Ok(CodexTree { folders: tree })
     })
     .await
 }
@@ -2130,7 +2155,9 @@ pub async fn codex_page(
 ) -> Result<CodexPageView, Failure> {
     core.read(move |reader| {
         let store = open(reader, &project)?;
+        // A Reference path reads the person's file (S055).
         let page = Codex::new(&store)
+            .and_then(|c| c.up_to(reader.person()))
             .map_err(fail)?
             .page(&path)
             .map_err(fail)?

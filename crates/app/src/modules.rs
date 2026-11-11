@@ -47,13 +47,18 @@ pub fn check(dir: &std::path::Path) -> std::result::Result<Manifest, Vec<Problem
     cc_sdk::check_dir(dir, &base())
 }
 
-/// A module as the app reads it: its manifest, its guidance's text, its harness base and, for tier B,
-/// the code compiled in under its id.
+/// A module as the app reads it: its manifest, its guidance's text, its harness base, its text files,
+/// the hash its Reference is rendered from (S055) and, for tier B, the code compiled in under its id.
 pub(crate) struct Loaded {
     manifest: Manifest,
     guidance: Option<String>,
     pub(crate) harness: Tree,
     code: Option<Arc<dyn TierB>>,
+    /// Its text files, by path in its folder.
+    texts: BTreeMap<String, String>,
+    /// The hash of its manifest, its text files and how Reference renders them: a change to any of
+    /// them renders its Reference again, whole.
+    pub(crate) hash: String,
 }
 
 /// What a tier X module says on the Add-ons screen, installed but off (S117, ADR 0002): its server never
@@ -206,6 +211,17 @@ pub struct ModuleState {
     pub added: bool,
 }
 
+impl Loaded {
+    pub(crate) fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    /// A text file of its folder, when it is carried as text.
+    pub(crate) fn text(&self, file: &str) -> Option<&str> {
+        self.texts.get(file).map(String::as_str)
+    }
+}
+
 fn bad(module: &str, why: impl std::fmt::Display) -> AppError {
     AppError::Work(Entry::new(
         "app/module-unreadable",
@@ -246,6 +262,15 @@ fn read(found: &Found) -> std::result::Result<Loaded, Vec<Problem>> {
         guidance,
         harness,
         code: None,
+        texts: found.texts.clone(),
+        hash: crate::module_reference::hash_of(
+            json,
+            &found
+                .texts
+                .iter()
+                .map(|(f, t)| (f.as_str(), t.as_str()))
+                .collect::<Vec<_>>(),
+        ),
     })
 }
 
@@ -518,6 +543,12 @@ pub(crate) fn findings_in(
     }
     kept.sort();
     (kept, refused)
+}
+
+/// The modules the app carries that load: those the validator accepts. A refused one is listed,
+/// never loaded; a module the person added as a folder is not among them.
+pub(crate) fn loaded() -> Result<Vec<Loaded>> {
+    Ok(Modules::carried().loaded())
 }
 
 /// The module base, H0, of the modules switched on: each one's harness files, none when none declares

@@ -1077,6 +1077,8 @@ impl App {
         };
         // A search engine the person runs is admitted for searches from the start (S079).
         app.admit_search_host()?;
+        // Each module's Reference, rendered into the person's file, again only when it changed (S055).
+        render_reference(&app.person, &utc_now_iso())?;
         Ok(app)
     }
 
@@ -1917,7 +1919,9 @@ pub use folders::Folder;
 pub mod draft;
 mod inquiry;
 pub use inquiry::{ResearchPage, Researched};
+mod module_reference;
 pub mod modules;
+pub use module_reference::render_reference;
 mod pages;
 mod references;
 pub use references::{CHECK_REFERENCES, LOOKED_UP_MAX, LOOKUPS_WITHIN};

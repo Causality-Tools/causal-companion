@@ -13,6 +13,7 @@ mod digest;
 mod gather;
 mod harness;
 mod inquiry;
+mod reference;
 mod wiki;
 mod writer;
 
@@ -21,6 +22,9 @@ pub use digest::{DIGEST_MIN_CHARS, DigestWritten, digest_path, digest_says_enoug
 pub use gather::{gather_case_facts, gather_source, gather_sources};
 pub use harness::{DroppedClaim, HARNESS_PATH, HarnessRows, ReadBehind, ToolReads, harness_body};
 pub use inquiry::{Inquiry, NotDone, Taken, inquiry_body, inquiry_path, series_of};
+pub use reference::{
+    REFERENCE_DIR, REFERENCE_MIGRATIONS, Reference, ReferencePage, Rendered, reference_dir,
+};
 pub use wiki::{
     WIKI_ENTITY_MIN_LINKS, WIKI_ENTITY_PAGES, WIKI_MIN_CHARS, WIKI_OVERVIEW_PATH, WikiPage,
     WikiPlan, WikiQuestion, WikiRows, WikiWritten, gather_wiki, overview_says_enough, plan_wiki,
@@ -245,6 +249,8 @@ pub struct Codex<'s> {
     store: &'s ProjectStore,
     /// When pages written through this Codex are written, from the caller; writing refuses without it.
     written_at: Option<String>,
+    /// The person's Reference, which `reference/` paths resolve to ([`Codex::up_to`]).
+    reference: Option<Reference<'s>>,
 }
 
 impl<'s> Codex<'s> {
@@ -255,6 +261,7 @@ impl<'s> Codex<'s> {
         Ok(Self {
             store,
             written_at: None,
+            reference: None,
         })
     }
 
@@ -273,7 +280,8 @@ impl<'s> Codex<'s> {
     /// between reading that text and writing the page.
     pub fn write(&self, by: Writer, page: &Page) -> Result<()> {
         check_path(&page.path)?;
-        if !by.owns(&page.path) {
+        // Reference is the person's, rendered from the modules: no run writes it into a project.
+        if by == Writer::Reference || !by.owns(&page.path) {
             return Err(CodexError::NotYours {
                 writer: by.words(),
                 path: page.path.clone(),
@@ -335,6 +343,12 @@ impl<'s> Codex<'s> {
 
     /// One page, or `None` when there is none at that path, marked stale when its rows have changed.
     pub fn page(&self, path: &str) -> Result<Option<Page>> {
+        if Writer::Reference.owns(path) {
+            return match &self.reference {
+                Some(r) => r.page(path),
+                None => Ok(None),
+            };
+        }
         let rows = self.store.db().rows(
             "SELECT path, title, description, body_md, written_by_run, as_of, basis, written_at
              FROM codex_page WHERE path = ?",
@@ -359,16 +373,22 @@ impl<'s> Codex<'s> {
         }))
     }
 
-    /// Every page, by path, each marked stale when its rows have changed.
+    /// Every page, by path, each marked stale when its rows have changed; then, when this Codex reaches
+    /// up to the person's Reference ([`Codex::up_to`]), every Reference page.
     pub fn list(&self) -> Result<Vec<PageSummary>> {
         let mut marks = Marks::new(self.store);
-        self.rows_listed()?
+        let mut pages = self
+            .rows_listed()?
             .into_iter()
             .map(|(mut p, basis)| {
                 p.stale = marks.stale(&basis, &p.as_of)?;
                 Ok(p)
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        if let Some(r) = &self.reference {
+            pages.extend(r.list()?);
+        }
+        Ok(pages)
     }
 
     /// Every page with its basis, by path, without the staleness check.
@@ -752,6 +772,7 @@ impl<'s> Marks<'s> {
                 for (p, _) in (Codex {
                     store: self.store,
                     written_at: None,
+                    reference: None,
                 })
                 .rows_listed()?
                 {

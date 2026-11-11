@@ -1420,3 +1420,217 @@ fn a_series_is_named_from_its_question() {
     );
     assert_eq!(inquiry_path("", ""), "research/inquiry/run.md");
 }
+
+/// A person's file and one project in it, for Reference's tests.
+fn person_and_project(
+    name: &str,
+) -> (
+    cc_store::testing::TempDir,
+    cc_store::PersonStore,
+    ProjectStore,
+) {
+    let t = cc_store::testing::TempDir::new(name).expect("temp");
+    let dir = cc_store::DataDir::new(t.path().join("data"));
+    let person =
+        cc_store::PersonStore::open(&dir, &cc_store::Key::generate(), &[3; 32]).expect("person");
+    let p = person.create_project(name).expect("project");
+    let store = person.open_project(&p.id, "a test").expect("open");
+    (t, person, store)
+}
+
+fn reference_page(path: &str, body: &str) -> ReferencePage {
+    ReferencePage {
+        path: path.into(),
+        title: format!("Page {path}"),
+        description: format!("What {path} means."),
+        body_md: body.into(),
+    }
+}
+
+/// S055: a module's Reference is rendered into the person's file, where a project's Codex reaches it
+/// up; the same hash leaves it as it was, and a changed one replaces it whole, dropping a page the
+/// module no longer gives.
+#[test]
+fn reference_renders_into_the_persons_file_and_is_replaced_whole() {
+    let (_t, person, store) = person_and_project("reference");
+    let reference = Reference::new(&person).expect("reference");
+    let first = [
+        reference_page("reference/notes/index.md", "The notes module."),
+        reference_page("reference/notes/kinds/notes.ITEM.md", "An item."),
+        reference_page("reference/notes/kinds/notes.OLD.md", "An old kind."),
+    ];
+    assert_eq!(
+        reference
+            .render("notes", "h1", "the notes module 1.0.0", WHEN, &first)
+            .expect("render"),
+        Rendered::Written(3)
+    );
+    assert_eq!(reference.hash_of("notes").expect("hash"), Some("h1".into()));
+    assert_eq!(reference.modules().expect("modules"), ["notes"]);
+
+    // A project's Codex finds no Reference page until it reaches up to the person's file.
+    let alone = Codex::new(&store).expect("codex");
+    assert_eq!(alone.page("reference/notes/index.md").expect("page"), None);
+    assert!(alone.list().expect("list").is_empty());
+    let up = Codex::new(&store)
+        .expect("codex")
+        .up_to(&person)
+        .expect("up");
+    let index = up
+        .page("reference/notes/index.md")
+        .expect("page")
+        .expect("found up");
+    assert_eq!(index.body_md, "The notes module.");
+    assert_eq!(index.as_of, "h1");
+    assert_eq!(index.written_by_run, "the notes module 1.0.0");
+    assert_eq!(index.written_at, WHEN);
+    assert_eq!(index.stale, None);
+    assert_eq!(up.list().expect("list").len(), 3);
+
+    // The same hash: left as it was, even with other pages offered.
+    assert_eq!(
+        reference
+            .render("notes", "h1", "the notes module 1.0.0", WHEN, &first[..1])
+            .expect("again"),
+        Rendered::Unchanged
+    );
+    assert_eq!(reference.list().expect("list").len(), 3);
+
+    // An upgrade replaces the module's pages whole: the kind it no longer declares is gone.
+    let second = [
+        reference_page("reference/notes/index.md", "The notes module, again."),
+        reference_page("reference/notes/kinds/notes.ITEM.md", "An item, again."),
+    ];
+    assert_eq!(
+        reference
+            .render("notes", "h2", "the notes module 1.1.0", WHEN, &second)
+            .expect("upgrade"),
+        Rendered::Written(2)
+    );
+    let paths: Vec<String> = up
+        .list()
+        .expect("list")
+        .into_iter()
+        .map(|p| p.path)
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "reference/notes/index.md",
+            "reference/notes/kinds/notes.ITEM.md"
+        ]
+    );
+    assert_eq!(
+        up.page("reference/notes/kinds/notes.OLD.md").expect("page"),
+        None
+    );
+
+    // Another module's pages are its own: removing one leaves the other.
+    reference
+        .render(
+            "other",
+            "h9",
+            "the other module 1.0.0",
+            WHEN,
+            &[reference_page("reference/other/index.md", "Other.")],
+        )
+        .expect("other");
+    assert_eq!(reference.remove("notes").expect("removed"), 2);
+    assert_eq!(reference.modules().expect("modules"), ["other"]);
+}
+
+/// S055: a module's render may write only under its own folder, and a refused render leaves its old
+/// pages standing; a casebook write never reaches the person's file, and a project's Codex refuses to
+/// write a Reference page at all.
+#[test]
+fn reference_pages_stay_in_their_module_and_out_of_a_project() {
+    let (_t, person, store) = person_and_project("reference-owns");
+    let reference = Reference::new(&person).expect("reference");
+    reference
+        .render(
+            "notes",
+            "h1",
+            "the notes module 1.0.0",
+            WHEN,
+            &[reference_page("reference/notes/index.md", "Notes.")],
+        )
+        .expect("render");
+    for stray in [
+        "reference/other/index.md",
+        "entities/ada.md",
+        "reference/notes/../other/index.md",
+    ] {
+        let e = reference
+            .render(
+                "notes",
+                "h2",
+                "the notes module 1.1.0",
+                WHEN,
+                &[reference_page(stray, "Stray.")],
+            )
+            .expect_err("refused");
+        assert!(
+            matches!(e, CodexError::NotYours { .. } | CodexError::BadPath(_)),
+            "{e:?}"
+        );
+    }
+    assert_eq!(reference.hash_of("notes").expect("hash"), Some("h1".into()));
+    assert!(Writer::Reference.owns("reference/notes/index.md"));
+    assert!(!Writer::Reference.owns("reference/index.md"));
+    assert!(!Writer::Reference.owns("reference/notes/"));
+    assert!(!Writer::Wiki.owns("reference/notes/index.md"));
+
+    let codex = Codex::new(&store)
+        .expect("codex")
+        .up_to(&person)
+        .expect("up")
+        .at(WHEN);
+    let into_reference = page("reference/notes/index.md", "Notes", "Overwritten by a run.");
+    for by in [Writer::Reference, Writer::Wiki, Writer::Answers] {
+        assert!(matches!(
+            codex.write(by, &into_reference),
+            Err(CodexError::NotYours { .. })
+        ));
+    }
+    // A casebook page goes to the project's file alone.
+    codex
+        .write(
+            Writer::Wiki,
+            &page("themes/notes.md", "Notes", "A theme page."),
+        )
+        .expect("casebook write");
+    assert_eq!(
+        reference
+            .list()
+            .expect("list")
+            .into_iter()
+            .map(|p| p.path)
+            .collect::<Vec<_>>(),
+        ["reference/notes/index.md"]
+    );
+    assert_eq!(
+        codex
+            .page("reference/notes/index.md")
+            .expect("page")
+            .expect("up")
+            .body_md,
+        "Notes."
+    );
+    let rows = store
+        .db()
+        .rows(
+            "SELECT count(*) FROM codex_page WHERE path LIKE 'reference/%'",
+            &[],
+        )
+        .expect("rows");
+    assert_eq!(rows[0].int(0).expect("count"), 0);
+    // The person's file holds no casebook page.
+    let rows = person
+        .db()
+        .rows(
+            "SELECT count(*) FROM reference_page WHERE path LIKE 'themes/%'",
+            &[],
+        )
+        .expect("rows");
+    assert_eq!(rows[0].int(0).expect("count"), 0);
+}

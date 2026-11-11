@@ -680,6 +680,55 @@ async fn the_codex_lists_pages_in_folders_and_draws_a_page_as_blocks() {
     }));
 }
 
+/// S055: a module the project switched on lists its Reference first, front page first, from the person's
+/// file; a Reference page opens as blocks like any page.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_codex_lists_the_reference_of_the_modules_switched_on() {
+    let (_t, core) = core("cmd-reference");
+    let (p, _) = mapped(&core).await;
+    let module = core
+        .call(|app, _| app.modules().available().map_err(fail))
+        .await
+        .expect("modules")[0]
+        .name
+        .clone();
+    let front = format!("reference/{module}/index.md");
+    // Off: no Reference folder, though the page is in the person's file and opens by its path.
+    assert!(
+        codex_tree(&core, p.id.clone())
+            .await
+            .expect("tree")
+            .folders
+            .is_empty()
+    );
+    let id = p.id.clone();
+    let on = module.clone();
+    core.call(move |app, _| {
+        let store = app.open_project(&id).map_err(fail)?;
+        app.modules().set(&store, &on, true).map_err(fail)
+    })
+    .await
+    .expect("switched on");
+    let tree = codex_tree(&core, p.id.clone()).await.expect("tree");
+    assert_eq!(tree.folders[0].name, format!("Reference: {module}"));
+    assert_eq!(tree.folders[0].pages[0].path, front);
+    assert!(tree.folders[0].pages.len() > 1, "{tree:?}");
+    let page = codex_page(&core, p.id.clone(), front.clone())
+        .await
+        .expect("page");
+    assert_eq!(page.path, front);
+    assert!(
+        page.written_by_run
+            .as_deref()
+            .is_some_and(|by| by.starts_with(&format!("the module {module} "))),
+        "{page:?}"
+    );
+    assert!(matches!(
+        page.blocks.first(),
+        Some(CodexBlock::Heading { level: 1, .. })
+    ));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_host_is_added_and_listed_with_what_its_models_are() {
     let stub = StubServer::ollama("d1:2b").await.expect("stub");

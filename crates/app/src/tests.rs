@@ -5241,3 +5241,194 @@ mod triage;
 mod web_search;
 mod wiki;
 mod work_graph;
+
+/// An invented module declaring every part Reference renders: codes, checks, kinds of thing and link,
+/// a document type and its fields, a search source, a glossary, a method and a harness base.
+const FULL_MODULE: &str = r#"{"id":"papers","version":"1.0.0","tier":"D","publisher":"An invented publisher","title":"Papers","about":"An invented module for reading papers.","optional":["web"],
+ "overlays":[{"name":"papers.PAPER","refines":"DOCUMENT","about":"a paper"},{"name":"papers.OLD","refines":"TASK"},{"name":"papers.CITES","link":{"from":["papers.PAPER"],"to":["papers.PAPER"]}}],
+ "reference":{"glossary":"glossary.md","method":"method.md","codes":[{"code":"PAPER-NO-DOI","means":"A paper gives no DOI."},{"code":"PAPER-THEME","means":"Facts about a paper's subject."}]},
+ "documentTypes":[{"name":"Journal paper","recognise":"A paper in a journal, with an abstract.","fields":[{"name":"doi","kind":"text","required":true},{"name":"year","kind":"number"}]}],
+ "harness":{"approach.md":"approach.md"},
+ "sources":[{"id":"index","host":"papers.example.org"}],
+ "checks":[{"code":"PAPER-NO-DOI","template":"missing-attribute","documentType":"Journal paper","field":"doi"}]}"#;
+
+const FULL_FILES: &[(&str, &str)] = &[
+    (
+        "glossary.md",
+        "# Glossary\n\n- DOI: a paper's lasting address.\n",
+    ),
+    ("method.md", "# Method\n\nRead the abstract first.\n"),
+    ("approach.md", "Plan the parts, then read each."),
+];
+
+/// S055: conformance. Every code a module can raise, and every check, kind of thing, kind of link,
+/// document type, field and search source it declares, has a Reference page, as do its glossary, method
+/// and harness base; so does every module the app carries.
+#[test]
+fn every_part_a_module_declares_has_a_reference_page() {
+    use crate::module_reference::{codes_of, pages_of};
+    let l = crate::modules::load("papers", FULL_MODULE, FULL_FILES).expect("loads");
+    let pages = pages_of(&l);
+    let paths: std::collections::BTreeSet<&str> = pages.iter().map(|p| p.path.as_str()).collect();
+    assert_eq!(paths.len(), pages.len(), "no two pages share a path");
+    for want in [
+        "reference/papers/index.md",
+        "reference/papers/codes/PAPER-NO-DOI.md",
+        "reference/papers/codes/PAPER-THEME.md",
+        "reference/papers/checks/PAPER-NO-DOI.md",
+        "reference/papers/kinds/papers.PAPER.md",
+        "reference/papers/kinds/papers.OLD.md",
+        "reference/papers/links/papers.CITES.md",
+        "reference/papers/documents/Journal-paper.md",
+        "reference/papers/fields/Journal-paper/doi.md",
+        "reference/papers/fields/Journal-paper/year.md",
+        "reference/papers/sources/index.md",
+        "reference/papers/glossary.md",
+        "reference/papers/method.md",
+        "reference/papers/harness.md",
+    ] {
+        assert!(paths.contains(want), "no page {want} in {paths:?}");
+    }
+    let body = |path: &str| {
+        pages
+            .iter()
+            .find(|p| p.path == path)
+            .map(|p| p.body_md.clone())
+            .expect("page")
+    };
+    let code = body("reference/papers/codes/PAPER-NO-DOI.md");
+    assert!(code.contains("A paper gives no DOI."), "{code}");
+    assert!(
+        code.contains("`reference/papers/checks/PAPER-NO-DOI.md`"),
+        "{code}"
+    );
+    assert!(
+        body("reference/papers/codes/PAPER-THEME.md").contains("No check of this module raises it")
+    );
+    let check = body("reference/papers/checks/PAPER-NO-DOI.md");
+    assert!(
+        check.contains("a document of the type Journal paper whose field doi was not found"),
+        "{check}"
+    );
+    let kind = body("reference/papers/kinds/papers.PAPER.md");
+    assert!(
+        kind.contains("Refines: DOCUMENT.") && kind.contains("Filed under: ASSET."),
+        "{kind}"
+    );
+    let link = body("reference/papers/links/papers.CITES.md");
+    assert!(
+        link.contains("From: papers.PAPER.") && link.contains("To: papers.PAPER."),
+        "{link}"
+    );
+    let field = body("reference/papers/fields/Journal-paper/doi.md");
+    assert!(
+        field.contains("Required") && field.contains("Raises PAPER-NO-DOI"),
+        "{field}"
+    );
+    assert!(body("reference/papers/sources/index.md").contains("papers.example.org"));
+    assert_eq!(body("reference/papers/glossary.md"), FULL_FILES[0].1);
+    assert_eq!(body("reference/papers/method.md"), FULL_FILES[1].1);
+    assert!(body("reference/papers/harness.md").contains("Plan the parts, then read each."));
+    let index = body("reference/papers/index.md");
+    for p in paths.iter().filter(|p| **p != "reference/papers/index.md") {
+        assert!(
+            index.contains(&format!("`{p}`")),
+            "the front page lists {p}: {index}"
+        );
+    }
+
+    // Every module the app carries: each code it can raise and each kind it declares has a page.
+    for l in crate::modules::loaded().expect("modules") {
+        let m = l.manifest();
+        let pages = pages_of(&l);
+        let has = |p: String| pages.iter().any(|x| x.path == p);
+        assert!(has(format!("reference/{}/index.md", m.id)));
+        for c in codes_of(m) {
+            assert!(has(format!("reference/{}/codes/{c}.md", m.id)), "{c}");
+        }
+        for o in &m.overlays {
+            let folder = if o.link.is_some() { "links" } else { "kinds" };
+            assert!(
+                has(format!("reference/{}/{folder}/{}.md", m.id, o.name)),
+                "{}",
+                o.name
+            );
+        }
+    }
+}
+
+/// S055: Reference is rendered into the person's file when the app opens; rendering again from the same
+/// module writes nothing, an upgraded module replaces its Reference whole (a kind it dropped leaves no
+/// page), and a module the app no longer carries takes its Reference with it.
+#[test]
+fn a_modules_reference_is_rendered_on_open_and_replaced_whole_on_upgrade() {
+    use crate::module_reference::render_all;
+    let t = TempDir::new("reference-open").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let person = app.person();
+    let reference = cc_codex::Reference::new(person).expect("reference");
+    for l in crate::modules::loaded().expect("modules") {
+        let id = &l.manifest().id;
+        assert_eq!(
+            reference.hash_of(id).expect("hash").as_deref(),
+            Some(l.hash.as_str()),
+            "{id} rendered on open"
+        );
+        assert!(
+            reference
+                .page(&format!("reference/{id}/index.md"))
+                .expect("page")
+                .is_some()
+        );
+    }
+
+    let v1 = crate::modules::load("papers", FULL_MODULE, FULL_FILES).expect("v1");
+    let n = render_all(person, &[v1], "2026-11-11T00:00:00Z").expect("v1 rendered");
+    assert!(n > 10, "{n}");
+    assert_eq!(
+        reference.modules().expect("modules"),
+        ["papers"],
+        "a module no longer carried takes its Reference with it"
+    );
+    let again = crate::modules::load("papers", FULL_MODULE, FULL_FILES).expect("again");
+    assert_eq!(
+        render_all(person, &[again], "2026-11-12T00:00:00Z").expect("same"),
+        0,
+        "the same module writes nothing"
+    );
+    let upgraded = FULL_MODULE
+        .replace("\"version\":\"1.0.0\"", "\"version\":\"1.1.0\"")
+        .replace(r#"{"name":"papers.OLD","refines":"TASK"},"#, "");
+    let v2 = crate::modules::load("papers", &upgraded, FULL_FILES).expect("v2");
+    let hash = v2.hash.clone();
+    render_all(person, &[v2], "2026-11-13T00:00:00Z").expect("v2 rendered");
+    assert_eq!(reference.hash_of("papers").expect("hash"), Some(hash));
+    assert_eq!(
+        reference
+            .page("reference/papers/kinds/papers.OLD.md")
+            .expect("page"),
+        None,
+        "the kind it dropped leaves no page"
+    );
+    let index = reference
+        .page("reference/papers/index.md")
+        .expect("page")
+        .expect("there");
+    assert!(index.body_md.contains("version 1.1.0"), "{}", index.body_md);
+    assert_eq!(index.written_by_run, "the module papers 1.1.0");
+    assert_eq!(index.written_at, "2026-11-13T00:00:00Z");
+    assert!(
+        reference
+            .list()
+            .expect("list")
+            .iter()
+            .all(|p| p.written_at == "2026-11-13T00:00:00Z"),
+        "every page is of the upgrade"
+    );
+}
