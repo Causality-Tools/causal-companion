@@ -29,12 +29,11 @@ export function JobProgress({ words, frame, onStart, onCancel, startWords = "Run
     case "started":
     case "progress": {
       const done = frame.kind === "progress" ? frame.done : 0;
+      // A step with nothing to count (total 0) says what it does, beside a bar that only moves.
       return (
         <section className="job" aria-label="Job">
-          <p>
-            {words}: {done} of {frame.total}
-          </p>
-          <progress value={done} max={frame.total} />
+          <p title={words ?? undefined}>{frame.total > 0 ? `${words}: ${done} of ${frame.total}` : words}</p>
+          {frame.total > 0 ? <progress value={done} max={frame.total} /> : <progress />}
           <button type="button" onClick={onCancel}>
             Stop
           </button>
@@ -44,7 +43,9 @@ export function JobProgress({ words, frame, onStart, onCancel, startWords = "Run
     case "finished":
       return (
         <section className="job" aria-label="Job">
-          <p role="status">{frame.words}</p>
+          <p role="status" title={frame.words}>
+            {frame.words}
+          </p>
           {frame.notes && frame.notes.length > 0 ? (
             <ul className="job-notes" aria-label="Notes">
               {frame.notes.map((n, i) => (

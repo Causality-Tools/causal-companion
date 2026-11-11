@@ -16,6 +16,15 @@ describe("a long job's progress", () => {
     expect(onCancel).toHaveBeenCalledOnce();
   });
 
+  it("says what a step with nothing to count does, with no count and a bar that only moves", () => {
+    const words = "finishing the map: summaries, the same events and the Wiki";
+    render(<JobProgress words={words} frame={{ kind: "started", job: 1, words, total: 0 }} onStart={noop} onCancel={noop} />);
+    expect(screen.getByText(words)).toBeTruthy();
+    expect(screen.queryByText(/ of 0/)).toBeNull();
+    expect(screen.getByRole("progressbar").hasAttribute("value")).toBe(false);
+    expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+  });
+
   it("says Stopped once cancelled", () => {
     render(<JobProgress words="counting to 30" frame={{ kind: "stopped", done: 7, total: 30 }} onStart={noop} onCancel={noop} />);
     expect(screen.getByRole("status").textContent).toBe("Stopped after 7 of 30 steps.");

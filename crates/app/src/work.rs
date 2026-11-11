@@ -235,6 +235,9 @@ impl Joining {
     }
 }
 
+/// Why a map the app started on its own joined no events: it reads what is new or changed, and no more.
+pub const JOINED_BY_THE_PERSONS_MAP: &str = "they wait for a map you start";
+
 /// Why extraction did not run, or what it did.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Extraction {
@@ -786,9 +789,11 @@ impl App {
     /// nothing more (the System One gate on new chunks is no part of the budget).
     /// A document with a part or a summary no map has yet tried is not started and waits, named in
     /// `waiting`; one with only what a map tried before and could not do is left as it is, not
-    /// waiting, as mapping it now may fail the same way; and no folder is summarised and no events
-    /// are joined, whether or not a document waits. A document being read as the budget is reached is
-    /// finished, summary and all. A reply taken from the response cache costs nothing.
+    /// waiting, as mapping it now may fail the same way; and no folder is summarised, whether or not
+    /// a document waits. A document being read as the budget is reached is finished, summary and all.
+    /// A reply taken from the response cache costs nothing. Under its budget or past it, such a map
+    /// joins no events and asks nothing about the same people across projects: those wait for a map
+    /// the person starts, so opening a project whose files have not changed asks no model anything.
     pub async fn extract_on_its_own(
         &self,
         project: &ProjectEntry,
@@ -1312,6 +1317,10 @@ impl App {
         } else if held_back || past_budget()? {
             // The folders' summaries may have carried it past the budget since.
             Joining::Skipped("the month's extraction budget was reached first".into())
+        } else if own {
+            // A map started on its own reads what is new or changed and nothing else: the pairs of
+            // events wait, however many, for a map the person starts.
+            Joining::Skipped(JOINED_BY_THE_PERSONS_MAP.into())
         } else {
             self.join_events(&store, &project.id, routes, &count)
                 .await?
@@ -1324,7 +1333,7 @@ impl App {
                 &store,
                 routes,
                 match &joining {
-                    Joining::Skipped(why) if stopped => Some(why.as_str()),
+                    Joining::Skipped(why) if stopped || own => Some(why.as_str()),
                     _ => None,
                 },
                 stop,

@@ -1239,7 +1239,19 @@ async fn mapping_goes_on_to_extract_the_map_and_says_what_it_added() {
         .iter()
         .filter(|f| matches!(f, JobFrame::Started { .. }))
         .collect();
-    assert_eq!(starts.len(), 2, "parsing, then extraction");
+    assert_eq!(
+        starts.len(),
+        3,
+        "parsing, then extraction, then the steps with no count"
+    );
+    assert_eq!(
+        starts[2],
+        &JobFrame::Started {
+            job: 7,
+            words: "finishing the map: summaries, the same events and the Wiki".into(),
+            total: 0
+        }
+    );
     match starts[1] {
         JobFrame::Started { job, words, total } => {
             assert_eq!((*job, *total), (7, 13));
@@ -4001,6 +4013,114 @@ where
     }))
     .await;
     frames.lock().expect("frames").clone()
+}
+
+/// Opening a project reads what is new or changed and nothing else: with no file changed it asks no
+/// model, joins no events and shows nothing; with one added it shows its reading, then the steps
+/// that have no count.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_opened_project_with_nothing_new_asks_no_model_and_shows_nothing() {
+    const NOTHING: &str = r#"{"entities":[],"relations":[]}"#;
+    const SUMMARY: &str = r#"{"sentences":[{"text":"A document of the demo.","quote":"the"}]}"#;
+    const WHOLE: &str = r#"{"sentences":[{"text":"The demo tells one story.","rests_on":["S1"]}]}"#;
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("cmd-own-quiet").expect("temp");
+    let core = crate::testing::core(&t);
+    crate::testing::script_probe(&stub);
+    add_host(&core, stub.url(), false, None)
+        .await
+        .expect("host added");
+    let folder = demo_in(&t, "folder");
+    let p = new_project(&core, "Demo".into(), folder.clone())
+        .await
+        .expect("made");
+    let flag = || Arc::new(AtomicBool::new(false));
+    for _ in 0..13 {
+        stub.script_chat(ChatScript::answer(NOTHING));
+    }
+    for _ in 0..13 {
+        stub.script_chat(ChatScript::answer(SUMMARY));
+    }
+    stub.script_chat(ChatScript::answer(WHOLE));
+    let first = map_project(&core, 1, p.id.clone(), flag(), |_| true)
+        .await
+        .expect("mapped");
+    assert!(matches!(first, JobFrame::Finished { .. }), "{first:?}");
+
+    // Opened again with nothing changed: no frame reaches the window and no model is asked anything.
+    let asked = stub.requests().len();
+    let quiet = frames_of(|send| async {
+        let last = map_new_files(&core, 2, p.id.clone(), flag(), send)
+            .await
+            .expect("answered");
+        let Some(JobFrame::Finished { words, .. }) = last else {
+            panic!("expected Finished, got {last:?}");
+        };
+        assert!(
+            words.contains("13 files seen, 0 read, 13 unchanged")
+                && words.contains("Same events not joined: they wait for a map you start."),
+            "{words}"
+        );
+    })
+    .await;
+    assert!(quiet.is_empty(), "{quiet:?}");
+    // The host is asked what it holds, as every map asks; no model on it is asked anything.
+    let since: Vec<String> = stub.requests()[asked..]
+        .iter()
+        .map(|r| r.path.clone())
+        .collect();
+    assert!(
+        since
+            .iter()
+            .all(|p| ["/api/version", "/api/tags", "/api/ps"].contains(&p.as_str())),
+        "no model was asked anything: {since:?}"
+    );
+
+    // A file added since: its reading is shown, then the steps with no count, then what was done.
+    std::fs::write(
+        Path::new(&folder).join("14-lighting-order.md"),
+        "# Lighting order\n\nThe lighting for the main hall was ordered on 2 March 2026.\n",
+    )
+    .expect("added");
+    stub.script_chat(ChatScript::answer(NOTHING));
+    stub.script_chat(ChatScript::answer(SUMMARY));
+    stub.script_chat(ChatScript::answer(WHOLE));
+    let own = frames_of(|send| async {
+        map_new_files(&core, 3, p.id.clone(), flag(), send)
+            .await
+            .expect("mapped");
+    })
+    .await;
+    let started: Vec<(&str, u32)> = own
+        .iter()
+        .filter_map(|f| match f {
+            JobFrame::Started { words, total, .. } => Some((words.as_str(), *total)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started.len(), 2, "{own:?}");
+    assert!(
+        started[0]
+            .0
+            .starts_with("extracting the map: 1 documents to read, 1 model calls on ")
+            && started[0].1 == 14,
+        "{started:?}"
+    );
+    assert_eq!(
+        started[1],
+        (
+            "finishing the map: summaries, the same events and the Wiki",
+            0
+        )
+    );
+    let Some(JobFrame::Finished { words, .. }) = own.last() else {
+        panic!("expected Finished, got {:?}", own.last());
+    };
+    assert!(
+        words.contains("14 files seen, 1 read, 13 unchanged")
+            && words.contains("Same events not joined: they wait for a map you start."),
+        "{words}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

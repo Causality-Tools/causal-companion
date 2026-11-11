@@ -1356,6 +1356,12 @@ async fn map_as(
         let mapped = app.map_until(&entry, |p| {
             let total = u32::try_from(p.total).unwrap_or(u32::MAX);
             files_total = total;
+            let done = u32::try_from(p.done).unwrap_or(u32::MAX);
+            files_done = done;
+            // A map the app starts on its own shows nothing until it has something to read.
+            if own {
+                return;
+            }
             if !started {
                 started = true;
                 window_here &= send(JobFrame::Started {
@@ -1364,8 +1370,6 @@ async fn map_as(
                     total,
                 });
             }
-            let done = u32::try_from(p.done).unwrap_or(u32::MAX);
-            files_done = done;
             window_here &= send(JobFrame::Progress { done, total });
         }, &stop);
         let m = match mapped {
@@ -1445,6 +1449,10 @@ async fn map_as(
             (n, paths)
         };
         let mut docs_done = 0u32;
+        // Whether the window was shown this map, and whether it has documents to read. A map the app
+        // started on its own with nothing to read shows nothing, from its first frame to its last.
+        let mut shown = !own;
+        let mut reading = false;
         let extracted = rt.block_on(async {
             let routes = app.routes(app.level(&entry)).await?;
             let said = |step: ExtractStep<'_>| match step {
@@ -1454,25 +1462,43 @@ async fn map_as(
                     host,
                     minutes,
                 } => {
-                    let time = minutes
-                        .map(|m| format!(", about {m} min"))
-                        .unwrap_or_default();
-                    window_here &= send(JobFrame::Started {
-                        job,
-                        words: format!(
-                            "extracting the map: {} documents to read, {} model calls on {model} at {host}{time}",
-                            estimate.documents, estimate.calls
-                        ),
-                        total: documents,
-                    });
+                    reading = estimate.documents > 0;
+                    if reading {
+                        shown = true;
+                        let time = minutes
+                            .map(|m| format!(", about {m} min"))
+                            .unwrap_or_default();
+                        window_here &= send(JobFrame::Started {
+                            job,
+                            words: format!(
+                                "extracting the map: {} documents to read, {} model calls on {model} at {host}{time}",
+                                estimate.documents, estimate.calls
+                            ),
+                            total: documents,
+                        });
+                    } else if shown {
+                        window_here &= send(JobFrame::Started {
+                            job,
+                            words: format!("nothing new to read; {FINISHING_THE_MAP}"),
+                            total: 0,
+                        });
+                    }
                 }
                 ExtractStep::Part { done, total, .. } => {
-                    if done == total {
+                    if done == total && reading {
                         docs_done += 1;
                         window_here &= send(JobFrame::Progress {
                             done: docs_done.min(documents),
                             total: documents,
                         });
+                        // Every document is read: what follows has no count to show.
+                        if docs_done >= documents {
+                            window_here &= send(JobFrame::Started {
+                                job,
+                                words: FINISHING_THE_MAP.to_string(),
+                                total: 0,
+                            });
+                        }
                     }
                 }
             };
@@ -1612,11 +1638,16 @@ async fn map_as(
             words: summary,
             notes,
         };
-        send(last.clone());
+        if shown {
+            send(last.clone());
+        }
         Ok(last)
     })
     .await
 }
+
+/// What the map's strip says once every document is read, while the steps with no count run.
+const FINISHING_THE_MAP: &str = "finishing the map: summaries, the same events and the Wiki";
 
 /// One map note for the items extraction left out for one reason, in the person's words.
 fn drop_note(key: &str, n: usize) -> String {
