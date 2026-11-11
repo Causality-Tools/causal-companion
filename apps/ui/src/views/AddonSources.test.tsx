@@ -24,7 +24,26 @@ const shown: AddonView_Serialize = {
   scripts: ["server.sh"],
   files: ["mcp-server.json", "server.sh", "README.md"],
   notUsed: [],
+  catalogue: null,
+  offered: null,
+  notHonoured: [],
   content: "c".repeat(64),
+};
+const skill: AddonView_Serialize = {
+  ...shown,
+  given: "/invented/tidy-notes",
+  source: "the folder /invented/tidy-notes",
+  name: "tidy-notes",
+  what: "a skill",
+  version: null,
+  description: "Tidies every note in a folder into one house style, keeping each link.",
+  hosts: [],
+  tools: [],
+  scripts: [],
+  files: ["SKILL.md"],
+  notUsed: ["allowed-tools"],
+  offered: "Tidies every note in a folder into one house style, keeping…",
+  notHonoured: ["allowed-tools", "line 6: !`git log`"],
 };
 const installed: InstalledAddonView_Serialize = {
   name: "note-search",
@@ -83,11 +102,41 @@ describe("Settings › Add-ons (S074)", () => {
       expect(commands.installAddon).toHaveBeenCalledWith("/invented/note-search", "c".repeat(64), [
         "api.example.org",
         "files.example.net:8443",
-      ]),
+      ], null),
     );
     const list = await screen.findByRole("list", { name: "Installed add-ons" });
     expect(within(list).getByText(/2 tools, 3 files, reaching api\.example\.org/)).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("asks a skill with a long description for the short one the model sees, offering one (S077)", async () => {
+    vi.mocked(commands.inspectAddon).mockResolvedValue(ok(skill));
+    await lookAt("/invented/tidy-notes");
+    const dialog = await screen.findByRole("dialog", { name: "Install tidy-notes" });
+    const field = within(dialog).getByLabelText(/What the model sees until it is used, at most 60 characters/) as HTMLInputElement;
+    expect(field.value).toBe(skill.offered);
+    expect(within(dialog).getByText(/Never honoured here: allowed-tools, line 6: !`git log`\./)).toBeTruthy();
+    const install = within(dialog).getByRole("button", { name: "Install" }) as HTMLButtonElement;
+    fireEvent.change(field, { target: { value: "  " } });
+    expect(install.disabled).toBe(true);
+    fireEvent.change(field, { target: { value: "Tidies notes into the house style." } });
+    expect(install.disabled).toBe(false);
+    fireEvent.click(install);
+    await waitFor(() =>
+      expect(commands.installAddon).toHaveBeenCalledWith("/invented/tidy-notes", "c".repeat(64), [], "Tidies notes into the house style."),
+    );
+  });
+
+  it("shows what the model sees of a skill whose description fits (S077)", async () => {
+    vi.mocked(commands.inspectAddon).mockResolvedValue(
+      ok({ ...skill, description: "Tidies notes.", offered: null, catalogue: "Tidies notes.", notHonoured: [] }),
+    );
+    await lookAt("/invented/tidy-notes");
+    const dialog = await screen.findByRole("dialog", { name: "Install tidy-notes" });
+    expect(within(dialog).getByText("Until it is used, the model sees only: tidy-notes: Tidies notes.")).toBeTruthy();
+    expect(within(dialog).queryByLabelText(/What the model sees/)).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Install" }));
+    await waitFor(() => expect(commands.installAddon).toHaveBeenCalledWith("/invented/tidy-notes", "c".repeat(64), [], null));
   });
 
   it("shows the core's refusal of risky front matter, or of a pin that does not match, in its words", async () => {

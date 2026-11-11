@@ -3,6 +3,7 @@
 
 use crate::ExtensionError;
 use crate::frontmatter::{self, Value};
+use crate::skill::{self as skills, SkillView};
 use crate::tree::{self, Tree};
 use cc_approvals::ApprovalClass;
 use serde::{Deserialize, Serialize};
@@ -69,6 +70,10 @@ pub struct Inspection {
     /// Front matter keys it gives that nothing here acts on, such as tools it would be allowed without
     /// asking: every script call still asks.
     pub not_used: Vec<String>,
+    /// What a skill shows beyond that: its honoured fields, its description for the catalogue or the
+    /// short one offered, and what is never honoured here (S077). None for an MCP server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill: Option<SkillView>,
 }
 
 #[derive(Deserialize)]
@@ -103,8 +108,8 @@ struct ToolDecl {
     input_schema: Option<serde_json::Value>,
 }
 
-/// The front matter keys a skill gives that are read and shown.
-const SKILL_KEYS: [&str; 5] = [
+/// The front matter keys a skill gives that are shown, beside those the loader honours.
+pub(crate) const SKILL_KEYS: [&str; 5] = [
     "name",
     "description",
     "license",
@@ -208,11 +213,12 @@ fn mcp_server(root: &Path, tree: Tree) -> Result<Inspection, ExtensionError> {
         description: m.description,
         hosts,
         tools,
-        scripts: scripts(&tree, Some(command)),
+        scripts: scripts_of(&tree, Some(command)),
         files: tree.files.iter().map(|f| f.rel.clone()).collect(),
         bytes: tree.bytes,
         content: tree.content,
         not_used: Vec::new(),
+        skill: None,
     })
 }
 
@@ -276,8 +282,11 @@ fn skill(root: &Path, tree: Tree) -> Result<Inspection, ExtensionError> {
         .filter(|d| !d.is_empty())
         .ok_or_else(|| bad("has no description in its front matter".into()))?
         .to_string();
-    if description.chars().count() > 1024 {
-        return Err(bad("has a description longer than 1,024 characters".into()));
+    if description.chars().count() > skills::DESCRIPTION_CHARS {
+        return Err(bad(format!(
+            "has a description longer than {} characters",
+            skills::DESCRIPTION_CHARS
+        )));
     }
     let version = match fm.get("metadata") {
         Some(Value::Map(m)) => m
@@ -291,25 +300,30 @@ fn skill(root: &Path, tree: Tree) -> Result<Inspection, ExtensionError> {
         .fields
         .iter()
         .map(|(k, _)| k.clone())
-        .filter(|k| !SKILL_KEYS.contains(&k.as_str()))
+        .filter(|k| !SKILL_KEYS.contains(&k.as_str()) && !skills::HONOURED.contains(&k.as_str()))
         .collect();
+    let files: Vec<String> = tree.files.iter().map(|f| f.rel.clone()).collect();
+    let view = skills::view(&fm, &text, &description, &files).map_err(bad)?;
+    let scripts = scripts_of(&tree, None);
     Ok(Inspection {
         kind: Kind::Skill,
         name,
         version,
         description,
         hosts: Vec::new(),
-        tools: Vec::new(),
-        scripts: scripts(&tree, None),
-        files: tree.files.iter().map(|f| f.rel.clone()).collect(),
+        // Each script is a tool at class (b), off until it can run in the add-on sandbox (S077).
+        tools: skills::script_tools(&scripts),
+        scripts,
+        files,
         bytes: tree.bytes,
         content: tree.content,
         not_used,
+        skill: Some(view),
     })
 }
 
 /// Why a key asks for something no add-on is given, or nothing.
-fn risky(key: &str, value: &str) -> Option<String> {
+pub(crate) fn risky(key: &str, value: &str) -> Option<String> {
     let k = key.to_ascii_lowercase().replace('_', "-");
     let v = value.trim().trim_matches(['"', '\'']).to_ascii_lowercase();
     if k == "hooks" || k.ends_with("-hooks") {
@@ -339,7 +353,7 @@ fn risky(key: &str, value: &str) -> Option<String> {
 }
 
 /// A name is the folder it installs into: lower case letters, digits and single hyphens, at most 64.
-fn check_name(name: &str, file: &str) -> Result<(), ExtensionError> {
+pub(crate) fn check_name(name: &str, file: &str) -> Result<(), ExtensionError> {
     let ok = !name.is_empty()
         && name.len() <= 64
         && name
@@ -360,7 +374,7 @@ fn check_name(name: &str, file: &str) -> Result<(), ExtensionError> {
     }
 }
 
-fn check_version(version: &str) -> Result<String, ExtensionError> {
+pub(crate) fn check_version(version: &str) -> Result<String, ExtensionError> {
     let v = version.trim();
     if v.is_empty() || v.len() > 64 || v.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err(ExtensionError::BadManifest {
@@ -421,7 +435,7 @@ fn inside(rel: &str) -> bool {
             .all(|p| !p.is_empty() && p != "." && p != "..")
 }
 
-fn scripts(tree: &Tree, command: Option<&str>) -> Vec<String> {
+pub(crate) fn scripts_of(tree: &Tree, command: Option<&str>) -> Vec<String> {
     tree.files
         .iter()
         .filter(|f| {

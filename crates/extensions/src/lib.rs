@@ -7,7 +7,10 @@
 //! installed but off until it can run in the add-on sandbox ([`McpServer::start`], S075). Each tool's
 //! definition pinned by its hash at install, a server's list compared with the pins so a changed tool
 //! is off with its diff ([`McpServer::listed`]), and a change approved by its hash ([`approve_change`],
-//! S076).
+//! S076). A skill read with the fields the loader honours, recorded with a description of at most 60
+//! characters for the catalogue, its body loaded only on use, its scripts tools at class (b) off until
+//! they can run, and checked as `harness check-skill` checks it, every problem at once ([`Skill`],
+//! [`check_skill`], S077).
 //!
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Tools/Extensions.md.
 
@@ -18,6 +21,7 @@ mod inspect;
 mod install;
 mod mcp;
 mod pins;
+mod skill;
 mod source;
 #[cfg(test)]
 mod tests;
@@ -25,6 +29,8 @@ mod tests;
 mod tests_mcp;
 #[cfg(test)]
 mod tests_pins;
+#[cfg(test)]
+mod tests_skill;
 mod tree;
 
 pub use archive::{MAX_ARCHIVE, sha256};
@@ -36,6 +42,10 @@ pub use install::{
 pub use mcp::{Annotations, McpServer, McpTool, Running, class_of, listed_tools, validate_result};
 pub use pins::{
     Listing, ToolReview, ToolState, approve_change, approve_listed, compare, definition_hash, diff,
+};
+pub use skill::{
+    CATALOGUE_CHARS, HONOURED, NOT_HONOURED, Skill, SkillCheck, SkillFields, SkillRecord,
+    SkillView, check_skill, short_offer,
 };
 pub use source::{ArchiveAt, Source};
 pub use tree::{MAX_BYTES, MAX_FILES};

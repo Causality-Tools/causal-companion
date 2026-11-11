@@ -4,19 +4,23 @@ import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+/** The most characters of a skill's description the model sees until the skill is used (S077). */
+const CATALOGUE_CHARS = 60;
 
 /**
  * Add-ons from pinned sources (S074): the person names a folder, a .zip archive with its SHA-256, or a git URL
  * with its commit; the core reads it without running anything, and the install dialog shows every host it can
  * reach, its tools with their classes and its scripts and files, the detail behind "more". Each host is approved
  * here, and the install sends back the hash of exactly what was shown, so an add-on that changed since is not
- * installed. Risky front matter is refused by the core, which says why.
+ * installed. Risky front matter is refused by the core, which says why. A skill whose description is longer than
+ * the model sees until it is used asks for a short one, offering its first sentence trimmed (S077).
  */
 export function AddonSources() {
   const [installed, setInstalled] = useState<InstalledAddonView_Serialize[] | null>(null);
   const [given, setGiven] = useState("");
   const [shown, setShown] = useState<AddonView_Serialize | null>(null);
   const [approved, setApproved] = useState<string[]>([]);
+  const [short, setShort] = useState("");
   const [failure, setFailure] = useState<Failure | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -32,7 +36,11 @@ export function AddonSources() {
     setBusy(true);
     commands
       .inspectAddon(given)
-      .then((r) => (r.status === "ok" ? setShown(r.data) : setFailure(r.error)))
+      .then((r) => {
+        if (r.status === "error") return setFailure(r.error);
+        setShown(r.data);
+        setShort(r.data.offered ?? "");
+      })
       .catch((e: unknown) => setFailure(notAnswering("The add-on could not be read", e)))
       .finally(() => setBusy(false));
   };
@@ -40,7 +48,7 @@ export function AddonSources() {
     setFailure(null);
     setBusy(true);
     commands
-      .installAddon(addon.given, addon.content, approved)
+      .installAddon(addon.given, addon.content, approved, addon.offered != null ? short.trim() : null)
       .then((r) => {
         if (r.status === "error") return setFailure(r.error);
         setInstalled(r.data);
@@ -51,6 +59,8 @@ export function AddonSources() {
       .finally(() => setBusy(false));
   };
   const allApproved = (a: AddonView_Serialize) => a.hosts.every((h) => approved.includes(h));
+  const shortFits = (a: AddonView_Serialize) =>
+    a.offered == null || (short.trim().length > 0 && [...short.trim()].length <= CATALOGUE_CHARS);
   return (
     <section className="settings-section" aria-label="Add-ons from a pinned source">
       <h3>Add-ons from a pinned source</h3>
@@ -104,6 +114,23 @@ export function AddonSources() {
             {shown.what}, from {shown.source}. Nothing in it was run.
           </p>
           {shown.description ? <p className="small">{shown.description}</p> : null}
+          {shown.catalogue ? (
+            <p className="muted small">
+              Until it is used, the model sees only: {shown.name}: {shown.catalogue}
+            </p>
+          ) : null}
+          {shown.offered != null ? (
+            <label>
+              What the model sees until it is used, at most {CATALOGUE_CHARS} characters
+              <input
+                autoComplete="off"
+                maxLength={CATALOGUE_CHARS}
+                value={short}
+                onChange={(e) => setShort(e.target.value)}
+                required
+              />
+            </label>
+          ) : null}
           <fieldset>
             <legend>
               {shown.hosts.length ? `It can reach ${plural(shown.hosts.length, "host", "hosts")}; approve each` : "It reaches no host"}
@@ -143,6 +170,11 @@ export function AddonSources() {
                 <li key={f}>{f}</li>
               ))}
             </ul>
+            {shown.notHonoured.length ? (
+              <p className="muted small">
+                Never honoured here: {shown.notHonoured.join(", ")}. Nothing runs on its own, and every call asks.
+              </p>
+            ) : null}
             {shown.notUsed.length ? (
               <p className="muted small">
                 Not used here: {shown.notUsed.join(", ")}. Every call still asks as its class says.
@@ -151,7 +183,7 @@ export function AddonSources() {
             <p className="muted small">The SHA-256 of its files: {shown.content}</p>
           </details>
           <div className="form-buttons">
-            <button type="button" disabled={busy || !allApproved(shown)} onClick={() => install(shown)}>
+            <button type="button" disabled={busy || !allApproved(shown) || !shortFits(shown)} onClick={() => install(shown)}>
               Install
             </button>
             <button type="button" onClick={() => setShown(null)}>

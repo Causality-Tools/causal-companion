@@ -1158,16 +1158,18 @@ async fn inspect_addon(
     commands::inspect_addon(&core, source).await
 }
 
-/// Installs an add-on by copy, exactly as the dialog showed it and with the hosts approved (S074).
+/// Installs an add-on by copy, exactly as the dialog showed it and with the hosts approved (S074), and a
+/// skill with the short description the person kept (S077).
 #[tauri::command]
 #[specta::specta]
 async fn install_addon(
     source: String,
     content: String,
     hosts: Vec<String>,
+    short: Option<String>,
     core: tauri::State<'_, core::Core>,
 ) -> Result<Vec<cc_ipc::InstalledAddonView>, Failure> {
-    commands::install_addon(&core, source, content, hosts).await
+    commands::install_addon(&core, source, content, hosts, short).await
 }
 
 /// The add-ons installed (S074).

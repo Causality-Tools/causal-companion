@@ -71,6 +71,27 @@ pub(crate) fn keys_and_lines(text: &str) -> Result<(Keys, Vec<&str>), String> {
     Ok((keys, body))
 }
 
+/// The body of a `SKILL.md`: everything after the line that closes its front matter, or none where it
+/// has no front matter closed with `---` (S077).
+pub(crate) fn body(text: &str) -> Option<&str> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut at = 0;
+    let mut opened = false;
+    for line in text.split_inclusive('\n') {
+        at += line.len();
+        let bare = line.trim_end();
+        if !opened {
+            if bare != "---" {
+                return None;
+            }
+            opened = true;
+        } else if bare == "---" {
+            return Some(&text[at..]);
+        }
+    }
+    None
+}
+
 /// Reads the front matter of a `SKILL.md`.
 pub(crate) fn read(text: &str) -> Result<FrontMatter, String> {
     let (every_key, lines) = keys_and_lines(text)?;
@@ -337,6 +358,18 @@ mod tests {
             let why = read(fm).expect_err(fm);
             assert!(why.contains(says), "{fm:?}: {why}");
         }
+    }
+
+    #[test]
+    fn the_body_is_what_follows_the_closing_line() {
+        assert_eq!(
+            body("---\nname: a\n---\n# Steps\n1. One.\n"),
+            Some("# Steps\n1. One.\n")
+        );
+        assert_eq!(body("\u{feff}---\r\nname: a\r\n---\r\nBody"), Some("Body"));
+        assert_eq!(body("---\nname: a\n---"), Some(""));
+        assert_eq!(body("name: a\n---\nBody\n"), None);
+        assert_eq!(body("---\nname: a\n"), None);
     }
 
     #[test]

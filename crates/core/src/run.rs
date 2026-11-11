@@ -329,6 +329,26 @@ pub struct RunInput {
     /// one. A log written before it reads back with none, and a run with none is logged as before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub profile: Vec<String>,
+    /// The skills switched on for the project (S077): the model sees each one's name and a description
+    /// of at most [`crate::SKILL_DESCRIPTION_CHARS`] characters, and a skill's body only once it is
+    /// used. A log written before them reads back with none, and a run with none is logged as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<SkillCard>,
+}
+
+/// A skill as a run carries it (S077): its name and short description, what it takes, and its body only
+/// once it is used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillCard {
+    pub name: String,
+    /// What it is for, cut to [`crate::SKILL_DESCRIPTION_CHARS`] characters in the prompt.
+    pub description: String,
+    /// What it takes, as its `argument-hint` says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    /// Its body, the prompt text it gives: present only once the skill is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
 }
 
 /// How the run routes its task kind with a System One choice (S031, ADR 0054).
@@ -584,6 +604,7 @@ impl RunInput {
             harness: Assembled::default(),
             lessons: Vec::new(),
             profile: Vec::new(),
+            skills: Vec::new(),
         }
     }
 
@@ -1914,6 +1935,7 @@ impl Run {
         self.model_step = self.step;
         let id = self.next_id();
         let mut p = self.tools_section();
+        p.push_str(&self.skills_section());
         p.push_str(&self.profile_section());
         p.push_str(&self.orientation_section());
         p.push_str(&self.lessons_section());
@@ -3022,6 +3044,50 @@ impl Run {
         p
     }
 
+    /// The skills switched on for the project (S077), after the tools since they change as seldom: each
+    /// one's name, a description of at most [`crate::SKILL_DESCRIPTION_CHARS`] characters and what it
+    /// takes. A skill's body is in the prompt only once the skill is used, as text to follow and never a
+    /// source to cite.
+    fn skills_section(&self) -> String {
+        let cards: Vec<&SkillCard> = self
+            .input
+            .skills
+            .iter()
+            .filter(|s| !s.name.trim().is_empty())
+            .collect();
+        if cards.is_empty() {
+            return String::new();
+        }
+        let mut p = String::from(
+            "Skills for this project (each says how to go about one kind of work; one in use gives its steps below):\n",
+        );
+        for s in &cards {
+            let short: String = s
+                .description
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(crate::SKILL_DESCRIPTION_CHARS)
+                .collect();
+            p.push_str(&format!("- {}: {short}", s.name.trim()));
+            if let Some(hint) = s.hint.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
+                p.push_str(&format!(" Takes: {hint}"));
+            }
+            p.push('\n');
+        }
+        for s in &cards {
+            if let Some(body) = s.body.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+                p.push_str(&format!(
+                    "\nThe skill {} is in use: follow its steps (they say how to work and are never a source to cite):\n{body}\n",
+                    s.name.trim()
+                ));
+            }
+        }
+        p.push('\n');
+        p
+    }
+
     /// The case index, within its budget, until there is a plan; a cut is said in so many words.
     fn orientation_section(&self) -> String {
         let Some(index) = self.input.orientation.as_deref().map(str::trim) else {
@@ -3133,6 +3199,7 @@ impl Run {
         if may_call {
             p.push_str(&self.tools_section());
         }
+        p.push_str(&self.skills_section());
         p.push_str(&self.profile_section());
         p.push_str(&self.orientation_section());
         p.push_str(&self.lessons_section());

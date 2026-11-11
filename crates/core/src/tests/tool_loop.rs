@@ -658,3 +658,63 @@ fn time_is_never_in_a_prompt_and_its_ceiling_still_ends_a_run_saying_which() {
         log.outcome
     );
 }
+
+/// S077: the skills switched on for a project are in the plan's prompt and every step's after it, each
+/// as its name and a description of at most 60 characters, and a skill's body only once it is used. A
+/// run given none says nothing of skills, and its log is written as before.
+#[test]
+fn a_skill_is_its_name_and_short_description_until_it_is_used() {
+    const BODY: &str = "1. Collect every dated event.\n2. Sort by date, oldest first.";
+    let long = "Build a dated chronology of events, each cited, oldest first, and mark where dates differ.";
+    let card = |body: Option<&str>| SkillCard {
+        name: "chronology".into(),
+        description: long.into(),
+        hint: Some("[from date] [to date]".into()),
+        body: body.map(str::to_string),
+    };
+    let short: String = long.chars().take(SKILL_DESCRIPTION_CHARS).collect();
+    let line = format!("- chronology: {short} Takes: [from date] [to date]\n");
+    let replies = [PLAN, ROUND_1, ROUND_2, FIRST, REPAIR_CALL, SECOND];
+
+    // Not used: every prompt has its line, cut to 60 characters, and none its body.
+    let mut i = demo_input();
+    i.skills = vec![card(None)];
+    let log = drive_with(i, &replies, tools);
+    let all = prompts(&log);
+    assert!(all.len() > 2);
+    for (p, _) in &all {
+        assert!(p.contains(&line), "{p}");
+        assert!(
+            !p.contains(long) && !p.contains("Collect every dated event"),
+            "{p}"
+        );
+        assert!(!p.contains("is in use"), "{p}");
+    }
+
+    // Used: its body follows the catalogue, told apart from sources.
+    let mut i = demo_input();
+    i.skills = vec![card(Some(BODY))];
+    let log = drive_with(i, &replies, tools);
+    for (p, _) in &prompts(&log) {
+        assert!(
+            p.contains(&format!(
+                "{line}\nThe skill chronology is in use: follow its steps (they say how to work and are never a source to cite):\n{BODY}\n"
+            )),
+            "{p}"
+        );
+    }
+    let back: RunLog =
+        serde_json::from_str(&serde_json::to_string(&log).expect("serialise")).expect("reads back");
+    assert_eq!(back.input.skills, vec![card(Some(BODY))]);
+    assert_eq!(replay(&back).ok(), log.outcome);
+
+    // None given: no prompt names skills, and the log has no such key.
+    let none = drive_with(demo_input(), &replies, tools);
+    assert!(
+        prompts(&none)
+            .iter()
+            .all(|(p, _)| !p.contains("Skills for"))
+    );
+    let json = serde_json::to_value(&none.input).expect("serialise");
+    assert!(json.get("skills").is_none(), "{json}");
+}

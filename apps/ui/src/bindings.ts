@@ -306,8 +306,11 @@ export const commands = {
 	setHostKey: (id: string, apiKey: string | null) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("set_host_key", { id, apiKey })),
 	/**  Reads an add-on from a pinned source without running it, for the install dialog (S074). */
 	inspectAddon: (source: string) => typedError<AddonView_Serialize, Failure>(__TAURI_INVOKE("inspect_addon", { source })),
-	/**  Installs an add-on by copy, exactly as the dialog showed it and with the hosts approved (S074). */
-	installAddon: (source: string, content: string, hosts: string[]) => typedError<InstalledAddonView_Serialize[], Failure>(__TAURI_INVOKE("install_addon", { source, content, hosts })),
+	/**
+	 *  Installs an add-on by copy, exactly as the dialog showed it and with the hosts approved (S074), and a
+	 *  skill with the short description the person kept (S077).
+	 */
+	installAddon: (source: string, content: string, hosts: string[], short: string | null) => typedError<InstalledAddonView_Serialize[], Failure>(__TAURI_INVOKE("install_addon", { source, content, hosts, short })),
 	/**  The add-ons installed (S074). */
 	addons: () => typedError<InstalledAddonView_Serialize[], Failure>(__TAURI_INVOKE("addons")),
 	/**  Where the Codex is mirrored as plain files, with what this session's mirrors said (S058). */
@@ -521,6 +524,18 @@ export type AddonView_Deserialize = {
 	files: string[],
 	/**  Front matter keys it gives that nothing here acts on. */
 	notUsed: string[],
+	/**
+	 *  A skill's description as the model sees it until the skill is used, where its own fits in 60
+	 *  characters (S077).
+	 */
+	catalogue?: string | null,
+	/**
+	 *  Where a skill's description is longer than that, the short one offered: the install sends back
+	 *  the one the person keeps (S077).
+	 */
+	offered?: string | null,
+	/**  What a skill gives that is never honoured here: `allowed-tools`, each !`cmd` by its line (S077). */
+	notHonoured: string[],
 	/**  The SHA-256 of all its files, which the install approves. */
 	content: string,
 };
@@ -547,6 +562,18 @@ export type AddonView_Serialize = {
 	files: string[],
 	/**  Front matter keys it gives that nothing here acts on. */
 	notUsed: string[],
+	/**
+	 *  A skill's description as the model sees it until the skill is used, where its own fits in 60
+	 *  characters (S077).
+	 */
+	catalogue: string | null,
+	/**
+	 *  Where a skill's description is longer than that, the short one offered: the install sends back
+	 *  the one the person keeps (S077).
+	 */
+	offered: string | null,
+	/**  What a skill gives that is never honoured here: `allowed-tools`, each !`cmd` by its line (S077). */
+	notHonoured: string[],
 	/**  The SHA-256 of all its files, which the install approves. */
 	content: string,
 };

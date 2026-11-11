@@ -164,6 +164,15 @@ enum Action {
         /// The module's folder, holding its module.json.
         dir: PathBuf,
     },
+    /// Check a skill's folder as its install does (S077): every problem at once, each naming its field or
+    /// file; the fields the loader honours; a description too long for the catalogue with the short one
+    /// the install would offer; what is never honoured here (`allowed-tools`, each !`cmd`); every script;
+    /// and the SHA-256 of its file set, since a changed file set voids an approval. Exits 1 on any
+    /// problem. Needs no data folder, and runs nothing in it.
+    CheckSkill {
+        /// The skill's folder, holding its SKILL.md and named as the skill is.
+        dir: PathBuf,
+    },
     /// Make or show a signed allowlist: the calls a run with nobody present may make, each binding a tool,
     /// the host it reaches and its arguments (S069). Signed with this computer's keychain key, so an edit
     /// to the file voids it.
@@ -437,9 +446,33 @@ enum AddonAction {
         /// A host it may reach, as `inspect` named it; once for each.
         #[arg(long = "host", value_name = "HOST")]
         hosts: Vec<String>,
+        /// A skill's description for the catalogue, at most 60 characters: needed where its own is
+        /// longer, as `inspect` says, which offers one.
+        #[arg(long, value_name = "TEXT")]
+        short: Option<String>,
     },
     /// List the add-ons installed, each version its own.
     List,
+    /// Switch an installed skill on in a project (S077): its questions are then given its name and short
+    /// description, and its body when one starts /<name>. Installing switches it on nowhere.
+    On {
+        /// The skill's name, as `list` shows it.
+        name: String,
+        /// The project, by name or id.
+        #[arg(long)]
+        project: String,
+        /// The version, by its pin, where several are installed.
+        #[arg(long)]
+        pin: Option<String>,
+    },
+    /// Switch a skill off in a project (S077).
+    Off {
+        /// The skill's name.
+        name: String,
+        /// The project, by name or id.
+        #[arg(long)]
+        project: String,
+    },
     /// Compare the tools an installed MCP server lists with the definitions approved (S076): each tool
     /// as approved is on; one changed since, or never approved, is off, shown with the change as a diff
     /// and the hash that approves it. --approve records that change as approved.
@@ -1503,6 +1536,8 @@ struct AddonToolLine {
     /// The hash its definition is pinned by at install, where its side file gives its input schema
     /// (S076).
     hash: Option<String>,
+    /// A skill's script: off until it can run in the add-on sandbox (S077).
+    script: bool,
 }
 
 /// One line of output. Plain text for people, or one JSON object with its `kind` for scripts.
@@ -1561,6 +1596,12 @@ enum Line {
         /// The SHA-256 of all its files: what `harness addon install --approve` takes.
         content: String,
         not_used: Vec<String>,
+        /// A skill's description for the catalogue, where its own fits (S077).
+        catalogue: Option<String>,
+        /// Where a skill's description is too long for the catalogue, the short one offered (S077).
+        offered: Option<String>,
+        /// What a skill gives that is never honoured here: `allowed-tools`, each !`cmd` (S077).
+        not_honoured: Vec<String>,
         /// The command that installs exactly this.
         install: String,
     },
@@ -1583,6 +1624,27 @@ enum Line {
         tools: usize,
     },
     NoAddons,
+    /// The skills on in a project after one was switched (S077).
+    SkillsOn {
+        project: String,
+        skills: Vec<String>,
+    },
+    /// What `harness check-skill` found in a skill's folder (S077).
+    SkillChecked {
+        dir: String,
+        name: Option<String>,
+        problems: Vec<String>,
+        honoured: Vec<String>,
+        catalogue: Option<String>,
+        offered: Option<String>,
+        not_honoured: Vec<String>,
+        not_used: Vec<String>,
+        scripts: Vec<String>,
+        references: Vec<String>,
+        files: usize,
+        /// The SHA-256 of its file set.
+        content: Option<String>,
+    },
     /// One tool an installed MCP server lists, compared with the definition approved (S076).
     AddonToolReviewed {
         addon: String,
@@ -2713,6 +2775,9 @@ impl Line {
                 bytes,
                 content,
                 not_used,
+                catalogue,
+                offered,
+                not_honoured,
                 install,
             } => {
                 let version = version.as_ref().map(|v| format!(" {v}")).unwrap_or_default();
@@ -2732,6 +2797,7 @@ impl Line {
                     .iter()
                     .map(|t| {
                         let pin = match &t.hash {
+                            _ if t.script => "a script, off until it can run in the add-on sandbox".into(),
                             Some(h) => format!("pinned as {h}"),
                             None => "not pinned, as its side file gives no input schema".into(),
                         };
@@ -2749,6 +2815,21 @@ impl Line {
                     s.push_str(&format!(
                         "Not used here: {} (every call still asks as its class says).\n",
                         not_used.join(", ")
+                    ));
+                }
+                if !not_honoured.is_empty() {
+                    s.push_str(&format!(
+                        "Never honoured here: {} (nothing runs on its own, and every call asks).\n",
+                        not_honoured.join(", ")
+                    ));
+                }
+                if let Some(c) = catalogue {
+                    s.push_str(&format!("The model sees it as: {name}: {c}\n"));
+                }
+                if let Some(o) = offered {
+                    s.push_str(&format!(
+                        "Its description is longer than the {} characters the model sees until it is used: give a short one with --short, such as: {o}\n",
+                        cc_app::addons::CATALOGUE_CHARS
                     ));
                 }
                 s.push_str(&format!("The SHA-256 of its files: {content}\nTo install exactly this: {install}"));
@@ -2781,6 +2862,78 @@ impl Line {
                 if hosts.is_empty() { "no host".to_string() } else { hosts.join(", ") }
             ),
             Line::NoAddons => "No add-ons installed.".into(),
+            Line::SkillsOn { project, skills } => match skills.as_slice() {
+                [] => format!("No skill is on in {project}."),
+                on => format!("On in {project}: {}.", on.join(", ")),
+            },
+            Line::SkillChecked {
+                dir,
+                name,
+                problems,
+                honoured,
+                catalogue,
+                offered,
+                not_honoured,
+                not_used,
+                scripts,
+                references,
+                files,
+                content,
+            } => {
+                let list = |items: &[String]| {
+                    if items.is_empty() {
+                        "none".to_string()
+                    } else {
+                        items.join(", ")
+                    }
+                };
+                let who = name.as_deref().unwrap_or("in this folder");
+                let mut s = match problems.len() {
+                    0 => format!("The skill {who} passes: the install would take it. Nothing in it was run.\n"),
+                    n => format!(
+                        "{} in {dir}: the install would refuse the skill {who}. Nothing in it was run.\n",
+                        plural(n, "problem", "problems")
+                    ),
+                };
+                for p in problems {
+                    s.push_str(&format!("Problem: {p}\n"));
+                }
+                s.push_str(&format!("Fields the loader honours, given: {}.\n", list(honoured)));
+                if let Some(c) = catalogue {
+                    s.push_str(&format!(
+                        "The model sees its name and this description until it is used ({} characters): {c}\n",
+                        c.chars().count()
+                    ));
+                }
+                if let Some(o) = offered {
+                    s.push_str(&format!(
+                        "Its description is longer than the {} characters the model sees until it is used: the install asks for a short one, offering: {o}\n",
+                        cc_app::addons::CATALOGUE_CHARS
+                    ));
+                }
+                s.push_str(&format!(
+                    "Never honoured here without your approval: {}.\n",
+                    list(not_honoured)
+                ));
+                if !not_used.is_empty() {
+                    s.push_str(&format!("Not used here: {}.\n", not_used.join(", ")));
+                }
+                s.push_str(&format!(
+                    "Scripts, each run only in the add-on sandbox and asking every time (class b): {}.\n",
+                    list(scripts)
+                ));
+                if !references.is_empty() {
+                    s.push_str(&format!("References: {}.\n", references.join(", ")));
+                }
+                match content {
+                    Some(c) => s.push_str(&format!(
+                        "{}; the SHA-256 of its file set: {c} (a changed file set voids an approval)",
+                        plural(*files, "file", "files")
+                    )),
+                    None => s.push_str("Its file set could not be hashed."),
+                }
+                s
+            }
             Line::AddonToolReviewed {
                 addon,
                 tool,
@@ -4697,6 +4850,7 @@ fn addon(app: &App, action: &AddonAction, say: &mut dyn FnMut(Line)) -> Result<u
             source,
             approve,
             hosts,
+            short,
         } => {
             let staged = block_on(app.stage_addon(source))??;
             let approval = cc_app::addons::Approval {
@@ -4705,6 +4859,7 @@ fn addon(app: &App, action: &AddonAction, say: &mut dyn FnMut(Line)) -> Result<u
                     .iter()
                     .map(|h| h.trim().to_ascii_lowercase())
                     .collect(),
+                short: short.clone(),
             };
             let r = app.install_addon(&staged, &approval)?;
             say(Line::AddonInstalled {
@@ -4731,6 +4886,22 @@ fn addon(app: &App, action: &AddonAction, say: &mut dyn FnMut(Line)) -> Result<u
                     tools: r.tools.len(),
                 });
             }
+        }
+        AddonAction::On { name, project, pin } => {
+            let p = find(app, project)?;
+            let on = app.set_skill_on(&p.id, name, pin.as_deref(), true)?;
+            say(Line::SkillsOn {
+                project: p.name,
+                skills: on.into_iter().map(|s| s.name).collect(),
+            });
+        }
+        AddonAction::Off { name, project } => {
+            let p = find(app, project)?;
+            let on = app.set_skill_on(&p.id, name, None, false)?;
+            say(Line::SkillsOn {
+                project: p.name,
+                skills: on.into_iter().map(|s| s.name).collect(),
+            });
         }
         AddonAction::Review {
             name,
@@ -4802,6 +4973,10 @@ fn addon_shown(staged: &cc_app::addons::StagedAddon, given: &str) -> Line {
     for h in &i.hosts {
         install.push_str(&format!(" --host {h}"));
     }
+    let skill = i.skill.as_ref();
+    if let Some(o) = skill.and_then(|v| v.offered.as_ref()) {
+        install.push_str(&format!(" --short {}", shell_word(o)));
+    }
     Line::Addon {
         name: i.name.clone(),
         addon: i.kind,
@@ -4824,6 +4999,7 @@ fn addon_shown(staged: &cc_app::addons::StagedAddon, given: &str) -> Line {
                     _ => "asks every time",
                 },
                 hash: t.hash.clone(),
+                script: i.kind == cc_app::addons::AddonKind::Skill,
             })
             .collect(),
         scripts: i.scripts.clone(),
@@ -4831,8 +5007,33 @@ fn addon_shown(staged: &cc_app::addons::StagedAddon, given: &str) -> Line {
         bytes: i.bytes,
         content: i.content.clone(),
         not_used: i.not_used.clone(),
+        catalogue: skill.and_then(|v| v.short.clone()),
+        offered: skill.and_then(|v| v.offered.clone()),
+        not_honoured: skill.map(|v| v.not_honoured.clone()).unwrap_or_default(),
         install,
     }
+}
+
+/// Checks a skill's folder as its install does (S077): everything it found at once, and exit 1 on any
+/// problem.
+fn check_skill(dir: &Path, say: &mut dyn FnMut(Line)) -> u8 {
+    let c = cc_app::addons::check_skill(dir);
+    let code = if c.passes() { EXIT_OK } else { EXIT_FAILED };
+    say(Line::SkillChecked {
+        dir: dir.display().to_string(),
+        name: c.name,
+        problems: c.problems,
+        honoured: c.honoured,
+        catalogue: c.short,
+        offered: c.offered,
+        not_honoured: c.not_honoured,
+        not_used: c.not_used,
+        scripts: c.scripts,
+        references: c.references,
+        files: c.files,
+        content: c.content,
+    });
+    code
 }
 
 fn emit(to: &mut dyn Write, line: &Line, json: bool) {
@@ -4909,6 +5110,10 @@ fn perform(
     // A module's folder is checked on its own, with no data folder (S116).
     if let Action::CheckModule { dir } = action {
         return Ok(check_module(dir, say));
+    }
+    // A skill's folder too (S077).
+    if let Action::CheckSkill { dir } = action {
+        return Ok(check_skill(dir, say));
     }
     let root = args
         .data_dir
@@ -6088,6 +6293,7 @@ fn perform(
         Action::Allowlist { action } => return allowlist(action, env, say),
         Action::Recover { yes } => return recover(&root, *yes, env, say),
         Action::CheckModule { dir } => return Ok(check_module(dir, say)),
+        Action::CheckSkill { dir } => return Ok(check_skill(dir, say)),
         Action::Addon { action } => return addon(&app, action, say),
         Action::Chat { project } => {
             let p = find(&app, project)?;

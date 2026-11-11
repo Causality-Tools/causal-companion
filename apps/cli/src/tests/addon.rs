@@ -314,3 +314,152 @@ fn a_changed_tool_is_reviewed_with_its_diff_and_approved_by_its_hash() {
         unread.err
     );
 }
+
+// ---- S077: skills ----
+
+/// The wiki's worked example, `chronology`, as its folder.
+fn chronology(t: &TempDir) -> String {
+    let dir = t.0.join("chronology");
+    std::fs::create_dir_all(&dir).expect("folder");
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: chronology\ndescription: Build a dated chronology of events, each cited.\n\
+         argument-hint: \"[from date] [to date]\"\n---\n# Chronology\n1. Collect every dated event.\n",
+    )
+    .expect("skill");
+    dir.display().to_string()
+}
+
+#[test]
+fn check_skill_reports_every_problem_at_once_and_the_file_sets_hash() {
+    let kc = MockKeychain::refusing("checking a skill needs no keychain");
+    let t = TempDir::new("check-skill");
+    let dir = chronology(&t);
+
+    // With no data folder, the worked example passes, and its hash is the one an install approves.
+    let r = harness(&["check-skill", &dir], &kc, None);
+    assert_eq!(r.code, EXIT_OK, "{}{}", r.out, r.err);
+    for words in [
+        "The skill chronology passes: the install would take it. Nothing in it was run.",
+        "Fields the loader honours, given: name, description, argument-hint.",
+        "The model sees its name and this description until it is used (47 characters): Build a dated chronology of events, each cited.",
+        "Never honoured here without your approval: none.",
+        "Scripts, each run only in the add-on sandbox and asking every time (class b): none.",
+        "1 file; the SHA-256 of its file set: ",
+    ] {
+        assert!(r.out.contains(words), "{words:?} in {}", r.out);
+    }
+    let line = &json_lines(&harness(&["--json", "check-skill", &dir], &kc, None).out)[0];
+    assert_eq!(line["kind"], "skill_checked");
+    assert_eq!(line["content"].as_str().map(str::len), Some(64));
+
+    // An imported skill: allowed-tools and each !`cmd` are reported never honoured, and it passes.
+    let imported = t.0.join("release-notes");
+    std::fs::create_dir_all(imported.join("scripts")).expect("folder");
+    std::fs::write(
+        imported.join("SKILL.md"),
+        "---\nname: release-notes\ndescription: Draft release notes from recent changes.\nallowed-tools: Bash(git log:*)\n---\nRecent changes: !`git log --oneline -20`\n",
+    )
+    .expect("skill");
+    std::fs::write(imported.join("scripts/collect.sh"), "echo collected\n").expect("script");
+    let r = harness(&["check-skill", imported.to_str().unwrap()], &kc, None);
+    assert_eq!(r.code, EXIT_OK, "{}", r.out);
+    assert!(
+        r.out.contains("Never honoured here without your approval: allowed-tools, line 6: !`git log --oneline -20`."),
+        "{}",
+        r.out
+    );
+    assert!(
+        r.out.contains("(class b): scripts/collect.sh."),
+        "{}",
+        r.out
+    );
+    assert!(!imported.join("collected").exists());
+
+    // Every problem at once, and exit 1.
+    let bad = t.0.join("bad-one");
+    std::fs::create_dir_all(&bad).expect("folder");
+    std::fs::write(
+        bad.join("SKILL.md"),
+        "---\nname: Bad_One\ndescription: Tidies every note in a folder into one house style. Use when asked to tidy.\npermission-mode: bypassPermissions\n---\n",
+    )
+    .expect("skill");
+    let r = harness(&["check-skill", bad.to_str().unwrap()], &kc, None);
+    assert_eq!(r.code, EXIT_FAILED, "{}", r.out);
+    for words in [
+        "2 problems in ",
+        "Problem: permission-mode: refused, as every call an add-on makes asks as its class says",
+        "Problem: name: names it \"Bad_One\"",
+        "the install asks for a short one, offering: Tidies every note in a folder into one house style.",
+    ] {
+        assert!(r.out.contains(words), "{words:?} in {}", r.out);
+    }
+}
+
+#[test]
+fn a_skill_installs_with_a_short_description_and_is_switched_on_per_project() {
+    let (t, kc, id) = fixture("addon-skill");
+    let dir = t.0.join("tidy-notes");
+    std::fs::create_dir_all(&dir).expect("folder");
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: tidy-notes\ndescription: Tidies every note in a folder into one house style, keeping each link. Use when asked.\n---\nSteps.\n",
+    )
+    .expect("skill");
+    let source = dir.display().to_string();
+    let shown = harness(&["addon", "inspect", &source], &kc, Some(&t));
+    assert_eq!(shown.code, EXIT_OK, "{}", shown.err);
+    assert!(
+        shown.out.contains("give a short one with --short, such as: Tidies every note in a folder into one house style, keeping…"),
+        "{}",
+        shown.out
+    );
+    let line =
+        &json_lines(&harness(&["--json", "addon", "inspect", &source], &kc, Some(&t)).out)[0];
+    let content = line["content"].as_str().expect("content").to_string();
+    let offered = line["offered"].as_str().expect("offered").to_string();
+    assert!(
+        line["install"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("--short '{offered}'"))
+    );
+
+    // Without a short description it is not installed; with the one offered, it is.
+    let r = harness(
+        &["addon", "install", &source, "--approve", &content],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(r.err.contains("no short one was given"), "{}", r.err);
+    let r = harness(
+        &[
+            "addon",
+            "install",
+            &source,
+            "--approve",
+            &content,
+            "--short",
+            &offered,
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+
+    // On in one project, then off.
+    let r = harness(
+        &["addon", "on", "tidy-notes", "--project", &id],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(r.out.contains("On in Demo: tidy-notes."), "{}", r.out);
+    let r = harness(
+        &["addon", "off", "tidy-notes", "--project", "Demo"],
+        &kc,
+        Some(&t),
+    );
+    assert!(r.out.contains("No skill is on in Demo."), "{}", r.out);
+}

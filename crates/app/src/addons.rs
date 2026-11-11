@@ -3,17 +3,45 @@
 //! of its hosts, copied into the data folder's `extensions/`. An archive at a web address is downloaded
 //! through the gateway, as a download. Each server's tools are pinned by the hash of their definitions
 //! at install, and a list of them that differs is compared with the pins and a change approved by its
-//! hash (S076).
+//! hash (S076). A skill is switched on per project, never everywhere at install, and a run in that
+//! project is given each skill on in it as its name and short description, with its body only once the
+//! person uses it by its name (S077).
 
 use crate::{App, AppError, Result};
 use cc_catalogue::Catalogued;
 pub use cc_extensions::{
-    Approval, ArchiveAt, ExtensionError, Inspection, Kind as AddonKind,
-    Listing as AddonToolListing, Record as InstalledAddon, Source as AddonSource,
-    Staged as StagedAddon, ToolReview as AddonToolReview, ToolState as AddonToolState,
-    ToolView as AddonTool,
+    Approval, ArchiveAt, CATALOGUE_CHARS, ExtensionError, Inspection, Kind as AddonKind,
+    Listing as AddonToolListing, Record as InstalledAddon, Skill, SkillCheck,
+    Source as AddonSource, Staged as StagedAddon, ToolReview as AddonToolReview,
+    ToolState as AddonToolState, ToolView as AddonTool, check_skill,
 };
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+
+/// The person's setting, one for each project, that lists the skills switched on in it.
+const SKILLS_ON: &str = "skills.on";
+
+/// A skill switched on in a project: by its name and the version installed when it was (S077). An update
+/// is a new pin, so it is on nowhere until switched on again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillOn {
+    pub name: String,
+    pub pin: String,
+}
+
+fn skills_key(project: &str) -> String {
+    format!("{SKILLS_ON}.{project}")
+}
+
+/// Whether the person's question uses the skill `name`: it starts `/<name>`, followed by nothing or a
+/// space, as other agents invoke a skill by hand (`assumption`).
+pub fn uses_skill(question: &str, name: &str) -> bool {
+    question
+        .trim_start()
+        .strip_prefix('/')
+        .and_then(|rest| rest.strip_prefix(name))
+        .is_some_and(|after| after.is_empty() || after.starts_with(char::is_whitespace))
+}
 
 impl From<ExtensionError> for AppError {
     fn from(e: ExtensionError) -> Self {
@@ -82,5 +110,99 @@ impl App {
             &listing.tools,
             hash,
         )?)
+    }
+
+    /// The skills switched on in `project`, as the person's file keeps them.
+    pub fn skills_on(&self, project: &str) -> Result<Vec<SkillOn>> {
+        let Some(kept) = self.person().setting(&skills_key(project))? else {
+            return Ok(Vec::new());
+        };
+        Ok(serde_json::from_str(&kept).unwrap_or_default())
+    }
+
+    /// Switches the installed skill `name` (at `pin`, where several versions are installed) on or off in
+    /// `project`, and gives the skills on in it after. Installing switches a skill on nowhere; only this
+    /// does, and one whose files changed since they were approved is not switched on.
+    pub fn set_skill_on(
+        &self,
+        project: &str,
+        name: &str,
+        pin: Option<&str>,
+        on: bool,
+    ) -> Result<Vec<SkillOn>> {
+        if !self.projects()?.iter().any(|p| p.id == project) {
+            return Err(cc_store::StoreError::NoSuchProject(project.to_string()).into());
+        }
+        let mut kept = self.skills_on(project)?;
+        if on {
+            let record = cc_extensions::installed_one(&self.extensions_dir(), name, pin)?;
+            Skill::of(&record)?;
+            kept.retain(|s| s.name != record.name);
+            kept.push(SkillOn {
+                name: record.name,
+                pin: record.pin,
+            });
+            kept.sort_by(|a, b| a.name.cmp(&b.name));
+        } else {
+            kept.retain(|s| s.name != name || pin.is_some_and(|p| p != s.pin));
+        }
+        let json = serde_json::to_string(&kept).unwrap_or_else(|_| "[]".into());
+        self.person().set_setting(&skills_key(project), &json)?;
+        Ok(kept)
+    }
+
+    /// The skills a run in `project` is given for `question`: each skill on in it as its name and its
+    /// short description, the body only of one the question uses by name. A skill only the person uses
+    /// (`disable-model-invocation`) is given only when used. One that cannot be loaded, its files
+    /// changed since approval or it is no longer installed, is left out, and why is the second part,
+    /// to say beside the answer.
+    pub fn skill_cards(
+        &self,
+        project: &str,
+        question: &str,
+    ) -> Result<(Vec<cc_core::SkillCard>, Vec<String>)> {
+        let mut cards = Vec::new();
+        let mut left_out = Vec::new();
+        for on in self.skills_on(project)? {
+            let loaded =
+                cc_extensions::installed_one(&self.extensions_dir(), &on.name, Some(&on.pin))
+                    .and_then(|r| Skill::of(&r));
+            let skill = match loaded {
+                Ok(s) => s,
+                Err(e) => {
+                    left_out.push(format!(
+                        "The skill {} was not used: {}",
+                        on.name,
+                        e.entry().message
+                    ));
+                    continue;
+                }
+            };
+            let used = uses_skill(question, &skill.name);
+            if skill.fields.person_only && !used {
+                continue;
+            }
+            let body = match used {
+                true => match skill.body() {
+                    Ok(b) => Some(b),
+                    Err(e) => {
+                        left_out.push(format!(
+                            "The skill {} was not used: {}",
+                            skill.name,
+                            e.entry().message
+                        ));
+                        continue;
+                    }
+                },
+                false => None,
+            };
+            cards.push(cc_core::SkillCard {
+                name: skill.name,
+                description: skill.short,
+                hint: skill.fields.argument_hint,
+                body,
+            });
+        }
+        Ok((cards, left_out))
     }
 }

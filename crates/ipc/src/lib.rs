@@ -686,6 +686,14 @@ pub struct AddonView {
     pub files: Vec<String>,
     /// Front matter keys it gives that nothing here acts on.
     pub not_used: Vec<String>,
+    /// A skill's description as the model sees it until the skill is used, where its own fits in 60
+    /// characters (S077).
+    pub catalogue: Option<String>,
+    /// Where a skill's description is longer than that, the short one offered: the install sends back
+    /// the one the person keeps (S077).
+    pub offered: Option<String>,
+    /// What a skill gives that is never honoured here: `allowed-tools`, each !`cmd` by its line (S077).
+    pub not_honoured: Vec<String>,
     /// The SHA-256 of all its files, which the install approves.
     pub content: String,
 }

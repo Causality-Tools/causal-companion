@@ -41,6 +41,7 @@ fn input(kind: TaskKind) -> RunInput {
         harness: Assembled::default(),
         lessons: Vec::new(),
         profile: Vec::new(),
+        skills: Vec::new(),
     }
 }
 

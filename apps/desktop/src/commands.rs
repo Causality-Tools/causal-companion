@@ -3606,6 +3606,13 @@ fn addon_view(given: &str, staged: &cc_app::addons::StagedAddon) -> cc_ipc::Addo
         scripts: i.scripts.clone(),
         files: i.files.clone(),
         not_used: i.not_used.clone(),
+        catalogue: i.skill.as_ref().and_then(|s| s.short.clone()),
+        offered: i.skill.as_ref().and_then(|s| s.offered.clone()),
+        not_honoured: i
+            .skill
+            .as_ref()
+            .map(|s| s.not_honoured.clone())
+            .unwrap_or_default(),
         content: i.content.clone(),
     }
 }
@@ -3633,16 +3640,22 @@ pub async fn inspect_addon(core: &Core, source: String) -> Result<cc_ipc::AddonV
 }
 
 /// Installs the add-on a source names, as the dialog showed it: `content` is the hash of the files shown,
-/// and `hosts` those the person approved. One that changed since is not installed. Lists them all after.
+/// and `hosts` those the person approved; `short` is a skill's description for the catalogue where its own
+/// is longer (S077). One that changed since is not installed. Lists them all after.
 pub async fn install_addon(
     core: &Core,
     source: String,
     content: String,
     hosts: Vec<String>,
+    short: Option<String>,
 ) -> Result<Vec<cc_ipc::InstalledAddonView>, Failure> {
     core.call(move |app, rt| {
         let staged = rt.block_on(app.stage_addon(&source)).map_err(fail)?;
-        let approval = cc_app::addons::Approval { content, hosts };
+        let approval = cc_app::addons::Approval {
+            content,
+            hosts,
+            short,
+        };
         app.install_addon(&staged, &approval).map_err(fail)?;
         Ok(app
             .addons()

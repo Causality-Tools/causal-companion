@@ -4,6 +4,7 @@
 use crate::ExtensionError;
 use crate::archive;
 use crate::inspect::{Inspection, Kind, ToolView, inspect};
+use crate::skill::{self, SkillRecord};
 use crate::source::{ArchiveAt, Source};
 use crate::tree;
 use cc_egress::{Gateway, OutboundRequest, Purpose};
@@ -41,6 +42,10 @@ impl Drop for Staged {
 pub struct Approval {
     pub content: String,
     pub hosts: Vec<String>,
+    /// A skill's description for the catalogue, at most 60 characters: needed where its own is longer,
+    /// and offered as its first sentence trimmed to fit (S077).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short: Option<String>,
 }
 
 /// An installed add-on, as recorded beside its folder.
@@ -58,6 +63,9 @@ pub struct Record {
     pub files: usize,
     /// Where its files are.
     pub folder: PathBuf,
+    /// A skill's honoured fields and its description for the catalogue (S077).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill: Option<SkillRecord>,
 }
 
 /// Reads an add-on from `source`, running nothing. An archive at a web address is downloaded through
@@ -107,6 +115,19 @@ fn stage_with(
         }),
         Source::Folder { path } => {
             let inspection = inspect(path)?;
+            // A skill is named as its folder is, as the agentskills.io core requires (S077).
+            let folder = path.file_name().map(|f| f.to_string_lossy());
+            if inspection.kind == Kind::Skill && folder.as_deref() != Some(inspection.name.as_str())
+            {
+                return Err(ExtensionError::BadManifest {
+                    file: crate::SKILL_FILE.into(),
+                    why: format!(
+                        "names it {:?}, but its folder is {:?}, and a skill is named as its folder is",
+                        inspection.name,
+                        folder.unwrap_or_default()
+                    ),
+                });
+            }
             Ok(Staged {
                 pin: format!("files-{}", &inspection.content[..16]),
                 source: source.clone(),
@@ -164,6 +185,11 @@ pub fn install(
     if let Some(host) = shown.hosts.iter().find(|h| !approval.hosts.contains(h)) {
         return Err(ExtensionError::HostNotApproved(host.clone()));
     }
+    let kept_skill = shown
+        .skill
+        .as_ref()
+        .map(|view| skill::record(&shown.name, view, approval.short.as_deref()))
+        .transpose()?;
     let folder = extensions.join(&shown.name).join(&staged.pin);
     let record_path = extensions
         .join(&shown.name)
@@ -213,6 +239,7 @@ pub fn install(
         scripts: again.scripts,
         files: again.files.len(),
         folder: folder.clone(),
+        skill: kept_skill,
     };
     write_record(&record)?;
     Ok(record)

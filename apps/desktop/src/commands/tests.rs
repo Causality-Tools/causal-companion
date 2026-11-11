@@ -4560,7 +4560,7 @@ async fn the_install_dialog_is_handed_everything_an_add_on_holds_and_installs_on
     assert_eq!(shown.files.len(), 2);
     assert!(addons(&core).await.expect("listed").is_empty());
 
-    let refused = install_addon(&core, given.clone(), shown.content.clone(), vec![])
+    let refused = install_addon(&core, given.clone(), shown.content.clone(), vec![], None)
         .await
         .unwrap_err();
     assert_eq!(refused.problem, "extensions/host-not-approved");
@@ -4569,6 +4569,7 @@ async fn the_install_dialog_is_handed_everything_an_add_on_holds_and_installs_on
         given,
         shown.content.clone(),
         vec!["api.example.org".into()],
+        None,
     )
     .await
     .expect("installed");
@@ -4582,6 +4583,30 @@ async fn the_install_dialog_is_handed_everything_an_add_on_holds_and_installs_on
             .join("server.sh")
             .is_file()
     );
+
+    // A skill whose description is too long for the catalogue (S077): the dialog is handed the short one
+    // offered, and installs only with a short one that fits.
+    let skill = t.path().join("tidy-notes");
+    std::fs::create_dir_all(&skill).expect("folder");
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: tidy-notes\ndescription: Tidies every note in a folder into one house style, keeping each link.\nallowed-tools: [Read]\n---\nSteps.\n",
+    )
+    .expect("skill");
+    let given = skill.display().to_string();
+    let shown = inspect_addon(&core, given.clone()).await.expect("shown");
+    assert_eq!(shown.catalogue, None);
+    let offered = shown.offered.clone().expect("a short one offered");
+    assert!(offered.chars().count() <= 60, "{offered}");
+    assert_eq!(shown.not_honoured, ["allowed-tools"]);
+    let refused = install_addon(&core, given.clone(), shown.content.clone(), vec![], None)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.problem, "extensions/short-description");
+    let listed = install_addon(&core, given, shown.content.clone(), vec![], Some(offered))
+        .await
+        .expect("installed");
+    assert!(listed.iter().any(|a| a.name == "tidy-notes"));
 
     let risky = t.path().join("risky");
     std::fs::create_dir_all(&risky).expect("folder");

@@ -50,9 +50,9 @@ pub(crate) fn server(root: &Path) -> PathBuf {
     dir
 }
 
-/// An invented skill with a script and a reference page.
+/// An invented skill with a script and a reference page, in a folder named as the skill is.
 pub(crate) fn skill(root: &Path, front: &str) -> PathBuf {
-    let dir = root.join("skill");
+    let dir = root.join("tidy-notes");
     write(
         &dir,
         SKILL_FILE,
@@ -93,6 +93,7 @@ pub(crate) fn approve(staged: &Staged) -> Approval {
     Approval {
         content: staged.inspection.content.clone(),
         hosts: staged.inspection.hosts.clone(),
+        short: None,
     }
 }
 
@@ -132,8 +133,12 @@ fn a_skill_is_shown_with_its_scripts_and_what_is_not_used_here() {
     assert_eq!(i.kind, Kind::Skill);
     assert_eq!(i.name, "tidy-notes");
     assert_eq!(i.description, "Tidies a folder of notes.");
-    assert!(i.hosts.is_empty() && i.tools.is_empty());
+    assert!(i.hosts.is_empty());
     assert_eq!(i.scripts, ["scripts/tidy.sh"]);
+    // Its script is a tool at class (b), off until it can run in the add-on sandbox (S077).
+    let tools: Vec<(&str, ApprovalClass)> =
+        i.tools.iter().map(|t| (t.name.as_str(), t.class)).collect();
+    assert_eq!(tools, [("scripts/tidy.sh", ApprovalClass::B)]);
     assert_eq!(i.files.len(), 3);
     assert_eq!(i.not_used, ["allowed-tools"]);
 }

@@ -91,6 +91,20 @@ pub enum ExtensionError {
     /// A change approved by a hash no tool the server lists now has (S076).
     #[error("no tool listed has the hash {0}")]
     NoToolWithHash(String),
+    /// A skill whose description the catalogue cannot carry, with no short one that it can (S077).
+    #[error("{name} {why}")]
+    ShortDescription {
+        name: String,
+        why: String,
+        /// The short form the install offers.
+        offered: String,
+    },
+    /// An installed add-on that is not a skill, asked for as one (S077).
+    #[error("{0} is not a skill")]
+    NotASkill(String),
+    /// A script asked for that the skill does not hold (S077).
+    #[error("{name} has no script {script}")]
+    NoSuchScript { name: String, script: String },
 }
 
 impl ExtensionError {
@@ -234,6 +248,28 @@ impl Catalogued for ExtensionError {
                 "extensions/not-a-server",
                 format!("{name} is not an MCP server, so it is not started as one."),
                 "Use it as what it is; only an MCP server is started.",
+            ),
+            ExtensionError::ShortDescription { name, why, offered } => Entry::new(
+                "extensions/short-description",
+                format!("{name} was not installed: {why}."),
+                if offered.is_empty() {
+                    "Give a short description of at most 60 characters for the catalogue."
+                        .to_string()
+                } else {
+                    format!(
+                        "Give a short description of at most 60 characters for the catalogue, such as: {offered}"
+                    )
+                },
+            ),
+            ExtensionError::NotASkill(name) => Entry::new(
+                "extensions/not-a-skill",
+                format!("{name} is not a skill, so it is not used as one."),
+                "Use it as what it is; only a skill is switched on for a project's questions.",
+            ),
+            ExtensionError::NoSuchScript { name, script } => Entry::new(
+                "extensions/no-such-script",
+                format!("{name} has no script {script}."),
+                "Name one of the scripts its install showed.",
             ),
             ExtensionError::CannotRunYet { name, why } => Entry::new(
                 "extensions/cannot-run-yet",

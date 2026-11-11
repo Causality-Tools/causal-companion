@@ -1957,6 +1957,11 @@ impl App {
             planned_with = read.iter().map(|l| l.id.clone()).collect();
             input.lessons = read.iter().map(cc_learning::Lesson::line).collect();
         }
+        // The skills switched on in the project (S077): each as its name and short description, its
+        // body only where the question uses it by name. One that cannot be loaded is said beside it.
+        let (skills, unloaded) = self.skill_cards(&project.id, question)?;
+        input.skills = skills;
+        passed_over.extend(unloaded);
         // The person's profile as it stands now, when the turn begins (S104): what this turn's own
         // question teaches is written after it, so it steers the next turn and never this one. Only a
         // chat's turn reads it: an ask outside a chat, an eval's or a fill's, asks the same of the
