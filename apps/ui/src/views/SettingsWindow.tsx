@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { commands, events } from "../bindings";
+import { AddonSources } from "./AddonSources";
 import { EditorSettings } from "./EditorSettings";
 import { HarnessSettings } from "./HarnessSettings";
 import { Hosts } from "./Hosts";
@@ -13,8 +14,9 @@ import { Security } from "./Security";
 /**
  * Settings, in a window of its own (⌘,, S167, ADR 0084): the theme, the editor's settings, the model hosts
  * with the saved model replies, the search engines (S079), the models on this computer (S018), what protects the
- * data's key (S106), the harness's settings (S105), the add-ons the app carries (S116) and whether the
- * sandbox holds (S063). The theme is kept by the core, and every window follows it.
+ * data's key (S106), the harness's settings (S105), the add-ons the app carries (S116), whether the
+ * sandbox holds (S063) and the add-ons installed from a pinned source after everything they hold is shown
+ * (S074). The theme is kept by the core, and every window follows it.
  */
 export function SettingsWindow() {
   const [dark, setDark] = useState(false);
@@ -57,6 +59,7 @@ export function SettingsWindow() {
         <HarnessSettings />
         <AddOns />
         <Sandbox />
+        <AddonSources />
         <About />
       </main>
     </div>

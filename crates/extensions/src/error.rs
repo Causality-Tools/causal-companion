@@ -1,0 +1,198 @@
+//! Every way installing an add-on fails, each with its catalogue entry.
+
+use cc_catalogue::{Catalogued, Entry};
+use cc_egress::EgressError;
+use std::path::PathBuf;
+
+/// Why an add-on was not read or not installed.
+#[derive(Debug, thiserror::Error)]
+pub enum ExtensionError {
+    /// The source names nothing an add-on installs from.
+    #[error("{given:?} is not a pinned source: {why}")]
+    NotASource { given: String, why: String },
+    #[error("{0} does not exist")]
+    NoSuchSource(PathBuf),
+    /// A git URL pinned to a commit, which cannot be fetched yet.
+    #[error("{url} at {commit} cannot be fetched yet")]
+    GitNotYet { url: String, commit: String },
+    /// An archive at a web address with no gateway to download it through.
+    #[error("{0} cannot be downloaded here")]
+    NoGateway(String),
+    #[error("the download of {url} failed with HTTP {status}")]
+    DownloadFailed { url: String, status: u16 },
+    #[error(transparent)]
+    Egress(#[from] EgressError),
+    /// The archive's SHA-256 is not the one the person gave.
+    #[error("the archive's SHA-256 is {found}, not {expected}")]
+    PinMismatch { expected: String, found: String },
+    #[error("{what} is not a zip archive that can be read: {why}")]
+    NotAnArchive { what: String, why: String },
+    /// An archive entry that would land outside its folder, a link, or a name given twice.
+    #[error("the archive's entry {entry:?} {why}")]
+    UnsafeEntry { entry: String, why: String },
+    #[error("the add-on {why}")]
+    TooLarge { why: String },
+    /// A symbolic link inside the add-on: it is never followed.
+    #[error("{0} is a link")]
+    Link(String),
+    #[error("the add-on has neither mcp-server.json nor SKILL.md at its top")]
+    NoManifest,
+    #[error("the add-on has both mcp-server.json and SKILL.md at its top")]
+    TwoManifests,
+    #[error("{file} cannot be read: {why}")]
+    BadManifest { file: String, why: String },
+    /// Front matter or a manifest asking for something no add-on is given.
+    #[error("{file} asks for {key}: {why}")]
+    Risky {
+        file: String,
+        key: String,
+        why: String,
+    },
+    #[error("its command {0:?} is not a file inside the add-on")]
+    CommandOutside(String),
+    #[error("{host:?} is not a host it can be allowed to reach: {why}")]
+    BadHost { host: String, why: String },
+    /// A skill installs from a folder or a git commit only (ADR 0037, D286).
+    #[error("a skill does not install from an archive")]
+    SkillFromArchive,
+    /// The add-on is not what the person was shown.
+    #[error("the add-on is not the one you approved")]
+    NotApproved,
+    #[error("the host {0} was not approved")]
+    HostNotApproved(String),
+    #[error("{name} at {pin} is already installed")]
+    AlreadyInstalled { name: String, pin: String },
+    #[error("{what}: {why}")]
+    Io { what: String, why: String },
+}
+
+impl ExtensionError {
+    pub(crate) fn io(what: impl Into<String>, why: impl std::fmt::Display) -> Self {
+        ExtensionError::Io {
+            what: what.into(),
+            why: why.to_string(),
+        }
+    }
+}
+
+impl Catalogued for ExtensionError {
+    fn entry(&self) -> Entry {
+        let pinned = "Give a folder, a git URL with its commit (git+https://…#<commit>), or a .zip archive with its SHA-256 (<file or address>#sha256:<64 hex>).";
+        match self {
+            ExtensionError::NotASource { given, why } => Entry::new(
+                "extensions/not-a-source",
+                format!("{given} is not something an add-on installs from: {why}."),
+                pinned,
+            ),
+            ExtensionError::NoSuchSource(path) => Entry::new(
+                "extensions/no-such-source",
+                format!("{} does not exist.", path.display()),
+                pinned,
+            ),
+            ExtensionError::GitNotYet { url, commit } => Entry::new(
+                "extensions/git-not-yet",
+                format!(
+                    "{url} at commit {commit} was not fetched: the app cannot yet fetch a repository through its gateway."
+                ),
+                "Download that commit as a .zip archive and give its SHA-256, or give a folder holding it.",
+            ),
+            ExtensionError::NoGateway(url) => Entry::new(
+                "extensions/no-gateway",
+                format!("{url} was not downloaded: nothing here may reach the network."),
+                "Download the archive yourself and give its file with its SHA-256.",
+            ),
+            ExtensionError::DownloadFailed { url, status } => Entry::new(
+                "extensions/download-failed",
+                format!("{url} could not be downloaded: its host answered HTTP {status}."),
+                "Check the address, or download the archive yourself and give its file.",
+            ),
+            ExtensionError::Egress(e) => e.entry(),
+            ExtensionError::PinMismatch { expected, found } => Entry::new(
+                "extensions/pin-mismatch",
+                format!(
+                    "This is not the version you chose; it was not installed. Its SHA-256 is {found}, not {expected}."
+                ),
+                "Check where the archive came from, and the SHA-256 you were given for it.",
+            ),
+            ExtensionError::NotAnArchive { what, why } => Entry::new(
+                "extensions/not-an-archive",
+                format!("{what} is not a .zip archive that can be read ({why})."),
+                "Give a .zip archive, or the folder it holds.",
+            ),
+            ExtensionError::UnsafeEntry { entry, why } => Entry::new(
+                "extensions/unsafe-entry",
+                format!("The archive was not installed: its entry {entry} {why}."),
+                "Ask whoever made it for an archive of plain files inside one folder.",
+            ),
+            ExtensionError::TooLarge { why } => Entry::new(
+                "extensions/too-large",
+                format!("The add-on was not read: it {why}."),
+                "Check it is the add-on you meant; one this large is not read.",
+            ),
+            ExtensionError::Link(path) => Entry::new(
+                "extensions/link",
+                format!(
+                    "The add-on was not read: {path} is a link, which could reach outside it, and links are never followed."
+                ),
+                "Replace the link with the file it points to, then give the add-on again.",
+            ),
+            ExtensionError::NoManifest => Entry::new(
+                "extensions/no-manifest",
+                "This is not an add-on: it has neither an mcp-server.json nor a SKILL.md at its top.",
+                "Give the folder that holds one of them.",
+            ),
+            ExtensionError::TwoManifests => Entry::new(
+                "extensions/two-manifests",
+                "The add-on was not read: it has both an mcp-server.json and a SKILL.md at its top, so what it is cannot be told.",
+                "Give the server and the skill as separate add-ons.",
+            ),
+            ExtensionError::BadManifest { file, why } => Entry::new(
+                "extensions/bad-manifest",
+                format!("The add-on was not read: its {file} {why}."),
+                "Ask whoever made it for a corrected one; nothing it holds was run.",
+            ),
+            ExtensionError::Risky { file, key, why } => Entry::new(
+                "extensions/risky",
+                format!("The add-on was refused: its {file} asks for {key}, and {why}."),
+                "Remove that from it if you trust the rest, or do not install it.",
+            ),
+            ExtensionError::CommandOutside(command) => Entry::new(
+                "extensions/command-outside",
+                format!(
+                    "The add-on was refused: the program it starts, {command}, is not a file inside it, so what would run cannot be shown."
+                ),
+                "Ask whoever made it for a server that ships its program inside its folder.",
+            ),
+            ExtensionError::BadHost { host, why } => Entry::new(
+                "extensions/bad-host",
+                format!("The add-on was refused: it would reach {host}, which {why}."),
+                "Each host an add-on reaches is named exactly, as a name such as api.example.org.",
+            ),
+            ExtensionError::SkillFromArchive => Entry::new(
+                "extensions/skill-from-archive",
+                "The skill was not installed: a skill installs only from a folder or a git commit.",
+                "Unpack the archive, check it, and give its folder.",
+            ),
+            ExtensionError::NotApproved => Entry::new(
+                "extensions/not-approved",
+                "The add-on was not installed: what it holds now is not what you approved.",
+                "Look at it again and approve what it holds now.",
+            ),
+            ExtensionError::HostNotApproved(host) => Entry::new(
+                "extensions/host-not-approved",
+                format!("The add-on was not installed: you have not approved its host {host}."),
+                "Approve every host it reaches, or do not install it.",
+            ),
+            ExtensionError::AlreadyInstalled { name, pin } => Entry::new(
+                "extensions/already-installed",
+                format!("{name} at {pin} is already installed."),
+                "An update is a new version: give its new pin.",
+            ),
+            ExtensionError::Io { what, why } => Entry::new(
+                "extensions/io",
+                format!("{what} could not be done ({why})."),
+                "Check the folder can be read and written, and that there is space, then try again.",
+            ),
+        }
+    }
+}

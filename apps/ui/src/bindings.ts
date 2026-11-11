@@ -289,6 +289,12 @@ export const commands = {
 	setHostTrust: (id: string, trusted: boolean, agreed: boolean) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("set_host_trust", { id, trusted, agreed })),
 	/**  Sets a host's API key, pasted, or removes it with none, and lists the hosts again. */
 	setHostKey: (id: string, apiKey: string | null) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("set_host_key", { id, apiKey })),
+	/**  Reads an add-on from a pinned source without running it, for the install dialog (S074). */
+	inspectAddon: (source: string) => typedError<AddonView_Serialize, Failure>(__TAURI_INVOKE("inspect_addon", { source })),
+	/**  Installs an add-on by copy, exactly as the dialog showed it and with the hosts approved (S074). */
+	installAddon: (source: string, content: string, hosts: string[]) => typedError<InstalledAddonView_Serialize[], Failure>(__TAURI_INVOKE("install_addon", { source, content, hosts })),
+	/**  The add-ons installed (S074). */
+	addons: () => typedError<InstalledAddonView_Serialize[], Failure>(__TAURI_INVOKE("addons")),
 	/**  The search engines the web is researched on: which are on, and whether Brave has its key (S079). */
 	searchEngines: () => typedError<SearchEnginesView_Serialize, Failure>(__TAURI_INVOKE("search_engines")),
 	/**  Switches a search engine on or off, by its key, and lists them again; a scraped engine is refused. */
@@ -398,6 +404,74 @@ export type AddOnModuleView = {
 export type AddedFolders = {
 	folders: FolderView[],
 	refused: Failure[],
+};
+
+/**  A tool an add-on offers, with its class: `b` or `c`, never below (b). */
+export type AddonToolView = {
+	name: string,
+	description: string,
+	class: string,
+	/**  When it asks, in words. */
+	asks: string,
+};
+
+/**
+ *  An add-on read without running it, as the install dialog shows it (S074): what it is, every host it
+ *  can reach, its tools with their classes, its scripts and its files, and the hash of them all that an
+ *  install approves.
+ */
+export type AddonView = AddonView_Serialize | AddonView_Deserialize;
+
+/**
+ *  An add-on read without running it, as the install dialog shows it (S074): what it is, every host it
+ *  can reach, its tools with their classes, its scripts and its files, and the hash of them all that an
+ *  install approves.
+ */
+export type AddonView_Deserialize = {
+	/**  The source as the person gave it, which an install is given again. */
+	given: string,
+	/**  The source in words. */
+	source: string,
+	name: string,
+	/**  What it is, in words: "an MCP server" or "a skill". */
+	what: string,
+	version?: string | null,
+	description: string,
+	hosts: string[],
+	tools: AddonToolView[],
+	scripts: string[],
+	/**  Every file, by its path inside the add-on: the detail behind the count. */
+	files: string[],
+	/**  Front matter keys it gives that nothing here acts on. */
+	notUsed: string[],
+	/**  The SHA-256 of all its files, which the install approves. */
+	content: string,
+};
+
+/**
+ *  An add-on read without running it, as the install dialog shows it (S074): what it is, every host it
+ *  can reach, its tools with their classes, its scripts and its files, and the hash of them all that an
+ *  install approves.
+ */
+export type AddonView_Serialize = {
+	/**  The source as the person gave it, which an install is given again. */
+	given: string,
+	/**  The source in words. */
+	source: string,
+	name: string,
+	/**  What it is, in words: "an MCP server" or "a skill". */
+	what: string,
+	version: string | null,
+	description: string,
+	hosts: string[],
+	tools: AddonToolView[],
+	scripts: string[],
+	/**  Every file, by its path inside the add-on: the detail behind the count. */
+	files: string[],
+	/**  Front matter keys it gives that nothing here acts on. */
+	notUsed: string[],
+	/**  The SHA-256 of all its files, which the install approves. */
+	content: string,
 };
 
 /**
@@ -1440,6 +1514,31 @@ export type ImprovedView_Serialize = {
 	reasons: string[],
 	/**  The chosen output, when a candidate's was chosen: shown beside the first answer. */
 	chosen?: AnswerView_Serialize,
+};
+
+/**  One add-on installed (S074): each version its own, in its own folder. */
+export type InstalledAddonView = InstalledAddonView_Serialize | InstalledAddonView_Deserialize;
+
+/**  One add-on installed (S074): each version its own, in its own folder. */
+export type InstalledAddonView_Deserialize = {
+	name: string,
+	what: string,
+	version?: string | null,
+	pin: string,
+	hosts: string[],
+	tools: number,
+	files: number,
+};
+
+/**  One add-on installed (S074): each version its own, in its own folder. */
+export type InstalledAddonView_Serialize = {
+	name: string,
+	what: string,
+	version: string | null,
+	pin: string,
+	hosts: string[],
+	tools: number,
+	files: number,
 };
 
 /**

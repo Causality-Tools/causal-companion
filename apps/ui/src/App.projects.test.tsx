@@ -6,6 +6,9 @@ const channels: { onmessage: (f: JobFrame) => void }[] = [];
 
 vi.mock("./bindings", () => ({
   commands: {
+    addons: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    inspectAddon: vi.fn(),
+    installAddon: vi.fn(),
     searchEngines: vi.fn(() => Promise.resolve({ status: "ok", data: { engines: [], hasBraveKey: false, searxng: null, keyNote: null } })),
     setSearchEngine: vi.fn(),
     setSearxng: vi.fn(),

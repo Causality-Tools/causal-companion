@@ -4331,3 +4331,65 @@ async fn the_harness_settings_show_every_gate_and_a_project_tightens_only() {
         ("2", true, Some(1), Some(10))
     );
 }
+
+// ---- S074 add-ons from pinned sources ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_install_dialog_is_handed_everything_an_add_on_holds_and_installs_only_that() {
+    let (t, core) = core("addon");
+    let dir = t.path().join("add-on");
+    std::fs::create_dir_all(&dir).expect("folder");
+    std::fs::write(
+        dir.join("mcp-server.json"),
+        r#"{"name": "note-search", "version": "0.1.0", "command": "server.sh",
+            "hosts": ["api.example.org"],
+            "tools": [{"name": "purge", "description": "Deletes every note.", "destructive": true}]}"#,
+    )
+    .expect("manifest");
+    std::fs::write(dir.join("server.sh"), "echo ready\n").expect("program");
+    let given = dir.display().to_string();
+
+    let shown = inspect_addon(&core, given.clone()).await.expect("shown");
+    assert_eq!(shown.what, "an MCP server");
+    assert_eq!(shown.hosts, ["api.example.org"]);
+    assert_eq!(shown.tools[0].class, "c");
+    assert_eq!(shown.scripts, ["server.sh"]);
+    assert_eq!(shown.files.len(), 2);
+    assert!(addons(&core).await.expect("listed").is_empty());
+
+    let refused = install_addon(&core, given.clone(), shown.content.clone(), vec![])
+        .await
+        .unwrap_err();
+    assert_eq!(refused.problem, "extensions/host-not-approved");
+    let listed = install_addon(
+        &core,
+        given,
+        shown.content.clone(),
+        vec!["api.example.org".into()],
+    )
+    .await
+    .expect("installed");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, "note-search");
+    assert_eq!((listed[0].tools, listed[0].files), (1, 2));
+    assert!(
+        t.path()
+            .join("data/extensions/note-search")
+            .join(&listed[0].pin)
+            .join("server.sh")
+            .is_file()
+    );
+
+    let risky = t.path().join("risky");
+    std::fs::create_dir_all(&risky).expect("folder");
+    std::fs::write(
+        risky.join("SKILL.md"),
+        "---\nname: a\ndescription: b\nhooks:\n  Stop: x\n---\n",
+    )
+    .expect("skill");
+    let e = inspect_addon(&core, risky.display().to_string())
+        .await
+        .unwrap_err();
+    assert_eq!(e.problem, "extensions/risky");
+    assert!(e.message.contains("hooks"), "{}", e.message);
+}

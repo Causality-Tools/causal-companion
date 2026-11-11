@@ -11,3 +11,17 @@ publish = false
 workspace = true
 
 [dependencies]
+cc-approvals = { path = "../approvals" }
+cc-catalogue = { path = "../catalogue" }
+# An archive at a web address is downloaded through the gateway, as a download (S074).
+cc-egress = { path = "../egress" }
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+cc-egress = { path = "../egress", features = ["test-support"] }
+tokio = { workspace = true, features = ["rt", "macros"] }

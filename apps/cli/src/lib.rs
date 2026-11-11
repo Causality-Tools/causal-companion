@@ -398,6 +398,14 @@ enum Action {
         #[command(subcommand)]
         action: SystemOneAction,
     },
+    /// Add-ons from pinned sources (S074): look at one before it is installed, install exactly what was
+    /// shown, or list those installed. A source is a folder, a .zip archive with its SHA-256
+    /// (`<file or address>#sha256:<64 hex>`), or a git URL with its commit (`git+https://…#<commit>`,
+    /// not yet fetched). Nothing an add-on holds is run here.
+    Addon {
+        #[command(subcommand)]
+        action: AddonAction,
+    },
     /// The person-wide graph (S048): what each Shared project gives it, the people and organisations
     /// joined across projects and why, and the pairs left for you to decide.
     #[command(name = "person-graph")]
@@ -405,6 +413,33 @@ enum Action {
         #[command(subcommand)]
         action: Option<PersonGraphAction>,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum AddonAction {
+    /// Read an add-on without running it: what it is, every host it can reach, its tools with their
+    /// classes, its scripts and its files, and the SHA-256 of all of them that `install --approve` takes.
+    /// An archive's SHA-256 is checked before it is unpacked; one that does not match is not read.
+    Inspect {
+        /// The source: a folder, `<archive.zip>#sha256:<64 hex>`, or `git+https://…#<commit>`.
+        source: String,
+    },
+    /// Install an add-on by copy into the data folder's extensions/, as `inspect` showed it: --approve
+    /// takes the SHA-256 of its files that `inspect` printed, and --host each host it reaches. If the
+    /// add-on has changed since, nothing is installed. An update is a new install, shown and approved
+    /// again.
+    Install {
+        /// The source, as `inspect` was given it.
+        source: String,
+        /// The SHA-256 of its files, as `inspect` printed it.
+        #[arg(long, value_name = "SHA-256")]
+        approve: String,
+        /// A host it may reach, as `inspect` named it; once for each.
+        #[arg(long = "host", value_name = "HOST")]
+        hosts: Vec<String>,
+    },
+    /// List the add-ons installed, each version its own.
+    List,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1431,6 +1466,16 @@ impl Catalogued for HarnessError {
     }
 }
 
+/// A tool an add-on offers, with its class and when it asks (S074).
+#[derive(Debug, Serialize)]
+struct AddonToolLine {
+    name: String,
+    description: String,
+    /// `b` or `c`: never below (b).
+    class: &'static str,
+    asks: &'static str,
+}
+
 /// One line of output. Plain text for people, or one JSON object with its `kind` for scripts.
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -1471,6 +1516,44 @@ enum Line {
         private: bool,
     },
     NoProjects,
+    /// An add-on read without running it (S074): everything it holds, shown before it is installed.
+    Addon {
+        name: String,
+        /// What it is: `mcp-server` or `skill`.
+        addon: cc_app::addons::AddonKind,
+        version: Option<String>,
+        source: String,
+        description: String,
+        hosts: Vec<String>,
+        tools: Vec<AddonToolLine>,
+        scripts: Vec<String>,
+        files: Vec<String>,
+        bytes: u64,
+        /// The SHA-256 of all its files: what `harness addon install --approve` takes.
+        content: String,
+        not_used: Vec<String>,
+        /// The command that installs exactly this.
+        install: String,
+    },
+    /// An add-on installed by copy (S074).
+    AddonInstalled {
+        name: String,
+        version: Option<String>,
+        pin: String,
+        folder: String,
+        files: usize,
+    },
+    /// One installed add-on (S074).
+    AddonListed {
+        name: String,
+        addon: cc_app::addons::AddonKind,
+        version: Option<String>,
+        pin: String,
+        folder: String,
+        hosts: Vec<String>,
+        tools: usize,
+    },
+    NoAddons,
     /// The data restored with a recovery code, and the new code that replaces it, said this once (S107).
     Recovered {
         code: String,
@@ -2569,6 +2652,81 @@ impl Line {
             },
             Line::CacheLifeSet { days } => format!("Each saved model reply is now kept {days} days."),
             Line::NoProjects => "No projects yet.".into(),
+            Line::Addon {
+                name,
+                addon,
+                version,
+                source,
+                description,
+                hosts,
+                tools,
+                scripts,
+                files,
+                bytes,
+                content,
+                not_used,
+                install,
+            } => {
+                let version = version.as_ref().map(|v| format!(" {v}")).unwrap_or_default();
+                let list = |items: &[String]| {
+                    if items.is_empty() {
+                        "none".to_string()
+                    } else {
+                        items.join(", ")
+                    }
+                };
+                let mut s = format!(
+                    "{name}{version}, {}, from {source}. Nothing in it was run.\n{description}\n",
+                    addon.words()
+                );
+                s.push_str(&format!("It can reach {}: {}.\n", plural(hosts.len(), "host", "hosts"), list(hosts)));
+                let tools: Vec<String> = tools
+                    .iter()
+                    .map(|t| format!("{} (class {}: {})", t.name, t.class, t.asks))
+                    .collect();
+                s.push_str(&format!("Tools: {}.\n", list(&tools)));
+                s.push_str(&format!("Scripts, which can be run: {}.\n", list(scripts)));
+                s.push_str(&format!(
+                    "{}, {bytes} bytes: {}.\n",
+                    plural(files.len(), "file", "files"),
+                    files.join(", ")
+                ));
+                if !not_used.is_empty() {
+                    s.push_str(&format!(
+                        "Not used here: {} (every call still asks as its class says).\n",
+                        not_used.join(", ")
+                    ));
+                }
+                s.push_str(&format!("The SHA-256 of its files: {content}\nTo install exactly this: {install}"));
+                s
+            }
+            Line::AddonInstalled {
+                name,
+                version,
+                pin,
+                folder,
+                files,
+            } => format!(
+                "Installed {name}{} at {pin}: {} copied into {folder}.",
+                version.as_ref().map(|v| format!(" {v}")).unwrap_or_default(),
+                plural(*files, "file", "files")
+            ),
+            Line::AddonListed {
+                name,
+                addon,
+                version,
+                pin,
+                folder,
+                hosts,
+                tools,
+            } => format!(
+                "{name}{}, {}, at {pin}: {}, reaching {}; in {folder}",
+                version.as_ref().map(|v| format!(" {v}")).unwrap_or_default(),
+                addon.words(),
+                plural(*tools, "tool", "tools"),
+                if hosts.is_empty() { "no host".to_string() } else { hosts.join(", ") }
+            ),
+            Line::NoAddons => "No add-ons installed.".into(),
             Line::Recovered { code, protection } => format!(
                 "Your data is restored on this computer. {protection}\n\
                  Your new recovery code, shown only this once: {code}\n\
@@ -4454,6 +4612,107 @@ where
     }
 }
 
+/// `harness addon` (S074): an add-on read, installed or listed, through the app as the window would.
+fn addon(app: &App, action: &AddonAction, say: &mut dyn FnMut(Line)) -> Result<u8, HarnessError> {
+    match action {
+        AddonAction::Inspect { source } => {
+            let staged = block_on(app.stage_addon(source))??;
+            say(addon_shown(&staged, source));
+        }
+        AddonAction::Install {
+            source,
+            approve,
+            hosts,
+        } => {
+            let staged = block_on(app.stage_addon(source))??;
+            let approval = cc_app::addons::Approval {
+                content: approve.trim().to_ascii_lowercase(),
+                hosts: hosts
+                    .iter()
+                    .map(|h| h.trim().to_ascii_lowercase())
+                    .collect(),
+            };
+            let r = app.install_addon(&staged, &approval)?;
+            say(Line::AddonInstalled {
+                name: r.name,
+                version: r.version,
+                pin: r.pin,
+                folder: r.folder.display().to_string(),
+                files: r.files,
+            });
+        }
+        AddonAction::List => {
+            let all = app.addons()?;
+            if all.is_empty() {
+                say(Line::NoAddons);
+            }
+            for r in all {
+                say(Line::AddonListed {
+                    name: r.name,
+                    addon: r.kind,
+                    version: r.version,
+                    pin: r.pin,
+                    folder: r.folder.display().to_string(),
+                    hosts: r.hosts,
+                    tools: r.tools.len(),
+                });
+            }
+        }
+    }
+    Ok(EXIT_OK)
+}
+
+fn addon_shown(staged: &cc_app::addons::StagedAddon, given: &str) -> Line {
+    let i = &staged.inspection;
+    let quote = |s: &str| {
+        if s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-:#+@".contains(c))
+        {
+            s.to_string()
+        } else {
+            format!("'{}'", s.replace('\'', "'\\''"))
+        }
+    };
+    let mut install = format!(
+        "harness addon install {} --approve {}",
+        quote(given.trim()),
+        i.content
+    );
+    for h in &i.hosts {
+        install.push_str(&format!(" --host {h}"));
+    }
+    Line::Addon {
+        name: i.name.clone(),
+        addon: i.kind,
+        version: i.version.clone(),
+        source: staged.source.words(),
+        description: i.description.clone(),
+        hosts: i.hosts.clone(),
+        tools: i
+            .tools
+            .iter()
+            .map(|t| AddonToolLine {
+                name: t.name.clone(),
+                description: t.description.clone(),
+                class: match t.class {
+                    cc_app::ApprovalClass::C => "c",
+                    _ => "b",
+                },
+                asks: match t.class {
+                    cc_app::ApprovalClass::C => "asks every time, in the app's own dialog",
+                    _ => "asks every time",
+                },
+            })
+            .collect(),
+        scripts: i.scripts.clone(),
+        files: i.files.clone(),
+        bytes: i.bytes,
+        content: i.content.clone(),
+        not_used: i.not_used.clone(),
+        install,
+    }
+}
+
 fn emit(to: &mut dyn Write, line: &Line, json: bool) {
     let text = if json {
         // A `Line` holds only strings, numbers, plain enums and maps keyed by strings, which always
@@ -5700,6 +5959,7 @@ fn perform(
         Action::Allowlist { action } => return allowlist(action, env, say),
         Action::Recover { yes } => return recover(&root, *yes, env, say),
         Action::CheckModule { dir } => return Ok(check_module(dir, say)),
+        Action::Addon { action } => return addon(&app, action, say),
         Action::Chat { project } => {
             let p = find(&app, project)?;
             for t in &app.chat(&p)?.chat.turns {

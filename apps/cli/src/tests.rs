@@ -6,6 +6,8 @@ use cc_graph::{Graph, NewEdge, NewNode, Reason};
 use cc_keychain::{DataDirState, MockKeychain};
 use cc_store::{DataDir, Key, PersonStore};
 
+mod addon;
+
 /// The holder the app writes into a project's lock.
 const APP: &str = "the Causal Companion app";
 

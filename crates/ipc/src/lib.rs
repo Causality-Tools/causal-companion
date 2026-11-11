@@ -638,6 +638,56 @@ pub struct SearchEnginesView {
     pub key_note: Option<String>,
 }
 
+/// An add-on read without running it, as the install dialog shows it (S074): what it is, every host it
+/// can reach, its tools with their classes, its scripts and its files, and the hash of them all that an
+/// install approves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AddonView {
+    /// The source as the person gave it, which an install is given again.
+    pub given: String,
+    /// The source in words.
+    pub source: String,
+    pub name: String,
+    /// What it is, in words: "an MCP server" or "a skill".
+    pub what: String,
+    pub version: Option<String>,
+    pub description: String,
+    pub hosts: Vec<String>,
+    pub tools: Vec<AddonToolView>,
+    pub scripts: Vec<String>,
+    /// Every file, by its path inside the add-on: the detail behind the count.
+    pub files: Vec<String>,
+    /// Front matter keys it gives that nothing here acts on.
+    pub not_used: Vec<String>,
+    /// The SHA-256 of all its files, which the install approves.
+    pub content: String,
+}
+
+/// A tool an add-on offers, with its class: `b` or `c`, never below (b).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AddonToolView {
+    pub name: String,
+    pub description: String,
+    pub class: String,
+    /// When it asks, in words.
+    pub asks: String,
+}
+
+/// One add-on installed (S074): each version its own, in its own folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledAddonView {
+    pub name: String,
+    pub what: String,
+    pub version: Option<String>,
+    pub pin: String,
+    pub hosts: Vec<String>,
+    pub tools: u32,
+    pub files: u32,
+}
+
 /// A document's parsed text, for the document view: every citation's span counts characters in it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

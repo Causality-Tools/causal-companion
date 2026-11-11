@@ -3358,6 +3358,100 @@ pub async fn set_search_key(
     .await
 }
 
+// ---- S074 add-ons from pinned sources ----
+
+fn addon_view(given: &str, staged: &cc_app::addons::StagedAddon) -> cc_ipc::AddonView {
+    let i = &staged.inspection;
+    cc_ipc::AddonView {
+        given: given.trim().to_string(),
+        source: staged.source.words(),
+        name: i.name.clone(),
+        what: i.kind.words().to_string(),
+        version: i.version.clone(),
+        description: i.description.clone(),
+        hosts: i.hosts.clone(),
+        tools: i
+            .tools
+            .iter()
+            .map(|t| {
+                let c = t.class == cc_app::ApprovalClass::C;
+                cc_ipc::AddonToolView {
+                    name: t.name.clone(),
+                    description: t.description.clone(),
+                    class: if c { "c" } else { "b" }.into(),
+                    asks: if c {
+                        "asks every time, in the app's own dialog"
+                    } else {
+                        "asks every time"
+                    }
+                    .into(),
+                }
+            })
+            .collect(),
+        scripts: i.scripts.clone(),
+        files: i.files.clone(),
+        not_used: i.not_used.clone(),
+        content: i.content.clone(),
+    }
+}
+
+fn installed_addon_view(r: cc_app::addons::InstalledAddon) -> cc_ipc::InstalledAddonView {
+    cc_ipc::InstalledAddonView {
+        what: r.kind.words().to_string(),
+        name: r.name,
+        version: r.version,
+        pin: r.pin,
+        hosts: r.hosts,
+        tools: u32::try_from(r.tools.len()).unwrap_or(u32::MAX),
+        files: u32::try_from(r.files).unwrap_or(u32::MAX),
+    }
+}
+
+/// Reads the add-on a source names, running nothing: what the install dialog shows. An archive at a web
+/// address is downloaded through the gateway, and its SHA-256 checked before it is unpacked.
+pub async fn inspect_addon(core: &Core, source: String) -> Result<cc_ipc::AddonView, Failure> {
+    core.call(move |app, rt| {
+        let staged = rt.block_on(app.stage_addon(&source)).map_err(fail)?;
+        Ok(addon_view(&source, &staged))
+    })
+    .await
+}
+
+/// Installs the add-on a source names, as the dialog showed it: `content` is the hash of the files shown,
+/// and `hosts` those the person approved. One that changed since is not installed. Lists them all after.
+pub async fn install_addon(
+    core: &Core,
+    source: String,
+    content: String,
+    hosts: Vec<String>,
+) -> Result<Vec<cc_ipc::InstalledAddonView>, Failure> {
+    core.call(move |app, rt| {
+        let staged = rt.block_on(app.stage_addon(&source)).map_err(fail)?;
+        let approval = cc_app::addons::Approval { content, hosts };
+        app.install_addon(&staged, &approval).map_err(fail)?;
+        Ok(app
+            .addons()
+            .map_err(fail)?
+            .into_iter()
+            .map(installed_addon_view)
+            .collect())
+    })
+    .await
+}
+
+/// The add-ons installed, each version its own.
+pub async fn addons(core: &Core) -> Result<Vec<cc_ipc::InstalledAddonView>, Failure> {
+    core.call(|app, _| {
+        Ok(app
+            .addons()
+            .map_err(fail)?
+            .into_iter()
+            .map(installed_addon_view)
+            .collect())
+    })
+    .await
+}
+
 /// The app's own failure to open, as the window shows it.
 pub fn open_failure(e: AppError) -> Failure {
     fail(e)

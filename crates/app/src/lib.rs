@@ -1837,6 +1837,7 @@ pub fn folder(store: &ProjectStore) -> Result<Option<PathBuf>> {
     folders::working_folder(store)
 }
 
+pub mod addons;
 mod chapters;
 pub use chapters::ChapterReport;
 mod wiki;

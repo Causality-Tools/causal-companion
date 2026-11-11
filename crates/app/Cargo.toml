@@ -22,6 +22,7 @@ cc-catalogue = { path = "../catalogue" }
 cc-codex = { path = "../codex" }
 cc-core = { path = "../core" }
 cc-egress = { path = "../egress" }
+cc-extensions = { path = "../extensions" }
 cc-extract = { path = "../extract" }
 cc-graph = { path = "../graph" }
 cc-host = { path = "../host" }

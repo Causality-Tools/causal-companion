@@ -1107,6 +1107,37 @@ async fn set_host_key(
     commands::set_host_key(&core, id, api_key).await
 }
 
+/// Reads an add-on from a pinned source without running it, for the install dialog (S074).
+#[tauri::command]
+#[specta::specta]
+async fn inspect_addon(
+    source: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::AddonView, Failure> {
+    commands::inspect_addon(&core, source).await
+}
+
+/// Installs an add-on by copy, exactly as the dialog showed it and with the hosts approved (S074).
+#[tauri::command]
+#[specta::specta]
+async fn install_addon(
+    source: String,
+    content: String,
+    hosts: Vec<String>,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::InstalledAddonView>, Failure> {
+    commands::install_addon(&core, source, content, hosts).await
+}
+
+/// The add-ons installed (S074).
+#[tauri::command]
+#[specta::specta]
+async fn addons(
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::InstalledAddonView>, Failure> {
+    commands::addons(&core).await
+}
+
 /// The search engines the web is researched on: which are on, and whether Brave has its key (S079).
 #[tauri::command]
 #[specta::specta]
@@ -1953,6 +1984,9 @@ pub fn ipc() -> Builder<tauri::Wry> {
             leave_tailnet,
             set_host_trust,
             set_host_key,
+            inspect_addon,
+            install_addon,
+            addons,
             search_engines,
             set_search_engine,
             set_searxng,

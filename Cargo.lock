@@ -613,6 +613,7 @@ dependencies = [
  "cc-codex",
  "cc-core",
  "cc-egress",
+ "cc-extensions",
  "cc-extract",
  "cc-graph",
  "cc-host",
@@ -738,6 +739,18 @@ dependencies = [
 [[package]]
 name = "cc-extensions"
 version = "0.1.0"
+dependencies = [
+ "cc-approvals",
+ "cc-catalogue",
+ "cc-egress",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "zip",
+]
 
 [[package]]
 name = "cc-extract"
