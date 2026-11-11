@@ -1781,10 +1781,13 @@ async fn editor_font(file: String, app: tauri::AppHandle) -> Result<Vec<u8>, Fai
     if !commands::is_font_name(&file) {
         return Err(commands::no_such_font(&file));
     }
-    app.asset_resolver()
+    let font = app
+        .asset_resolver()
         .get(format!("/assets/{file}"))
-        .map(|a| a.bytes)
-        .ok_or_else(|| commands::no_such_font(&file))
+        .map(|a| a.bytes);
+    #[cfg(debug_assertions)]
+    let font = font.or_else(|| commands::dev_font(&file));
+    font.ok_or_else(|| commands::no_such_font(&file))
 }
 
 /// Opens a project's Word document in Word, one click from the editor (S090).

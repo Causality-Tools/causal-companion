@@ -3458,6 +3458,19 @@ pub fn not_opened_in_word(path: &std::path::Path) -> Failure {
     fail(CommandError::NotOpenedInWord(path.display().to_string()))
 }
 
+/// A font file as our fork's fonts package holds it, for a development run: the window is then served
+/// by the dev server, the app holds no built window, and the editor asks by the file's plain name.
+#[cfg(debug_assertions)]
+pub fn dev_font(file: &str) -> Option<Vec<u8>> {
+    let dir = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../third_party/eigenpal-base/packages/fonts/assets/"
+    );
+    is_font_name(file)
+        .then(|| std::fs::read(std::path::Path::new(dir).join(file)).ok())
+        .flatten()
+}
+
 /// A font the window asked for that the app does not bundle.
 pub fn no_such_font(file: &str) -> Failure {
     fail(CommandError::FileUnreadable(format!(

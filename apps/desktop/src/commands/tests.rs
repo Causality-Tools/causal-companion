@@ -2385,6 +2385,18 @@ async fn a_questions_call_never_waits_on_a_connection_the_cores_thread_opened() 
 }
 
 /// S090: each font the editor ships is named with its licence, and the licence's full text travels with the app.
+/// In a development run the editor asks for a font by its plain name, and the app, holding no built
+/// window, reads it from our fork's fonts package; a name that is no font file is given nothing.
+#[cfg(debug_assertions)]
+#[test]
+fn a_development_run_reads_the_editors_fonts_from_the_fork() {
+    let font = dev_font("Carlito-Regular.ttf").expect("the fork's fonts package holds Carlito");
+    assert_eq!(&font[..4], &[0x00, 0x01, 0x00, 0x00], "a TrueType file");
+    assert!(dev_font("Carlito-Nowhere.ttf").is_none());
+    assert!(dev_font("../licenses/OFL-Carlito.txt").is_none());
+    assert!(dev_font("sources.json").is_none());
+}
+
 #[test]
 fn each_font_the_editor_ships_is_named_with_its_licence_and_its_text() {
     let fonts = font_licences();
