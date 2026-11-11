@@ -615,6 +615,11 @@ pub async fn chat(
                     .filter(|(turn, _)| *turn == t.id)
                     .map(|(_, r)| remembered(r.clone()))
                     .collect(),
+                // A scheduled task's turn is marked so (S114).
+                scheduled: chat.scheduled(t.id).map(|late| match late {
+                    true => "Scheduled, ran late".to_string(),
+                    false => "Scheduled".to_string(),
+                }),
             });
         }
         Ok(out)

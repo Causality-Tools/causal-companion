@@ -309,7 +309,7 @@ fn message(entries: &[AllowEntry]) -> Vec<u8> {
 }
 
 /// JSON with every object's keys sorted, at every depth, so the same template is always the same bytes.
-fn canonical(v: &Value, out: &mut String) {
+pub(crate) fn canonical(v: &Value, out: &mut String) {
     match v {
         Value::Object(map) => {
             let mut keys: Vec<&String> = map.keys().collect();

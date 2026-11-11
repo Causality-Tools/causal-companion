@@ -1789,7 +1789,13 @@ impl App {
                 input.budget = p.budget;
                 p.harness.clone()
             }
-            None => self.harness_of(&store)?,
+            None => {
+                // A scheduled task's run is asked under the task's budget (S114).
+                if let Some(budget) = self.run_budget {
+                    input.budget = budget;
+                }
+                self.harness_of(&store)?
+            }
         };
         // What the run works by, kept to tell afterwards whether it worked by a promoted win (S102).
         let worked_by = input.harness.clone();

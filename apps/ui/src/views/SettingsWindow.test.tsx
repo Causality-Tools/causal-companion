@@ -39,12 +39,20 @@ vi.mock("../bindings", () => ({
     updates: vi.fn(() => Promise.resolve({ status: "ok", data: { setUp: false, automatic: false, running: "0.1.0", lastChecked: null, state: { kind: "notChecked" } } })),
     setUpdateChecks: vi.fn(),
     checkForUpdate: vi.fn(),
+    scheduledTasks: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    saveTask: vi.fn(),
+    askToSchedule: vi.fn(),
+    deleteTask: vi.fn(),
+    listProjects: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     downloadUpdate: vi.fn(),
     fontLicences: vi.fn(() =>
       Promise.resolve([{ font: "Carlito", licence: "SIL Open Font Licence 1.1", text: "SIL OPEN FONT LICENSE Version 1.1" }]),
     ),
   },
-  events: { themeChanged: { listen: vi.fn(() => Promise.resolve(() => undefined)) } },
+  events: {
+    themeChanged: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
+    taskPaused: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
+  },
 }));
 
 import { commands } from "../bindings";

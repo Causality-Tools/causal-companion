@@ -16,14 +16,28 @@ pub(crate) const STEP: &str = "CREATE TABLE chat_turn (
     turn TEXT NOT NULL CHECK (json_valid(turn))
 );";
 
+/// The turns a scheduled task's runs asked (S114): the task, and whether its run was late.
+pub(crate) const SCHEDULED_STEP: &str = "CREATE TABLE scheduled_turn (
+    turn INTEGER PRIMARY KEY CHECK (turn > 0),
+    task INTEGER NOT NULL,
+    late INTEGER NOT NULL CHECK (late IN (0, 1))
+);";
+
 /// A project's chat as kept: its turns, and the run each turn's answer is saved under.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProjectChat {
     pub chat: Chat,
     runs: BTreeMap<u32, String>,
+    /// The turns a scheduled task asked, each with whether its run was late (S114).
+    scheduled: BTreeMap<u32, bool>,
 }
 
 impl ProjectChat {
+    /// Whether a scheduled task asked this turn, and if so whether its run was late (S114).
+    pub fn scheduled(&self, turn: u32) -> Option<bool> {
+        self.scheduled.get(&turn).copied()
+    }
+
     /// The run a turn's answer is saved under.
     pub fn run_of(&self, turn: u32) -> Option<&str> {
         self.runs.get(&turn).map(String::as_str)
@@ -103,7 +117,23 @@ pub(crate) fn load(store: &ProjectStore) -> Result<ProjectChat> {
         );
         out.chat.turns.push(turn);
     }
+    for r in store
+        .db()
+        .rows("SELECT turn, late FROM scheduled_turn", &[])?
+    {
+        out.scheduled
+            .insert(u32::try_from(r.int(0)?).unwrap_or(0), r.int(1)? == 1);
+    }
     Ok(out)
+}
+
+/// Marks `turn` as asked by scheduled task `task`, late or not (S114).
+pub(crate) fn mark_scheduled(store: &ProjectStore, turn: u32, task: i64, late: bool) -> Result<()> {
+    store.db().exec(
+        "INSERT OR REPLACE INTO scheduled_turn (turn, task, late) VALUES (?1, ?2, ?3)",
+        &[Val::Int(i64::from(turn)), Val::Int(task), late.into()],
+    )?;
+    Ok(())
 }
 
 /// Keeps a turn just recorded, with the run its answer is saved under.

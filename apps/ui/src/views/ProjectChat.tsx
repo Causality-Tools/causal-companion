@@ -90,6 +90,7 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
           siblings: t.siblings,
           improved: t.improved ?? null,
           remembered: t.remembered ?? [],
+          scheduled: t.scheduled ?? null,
         }),
       );
     });

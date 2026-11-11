@@ -44,6 +44,8 @@ export type TurnView = {
   remembered?: RememberedView[];
   /** Why something heard in its question was not remembered, in the core's words. */
   notRemembered?: string | null;
+  /** When a scheduled task asked it (S114), the core's words: "Scheduled", or "Scheduled, ran late". */
+  scheduled?: string | null;
 };
 
 export type TurnEvents = {
@@ -152,7 +154,8 @@ export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
         </form>
       ) : (
         <p className="question">
-          <span className="who">You</span>
+          <span className="who">{turn.scheduled ? "Scheduled task" : "You"}</span>
+          {turn.scheduled ? <span className="tag scheduled">{turn.scheduled}</span> : null}
           {turn.question}
           {turn.id !== undefined && events.onEdit ? (
             <button type="button" className="link" onClick={() => setEditing(turn.question)}>

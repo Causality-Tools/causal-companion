@@ -1374,6 +1374,10 @@ pub struct ChatTurnView {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[specta(optional)]
     pub remembered: Vec<RememberedView>,
+    /// When a scheduled task asked this turn (S114): "Scheduled", or "Scheduled, ran late".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub scheduled: Option<String>,
 }
 
 /// What ticking "Improve the harness with this task" would cost (S101), for the tip beside the box.
@@ -1649,6 +1653,88 @@ pub enum CodexBlock {
         language: String,
         source: String,
     },
+}
+
+/// One call a scheduled task's runs may make with nobody present (S114, S069): the tool, the host it
+/// reaches, and its arguments as a JSON object of fixed values and open slots such as `"{topic}"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskEntryView {
+    pub tool: String,
+    pub host: String,
+    /// The arguments' template, as JSON text.
+    pub args: String,
+}
+
+/// When a scheduled task runs (S114): every day, or on one day of the week, at a time of the person's
+/// day, with their time's offset from UTC as the window read it when the task was saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleView {
+    /// Monday 0 to Sunday 6 for a weekly task; none for a daily one.
+    pub weekday: Option<u8>,
+    /// Minutes after midnight.
+    pub minute: u16,
+    /// Minutes east of UTC.
+    pub offset: i16,
+}
+
+/// A scheduled task as the person writes it (S114).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskDraftView {
+    pub words: String,
+    /// The project it asks in, by id.
+    pub project: String,
+    pub allowlist: Vec<TaskEntryView>,
+    /// Its budget: model calls, tokens and minutes.
+    pub calls: u32,
+    pub tokens: u32,
+    pub minutes: u32,
+    pub schedule: ScheduleView,
+}
+
+/// A scheduled task's last run (S114): when it ran, in the person's time, whether late, how it ended
+/// (`done`, `paused` or `failed`) and why in words, and its turn in the project's chat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskRunView {
+    pub at: String,
+    pub late: bool,
+    pub outcome: String,
+    pub words: String,
+    pub turn: Option<u32>,
+}
+
+/// A scheduled task on the Scheduled tasks screen (S114): what it is, its project's name, its schedule in
+/// words, whether its approval holds and under which egress mode, its next and last run, and what it may
+/// do on its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledTaskView {
+    pub id: u32,
+    pub draft: TaskDraftView,
+    pub project_name: String,
+    pub schedule_words: String,
+    pub approved: bool,
+    /// "Approved under Standard", "Needs approval", or "Needs approval again" once an approved task changed.
+    pub status: String,
+    pub next_run: Option<String>,
+    pub last: Option<TaskRunView>,
+    pub may_do: Vec<String>,
+}
+
+/// A scheduled run paused (S114): the task, its project, and why, for the notice with "Review".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskPausedView {
+    pub task: u32,
+    pub words: String,
+    /// The project's name, and its id for "Review", which opens it.
+    pub project: String,
+    pub project_id: String,
+    pub why: String,
+    pub turn: Option<u32>,
 }
 
 #[cfg(test)]

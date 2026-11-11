@@ -88,6 +88,8 @@ pub const MIGRATIONS: Migrations = (
         changes::STEP,
         // The profile each chat turn's run was given, by its run (S104).
         profile::STEP,
+        // The chat turns a scheduled task's runs asked, by turn (S114).
+        chat::SCHEDULED_STEP,
     ],
 );
 
@@ -926,6 +928,12 @@ pub struct App {
     confirm: Option<std::sync::Arc<dyn Confirm>>,
     /// The signed allowlist a run with nobody present answers its asks from, when it has one (S069).
     allowlist: Option<std::sync::Arc<cc_approvals::Allowlist>>,
+    /// The key scheduled tasks are approved under (S114): the keychain's approval key, handed over by the
+    /// composition root, so an approval holds from one launch to the next; none, and no task runs.
+    task_key: Option<cc_approvals::SigningKey>,
+    /// The budget this app's runs are asked under in place of the default, as a scheduled task's are
+    /// (S114).
+    run_budget: Option<cc_core::Budget>,
     /// The class a test offers one of the app's own tools at in its runs (S069): none unless a test offers
     /// one that asks, as no tool the app has yet does.
     offered_as: std::collections::BTreeMap<String, cc_core::ToolClass>,
@@ -1067,6 +1075,8 @@ impl App {
             pull_registry: None,
             confirm: None,
             allowlist: None,
+            task_key: None,
+            run_budget: None,
             offered_as: Default::default(),
             file_tools: false,
             command_tool: false,
@@ -1144,6 +1154,12 @@ impl App {
     /// Whether this app's runs are offered the command tool ([`App::with_command_tool`]).
     pub(crate) fn command_tool(&self) -> bool {
         self.command_tool
+    }
+
+    /// The app asking its runs under `budget` in place of the default, as a scheduled task's run is (S114).
+    pub fn with_run_budget(mut self, budget: cc_core::Budget) -> Self {
+        self.run_budget = Some(budget);
+        self
     }
 
     /// The allowlist the app's runs answer from, if it runs unattended.
@@ -1236,6 +1252,8 @@ impl App {
             pull_registry: self.pull_registry.clone(),
             confirm: self.confirm.clone(),
             allowlist: self.allowlist.clone(),
+            task_key: self.task_key.clone(),
+            run_budget: self.run_budget,
             offered_as: self.offered_as.clone(),
             file_tools: self.file_tools,
             command_tool: self.command_tool,
@@ -1874,6 +1892,11 @@ mod chat;
 pub use chat::ProjectChat;
 mod keys;
 pub use keys::{DataFolder, Keys, data_folder, opens_with};
+mod tasks;
+pub use tasks::{
+    Due, LATE_AFTER_MILLIS, NEEDS_APPROVAL, RAN_LATE, Schedule, ScheduledTask, TASK_MIGRATIONS,
+    TaskDraft, TaskOutcome, TaskRun, at_words, due, tasks_in,
+};
 mod allowlist;
 pub use allowlist::{
     AddedEntry, AllowlistFile, KeptAllowlist, add_to_allowlist, allowlist_file, open_allowlist,

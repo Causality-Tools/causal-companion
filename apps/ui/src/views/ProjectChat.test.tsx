@@ -99,6 +99,19 @@ describe("a project's chat with branches (S028)", () => {
     await waitFor(() => expect(commands.ask).toHaveBeenCalledWith("p1", "Who signed it off?", 2, expect.anything()));
   });
 
+  it("marks a turn a scheduled task asked, and one that ran late (S114)", async () => {
+    vi.mocked(commands.chat).mockResolvedValue({
+      status: "ok",
+      data: [...line, { id: 3, parent: 2, question: "Any new notices?", siblings: [3], scheduled: "Scheduled, ran late" }],
+    });
+    chat();
+    const turn = await screen.findByRole("article", { name: "Turn: Any new notices?" });
+    expect(within(turn).getByText("Scheduled, ran late")).toBeTruthy();
+    expect(within(turn).getByText("Scheduled task")).toBeTruthy();
+    const mine = screen.getByRole("article", { name: "Turn: And why was it moved?" });
+    expect(within(mine).queryByText(/Scheduled/)).toBeNull();
+  });
+
   it("sends an edited question after its turn's parent, as a branch, the line cut there", async () => {
     vi.mocked(commands.chat).mockImplementation((_, through) =>
       Promise.resolve({

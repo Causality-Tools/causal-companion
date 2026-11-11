@@ -30,6 +30,7 @@ import { Resizer } from "./views/Resizer";
 import { Sheet } from "./views/Sheet";
 import { Sources } from "./views/Sources";
 import { StartScreen } from "./views/StartScreen";
+import { TaskPausedNotice } from "./views/ScheduledTasks";
 import { StatusBar } from "./views/StatusBar";
 import { Toolbar, type DocState } from "./views/Toolbar";
 import { WorkingFiles } from "./views/WorkingFiles";
@@ -276,6 +277,7 @@ export function App() {
         {checkFailed}
         {recoveryFailed}
         {described}
+        <TaskPausedNotice onReview={(id) => void leaveTo(id)} />
         <StartScreen
           version={info?.version}
           projects={projects}
@@ -338,6 +340,7 @@ export function App() {
         onOpenInWord={() => void commands.openWorkingInWord(current.id)}
         onSettings={() => void commands.openSettings().catch(() => undefined)}
       />
+      <TaskPausedNotice onReview={(id) => void leaveTo(id)} />
       {checkFailed}
       {recoveryFailed}
       {described}

@@ -9,6 +9,7 @@ pub mod jobs;
 pub mod keys;
 pub mod pickers;
 pub mod recovery;
+pub mod tasks;
 #[cfg(test)]
 mod testing;
 pub mod updates;
@@ -599,8 +600,48 @@ fn close_after_save(
     if quit {
         app.exit(0);
     } else if let Some(w) = app.get_webview_window("main") {
-        let _ = w.destroy();
+        to_the_tray(&w, false);
     }
+}
+
+/// The main window closed: hidden, so the app goes on in the tray and runs its scheduled tasks (S114),
+/// until the person quits. With `let_go`, edits the person chose not to save are let go by loading the
+/// window afresh.
+fn to_the_tray(w: &tauri::WebviewWindow, let_go: bool) {
+    let _ = w.hide();
+    if let_go {
+        let _ = w.eval("window.location.reload()");
+    }
+}
+
+/// The main window shown again and brought to the front, from the tray or the Dock (S114).
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+/// The tray's icon and menu (S114): "Open Causal Companion" shows the window, and "Quit" quits, so
+/// scheduled tasks go on running while the window is closed.
+fn tray(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    let open = MenuItem::with_id(app, "open", "Open Causal Companion", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Causal Companion", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let mut tray = tauri::tray::TrayIconBuilder::with_id("main")
+        .tooltip("Causal Companion")
+        .menu(&menu)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "open" => show_main(app),
+            "quit" => app.exit(0),
+            _ => {}
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app).map(|_| ())
 }
 
 /// Asks "Save changes to <name>?" off the event loop when the window would close, or the app quit,
@@ -620,7 +661,7 @@ fn ask_before_leaving(app: &tauri::AppHandle, name: String, quit: bool) {
                 if quit {
                     app.exit(0);
                 } else if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.destroy();
+                    to_the_tray(&w, true);
                 }
             }
             cc_ipc::UnsavedAnswer::Cancel => {}
@@ -1661,6 +1702,48 @@ async fn download_update(
     updates.fetch_offered(&core).await
 }
 
+/// The scheduled tasks, for the Scheduled tasks screen (S114).
+#[tauri::command]
+#[specta::specta]
+async fn scheduled_tasks(
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::ScheduledTaskView>, Failure> {
+    tasks::scheduled_tasks(&core).await
+}
+
+/// Saves a scheduled task as new, or over task `id`, which voids its approval until it is approved again.
+#[tauri::command]
+#[specta::specta]
+async fn save_task(
+    id: Option<u32>,
+    draft: cc_ipc::TaskDraftView,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::ScheduledTaskView>, Failure> {
+    tasks::save_task(&core, id, draft).await
+}
+
+/// Asks, in the shell's own dialog, whether a scheduled task may run on its own: only the person's yes
+/// there approves it, as it was shown, under the egress mode the app is in (S114, S067).
+#[tauri::command]
+#[specta::specta]
+async fn ask_to_schedule(
+    id: u32,
+    core: tauri::State<'_, core::Core>,
+    pickers: tauri::State<'_, SharedPickers>,
+) -> Result<Vec<cc_ipc::ScheduledTaskView>, Failure> {
+    tasks::ask_to_schedule(&core, pickers.inner().clone(), id).await
+}
+
+/// Deletes a scheduled task.
+#[tauri::command]
+#[specta::specta]
+async fn delete_task(
+    id: u32,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::ScheduledTaskView>, Failure> {
+    tasks::delete_task(&core, id).await
+}
+
 /// Records the Word editor's settings, and reloads the window so its content security policy takes them.
 #[tauri::command]
 #[specta::specta]
@@ -1894,6 +1977,13 @@ pub struct ThemeChanged {
     pub dark: bool,
 }
 
+/// A scheduled task's run paused, or could not run (S114): every window shows a notice naming the task and
+/// why, with "Review".
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
+pub struct TaskPaused {
+    pub paused: cc_ipc::TaskPausedView,
+}
+
 /// Sent once the app's window is ready.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
 pub struct Ready {
@@ -2033,6 +2123,10 @@ pub fn ipc() -> Builder<tauri::Wry> {
             set_update_checks,
             check_for_update,
             download_update,
+            scheduled_tasks,
+            save_task,
+            ask_to_schedule,
+            delete_task,
             ask,
             cancel_ask,
             improve_estimate,
@@ -2044,7 +2138,8 @@ pub fn ipc() -> Builder<tauri::Wry> {
             Ready,
             FoldersDropped,
             SaveThenClose,
-            ThemeChanged
+            ThemeChanged,
+            TaskPaused
         ])
         // The views' types, exported ahead of the commands that will carry them (Phase 2), so the
         // window can be built against them now.
@@ -2178,6 +2273,17 @@ pub fn run() {
                     harfbuzz: s.harfbuzz,
                 };
             }
+            // Scheduled tasks run while the app is open, its window shown or closed to the tray (S114); a
+            // run that pauses is told to every window.
+            if let Some(core) = app.try_state::<core::Core>() {
+                let handle = app.handle().clone();
+                tasks::start(core.inner().clone(), move |paused| {
+                    let _ = TaskPaused { paused }.emit(&handle);
+                });
+            }
+            if let Err(e) = tray(app) {
+                eprintln!("Causal Companion: the tray icon could not be made ({e}).");
+            }
             // Updates are checked at launch only when the person's setting allows it (S112).
             if let Some(core) = app.try_state::<core::Core>() {
                 let core = core.inner().clone();
@@ -2228,9 +2334,15 @@ pub fn run() {
                     }
                     // Closing with unsaved edits asks first (S163).
                     tauri::WindowEvent::CloseRequested { api, .. } => {
-                        if let Some(name) = unsaved.get() {
-                            api.prevent_close();
-                            ask_before_leaving(&handle, name, false);
+                        api.prevent_close();
+                        match unsaved.get() {
+                            Some(name) => ask_before_leaving(&handle, name, false),
+                            // Closed, the app goes on in the tray (S114).
+                            None => {
+                                if let Some(w) = handle.get_webview_window("main") {
+                                    to_the_tray(&w, false);
+                                }
+                            }
                         }
                     }
                     _ => {}
@@ -2240,15 +2352,18 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .unwrap_or_else(|e| panic!("Causal Companion could not start: {e}"))
-        .run(move |app, event| {
+        .run(move |app, event| match event {
             // Quitting with unsaved edits asks first (S163).
-            if let tauri::RunEvent::ExitRequested { api, code, .. } = event
-                && code.is_none()
-                && let Some(name) = leaving.get()
-            {
-                api.prevent_exit();
-                ask_before_leaving(app, name, true);
+            tauri::RunEvent::ExitRequested { api, code, .. } if code.is_none() => {
+                if let Some(name) = leaving.get() {
+                    api.prevent_exit();
+                    ask_before_leaving(app, name, true);
+                }
             }
+            // The Dock's icon clicked shows the window closed to the tray (S114).
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => show_main(app),
+            _ => {}
         });
 }
 

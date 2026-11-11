@@ -5,7 +5,8 @@
 //! The check fails closed: a bad signature, another run, another call, an expired or a used record each
 //! refuse. Time is passed in; nothing here reads a clock.
 //!
-//! A run with nobody present answers its asks from a signed [`Allowlist`] instead (S069).
+//! A run with nobody present answers its asks from a signed [`Allowlist`] instead (S069), and a scheduled
+//! task is approved as a whole under a [`seal`] (S114).
 //!
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md,
 //! Product/Security/Approvals-and-Sandboxing.md ("What an approval is", "Unattended runs"), ADR 0011,
@@ -18,6 +19,8 @@ pub use allowlist::{
     AllowEntry, Allowlist, AllowlistError, Judged, LOCAL_HOST, SignedAllowlist, UNREAD_HOST,
     Unattended, Verdict, place,
 };
+mod seal;
+pub use seal::{seal, sealed};
 
 use cc_catalogue::{Catalogued, Entry};
 use hmac::{Hmac, Mac};

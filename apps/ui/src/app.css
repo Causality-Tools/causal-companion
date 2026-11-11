@@ -466,3 +466,19 @@ button:disabled { opacity: 0.5; cursor: default; }
 .recovery-entry label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
 .recovery-entry input { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 14px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); }
 .recovery-entry p { margin: 0; }
+
+/* Scheduled tasks (S114) */
+.task-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.task { border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; background: var(--panel); }
+.task p { margin: 2px 0; }
+.task-words { font-weight: 600; }
+.task-status { color: var(--accent); font-size: 13px; }
+.task-status.needs-approval { color: var(--fail); }
+.task-paused-notice { border-left: 3px solid var(--fail); padding-left: 8px; }
+.task-may-do { margin: 4px 0; padding-left: 18px; }
+.task-form { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.task-form label { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.task-entry { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-end; }
+.task-paused { border-left: 3px solid var(--fail); background: var(--fail-bg); padding: 6px 12px; font-size: 13px; }
+.task-paused p { margin: 0 0 4px; }
+.tag.scheduled { color: var(--accent); margin-right: 6px; }

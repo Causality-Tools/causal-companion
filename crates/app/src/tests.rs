@@ -5236,6 +5236,7 @@ mod references;
 mod research;
 mod settings;
 mod tailnet;
+mod tasks;
 mod tiers;
 mod triage;
 mod web_search;

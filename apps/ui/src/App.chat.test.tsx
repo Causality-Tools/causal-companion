@@ -52,6 +52,10 @@ vi.mock("./bindings", () => ({
     updates: vi.fn(() => Promise.resolve({ status: "ok", data: { setUp: false, automatic: false, running: "0.1.0", lastChecked: null, state: { kind: "notChecked" } } })),
     setUpdateChecks: vi.fn(),
     checkForUpdate: vi.fn(),
+    scheduledTasks: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    saveTask: vi.fn(),
+    askToSchedule: vi.fn(),
+    deleteTask: vi.fn(),
     downloadUpdate: vi.fn(),
     checkDataFolder: vi.fn(),
     listProjects: vi.fn(),
@@ -131,6 +135,7 @@ vi.mock("./bindings", () => ({
     foldersDropped: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
     saveThenClose: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
     themeChanged: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
+    taskPaused: { listen: vi.fn(() => Promise.resolve(() => undefined)) },
   },
 
   Channel: class {

@@ -103,7 +103,12 @@ pub fn open(
     match App::open(root, &keys, IfMissing::Create, HOLDER) {
         Ok(app) => {
             let _ = guard.0.unlocked.set(unlocked);
-            Ok(app)
+            // Scheduled tasks are approved under the keychain's approval key, so an approval holds from
+            // one launch to the next (S114); with none, a task cannot be approved, and says so.
+            Ok(match cc_keychain::approval_key(keychain) {
+                Ok(key) => app.with_task_key(cc_app::ApprovalKey::new(*key.as_bytes())),
+                Err(_) => app,
+            })
         }
         Err(e) => {
             // The keychain's key is another data folder's: this one came from another computer.

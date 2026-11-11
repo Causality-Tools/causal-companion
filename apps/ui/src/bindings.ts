@@ -356,6 +356,17 @@ export const commands = {
 	 *  build's key and the version inside it read; one not so signed, or older, is refused and said.
 	 */
 	downloadUpdate: () => typedError<UpdatesView_Serialize, Failure>(__TAURI_INVOKE("download_update")),
+	/**  The scheduled tasks, for the Scheduled tasks screen (S114). */
+	scheduledTasks: () => typedError<ScheduledTaskView_Serialize[], Failure>(__TAURI_INVOKE("scheduled_tasks")),
+	/**  Saves a scheduled task as new, or over task `id`, which voids its approval until it is approved again. */
+	saveTask: (id: number | null, draft: TaskDraftView_Deserialize) => typedError<ScheduledTaskView_Serialize[], Failure>(__TAURI_INVOKE("save_task", { id, draft })),
+	/**
+	 *  Asks, in the shell's own dialog, whether a scheduled task may run on its own: only the person's yes
+	 *  there approves it, as it was shown, under the egress mode the app is in (S114, S067).
+	 */
+	askToSchedule: (id: number) => typedError<ScheduledTaskView_Serialize[], Failure>(__TAURI_INVOKE("ask_to_schedule", { id })),
+	/**  Deletes a scheduled task. */
+	deleteTask: (id: number) => typedError<ScheduledTaskView_Serialize[], Failure>(__TAURI_INVOKE("delete_task", { id })),
 	/**
 	 *  Asks a question of a project, streaming each step over `on_frame` as it happens; returns how it
 	 *  ended and, when delivered, the answer with numbered sources and how it was made.
@@ -382,6 +393,7 @@ export const events = {
 	foldersDropped: makeEvent<FoldersDropped, FoldersDropped>("folders-dropped"),
 	ready: makeEvent<Ready, Ready>("ready"),
 	saveThenClose: makeEvent<SaveThenClose, SaveThenClose>("save-then-close"),
+	taskPaused: makeEvent<TaskPaused_Serialize, TaskPaused_Deserialize>("task-paused"),
 	themeChanged: makeEvent<ThemeChanged, ThemeChanged>("theme-changed"),
 };
 
@@ -674,6 +686,8 @@ export type ChatTurnView_Deserialize = {
 	improved?: ImprovedView_Deserialize | null,
 	/**  What this turn's question taught the person's profile and still stands (S104). */
 	remembered?: RememberedView[],
+	/**  When a scheduled task asked this turn (S114): "Scheduled", or "Scheduled, ran late". */
+	scheduled?: string | null,
 };
 
 /**
@@ -693,6 +707,8 @@ export type ChatTurnView_Serialize = {
 	improved?: ImprovedView_Serialize,
 	/**  What this turn's question taught the person's profile and still stands (S104). */
 	remembered?: RememberedView[],
+	/**  When a scheduled task asked this turn (S114): "Scheduled", or "Scheduled, ran late". */
+	scheduled?: string,
 };
 
 /**  One check behind an answer (files opened, sensitivity, internet access, sources) and its result. */
@@ -2308,6 +2324,81 @@ export type SavedWordView_Serialize = {
 	claims: ClaimStateView_Serialize[],
 };
 
+/**
+ *  When a scheduled task runs (S114): every day, or on one day of the week, at a time of the person's
+ *  day, with their time's offset from UTC as the window read it when the task was saved.
+ */
+export type ScheduleView = ScheduleView_Serialize | ScheduleView_Deserialize;
+
+/**
+ *  When a scheduled task runs (S114): every day, or on one day of the week, at a time of the person's
+ *  day, with their time's offset from UTC as the window read it when the task was saved.
+ */
+export type ScheduleView_Deserialize = {
+	/**  Monday 0 to Sunday 6 for a weekly task; none for a daily one. */
+	weekday?: number | null,
+	/**  Minutes after midnight. */
+	minute: number,
+	/**  Minutes east of UTC. */
+	offset: number,
+};
+
+/**
+ *  When a scheduled task runs (S114): every day, or on one day of the week, at a time of the person's
+ *  day, with their time's offset from UTC as the window read it when the task was saved.
+ */
+export type ScheduleView_Serialize = {
+	/**  Monday 0 to Sunday 6 for a weekly task; none for a daily one. */
+	weekday: number | null,
+	/**  Minutes after midnight. */
+	minute: number,
+	/**  Minutes east of UTC. */
+	offset: number,
+};
+
+/**
+ *  A scheduled task on the Scheduled tasks screen (S114): what it is, its project's name, its schedule in
+ *  words, whether its approval holds and under which egress mode, its next and last run, and what it may
+ *  do on its own.
+ */
+export type ScheduledTaskView = ScheduledTaskView_Serialize | ScheduledTaskView_Deserialize;
+
+/**
+ *  A scheduled task on the Scheduled tasks screen (S114): what it is, its project's name, its schedule in
+ *  words, whether its approval holds and under which egress mode, its next and last run, and what it may
+ *  do on its own.
+ */
+export type ScheduledTaskView_Deserialize = {
+	id: number,
+	draft: TaskDraftView_Deserialize,
+	projectName: string,
+	scheduleWords: string,
+	approved: boolean,
+	/**  "Approved under Standard", "Needs approval", or "Needs approval again" once an approved task changed. */
+	status: string,
+	nextRun?: string | null,
+	last?: TaskRunView_Deserialize | null,
+	mayDo: string[],
+};
+
+/**
+ *  A scheduled task on the Scheduled tasks screen (S114): what it is, its project's name, its schedule in
+ *  words, whether its approval holds and under which egress mode, its next and last run, and what it may
+ *  do on its own.
+ */
+export type ScheduledTaskView_Serialize = {
+	id: number,
+	draft: TaskDraftView_Serialize,
+	projectName: string,
+	scheduleWords: string,
+	approved: boolean,
+	/**  "Approved under Standard", "Needs approval", or "Needs approval again" once an approved task changed. */
+	status: string,
+	nextRun: string | null,
+	last: TaskRunView_Serialize | null,
+	mayDo: string[],
+};
+
 /**  One search engine as Settings lists it (S079). */
 export type SearchEngineView = {
 	/**
@@ -2510,6 +2601,123 @@ export type TailnetView_Serialize = {
 	code?: string[],
 	/**  What the act just asked for did, when it has more to say than the state: leaving. */
 	said?: string,
+};
+
+/**  A scheduled task as the person writes it (S114). */
+export type TaskDraftView = TaskDraftView_Serialize | TaskDraftView_Deserialize;
+
+/**  A scheduled task as the person writes it (S114). */
+export type TaskDraftView_Deserialize = {
+	words: string,
+	/**  The project it asks in, by id. */
+	project: string,
+	allowlist: TaskEntryView[],
+	/**  Its budget: model calls, tokens and minutes. */
+	calls: number,
+	tokens: number,
+	minutes: number,
+	schedule: ScheduleView_Deserialize,
+};
+
+/**  A scheduled task as the person writes it (S114). */
+export type TaskDraftView_Serialize = {
+	words: string,
+	/**  The project it asks in, by id. */
+	project: string,
+	allowlist: TaskEntryView[],
+	/**  Its budget: model calls, tokens and minutes. */
+	calls: number,
+	tokens: number,
+	minutes: number,
+	schedule: ScheduleView_Serialize,
+};
+
+/**
+ *  One call a scheduled task's runs may make with nobody present (S114, S069): the tool, the host it
+ *  reaches, and its arguments as a JSON object of fixed values and open slots such as `"{topic}"`.
+ */
+export type TaskEntryView = {
+	tool: string,
+	host: string,
+	/**  The arguments' template, as JSON text. */
+	args: string,
+};
+
+/**
+ *  A scheduled task's run paused, or could not run (S114): every window shows a notice naming the task and
+ *  why, with "Review".
+ */
+export type TaskPaused = TaskPaused_Serialize | TaskPaused_Deserialize;
+
+/**  A scheduled run paused (S114): the task, its project, and why, for the notice with "Review". */
+export type TaskPausedView = TaskPausedView_Serialize | TaskPausedView_Deserialize;
+
+/**  A scheduled run paused (S114): the task, its project, and why, for the notice with "Review". */
+export type TaskPausedView_Deserialize = {
+	task: number,
+	words: string,
+	/**  The project's name, and its id for "Review", which opens it. */
+	project: string,
+	projectId: string,
+	why: string,
+	turn?: number | null,
+};
+
+/**  A scheduled run paused (S114): the task, its project, and why, for the notice with "Review". */
+export type TaskPausedView_Serialize = {
+	task: number,
+	words: string,
+	/**  The project's name, and its id for "Review", which opens it. */
+	project: string,
+	projectId: string,
+	why: string,
+	turn: number | null,
+};
+
+/**
+ *  A scheduled task's run paused, or could not run (S114): every window shows a notice naming the task and
+ *  why, with "Review".
+ */
+export type TaskPaused_Deserialize = {
+	paused: TaskPausedView_Deserialize,
+};
+
+/**
+ *  A scheduled task's run paused, or could not run (S114): every window shows a notice naming the task and
+ *  why, with "Review".
+ */
+export type TaskPaused_Serialize = {
+	paused: TaskPausedView_Serialize,
+};
+
+/**
+ *  A scheduled task's last run (S114): when it ran, in the person's time, whether late, how it ended
+ *  (`done`, `paused` or `failed`) and why in words, and its turn in the project's chat.
+ */
+export type TaskRunView = TaskRunView_Serialize | TaskRunView_Deserialize;
+
+/**
+ *  A scheduled task's last run (S114): when it ran, in the person's time, whether late, how it ended
+ *  (`done`, `paused` or `failed`) and why in words, and its turn in the project's chat.
+ */
+export type TaskRunView_Deserialize = {
+	at: string,
+	late: boolean,
+	outcome: string,
+	words: string,
+	turn?: number | null,
+};
+
+/**
+ *  A scheduled task's last run (S114): when it ran, in the person's time, whether late, how it ended
+ *  (`done`, `paused` or `failed`) and why in words, and its turn in the project's chat.
+ */
+export type TaskRunView_Serialize = {
+	at: string,
+	late: boolean,
+	outcome: string,
+	words: string,
+	turn: number | null,
 };
 
 /**  The person chose the light or the dark theme, in Settings: every window follows (S167). */

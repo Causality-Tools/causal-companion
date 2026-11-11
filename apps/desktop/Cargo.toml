@@ -44,7 +44,8 @@ editor-spike = ["tauri/custom-protocol", "dep:zip", "dep:quick-xml"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+# The tray's icon (S114): the tray-icon crate is one the lockfile already holds, vetted.
+tauri = { version = "2", features = ["tray-icon"] }
 # The system's own folder, file and message dialogs (S161, ADR 0084), used from the core only: the window
 # is granted none of its commands.
 tauri-plugin-dialog = "2.8"
