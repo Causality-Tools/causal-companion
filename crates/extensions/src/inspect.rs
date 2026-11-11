@@ -31,12 +31,21 @@ impl Kind {
 }
 
 /// A tool an add-on offers, with when it asks: never below (b), and (c) where the add-on says it
-/// destroys or cannot be undone.
+/// destroys or cannot be undone. Where its side file gives the tool's input schema, its definition is
+/// pinned by [`hash`](Self::hash) at install, and a server that later lists it otherwise has it off
+/// until the person approves the change (S076).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolView {
     pub name: String,
     pub description: String,
     pub class: ApprovalClass,
+    /// The JSON Schema of its arguments, as approved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_schema: Option<serde_json::Value>,
+    /// The SHA-256 of its definition as approved ([`crate::definition_hash`]): none where no input
+    /// schema was given, so the tool is not yet pinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
 }
 
 /// Everything an add-on holds, read without running any of it.
@@ -88,6 +97,10 @@ struct ToolDecl {
     /// It destroys or cannot be undone: class (c). A hint may raise a class, never lower it.
     #[serde(default)]
     destructive: bool,
+    /// The JSON Schema of its arguments, as the server lists it: an object's. Where it is given, the
+    /// tool's definition is pinned by its hash at install (S076).
+    #[serde(default, rename = "inputSchema")]
+    input_schema: Option<serde_json::Value>,
 }
 
 /// The front matter keys a skill gives that are read and shown.
@@ -164,6 +177,18 @@ fn mcp_server(root: &Path, tree: Tree) -> Result<Inspection, ExtensionError> {
         if tools.iter().any(|x| x.name == t.name) {
             return Err(bad(format!("names the tool {} twice", t.name)));
         }
+        if let Some(schema) = &t.input_schema
+            && schema.get("type").and_then(serde_json::Value::as_str) != Some("object")
+        {
+            return Err(bad(format!(
+                "describes the tool {}'s arguments as something other than an object",
+                t.name
+            )));
+        }
+        let hash = t
+            .input_schema
+            .as_ref()
+            .map(|schema| crate::pins::hash_of(&t.name, &t.description, schema));
         tools.push(ToolView {
             class: if t.destructive {
                 ApprovalClass::C
@@ -172,6 +197,8 @@ fn mcp_server(root: &Path, tree: Tree) -> Result<Inspection, ExtensionError> {
             },
             name: t.name,
             description: t.description,
+            input_schema: t.input_schema,
+            hash,
         });
     }
     Ok(Inspection {

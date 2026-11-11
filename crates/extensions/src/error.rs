@@ -79,6 +79,18 @@ pub enum ExtensionError {
     /// An MCP server that cannot be started on this computer yet: installed but off (S075).
     #[error("{name} cannot run here yet: {why}")]
     CannotRunYet { name: String, why: String },
+    /// No add-on of that name, or at that pin, is installed (S076).
+    #[error("{name} is not installed")]
+    NotInstalled { name: String, pin: Option<String> },
+    /// Several versions of an add-on are installed and none was named (S076).
+    #[error("{name} is installed at {pins:?}")]
+    WhichVersion { name: String, pins: Vec<String> },
+    /// A change to a tool approved by a hash that is not the one of what the server lists now (S076).
+    #[error("{tool} is not listed now with the hash {hash}")]
+    ChangeNotShown { tool: String, hash: String },
+    /// A change approved by a hash no tool the server lists now has (S076).
+    #[error("no tool listed has the hash {0}")]
+    NoToolWithHash(String),
 }
 
 impl ExtensionError {
@@ -227,6 +239,35 @@ impl Catalogued for ExtensionError {
                 "extensions/cannot-run-yet",
                 format!("Can't run on this computer yet: {name} is installed but off, as {why}."),
                 "It turns on once it can; nothing it holds has run.",
+            ),
+            ExtensionError::NotInstalled { name, pin } => Entry::new(
+                "extensions/not-installed",
+                match pin {
+                    Some(pin) => format!("{name} is not installed at {pin}."),
+                    None => format!("No add-on called {name} is installed."),
+                },
+                "List the add-ons installed, and give the name one of them has.",
+            ),
+            ExtensionError::WhichVersion { name, pins } => Entry::new(
+                "extensions/which-version",
+                format!(
+                    "{name} is installed in {} versions, at {}, and which one was not said.",
+                    pins.len(),
+                    pins.join(", ")
+                ),
+                "Name the version by its pin.",
+            ),
+            ExtensionError::ChangeNotShown { tool, hash } => Entry::new(
+                "extensions/change-not-shown",
+                format!(
+                    "The change to {tool} was not approved: what the server lists now does not have the hash {hash} you approved."
+                ),
+                "Review the change again and approve the hash it shows now.",
+            ),
+            ExtensionError::NoToolWithHash(hash) => Entry::new(
+                "extensions/no-tool-with-hash",
+                format!("Nothing was approved: no tool the server lists now has the hash {hash}."),
+                "Review the changes again and approve a hash they show.",
             ),
             ExtensionError::Io { what, why } => Entry::new(
                 "extensions/io",

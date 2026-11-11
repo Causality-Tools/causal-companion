@@ -214,11 +214,53 @@ pub fn install(
         files: again.files.len(),
         folder: folder.clone(),
     };
-    let json = serde_json::to_vec_pretty(&record)
-        .map_err(|e| ExtensionError::io("Writing the install record", e))?;
-    std::fs::write(&record_path, json)
-        .map_err(|e| ExtensionError::io(format!("Writing {}", record_path.display()), e))?;
+    write_record(&record)?;
     Ok(record)
+}
+
+/// Where `record` is kept: `<pin>.json` beside its folder.
+fn record_file(record: &Record) -> PathBuf {
+    let parent = record.folder.parent().unwrap_or(Path::new("."));
+    parent.join(format!("{}.json", record.pin))
+}
+
+/// Writes `record` beside its folder, replacing the one there whole: written aside, then moved into
+/// place, so a record is never half written.
+pub(crate) fn write_record(record: &Record) -> Result<(), ExtensionError> {
+    let path = record_file(record);
+    let json = serde_json::to_vec_pretty(record)
+        .map_err(|e| ExtensionError::io("Writing the install record", e))?;
+    let aside = path.with_extension("json.new");
+    std::fs::write(&aside, json)
+        .map_err(|e| ExtensionError::io(format!("Writing {}", aside.display()), e))?;
+    std::fs::rename(&aside, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&aside);
+        ExtensionError::io(format!("Writing {}", path.display()), e)
+    })
+}
+
+/// The add-on installed under `extensions` as `name`, at `pin` where given; with none given, the only
+/// version installed. Refused when none is, or when several are and no pin says which.
+pub fn installed_one(
+    extensions: &Path,
+    name: &str,
+    pin: Option<&str>,
+) -> Result<Record, ExtensionError> {
+    let mut all: Vec<Record> = installed(extensions)?
+        .into_iter()
+        .filter(|r| r.name == name && pin.is_none_or(|p| r.pin == p))
+        .collect();
+    match all.len() {
+        1 => Ok(all.remove(0)),
+        0 => Err(ExtensionError::NotInstalled {
+            name: name.into(),
+            pin: pin.map(str::to_string),
+        }),
+        _ => Err(ExtensionError::WhichVersion {
+            name: name.into(),
+            pins: all.into_iter().map(|r| r.pin).collect(),
+        }),
+    }
 }
 
 /// Every add-on installed under `extensions`, by name then pin.

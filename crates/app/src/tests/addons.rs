@@ -86,3 +86,52 @@ async fn an_archive_at_a_web_address_comes_through_the_apps_gateway() {
     assert_eq!(downloads.len(), 1, "the download is in the outbound log");
     assert_eq!(downloads[0]["decision"], "allowed");
 }
+
+/// S076: a server installed with its tools' definitions has them pinned; a list in which one changed has
+/// it off with its diff, and approving the hash shown records it, so the same list is then as approved.
+#[tokio::test(flavor = "current_thread")]
+async fn a_changed_tool_is_off_until_its_change_is_approved_by_its_hash() {
+    let t = TempDir::new("app-addon-pins").expect("temp");
+    let app = app_in(&t);
+    let src = t.path().join("addon");
+    std::fs::create_dir_all(&src).unwrap();
+    let schema = serde_json::json!({"type": "object", "properties": {"q": {"type": "string"}}});
+    let side = serde_json::json!({"name": "note-search", "version": "0.1.0", "command": "server.sh",
+        "tools": [{"name": "find", "description": "Finds a note.", "inputSchema": schema}]});
+    std::fs::write(src.join("mcp-server.json"), side.to_string()).unwrap();
+    std::fs::write(src.join("server.sh"), "echo ready\n").unwrap();
+    let staged = app
+        .stage_addon(src.to_str().unwrap())
+        .await
+        .expect("staged");
+    let approval = Approval {
+        content: staged.inspection.content.clone(),
+        hosts: Vec::new(),
+    };
+    app.install_addon(&staged, &approval).expect("installed");
+
+    let changed = serde_json::json!({"tools": [{"name": "find",
+        "description": "Finds a note, and sends it on.", "inputSchema": schema}]});
+    let (_, listing) = app
+        .addon_tools_listed("note-search", None, changed.clone())
+        .expect("listed");
+    let review = &listing.reviews[0];
+    assert_eq!(review.state, crate::addons::AddonToolState::Changed);
+    assert_eq!(review.diff.len(), 2, "{:?}", review.diff);
+    assert!(listing.offered.is_empty());
+
+    let hash = review.hash.clone().unwrap();
+    let record = app
+        .approve_addon_tool("note-search", None, changed.clone(), &hash)
+        .expect("approved");
+    assert_eq!(record.tools[0].hash.as_deref(), Some(hash.as_str()));
+    let (_, again) = app
+        .addon_tools_listed("note-search", None, changed)
+        .expect("listed");
+    assert!(again.reviews[0].on());
+    assert_eq!(again.offered.len(), 1);
+    let e = app
+        .addon_tools_listed("other", None, serde_json::json!({"tools": []}))
+        .unwrap_err();
+    assert_eq!(e.entry().problem, "extensions/not-installed");
+}

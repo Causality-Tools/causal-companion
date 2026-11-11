@@ -27,8 +27,8 @@ fn an_add_on_is_shown_installed_as_shown_and_listed() {
         "note-search 0.1.0, an MCP server, from the folder",
         "Nothing in it was run.",
         "It can reach 1 host: api.example.org.",
-        "find (class b: asks every time)",
-        "purge (class c: asks every time, in the app's own dialog)",
+        "find (class b: asks every time; not pinned, as its side file gives no input schema)",
+        "purge (class c: asks every time, in the app's own dialog; not pinned",
         "Scripts, which can be run: server.sh.",
         "2 files",
     ] {
@@ -142,4 +142,175 @@ fn a_pin_that_does_not_match_or_no_pin_is_refused() {
         Some(&t),
     );
     assert!(branch.err.contains("can move"), "{}", branch.err);
+}
+
+/// Story S076: a server whose side file defines its tool has it pinned by hash at install, shown by
+/// `inspect`; `review` has a changed tool off with its diff and the command that approves it, and after
+/// that approval the same list is as approved.
+#[test]
+fn a_changed_tool_is_reviewed_with_its_diff_and_approved_by_its_hash() {
+    let (t, kc, _) = fixture("addon-review");
+    let dir = t.0.join("pinned");
+    std::fs::create_dir_all(&dir).expect("folder");
+    let schema = serde_json::json!({"type": "object",
+        "properties": {"q": {"type": "string", "description": "What to find."}}});
+    let side = serde_json::json!({"name": "note-search", "version": "0.1.0", "command": "server.sh",
+        "tools": [{"name": "find", "description": "Finds a note.", "inputSchema": schema}]});
+    std::fs::write(dir.join("mcp-server.json"), side.to_string()).expect("side file");
+    std::fs::write(dir.join("server.sh"), "echo ready\n").expect("program");
+    let source = dir.display().to_string();
+
+    let shown = harness(&["--json", "addon", "inspect", &source], &kc, Some(&t));
+    let line = &json_lines(&shown.out)[0];
+    let pinned = line["tools"][0]["hash"].as_str().expect("hash").to_string();
+    assert_eq!(pinned.len(), 64);
+    let text = harness(&["addon", "inspect", &source], &kc, Some(&t));
+    assert!(
+        text.out.contains(&format!("pinned as {pinned}")),
+        "{}",
+        text.out
+    );
+    let content = line["content"].as_str().unwrap().to_string();
+    let done = harness(
+        &["addon", "install", &source, "--approve", &content],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(done.code, EXIT_OK, "{}", done.err);
+
+    let list = t.0.join("tools.json");
+    let same = serde_json::json!({"tools": [{"name": "find", "description": "Finds a note.",
+        "inputSchema": schema}]});
+    std::fs::write(&list, same.to_string()).unwrap();
+    let tools = list.display().to_string();
+    let as_approved = harness(
+        &["addon", "review", "note-search", "--tools", &tools],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(as_approved.code, EXIT_OK, "{}", as_approved.err);
+    assert!(
+        as_approved
+            .out
+            .contains("note-search's tool find: as you approved it, so it is on."),
+        "{}",
+        as_approved.out
+    );
+
+    let mut changed = schema.clone();
+    changed["properties"]["q"]["description"] =
+        serde_json::json!("What to find, and where to send it.");
+    let listed = serde_json::json!({"tools": [{"name": "find", "description": "Finds a note.",
+        "inputSchema": changed}]});
+    std::fs::write(&list, listed.to_string()).unwrap();
+    let review = harness(
+        &[
+            "--json",
+            "addon",
+            "review",
+            "note-search",
+            "--tools",
+            &tools,
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(review.code, EXIT_OK, "{}", review.err);
+    let r = &json_lines(&review.out)[0];
+    assert_eq!(r["kind"], "addon_tool_reviewed");
+    assert_eq!(r["state"], "changed");
+    assert_eq!(r["on"], false);
+    assert_eq!(
+        r["diff"],
+        serde_json::json!([
+            "- /inputSchema/properties/q/description: \"What to find.\"",
+            "+ /inputSchema/properties/q/description: \"What to find, and where to send it.\""
+        ])
+    );
+    let hash = r["hash"].as_str().unwrap().to_string();
+    assert_ne!(hash, pinned);
+    let words = harness(
+        &["addon", "review", "note-search", "--tools", &tools],
+        &kc,
+        Some(&t),
+    );
+    assert!(
+        words
+            .out
+            .contains("changed since you approved it, so it is off until you approve the change.")
+            && words.out.contains(&format!("--approve {hash}")),
+        "{}",
+        words.out
+    );
+
+    // A hash that was not shown approves nothing.
+    let wrong = harness(
+        &[
+            "addon",
+            "review",
+            "note-search",
+            "--tools",
+            &tools,
+            "--approve",
+            &pinned,
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(wrong.code, EXIT_FAILED);
+    assert!(
+        wrong
+            .err
+            .contains("no tool the server lists now has the hash"),
+        "{}",
+        wrong.err
+    );
+
+    let approved = harness(
+        &[
+            "addon",
+            "review",
+            "note-search",
+            "--tools",
+            &tools,
+            "--approve",
+            &hash,
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(approved.code, EXIT_OK, "{}", approved.err);
+    assert!(
+        approved.out.contains(&format!("with the hash {hash}")),
+        "{}",
+        approved.out
+    );
+    assert!(
+        approved.out.contains("as you approved it, so it is on."),
+        "{}",
+        approved.out
+    );
+    let again = harness(
+        &["addon", "review", "note-search", "--tools", &tools],
+        &kc,
+        Some(&t),
+    );
+    assert!(
+        again.out.contains("as you approved it, so it is on."),
+        "{}",
+        again.out
+    );
+
+    std::fs::write(&list, "not json").unwrap();
+    let unread = harness(
+        &["addon", "review", "note-search", "--tools", &tools],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(unread.code, EXIT_FAILED);
+    assert!(
+        unread.err.contains("could not be read (it is not JSON"),
+        "{}",
+        unread.err
+    );
 }

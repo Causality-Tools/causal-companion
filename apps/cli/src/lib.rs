@@ -440,6 +440,22 @@ enum AddonAction {
     },
     /// List the add-ons installed, each version its own.
     List,
+    /// Compare the tools an installed MCP server lists with the definitions approved (S076): each tool
+    /// as approved is on; one changed since, or never approved, is off, shown with the change as a diff
+    /// and the hash that approves it. --approve records that change as approved.
+    Review {
+        /// The server's name, as `list` shows it.
+        name: String,
+        /// The version, by its pin, where several are installed.
+        #[arg(long)]
+        pin: Option<String>,
+        /// A file holding the server's answer to `tools/list`, as JSON.
+        #[arg(long, value_name = "FILE")]
+        tools: PathBuf,
+        /// The hash of a change, as `review` printed it, to approve; once for each.
+        #[arg(long, value_name = "SHA-256")]
+        approve: Vec<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1115,6 +1131,8 @@ pub enum HarnessError {
     TemplateUnread { path: PathBuf, why: String },
     #[error("the response {path} could not be read as a Word file: {why}")]
     ResponseUnread { path: PathBuf, why: String },
+    #[error("the list of tools {path} could not be read: {why}")]
+    ToolListUnread { path: PathBuf, why: String },
     #[error("{path} could not be written: {why}")]
     NotWritten { path: PathBuf, why: String },
     /// A key's task names a file that cannot be used for it (S095).
@@ -1290,6 +1308,14 @@ impl Catalogued for HarnessError {
                     path.display()
                 ),
                 "Check the path names a .docx file, saved by Word or by the app.",
+            ),
+            HarnessError::ToolListUnread { path, why } => Entry::new(
+                "harness/tool-list-unread",
+                format!(
+                    "The list of tools {} could not be read ({why}).",
+                    path.display()
+                ),
+                "Give a file holding the server's answer to tools/list, as JSON.",
             ),
             HarnessError::NotWritten { path, why } => Entry::new(
                 "harness/not-written",
@@ -1474,6 +1500,9 @@ struct AddonToolLine {
     /// `b` or `c`: never below (b).
     class: &'static str,
     asks: &'static str,
+    /// The hash its definition is pinned by at install, where its side file gives its input schema
+    /// (S076).
+    hash: Option<String>,
 }
 
 /// One line of output. Plain text for people, or one JSON object with its `kind` for scripts.
@@ -1554,6 +1583,25 @@ enum Line {
         tools: usize,
     },
     NoAddons,
+    /// One tool an installed MCP server lists, compared with the definition approved (S076).
+    AddonToolReviewed {
+        addon: String,
+        tool: String,
+        state: cc_app::addons::AddonToolState,
+        /// Whether it may be offered: only a tool listed as approved.
+        on: bool,
+        /// The hash of its definition as listed now (for a tool no longer listed, as approved).
+        hash: Option<String>,
+        /// The change: `- <pointer>: <JSON>` as approved, `+ <pointer>: <JSON>` as listed now.
+        diff: Vec<String>,
+        /// The command that approves this change, for a tool that is off.
+        approve: Option<String>,
+    },
+    /// A change to a tool approved, its new hash recorded (S076).
+    AddonToolApproved {
+        addon: String,
+        hash: String,
+    },
     /// The data restored with a recovery code, and the new code that replaces it, said this once (S107).
     Recovered {
         code: String,
@@ -2682,7 +2730,13 @@ impl Line {
                 s.push_str(&format!("It can reach {}: {}.\n", plural(hosts.len(), "host", "hosts"), list(hosts)));
                 let tools: Vec<String> = tools
                     .iter()
-                    .map(|t| format!("{} (class {}: {})", t.name, t.class, t.asks))
+                    .map(|t| {
+                        let pin = match &t.hash {
+                            Some(h) => format!("pinned as {h}"),
+                            None => "not pinned, as its side file gives no input schema".into(),
+                        };
+                        format!("{} (class {}: {}; {pin})", t.name, t.class, t.asks)
+                    })
                     .collect();
                 s.push_str(&format!("Tools: {}.\n", list(&tools)));
                 s.push_str(&format!("Scripts, which can be run: {}.\n", list(scripts)));
@@ -2727,6 +2781,26 @@ impl Line {
                 if hosts.is_empty() { "no host".to_string() } else { hosts.join(", ") }
             ),
             Line::NoAddons => "No add-ons installed.".into(),
+            Line::AddonToolReviewed {
+                addon,
+                tool,
+                state,
+                diff,
+                approve,
+                ..
+            } => {
+                let mut s = format!("{addon}'s tool {tool}: {}.", state.words());
+                for line in diff {
+                    s.push_str(&format!("\n  {line}"));
+                }
+                if let Some(cmd) = approve {
+                    s.push_str(&format!("\nTo approve this change: {cmd}"));
+                }
+                s
+            }
+            Line::AddonToolApproved { addon, hash } => format!(
+                "Approved the change to {addon}'s tool with the hash {hash}: it is on as it is listed now."
+            ),
             Line::Recovered { code, protection } => format!(
                 "Your data is restored on this computer. {protection}\n\
                  Your new recovery code, shown only this once: {code}\n\
@@ -4658,24 +4732,71 @@ fn addon(app: &App, action: &AddonAction, say: &mut dyn FnMut(Line)) -> Result<u
                 });
             }
         }
+        AddonAction::Review {
+            name,
+            pin,
+            tools,
+            approve,
+        } => {
+            let unread = |why: String| HarnessError::ToolListUnread {
+                path: tools.clone(),
+                why,
+            };
+            let text = std::fs::read_to_string(tools).map_err(|e| unread(e.to_string()))?;
+            let answer: serde_json::Value =
+                serde_json::from_str(&text).map_err(|e| unread(format!("it is not JSON: {e}")))?;
+            for hash in approve {
+                let r = app.approve_addon_tool(name, pin.as_deref(), answer.clone(), hash)?;
+                say(Line::AddonToolApproved {
+                    addon: r.name,
+                    hash: hash.trim().to_ascii_lowercase(),
+                });
+            }
+            let (record, listing) = app.addon_tools_listed(name, pin.as_deref(), answer)?;
+            let shown = tools.display().to_string();
+            for r in listing.reviews {
+                let approve = (!r.on() && r.state != cc_app::addons::AddonToolState::Gone)
+                    .then_some(r.hash.as_ref())
+                    .flatten()
+                    .map(|h| {
+                        format!(
+                            "harness addon review {} --pin {} --tools {} --approve {h}",
+                            record.name,
+                            record.pin,
+                            shell_word(&shown)
+                        )
+                    });
+                say(Line::AddonToolReviewed {
+                    addon: record.name.clone(),
+                    on: r.on(),
+                    tool: r.name,
+                    state: r.state,
+                    hash: r.hash,
+                    diff: r.diff,
+                    approve,
+                });
+            }
+        }
     }
     Ok(EXIT_OK)
 }
 
+/// `s` as one word of a shell command: as it is where nothing in it needs quoting, else in single quotes.
+fn shell_word(s: &str) -> String {
+    if s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/._-:#+@".contains(c))
+    {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
 fn addon_shown(staged: &cc_app::addons::StagedAddon, given: &str) -> Line {
     let i = &staged.inspection;
-    let quote = |s: &str| {
-        if s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "/._-:#+@".contains(c))
-        {
-            s.to_string()
-        } else {
-            format!("'{}'", s.replace('\'', "'\\''"))
-        }
-    };
     let mut install = format!(
         "harness addon install {} --approve {}",
-        quote(given.trim()),
+        shell_word(given.trim()),
         i.content
     );
     for h in &i.hosts {
@@ -4702,6 +4823,7 @@ fn addon_shown(staged: &cc_app::addons::StagedAddon, given: &str) -> Line {
                     cc_app::ApprovalClass::C => "asks every time, in the app's own dialog",
                     _ => "asks every time",
                 },
+                hash: t.hash.clone(),
             })
             .collect(),
         scripts: i.scripts.clone(),

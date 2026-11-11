@@ -153,8 +153,7 @@ impl ToolCall {
     /// The hash an approval binds to: SHA-256 over the name and the arguments in canonical JSON (keys
     /// sorted at every depth), so the same call always hashes the same and any change does not.
     pub fn hash(&self) -> CallHash {
-        let mut text = String::new();
-        canonical(&self.args, &mut text);
+        let text = canonical_json(&self.args);
         let mut h = Sha256::new();
         h.update(self.name.as_bytes());
         h.update([0]);
@@ -246,6 +245,16 @@ fn named(v: &Value) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// `v` as canonical JSON: no spaces, and an object's keys sorted at every depth, so two values that
+/// differ only in the order of their keys give the same text. A number is written as serde_json writes
+/// it; RFC 8785's form for numbers is not applied (`assumption`: a tool's schema holds few numbers).
+/// What a call's hash is taken over, and a pinned tool's definition (S076).
+pub fn canonical_json(v: &Value) -> String {
+    let mut out = String::new();
+    canonical(v, &mut out);
+    out
 }
 
 fn canonical(v: &Value, out: &mut String) {
@@ -726,6 +735,21 @@ mod tests {
         assert_eq!(a.hash(), b.hash());
         assert_ne!(a.hash(), c.hash());
         assert_ne!(a.hash(), d.hash());
+    }
+
+    /// S076: canonical JSON, as a pinned tool's definition is hashed: keys sorted at every depth, inside
+    /// lists too, with no spaces; a list keeps its order.
+    #[test]
+    fn canonical_json_sorts_keys_at_every_depth_and_keeps_list_order() {
+        let v = json!({"b": [{"z": 1, "y": "a \"q\""}, 2], "a": {"d": null, "c": true}});
+        assert_eq!(
+            canonical_json(&v),
+            r#"{"a":{"c":true,"d":null},"b":[{"y":"a \"q\"","z":1},2]}"#
+        );
+        assert_ne!(
+            canonical_json(&json!([1, 2])),
+            canonical_json(&json!([2, 1]))
+        );
     }
 
     /// S067: the dialog names who or what receives a call as the call gives it: who it is sent to before
