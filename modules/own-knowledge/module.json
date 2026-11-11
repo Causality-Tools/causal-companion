@@ -1,0 +1,23 @@
+{
+  "$schema": "../module.schema.json",
+  "id": "org",
+  "version": "1.0.0",
+  "tier": "D",
+  "publisher": "Causal Companion",
+  "title": "An organisation's own knowledge",
+  "about": "For a folder an organisation keeps about itself: what it offers, to whom, with whom and against whom, and where it aims to sell.",
+  "overlays": [
+    {"name": "org.OFFER", "refines": "TASK", "about": "something the organisation sells: a product, a service or a fixed offer"},
+    {"name": "org.SECTOR", "refines": "ORGANISATION", "about": "a market, or a group of buyers, it serves or aims at"},
+    {"name": "org.SELLS", "link": {"from": ["IDENTITY"], "to": ["org.OFFER"]}},
+    {"name": "org.CUSTOMER_OF", "link": {"from": ["IDENTITY"], "to": ["IDENTITY"]}},
+    {"name": "org.PARTNER_OF", "link": {"from": ["IDENTITY"], "to": ["IDENTITY"]}},
+    {"name": "org.COMPETES_WITH", "link": {"from": ["IDENTITY"], "to": ["IDENTITY"]}},
+    {"name": "org.TARGETS", "link": {"from": ["IDENTITY", "org.OFFER"], "to": ["org.SECTOR"]}},
+    {"name": "org.PROVEN_BY", "link": {"from": ["org.OFFER"], "to": []}},
+    {"name": "org.REACHES_BUYERS_THROUGH", "link": {"from": ["IDENTITY"], "to": []}}
+  ],
+  "extraction": {
+    "guidance": "guidance.md"
+  }
+}

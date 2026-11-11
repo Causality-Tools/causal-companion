@@ -3828,7 +3828,7 @@ fn a_modules_harness_base_renders_from_its_manifest() {
         "---\nname: research\ndescription: Gather sources, then report.\n---\nRead whole.\n";
     let one = load(
         "one",
-        r#"{"name":"one","title":"One","about":"An invented module.","harness":{"approach.md":"approach.md","skills/research/SKILL.md":"research-skill.md"}}"#,
+        r#"{"id":"one","version":"1.0.0","tier":"D","publisher":"An invented publisher","title":"One","about":"An invented module.","harness":{"approach.md":"approach.md","skills/research/SKILL.md":"research-skill.md"}}"#,
         &[
             ("approach.md", "Plan the parts, then read each."),
             ("research-skill.md", skill),
@@ -3863,16 +3863,22 @@ fn a_modules_harness_base_renders_from_its_manifest() {
     // A harness file the folder lacks.
     let missing = load(
         "two",
-        r#"{"name":"two","title":"Two","about":"x","harness":{"tools.md":"tools.md"}}"#,
+        r#"{"id":"two","version":"1.0.0","tier":"D","publisher":"An invented publisher","title":"Two","about":"x","harness":{"tools.md":"tools.md"}}"#,
         &[],
     )
     .err()
     .expect("refused");
-    assert!(missing.entry().message.contains("tools.md is missing"));
+    assert!(
+        missing.entry().message.contains(
+            "harness[\"tools.md\"]: names tools.md, which the module's folder does not hold"
+        ),
+        "{}",
+        missing.entry().message
+    );
     // Two modules giving the same path.
     let other = load(
         "three",
-        r#"{"name":"three","title":"Three","about":"x","harness":{"approach.md":"a.md"}}"#,
+        r#"{"id":"three","version":"1.0.0","tier":"D","publisher":"An invented publisher","title":"Three","about":"x","harness":{"approach.md":"a.md"}}"#,
         &[("a.md", "Another approach.")],
     )
     .expect("loads");
@@ -3885,13 +3891,115 @@ fn a_modules_harness_base_renders_from_its_manifest() {
         ("core/answer.md", "pinned core"),
     ] {
         let json = format!(
-            r#"{{"name":"four","title":"Four","about":"x","harness":{{"{path}":"f.md"}}}}"#
+            r#"{{"id":"four","version":"1.0.0","tier":"D","publisher":"An invented publisher","title":"Four","about":"x","harness":{{"{path}":"f.md"}}}}"#
         );
         let four = load("four", &json, &[("f.md", "Some text.")]).expect("loads");
         let e = harness_from(&[four], &["four".to_string()]).expect_err("refused");
         assert_eq!(e.entry().problem, "app/module-harness-refused");
         assert!(e.entry().message.contains(problem), "{}", e.entry().message);
     }
+}
+
+/// S116: every module the app carries passes the validator, and the own-knowledge module, moved to the
+/// manifest's new shape, gives extraction the very ontology it gave before, so its version is unchanged.
+#[test]
+fn the_carried_modules_pass_the_validator_and_extraction_keeps_its_version() {
+    let listed = crate::modules::listing();
+    assert!(!listed.is_empty());
+    for m in &listed {
+        assert!(m.refused.is_empty(), "{} refused: {:?}", m.name, m.refused);
+    }
+    // The ontology as the manifest's old shape built it: its kinds, their ends and its guidance.
+    let guidance = include_str!("../../../modules/own-knowledge/guidance.md");
+    let mut before = cc_graph::Ontology::base()
+        .with_node_overlay("org.OFFER", "TASK")
+        .and_then(|o| o.with_node_overlay("org.SECTOR", "ORGANISATION"))
+        .expect("kinds of thing");
+    for (link, from, to) in [
+        ("org.SELLS", &["IDENTITY"][..], &["org.OFFER"][..]),
+        ("org.CUSTOMER_OF", &["IDENTITY"], &["IDENTITY"]),
+        ("org.PARTNER_OF", &["IDENTITY"], &["IDENTITY"]),
+        ("org.COMPETES_WITH", &["IDENTITY"], &["IDENTITY"]),
+        ("org.TARGETS", &["IDENTITY", "org.OFFER"], &["org.SECTOR"]),
+        ("org.PROVEN_BY", &["org.OFFER"], &[]),
+        ("org.REACHES_BUYERS_THROUGH", &["IDENTITY"], &[]),
+    ] {
+        before = before
+            .with_edge_overlay(link)
+            .expect("kind of link")
+            .with_ends(link, from, to);
+    }
+    let before = before.with_guidance(guidance);
+    let now = crate::modules::ontology_with(&["org".to_string()]).expect("ontology");
+    assert_eq!(now, before);
+    assert_eq!(
+        cc_extract::prompt_version(&now),
+        cc_extract::prompt_version(&before)
+    );
+}
+
+/// S116: a module the validator refuses never loads, and is listed with every problem, each naming its
+/// field; so is a second module giving an id another has taken.
+#[test]
+fn a_refused_module_never_loads_and_says_why() {
+    use crate::modules::{available_in, sort};
+    let good = r#"{"id":"notes","version":"1.0.0","tier":"D","publisher":"An invented publisher","title":"Notes","about":"An invented module.","overlays":[{"name":"notes.ITEM","refines":"TASK"}],"extraction":{"guidance":"guidance.md"}}"#;
+    let wrong = r#"{"id":"wrong","version":"1.0.0","tier":"D","publisher":"An invented publisher","title":"Wrong","about":"An invented module.","overlays":[{"name":"PERSON","refines":"PERSON"},{"name":"wrong.ITEM","refines":"TASK","apex":"IDENTITY"}],"extraction":{"guidance":"gone.md"}}"#;
+    let shapeless = r#"{"name":"old","title":"Old"}"#;
+    let files: &[(&str, &str)] = &[("guidance.md", "Record each item.")];
+    let sizes: &[(&str, u64)] = &[("module.json", 1), ("guidance.md", 17)];
+    let carried = [
+        ("notes", good, files, sizes),
+        ("wrong", wrong, files, sizes),
+        ("old", shapeless, &[][..], &[][..]),
+        ("again", good, files, sizes),
+    ];
+    let (loaded, listed) = sort(&carried);
+    let offered: Vec<String> = available_in(&loaded).into_iter().map(|m| m.name).collect();
+    assert_eq!(
+        offered,
+        ["notes"],
+        "only the module the validator accepts loads"
+    );
+    assert_eq!(listed.len(), 4, "every carried module is listed");
+    assert!(listed[0].refused.is_empty());
+    assert_eq!(listed[0].kinds, ["notes.ITEM"]);
+    let why = &listed[1].refused;
+    assert_eq!(listed[1].name, "wrong");
+    assert!(
+        why.iter()
+            .any(|w| w.starts_with("overlays[0].name: PERSON redeclares a base type")),
+        "{why:?}"
+    );
+    assert!(
+        why.iter().any(|w| w.starts_with("overlays[1].apex:")),
+        "{why:?}"
+    );
+    assert!(
+        why.iter()
+            .any(|w| w.starts_with("extraction.guidance: names gone.md")),
+        "{why:?}"
+    );
+    assert_eq!(
+        listed[2].name, "old",
+        "named by its folder when it gives no id"
+    );
+    assert!(
+        listed[2].refused.iter().any(|w| w == "id: is missing"),
+        "{:?}",
+        listed[2].refused
+    );
+    assert!(
+        listed[2]
+            .refused
+            .iter()
+            .any(|w| w.starts_with("name: is not a manifest field"))
+    );
+    assert!(
+        listed[3].refused[0].contains("already notes"),
+        "{:?}",
+        listed[3].refused
+    );
 }
 
 /// S144, S151: each citation of a finished answer names its place: a workbook's cell, a transcript's moment;

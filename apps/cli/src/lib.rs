@@ -158,6 +158,12 @@ enum Action {
         #[arg(long, conflicts_with_all = ["chat", "after"])]
         research: bool,
     },
+    /// Check a module's folder with the validator the app loads every module through (S116): every
+    /// problem at once, each naming its field. Exits 1 on any problem. Needs no data folder.
+    CheckModule {
+        /// The module's folder, holding its module.json.
+        dir: PathBuf,
+    },
     /// Make or show a signed allowlist: the calls a run with nobody present may make, each binding a tool,
     /// the host it reaches and its arguments (S069). Signed with this computer's keychain key, so an edit
     /// to the file voids it.
@@ -1658,6 +1664,23 @@ enum Line {
         /// Running just before, where that was read (S172).
         running: Option<u32>,
     },
+    /// A module's folder the validator accepts (S116).
+    ModuleChecked {
+        id: String,
+        version: String,
+        tier: &'static str,
+        title: String,
+    },
+    /// One problem the validator found in a module's folder, naming its field (S116).
+    ModuleProblem {
+        field: String,
+        words: String,
+    },
+    /// The count of problems that refuse a module's folder (S116).
+    ModuleRefused {
+        dir: String,
+        problems: usize,
+    },
     /// A module the app carries, and whether a project has it on (S139).
     ModuleListed {
         name: String,
@@ -2732,6 +2755,19 @@ impl Line {
                 ),
                 None => format!("Asked {host} to stop everything it runs."),
             },
+            Line::ModuleChecked {
+                id,
+                version,
+                tier,
+                title,
+            } => format!(
+                "The module {id} {version} ({title}, tier {tier}) passes the validator: the app would load it."
+            ),
+            Line::ModuleProblem { field, words } => format!("{field}: {words}"),
+            Line::ModuleRefused { dir, problems } => format!(
+                "{problems} {} in {dir}: the app would refuse this module.",
+                if *problems == 1 { "problem" } else { "problems" }
+            ),
             Line::ModuleListed {
                 name,
                 title,
@@ -4392,6 +4428,36 @@ fn emit(to: &mut dyn Write, line: &Line, json: bool) {
     let _ = to.flush();
 }
 
+/// Checks a module's folder as the app checks each module it loads (S116): every problem, then their
+/// count, and exit 1; or that it passes.
+fn check_module(dir: &Path, say: &mut dyn FnMut(Line)) -> u8 {
+    match cc_app::modules::check(dir) {
+        Ok(m) => {
+            say(Line::ModuleChecked {
+                id: m.id,
+                version: m.version,
+                tier: m.tier.letter(),
+                title: m.title,
+            });
+            EXIT_OK
+        }
+        Err(problems) => {
+            let n = problems.len();
+            for p in problems {
+                say(Line::ModuleProblem {
+                    field: p.field,
+                    words: p.words,
+                });
+            }
+            say(Line::ModuleRefused {
+                dir: dir.display().to_string(),
+                problems: n,
+            });
+            EXIT_FAILED
+        }
+    }
+}
+
 /// Runs async work on a runtime of this thread: the host registry's futures stay on one thread.
 fn block_on<F: std::future::Future>(f: F) -> Result<F::Output, HarnessError> {
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -4410,6 +4476,10 @@ fn perform(
     // An allowlist needs only the keychain's key, not the data folder (S069).
     if let Action::Allowlist { action } = action {
         return allowlist(action, env, say);
+    }
+    // A module's folder is checked on its own, with no data folder (S116).
+    if let Action::CheckModule { dir } = action {
+        return Ok(check_module(dir, say));
     }
     let root = args
         .data_dir
@@ -5587,6 +5657,7 @@ fn perform(
         // Answered before the data folder is opened, above; the same here.
         Action::Allowlist { action } => return allowlist(action, env, say),
         Action::Recover { yes } => return recover(&root, *yes, env, say),
+        Action::CheckModule { dir } => return Ok(check_module(dir, say)),
         Action::Chat { project } => {
             let p = find(&app, project)?;
             for t in &app.chat(&p)?.chat.turns {

@@ -730,6 +730,22 @@ pub struct ModuleView {
     pub on: bool,
 }
 
+/// A module the app carries, as Settings › Add-ons lists it (S116): what it says of itself and, when
+/// the validator refused it, every problem, each naming its field. A refused module never loads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AddOnModuleView {
+    pub name: String,
+    pub title: String,
+    pub about: String,
+    pub version: String,
+    /// D, B or X; empty when the manifest does not say.
+    pub tier: String,
+    pub kinds: Vec<String>,
+    /// Why it was refused, one line per problem; empty when it loads.
+    pub refused: Vec<String>,
+}
+
 /// A lesson a project holds, as Memory lists it (S100): when it applies, the rule, and where it came
 /// from and stands, in words.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]

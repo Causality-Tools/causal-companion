@@ -31,6 +31,7 @@ cc-local-models = { path = "../local-models" }
 cc-models = { path = "../models" }
 cc-office = { path = "../office" }
 cc-research = { path = "../research" }
+cc-sdk = { path = "../sdk" }
 cc-sandbox = { path = "../sandbox" }
 cc-store = { path = "../store" }
 cc-tools = { path = "../tools" }

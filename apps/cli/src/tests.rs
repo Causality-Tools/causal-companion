@@ -7481,3 +7481,102 @@ fn harness_recover_says_the_new_code_in_words_and_why_it_cannot_recover() {
     assert!(r.out.contains("The code you typed no longer works."));
     assert!(!r.out.contains(&code), "the old code is never printed");
 }
+
+// ---- S116: harness check-module ----
+
+#[test]
+fn check_module_runs_the_apps_validator_and_prints_every_problem() {
+    let kc = MockKeychain::refusing("checking a module needs no keychain");
+    let t = TempDir::new("check-module");
+    let manifest = |extra: &str| {
+        format!(
+            r#"{{"id":"notes","version":"1.0.0","tier":"D","publisher":"An invented publisher","title":"Notes","about":"An invented module.","overlays":[{{"name":"notes.ITEM","refines":"TASK"}}],"extraction":{{"guidance":"guidance.md"}}{extra}}}"#
+        )
+    };
+    std::fs::write(t.0.join("module.json"), manifest("")).expect("manifest");
+    std::fs::write(t.0.join("guidance.md"), "Record each item.").expect("guidance");
+    let dir = t.0.to_string_lossy().into_owned();
+
+    // With no data folder at all, a module that passes says so and exits 0.
+    let r = harness(&["check-module", &dir], &kc, None);
+    assert_eq!(r.code, EXIT_OK, "{}{}", r.out, r.err);
+    assert!(
+        r.out
+            .contains("The module notes 1.0.0 (Notes, tier D) passes"),
+        "{}",
+        r.out
+    );
+    let lines = json_lines(&harness(&["check-module", &dir, "--json"], &kc, None).out);
+    assert_eq!(lines[0]["kind"], "module_checked");
+    assert_eq!(lines[0]["tier"], "D");
+
+    // A redeclared base type, a kind under another apex, a missing file and a field the manifest does
+    // not have: each printed, then their count, and exit 1.
+    std::fs::write(
+        t.0.join("module.json"),
+        manifest(r#","sources":[],"reference":{"method":"method.md"}"#)
+            .replace(
+                r#"{"name":"notes.ITEM","refines":"TASK"}"#,
+                r#"{"name":"PERSON","refines":"PERSON"},{"name":"notes.ITEM","refines":"TASK","apex":"IDENTITY"}"#,
+            ),
+    )
+    .expect("manifest");
+    let r = harness(&["check-module", &dir], &kc, None);
+    assert_eq!(r.code, EXIT_FAILED, "{}", r.out);
+    assert!(
+        r.out
+            .contains("overlays[0].name: PERSON redeclares a base type"),
+        "{}",
+        r.out
+    );
+    assert!(
+        r.out.contains("overlays[1].apex: files notes.ITEM under IDENTITY, but its base type TASK is under OBJECT"),
+        "{}",
+        r.out
+    );
+    assert!(
+        r.out.contains("reference.method: names method.md"),
+        "{}",
+        r.out
+    );
+    assert!(r.out.contains("3 problems in"), "{}", r.out);
+    let r = harness(&["check-module", &dir, "--json"], &kc, None);
+    assert_eq!(r.code, EXIT_FAILED);
+    let lines = json_lines(&r.out);
+    assert_eq!(lines.len(), 4);
+    assert!(lines[..3].iter().all(|l| l["kind"] == "module_problem"));
+    assert_eq!(lines[1]["field"], "overlays[1].apex");
+    assert_eq!(lines[3]["kind"], "module_refused");
+    assert_eq!(lines[3]["problems"], 3);
+
+    // An unknown field is refused by its name; a folder with no manifest says so.
+    std::fs::write(t.0.join("module.json"), manifest(r#","colour":"green""#)).expect("manifest");
+    let r = harness(&["check-module", &dir], &kc, None);
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.out.contains("colour: is not a manifest field"),
+        "{}",
+        r.out
+    );
+    let empty = TempDir::new("check-module-empty");
+    let r = harness(&["check-module", &empty.0.to_string_lossy()], &kc, None);
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.out.contains("module.json: could not be read"),
+        "{}",
+        r.out
+    );
+}
+
+#[test]
+fn every_module_the_app_carries_passes_check_module() {
+    let kc = MockKeychain::refusing("checking a module needs no keychain");
+    let modules = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules");
+    for e in std::fs::read_dir(&modules).expect("modules").flatten() {
+        if !e.path().join("module.json").is_file() {
+            continue;
+        }
+        let r = harness(&["check-module", &e.path().to_string_lossy()], &kc, None);
+        assert_eq!(r.code, EXIT_OK, "{}: {}", e.path().display(), r.out);
+    }
+}

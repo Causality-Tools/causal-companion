@@ -616,6 +616,7 @@ dependencies = [
  "cc-office",
  "cc-research",
  "cc-sandbox",
+ "cc-sdk",
  "cc-store",
  "cc-tools",
  "futures-util",
@@ -905,6 +906,11 @@ dependencies = [
 [[package]]
 name = "cc-sdk"
 version = "0.1.0"
+dependencies = [
+ "schemars 0.8.22",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "cc-store"

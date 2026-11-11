@@ -1146,6 +1146,14 @@ async fn set_search_key(
     commands::set_search_key(&core, api_key).await
 }
 
+/// Every module the app carries, for Settings › Add-ons: those that load and those the validator
+/// refused, with why (S116).
+#[tauri::command]
+#[specta::specta]
+async fn add_on_modules() -> Result<Vec<cc_ipc::AddOnModuleView>, Failure> {
+    commands::add_on_modules().await
+}
+
 /// The modules a project may switch on, each saying whether it is on (S139).
 #[tauri::command]
 #[specta::specta]
@@ -1854,6 +1862,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             map_new_files,
             extraction_budget,
             set_extraction_budget,
+            add_on_modules,
             project_modules,
             set_project_module,
             lessons,

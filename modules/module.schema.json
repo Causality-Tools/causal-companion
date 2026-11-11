@@ -1,0 +1,748 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Manifest",
+  "description": "One module's manifest. Every part but the header is optional, and an empty part brings nothing.",
+  "type": "object",
+  "required": [
+    "about",
+    "id",
+    "publisher",
+    "tier",
+    "title",
+    "version"
+  ],
+  "properties": {
+    "$schema": {
+      "description": "The JSON Schema an editor checks the manifest against as its author types. Never read by the app.",
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "about": {
+      "description": "One line on what it is for.",
+      "type": "string"
+    },
+    "angles": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Angle"
+      }
+    },
+    "arcs": {
+      "description": "Report layouts by name: ordered sections, each saying what it needs.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/Section"
+        }
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Check"
+      }
+    },
+    "documentTypes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/DocumentType"
+      }
+    },
+    "extraction": {
+      "$ref": "#/definitions/Extraction"
+    },
+    "harness": {
+      "description": "Its harness base, H0: each path in the harness tree, and the file in its folder holding its text.",
+      "default": {},
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "id": {
+      "description": "Lowercase kebab. It names the module wherever it is switched on, and namespaces every overlay.",
+      "type": "string"
+    },
+    "optional": {
+      "description": "What it uses where it is there.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Capability"
+      }
+    },
+    "overlays": {
+      "description": "Its kinds of thing and link over the base ontology, each named `id.TYPE`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Overlay"
+      }
+    },
+    "publisher": {
+      "description": "Who made it.",
+      "type": "string"
+    },
+    "reference": {
+      "$ref": "#/definitions/Reference"
+    },
+    "requires": {
+      "description": "What the module cannot work without.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Capability"
+      }
+    },
+    "sensitivityFloor": {
+      "description": "The least a project with this module defaults to. A module may tighten a default, never loosen it.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/Floor"
+        }
+      ]
+    },
+    "server": {
+      "description": "Tier X only: the server the module runs.",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/Server"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sources": {
+      "description": "Search sources, by host, used only through the app's own web tools.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Source"
+      }
+    },
+    "tier": {
+      "$ref": "#/definitions/Tier"
+    },
+    "title": {
+      "description": "Its name on screen.",
+      "type": "string"
+    },
+    "version": {
+      "description": "The module's own version, as `1.2.3`.",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "Angle": {
+      "description": "A point of view the module brings to a project.",
+      "type": "object",
+      "required": [
+        "handle",
+        "id",
+        "name"
+      ],
+      "properties": {
+        "arc": {
+          "description": "One of the module's `arcs`.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "chatFraming": {
+          "description": "A prompt file, or a short line.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "default": {
+          "description": "The angle added first when the module joins a project. At most one.",
+          "default": false,
+          "type": "boolean"
+        },
+        "focusTypes": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "handle": {
+          "description": "What a person addresses it by, as `@review`.",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "skills": {
+          "description": "Seed skills of the module's harness, each a folder under `skills/`.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "strings": {
+          "description": "The angle's own words for the screen, by key.",
+          "default": {},
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Attribute": {
+      "description": "A typed attribute of one kind of thing.",
+      "type": "object",
+      "required": [
+        "kind",
+        "name",
+        "type"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/definitions/FieldKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "description": "The kind of thing that carries it.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Capability": {
+      "description": "A capability of the app a module may need or use: a closed list.",
+      "oneOf": [
+        {
+          "description": "Web research, which a module's sources are used through.",
+          "type": "string",
+          "enum": [
+            "web"
+          ]
+        },
+        {
+          "description": "The add-on sandbox, which a tier X server runs in.",
+          "type": "string",
+          "enum": [
+            "sandbox"
+          ]
+        }
+      ]
+    },
+    "Check": {
+      "description": "A check the module brings. Exactly one of `template`, `builtIn` and `tool` says what runs it: a template in any tier, first-party code in tier B, a tool of the server in tier X.",
+      "type": "object",
+      "required": [
+        "code"
+      ],
+      "properties": {
+        "builtIn": {
+          "description": "Tier B: the name the module's crate registers the check under.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "code": {
+          "description": "The code it raises, as `PAPER-NO-DOI`.",
+          "type": "string"
+        },
+        "documentType": {
+          "description": "The document type a template looks at.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "field": {
+          "description": "The field of that document type a template looks at.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "template": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CheckTemplate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tool": {
+          "description": "Tier X: the tool of the module's server that runs it.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "CheckTemplate": {
+      "description": "The check templates: a closed set, configured and never coded.",
+      "oneOf": [
+        {
+          "description": "A document of `documentType` whose `field` was not found.",
+          "type": "string",
+          "enum": [
+            "missing-attribute"
+          ]
+        }
+      ]
+    },
+    "Code": {
+      "description": "A code and what it means.",
+      "type": "object",
+      "required": [
+        "code",
+        "means"
+      ],
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "means": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DocumentType": {
+      "description": "A default document type under the base document type.",
+      "type": "object",
+      "required": [
+        "name",
+        "recognise"
+      ],
+      "properties": {
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Field"
+          }
+        },
+        "name": {
+          "type": "string"
+        },
+        "recognise": {
+          "description": "How a file of this type is recognised, in a sentence.",
+          "type": "string"
+        },
+        "sourcesShowAs": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SourcesShowAs"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "summary": {
+          "description": "How it is summarised: a prompt file, or a short line.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "template": {
+          "description": "The Word or PowerPoint template it is written in: a `.dotx` or `.potx` in the folder.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "EdgeExample": {
+      "description": "A reason for a link written well, beside the vague one it replaces.",
+      "type": "object",
+      "required": [
+        "bad",
+        "good"
+      ],
+      "properties": {
+        "bad": {
+          "type": "string"
+        },
+        "good": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Ends": {
+      "description": "What a kind of link may join: a base type, an apex or one of the module's kinds at each end. An empty end is open.",
+      "type": "object",
+      "properties": {
+        "from": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "to": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Extraction": {
+      "description": "How extraction is framed with this module on. Each prompt is a file in the folder, or a short line.",
+      "type": "object",
+      "properties": {
+        "allowedRelations": {
+          "description": "As `allowedTypes`, for kinds of link.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "allowedTypes": {
+          "description": "The kinds of thing extraction may write with this module; empty is every kind it knows.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "attributes": {
+          "description": "Typed attributes a kind of thing carries.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Attribute"
+          }
+        },
+        "edgeExamples": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/EdgeExample"
+          }
+        },
+        "framing": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "guidance": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "linkGuidance": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Field": {
+      "description": "A named field a document type is read into.",
+      "type": "object",
+      "required": [
+        "kind",
+        "name"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/definitions/FieldKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "required": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FieldKind": {
+      "description": "What a field or an attribute holds: `\"text\"`, `\"number\"`, `\"date\"`, `\"flag\"`, `{\"oneOf\": [..]}` or `{\"entity\": \"TYPE\"}`.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "text",
+            "number",
+            "date",
+            "flag"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "oneOf"
+          ],
+          "properties": {
+            "oneOf": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "entity"
+          ],
+          "properties": {
+            "entity": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Floor": {
+      "description": "The least a project's documents default to: a project is Shared or Private, and nowhere finer.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "private"
+          ]
+        },
+        {
+          "description": "Tightens nothing.",
+          "type": "string",
+          "enum": [
+            "shared"
+          ]
+        }
+      ]
+    },
+    "Overlay": {
+      "description": "A kind of thing or of link the module adds. A kind of thing names the base type it refines and inherits its apex; a kind of link carries `link`, with what it may join.",
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "about": {
+          "description": "What it is, in a line.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "apex": {
+          "description": "The apex a kind of thing is filed under. It may be left out; given, it must be its base type's.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "link": {
+          "description": "Present on a kind of link: the kinds or apexes it may join at each end.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Ends"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "description": "`id.TYPE`: the module's id, a dot, and the type in SCREAMING_SNAKE.",
+          "type": "string"
+        },
+        "refines": {
+          "description": "The base type a kind of thing refines. A kind of link may name the base link it refines.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Reference": {
+      "description": "The module's Reference: prose files and the codes its checks raise or its extraction files under.",
+      "type": "object",
+      "properties": {
+        "codes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Code"
+          }
+        },
+        "glossary": {
+          "description": "A file of the module's words and what each means.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "description": "A file on the module's method.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Section": {
+      "description": "One section of a report layout.",
+      "type": "object",
+      "required": [
+        "brief",
+        "id",
+        "title"
+      ],
+      "properties": {
+        "brief": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "needs": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Server": {
+      "description": "A tier X module's server: a stdio command, the hosts it may reach once approved, and its tools.",
+      "type": "object",
+      "required": [
+        "command"
+      ],
+      "properties": {
+        "command": {
+          "description": "The command and its arguments.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "hosts": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Tool"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Source": {
+      "description": "A search source: a plain host name, approved when the module is installed.",
+      "type": "object",
+      "required": [
+        "host",
+        "id"
+      ],
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SourcesShowAs": {
+      "description": "Where a written document shows each claim's sources.",
+      "type": "string",
+      "enum": [
+        "comments",
+        "footnotes",
+        "notes"
+      ]
+    },
+    "Tier": {
+      "description": "Where a module runs: D is data, B first-party code compiled in, X third-party code in the sandbox.",
+      "type": "string",
+      "enum": [
+        "D",
+        "B",
+        "X"
+      ]
+    },
+    "Tool": {
+      "description": "One tool of a server, as it is shown and pinned at install.",
+      "type": "object",
+      "required": [
+        "description",
+        "name"
+      ],
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "inputSchema": {
+          "description": "The JSON Schema of its arguments.",
+          "default": null
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

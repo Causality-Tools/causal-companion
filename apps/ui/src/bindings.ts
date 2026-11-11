@@ -137,6 +137,11 @@ export const commands = {
 	extractionBudget: (project: string) => typedError<ExtractionBudgetView_Serialize, Failure>(__TAURI_INVOKE("extraction_budget", { project })),
 	/**  Sets a project's extraction budget in tokens a month (S047). */
 	setExtractionBudget: (project: string, tokens: number) => typedError<ExtractionBudgetView_Serialize, Failure>(__TAURI_INVOKE("set_extraction_budget", { project, tokens })),
+	/**
+	 *  Every module the app carries, for Settings › Add-ons: those that load and those the validator
+	 *  refused, with why (S116).
+	 */
+	addOnModules: () => typedError<AddOnModuleView[], Failure>(__TAURI_INVOKE("add_on_modules")),
 	/**  The modules a project may switch on, each saying whether it is on (S139). */
 	projectModules: (project: string) => typedError<ModuleView[], Failure>(__TAURI_INVOKE("project_modules", { project })),
 	/**  Switches a module on or off for a project; the next map reads every document again with it. */
@@ -356,6 +361,22 @@ export const events = {
 };
 
 /* Types */
+/**
+ *  A module the app carries, as Settings › Add-ons lists it (S116): what it says of itself and, when
+ *  the validator refused it, every problem, each naming its field. A refused module never loads.
+ */
+export type AddOnModuleView = {
+	name: string,
+	title: string,
+	about: string,
+	version: string,
+	/**  D, B or X; empty when the manifest does not say. */
+	tier: string,
+	kinds: string[],
+	/**  Why it was refused, one line per problem; empty when it loads. */
+	refused: string[],
+};
+
 /**
  *  Folders added from the Finder's drop (S161): the project's folders after, and each one refused, in
  *  the core's words (a file where folders go, a folder already read).

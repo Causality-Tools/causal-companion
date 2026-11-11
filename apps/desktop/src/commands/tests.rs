@@ -1039,6 +1039,21 @@ async fn a_failed_measurement_shows_on_the_model_and_measure_again_fixes_it() {
     assert_eq!(e.problem, "models/no-such-host");
 }
 
+// ---- S116 Settings › Add-ons lists every module the app carries ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn add_ons_list_every_module_the_app_carries_with_its_state() {
+    let listed = add_on_modules().await.expect("listed");
+    let org = listed
+        .iter()
+        .find(|m| m.name == "org")
+        .expect("the org module");
+    assert_eq!(org.tier, "D");
+    assert_eq!(org.version, "1.0.0");
+    assert!(org.refused.is_empty(), "{org:?}");
+    assert!(org.kinds.iter().any(|k| k == "org.SELLS"), "{org:?}");
+}
+
 // ---- S139 the window lists a project's modules and switches one ----
 
 #[tokio::test(flavor = "multi_thread")]

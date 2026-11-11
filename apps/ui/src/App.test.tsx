@@ -31,6 +31,7 @@ vi.mock("./bindings", () => ({
     setExtractionBudget: vi.fn(),
     meaningBehind: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     inAppModelsNotice: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
+    addOnModules: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     sandboxOff: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     recovery: vi.fn(() => Promise.resolve({ status: "ok", data: { code: null, entry: false, replacesKey: false } })),
     recover: vi.fn(),

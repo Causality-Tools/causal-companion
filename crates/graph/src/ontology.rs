@@ -188,9 +188,10 @@ fn is_namespaced(name: &str) -> bool {
         Some((module, t)) => {
             !module.is_empty()
                 && !t.is_empty()
+                // A module's id is lowercase kebab (S116); an underscore is kept for overlays named before.
                 && module
                     .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
                 && t.chars()
                     .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
         }

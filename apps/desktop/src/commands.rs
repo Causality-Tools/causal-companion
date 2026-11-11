@@ -8,9 +8,9 @@ use cc_catalogue::{Catalogued, Entry};
 use cc_codex::{Block, Codex};
 use cc_graph::{EvidenceOf, Graph, NodeId};
 use cc_ipc::{
-    CitationView, CodexBlock, CodexEntryView, CodexFolderView, CodexPageView, CodexTree,
-    DocumentText, EffortChoice, Failure, GraphEdgeView, GraphNodeView, GraphSlice, HostView,
-    JobFrame, ModelView, ModuleView, PinChoice, ProjectSummary,
+    AddOnModuleView, CitationView, CodexBlock, CodexEntryView, CodexFolderView, CodexPageView,
+    CodexTree, DocumentText, EffortChoice, Failure, GraphEdgeView, GraphNodeView, GraphSlice,
+    HostView, JobFrame, ModelView, ModuleView, PinChoice, ProjectSummary,
 };
 use cc_models::{Effort, Role};
 use cc_store::{PersonStore, ProjectEntry, ProjectStore, StoreError};
@@ -2165,6 +2165,23 @@ fn module_views(store: &ProjectStore) -> Result<Vec<ModuleView>, Failure> {
             title: m.title,
             about: m.about,
             kinds: m.kinds,
+        })
+        .collect())
+}
+
+/// Every module the app carries, for Settings › Add-ons (S116): those that load, and those the
+/// validator refused, each with every problem it found.
+pub async fn add_on_modules() -> Result<Vec<AddOnModuleView>, Failure> {
+    Ok(cc_app::modules::listing()
+        .into_iter()
+        .map(|m| AddOnModuleView {
+            name: m.name,
+            title: m.title,
+            about: m.about,
+            version: m.version,
+            tier: m.tier,
+            kinds: m.kinds,
+            refused: m.refused,
         })
         .collect())
 }

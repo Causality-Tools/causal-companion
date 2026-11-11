@@ -20,6 +20,7 @@ vi.mock("../bindings", () => ({
     leaveTailnet: vi.fn(),
     cacheSettings: vi.fn(() => Promise.resolve({ status: "ok", data: { lifeDays: 60, replies: 0, words: "0 replies · 0.0 MB" } })),
     modelsOffered: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    addOnModules: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     sandboxOff: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     keyProtection: vi.fn(() =>
       Promise.resolve({
@@ -106,5 +107,57 @@ describe("Settings › Security (S106)", () => {
     const security = await screen.findByRole("region", { name: "Security" });
     expect(await within(security).findByText(/its key is wrapped by secure hardware that is not here\./)).toBeTruthy();
     expect(within(security).getByText(/Use your recovery code\./)).toBeTruthy();
+  });
+});
+
+describe("Settings › Add-ons (S116)", () => {
+  it("lists each module the app carries, and a refused one with every problem the validator found", async () => {
+    vi.mocked(commands.addOnModules).mockResolvedValueOnce({
+      status: "ok",
+      data: [
+        {
+          name: "notes",
+          title: "Notes",
+          about: "An invented module.",
+          version: "1.0.0",
+          tier: "D",
+          kinds: ["notes.ITEM"],
+          refused: [],
+        },
+        {
+          name: "wrong",
+          title: "Wrong",
+          about: "",
+          version: "0.1.0",
+          tier: "D",
+          kinds: [],
+          refused: [
+            "overlays[0].name: PERSON redeclares a base type; a module's own are named wrong.TYPE",
+            "extraction.guidance: names gone.md, which the module's folder does not hold",
+          ],
+        },
+      ],
+    });
+    render(<SettingsWindow />);
+    const addOns = await screen.findByRole("region", { name: "Add-ons" });
+    const notes = await within(addOns).findByRole("listitem", { name: "Notes" });
+    expect(notes.textContent).toContain("Notes 1.0.0, tier D: ready to switch on in a project.");
+    expect(within(notes).queryByRole("status")).toBeNull();
+    const wrong = within(addOns).getByRole("listitem", { name: "Wrong" });
+    const why = within(wrong).getByRole("status");
+    expect(why.textContent).toContain("Refused, so it never loads: the manifest has 2 problems.");
+    expect(within(why).getByText(/^overlays\[0\]\.name: PERSON redeclares a base type/)).toBeTruthy();
+    expect(within(why).getByText(/^extraction\.guidance: names gone\.md/)).toBeTruthy();
+    expect(wrong.textContent).not.toContain("ready to switch on");
+  });
+
+  it("says why when the add-ons cannot be listed", async () => {
+    vi.mocked(commands.addOnModules).mockResolvedValueOnce({
+      status: "error",
+      error: { problem: "app/x", message: "The modules could not be read.", nextStep: "Report it." },
+    });
+    render(<SettingsWindow />);
+    const addOns = await screen.findByRole("region", { name: "Add-ons" });
+    expect(await within(addOns).findByText(/The modules could not be read\./)).toBeTruthy();
   });
 });
