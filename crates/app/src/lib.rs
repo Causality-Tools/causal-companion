@@ -93,6 +93,8 @@ pub const MIGRATIONS: Migrations = (
         // Each module a project uses with its role, the modules offered to it, and each run's framing
         // (S118).
         modules::ROLE_STEP,
+        // The chat's full-text index, for search across chats (S115).
+        chat_search::FTS_STEP,
     ],
 );
 
@@ -1900,6 +1902,10 @@ pub use changes::write_as_agent;
 pub use changes::{KeptChange, Undone, file_changes_in, undo_in};
 mod chat;
 pub use chat::ProjectChat;
+mod chat_search;
+pub use chat_search::{
+    ChatHit, ChatScope, ChatSearch, HITS_PER_PROJECT, SnippetPart, Unsearched, fts_query,
+};
 mod keys;
 pub use keys::{DataFolder, Keys, data_folder, opens_with};
 mod tasks;

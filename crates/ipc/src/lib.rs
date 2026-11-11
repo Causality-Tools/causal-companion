@@ -1429,6 +1429,55 @@ pub struct ChatTurnView {
     pub scheduled: Option<String>,
 }
 
+/// A piece of a search hit's words (S115): the words that matched are `hit`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SnippetPartView {
+    pub text: String,
+    pub hit: bool,
+}
+
+/// One hit of a search across chats (S115): its project, its chat's title (the line's first question),
+/// and the turn to open the chat at with its question and the words around what matched. A Private
+/// project's hit while it is not the open project has its title and project only: `titleOnly`, and no
+/// turn, question or words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatHitView {
+    pub project: String,
+    pub name: String,
+    pub private: bool,
+    pub title: String,
+    pub title_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub turn: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub question: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub snippet: Vec<SnippetPartView>,
+}
+
+/// A project a search across chats could not read, and why in the core's words (S115).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnsearchedView {
+    pub project: String,
+    pub name: String,
+    pub why: String,
+}
+
+/// What a search across chats found (S115): its hits, the open project's first, and each project it
+/// could not read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSearchView {
+    pub hits: Vec<ChatHitView>,
+    pub unsearched: Vec<UnsearchedView>,
+}
+
 /// What ticking "Improve the harness with this task" would cost (S101), for the tip beside the box.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

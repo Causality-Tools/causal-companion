@@ -23,6 +23,11 @@ export type ProjectChatProps = {
   onOpenCitation: (citation: CitationView) => void;
   /** Putting an answer into the Working Document, when one is open in the editor (S166). */
   insert?: InsertInto;
+  /**
+   * A turn to open the chat at, highlighted (S115): a search hit's. `seq` counts the times one was chosen, so
+   * choosing the same hit again opens it again.
+   */
+  at?: { turn: number; seq: number } | null;
 };
 
 /**
@@ -41,7 +46,7 @@ export type ProjectChatProps = {
 /** How often a pass handed back as running is read again. */
 const PASS_EVERY_MS = 2000;
 
-export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitation, insert }: ProjectChatProps) {
+export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitation, insert, at }: ProjectChatProps) {
   const [turns, setTurns] = useState<TurnView[]>([]);
   const [question, setQuestion] = useState("");
   const [running, setRunning] = useState(false);
@@ -115,6 +120,22 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
     };
     // The question the window remembers is read once, when the project's chat opens.
   }, [project]);
+
+  // A search hit's turn (S115): the line through it, from the core, with that turn highlighted.
+  useEffect(() => {
+    if (!at) return;
+    let live = true;
+    line(at.turn)
+      .then((shown) => {
+        if (!live || shown === null) return;
+        setTurns(shown.map((t) => (t.id === at.turn ? { ...t, found: true } : t)));
+      })
+      .catch((e: unknown) => live && setReopenFailure(notAnswering("The chat could not be opened at that turn", e)));
+    return () => {
+      live = false;
+    };
+    // Each choice of a hit, once.
+  }, [at?.seq, at?.turn]);
 
   // What ticking the box would cost, from the core: read when the chat opens and after each answer.
   const readEstimate = () =>

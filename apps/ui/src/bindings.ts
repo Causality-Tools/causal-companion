@@ -224,6 +224,11 @@ export const commands = {
 	 */
 	chat: (project: string, through: number | null) => typedError<ChatTurnView_Serialize[], Failure>(__TAURI_INVOKE("chat", { project, through })),
 	/**
+	 *  Searches the person's chats (S115): in the open project, or in every project with `all`. A hit opens
+	 *  the chat at its turn through `chat`; a Private project not open shows its title and name only.
+	 */
+	searchChats: (words: string, all: boolean, opened: string | null) => typedError<ChatSearchView_Serialize, Failure>(__TAURI_INVOKE("search_chats", { words, all, opened })),
+	/**
 	 *  The files of drop `id`, dropped into the composer, made the project's documents on the person's yes
 	 *  (S028): a line of words for each.
 	 */
@@ -680,6 +685,72 @@ export type ChangeView = {
 	day: string,
 	/**  Whether it can be undone now: what it changed still stands as it left it. */
 	canUndo: boolean,
+};
+
+/**
+ *  One hit of a search across chats (S115): its project, its chat's title (the line's first question),
+ *  and the turn to open the chat at with its question and the words around what matched. A Private
+ *  project's hit while it is not the open project has its title and project only: `titleOnly`, and no
+ *  turn, question or words.
+ */
+export type ChatHitView = ChatHitView_Serialize | ChatHitView_Deserialize;
+
+/**
+ *  One hit of a search across chats (S115): its project, its chat's title (the line's first question),
+ *  and the turn to open the chat at with its question and the words around what matched. A Private
+ *  project's hit while it is not the open project has its title and project only: `titleOnly`, and no
+ *  turn, question or words.
+ */
+export type ChatHitView_Deserialize = {
+	project: string,
+	name: string,
+	private: boolean,
+	title: string,
+	titleOnly: boolean,
+	turn?: number | null,
+	question?: string | null,
+	snippet?: SnippetPartView[],
+};
+
+/**
+ *  One hit of a search across chats (S115): its project, its chat's title (the line's first question),
+ *  and the turn to open the chat at with its question and the words around what matched. A Private
+ *  project's hit while it is not the open project has its title and project only: `titleOnly`, and no
+ *  turn, question or words.
+ */
+export type ChatHitView_Serialize = {
+	project: string,
+	name: string,
+	private: boolean,
+	title: string,
+	titleOnly: boolean,
+	turn?: number,
+	question?: string,
+	snippet?: SnippetPartView[],
+};
+
+/**
+ *  What a search across chats found (S115): its hits, the open project's first, and each project it
+ *  could not read.
+ */
+export type ChatSearchView = ChatSearchView_Serialize | ChatSearchView_Deserialize;
+
+/**
+ *  What a search across chats found (S115): its hits, the open project's first, and each project it
+ *  could not read.
+ */
+export type ChatSearchView_Deserialize = {
+	hits: ChatHitView_Deserialize[],
+	unsearched: UnsearchedView[],
+};
+
+/**
+ *  What a search across chats found (S115): its hits, the open project's first, and each project it
+ *  could not read.
+ */
+export type ChatSearchView_Serialize = {
+	hits: ChatHitView_Serialize[],
+	unsearched: UnsearchedView[],
 };
 
 /**
@@ -2571,6 +2642,12 @@ export type SlideView_Serialize = {
 	claims: ClaimStateView_Serialize[],
 };
 
+/**  A piece of a search hit's words (S115): the words that matched are `hit`. */
+export type SnippetPartView = {
+	text: string,
+	hit: boolean,
+};
+
 /**  A project another draws on, as its Sources list shows it (S157). */
 export type SourceView = {
 	id: string,
@@ -2847,6 +2924,13 @@ export type UnreadView = {
 
 /**  What the person answered to "Save changes to <name>?" (S163). */
 export type UnsavedAnswer = "save" | "dontSave" | "cancel";
+
+/**  A project a search across chats could not read, and why in the core's words (S115). */
+export type UnsearchedView = {
+	project: string,
+	name: string,
+	why: string,
+};
 
 /**  Where the last update check or download left things. */
 export type UpdateStateView = UpdateStateView_Serialize | UpdateStateView_Deserialize;

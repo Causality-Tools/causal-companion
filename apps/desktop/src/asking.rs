@@ -627,6 +627,64 @@ pub async fn chat(
     .await
 }
 
+/// Searches the person's chats for `words` (S115): in the project `opened` (the one the window has open)
+/// when `all` is false, or every project's when it is true. A Private project that is not `opened` gives
+/// its chat's title and its name only, which the core decides.
+pub async fn search_chats(
+    core: &Core,
+    words: String,
+    all: bool,
+    opened: Option<String>,
+) -> Result<cc_ipc::ChatSearchView, Failure> {
+    core.call(move |app, _| {
+        let scope = match (&opened, all) {
+            (Some(id), false) => cc_app::ChatScope::Project(id),
+            _ => cc_app::ChatScope::All,
+        };
+        let found = app
+            .search_chats(&words, scope, opened.as_deref())
+            .map_err(fail)?;
+        Ok(chat_search_view(found))
+    })
+    .await
+}
+
+/// A search's hits and the projects it could not read, for the window.
+pub fn chat_search_view(found: cc_app::ChatSearch) -> cc_ipc::ChatSearchView {
+    cc_ipc::ChatSearchView {
+        hits: found
+            .hits
+            .into_iter()
+            .map(|h| cc_ipc::ChatHitView {
+                title_only: h.title_only(),
+                project: h.project,
+                name: h.name,
+                private: h.private,
+                title: h.title,
+                turn: h.turn,
+                question: h.question,
+                snippet: h
+                    .snippet
+                    .into_iter()
+                    .map(|p| cc_ipc::SnippetPartView {
+                        text: p.text,
+                        hit: p.hit,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        unsearched: found
+            .unsearched
+            .into_iter()
+            .map(|u| cc_ipc::UnsearchedView {
+                project: u.project,
+                name: u.name,
+                why: u.why,
+            })
+            .collect(),
+    }
+}
+
 /// The project's last delivered answer, for reopening it. Who answered is not kept with it yet.
 pub async fn last_answer(core: &Core, project: String) -> Result<Option<AnswerView>, Failure> {
     core.call(move |app, _| {

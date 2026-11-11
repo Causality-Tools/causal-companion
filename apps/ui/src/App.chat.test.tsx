@@ -91,6 +91,7 @@ vi.mock("./bindings", () => ({
       }),
     ),
     chat: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    searchChats: vi.fn(() => Promise.resolve({ status: "ok", data: { hits: [], unsearched: [] } })),
     graphView: vi.fn(() => Promise.resolve({ status: "ok", data: { mode: "2d", layout: "gravity" } })),
     setGraphView: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     embedProject: vi.fn(),
@@ -335,5 +336,92 @@ describe("mapping in two stages", () => {
     });
     expect(within(head).getByRole("status").textContent).toContain("41 things and 37 links added");
     expect(within(head).getByText("Dropped 3: the quote was not found in the text.")).toBeTruthy();
+  });
+});
+
+describe("search across chats", () => {
+  const quay = { id: "p2", name: "Quay", folder: null, documents: 0, mapped: false, private: false };
+  const lineTo4 = [
+    { id: 1, question: "Who decided the opening date?", siblings: [1] },
+    { id: 4, parent: 1, question: "And who signed it off?", siblings: [2, 4] },
+  ];
+
+  async function search(words: string) {
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /Demo/ }));
+    const pane = screen.getByRole("region", { name: "Search chats" });
+    const form = within(pane).getByRole("search", { name: "Search your chats" });
+    fireEvent.change(within(form).getByLabelText("Words to find"), { target: { value: words } });
+    fireEvent.submit(form);
+    return pane;
+  }
+
+  it("searches this project or all, and opens a hit in its project's chat at its turn, highlighted", async () => {
+    vi.mocked(commands.listProjects).mockResolvedValue({ status: "ok", data: [demo, quay] });
+    vi.mocked(commands.chat).mockImplementation((_p: string, through: number | null) =>
+      Promise.resolve({ status: "ok", data: through === 4 ? lineTo4 : [] }),
+    );
+    vi.mocked(commands.searchChats).mockResolvedValue({
+      status: "ok",
+      data: {
+        hits: [
+          {
+            project: "p2",
+            name: "Quay",
+            private: false,
+            title: "Who decided the opening date?",
+            titleOnly: false,
+            turn: 4,
+            question: "And who signed it off?",
+            snippet: [
+              { text: "The ", hit: false },
+              { text: "harbour", hit: true },
+              { text: " master signed it off.", hit: false },
+            ],
+          },
+        ],
+        unsearched: [{ project: "p3", name: "Held", why: "It is open in another app." }],
+      },
+    });
+    const pane = await search("harbour");
+    expect(commands.searchChats).toHaveBeenCalledWith("harbour", false, "p1");
+    fireEvent.click(within(pane).getByRole("button", { name: "All" }));
+    expect(commands.searchChats).toHaveBeenLastCalledWith("harbour", true, "p1");
+    const hit = await within(pane).findByRole("button", { name: /Who decided the opening date\?/ });
+    expect(hit.textContent).toContain("Quay");
+    expect(hit.textContent).toContain("And who signed it off?");
+    expect(within(hit).getByText("harbour").tagName).toBe("MARK");
+    expect(within(pane).getByRole("note").textContent).toBe("Held could not be searched: It is open in another app.");
+
+    fireEvent.click(hit);
+    expect(await screen.findByRole("button", { name: "Quay ▾" })).toBeTruthy();
+    await waitFor(() => expect(commands.chat).toHaveBeenCalledWith("p2", 4));
+    const chat = screen.getByRole("complementary", { name: "Companion" });
+    const turn = await within(chat).findByRole("article", { name: "Turn: And who signed it off?" });
+    expect(turn.getAttribute("aria-current")).toBe("true");
+    expect(within(chat).getByRole("article", { name: "Turn: Who decided the opening date?" }).getAttribute("aria-current")).toBeNull();
+  });
+
+  it("shows a Private project's hit by its title only, and opens that project with no turn", async () => {
+    vi.mocked(commands.listProjects).mockResolvedValue({ status: "ok", data: [demo, { ...quay, private: true }] });
+    vi.mocked(commands.chat).mockResolvedValue({ status: "ok", data: [] });
+    vi.mocked(commands.searchChats).mockResolvedValue({
+      status: "ok",
+      data: {
+        hits: [{ project: "p2", name: "Quay", private: true, title: "Who decided the opening date?", titleOnly: true }],
+        unsearched: [],
+      },
+    });
+    const pane = await search("harbour");
+    const hit = await within(pane).findByRole("button", { name: /Who decided the opening date\?/ });
+    expect(hit.textContent).toBe("Who decided the opening date? · QuayPrivate: open the project to see what matched.");
+    expect(within(hit).queryByRole("mark")).toBeNull();
+
+    fireEvent.click(hit);
+    expect(await screen.findByRole("button", { name: "Quay ▾" })).toBeTruthy();
+    // Open now, its hits are searched again with it as the open project.
+    await waitFor(() => expect(commands.searchChats).toHaveBeenLastCalledWith("harbour", false, "p2"));
+    expect(commands.chat).toHaveBeenCalledWith("p2", null);
+    expect(vi.mocked(commands.chat).mock.calls.every(([, through]) => through === null)).toBe(true);
   });
 });

@@ -3,6 +3,7 @@ import {
   commands,
   events,
   type AppInfo,
+  type ChatHitView,
   type Checked,
   type CitationView,
   type Failure,
@@ -21,6 +22,7 @@ import { Outline } from "./views/Outline";
 import { PaneBoundary } from "./views/PaneBoundary";
 import { ProjectChat } from "./views/ProjectChat";
 import { ModuleSuggestion } from "./views/ModuleSuggestion";
+import { ChatSearch } from "./views/ChatSearch";
 import { ProjectCodex } from "./views/ProjectCodex";
 import { ProjectDocument } from "./views/ProjectDocument";
 import { ProjectGraph } from "./views/ProjectGraph";
@@ -105,6 +107,8 @@ export function App() {
   const [recoveryFailure, setRecoveryFailure] = useState<Failure | null>(null);
   const [restored, setRestored] = useState<string | null>(null);
   const editor = useRef<WorkingEditorHandle>(null);
+  // The turn a search hit opens its project's chat at (S115), counted so the same hit opens it again.
+  const [at, setAt] = useState<{ project: string; turn: number; seq: number } | null>(null);
 
   const loadProjects = useCallback(() => {
     commands
@@ -217,19 +221,31 @@ export function App() {
   };
 
   /** Leaves the open project, asking first about unsaved edits: Save, Don't save or Cancel (S163). */
-  const leaveTo = async (next: string | null) => {
+  const leaveTo = async (next: string | null): Promise<boolean> => {
     if (doc?.unsaved) {
       const r = await commands.askUnsaved(doc.name);
       const answer = r.status === "ok" ? r.data : "cancel";
-      if (answer === "cancel") return;
-      if (answer === "save" && !(await editor.current?.save())) return;
+      if (answer === "cancel") return false;
+      if (answer === "save" && !(await editor.current?.save())) return false;
     }
     setSelected(next);
     setOver(null);
     setCentre("document");
+    return true;
   };
 
   const current = projects.find((p) => p.id === selected) ?? null;
+  /** Opens a search hit (S115): its project, asking first about unsaved edits, then its chat at the turn. */
+  const openHit = (hit: ChatHitView) => {
+    const turn = hit.turn ?? null;
+    const show = () => {
+      setAt(turn === null ? null : { project: hit.project, turn, seq: (at?.seq ?? 0) + 1 });
+      setOver(null);
+      if (!layout.companionOpen) keep({ ...layout, companionOpen: true });
+    };
+    if (hit.project === selected) return show();
+    void leaveTo(hit.project).then((left) => left && show());
+  };
   useEffect(() => setOpenFailure(null), [over]);
   const onEditorState = useCallback((s: WorkingEditorState) => setDoc(s), []);
   const onCannotOpen = useCallback((f: Failure) => setCannotOpen(f), []);
@@ -372,6 +388,7 @@ export function App() {
                 />
               ) : null}
               {showEditor ? <Outline items={doc?.outline ?? []} onChoose={(id) => editor.current?.scrollTo(id)} /> : null}
+              <ChatSearch project={current.id} onOpen={openHit} />
               <section className="pane-section" aria-label="Map">
                 <h3 className="pane-heading">Map</h3>
                 <div className="form-buttons">
@@ -488,6 +505,7 @@ export function App() {
                   onAsked={(q) => setQuestions((qs) => ({ ...qs, [current.id]: q }))}
                   onOpenCitation={(c) => setOver({ citation: c, file: false })}
                   insert={insert}
+                  at={at?.project === current.id ? at : null}
                 />
               </div>
             </PaneBoundary>

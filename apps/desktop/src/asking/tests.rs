@@ -956,3 +956,64 @@ async fn what_a_turn_taught_the_profile_reaches_the_thread_with_its_undo() {
     assert_eq!(line.len(), 1);
     assert!(line[0].remembered.is_empty());
 }
+
+/// S115: a question asked is found by a search of the open project's chat, and its hit opens the chat at
+/// its turn; a Private project's hit reaches the window with its title and name only.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_across_chats_finds_a_turn_and_opens_the_chat_at_it() {
+    let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
+    let t = TempDir::new("ask-search").expect("temp");
+    let core = core(&t);
+    let (project, _) = mapped_with_a_model(&core, &stub).await;
+    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+        stub.script_chat(ChatScript::answer(reply));
+    }
+    let asked = ask(
+        &core,
+        project.clone(),
+        "What led to the delay, and who decided it?".into(),
+        None,
+        Cancel::new(),
+        |_| {},
+    )
+    .await
+    .expect("asked");
+
+    let found = search_chats(&core, "okafor".into(), false, Some(project.clone()))
+        .await
+        .expect("searched");
+    assert!(found.unsearched.is_empty(), "{:?}", found.unsearched);
+    let hit = found.hits.first().expect("a hit");
+    assert_eq!(hit.project, project);
+    assert_eq!(hit.turn, Some(asked.turn));
+    assert_eq!(hit.title, "What led to the delay, and who decided it?");
+    assert!(!hit.title_only);
+    assert!(
+        hit.snippet
+            .iter()
+            .any(|p| p.hit && p.text.eq_ignore_ascii_case("okafor")),
+        "{:?}",
+        hit.snippet
+    );
+    let line = chat(&core, project.clone(), hit.turn).await.expect("chat");
+    assert!(line.iter().any(|t| Some(t.id) == hit.turn));
+
+    // A Private project's hit, as the window is handed it.
+    let view = chat_search_view(cc_app::ChatSearch {
+        hits: vec![cc_app::ChatHit {
+            project: "p".into(),
+            name: "Quay".into(),
+            private: true,
+            title: "Who decided?".into(),
+            turn: None,
+            question: None,
+            snippet: Vec::new(),
+        }],
+        unsearched: Vec::new(),
+    });
+    let json = serde_json::to_value(&view.hits[0]).expect("json");
+    assert_eq!(
+        json,
+        serde_json::json!({"project": "p", "name": "Quay", "private": true, "title": "Who decided?", "titleOnly": true})
+    );
+}

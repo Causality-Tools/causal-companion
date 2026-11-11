@@ -1952,6 +1952,19 @@ async fn chat(
     asking::chat(&core, project, through).await
 }
 
+/// Searches the person's chats (S115): in the open project, or in every project with `all`. A hit opens
+/// the chat at its turn through `chat`; a Private project not open shows its title and name only.
+#[tauri::command]
+#[specta::specta]
+async fn search_chats(
+    words: String,
+    all: bool,
+    opened: Option<String>,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::ChatSearchView, Failure> {
+    asking::search_chats(&core, words, all, opened).await
+}
+
 /// The project's last delivered answer, for reopening it.
 #[tauri::command]
 #[specta::specta]
@@ -2160,6 +2173,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             pull_offer,
             pull_model,
             chat,
+            search_chats,
             add_dropped_documents,
             codex_search,
             graph_view,

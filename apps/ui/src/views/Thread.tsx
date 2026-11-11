@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
   AnswerView,
   CitationView,
@@ -46,6 +46,8 @@ export type TurnView = {
   notRemembered?: string | null;
   /** When a scheduled task asked it (S114), the core's words: "Scheduled", or "Scheduled, ran late". */
   scheduled?: string | null;
+  /** The turn a search hit opened the chat at (S115): highlighted, and scrolled to. */
+  found?: boolean;
 };
 
 export type TurnEvents = {
@@ -130,8 +132,18 @@ export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
   // branch was shown or the project reopened. Either is drawn with its stage, its estimate and its own Stop.
   const pass = turn.improved ?? null;
   const live = turn.improving ?? (pass?.ending === "running" ? { words: pass.words, estimate: pass.estimate } : null);
+  // The turn a search hit opened the chat at is scrolled to (S115).
+  const found = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (turn.found) found.current?.scrollIntoView?.({ block: "center" });
+  }, [turn.found]);
   return (
-    <article className="turn" aria-label={`Turn: ${turn.question}`}>
+    <article
+      ref={found}
+      className={turn.found ? "turn found" : "turn"}
+      aria-label={`Turn: ${turn.question}`}
+      aria-current={turn.found ? "true" : undefined}
+    >
       {editing !== null && events.onEdit ? (
         <form
           className="question edit"
