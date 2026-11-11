@@ -443,3 +443,48 @@ pub(crate) fn for_turn(
         said,
     ))
 }
+
+/// Checks an angle file, `angle.json` (S121), with the `sdk` crate's validator against the module it
+/// sits over: read from `module` when given (a module's folder, checked first by the validator every
+/// module loads through), or else found among the modules that load. Every problem at once, each naming
+/// its field; a module that is itself refused is named. The library has no "Add from a file" yet; when
+/// it has, this is its check.
+pub fn check_file(
+    file: &std::path::Path,
+    module: Option<&std::path::Path>,
+    modules: &Modules,
+) -> std::result::Result<cc_sdk::AngleEntry, Vec<cc_sdk::Problem>> {
+    let problem = |field: &str, words: String| cc_sdk::Problem {
+        field: field.to_string(),
+        words,
+    };
+    let json = std::fs::read_to_string(file).map_err(|e| {
+        vec![problem(
+            cc_sdk::ANGLE_FILE,
+            format!("{} could not be read ({e})", file.display()),
+        )]
+    })?;
+    let manifest = match module {
+        Some(dir) => Some(crate::modules::check(dir).map_err(|found| {
+            found
+                .into_iter()
+                .map(|p| {
+                    problem(
+                        "over",
+                        format!(
+                            "the module in {} is refused, at {}: {}",
+                            dir.display(),
+                            p.field,
+                            p.words
+                        ),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })?),
+        None => serde_json::from_str::<serde_json::Value>(&json)
+            .ok()
+            .and_then(|v| v["over"].as_str().map(str::to_string))
+            .and_then(|over| modules.manifest_of(&over)),
+    };
+    cc_sdk::validate_angle(&json, manifest.as_ref(), &crate::modules::base())
+}

@@ -9,13 +9,23 @@
 //! This crate names no module and no domain, calls no model and touches no storage; the base types an
 //! overlay may refine are handed in ([`Base`]).
 //!
-//! Specified on the Causal Companion wiki: Product/Tools/Modules-and-Manifest.md.
+//! The person's own angles and document types are entries of their libraries, each with its own file,
+//! schema and validator in the same pattern ([`validate_angle`], [`validate_document_type`], S121).
+//!
+//! Specified on the Causal Companion wiki: Product/Tools/Modules-and-Manifest.md and
+//! Product/Extending/README.md.
 
 mod code;
+mod entries;
 mod manifest;
 mod validate;
 
 pub use code::{BuiltIn, Finding, Link, Thing, TierB, View, accept, fits, run_checks, testkit};
+pub use entries::{
+    ANGLE_FILE, ANGLE_SCHEMA_FILE, ANGLE_TEXT_CAP, AngleEntry, CORE_FIELDS, DOCUMENT_TYPE_FILE,
+    DOCUMENT_TYPE_SCHEMA_FILE, DocumentTypeEntry, Marking, TypeLevel, VOICE_CAP, angle_schema_text,
+    check_document_type_dir, document_type_schema_text, validate_angle, validate_document_type,
+};
 pub use manifest::{
     Angle, Attribute, Capability, Check, CheckTemplate, Code, DocumentType, EdgeExample, Ends,
     Extraction, Field, FieldKind, Floor, MANIFEST_FILE, Manifest, Overlay, Reference, Section,
@@ -26,5 +36,7 @@ pub use validate::{
     validate,
 };
 
+#[cfg(test)]
+mod entries_tests;
 #[cfg(test)]
 mod tests;

@@ -106,6 +106,14 @@ pub struct HostView {
     pub problem: Option<String>,
 }
 
+/// What the add-host check found at an address, with nothing saved (S121): the host as adding it would
+/// show it, and its id when it is already in the pool.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostCheck {
+    pub view: HostView,
+    pub in_pool: Option<String>,
+}
+
 /// A short stable id from a host's address: `localhost-11434`, `100-79-174-118-31434`.
 pub fn host_id_for(url: &str) -> Result<String, ModelsError> {
     let hp = HostPort::from_url(url)?;
@@ -479,6 +487,47 @@ impl<'s> Hosts<'s> {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// Checks a host by its address as [`Hosts::add`] does, and saves nothing (S121, `harness
+    /// check-host`): the same refusals, then what serves there and its models. The gateway allows the
+    /// host only while it is read, unless it is already in the pool, which the check says.
+    pub async fn check(
+        &self,
+        url: &str,
+        accept_plain_http: bool,
+        api_key: Option<ApiKey>,
+    ) -> Result<HostCheck, ModelsError> {
+        let base_url = normalise_base_url(url);
+        if let Some(risk) = plain_http_risk_to_add(&base_url).await?
+            && !accept_plain_http
+        {
+            return Err(risk);
+        }
+        let hp = HostPort::from_url(&base_url)?;
+        let saved = self.configs()?.into_iter().find(|c| c.base_url == base_url);
+        let config = HostConfig {
+            id: host_id_for(&base_url)?,
+            base_url: base_url.clone(),
+            trusted_for_private: hp.is_loopback(),
+            api_key: api_key.or(saved.as_ref().and_then(|c| c.api_key.clone())),
+        };
+        self.gateway.allow_model_host(hp.clone());
+        let read = match self.detect(&config).await {
+            Ok((client, version)) => {
+                let mut view = self.view(&client, &config).await;
+                view.version.get_or_insert(version);
+                Ok(view)
+            }
+            Err(e) => Err(e),
+        };
+        if saved.is_none() {
+            self.gateway.remove_model_host(&hp);
+        }
+        Ok(HostCheck {
+            view: read?,
+            in_pool: saved.map(|c| c.id),
+        })
     }
 
     /// Adds a host by its address: checks it is Ollama and new enough, lists its models, and

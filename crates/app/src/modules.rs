@@ -21,7 +21,9 @@ use crate::{AppError, Result};
 use cc_catalogue::Entry;
 use cc_core::{Assembled, Layer, Tree};
 use cc_graph::Ontology;
-use cc_sdk::{Base, Finding, Folder, Manifest, Problem, Tier, TierB, View};
+/// One problem a validator found, naming its field: a module's, an angle file's or a document type's.
+pub use cc_sdk::Problem;
+use cc_sdk::{Base, Finding, Folder, Manifest, Tier, TierB, View};
 use cc_store::ProjectStore;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -681,6 +683,15 @@ impl Modules {
     /// Every module that loads, as the app reads it.
     pub(crate) fn loaded_modules(&self) -> Vec<Loaded> {
         self.loaded()
+    }
+
+    /// The manifest of the module `id` among those that load here: the module an angle file sits over,
+    /// as `harness check-angle` reads it (S121).
+    pub fn manifest_of(&self, id: &str) -> Option<Manifest> {
+        self.loaded()
+            .into_iter()
+            .find(|l| l.manifest.id == id)
+            .map(|l| l.manifest)
     }
 
     /// Every module that loads, which a person may switch on: one refused, or installed but off, is

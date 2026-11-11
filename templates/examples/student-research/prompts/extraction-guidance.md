@@ -1,0 +1,4 @@
+- A finding a paper states is a CLAIM, filed with the passage that states it.
+- An open question, a limitation the authors name or a disagreement between papers is an ISSUE.
+- Each author is a PERSON; keep their names as the paper gives them.
+- A claim a paper only cites from another paper is that other paper's claim: link it there, not here.

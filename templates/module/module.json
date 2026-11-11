@@ -1,0 +1,25 @@
+{
+  "$schema": "./module.schema.json",
+  "id": "my-module",
+  "version": "0.1.0",
+  "tier": "D",
+  "publisher": "Your name",
+  "title": "My module",
+  "about": "One line on what the module is for.",
+  "requires": [],
+  "optional": [],
+  "overlays": [],
+  "reference": { "codes": [] },
+  "documentTypes": [],
+  "extraction": {},
+  "harness": {},
+  "arcs": {
+    "my-layout": [
+      { "id": "findings", "title": "What the files show", "brief": "Replace with what this section of a report says.", "needs": [] }
+    ]
+  },
+  "angles": [],
+  "sources": [],
+  "checks": [],
+  "sensitivityFloor": "shared"
+}

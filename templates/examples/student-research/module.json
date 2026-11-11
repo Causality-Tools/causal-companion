@@ -1,0 +1,72 @@
+{
+  "$schema": "../../module/module.schema.json",
+  "id": "student-research",
+  "version": "0.1.0",
+  "tier": "D",
+  "publisher": "example",
+  "title": "Student research",
+  "about": "For literature reviews: papers read into fields, a reviewer's angle, and scholarly search sources.",
+  "requires": [],
+  "optional": ["web"],
+  "overlays": [],
+  "reference": {
+    "glossary": "reference/glossary.md",
+    "method": "reference/method.md",
+    "codes": [{ "code": "PAPER-NO-DOI", "means": "A paper whose DOI was not found in it." }]
+  },
+  "documentTypes": [
+    {
+      "name": "Paper",
+      "recognise": "A research paper or preprint: title, authors, abstract, method, references.",
+      "fields": [
+        { "name": "doi", "kind": "text", "required": false },
+        { "name": "authors", "kind": { "entity": "PERSON" }, "required": true }
+      ],
+      "summary": "prompts/paper-summary.md"
+    },
+    {
+      "name": "Literature review",
+      "recognise": "A review of published work on one question, with a reference list.",
+      "fields": [],
+      "summary": "The question, what the papers find, and where they disagree.",
+      "template": "templates/review.dotx",
+      "sourcesShowAs": "footnotes"
+    }
+  ],
+  "extraction": {
+    "framing": "prompts/extraction-framing.md",
+    "guidance": "prompts/extraction-guidance.md"
+  },
+  "harness": {
+    "tools.md": "harness/tools.md",
+    "skills/research/SKILL.md": "skills/research/SKILL.md",
+    "recipes/research.md": "recipes/citation-trail.md"
+  },
+  "arcs": {
+    "literature-review": [
+      { "id": "evidence", "title": "What the papers find", "brief": "Each finding with the papers behind it.", "needs": ["sources", "entities"] },
+      { "id": "gaps", "title": "What is not yet known", "brief": "Open questions and where papers disagree.", "needs": ["entities"] }
+    ]
+  },
+  "angles": [
+    {
+      "id": "literature-review",
+      "name": "Literature review",
+      "default": true,
+      "handle": "@review",
+      "chatFraming": "prompts/review-angle.md",
+      "arc": "literature-review",
+      "focusTypes": ["CLAIM", "ISSUE", "PERSON"],
+      "skills": ["research"]
+    }
+  ],
+  "sources": [
+    { "id": "crossref", "host": "api.crossref.org" },
+    { "id": "arxiv", "host": "export.arxiv.org" },
+    { "id": "openalex", "host": "api.openalex.org" }
+  ],
+  "checks": [
+    { "template": "missing-attribute", "documentType": "Paper", "field": "doi", "code": "PAPER-NO-DOI" }
+  ],
+  "sensitivityFloor": "shared"
+}

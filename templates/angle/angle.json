@@ -1,0 +1,14 @@
+{
+  "$schema": "./angle.schema.json",
+  "id": "my-angle",
+  "name": "My angle",
+  "handle": "@my-angle",
+  "over": "my-module",
+  "chatFraming": "Replace with the angle's standing instruction: who it answers as, and what it leads with.",
+  "arc": "my-layout",
+  "focusTypes": [],
+  "skills": [],
+  "strings": {
+    "report.voice": "Replace with how a report reads from this point of view, or delete this line."
+  }
+}

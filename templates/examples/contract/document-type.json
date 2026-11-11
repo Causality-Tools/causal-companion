@@ -1,0 +1,18 @@
+{
+  "$schema": "../../document-type/document-type.schema.json",
+  "name": "Contract",
+  "recognise": "An agreement between two or more parties: named parties, recitals, numbered clauses, a term, signature blocks.",
+  "fields": [
+    { "name": "parties", "kind": { "entity": "ORGANISATION" }, "required": true },
+    { "name": "effective", "kind": "date", "required": false },
+    { "name": "termMonths", "kind": "number", "required": false },
+    { "name": "autoRenews", "kind": "flag", "required": false },
+    { "name": "governingLaw", "kind": { "oneOf": ["England and Wales", "Scotland", "Northern Ireland", "other"] }, "required": false },
+    { "name": "noticePeriod", "kind": "text", "required": false }
+  ],
+  "summary": "Say who the parties are, what each must do, the term and how it ends, and any clause that limits liability. Quote figures and dates exactly.",
+  "sensitivity": "project",
+  "template": "contract.dotx",
+  "sourcesShowAs": "comments",
+  "marking": "header"
+}

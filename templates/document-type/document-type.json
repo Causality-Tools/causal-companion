@@ -1,0 +1,17 @@
+{
+  "$schema": "./document-type.schema.json",
+  "name": "My document type",
+  "recognise": "Replace with a sentence on what a file of this kind looks like: the suggestion reads it.",
+  "fields": [
+    { "name": "someText", "kind": "text", "required": false },
+    { "name": "someNumber", "kind": "number", "required": false },
+    { "name": "someDate", "kind": "date", "required": false },
+    { "name": "someFlag", "kind": "flag", "required": false },
+    { "name": "someChoice", "kind": { "oneOf": ["first", "second", "other"] }, "required": false },
+    { "name": "somePeople", "kind": { "entity": "PERSON" }, "required": false }
+  ],
+  "summary": "Replace with what each document's summary says, and what it quotes exactly.",
+  "sensitivity": "project",
+  "sourcesShowAs": "comments",
+  "marking": "none"
+}

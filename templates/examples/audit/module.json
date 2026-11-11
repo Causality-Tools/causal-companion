@@ -1,0 +1,28 @@
+{
+  "$schema": "../../module/module.schema.json",
+  "id": "audit",
+  "version": "0.1.0",
+  "tier": "D",
+  "publisher": "example",
+  "title": "Audit",
+  "about": "A stand-in, trimmed to what the buyer's diligence angle names: three report layouts and two kinds of thing.",
+  "overlays": [
+    { "name": "audit.CONTRACT_CLAUSE", "refines": "CLAIM", "about": "one clause of an agreement the audit reads" },
+    { "name": "audit.COUNTERPARTY", "refines": "ORGANISATION", "about": "the other party to an agreement" }
+  ],
+  "arcs": {
+    "year-end": [
+      { "id": "opinion", "title": "Opinion", "brief": "What the year's accounts show, and any exception." }
+    ],
+    "due-diligence": [
+      { "id": "verdict", "title": "Verdict", "brief": "What could move price or terms, each with its evidence.", "needs": ["sources"] },
+      { "id": "exceptions", "title": "Open exceptions", "brief": "Each exception still open, as a question to the seller." }
+    ],
+    "tax": [
+      { "id": "position", "title": "Tax position", "brief": "The position each period, and what is uncertain." }
+    ]
+  },
+  "angles": [
+    { "id": "auditor", "name": "Auditor", "default": true, "handle": "@audit", "chatFraming": "Answer as the auditor: say what the evidence shows and what it does not.", "arc": "year-end" }
+  ]
+}

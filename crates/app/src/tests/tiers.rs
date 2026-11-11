@@ -354,3 +354,47 @@ fn a_tier_b_module_runs_only_with_its_code_registered_and_the_host_checks_its_fi
     let (kept, _) = modules.findings(&["jots".to_string()], &view);
     assert!(kept.is_empty());
 }
+
+/// S121: the starter module and the worked example modules in the repository's `templates/` load as a
+/// person's added modules do: none refused or off, each one's harness base assembles over the pinned
+/// core, and the worked example's document type keeps its Word template, which opens.
+#[test]
+fn the_template_and_worked_example_modules_load_and_their_harness_assembles() {
+    let templates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates");
+    for (folder, ids) in [
+        (templates.clone(), vec!["my-module"]),
+        (
+            templates.join("examples"),
+            vec!["audit", "student-research"],
+        ),
+    ] {
+        let modules = Modules::new(&folder, Registry::new());
+        let added: Vec<_> = modules.listing().into_iter().filter(|m| m.added).collect();
+        let names: Vec<&str> = added.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ids);
+        for m in &added {
+            assert!(m.refused.is_empty() && m.off.is_none(), "{m:?}");
+        }
+        let loaded = modules.loaded_modules();
+        for id in ids {
+            crate::modules::harness_from(&loaded, &[id.to_string()])
+                .unwrap_or_else(|e| panic!("{id}'s harness base: {e}"));
+        }
+    }
+    let modules = Modules::new(templates.join("examples"), Registry::new());
+    let types = modules
+        .loaded_modules()
+        .into_iter()
+        .find(|l| l.manifest().id == "student-research")
+        .expect("loaded")
+        .document_types();
+    let review = types
+        .iter()
+        .find(|t| t.name == "Literature review")
+        .expect("the review type");
+    let template = review.template.as_ref().expect("its template is kept");
+    assert_eq!(
+        crate::doc_types::check_template(&template.name, &template.bytes),
+        Ok(crate::doc_types::TemplateKind::Word)
+    );
+}

@@ -635,6 +635,46 @@ async fn a_host_that_fails_its_checks_is_not_kept_or_allowed() {
     assert_eq!(err.entry().problem, "models/plain-http-risk");
 }
 
+// ---- S121 the add-host check, saving nothing ----
+
+#[tokio::test]
+async fn a_host_is_checked_as_adding_it_would_and_nothing_is_kept_or_allowed() {
+    let stub = StubServer::ollama("stub:1b").await.unwrap();
+    let (_t, store) = person();
+    let gw = Gateway::new(EgressConfig::default(), OutboundLog::memory().0).unwrap();
+    let hosts = Hosts::open(&store, gw.clone()).unwrap();
+
+    let checked = hosts.check(&stub.url(), false, None).await.unwrap();
+    assert_eq!(checked.in_pool, None);
+    assert_eq!(checked.view.version.as_deref(), Some("0.40.13"));
+    assert_eq!(checked.view.models[0].name, "stub:1b");
+    assert!(checked.view.models[0].loaded);
+    assert!(hosts.configs().unwrap().is_empty(), "nothing is saved");
+    assert!(
+        gw.config().model_hosts.is_empty(),
+        "the gateway allows it no longer than the check"
+    );
+
+    let added = hosts.add(&stub.url(), false, None).await.unwrap();
+    let again = hosts.check(&stub.url(), false, None).await.unwrap();
+    assert_eq!(again.in_pool, Some(added.id));
+    assert!(
+        gw.config().model_hosts.contains(&stub.host_port()),
+        "a host in the pool stays allowed"
+    );
+
+    let other = StubServer::ollama("stub:1b").await.unwrap();
+    other.respond_json("/api/version", 200, &json!({"version": "0.3.0"}));
+    let err = hosts.check(&other.url(), false, None).await.unwrap_err();
+    assert_eq!(err.entry().problem, "models/version-too-old");
+    assert!(!gw.config().model_hosts.contains(&other.host_port()));
+    let err = hosts
+        .check("http://8.8.8.8:11434", false, None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.entry().problem, "models/plain-http-risk");
+}
+
 #[test]
 fn a_failed_measurement_says_why_in_a_few_words_and_how_to_measure_again() {
     let timed_out = ModelsError::TimedOut {

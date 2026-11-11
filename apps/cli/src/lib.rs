@@ -164,6 +164,40 @@ enum Action {
         /// The module's folder, holding its module.json.
         dir: PathBuf,
     },
+    /// Check an angle file, angle.json, with the validator for angle files (S121): every problem at once,
+    /// each naming its field, against the module it sits over. Exits 1 on any problem. Needs no data
+    /// folder.
+    CheckAngle {
+        /// The angle's file.
+        file: PathBuf,
+        /// The folder of the module it sits over, checked first as every module is. Without it, the
+        /// module named in its `over` is found among those that load here: the app's own, then those
+        /// added to the data folder.
+        #[arg(long, value_name = "DIR")]
+        module: Option<PathBuf>,
+    },
+    /// Check a document type's folder, its document-type.json and the template it names (S121): every
+    /// problem at once, each naming its field, the template opened as the document type library opens
+    /// every template, and the type held to the library's own check. Exits 1 on any problem. Needs no
+    /// data folder.
+    CheckDocumentType {
+        /// The type's folder, holding its document-type.json.
+        dir: PathBuf,
+    },
+    /// Check a model host by its address as adding it does, and save nothing (S121): what serves there,
+    /// new enough, and its models with their sizes and digests; a host already in the pool is refused.
+    /// Nothing is measured. It opens the data folder, making one where there is none, as `host add`
+    /// does. Exits 1 on any refusal.
+    CheckHost {
+        /// The host's address, as `harness host add` takes it.
+        url: String,
+        /// Check a plain-HTTP host the app cannot place on your private network.
+        #[arg(long)]
+        accept_plain_http: bool,
+        /// Read the server's API key from standard input, as `harness host add` does.
+        #[arg(long)]
+        api_key_stdin: bool,
+    },
     /// Check a skill's folder as its install does (S077): every problem at once, each naming its field or
     /// file; the fields the loader honours; a description too long for the catalogue with the short one
     /// the install would offer; what is never honoured here (`allowed-tools`, each !`cmd`); every script;
@@ -1962,6 +1996,50 @@ enum Line {
         dir: String,
         problems: usize,
     },
+    /// An angle file the validator accepts (S121).
+    AngleChecked {
+        file: String,
+        id: String,
+        handle: String,
+        over: String,
+    },
+    /// A document type's folder the validator accepts (S121).
+    DocumentTypeChecked {
+        dir: String,
+        name: String,
+        fields: usize,
+        template: Option<String>,
+    },
+    /// One problem a validator found, naming its field (S121).
+    CheckProblem {
+        field: String,
+        words: String,
+    },
+    /// The count of problems that refuse what was checked: an angle, a document type or a model host
+    /// (S121).
+    CheckRefused {
+        what: &'static str,
+        path: String,
+        problems: usize,
+    },
+    /// What the add-host check found at an address, with nothing saved (S121).
+    HostChecked {
+        address: String,
+        version: String,
+        models: usize,
+    },
+    /// One model a checked host holds (S121).
+    HostModel {
+        name: String,
+        size: u64,
+        digest: String,
+        loaded: bool,
+    },
+    /// A checked host already in the pool (S121): one host, one entry.
+    HostInPool {
+        address: String,
+        id: String,
+    },
     /// A document type in the library, or one a project holds (S120).
     DocumentType {
         id: String,
@@ -3287,6 +3365,64 @@ impl Line {
                 "The module {id} {version} ({title}, tier {tier}) passes the validator: the app would load it."
             ),
             Line::ModuleProblem { field, words } => format!("{field}: {words}"),
+            Line::AngleChecked {
+                file,
+                id,
+                handle,
+                over,
+            } => format!(
+                "The angle {id} ({handle}) over {over} passes the validator: the angle library would take {file}."
+            ),
+            Line::DocumentTypeChecked {
+                dir,
+                name,
+                fields,
+                template,
+            } => format!(
+                "The document type {name} ({}, {}) passes the validator: the document type library would take {dir}.",
+                plural(*fields, "field", "fields"),
+                match template {
+                    Some(t) => format!("written in {t}"),
+                    None => "no template".to_string(),
+                }
+            ),
+            Line::CheckProblem { field, words } => format!("{field}: {words}"),
+            Line::CheckRefused {
+                what,
+                path,
+                problems,
+            } => format!(
+                "{} in {path}: the app would refuse this {what}.",
+                plural(*problems, "problem", "problems")
+            ),
+            Line::HostChecked {
+                address,
+                version,
+                models,
+            } => format!(
+                "{} answers at {address}, holding {}: the app would add it. Nothing was saved or measured.",
+                server_words(version),
+                plural(*models, "model", "models")
+            ),
+            Line::HostModel {
+                name,
+                size,
+                digest,
+                loaded,
+            } => {
+                let digest: String = digest.chars().take(12).collect();
+                let mut line = format!("  {name}  {digest}");
+                if *size > 0 {
+                    line.push_str(&format!("  {}", cc_app::size_words(*size)));
+                }
+                if *loaded {
+                    line.push_str("  loaded now");
+                }
+                line
+            }
+            Line::HostInPool { address, id } => format!(
+                "{address} is already in the pool, as {id}: one host, one entry. `harness host measure {id}` measures it again."
+            ),
             Line::ModuleRefused { dir, problems } => format!(
                 "{problems} {} in {dir}: the app would refuse this module.",
                 if *problems == 1 { "problem" } else { "problems" }
@@ -5287,6 +5423,118 @@ fn check_module(dir: &Path, say: &mut dyn FnMut(Line)) -> u8 {
     }
 }
 
+/// The modules an angle file is checked against when no folder is given (S121): those that load here,
+/// the app's own and those added to the data folder, when there is one.
+fn added_modules(args: &Args, env: &Env<'_>) -> cc_app::modules::Modules {
+    match args
+        .data_dir
+        .clone()
+        .or_else(|| env.default_data_dir.clone())
+    {
+        Some(root) => {
+            cc_app::modules::Modules::new(cc_store::DataDir::new(root).added_modules(), tier_b())
+        }
+        None => cc_app::modules::Modules::carried().with_code(tier_b()),
+    }
+}
+
+/// Every problem a validator found, then their count, and exit 1 (S121).
+fn refused(
+    what: &'static str,
+    path: &Path,
+    problems: Vec<cc_app::modules::Problem>,
+    say: &mut dyn FnMut(Line),
+) -> u8 {
+    let n = problems.len();
+    for p in problems {
+        say(Line::CheckProblem {
+            field: p.field,
+            words: p.words,
+        });
+    }
+    say(Line::CheckRefused {
+        what,
+        path: path.display().to_string(),
+        problems: n,
+    });
+    EXIT_FAILED
+}
+
+/// Checks an angle file (S121).
+fn check_angle(
+    file: &Path,
+    module: Option<&Path>,
+    modules: &cc_app::modules::Modules,
+    say: &mut dyn FnMut(Line),
+) -> u8 {
+    match cc_app::angles::check_file(file, module, modules) {
+        Ok(a) => {
+            say(Line::AngleChecked {
+                file: file.display().to_string(),
+                id: a.id,
+                handle: a.handle,
+                over: a.over,
+            });
+            EXIT_OK
+        }
+        Err(problems) => refused("angle", file, problems, say),
+    }
+}
+
+/// Checks a document type's folder (S121).
+fn check_document_type(dir: &Path, say: &mut dyn FnMut(Line)) -> u8 {
+    match cc_app::doc_types::check_folder(dir) {
+        Ok(c) => {
+            say(Line::DocumentTypeChecked {
+                dir: dir.display().to_string(),
+                name: c.entry.name,
+                fields: c.entry.fields.len(),
+                template: c.template.map(|(name, _)| name),
+            });
+            EXIT_OK
+        }
+        Err(problems) => refused("document type", dir, problems, say),
+    }
+}
+
+/// What the add-host check found (S121): the host and its models, or why the app would not add it.
+fn say_host_check(c: &cc_models::HostCheck, say: &mut dyn FnMut(Line)) -> u8 {
+    let v = &c.view;
+    if let Some(id) = &c.in_pool {
+        say(Line::HostInPool {
+            address: v.base_url.clone(),
+            id: id.clone(),
+        });
+        return EXIT_FAILED;
+    }
+    if let Some(why) = &v.problem {
+        let at = Path::new(&v.base_url);
+        return refused(
+            "model host",
+            at,
+            vec![cc_app::modules::Problem {
+                field: v.base_url.clone(),
+                words: why.clone(),
+            }],
+            say,
+        );
+    }
+    say(Line::HostChecked {
+        address: v.base_url.clone(),
+        version: v.version.clone().unwrap_or_default(),
+        models: v.models.len(),
+    });
+    for m in &v.models {
+        say(Line::HostModel {
+            name: m.name.clone(),
+            size: m.size,
+            digest: m.digest.clone(),
+            loaded: m.loaded,
+        });
+    }
+    EXIT_OK
+}
+
 /// The tier B module crates this build compiles in, each registered under its module's id (S117): only
 /// a composition root names one. None ships yet, so a tier B manifest is installed but off.
 pub fn tier_b() -> cc_app::modules::Registry {
@@ -5487,9 +5735,20 @@ fn perform(
     if let Action::CheckModule { dir } = action {
         return Ok(check_module(dir, say));
     }
-    // A skill's folder too (S077).
+    // A skill's folder too (S077), and an angle's file and a document type's folder (S121).
     if let Action::CheckSkill { dir } = action {
         return Ok(check_skill(dir, say));
+    }
+    if let Action::CheckAngle { file, module } = action {
+        return Ok(check_angle(
+            file,
+            module.as_deref(),
+            &added_modules(args, env),
+            say,
+        ));
+    }
+    if let Action::CheckDocumentType { dir } = action {
+        return Ok(check_document_type(dir, say));
     }
     let root = args
         .data_dir
@@ -5503,6 +5762,7 @@ fn perform(
         Action::Host {
             action: HostAction::Add { .. }
         } | Action::Project { .. }
+            | Action::CheckHost { .. }
     );
     if !creates && !cc_app::has_data(&root) {
         return Err(HarnessError::NoData(root));
@@ -6671,6 +6931,28 @@ fn perform(
         Action::Recover { yes } => return recover(&root, *yes, env, say),
         Action::CheckModule { dir } => return Ok(check_module(dir, say)),
         Action::CheckSkill { dir } => return Ok(check_skill(dir, say)),
+        Action::CheckAngle { file, module } => {
+            return Ok(check_angle(
+                file,
+                module.as_deref(),
+                &added_modules(args, env),
+                say,
+            ));
+        }
+        Action::CheckDocumentType { dir } => return Ok(check_document_type(dir, say)),
+        Action::CheckHost {
+            url,
+            accept_plain_http,
+            api_key_stdin,
+        } => {
+            let key = if *api_key_stdin {
+                Some((env.read_secret)().map_err(|e| HarnessError::SecretNotRead(e.to_string()))?)
+            } else {
+                None
+            };
+            let checked = block_on(app.check_host(url, *accept_plain_http, key.as_deref()))??;
+            return Ok(say_host_check(&checked, say));
+        }
         Action::Addon { action } => return addon(&app, action, say),
         Action::Chat { project } => {
             let p = find(&app, project)?;

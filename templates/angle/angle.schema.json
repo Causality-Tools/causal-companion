@@ -1,0 +1,79 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "AngleEntry",
+  "description": "A person's own angle: a point of view over one module, in a file of its own. The same shape as a manifest's angle, less `default`, with the module it sits over.",
+  "type": "object",
+  "required": [
+    "handle",
+    "id",
+    "name",
+    "over"
+  ],
+  "properties": {
+    "$schema": {
+      "description": "The JSON Schema an editor checks the file against. Never read by the app.",
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "arc": {
+      "description": "One of its module's report layouts (`arcs`): an angle chooses a layout, never brings one.",
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "chatFraming": {
+      "description": "Its standing instruction for every turn it answers, inline.",
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "focusTypes": {
+      "description": "Base kinds of thing or its module's own that it attends to. A focus type never adds a kind.",
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "handle": {
+      "description": "What a person addresses it by, as `@review`: its Shortcut.",
+      "type": "string"
+    },
+    "id": {
+      "description": "Lowercase kebab.",
+      "type": "string"
+    },
+    "name": {
+      "description": "Its name on screen, as a Perspective.",
+      "type": "string"
+    },
+    "over": {
+      "description": "The id of the module it sits over, which a project must have on for it to answer.",
+      "type": "string"
+    },
+    "skills": {
+      "description": "Seed skills of its module's harness, each a folder under `skills/`.",
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "strings": {
+      "description": "Its words over the module's, by key, as `report.voice`: a key left out keeps the module's.",
+      "default": {},
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": false
+}

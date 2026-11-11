@@ -1432,6 +1432,19 @@ impl App {
         self.measure(&hosts, view, &mut progress).await
     }
 
+    /// Runs the add-host check on an address and saves nothing (S121, `harness check-host`): the same
+    /// refusals as [`App::add_host_with_key`], then what serves there and its models, and whether it is
+    /// already in the pool. Nothing is measured.
+    pub async fn check_host(
+        &self,
+        url: &str,
+        accept_plain_http: bool,
+        api_key: Option<&str>,
+    ) -> Result<cc_models::HostCheck> {
+        let key = api_key.map(cc_models::ApiKey::parse).transpose()?;
+        Ok(self.hosts()?.check(url, accept_plain_http, key).await?)
+    }
+
     /// Replaces a host's API key with a pasted one, or removes it with `None` (S133).
     pub fn set_host_key(&self, id: &str, api_key: Option<&str>) -> Result<()> {
         let key = api_key.map(cc_models::ApiKey::parse).transpose()?;

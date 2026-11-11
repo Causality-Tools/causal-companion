@@ -317,6 +317,7 @@ crates/*       the domain-blind core, one crate per concern; each boundary has o
 modules/       domain packs as data
 samples/       the demo folder and its answer key
 scripts/       the scratch-folder runner behind the npm scripts
+templates/     a starter and a worked example for each add-on, each passing its `harness check-*`
 xtask/         the gate's own checks
 ```
 

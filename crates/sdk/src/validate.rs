@@ -21,7 +21,7 @@ pub const PROMPT_CAP: u64 = 32 * 1024;
 /// The most a Reference prose file may hold, in bytes. `assumption`, as [`PROMPT_CAP`].
 pub const REFERENCE_CAP: u64 = 512 * 1024;
 /// The most a document type's Word or PowerPoint template may hold, in bytes.
-const TEMPLATE_CAP: u64 = 20 * 1024 * 1024;
+pub(crate) const TEMPLATE_CAP: u64 = 20 * 1024 * 1024;
 /// The most files a module's folder is read for, and how deep.
 const MAX_FILES: usize = 2000;
 const MAX_DEPTH: usize = 8;
@@ -48,7 +48,7 @@ impl std::fmt::Display for Problem {
     }
 }
 
-fn problem(field: impl Into<String>, words: impl Into<String>) -> Problem {
+pub(crate) fn problem(field: impl Into<String>, words: impl Into<String>) -> Problem {
     Problem {
         field: field.into(),
         words: words.into(),
@@ -60,7 +60,7 @@ fn problem(field: impl Into<String>, words: impl Into<String>) -> Problem {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Folder {
     files: BTreeMap<String, u64>,
-    outside: BTreeSet<String>,
+    pub(crate) outside: BTreeSet<String>,
 }
 
 impl Folder {
@@ -176,7 +176,7 @@ pub fn validate(json: &str, folder: &Folder, base: &Base) -> Result<Manifest, Ve
 }
 
 /// serde's words, without the position `from_value` cannot know.
-fn words_of(e: &serde_json::Error) -> String {
+pub(crate) fn words_of(e: &serde_json::Error) -> String {
     let text = e.to_string();
     match text.find(" at line ") {
         Some(i) => text[..i].to_string(),
@@ -254,13 +254,13 @@ fn shape(value: &Value) -> Vec<Problem> {
     out
 }
 
-fn one<T: DeserializeOwned>(field: &str, v: &Value, out: &mut Vec<Problem>) {
+pub(crate) fn one<T: DeserializeOwned>(field: &str, v: &Value, out: &mut Vec<Problem>) {
     if let Err(e) = serde_json::from_value::<T>(v.clone()) {
         out.push(problem(field, words_of(&e)));
     }
 }
 
-fn each<T: DeserializeOwned>(field: &str, v: &Value, out: &mut Vec<Problem>) {
+pub(crate) fn each<T: DeserializeOwned>(field: &str, v: &Value, out: &mut Vec<Problem>) {
     match v.as_array() {
         Some(items) => {
             for (i, item) in items.iter().enumerate() {
@@ -272,7 +272,7 @@ fn each<T: DeserializeOwned>(field: &str, v: &Value, out: &mut Vec<Problem>) {
 }
 
 /// Lowercase kebab, as `own-knowledge`.
-fn is_kebab(s: &str) -> bool {
+pub(crate) fn is_kebab(s: &str) -> bool {
     !s.is_empty()
         && s.starts_with(|c: char| c.is_ascii_lowercase())
         && !s.ends_with('-')
@@ -328,7 +328,7 @@ fn is_plain_host(s: &str) -> bool {
 }
 
 /// Whether a path a manifest names stays, as written, inside the module's folder.
-fn stays_inside(path: &str) -> bool {
+pub(crate) fn stays_inside(path: &str) -> bool {
     !path.is_empty()
         && !path.starts_with('/')
         && !path.contains('\\')

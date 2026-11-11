@@ -1,0 +1,176 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "DocumentTypeEntry",
+  "description": "A person's own document type, in a folder of its own beside its template.",
+  "type": "object",
+  "required": [
+    "name",
+    "recognise"
+  ],
+  "properties": {
+    "$schema": {
+      "description": "The JSON Schema an editor checks the file against. Never read by the app.",
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "fields": {
+      "description": "The named fields its documents are read into.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Field"
+      }
+    },
+    "marking": {
+      "$ref": "#/definitions/Marking"
+    },
+    "name": {
+      "description": "Its name in the library and on each document.",
+      "type": "string"
+    },
+    "recognise": {
+      "description": "How a file of this type is recognised, in a sentence: the suggestion reads it.",
+      "type": "string"
+    },
+    "sensitivity": {
+      "$ref": "#/definitions/TypeLevel"
+    },
+    "sourcesShowAs": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/SourcesShowAs"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "summary": {
+      "description": "How it is summarised: a prompt file in the folder, or a short line.",
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "template": {
+      "description": "The Word or PowerPoint template it is written in: a `.dotx` or `.potx` in the folder.",
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "Field": {
+      "description": "A named field a document type is read into.",
+      "type": "object",
+      "required": [
+        "kind",
+        "name"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/definitions/FieldKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "required": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "FieldKind": {
+      "description": "What a field or an attribute holds: `\"text\"`, `\"number\"`, `\"date\"`, `\"flag\"`, `{\"oneOf\": [..]}` or `{\"entity\": \"TYPE\"}`.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "text",
+            "number",
+            "date",
+            "flag"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "oneOf"
+          ],
+          "properties": {
+            "oneOf": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "entity"
+          ],
+          "properties": {
+            "entity": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Marking": {
+      "description": "Where a document written in the type says its level.",
+      "type": "string",
+      "enum": [
+        "none",
+        "header",
+        "footer"
+      ]
+    },
+    "SourcesShowAs": {
+      "description": "Where a written document shows each claim's sources.",
+      "type": "string",
+      "enum": [
+        "comments",
+        "footnotes",
+        "notes"
+      ]
+    },
+    "TypeLevel": {
+      "description": "The level a document type holds its documents at: the project's, or a higher one. Levels only rise.",
+      "oneOf": [
+        {
+          "description": "The project's own level.",
+          "type": "string",
+          "enum": [
+            "project"
+          ]
+        },
+        {
+          "description": "Confidential, on screen.",
+          "type": "string",
+          "enum": [
+            "restricted"
+          ]
+        },
+        {
+          "description": "Private, on screen.",
+          "type": "string",
+          "enum": [
+            "secret"
+          ]
+        }
+      ]
+    }
+  }
+}

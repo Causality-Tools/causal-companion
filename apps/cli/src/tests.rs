@@ -7795,6 +7795,311 @@ fn every_module_the_app_carries_passes_check_module() {
     }
 }
 
+// ---- S121: the starter templates, the worked examples and their validators ----
+
+fn templates() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates")
+}
+
+fn at(rel: &str) -> String {
+    templates().join(rel).to_string_lossy().into_owned()
+}
+
+/// Every starter template and every build-one page's worked example passes the validator its author
+/// runs, so the gate holds them; a folder added to `templates/` without a check here fails.
+#[test]
+fn every_starter_template_and_worked_example_passes_its_validator() {
+    let kc = MockKeychain::refusing("checking a template needs no keychain");
+    let checks: &[&[&str]] = &[
+        &["check-module", "module"],
+        &["check-module", "examples/student-research"],
+        &["check-module", "examples/audit"],
+        &["check-angle", "angle/angle.json", "--module", "module"],
+        &[
+            "check-angle",
+            "examples/buyers-diligence/angle.json",
+            "--module",
+            "examples/audit",
+        ],
+        &["check-document-type", "document-type"],
+        &["check-document-type", "examples/contract"],
+        &["check-skill", "skill"],
+        &["check-skill", "examples/chronology"],
+    ];
+    let mut checked = std::collections::BTreeSet::new();
+    for c in checks {
+        let args: Vec<String> = c
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                if i == 0 || a.starts_with("--") {
+                    (*a).to_string()
+                } else {
+                    at(a)
+                }
+            })
+            .collect();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let r = harness(&args, &kc, None);
+        assert_eq!(r.code, EXIT_OK, "{c:?}: {}{}", r.out, r.err);
+        let depth = if c[1].starts_with("examples/") { 2 } else { 1 };
+        checked.insert(c[1].split('/').take(depth).collect::<Vec<_>>().join("/"));
+    }
+    // The model host's template is a host's own setup, checked by `check-host` against a running host:
+    // here, that its drop-in's placeholder is a private address, so a copy never answers everywhere.
+    let dropin =
+        std::fs::read_to_string(templates().join("model-host/ollama.service.d/override.conf"))
+            .expect("the drop-in");
+    let address = dropin
+        .lines()
+        .find_map(|l| l.strip_prefix("Environment=\"OLLAMA_HOST="))
+        .and_then(|l| l.strip_suffix('"'))
+        .expect("the drop-in sets OLLAMA_HOST");
+    assert!(!address.starts_with("0.0.0.0"), "{address}");
+    assert!(
+        cc_models::plain_http_risk(&format!("http://{address}"))
+            .expect("an address")
+            .is_none(),
+        "{address} is not on a private network"
+    );
+    assert!(templates().join("model-host/README.md").is_file());
+    checked.insert("model-host".into());
+    for top in ["", "examples/"] {
+        for e in std::fs::read_dir(templates().join(top))
+            .expect("templates")
+            .flatten()
+        {
+            let name = format!("{top}{}", e.file_name().to_string_lossy());
+            if e.path().is_dir() && name != "examples" {
+                assert!(
+                    checked.contains(&name),
+                    "{name} is in templates/ but no validator checks it"
+                );
+            }
+        }
+    }
+}
+
+/// S121: `harness check-angle` runs the angle library's validator: every problem at once, against the
+/// module given as a folder, or found among the app's own and those added to the data folder.
+#[test]
+fn check_angle_prints_every_problem_and_finds_the_module_it_sits_over() {
+    let kc = MockKeychain::refusing("checking an angle needs no keychain");
+    let t = TempDir::new("check-angle");
+    let file = t.0.join("angle.json");
+    let path = file.to_string_lossy().into_owned();
+    let angle = |over: &str, extra: &str| {
+        format!(
+            r#"{{"id":"second-look","name":"Second look","handle":"@second-look","over":"{over}","chatFraming":"Answer as a second reader."{extra}}}"#
+        )
+    };
+
+    // Over a module the app carries, found with no folder given and no data folder at all.
+    std::fs::write(
+        &file,
+        angle("org", r#","focusTypes":["org.OFFER","PERSON"]"#),
+    )
+    .expect("angle");
+    let r = harness(&["check-angle", &path], &kc, None);
+    assert_eq!(r.code, EXIT_OK, "{}{}", r.out, r.err);
+    assert_eq!(
+        r.out,
+        format!(
+            "The angle second-look (@second-look) over org passes the validator: the angle library would take {path}.\n"
+        )
+    );
+    let lines = json_lines(&harness(&["--json", "check-angle", &path], &kc, None).out);
+    assert_eq!(lines[0]["kind"], "angle_checked");
+    assert_eq!(lines[0]["over"], "org");
+
+    // Every problem at once, then their count, and exit 1: first those of its shape, then those across
+    // its fields and its module.
+    std::fs::write(&file, angle("org", r#","default":true,"overlays":[]"#)).expect("angle");
+    let r = harness(&["check-angle", &path], &kc, None);
+    assert_eq!(r.code, EXIT_FAILED, "{}", r.out);
+    for words in [
+        "overlays: an angle never carries this",
+        "default: only a module's own angle is its default",
+    ] {
+        assert!(r.out.contains(words), "{words}: {}", r.out);
+    }
+    assert!(
+        r.out.ends_with(&format!(
+            "2 problems in {path}: the app would refuse this angle.\n"
+        )),
+        "{}",
+        r.out
+    );
+    std::fs::write(
+        &file,
+        angle(
+            "org",
+            r#","arc":"year-end","focusTypes":["org.SELLS","org.NOTHING"]"#,
+        )
+        .replace("@second-look", "second"),
+    )
+    .expect("angle");
+    let r = harness(&["--json", "check-angle", &path], &kc, None);
+    assert_eq!(r.code, EXIT_FAILED);
+    let lines = json_lines(&r.out);
+    assert_eq!(lines.len(), 5, "{}", r.out);
+    assert!(lines[..4].iter().all(|l| l["kind"] == "check_problem"));
+    assert_eq!(lines[0]["field"], "handle");
+    assert_eq!(lines[1]["field"], "arc");
+    assert_eq!(lines[2]["field"], "focusTypes[0]");
+    assert_eq!(lines[3]["field"], "focusTypes[1]");
+    assert_eq!(lines[4]["kind"], "check_refused");
+    assert_eq!(lines[4]["what"], "angle");
+
+    // A module the person added to the data folder is found there; one given as a folder is checked
+    // first, and named when it is itself refused.
+    let data = TempDir::new("check-angle-data");
+    let ledger = data.0.join("modules/ledger");
+    std::fs::create_dir_all(&ledger).expect("module folder");
+    let manifest = r#"{"id":"ledger","version":"1.0.0","tier":"D","publisher":"An invented publisher","title":"Ledger","about":"An invented module.","arcs":{"review":[{"id":"a","title":"A","brief":"B"}]}}"#;
+    std::fs::write(ledger.join("module.json"), manifest).expect("manifest");
+    std::fs::write(&file, angle("ledger", r#","arc":"review""#)).expect("angle");
+    let r = harness(&["check-angle", &path], &kc, None);
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.out
+            .contains("over: names ledger, which is not among the modules that load here"),
+        "{}",
+        r.out
+    );
+    let r = harness(&["check-angle", &path], &kc, Some(&data));
+    assert_eq!(r.code, EXIT_OK, "{}", r.out);
+    let r = harness(
+        &["check-angle", &path, "--module", &ledger.to_string_lossy()],
+        &kc,
+        None,
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.out);
+    std::fs::write(ledger.join("module.json"), manifest.replace("1.0.0", "one")).expect("manifest");
+    let r = harness(
+        &["check-angle", &path, "--module", &ledger.to_string_lossy()],
+        &kc,
+        None,
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.out
+            .contains("is refused, at version: \"one\" is not a version"),
+        "{}",
+        r.out
+    );
+}
+
+/// S121: `harness check-document-type` runs the document type library's validator and opens the
+/// template as the app opens every template.
+#[test]
+fn check_document_type_prints_every_problem_and_opens_its_template() {
+    let kc = MockKeychain::refusing("checking a document type needs no keychain");
+    let t = TempDir::new("check-document-type");
+    let dir = t.0.to_string_lossy().into_owned();
+    let contract = templates().join("examples/contract");
+    std::fs::copy(contract.join("contract.dotx"), t.0.join("house.dotx")).expect("template");
+    let entry = |extra: &str| {
+        format!(
+            r#"{{"name":"Meeting note","recognise":"A note of a meeting: who came, what was decided.","fields":[{{"name":"attendees","kind":{{"entity":"PERSON"}}}}],"template":"house.dotx"{extra}}}"#
+        )
+    };
+    std::fs::write(t.0.join("document-type.json"), entry("")).expect("type");
+    let r = harness(&["check-document-type", &dir], &kc, None);
+    assert_eq!(r.code, EXIT_OK, "{}{}", r.out, r.err);
+    assert_eq!(
+        r.out,
+        format!(
+            "The document type Meeting note (1 field, written in house.dotx) passes the validator: the document type library would take {dir}.\n"
+        )
+    );
+
+    // A template that does not open, and a field and a level the library refuses: every one, and exit 1.
+    std::fs::write(t.0.join("house.dotx"), b"not a template").expect("template");
+    std::fs::write(
+        t.0.join("document-type.json"),
+        entry(r#","sensitivity":"public""#)
+            .replace(r#""entity":"PERSON""#, r#""entity":"org.OFFER""#),
+    )
+    .expect("type");
+    let r = harness(&["check-document-type", &dir], &kc, None);
+    assert_eq!(r.code, EXIT_FAILED, "{}", r.out);
+    assert!(
+        r.out
+            .contains("sensitivity: \"public\" is not project or a higher level"),
+        "{}",
+        r.out
+    );
+    assert!(r.out.contains("1 problem in"), "{}", r.out);
+    std::fs::write(
+        t.0.join("document-type.json"),
+        entry("").replace(r#""entity":"PERSON""#, r#""entity":"org.OFFER""#),
+    )
+    .expect("type");
+    let r = harness(&["--json", "check-document-type", &dir], &kc, None);
+    assert_eq!(r.code, EXIT_FAILED);
+    let lines = json_lines(&r.out);
+    assert_eq!(lines.len(), 2, "{}", r.out);
+    assert_eq!(lines[0]["field"], "fields[0].kind");
+    assert_eq!(lines[1]["what"], "document type");
+    std::fs::write(t.0.join("document-type.json"), entry("")).expect("type");
+    let r = harness(&["check-document-type", &dir], &kc, None);
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.out.starts_with("template: This template can't be used"),
+        "{}",
+        r.out
+    );
+}
+
+/// S121: `harness check-host` runs the add-host check against a stand-in host and saves nothing; a host
+/// already in the pool is refused, one host, one entry.
+#[test]
+fn check_host_checks_as_adding_does_and_saves_nothing() {
+    let (_rt, stub) = stub_host("stub:1b");
+    let t = TempDir::new("check-host");
+    let kc = MockKeychain::new();
+    let url = stub.url();
+    let r = harness(&["check-host", &url], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}{}", r.out, r.err);
+    let lines: Vec<&str> = r.out.lines().collect();
+    assert_eq!(
+        lines[0],
+        format!(
+            "Ollama 0.40.13 answers at {url}, holding 1 model: the app would add it. Nothing was saved or measured."
+        )
+    );
+    assert!(lines[1].starts_with("  stub:1b  "), "{}", lines[1]);
+    assert!(lines[1].ends_with("loaded now"), "{}", lines[1]);
+    let listed = harness(&["host", "list"], &kc, Some(&t));
+    assert_eq!(
+        listed.out,
+        "No model hosts yet. Add one with `harness host add <address>`.\n"
+    );
+    let lines = json_lines(&harness(&["--json", "check-host", &url], &kc, Some(&t)).out);
+    assert_eq!(lines[0]["kind"], "host_checked");
+    assert_eq!(lines[1]["kind"], "host_model");
+    assert_eq!(lines[1]["loaded"], true);
+
+    script_probe(&stub);
+    let r = harness(&["host", "add", &url], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let id = format!("127-0-0-1-{}", stub.host_port().port);
+    let r = harness(&["check-host", &url], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_FAILED);
+    assert_eq!(
+        r.out,
+        format!(
+            "{url} is already in the pool, as {id}: one host, one entry. `harness host measure {id}` measures it again.\n"
+        )
+    );
+
+    // Plain HTTP outside a private network is asked about, as adding is.
+    let r = harness(&["check-host", "http://8.8.8.8:11434"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(r.err.contains("8.8.8.8:11434"), "{}", r.err);
+}
+
 // ---- S120: harness types ----
 
 /// S120: `harness types add` keeps a type in the library with its fields, level, template, sources and

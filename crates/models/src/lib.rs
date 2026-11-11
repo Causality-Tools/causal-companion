@@ -28,8 +28,8 @@ pub use cache::{
 pub use client::{HostKind, ModelClient};
 pub use error::ModelsError;
 pub use hosts::{
-    HostView, Hosts, MIGRATIONS, ModelView, effective_effort, host_id_for, plain_http_risk,
-    plain_http_risk_resolved,
+    HostCheck, HostView, Hosts, MIGRATIONS, ModelView, effective_effort, host_id_for,
+    plain_http_risk, plain_http_risk_resolved,
 };
 pub use openai::{OpenAiClient, ServedModel};
 pub use pool::{Abilities, Effort, MIN_READING_CONTEXT, Pool, Role, Sensitivity, is_remote_model};

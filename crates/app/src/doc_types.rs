@@ -498,6 +498,82 @@ fn check_new(t: &NewType) -> Result<()> {
     Ok(())
 }
 
+/// A document type's folder the validator passes (S121): its file as read, the type it makes, and its
+/// template's name and kind, opened as the office crate opens it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checked {
+    pub entry: cc_sdk::DocumentTypeEntry,
+    pub new_type: NewType,
+    pub template: Option<(String, TemplateKind)>,
+}
+
+/// Checks a document type's folder, `document-type.json` and the template it names (S121): the `sdk`
+/// crate's validator over the base kinds of thing, then its template opened as the library opens every
+/// template ([`check_template`]), then the library's own check on the type it makes ([`add`]'s). Every
+/// problem at once, each naming its field or file. The library takes no folder yet; when it does, this
+/// is its check.
+pub fn check_folder(dir: &std::path::Path) -> std::result::Result<Checked, Vec<cc_sdk::Problem>> {
+    let entry = cc_sdk::check_document_type_dir(dir, &crate::modules::base())?;
+    let mut found = Vec::new();
+    let template = entry.template.as_ref().and_then(|name| {
+        let opened = std::fs::read(dir.join(name))
+            .map_err(|e| cannot_use(format!("{name} could not be read ({e}).")))
+            .and_then(|bytes| check_template(name, &bytes));
+        match opened {
+            Ok(kind) => Some((name.clone(), kind)),
+            Err(why) => {
+                found.push(cc_sdk::Problem {
+                    field: "template".into(),
+                    words: why,
+                });
+                None
+            }
+        }
+    });
+    let deck = template
+        .as_ref()
+        .is_some_and(|(_, k)| *k == TemplateKind::PowerPoint);
+    let new_type = NewType {
+        name: entry.name.clone(),
+        recognise: entry.recognise.clone(),
+        fields: entry.fields.iter().map(TypeField::from_manifest).collect(),
+        summary: entry.summary.clone().unwrap_or_default(),
+        sensitivity: match entry.sensitivity {
+            cc_sdk::TypeLevel::Project => None,
+            cc_sdk::TypeLevel::Restricted => Some(Sensitivity::Confidential),
+            cc_sdk::TypeLevel::Secret => Some(Sensitivity::Private),
+        },
+        sources: entry.sources_show_as.map_or(
+            if deck {
+                SourcesAs::Notes
+            } else {
+                SourcesAs::Comments
+            },
+            SourcesAs::from,
+        ),
+        marking: match entry.marking {
+            cc_sdk::Marking::None => Marking::None,
+            cc_sdk::Marking::Header => Marking::Header,
+            cc_sdk::Marking::Footer => Marking::Footer,
+        },
+    };
+    if let Err(AppError::Work(e)) = check_new(&new_type) {
+        found.push(cc_sdk::Problem {
+            field: cc_sdk::DOCUMENT_TYPE_FILE.into(),
+            words: e.message,
+        });
+    }
+    if found.is_empty() {
+        Ok(Checked {
+            entry,
+            new_type,
+            template,
+        })
+    } else {
+        Err(found)
+    }
+}
+
 /// Makes or changes one of the person's own types in their library (S120), with its template when
 /// given. A template that can't be used is not kept, and the type is kept without it, saying why. A
 /// type of the same name is changed, and each project's copy of it then has an update to review.
