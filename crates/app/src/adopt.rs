@@ -149,7 +149,7 @@ impl App {
     /// switched-on modules, what the person's projects promoted for that base, and what this project
     /// adopted, the more specific winning except over the pinned core.
     pub fn harness_of(&self, store: &ProjectStore) -> Result<Assembled> {
-        let h0 = crate::modules::base_in(store)?;
+        let h0 = self.modules().base_in(store)?;
         let learned = self.learned_layer(store, &h0.hash())?;
         let adopted = Adopted::new(store)
             .and_then(|a| a.layer())
@@ -249,7 +249,7 @@ impl App {
         let chosen = crate::work::answer_in(store, &chosen_run)?
             .ok_or_else(|| not_adopted("The chosen candidate's answer was not kept."))?;
         let adopted = Adopted::new(store).map_err(work_error)?;
-        let h0 = crate::modules::base_in(store)?;
+        let h0 = self.modules().base_in(store)?;
         let h0_hash = h0.hash();
         // The layer the candidate was built over: the project's own, unless it sits on another module
         // base, when the run left it out and the candidate was built without it.

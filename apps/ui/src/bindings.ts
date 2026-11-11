@@ -138,10 +138,10 @@ export const commands = {
 	/**  Sets a project's extraction budget in tokens a month (S047). */
 	setExtractionBudget: (project: string, tokens: number) => typedError<ExtractionBudgetView_Serialize, Failure>(__TAURI_INVOKE("set_extraction_budget", { project, tokens })),
 	/**
-	 *  Every module the app carries, for Settings › Add-ons: those that load and those the validator
-	 *  refused, with why (S116).
+	 *  Every module, carried or added to the data folder, for Settings › Add-ons: those that load, those
+	 *  installed but off and those the validator refused, with why (S116, S117).
 	 */
-	addOnModules: () => typedError<AddOnModuleView[], Failure>(__TAURI_INVOKE("add_on_modules")),
+	addOnModules: () => typedError<AddOnModuleView_Serialize[], Failure>(__TAURI_INVOKE("add_on_modules")),
 	/**  The modules a project may switch on, each saying whether it is on (S139). */
 	projectModules: (project: string) => typedError<ModuleView[], Failure>(__TAURI_INVOKE("project_modules", { project })),
 	/**  Switches a module on or off for a project; the next map reads every document again with it. */
@@ -382,10 +382,16 @@ export const events = {
 
 /* Types */
 /**
- *  A module the app carries, as Settings › Add-ons lists it (S116): what it says of itself and, when
- *  the validator refused it, every problem, each naming its field. A refused module never loads.
+ *  A module, as Settings › Add-ons lists it (S116, S117): what it says of itself and, when the
+ *  validator refused it, every problem, each naming its field. A refused module never loads.
  */
-export type AddOnModuleView = {
+export type AddOnModuleView = AddOnModuleView_Serialize | AddOnModuleView_Deserialize;
+
+/**
+ *  A module, as Settings › Add-ons lists it (S116, S117): what it says of itself and, when the
+ *  validator refused it, every problem, each naming its field. A refused module never loads.
+ */
+export type AddOnModuleView_Deserialize = {
 	name: string,
 	title: string,
 	about: string,
@@ -395,6 +401,36 @@ export type AddOnModuleView = {
 	kinds: string[],
 	/**  Why it was refused, one line per problem; empty when it loads. */
 	refused: string[],
+	/**
+	 *  Installed but off (S117): why it cannot run here, such as a tier X module's "Can't run on this
+	 *  computer yet", and what would turn it on. None when it loads or was refused.
+	 */
+	off?: string | null,
+	/**  Whether the person added it to the data folder's `modules`, rather than the app carrying it. */
+	added: boolean,
+};
+
+/**
+ *  A module, as Settings › Add-ons lists it (S116, S117): what it says of itself and, when the
+ *  validator refused it, every problem, each naming its field. A refused module never loads.
+ */
+export type AddOnModuleView_Serialize = {
+	name: string,
+	title: string,
+	about: string,
+	version: string,
+	/**  D, B or X; empty when the manifest does not say. */
+	tier: string,
+	kinds: string[],
+	/**  Why it was refused, one line per problem; empty when it loads. */
+	refused: string[],
+	/**
+	 *  Installed but off (S117): why it cannot run here, such as a tier X module's "Can't run on this
+	 *  computer yet", and what would turn it on. None when it loads or was refused.
+	 */
+	off?: string,
+	/**  Whether the person added it to the data folder's `modules`, rather than the app carrying it. */
+	added: boolean,
 };
 
 /**

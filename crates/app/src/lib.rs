@@ -898,6 +898,9 @@ pub struct App {
     embedder: Embedding,
     /// The sandbox every child process runs in, and whether it holds, checked once (S063).
     sandbox: std::sync::Arc<cc_sandbox::Sandbox>,
+    /// The modules it works with (S117): those carried, the person's own in the data folder, and the
+    /// tier B code the composition root compiled in.
+    modules: modules::Modules,
     /// Who reads each mapped file (S042): the parser worker in the app and the `harness` command, which
     /// choose it ([`App::parsing_in_worker`]); this process's own parsers otherwise, as in tests.
     parser: std::sync::Arc<dyn cc_ingest::Parser>,
@@ -1042,7 +1045,9 @@ impl App {
             dir.root(),
         ));
         let embedder = std::sync::Arc::new(InAppModels::new(program, &dir));
+        let modules = modules::Modules::new(dir.added_modules(), modules::Registry::new());
         let app = Self {
+            modules,
             dir,
             person,
             gateway,
@@ -1073,6 +1078,19 @@ impl App {
         // A search engine the person runs is admitted for searches from the start (S079).
         app.admit_search_host()?;
         Ok(app)
+    }
+
+    /// The app with `code`, the tier B module code the composition root compiles in, each under its
+    /// module's id (S117). Twins made after share it.
+    pub fn with_tier_b(mut self, code: modules::Registry) -> Self {
+        self.modules = self.modules.with_code(code);
+        self
+    }
+
+    /// The modules this app works with: those carried, the person's own added to the data folder (read
+    /// again at every call) and the tier B code compiled in (S117).
+    pub fn modules(&self) -> &modules::Modules {
+        &self.modules
     }
 
     /// The app confirming each class (c) call in `confirm`, the shell's native dialog (S067): only its yes
@@ -1198,6 +1216,7 @@ impl App {
     /// runtime drives: a thread with a runtime of its own takes [`App::twin_with_own_connections`].
     pub fn twin(&self) -> Result<App> {
         Ok(App {
+            modules: self.modules.clone(),
             dir: self.dir.clone(),
             person: self.person.reopen()?,
             gateway: self.gateway.clone(),

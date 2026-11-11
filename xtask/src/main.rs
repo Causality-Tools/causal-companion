@@ -263,6 +263,7 @@ fn metadata(root: &Path) -> Result<Value, String> {
 fn deps(root: &Path) -> Result<(), String> {
     let md = metadata(root)?;
     let mut problems = owner_problems(&md);
+    problems.extend(tier_b_problems(&md));
     problems.extend(test_support_problems(&md));
     let (licence_problems, noted) = licence_problems(&md);
     problems.extend(licence_problems);
@@ -362,6 +363,66 @@ fn owner_problems(md: &Value) -> Vec<String> {
                 problems.push(format!(
                     "cc-core depends on {dep}; the core may depend only on {}",
                     CORE_ALLOWED.join(", ")
+                ));
+            }
+        }
+    }
+    problems
+}
+
+/// The composition roots (S117): the only crates that may name a module, and so the only ones that may
+/// depend on a tier B module's crate, to compile it in and register it under its id.
+const COMPOSITION_ROOTS: &[&str] = &["causal-companion", "cc-cli"];
+/// What a tier B module's crate may depend on: the `sdk` crate alone.
+const TIER_B_ALLOWED: &[&str] = &["cc-sdk"];
+
+/// The workspace's tier B module crates (S117): each member whose `Cargo.toml` is in a module's folder,
+/// `modules/<id>/`.
+fn tier_b_crates(md: &Value) -> BTreeSet<&str> {
+    let members = members(md);
+    let modules = md["workspace_root"]
+        .as_str()
+        .map(|r| Path::new(r).join("modules"));
+    md["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["id"].as_str().is_some_and(|id| members.contains(id)))
+        .filter(|p| {
+            let at = p["manifest_path"].as_str().map(Path::new);
+            matches!((&modules, at), (Some(m), Some(at)) if at.starts_with(m))
+        })
+        .filter_map(|p| p["name"].as_str())
+        .collect()
+}
+
+/// Every dependency that breaks a tier B rule (S117): a crate other than a composition root that depends
+/// on a tier B module's crate, and a tier B crate that depends on anything but `sdk`. Dev-dependencies
+/// are a crate's tests' own.
+fn tier_b_problems(md: &Value) -> Vec<String> {
+    let tier_b = tier_b_crates(md);
+    let members = members(md);
+    let mut problems = Vec::new();
+    for p in md["packages"].as_array().into_iter().flatten() {
+        if !p["id"].as_str().is_some_and(|id| members.contains(id)) {
+            continue;
+        }
+        let name = p["name"].as_str().unwrap_or("?");
+        for d in p["dependencies"].as_array().into_iter().flatten() {
+            if d["kind"].as_str() == Some("dev") {
+                continue;
+            }
+            let dep = d["name"].as_str().unwrap_or("?");
+            if tier_b.contains(dep) && !COMPOSITION_ROOTS.contains(&name) {
+                problems.push(format!(
+                    "{name} depends on {dep}, a tier B module's crate, which only the composition roots {} may compile in",
+                    COMPOSITION_ROOTS.join(", ")
+                ));
+            }
+            if tier_b.contains(name) && !TIER_B_ALLOWED.contains(&dep) {
+                problems.push(format!(
+                    "{name}, a tier B module's crate, depends on {dep}; a tier B crate depends on {} only",
+                    TIER_B_ALLOWED.join(", ")
                 ));
             }
         }
@@ -613,6 +674,32 @@ const RULES: &[Rule] = &[
     },
 ];
 
+/// What a tier B module's crate may never do (S117): call a model, touch storage, open a socket or start
+/// a process. It is handed a typed view and returns findings; the host does the rest.
+const TIER_B_FORBIDDEN: &[&str] = &[
+    "std::fs",
+    "std::net",
+    "std::process",
+    "std::env",
+    "tokio",
+    "TcpStream",
+    "TcpListener",
+    "UdpSocket",
+    "Command::new",
+    "rusqlite",
+    "libsqlite3",
+    "reqwest",
+    "cc_models",
+    "cc_local_models",
+    "cc_store",
+    "cc_graph",
+    "cc_egress",
+    "cc_sandbox",
+    "cc_app",
+    "File::",
+    "OpenOptions",
+];
+
 /// What the core may never touch: it does no I/O.
 const CORE_FORBIDDEN: &[&str] = &[
     "std::fs",
@@ -629,7 +716,10 @@ const CORE_FORBIDDEN: &[&str] = &[
 
 fn scan(root: &Path) -> Result<(), String> {
     let words = domain_words(root);
-    let (count, problems) = scan_tree(root, &words);
+    let (count, mut problems) = scan_tree(root, &words);
+    let (more, tier_b) = scan_modules(root);
+    problems.extend(tier_b);
+    let count = count + more;
     if problems.is_empty() {
         println!(
             "   {count} files scanned against {} domain words",
@@ -641,8 +731,10 @@ fn scan(root: &Path) -> Result<(), String> {
     }
 }
 
-/// Scans `crates/` and `apps/` under `root`; returns the files read and every problem found.
+/// Scans `crates/` and `apps/` under `root`; returns the files read and every problem found. A crate's
+/// Rust that names a module's id is refused too: only the composition roots name a module (S117).
 fn scan_tree(root: &Path, words: &[String]) -> (usize, Vec<String>) {
+    let ids = module_ids(root);
     let mut files = Vec::new();
     for dir in ["crates", "apps"] {
         collect(&root.join(dir), &mut files);
@@ -667,8 +759,94 @@ fn scan_tree(root: &Path, words: &[String]) -> (usize, Vec<String>) {
         };
         count += 1;
         problems.extend(scan_text(&rel, &text, is_rust, words));
+        if is_rust && rel.starts_with("crates/") {
+            problems.extend(module_id_problems(&rel, &text, &ids));
+        }
     }
     (count, problems)
+}
+
+/// The id of every module in the workspace's `modules/`, from each folder's `module.json`.
+fn module_ids(root: &Path) -> Vec<String> {
+    let mut ids: Vec<String> = std::fs::read_dir(root.join("modules"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path().join("module.json")).ok())
+        .filter_map(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter_map(|v| v["id"].as_str().map(str::to_string))
+        .filter(|id| !id.is_empty())
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// Each line of a crate's Rust that names a module by its id, as a string (`"id"`) or one of its kinds
+/// (`"id.TYPE"`): only the composition roots, `apps/desktop` and `apps/cli`, name a module (S117).
+fn module_id_problems(rel: &str, text: &str, ids: &[String]) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let code = strip_line_comment(line);
+        for id in ids {
+            if code.contains(&format!("\"{id}\"")) || code.contains(&format!("\"{id}.")) {
+                problems.push(format!(
+                    "{rel}:{}: names the module {id}; only the composition roots (apps/desktop, apps/cli) name a module",
+                    i + 1
+                ));
+            }
+        }
+    }
+    problems
+}
+
+/// Scans the Rust of every tier B module's crate (a module folder holding a `Cargo.toml`) for a model,
+/// storage, socket or process call; returns the files read and every problem found. A module's domain
+/// words belong there, so they are not scanned for.
+fn scan_modules(root: &Path) -> (usize, Vec<String>) {
+    let mut files = Vec::new();
+    for e in std::fs::read_dir(root.join("modules"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if e.path().join("Cargo.toml").is_file() {
+            collect(&e.path(), &mut files);
+        }
+    }
+    let mut problems = Vec::new();
+    let mut count = 0;
+    for f in files
+        .iter()
+        .filter(|f| f.extension().is_some_and(|e| e == "rs"))
+    {
+        let rel = f
+            .strip_prefix(root)
+            .unwrap_or(f)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let Ok(text) = std::fs::read_to_string(f) else {
+            continue;
+        };
+        count += 1;
+        problems.extend(tier_b_text_problems(&rel, &text));
+    }
+    (count, problems)
+}
+
+/// Each line of a tier B crate's Rust that would call a model, touch storage, open a socket or start a
+/// process.
+fn tier_b_text_problems(rel: &str, text: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let code = strip_line_comment(line);
+        if let Some(needle) = TIER_B_FORBIDDEN.iter().find(|x| code.contains(**x)) {
+            problems.push(format!(
+                "{rel}:{}: `{needle}` in a tier B module's crate, which calls no model and touches no storage, socket or process",
+                i + 1
+            ));
+        }
+    }
+    problems
 }
 
 fn scan_text(rel: &str, text: &str, is_rust: bool, words: &[String]) -> Vec<String> {
@@ -936,6 +1114,106 @@ mod tests {
             .filter(|p| p.contains("cc-keychain"))
             .collect();
         assert!(p.is_empty(), "{p:?}");
+    }
+
+    /// S117: only the composition roots may depend on a tier B module's crate, and that crate depends on
+    /// `sdk` alone; a test's dev-dependency is its own.
+    #[test]
+    fn a_tier_b_crate_is_compiled_in_by_the_roots_alone_and_depends_on_sdk_only() {
+        let md = json!({
+            "workspace_root": "/w",
+            "workspace_members": ["j", "a", "b", "c", "d"],
+            "packages": [
+                {"id": "j", "name": "jots-checks", "manifest_path": "/w/modules/jots/Cargo.toml",
+                 "dependencies": [{"name": "cc-sdk", "kind": null}, {"name": "cc-store", "kind": null},
+                                  {"name": "serde_json", "kind": "dev"}]},
+                {"id": "a", "name": "causal-companion", "manifest_path": "/w/apps/desktop/Cargo.toml",
+                 "dependencies": [{"name": "jots-checks", "kind": null}]},
+                {"id": "b", "name": "cc-cli", "manifest_path": "/w/apps/cli/Cargo.toml",
+                 "dependencies": [{"name": "jots-checks", "kind": null}]},
+                {"id": "c", "name": "cc-app", "manifest_path": "/w/crates/app/Cargo.toml",
+                 "dependencies": [{"name": "jots-checks", "kind": null}]},
+                {"id": "d", "name": "cc-research", "manifest_path": "/w/crates/research/Cargo.toml",
+                 "dependencies": [{"name": "jots-checks", "kind": "dev"}]}
+            ]
+        });
+        assert_eq!(tier_b_crates(&md), BTreeSet::from(["jots-checks"]));
+        let p = tier_b_problems(&md);
+        assert_eq!(p.len(), 2, "{p:?}");
+        assert_eq!(
+            p[0],
+            "jots-checks, a tier B module's crate, depends on cc-store; a tier B crate depends on cc-sdk only"
+        );
+        assert!(
+            p[1].starts_with("cc-app depends on jots-checks, a tier B module's crate"),
+            "{}",
+            p[1]
+        );
+    }
+
+    /// S117: a crate's Rust that names a module, by its id or one of its kinds, is refused; a comment, or
+    /// a word that only begins with the id, is not.
+    #[test]
+    fn a_crate_that_names_a_module_is_refused() {
+        let ids = ["jots".to_string()];
+        let text =
+            "let m = \"jots\";\nlet k = \"jots.ITEM\";\n// the jots module\nlet w = \"jotsy\";";
+        let p = module_id_problems("crates/app/src/lib.rs", text, &ids);
+        assert_eq!(p.len(), 2, "{p:?}");
+        assert!(p[0].starts_with("crates/app/src/lib.rs:1: names the module jots"));
+        assert!(p[1].starts_with("crates/app/src/lib.rs:2:"));
+    }
+
+    /// S117: a tier B crate's Rust is scanned for a model, storage, socket or process call, and a
+    /// module's domain words stay allowed; a module folder with no crate holds no Rust to scan.
+    #[test]
+    fn a_tier_b_crate_may_not_touch_storage_sockets_processes_or_models() {
+        let tmp = std::env::temp_dir().join(format!("xtask-tier-b-{}", std::process::id()));
+        std::fs::create_dir_all(tmp.join("modules/jots/src")).unwrap();
+        std::fs::create_dir_all(tmp.join("modules/plain/src")).unwrap();
+        std::fs::write(tmp.join("modules/jots/Cargo.toml"), "[package]").unwrap();
+        std::fs::write(
+            tmp.join("modules/jots/module.json"),
+            r#"{"id":"jots","tier":"B"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.join("modules/jots/src/lib.rs"),
+            "// every tender\nlet t = std::fs::read(\"x\");\nlet s = std::net::TcpStream::connect(\"a\");\nlet c = cc_models::chat();\nlet v = view.things.len();",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.join("modules/plain/src/lib.rs"),
+            "std::fs::read(\"x\");",
+        )
+        .unwrap();
+        let (count, p) = scan_modules(&tmp);
+        let ids = module_ids(&tmp);
+        std::fs::remove_dir_all(&tmp).ok();
+        assert_eq!(count, 1, "only the module with a crate");
+        assert_eq!(p.len(), 3, "{p:?}");
+        assert!(
+            p[0].starts_with("modules/jots/src/lib.rs:2: `std::fs` in a tier B module's crate")
+        );
+        assert!(p[1].contains("`std::net`"));
+        assert!(p[2].contains("`cc_models`"));
+        assert_eq!(ids, ["jots"]);
+    }
+
+    /// S117: the workspace as it is keeps the rule: no crate names a module the workspace carries.
+    #[test]
+    fn the_workspace_s_crates_name_no_module() {
+        let root = workspace_root();
+        assert!(
+            !module_ids(&root).is_empty(),
+            "the workspace carries a module"
+        );
+        let (_, problems) = scan_tree(&root, &[]);
+        let named: Vec<&String> = problems
+            .iter()
+            .filter(|p| p.contains("names the module"))
+            .collect();
+        assert!(named.is_empty(), "{named:?}");
     }
 
     #[test]

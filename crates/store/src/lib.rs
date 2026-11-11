@@ -200,6 +200,10 @@ impl DataDir {
     pub fn models(&self) -> PathBuf {
         self.root.join("models")
     }
+    /// The modules the person adds (S117), one folder each holding its `module.json`.
+    pub fn added_modules(&self) -> PathBuf {
+        self.root.join("modules")
+    }
 }
 
 fn open_encrypted(path: &Path, key: &FileKey) -> Result<Connection> {

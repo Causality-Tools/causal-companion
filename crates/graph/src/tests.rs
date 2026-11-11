@@ -396,7 +396,7 @@ fn planted_name_variants_are_joined_within_their_kind_and_the_walks_follow_them(
         .expect("pryce");
     let org = g
         .add_node(NewNode::new("ORGANISATION", "Halvey Fitout Ltd"))
-        .expect("org");
+        .expect("an organisation");
     let org2 = g
         .add_node(NewNode::new("ORGANISATION", "Halvey Fitout"))
         .expect("org2");
@@ -424,7 +424,10 @@ fn planted_name_variants_are_joined_within_their_kind_and_the_walks_follow_them(
         !g.identity(&event).expect("event").contains(&helen),
         "never across kinds"
     );
-    assert_eq!(g.identity(&org).expect("org"), [org2.clone(), org.clone()]);
+    assert_eq!(
+        g.identity(&org).expect("an organisation"),
+        [org2.clone(), org.clone()]
+    );
     assert_eq!(
         report.unsure,
         [Unsure {
@@ -1046,7 +1049,7 @@ fn a_web_address_is_never_its_owner_and_is_linked_as_its_website() {
                 .with_alias("acme.io")
                 .with_evidence(ev("d", 0, "Acme Ltd")),
         )
-        .expect("org");
+        .expect("an organisation");
     let site = g
         .add_node(NewNode::new("ORGANISATION", "acme.io").with_evidence(ev("d", 20, "acme.io")))
         .expect("site");
@@ -1138,7 +1141,7 @@ fn a_link_joining_kinds_its_type_does_not_allow_is_refused_in_words() {
         .expect("site");
     let org = g
         .add_node(NewNode::new("ORGANISATION", "Acme").with_evidence(ev("d", 10, "Acme")))
-        .expect("org");
+        .expect("an organisation");
     let amount = g
         .add_node(NewNode::new("AMOUNT", "£5k").with_evidence(ev("d", 20, "£5k")))
         .expect("amount");

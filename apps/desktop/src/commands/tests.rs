@@ -1039,11 +1039,12 @@ async fn a_failed_measurement_shows_on_the_model_and_measure_again_fixes_it() {
     assert_eq!(e.problem, "models/no-such-host");
 }
 
-// ---- S116 Settings › Add-ons lists every module the app carries ----
+// ---- S116, S117 Settings › Add-ons lists every module, carried or added, with its state ----
 
 #[tokio::test(flavor = "multi_thread")]
 async fn add_ons_list_every_module_the_app_carries_with_its_state() {
-    let listed = add_on_modules().await.expect("listed");
+    let (t, core) = core("cmd-add-ons");
+    let listed = add_on_modules(&core).await.expect("listed");
     let org = listed
         .iter()
         .find(|m| m.name == "org")
@@ -1052,6 +1053,27 @@ async fn add_ons_list_every_module_the_app_carries_with_its_state() {
     assert_eq!(org.version, "1.0.0");
     assert!(org.refused.is_empty(), "{org:?}");
     assert!(org.kinds.iter().any(|k| k == "org.SELLS"), "{org:?}");
+    assert!(org.off.is_none() && !org.added, "{org:?}");
+
+    // S117: a tier X module added to the data folder while the app runs is listed at once, installed
+    // but off, and is not offered to a project.
+    let dir = t.path().join("data/modules/probe");
+    std::fs::create_dir_all(&dir).expect("folder");
+    std::fs::write(
+        dir.join("module.json"),
+        r#"{"id":"probe","version":"0.1.0","tier":"X","publisher":"An invented publisher","title":"Probe","about":"An invented module.","server":{"command":["./serve"]}}"#,
+    )
+    .expect("manifest");
+    std::fs::write(dir.join("serve"), "#!/bin/sh\n").expect("server");
+    let listed = add_on_modules(&core).await.expect("listed");
+    let probe = listed.iter().find(|m| m.name == "probe").expect("listed");
+    assert!(probe.added && probe.refused.is_empty(), "{probe:?}");
+    assert_eq!(probe.off.as_deref(), Some(cc_app::modules::TIER_X_OFF));
+    let p = new_project(&core, "Demo".into(), demo_folder())
+        .await
+        .expect("made");
+    let offered = project_modules(&core, p.id).await.expect("offered");
+    assert!(!offered.iter().any(|m| m.name == "probe"), "{offered:?}");
 }
 
 // ---- S139 the window lists a project's modules and switches one ----
@@ -1087,7 +1109,10 @@ async fn a_project_s_modules_are_listed_and_one_is_switched_on_and_off() {
     let none = set_project_module(&core, p.id.clone(), "nonesuch".into(), true)
         .await
         .unwrap_err();
-    assert_eq!(none.message, "There is no module called nonesuch.");
+    assert_eq!(
+        none.message,
+        "There is no module called nonesuch that can run here."
+    );
     assert!(none.next_step.starts_with("The modules are: "), "{none:?}");
     let nowhere = project_modules(&core, "no-such-project".into())
         .await

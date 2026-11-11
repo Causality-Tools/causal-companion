@@ -2153,10 +2153,14 @@ pub async fn codex_page(
     .await
 }
 
-/// The modules the app carries, each saying whether the project has it on (S139).
-fn module_views(store: &ProjectStore) -> Result<Vec<ModuleView>, Failure> {
+/// The modules that can run here, each saying whether the project has it on (S139).
+fn module_views(
+    modules: &cc_app::modules::Modules,
+    store: &ProjectStore,
+) -> Result<Vec<ModuleView>, Failure> {
     let on = cc_app::modules::active(store).map_err(fail)?;
-    Ok(cc_app::modules::available()
+    Ok(modules
+        .available()
         .map_err(fail)?
         .into_iter()
         .map(|m| ModuleView {
@@ -2169,26 +2173,34 @@ fn module_views(store: &ProjectStore) -> Result<Vec<ModuleView>, Failure> {
         .collect())
 }
 
-/// Every module the app carries, for Settings › Add-ons (S116): those that load, and those the
-/// validator refused, each with every problem it found.
-pub async fn add_on_modules() -> Result<Vec<AddOnModuleView>, Failure> {
-    Ok(cc_app::modules::listing()
-        .into_iter()
-        .map(|m| AddOnModuleView {
-            name: m.name,
-            title: m.title,
-            about: m.about,
-            version: m.version,
-            tier: m.tier,
-            kinds: m.kinds,
-            refused: m.refused,
-        })
-        .collect())
+/// Every module, for Settings › Add-ons (S116, S117): those the app carries and those the person added
+/// to the data folder, read again now; each loads, is installed but off with why, or was refused by the
+/// validator with every problem it found.
+pub async fn add_on_modules(core: &Core) -> Result<Vec<AddOnModuleView>, Failure> {
+    core.read(|reader| {
+        Ok(reader
+            .modules()
+            .listing()
+            .into_iter()
+            .map(|m| AddOnModuleView {
+                name: m.name,
+                title: m.title,
+                about: m.about,
+                version: m.version,
+                tier: m.tier,
+                kinds: m.kinds,
+                refused: m.refused,
+                off: m.off,
+                added: m.added,
+            })
+            .collect())
+    })
+    .await
 }
 
 /// The modules a project may switch on, and which it has (S139).
 pub async fn project_modules(core: &Core, project: String) -> Result<Vec<ModuleView>, Failure> {
-    core.read(move |reader| module_views(&open(reader, &project)?))
+    core.read(move |reader| module_views(reader.modules(), &open(reader, &project)?))
         .await
 }
 
@@ -2206,8 +2218,8 @@ pub async fn set_project_module(
             .person()
             .open_project(&entry.id, app.holder())
             .map_err(fail)?;
-        cc_app::modules::set(&store, &name, on).map_err(fail)?;
-        module_views(&store)
+        app.modules().set(&store, &name, on).map_err(fail)?;
+        module_views(app.modules(), &store)
     })
     .await
 }

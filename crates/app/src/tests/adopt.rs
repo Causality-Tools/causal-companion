@@ -343,7 +343,10 @@ pub(super) fn seed_win(app: &App, project: &str, evidence: Win, walk: &str) {
         .adopt(&NewVersion {
             harness: digest(&format!("after {}", evidence.run)),
             extends: digest(&format!("before {}", evidence.run)),
-            h0: crate::modules::base_in(&store).expect("base").hash(),
+            h0: crate::modules::Modules::carried()
+                .base_in(&store)
+                .expect("base")
+                .hash(),
             evidence,
             edit,
             layer,

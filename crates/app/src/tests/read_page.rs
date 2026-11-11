@@ -956,7 +956,7 @@ async fn the_apps_map_extracts_and_summarises_the_folders_files_and_never_a_page
 
     let store = app.open_project(&project.id).expect("open");
     assert_eq!(
-        crate::work::not_yet_mapped(&store).expect("checked"),
+        crate::work::not_yet_mapped(&store, &crate::modules::Modules::carried()).expect("checked"),
         None,
         "the page is not waiting to be mapped"
     );

@@ -815,8 +815,8 @@ pub struct ModuleView {
     pub on: bool,
 }
 
-/// A module the app carries, as Settings › Add-ons lists it (S116): what it says of itself and, when
-/// the validator refused it, every problem, each naming its field. A refused module never loads.
+/// A module, as Settings › Add-ons lists it (S116, S117): what it says of itself and, when the
+/// validator refused it, every problem, each naming its field. A refused module never loads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AddOnModuleView {
@@ -829,6 +829,13 @@ pub struct AddOnModuleView {
     pub kinds: Vec<String>,
     /// Why it was refused, one line per problem; empty when it loads.
     pub refused: Vec<String>,
+    /// Installed but off (S117): why it cannot run here, such as a tier X module's "Can't run on this
+    /// computer yet", and what would turn it on. None when it loads or was refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub off: Option<String>,
+    /// Whether the person added it to the data folder's `modules`, rather than the app carrying it.
+    pub added: bool,
 }
 
 /// A lesson a project holds, as Memory lists it (S100): when it applies, the rule, and where it came

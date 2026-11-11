@@ -1178,12 +1178,14 @@ async fn set_search_key(
     commands::set_search_key(&core, api_key).await
 }
 
-/// Every module the app carries, for Settings › Add-ons: those that load and those the validator
-/// refused, with why (S116).
+/// Every module, carried or added to the data folder, for Settings › Add-ons: those that load, those
+/// installed but off and those the validator refused, with why (S116, S117).
 #[tauri::command]
 #[specta::specta]
-async fn add_on_modules() -> Result<Vec<cc_ipc::AddOnModuleView>, Failure> {
-    commands::add_on_modules().await
+async fn add_on_modules(
+    core: tauri::State<'_, core::Core>,
+) -> Result<Vec<cc_ipc::AddOnModuleView>, Failure> {
+    commands::add_on_modules(&core).await
 }
 
 /// The modules a project may switch on, each saying whether it is on (S139).
@@ -1837,12 +1839,19 @@ fn open_data(
 }
 
 /// The app as the window runs it: a class (c) call is confirmed in the shell's own dialog, never by the
-/// window (S067), and each mapped file is read in the parser worker, this program started again in the
-/// sandbox (S042). Public for the test that maps through it with a program that is a worker
-/// (`tests/window_map_in_worker.rs`).
+/// window (S067), each mapped file is read in the parser worker, this program started again in the
+/// sandbox (S042), and the tier B module code this build compiles in is registered (S117). Public for
+/// the test that maps through it with a program that is a worker (`tests/window_map_in_worker.rs`).
 pub fn for_the_window(app: cc_app::App, shell: Arc<dyn pickers::Pickers>) -> cc_app::App {
     app.with_confirm(Arc::new(pickers::ShellConfirm(shell)))
         .parsing_in_worker()
+        .with_tier_b(tier_b())
+}
+
+/// The tier B module crates this build compiles in, each registered under its module's id (S117): only
+/// a composition root names one. None ships yet, so a tier B manifest is installed but off.
+pub fn tier_b() -> cc_app::modules::Registry {
+    cc_app::modules::Registry::new()
 }
 
 /// Folders and files dropped from the Finder onto the window, held by the core as drop `id` (S161): the

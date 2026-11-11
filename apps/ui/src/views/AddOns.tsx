@@ -4,9 +4,11 @@ import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 
 /**
- * Settings › Add-ons (S116): every module the app carries, its version and tier, and, where the core's
- * validator refused one, that it never loads and every problem it found, each naming its field. A module
- * is switched on per project, in the project's settings. View state only.
+ * Settings › Add-ons (S116, S117): every module the app carries or the person added to the data folder,
+ * its version and tier; one installed but off (a tier X module, until its sandbox is proven), with the
+ * core's words for why; and, where the core's validator refused one, that it never loads and every
+ * problem it found, each naming its field. A module is switched on per project, in the project's
+ * settings. View state only.
  */
 export function AddOns() {
   const [modules, setModules] = useState<AddOnModuleView[] | null>(null);
@@ -34,9 +36,15 @@ export function AddOns() {
                 <strong>{m.title || m.name}</strong>
                 {m.version ? ` ${m.version}` : ""}
                 {m.tier ? `, tier ${m.tier}` : ""}
-                {m.refused.length === 0 ? ": ready to switch on in a project." : ""}
+                {m.added ? ", added to the data folder" : ""}
+                {m.refused.length === 0 && !m.off ? ": ready to switch on in a project." : ""}
               </p>
               {m.about ? <p className="muted">{m.about}</p> : null}
+              {m.off && m.refused.length === 0 ? (
+                <p role="status" className="module-off">
+                  Installed but off. {m.off}
+                </p>
+              ) : null}
               {m.refused.length > 0 ? (
                 <div role="status" className="module-refused">
                   <p>

@@ -713,7 +713,7 @@ impl App {
         passes: cc_extract::Passes,
     ) -> Result<Estimate> {
         let store = self.open_project(&project.id)?;
-        let ontology = crate::modules::ontology_of(&store)?;
+        let ontology = self.modules().ontology_of(&store)?;
         cc_extract::estimate_as(&store, &ontology, passes).map_err(extract_error)
     }
 
@@ -722,7 +722,7 @@ impl App {
     /// read back. Its next map reads them as set.
     pub fn read_otherwise(&self, project: &ProjectEntry) -> Result<usize> {
         let store = self.open_project(&project.id)?;
-        let ontology = crate::modules::ontology_of(&store)?;
+        let ontology = self.modules().ontology_of(&store)?;
         cc_extract::read_otherwise(&store, &ontology).map_err(extract_error)
     }
 
@@ -827,7 +827,7 @@ impl App {
             };
         };
         let store = self.open_project(&project.id)?;
-        let ontology = crate::modules::ontology_of(&store)?;
+        let ontology = self.modules().ontology_of(&store)?;
         let month = crate::budget::month_now();
         let own = started == cc_extract::Started::OnItsOwn;
         // What a call that was made read and wrote goes on the month's count (S047).
@@ -1911,7 +1911,7 @@ impl App {
         started.reranked = levers.rerank && rerank_note.is_none();
         started.rerank_note = rerank_note;
         // What the map does not hold yet, said beside the answer (S046).
-        let unmapped = not_yet_mapped(&store)?;
+        let unmapped = not_yet_mapped(&store, self.modules())?;
         // A downloaded meaning model that will not load leaves search to words alone: said, never silent.
         // With search by meaning off (S097), the reading's words say so instead.
         let words_only = {
@@ -3082,9 +3082,12 @@ pub(crate) fn whole_state(question: &str, path: &str, sentences: &[&str]) -> Str
 
 /// A caveat when the map is not finished: documents with parts not yet extracted, and documents with
 /// no summary yet, named by how many; none when the map is complete.
-pub(crate) fn not_yet_mapped(store: &ProjectStore) -> Result<Option<String>> {
+pub(crate) fn not_yet_mapped(
+    store: &ProjectStore,
+    modules: &crate::modules::Modules,
+) -> Result<Option<String>> {
     let estimate =
-        cc_extract::estimate(store, &crate::modules::ontology_of(store)?).map_err(extract_error)?;
+        cc_extract::estimate(store, &modules.ontology_of(store)?).map_err(extract_error)?;
     let parsed: Vec<String> = cc_ingest::folder_documents(store)?
         .into_iter()
         .filter_map(|d| match cc_ingest::parsed(store, &d.id) {

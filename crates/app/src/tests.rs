@@ -3063,7 +3063,7 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
         Some("Started from 5 passages search found for the question.")
     );
     assert_eq!(
-        crate::work::not_yet_mapped(&store)
+        crate::work::not_yet_mapped(&store, &crate::modules::Modules::carried())
             .expect("caveat")
             .as_deref(),
         Some(
@@ -3142,7 +3142,7 @@ async fn a_question_starts_from_every_summary_and_the_passages_search_finds() {
             .starts_with("Started from the summaries of 13 documents (13 sentences) and ")
     );
     assert_eq!(
-        crate::work::not_yet_mapped(&store).expect("caveat"),
+        crate::work::not_yet_mapped(&store, &crate::modules::Modules::carried()).expect("caveat"),
         None,
         "a finished map adds no caveat"
     );
@@ -3765,12 +3765,16 @@ fn the_split_states_the_facts_under_a_claim_s_advice_never_the_advice() {
 
 #[test]
 fn a_module_the_app_carries_brings_its_kinds_ends_and_guidance_to_a_project() {
-    let mods = crate::modules::available().expect("modules");
+    let mods = crate::modules::Modules::carried()
+        .available()
+        .expect("modules");
     let own = mods
         .iter()
         .find(|m| m.kinds.iter().any(|k| k.ends_with(".OFFER")))
         .expect("the own-knowledge module");
-    let o = crate::modules::ontology_with(std::slice::from_ref(&own.name)).expect("ontology");
+    let o = crate::modules::Modules::carried()
+        .ontology_with(std::slice::from_ref(&own.name))
+        .expect("ontology");
     let offer = format!("{}.OFFER", own.name);
     let sells = format!("{}.SELLS", own.name);
     assert_eq!(o.apex(&offer), Some("OBJECT"));
@@ -3786,31 +3790,41 @@ fn a_module_the_app_carries_brings_its_kinds_ends_and_guidance_to_a_project() {
     // A project switches it on and off; an unknown name is refused in words naming the modules.
     let (_t, store) = cc_store::testing::temp_project("modules").expect("project");
     assert!(
-        crate::modules::ontology_of(&store)
+        crate::modules::Modules::carried()
+            .ontology_of(&store)
             .expect("base")
             .guidance()
             .is_empty()
     );
-    crate::modules::set(&store, &own.name, true).expect("on");
+    crate::modules::Modules::carried()
+        .set(&store, &own.name, true)
+        .expect("on");
     assert_eq!(
         crate::modules::active(&store).expect("active"),
         std::slice::from_ref(&own.name)
     );
     assert!(
-        crate::modules::ontology_of(&store)
+        crate::modules::Modules::carried()
+            .ontology_of(&store)
             .expect("with")
             .allows_node(&offer)
     );
     // Its guidance joins extraction's instructions, and so changes extraction's version.
-    let with = crate::modules::ontology_of(&store).expect("with");
+    let with = crate::modules::Modules::carried()
+        .ontology_of(&store)
+        .expect("with");
     assert!(cc_extract::prompts::system(&with).contains(&sells));
     assert_ne!(
         cc_extract::prompt_version(&with),
         cc_extract::prompt_version(&cc_graph::Ontology::base())
     );
-    crate::modules::set(&store, &own.name, false).expect("off");
+    crate::modules::Modules::carried()
+        .set(&store, &own.name, false)
+        .expect("off");
     assert!(crate::modules::active(&store).expect("active").is_empty());
-    let err = crate::modules::set(&store, "nothing", true).unwrap_err();
+    let err = crate::modules::Modules::carried()
+        .set(&store, "nothing", true)
+        .unwrap_err();
     assert!(
         err.entry().next_step.contains(&own.name),
         "{}",
@@ -3851,11 +3865,18 @@ fn a_modules_harness_base_renders_from_its_manifest() {
         cc_core::Assembled::default()
     );
     let (_t, store) = cc_store::testing::temp_project("harness").expect("project");
-    for m in crate::modules::available().expect("modules") {
-        crate::modules::set(&store, &m.name, true).expect("on");
+    for m in crate::modules::Modules::carried()
+        .available()
+        .expect("modules")
+    {
+        crate::modules::Modules::carried()
+            .set(&store, &m.name, true)
+            .expect("on");
     }
     assert_eq!(
-        crate::modules::base_harness_of(&store).expect("assembled"),
+        crate::modules::Modules::carried()
+            .base_harness_of(&store)
+            .expect("assembled"),
         cc_core::Assembled::default(),
         "no module the app carries declares a harness yet"
     );
@@ -3904,33 +3925,49 @@ fn a_modules_harness_base_renders_from_its_manifest() {
 /// manifest's new shape, gives extraction the very ontology it gave before, so its version is unchanged.
 #[test]
 fn the_carried_modules_pass_the_validator_and_extraction_keeps_its_version() {
-    let listed = crate::modules::listing();
+    let listed = crate::modules::Modules::carried().listing();
     assert!(!listed.is_empty());
     for m in &listed {
         assert!(m.refused.is_empty(), "{} refused: {:?}", m.name, m.refused);
     }
-    // The ontology as the manifest's old shape built it: its kinds, their ends and its guidance.
+    // The ontology as the manifest's old shape built it: its kinds, their ends and its guidance. The
+    // module is found by its kinds, never named here: only the composition roots name a module (S117).
+    let id = listed
+        .iter()
+        .find(|m| m.kinds.iter().any(|k| k.ends_with(".OFFER")))
+        .expect("the own-knowledge module")
+        .name
+        .clone();
+    let k = |t: &str| format!("{id}.{t}");
     let guidance = include_str!("../../../modules/own-knowledge/guidance.md");
     let mut before = cc_graph::Ontology::base()
-        .with_node_overlay("org.OFFER", "TASK")
-        .and_then(|o| o.with_node_overlay("org.SECTOR", "ORGANISATION"))
+        .with_node_overlay(&k("OFFER"), "TASK")
+        .and_then(|o| o.with_node_overlay(&k("SECTOR"), "ORGANISATION"))
         .expect("kinds of thing");
+    let (offer, sector) = (k("OFFER"), k("SECTOR"));
     for (link, from, to) in [
-        ("org.SELLS", &["IDENTITY"][..], &["org.OFFER"][..]),
-        ("org.CUSTOMER_OF", &["IDENTITY"], &["IDENTITY"]),
-        ("org.PARTNER_OF", &["IDENTITY"], &["IDENTITY"]),
-        ("org.COMPETES_WITH", &["IDENTITY"], &["IDENTITY"]),
-        ("org.TARGETS", &["IDENTITY", "org.OFFER"], &["org.SECTOR"]),
-        ("org.PROVEN_BY", &["org.OFFER"], &[]),
-        ("org.REACHES_BUYERS_THROUGH", &["IDENTITY"], &[]),
+        ("SELLS", vec!["IDENTITY"], vec![offer.as_str()]),
+        ("CUSTOMER_OF", vec!["IDENTITY"], vec!["IDENTITY"]),
+        ("PARTNER_OF", vec!["IDENTITY"], vec!["IDENTITY"]),
+        ("COMPETES_WITH", vec!["IDENTITY"], vec!["IDENTITY"]),
+        (
+            "TARGETS",
+            vec!["IDENTITY", offer.as_str()],
+            vec![sector.as_str()],
+        ),
+        ("PROVEN_BY", vec![offer.as_str()], vec![]),
+        ("REACHES_BUYERS_THROUGH", vec!["IDENTITY"], vec![]),
     ] {
+        let link = k(link);
         before = before
-            .with_edge_overlay(link)
+            .with_edge_overlay(&link)
             .expect("kind of link")
-            .with_ends(link, from, to);
+            .with_ends(&link, &from, &to);
     }
     let before = before.with_guidance(guidance);
-    let now = crate::modules::ontology_with(&["org".to_string()]).expect("ontology");
+    let now = crate::modules::Modules::carried()
+        .ontology_with(std::slice::from_ref(&id))
+        .expect("ontology");
     assert_eq!(now, before);
     assert_eq!(
         cc_extract::prompt_version(&now),
@@ -3942,7 +3979,7 @@ fn the_carried_modules_pass_the_validator_and_extraction_keeps_its_version() {
 /// field; so is a second module giving an id another has taken.
 #[test]
 fn a_refused_module_never_loads_and_says_why() {
-    use crate::modules::{available_in, sort};
+    use crate::modules::{Found, Registry, available_in, sort};
     let good = r#"{"id":"notes","version":"1.0.0","tier":"D","publisher":"An invented publisher","title":"Notes","about":"An invented module.","overlays":[{"name":"notes.ITEM","refines":"TASK"}],"extraction":{"guidance":"guidance.md"}}"#;
     let wrong = r#"{"id":"wrong","version":"1.0.0","tier":"D","publisher":"An invented publisher","title":"Wrong","about":"An invented module.","overlays":[{"name":"PERSON","refines":"PERSON"},{"name":"wrong.ITEM","refines":"TASK","apex":"IDENTITY"}],"extraction":{"guidance":"gone.md"}}"#;
     let shapeless = r#"{"name":"old","title":"Old"}"#;
@@ -3954,7 +3991,8 @@ fn a_refused_module_never_loads_and_says_why() {
         ("old", shapeless, &[][..], &[][..]),
         ("again", good, files, sizes),
     ];
-    let (loaded, listed) = sort(&carried);
+    let found: Vec<Found> = carried.iter().map(Found::carried).collect();
+    let (loaded, listed) = sort(&found, &Registry::new());
     let offered: Vec<String> = available_in(&loaded).into_iter().map(|m| m.name).collect();
     assert_eq!(
         offered,
@@ -5198,6 +5236,7 @@ mod references;
 mod research;
 mod settings;
 mod tailnet;
+mod tiers;
 mod triage;
 mod web_search;
 mod wiki;

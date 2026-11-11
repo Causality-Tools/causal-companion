@@ -117,7 +117,7 @@ describe("Settings › Security (S106)", () => {
   });
 });
 
-describe("Settings › Add-ons (S116)", () => {
+describe("Settings › Add-ons (S116, S117)", () => {
   it("lists each module the app carries, and a refused one with every problem the validator found", async () => {
     vi.mocked(commands.addOnModules).mockResolvedValueOnce({
       status: "ok",
@@ -130,6 +130,7 @@ describe("Settings › Add-ons (S116)", () => {
           tier: "D",
           kinds: ["notes.ITEM"],
           refused: [],
+          added: false,
         },
         {
           name: "wrong",
@@ -142,6 +143,7 @@ describe("Settings › Add-ons (S116)", () => {
             "overlays[0].name: PERSON redeclares a base type; a module's own are named wrong.TYPE",
             "extraction.guidance: names gone.md, which the module's folder does not hold",
           ],
+          added: false,
         },
       ],
     });
@@ -156,6 +158,46 @@ describe("Settings › Add-ons (S116)", () => {
     expect(within(why).getByText(/^overlays\[0\]\.name: PERSON redeclares a base type/)).toBeTruthy();
     expect(within(why).getByText(/^extraction\.guidance: names gone\.md/)).toBeTruthy();
     expect(wrong.textContent).not.toContain("ready to switch on");
+  });
+
+  it("lists a module added to the data folder, and one installed but off with the core's words for why (S117)", async () => {
+    vi.mocked(commands.addOnModules).mockResolvedValueOnce({
+      status: "ok",
+      data: [
+        {
+          name: "jots",
+          title: "Jots",
+          about: "An invented module.",
+          version: "1.0.0",
+          tier: "D",
+          kinds: ["jots.ITEM"],
+          refused: [],
+          added: true,
+        },
+        {
+          name: "probe",
+          title: "Probe",
+          about: "",
+          version: "0.1.0",
+          tier: "X",
+          kinds: [],
+          refused: [],
+          off: "Can't run on this computer yet: its server runs only in the add-on sandbox.",
+          added: true,
+        },
+      ],
+    });
+    render(<SettingsWindow />);
+    const addOns = await screen.findByRole("region", { name: "Add-ons" });
+    const jots = await within(addOns).findByRole("listitem", { name: "Jots" });
+    expect(jots.textContent).toContain("Jots 1.0.0, tier D, added to the data folder: ready to switch on in a project.");
+    const probe = within(addOns).getByRole("listitem", { name: "Probe" });
+    const why = within(probe).getByRole("status");
+    expect(why.textContent).toBe(
+      "Installed but off. Can't run on this computer yet: its server runs only in the add-on sandbox.",
+    );
+    expect(probe.textContent).not.toContain("ready to switch on");
+    expect(probe.textContent).not.toContain("Refused");
   });
 
   it("says why when the add-ons cannot be listed", async () => {

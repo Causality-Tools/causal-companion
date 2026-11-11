@@ -581,3 +581,200 @@ fn the_schema_is_generated_from_the_types_and_its_checked_in_copy_matches() {
         crate::SCHEMA_FILE
     );
 }
+
+// ---- S117 tier B: a module's code over a typed view, checked by the host and the test kit ----
+
+mod tier_b {
+    use crate::{
+        BuiltIn, Finding, Manifest, Thing, TierB, View, accept, fits, run_checks, testkit,
+    };
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn manifest(tier: &str, checks: serde_json::Value) -> Manifest {
+        serde_json::from_value(json!({
+            "id": "notes", "version": "1.0.0", "tier": tier, "publisher": "An invented publisher",
+            "title": "Notes", "about": "An invented module.",
+            "overlays": [{"name": "notes.ITEM", "refines": "TASK"}],
+            "checks": checks
+        }))
+        .expect("manifest")
+    }
+
+    fn one_check() -> serde_json::Value {
+        json!([{"code": "NOTES-NO-DATE", "builtIn": "no-date"}])
+    }
+
+    /// Raises its code for every item with no date.
+    struct NoDate;
+    impl BuiltIn for NoDate {
+        fn run(&self, view: &View) -> Vec<Finding> {
+            view.things
+                .iter()
+                .filter(|t| t.kind == "notes.ITEM" && !t.attributes.contains_key("date"))
+                .map(|t| Finding {
+                    code: "NOTES-NO-DATE".into(),
+                    handles: vec![t.handle.clone()],
+                    words: format!("{} has no date", t.name),
+                })
+                .collect()
+        }
+    }
+
+    struct Code {
+        id: &'static str,
+        names: Vec<&'static str>,
+        check: Box<dyn BuiltIn>,
+    }
+    impl TierB for Code {
+        fn id(&self) -> &str {
+            self.id
+        }
+        fn built_ins(&self) -> Vec<(&str, &dyn BuiltIn)> {
+            self.names.iter().map(|n| (*n, &*self.check)).collect()
+        }
+    }
+
+    fn code(check: impl BuiltIn + 'static) -> Code {
+        Code {
+            id: "notes",
+            names: vec!["no-date"],
+            check: Box::new(check),
+        }
+    }
+
+    fn sample() -> View {
+        let item = |h: &str, date: Option<&str>| Thing {
+            handle: h.into(),
+            kind: "notes.ITEM".into(),
+            name: format!("Item {h}"),
+            attributes: date
+                .map(|d| [("date".to_string(), d.to_string())].into())
+                .unwrap_or_default(),
+        };
+        View {
+            things: vec![
+                item("t1", Some("2026-01-02")),
+                item("t2", None),
+                item("t3", None),
+            ],
+            links: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn conforming_code_passes_the_test_kit_and_its_findings_rest_on_handles() {
+        let m = manifest("B", one_check());
+        assert!(testkit::conformance(&m, &code(NoDate), &sample()).is_empty());
+        let (found, refused) = run_checks(&m, &code(NoDate), &sample());
+        assert!(refused.is_empty(), "{refused:?}");
+        let handles: Vec<&str> = found.iter().map(|f| f.handles[0].as_str()).collect();
+        assert_eq!(handles, ["t2", "t3"]);
+        assert!(found.iter().all(|f| f.code == "NOTES-NO-DATE"));
+    }
+
+    #[test]
+    fn code_that_does_not_fit_its_manifest_is_named() {
+        let m = manifest("B", one_check());
+        let wrong_id = Code {
+            id: "other",
+            ..code(NoDate)
+        };
+        let p = fits(&m, &wrong_id);
+        assert!(
+            p.iter()
+                .any(|p| p.field == "id" && p.words.contains("other")),
+            "{p:?}"
+        );
+        let lacking = Code {
+            names: vec!["something-else"],
+            ..code(NoDate)
+        };
+        let p = fits(&m, &lacking);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert_eq!(p[0].field, "checks[0].builtIn");
+        let p = testkit::conformance(&m, &lacking, &sample());
+        assert!(
+            p.iter()
+                .any(|p| p.words.contains("which no check of the manifest names")),
+            "{p:?}"
+        );
+        let twice = Code {
+            names: vec!["no-date", "no-date"],
+            ..code(NoDate)
+        };
+        let p = testkit::conformance(&m, &twice, &sample());
+        assert!(
+            p.iter()
+                .any(|p| p.words.contains("registers no-date twice")),
+            "{p:?}"
+        );
+        let data = manifest("D", json!([]));
+        assert!(fits(&data, &code(NoDate)).iter().any(|p| p.field == "tier"));
+    }
+
+    #[test]
+    fn the_host_refuses_a_finding_with_another_code_no_handle_or_one_not_in_the_view() {
+        let m = manifest("B", one_check());
+        let check = &m.checks[0];
+        let f = |code: &str, handles: &[&str]| Finding {
+            code: code.into(),
+            handles: handles.iter().map(|h| (*h).to_string()).collect(),
+            words: "found".into(),
+        };
+        let (kept, refused) = accept(
+            check,
+            &sample(),
+            vec![
+                f("NOTES-NO-DATE", &["t2"]),
+                f("NOTES-OTHER", &["t2"]),
+                f("NOTES-NO-DATE", &[]),
+                f("NOTES-NO-DATE", &["t9"]),
+            ],
+        );
+        assert_eq!(kept, vec![f("NOTES-NO-DATE", &["t2"])]);
+        let words: Vec<String> = refused.iter().map(ToString::to_string).collect();
+        assert_eq!(words.len(), 3, "{words:?}");
+        assert!(words[0].contains("raised NOTES-OTHER, which is not the code it declares"));
+        assert!(words[1].contains("resting on no handle"));
+        assert!(words[2].contains("named t9, which the view it was handed does not hold"));
+    }
+
+    #[test]
+    fn the_test_kit_refuses_a_check_that_is_not_deterministic() {
+        /// Finds a different thing each time it runs.
+        struct Restless(AtomicUsize);
+        impl BuiltIn for Restless {
+            fn run(&self, view: &View) -> Vec<Finding> {
+                let n = self.0.fetch_add(1, Ordering::SeqCst) % view.things.len();
+                vec![Finding {
+                    code: "NOTES-NO-DATE".into(),
+                    handles: vec![view.things[n].handle.clone()],
+                    words: "found".into(),
+                }]
+            }
+        }
+        let m = manifest("B", one_check());
+        let p = testkit::conformance(&m, &code(Restless(AtomicUsize::new(0))), &sample());
+        assert!(
+            p.iter().any(|p| p.words.contains("must be deterministic")),
+            "{p:?}"
+        );
+        // One that reads the view in its order rather than by handle is caught too.
+        struct First;
+        impl BuiltIn for First {
+            fn run(&self, view: &View) -> Vec<Finding> {
+                vec![Finding {
+                    code: "NOTES-NO-DATE".into(),
+                    handles: vec![view.things[0].handle.clone()],
+                    words: "first".into(),
+                }]
+            }
+        }
+        let p = testkit::conformance(&m, &code(First), &sample());
+        assert!(
+            p.iter().any(|p| p.words.contains("must be deterministic")),
+            "{p:?}"
+        );
+    }
+}

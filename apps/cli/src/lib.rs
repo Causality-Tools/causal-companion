@@ -4759,6 +4759,12 @@ fn check_module(dir: &Path, say: &mut dyn FnMut(Line)) -> u8 {
     }
 }
 
+/// The tier B module crates this build compiles in, each registered under its module's id (S117): only
+/// a composition root names one. None ships yet, so a tier B manifest is installed but off.
+pub fn tier_b() -> cc_app::modules::Registry {
+    cc_app::modules::Registry::new()
+}
+
 /// Runs async work on a runtime of this thread: the host registry's futures stay on one thread.
 fn block_on<F: std::future::Future>(f: F) -> Result<F::Output, HarnessError> {
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -4802,7 +4808,8 @@ fn perform(
     if let Action::Recover { yes } = action {
         return recover(&root, *yes, env, say);
     }
-    let app = App::open(&root, &unlock(&root, env)?, IfMissing::Create, HOLDER)?;
+    let app =
+        App::open(&root, &unlock(&root, env)?, IfMissing::Create, HOLDER)?.with_tier_b(tier_b());
     let app = if env.parse_in_worker {
         app.parsing_in_worker()
     } else {
@@ -5392,7 +5399,7 @@ fn perform(
             let p = find(&app, project)?;
             let store = app.open_project(&p.id)?;
             let on = cc_app::modules::active(&store)?;
-            for m in cc_app::modules::available()? {
+            for m in app.modules().available()? {
                 say(Line::ModuleListed {
                     on: on.contains(&m.name),
                     name: m.name,
@@ -5407,7 +5414,7 @@ fn perform(
         } => {
             let p = find(&app, project)?;
             let store = app.open_project(&p.id)?;
-            cc_app::modules::set(&store, name, !off)?;
+            app.modules().set(&store, name, !off)?;
             say(Line::ModuleSet {
                 project: p.name.clone(),
                 name: name.clone(),

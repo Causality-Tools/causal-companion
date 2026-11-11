@@ -4,15 +4,23 @@
 //! A module may declare its harness base, H0 (S030): each path of the harness tree and the file in its
 //! folder that holds its text; a run's harness is the pinned core and the base of the modules switched on.
 //! Every manifest is read through `cc-sdk`'s validator (S116): a module it refuses never loads, and the
-//! Add-ons screen lists it with every problem found ([`listing`]).
+//! Add-ons screen lists it with every problem found ([`Modules::listing`]).
+//!
+//! The three tiers (S117): a tier D module is data, carried in the binary or added by the person as a
+//! folder in the data folder's `modules/`, which is read again at every call, so one added, changed or
+//! removed counts with no restart. A tier B module's code is a crate the composition roots compile in
+//! and register under its id ([`Registry`]); nothing here names one. A tier X module is installed but
+//! off: its server runs only in the add-on sandbox, which no platform has proven yet.
 
 use crate::{AppError, Result};
 use cc_catalogue::Entry;
 use cc_core::{Assembled, Layer, Tree};
 use cc_graph::Ontology;
-use cc_sdk::{Base, Folder, Manifest, Problem};
+use cc_sdk::{Base, Finding, Folder, Manifest, Problem, Tier, TierB, View};
 use cc_store::ProjectStore;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 include!(concat!(env!("OUT_DIR"), "/modules.rs"));
 
@@ -39,11 +47,131 @@ pub fn check(dir: &std::path::Path) -> std::result::Result<Manifest, Vec<Problem
     cc_sdk::check_dir(dir, &base())
 }
 
-/// A module as the app reads it: its manifest, its guidance's text and its harness base.
+/// A module as the app reads it: its manifest, its guidance's text, its harness base and, for tier B,
+/// the code compiled in under its id.
 pub(crate) struct Loaded {
     manifest: Manifest,
     guidance: Option<String>,
     pub(crate) harness: Tree,
+    code: Option<Arc<dyn TierB>>,
+}
+
+/// What a tier X module says on the Add-ons screen, installed but off (S117, ADR 0002): its server never
+/// runs outside the add-on sandbox, and no platform has proven that sandbox for a module's server yet.
+pub const TIER_X_OFF: &str = "Can't run on this computer yet: its server runs only in the add-on \
+     sandbox, which is not proven on this computer yet. It turns on once it is.";
+
+/// What a tier B module whose code this build does not compile in says, installed but off.
+pub const NO_CODE: &str = "Its code is not in this build of the app, so it stays off.";
+
+/// What a tier B manifest added from a folder says: tier B code is first party, compiled into the app.
+pub const ADDED_TIER_B: &str = "Tier B is first party: its code comes only with the app, never from a folder, so it stays off.";
+
+/// The tier B module code this build compiles in, each under its module's id (S117). The composition
+/// roots fill it; a tier B module listed without its code here is installed but off.
+#[derive(Clone, Default)]
+pub struct Registry {
+    code: BTreeMap<String, Arc<dyn TierB>>,
+}
+
+impl std::fmt::Debug for Registry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.code.keys()).finish()
+    }
+}
+
+impl Registry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `code` registered under its id. A second under an id taken is refused, naming it.
+    pub fn with(mut self, code: impl TierB + 'static) -> Result<Self> {
+        let id = code.id().to_string();
+        if self.code.contains_key(&id) {
+            return Err(bad(&id, "a second crate is registered under its id"));
+        }
+        self.code.insert(id, Arc::new(code));
+        Ok(self)
+    }
+
+    /// The ids registered, in order.
+    pub fn ids(&self) -> Vec<String> {
+        self.code.keys().cloned().collect()
+    }
+}
+
+/// The modules an app works with (S117): those the binary carries, the person's own added as folders
+/// to `added` (read again at every call), and the tier B code compiled in.
+#[derive(Clone, Debug, Default)]
+pub struct Modules {
+    added: Option<PathBuf>,
+    code: Registry,
+}
+
+/// A module as it is found, before the validator reads it: its folder's name, its manifest's text (or
+/// why it could not be read), every file in its folder by size, its text files, and, for one added to
+/// the data folder, the folder on disk its named files are read from.
+pub(crate) struct Found {
+    folder: String,
+    json: std::result::Result<String, Problem>,
+    listing: Folder,
+    texts: BTreeMap<String, String>,
+    dir: Option<PathBuf>,
+}
+
+impl Found {
+    pub(crate) fn carried((folder, json, files, sizes): &Carried) -> Self {
+        Self {
+            folder: (*folder).to_string(),
+            json: Ok((*json).to_string()),
+            listing: Folder::of(sizes.iter().map(|(f, n)| ((*f).to_string(), *n))),
+            texts: files
+                .iter()
+                .map(|(f, t)| ((*f).to_string(), (*t).to_string()))
+                .collect(),
+            dir: None,
+        }
+    }
+
+    /// A module folder on disk. A manifest or folder that cannot be read is a problem the listing says.
+    pub(crate) fn on_disk(dir: &Path) -> Self {
+        let folder = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let json = std::fs::read_to_string(dir.join(cc_sdk::MANIFEST_FILE)).map_err(|e| Problem {
+            field: cc_sdk::MANIFEST_FILE.to_string(),
+            words: format!("could not be read ({e})"),
+        });
+        let (json, listing) = match Folder::read(dir) {
+            Ok(listing) => (json, listing),
+            Err(e) => (
+                Err(Problem {
+                    field: cc_sdk::MANIFEST_FILE.to_string(),
+                    words: format!("its folder could not be read ({e})"),
+                }),
+                Folder::default(),
+            ),
+        };
+        Self {
+            folder,
+            json,
+            listing,
+            texts: BTreeMap::new(),
+            dir: Some(dir.to_path_buf()),
+        }
+    }
+
+    /// A text file of the module: carried, or read from its folder when the validator found it there.
+    fn text(&self, file: &str) -> Option<String> {
+        if let Some(t) = self.texts.get(file) {
+            return Some(t.clone());
+        }
+        let dir = self.dir.as_ref()?;
+        self.listing.size(file)?;
+        std::fs::read_to_string(dir.join(file)).ok()
+    }
 }
 
 /// A module the person may switch on for a project.
@@ -71,6 +199,11 @@ pub struct ModuleState {
     pub kinds: Vec<String>,
     /// Why it was refused, one line per problem; empty when it loads.
     pub refused: Vec<String>,
+    /// Installed but off (S117): why it cannot run here, and what would turn it on. None when it loads
+    /// or was refused.
+    pub off: Option<String>,
+    /// Whether the person added it to the data folder, rather than the app carrying it.
+    pub added: bool,
 }
 
 fn bad(module: &str, why: impl std::fmt::Display) -> AppError {
@@ -86,24 +219,17 @@ fn kinds_of(m: &Manifest) -> Vec<String> {
 }
 
 /// Reads one module through the validator: its manifest and the files it names, each of which must be
-/// in its folder. `listing` is every file in the folder by size; the text files are `files`.
-fn read(
-    json: &str,
-    files: &[(&str, &str)],
-    listing: &Folder,
-) -> std::result::Result<Loaded, Vec<Problem>> {
-    let m = cc_sdk::validate(json, listing, &base())?;
+/// in its folder.
+fn read(found: &Found) -> std::result::Result<Loaded, Vec<Problem>> {
+    let json = found.json.as_ref().map_err(|p| vec![p.clone()])?;
+    let m = cc_sdk::validate(json, &found.listing, &base())?;
     let text = |field: &str, file: &str| {
-        files
-            .iter()
-            .find(|(f, _)| *f == file)
-            .map(|(_, text)| (*text).to_string())
-            .ok_or_else(|| {
-                vec![Problem {
-                    field: field.to_string(),
-                    words: format!("{file} is not carried as text"),
-                }]
-            })
+        found.text(file).ok_or_else(|| {
+            vec![Problem {
+                field: field.to_string(),
+                words: format!("{file} could not be read as text"),
+            }]
+        })
     };
     let guidance = match &m.extraction.guidance {
         Some(g) if cc_sdk::is_file(g) => Some(text("extraction.guidance", g)?),
@@ -119,6 +245,7 @@ fn read(
         manifest: m,
         guidance,
         harness,
+        code: None,
     })
 }
 
@@ -126,36 +253,71 @@ fn read(
 /// refused in its words, every problem named.
 #[cfg(test)]
 pub(crate) fn load(folder: &str, json: &str, files: &[(&str, &str)]) -> Result<Loaded> {
-    let listing = Folder::of(
-        files
+    let found = Found {
+        folder: folder.to_string(),
+        json: Ok(json.to_string()),
+        listing: Folder::of(
+            files
+                .iter()
+                .map(|(f, t)| ((*f).to_string(), t.len() as u64)),
+        ),
+        texts: files
             .iter()
-            .map(|(f, t)| ((*f).to_string(), t.len() as u64)),
-    );
-    read(json, files, &listing).map_err(|problems| {
+            .map(|(f, t)| ((*f).to_string(), (*t).to_string()))
+            .collect(),
+        dir: None,
+    };
+    read(&found).map_err(|problems| {
         let words: Vec<String> = problems.iter().map(ToString::to_string).collect();
         bad(folder, words.join("; "))
     })
 }
 
-/// Sorts the modules carried into those that load and how each is listed. A module the validator
-/// refuses, or one giving an id another module has already taken, never loads and says why.
-pub(crate) fn sort(carried: &[Carried]) -> (Vec<Loaded>, Vec<ModuleState>) {
+/// Sorts the modules found into those that load and how each is listed. A module the validator
+/// refuses, or one giving an id another module has already taken, never loads and says why. One that
+/// reads but cannot run here (tier X; tier B without its code, or added from a folder) is installed but
+/// off, keeps its id, and says why (S117).
+pub(crate) fn sort(found: &[Found], code: &Registry) -> (Vec<Loaded>, Vec<ModuleState>) {
     let mut loaded: Vec<Loaded> = Vec::new();
+    let mut taken: BTreeSet<String> = BTreeSet::new();
     let mut listed = Vec::new();
-    for (folder, json, files, sizes) in carried {
-        let listing = Folder::of(sizes.iter().map(|(f, n)| ((*f).to_string(), *n)));
-        match read(json, files, &listing) {
-            Ok(l) if loaded.iter().any(|x| x.manifest.id == l.manifest.id) => {
+    for f in found {
+        let added = f.dir.is_some();
+        match read(f) {
+            Ok(l) if taken.contains(&l.manifest.id) => {
                 listed.push(refused_state(
-                    folder,
-                    json,
+                    f,
                     vec![format!(
                         "id: another module the app carries is already {}",
                         l.manifest.id
                     )],
                 ));
             }
-            Ok(l) => {
+            Ok(mut l) => {
+                let m = &l.manifest;
+                taken.insert(m.id.clone());
+                let off = match m.tier {
+                    Tier::D => None,
+                    Tier::X => Some(TIER_X_OFF.to_string()),
+                    Tier::B if added => Some(ADDED_TIER_B.to_string()),
+                    Tier::B => match code.code.get(&m.id) {
+                        None => Some(NO_CODE.to_string()),
+                        Some(c) => {
+                            let unfit = cc_sdk::fits(m, c.as_ref());
+                            if unfit.is_empty() {
+                                l.code = Some(c.clone());
+                                None
+                            } else {
+                                let words: Vec<String> =
+                                    unfit.iter().map(ToString::to_string).collect();
+                                Some(format!(
+                                    "Its code does not fit its manifest, so it stays off: {}.",
+                                    words.join("; ")
+                                ))
+                            }
+                        }
+                    },
+                };
                 let m = &l.manifest;
                 listed.push(ModuleState {
                     name: m.id.clone(),
@@ -165,12 +327,15 @@ pub(crate) fn sort(carried: &[Carried]) -> (Vec<Loaded>, Vec<ModuleState>) {
                     tier: m.tier.letter().to_string(),
                     kinds: kinds_of(m),
                     refused: Vec::new(),
+                    off: off.clone(),
+                    added,
                 });
-                loaded.push(l);
+                if off.is_none() {
+                    loaded.push(l);
+                }
             }
             Err(problems) => listed.push(refused_state(
-                folder,
-                json,
+                f,
                 problems.iter().map(ToString::to_string).collect(),
             )),
         }
@@ -179,8 +344,13 @@ pub(crate) fn sort(carried: &[Carried]) -> (Vec<Loaded>, Vec<ModuleState>) {
 }
 
 /// How a refused module is listed: what its manifest says of itself, as far as it can be read.
-fn refused_state(folder: &str, json: &str, refused: Vec<String>) -> ModuleState {
-    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+fn refused_state(found: &Found, refused: Vec<String>) -> ModuleState {
+    let v: serde_json::Value = found
+        .json
+        .as_ref()
+        .ok()
+        .and_then(|j| serde_json::from_str(j).ok())
+        .unwrap_or_default();
     let said = |key: &str| {
         v.get(key)
             .and_then(|x| x.as_str())
@@ -190,7 +360,7 @@ fn refused_state(folder: &str, json: &str, refused: Vec<String>) -> ModuleState 
     let id = said("id");
     ModuleState {
         name: if id.is_empty() {
-            folder.to_string()
+            found.folder.clone()
         } else {
             id
         },
@@ -200,25 +370,154 @@ fn refused_state(folder: &str, json: &str, refused: Vec<String>) -> ModuleState 
         tier: said("tier"),
         kinds: Vec::new(),
         refused,
+        off: None,
+        added: found.dir.is_some(),
     }
 }
 
-/// Every module the app carries, as the Add-ons screen lists it: those that load and those refused,
-/// with why.
-pub fn listing() -> Vec<ModuleState> {
-    sort(MODULES).1
+impl Modules {
+    /// The modules the binary carries alone, with no folder of the person's and no code compiled in.
+    pub fn carried() -> Self {
+        Self::default()
+    }
+
+    /// The modules the binary carries, those the person adds as folders to `added`, and `code`.
+    pub fn new(added: impl Into<PathBuf>, code: Registry) -> Self {
+        Self {
+            added: Some(added.into()),
+            code,
+        }
+    }
+
+    /// These modules with `code` as the tier B code compiled in.
+    pub fn with_code(mut self, code: Registry) -> Self {
+        self.code = code;
+        self
+    }
+
+    /// The folder the person adds their own modules to, one folder each, when there is one.
+    pub fn added_folder(&self) -> Option<&Path> {
+        self.added.as_deref()
+    }
+
+    /// Every module, found now: those the binary carries first, then each folder in the added folder
+    /// holding a manifest, by name. A missing added folder adds none.
+    fn found(&self) -> Vec<Found> {
+        let mut found: Vec<Found> = MODULES.iter().map(Found::carried).collect();
+        if let Some(dir) = &self.added {
+            let mut dirs: Vec<PathBuf> = std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_dir()
+                        && !p
+                            .file_name()
+                            .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+                        && p.join(cc_sdk::MANIFEST_FILE).is_file()
+                })
+                .collect();
+            dirs.sort();
+            found.extend(dirs.iter().map(|d| Found::on_disk(d)));
+        }
+        found
+    }
+
+    fn sorted(&self) -> (Vec<Loaded>, Vec<ModuleState>) {
+        sort(&self.found(), &self.code)
+    }
+
+    /// Every module, as the Add-ons screen lists it: those that load, those installed but off and those
+    /// refused, each with why.
+    pub fn listing(&self) -> Vec<ModuleState> {
+        self.sorted().1
+    }
+
+    /// The modules that load: those the validator accepts that can run here.
+    fn loaded(&self) -> Vec<Loaded> {
+        self.sorted().0
+    }
+
+    /// Every module that loads, which a person may switch on: one refused, or installed but off, is
+    /// never offered.
+    pub fn available(&self) -> Result<Vec<ModuleInfo>> {
+        Ok(available_in(&self.loaded()))
+    }
+
+    /// The module base, H0, of the modules this project has switched on.
+    pub(crate) fn base_in(&self, store: &ProjectStore) -> Result<Tree> {
+        base_of(&self.loaded(), &active(store)?)
+    }
+
+    /// The harness of this project's switched-on modules alone: the pinned core and their base, with
+    /// nothing learned or adopted over it. A run's harness is [`crate::App::harness_of`].
+    pub fn base_harness_of(&self, store: &ProjectStore) -> Result<Assembled> {
+        harness_from(&self.loaded(), &active(store)?)
+    }
+
+    /// The ontology of a project with these modules switched on: the base and theirs.
+    pub fn ontology_with(&self, active: &[String]) -> Result<Ontology> {
+        ontology_from(&self.loaded(), active)
+    }
+
+    /// A project's ontology: the base and its switched-on modules'.
+    pub fn ontology_of(&self, store: &ProjectStore) -> Result<Ontology> {
+        self.ontology_with(&active(store)?)
+    }
+
+    /// Switches a module on or off for a project. A module that does not load is refused, in words
+    /// naming those that do.
+    pub fn set(&self, store: &ProjectStore, name: &str, on: bool) -> Result<()> {
+        let known = self.available()?;
+        if on && !known.iter().any(|m| m.name == name) {
+            let names: Vec<String> = known.iter().map(|m| m.name.clone()).collect();
+            return Err(AppError::Work(Entry::new(
+                "app/no-such-module",
+                format!("There is no module called {name} that can run here."),
+                format!("The modules are: {}.", names.join(", ")),
+            )));
+        }
+        store.migrate(crate::MIGRATIONS)?;
+        if on {
+            store.db().exec(
+                "INSERT OR IGNORE INTO project_module (name) VALUES (?)",
+                &[name.into()],
+            )?;
+        } else {
+            store
+                .db()
+                .exec("DELETE FROM project_module WHERE name = ?", &[name.into()])?;
+        }
+        Ok(())
+    }
+
+    /// What the tier B checks of the modules switched on find in `view` (S117), each finding accepted
+    /// by the host first ([`cc_sdk::accept`]); a finding refused is said in words, never written.
+    pub fn findings(&self, active: &[String], view: &View) -> (Vec<Finding>, Vec<String>) {
+        findings_in(&self.loaded(), active, view)
+    }
 }
 
-fn manifests() -> Result<Vec<(Manifest, Option<String>)>> {
-    Ok(loaded()?
-        .into_iter()
-        .map(|l| (l.manifest, l.guidance))
-        .collect())
-}
-
-/// The modules that load: those the validator accepts. A refused one is listed, never loaded.
-fn loaded() -> Result<Vec<Loaded>> {
-    Ok(sort(MODULES).0)
+/// What the tier B checks of the switched-on modules among `modules` find in `view`, and the words
+/// for each finding the host refused.
+pub(crate) fn findings_in(
+    modules: &[Loaded],
+    active: &[String],
+    view: &View,
+) -> (Vec<Finding>, Vec<String>) {
+    let mut kept = Vec::new();
+    let mut refused = Vec::new();
+    for l in modules.iter().filter(|l| active.contains(&l.manifest.id)) {
+        let Some(code) = &l.code else {
+            continue;
+        };
+        let (k, r) = cc_sdk::run_checks(&l.manifest, code.as_ref(), view);
+        kept.extend(k);
+        refused.extend(r.iter().map(|p| format!("{}: {p}", l.manifest.id)));
+    }
+    kept.sort();
+    (kept, refused)
 }
 
 /// The module base, H0, of the modules switched on: each one's harness files, none when none declares
@@ -271,22 +570,7 @@ pub(crate) fn assembled(h0: &Tree, learned: &Layer, adopted: &Layer) -> Result<A
     })
 }
 
-/// The module base, H0, of the modules this project has switched on.
-pub(crate) fn base_in(store: &ProjectStore) -> Result<Tree> {
-    base_of(&loaded()?, &active(store)?)
-}
-
-/// The harness of this project's switched-on modules alone: the pinned core and their base, with
-/// nothing learned or adopted over it. A run's harness is [`crate::App::harness_of`].
-pub fn base_harness_of(store: &ProjectStore) -> Result<Assembled> {
-    harness_from(&loaded()?, &active(store)?)
-}
-
-/// Every module the app carries that loads: one the validator refuses is never offered.
-pub fn available() -> Result<Vec<ModuleInfo>> {
-    Ok(available_in(&loaded()?))
-}
-
+/// The modules among `modules` as a project is offered them.
 pub(crate) fn available_in(modules: &[Loaded]) -> Vec<ModuleInfo> {
     modules
         .iter()
@@ -299,13 +583,12 @@ pub(crate) fn available_in(modules: &[Loaded]) -> Vec<ModuleInfo> {
         .collect()
 }
 
-/// The ontology of a project with these modules switched on: the base and theirs.
-pub fn ontology_with(active: &[String]) -> Result<Ontology> {
+/// The ontology of a project with the modules among `modules` in `active` switched on: the base and
+/// theirs.
+pub(crate) fn ontology_from(modules: &[Loaded], active: &[String]) -> Result<Ontology> {
     let mut o = Ontology::base();
-    for (m, guidance) in manifests()? {
-        if !active.contains(&m.id) {
-            continue;
-        }
+    for l in modules.iter().filter(|l| active.contains(&l.manifest.id)) {
+        let (m, guidance) = (&l.manifest, &l.guidance);
         let oops = |x: cc_graph::OverlayError| bad(&m.id, format!("{x:?}"));
         for k in m.overlays.iter().filter(|k| k.link.is_none()) {
             o = o
@@ -339,35 +622,4 @@ pub fn active(store: &ProjectStore) -> Result<Vec<String>> {
         .iter()
         .map(|r| r.text(0).map(str::to_string))
         .collect::<std::result::Result<_, _>>()?)
-}
-
-/// A project's ontology: the base and its switched-on modules'.
-pub fn ontology_of(store: &ProjectStore) -> Result<Ontology> {
-    ontology_with(&active(store)?)
-}
-
-/// Switches a module on or off for a project. A module the app does not carry is refused, in words
-/// naming those it does.
-pub fn set(store: &ProjectStore, name: &str, on: bool) -> Result<()> {
-    let known = available()?;
-    if !known.iter().any(|m| m.name == name) {
-        let names: Vec<String> = known.iter().map(|m| m.name.clone()).collect();
-        return Err(AppError::Work(Entry::new(
-            "app/no-such-module",
-            format!("There is no module called {name}."),
-            format!("The modules are: {}.", names.join(", ")),
-        )));
-    }
-    store.migrate(crate::MIGRATIONS)?;
-    if on {
-        store.db().exec(
-            "INSERT OR IGNORE INTO project_module (name) VALUES (?)",
-            &[name.into()],
-        )?;
-    } else {
-        store
-            .db()
-            .exec("DELETE FROM project_module WHERE name = ?", &[name.into()])?;
-    }
-    Ok(())
 }
