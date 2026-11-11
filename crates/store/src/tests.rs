@@ -557,3 +557,340 @@ fn a_project_drawn_on_is_read_with_no_lock_and_never_written() {
         Err(StoreError::NoSuchProject(_))
     ));
 }
+
+// ---- Export and erasure (S108) ----
+
+/// Whether `needle` lies anywhere in the bytes of `path`.
+fn file_holds(path: &Path, needle: &[u8]) -> bool {
+    std::fs::read(path)
+        .map(|bytes| bytes.windows(needle.len()).any(|w| w == needle))
+        .unwrap_or(false)
+}
+
+/// A project with a table, a full-text index and a row in each, and its file's key.
+fn project_to_export(person: &PersonStore, key: &Key) -> (ProjectEntry, FileKey) {
+    let p = person.create_project("Demo").expect("project");
+    let store = person.open_project(&p.id, "the app").expect("open");
+    store
+        .migrate((
+            "export-owner",
+            &[
+                "CREATE TABLE note (id INTEGER PRIMARY KEY, body TEXT NOT NULL);
+               CREATE VIRTUAL TABLE passage USING fts5(body, ref UNINDEXED);",
+            ],
+        ))
+        .expect("migrate");
+    let db = store.db();
+    db.exec(
+        "INSERT INTO note (body) VALUES (?)",
+        &["the heron flies at dusk".into()],
+    )
+    .expect("insert");
+    db.exec(
+        "INSERT INTO passage (body, ref) VALUES (?, ?)",
+        &[
+            "The launch was delayed because the supplier missed March.".into(),
+            "one".into(),
+        ],
+    )
+    .expect("insert");
+    let salt: Vec<u8> = person
+        .conn
+        .query_row("SELECT salt FROM project WHERE id = ?", [&p.id], |r| {
+            r.get(0)
+        })
+        .expect("salt");
+    let file_key = FileKey::derive(key, &p.id, &salt.try_into().expect("32 bytes"));
+    (p, file_key)
+}
+
+/// Opens an exported file with `key` as SQLCipher's key pragma takes it, proving it with a read.
+fn open_export(file: &Path, key: &str) -> rusqlite::Result<Connection> {
+    let c = Connection::open(file)?;
+    c.pragma_update(None, "key", key)?;
+    c.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    })?;
+    Ok(c)
+}
+
+#[test]
+fn an_export_opens_with_its_passphrase_and_with_no_key_of_the_apps() {
+    let (t, dir, key, salt) = fixture("export");
+    let person = PersonStore::open(&dir, &key, &salt).expect("person");
+    let (p, file_key) = project_to_export(&person, &key);
+    let to = t.0.join("taken away");
+    let out = person
+        .export_project(&p.id, &to, "correct horse battery")
+        .expect("exported");
+    assert_eq!(out.folder, to);
+    assert_eq!(out.file, to.join(EXPORT_FILE));
+    assert_eq!(out.manifest, to.join(EXPORT_MANIFEST));
+    let mut names: Vec<_> = std::fs::read_dir(&to)
+        .expect("folder")
+        .map(|e| e.expect("entry").file_name().into_string().expect("name"))
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["manifest.json", "project.db"],
+        "the file and its manifest, and no journal left beside them"
+    );
+    assert_ne!(
+        &header(&out.file),
+        b"SQLite format 3\0",
+        "the export is encrypted"
+    );
+    assert!(!file_holds(&out.file, b"the heron flies at dusk"));
+
+    // The passphrase opens it, with everything the project held and the file's own version.
+    let c = open_export(&out.file, "correct horse battery").expect("the passphrase opens it");
+    let body: String = c
+        .query_row("SELECT body FROM note", [], |r| r.get(0))
+        .expect("row");
+    assert_eq!(body, "the heron flies at dusk");
+    let hit: String = c
+        .query_row(
+            "SELECT ref FROM passage WHERE passage MATCH 'delayed supplier'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("the full-text index came too");
+    assert_eq!(hit, "one");
+    let owner: i64 = c
+        .query_row(
+            "SELECT step FROM store_migration WHERE owner = 'export-owner'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("the owners' ledger came too");
+    assert_eq!(owner, 1);
+    let version: i64 = c
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .expect("version");
+    assert_eq!(version, migrations::PROJECT.steps.len() as i64);
+    drop(c);
+
+    // Nothing else does: another passphrase, the project's file key, or the data key itself.
+    assert!(open_export(&out.file, "correct horse batterz").is_err());
+    assert!(open_export(&out.file, &file_key.sqlcipher_pragma()).is_err());
+    assert!(
+        open_export(&out.file, &format!("x'{}'", hex::encode(key.as_bytes()))).is_err(),
+        "the data key opens nothing"
+    );
+
+    // The project's own file is as it was: it still opens under its key, with its row.
+    let store = person.open_project(&p.id, "the app").expect("still opens");
+    assert_eq!(
+        store
+            .db()
+            .rows("SELECT body FROM note", &[])
+            .expect("rows")
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn an_exports_manifest_gives_the_files_hash_and_no_key() {
+    let (t, dir, key, salt) = fixture("export-manifest");
+    let person = PersonStore::open(&dir, &key, &salt).expect("person");
+    let (p, file_key) = project_to_export(&person, &key);
+    let out = person
+        .export_project(&p.id, &t.0.join("out"), "correct horse battery")
+        .expect("exported");
+
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(&out.file).expect("file");
+    let sha256 = hex::encode(Sha256::digest(&bytes));
+    assert_eq!(out.sha256, sha256);
+    assert_eq!(out.bytes, bytes.len() as u64);
+
+    let manifest = std::fs::read_to_string(&out.manifest).expect("manifest");
+    for line in [
+        "\"format\": \"causal-companion project export\"".to_string(),
+        "\"format_version\": 1".to_string(),
+        format!("\"app_version\": \"{}\"", env!("CARGO_PKG_VERSION")),
+        format!("\"schema_version\": {}", migrations::PROJECT.steps.len()),
+        "\"key\": \"a passphrase\"".to_string(),
+        "\"kdf\": \"PBKDF2_HMAC_SHA512\"".to_string(),
+        "\"kdf_iterations\": 256000".to_string(),
+        format!(
+            "{{ \"name\": \"project.db\", \"bytes\": {}, \"sha256\": \"{sha256}\" }}",
+            bytes.len()
+        ),
+    ] {
+        assert!(manifest.contains(&line), "{line} in {manifest}");
+    }
+    assert!(
+        manifest.contains("\"cipher\": \"SQLCipher 4."),
+        "{manifest}"
+    );
+    assert!(manifest.contains("\"exported_at\": \"20"), "{manifest}");
+
+    // No key, in any form a key is written in, and not the passphrase or the project's name or id.
+    let lower = manifest.to_lowercase();
+    for secret in [
+        hex::encode(key.as_bytes()),
+        hex::encode(salt),
+        file_key.sqlcipher_pragma()[2..66].to_string(),
+        "correct horse battery".to_string(),
+        p.id.clone(),
+        "demo".to_string(),
+    ] {
+        assert!(!lower.contains(&secret), "the manifest holds {secret}");
+    }
+    for path in [&out.file, &out.manifest] {
+        assert!(!file_holds(path, key.as_bytes()), "{}", path.display());
+        let raw = hex::decode(&file_key.sqlcipher_pragma()[2..66]).expect("hex");
+        assert!(!file_holds(path, &raw), "{}", path.display());
+    }
+}
+
+#[test]
+fn an_export_is_refused_with_its_words_and_leaves_nothing_behind() {
+    let (t, dir, key, salt) = fixture("export-refused");
+    let person = PersonStore::open(&dir, &key, &salt).expect("person");
+    let (p, _) = project_to_export(&person, &key);
+
+    // A passphrase too short to protect anything, an empty one above all: nothing is made.
+    let to = t.0.join("out");
+    for weak in ["", "short", "        "] {
+        let e = person
+            .export_project(&p.id, &to, weak)
+            .expect_err("refused");
+        assert!(matches!(e, StoreError::ExportPassphrase), "{e:?}");
+        assert!(!to.exists());
+    }
+    assert_eq!(
+        StoreError::ExportPassphrase.entry().words(),
+        "An export's passphrase needs at least 8 characters: it is all that protects the export. \
+         Nothing was written. Choose a longer passphrase, then export again."
+    );
+
+    // A place that is taken is never replaced, a file or a folder, and what is there stays.
+    let taken = t.0.join("taken");
+    std::fs::create_dir(&taken).expect("dir");
+    std::fs::write(taken.join("mine.txt"), "kept").expect("file");
+    for place in [taken.clone(), taken.join("mine.txt")] {
+        let e = person
+            .export_project(&p.id, &place, "correct horse battery")
+            .expect_err("refused");
+        assert!(
+            matches!(&e, StoreError::ExportExists(at) if *at == place),
+            "{e:?}"
+        );
+        assert_eq!(
+            e.entry().words(),
+            format!(
+                "There is already something at {}, and an export never replaces it. \
+                 Nothing was written. Choose another name or place, then export again.",
+                place.display()
+            )
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(taken.join("mine.txt")).expect("still there"),
+        "kept"
+    );
+    assert_eq!(std::fs::read_dir(&taken).expect("dir").count(), 1);
+
+    // A project that is not listed, and a place whose folder does not exist.
+    assert!(matches!(
+        person.export_project("nope", &to, "correct horse battery"),
+        Err(StoreError::NoSuchProject(_))
+    ));
+    assert!(!to.exists());
+    assert!(matches!(
+        person.export_project(&p.id, &t.0.join("no/such/place"), "correct horse battery"),
+        Err(StoreError::Io(_))
+    ));
+
+    // A file newer than the app is not copied and guessed at; the folder made for it is removed.
+    let store = person.open_project(&p.id, "the app").expect("open");
+    store
+        .conn
+        .pragma_update(None, "user_version", 99)
+        .expect("a newer file");
+    drop(store);
+    let e = person
+        .export_project(&p.id, &to, "correct horse battery")
+        .expect_err("refused");
+    assert!(
+        matches!(e, StoreError::NewerThanApp { found: 99, .. }),
+        "{e:?}"
+    );
+    assert!(!to.exists(), "nothing half-written is left");
+}
+
+#[test]
+fn an_export_is_of_one_moment_while_the_project_is_open_and_written() {
+    let (t, dir, key, salt) = fixture("export-open");
+    let person = PersonStore::open(&dir, &key, &salt).expect("person");
+    let (p, _) = project_to_export(&person, &key);
+    // The project is open under its lock, with a change not yet committed: the export takes no lock,
+    // waits for nothing and holds what was committed.
+    let store = person.open_project(&p.id, "the app").expect("open");
+    store.conn.execute_batch("BEGIN IMMEDIATE").expect("begin");
+    store
+        .conn
+        .execute("INSERT INTO note (body) VALUES ('not yet')", [])
+        .expect("insert");
+    let out = person
+        .export_project(&p.id, &t.0.join("out"), "correct horse battery")
+        .expect("exported");
+    store.conn.execute_batch("COMMIT").expect("commit");
+    let c = open_export(&out.file, "correct horse battery").expect("opens");
+    let notes: i64 = c
+        .query_row("SELECT count(*) FROM note", [], |r| r.get(0))
+        .expect("count");
+    assert_eq!(
+        notes, 1,
+        "the row committed after the export began is not in it"
+    );
+}
+
+/// The salt is gone from the person's file, not only unlisted. The same deletion is run here on a
+/// file with no encryption, where its bytes can be read: the salt is overwritten in its page and the
+/// write-ahead log that held the page as it was is emptied.
+#[test]
+fn a_deleted_projects_salt_is_overwritten_in_the_persons_file() {
+    let t = TempDir::new("erase-salt");
+    let path = t.0.join("person.db");
+    let wal = t.0.join("person.db-wal");
+    let conn = Connection::open(&path).expect("open");
+    conn.pragma_update(None, "journal_mode", "WAL")
+        .expect("wal");
+    migrations::run(&conn, &migrations::PERSON).expect("migrate");
+    let salt = keys::random_bytes::<32>();
+    let other = keys::random_bytes::<32>();
+    for (id, s) in [("gone", &salt), ("kept", &other)] {
+        conn.execute(
+            "INSERT INTO project (id, name, salt, created_at) VALUES (?, ?, ?, datetime('now'))",
+            params![id, id, s.as_slice()],
+        )
+        .expect("insert");
+    }
+    let held = |s: &[u8; 32]| file_holds(&path, s) || file_holds(&wal, s);
+    assert!(
+        held(&salt),
+        "the salt is on the disk while the project lives"
+    );
+
+    assert!(erase_project_row(&conn, "gone").expect("erased"));
+    assert!(
+        !held(&salt),
+        "no byte of the file or its log holds the salt"
+    );
+    assert!(held(&other), "another project's salt is untouched");
+    assert!(!erase_project_row(&conn, "gone").expect("nothing to erase"));
+
+    // The person's own file is opened to overwrite what is deleted from it.
+    let (_t, dir, key, person_salt) = fixture("erase-salt-person");
+    let person = PersonStore::open(&dir, &key, &person_salt).expect("person");
+    let on: i64 = person
+        .conn
+        .query_row("PRAGMA secure_delete", [], |r| r.get(0))
+        .expect("pragma");
+    assert_eq!(on, 1);
+}

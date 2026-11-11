@@ -1649,6 +1649,80 @@ async fn a_project_is_renamed_and_deleted_only_after_the_native_dialog_naming_wh
     assert!(Path::new(&demo_in(&t, "check")).exists());
 }
 
+/// S108: Export… checks the passphrase before the system's dialog opens, writes nothing on Cancel, and
+/// makes the export's folder where the person says, never inside a folder a project reads.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_is_exported_where_the_folder_dialog_says_under_a_passphrase_typed_twice() {
+    use crate::pickers::testing::FakePickers;
+    let (t, core) = core("cmd-export");
+    let work = demo_in(&t, "company");
+    let company = new_project(&core, "Company".into(), work.clone())
+        .await
+        .expect("made");
+    let away = t.path().join("away");
+    std::fs::create_dir_all(&away).expect("a place of the person's");
+    let pass = "nine lamps over the quay".to_string();
+    let export = |pickers: Arc<FakePickers>, passphrase: &str, again: &str| {
+        export_project(
+            &core,
+            pickers,
+            company.id.clone(),
+            passphrase.to_string(),
+            again.to_string(),
+        )
+    };
+    let to = |folder: &Path| {
+        Arc::new(FakePickers {
+            folder: Some(folder.to_path_buf()),
+            ..FakePickers::default()
+        })
+    };
+
+    // Refused before any dialog: too short, or typed two ways.
+    let short = export(to(&away), "short", "short").await.unwrap_err();
+    assert_eq!(short.problem, "store/export-passphrase");
+    let differ = export(to(&away), &pass, "nine lamps over the quai")
+        .await
+        .unwrap_err();
+    assert_eq!(differ.message, "The two passphrases are not the same.");
+    // Cancel in the dialog: nothing is written.
+    let cancelled = export(Arc::new(FakePickers::default()), &pass, &pass)
+        .await
+        .expect("asked");
+    assert_eq!(cancelled, None);
+    assert_eq!(std::fs::read_dir(&away).expect("away").count(), 0);
+    // A folder the project reads is refused in the core's words.
+    let inside = export(to(Path::new(&work)), &pass, &pass)
+        .await
+        .unwrap_err();
+    assert_eq!(inside.problem, "app/export-inside-folder");
+    assert!(!Path::new(&work).join("manifest.json").exists());
+
+    let out = export(to(&away), &pass, &pass)
+        .await
+        .expect("exported")
+        .expect("a folder was chosen");
+    let folder = Path::new(&out.folder);
+    assert_eq!(
+        folder.parent(),
+        Some(away.canonicalize().expect("path").as_path())
+    );
+    assert!(folder.join("project.db").is_file());
+    assert!(folder.join("manifest.json").is_file());
+    assert_eq!(
+        out.words,
+        format!(
+            "Company was exported to {}. It opens only with the passphrase you chose, which is kept nowhere: keep it with the export.",
+            out.folder
+        )
+    );
+    assert_eq!(
+        list_projects(&core).await.expect("list").len(),
+        1,
+        "the project stays"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_web_address_is_refused_offline_in_the_cores_words_and_fetch_again_asks_first() {
     use crate::pickers::testing::FakePickers;

@@ -759,6 +759,32 @@ pub async fn delete_project(
     Ok(true)
 }
 
+/// "Export…" (S108): the project's file encrypted again under the passphrase typed twice, in a new
+/// folder where the person says in the system's folder dialog, with a manifest of its hash. The
+/// passphrase is checked before the dialog opens; Cancel writes nothing and gives nothing back.
+pub async fn export_project(
+    core: &Core,
+    pickers: Arc<dyn crate::pickers::Pickers>,
+    project: String,
+    passphrase: String,
+    again: String,
+) -> Result<Option<cc_ipc::ProjectExported>, Failure> {
+    cc_app::export::check_passphrase(&passphrase, &again).map_err(fail)?;
+    let Some(into) = dialog(pickers, |p| p.folder("Choose where to save the export")).await? else {
+        return Ok(None);
+    };
+    let out = core
+        .call(move |app, _| {
+            app.export_project(&project, &into, &passphrase)
+                .map_err(fail)
+        })
+        .await?;
+    Ok(Some(cc_ipc::ProjectExported {
+        folder: out.folder.display().to_string(),
+        words: out.words(),
+    }))
+}
+
 fn page_views(pages: Vec<cc_app::web::WebPage>) -> Vec<cc_ipc::WebPageView> {
     pages
         .into_iter()

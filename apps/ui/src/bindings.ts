@@ -73,6 +73,11 @@ export const commands = {
 	 *  default; whether it was deleted.
 	 */
 	deleteProject: (project: string) => typedError<boolean, Failure>(__TAURI_INVOKE("delete_project", { project })),
+	/**
+	 *  "Export…": the project's file under a passphrase, in a new folder where the person says in the
+	 *  system's folder dialog; nothing when they cancel it (S108).
+	 */
+	exportProject: (project: string, passphrase: string, again: string) => typedError<ProjectExported | null, Failure>(__TAURI_INVOKE("export_project", { project, passphrase, again })),
 	/**  Whether the person chose the dark theme. */
 	theme: () => typedError<boolean, Failure>(__TAURI_INVOKE("theme")),
 	/**  Keeps the theme the person chose and tells every window. */
@@ -1797,6 +1802,14 @@ export type ProfileView_Serialize = {
 export type ProjectCacheView = {
 	replies: number,
 	/**  How many, their size and where they are kept, in the person's words. */
+	words: string,
+};
+
+/**  A project exported (S108): where its folder was made, and what the person is told. */
+export type ProjectExported = {
+	/**  The export's folder, as the core made it. */
+	folder: string,
+	/**  What was written and what opens it, in the core's words. */
 	words: string,
 };
 

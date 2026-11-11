@@ -1,7 +1,7 @@
 //! For owner crates' tests: a project file in a temporary folder under a fresh test key. Never the real
 //! keychain, never the real data directory. Behind the `test-support` feature.
 
-use crate::{DataDir, Key, PersonStore, ProjectStore, Result, keys};
+use crate::{DataDir, Key, PersonStore, ProjectStore, Result, SharedStore, keys};
 use std::path::{Path, PathBuf};
 
 /// A temporary folder, removed when dropped.
@@ -36,4 +36,16 @@ pub fn temp_project(name: &str) -> Result<(TempDir, ProjectStore)> {
     let p = person.create_project(name)?;
     let store = person.open_project(&p.id, "a test")?;
     Ok((t, store))
+}
+
+/// An exported project's file, opened with its passphrase and nothing else, to read what it holds.
+pub fn open_export(file: &Path, passphrase: &str) -> Result<SharedStore> {
+    crate::register_vector_extension();
+    let conn =
+        rusqlite::Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.pragma_update(None, "key", passphrase)?;
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    })?;
+    Ok(SharedStore { conn })
 }

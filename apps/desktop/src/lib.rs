@@ -255,6 +255,20 @@ async fn delete_project(
     commands::delete_project(&core, pickers.inner().clone(), project).await
 }
 
+/// "Export…": the project's file under a passphrase, in a new folder where the person says in the
+/// system's folder dialog; nothing when they cancel it (S108).
+#[tauri::command]
+#[specta::specta]
+async fn export_project(
+    project: String,
+    passphrase: String,
+    again: String,
+    core: tauri::State<'_, core::Core>,
+    pickers: tauri::State<'_, SharedPickers>,
+) -> Result<Option<cc_ipc::ProjectExported>, Failure> {
+    commands::export_project(&core, pickers.inner().clone(), project, passphrase, again).await
+}
+
 /// The system's dialogs, through Tauri's official dialog plugin (S161).
 struct TauriPickers(tauri::AppHandle);
 
@@ -1813,6 +1827,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             open_document_file,
             rename_project,
             delete_project,
+            export_project,
             theme,
             set_theme,
             open_settings,

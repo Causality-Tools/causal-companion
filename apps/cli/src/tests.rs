@@ -4203,6 +4203,80 @@ fn the_saved_model_replies_are_shown_kept_for_a_set_life_and_cleared() {
     assert!(r.err.contains("no role is called `nobody`"), "{}", r.err);
 }
 
+/// S108: `harness project export` reads the passphrase as one line of standard input and makes the
+/// export's folder inside the one named; a passphrase too short, or a folder a project reads, is
+/// refused in the core's words with nothing written.
+#[test]
+fn a_project_is_exported_under_a_passphrase_read_from_standard_input() {
+    let t = TempDir::new("export");
+    let kc = MockKeychain::new();
+    let folder = demo_in(&t, "Reply");
+    let r = harness(
+        &["project", "new", "Reply", "--folder", &folder],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let away = TempDir::new("export-away");
+    let to = away.0.display().to_string();
+    let export = ["project", "export", "Reply", "--to", &to];
+
+    let r = harness_given(&export, &kc, Some(&t), "short\n");
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.err
+            .contains("An export's passphrase needs at least 8 characters"),
+        "{}",
+        r.err
+    );
+    let r = harness_given(
+        &["project", "export", "Reply", "--to", &folder],
+        &kc,
+        Some(&t),
+        "nine lamps over the quay\n",
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(
+        r.err.contains("an export is never written into your work"),
+        "{}",
+        r.err
+    );
+    assert_eq!(std::fs::read_dir(&away.0).expect("away").count(), 0);
+
+    let mut json = export.to_vec();
+    json.push("--json");
+    let r = harness_given(&json, &kc, Some(&t), "nine lamps over the quay\r\n");
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    let lines = json_lines(&r.out);
+    assert_eq!(lines[0]["kind"], "project_exported");
+    assert_eq!(lines[0]["name"], "Reply");
+    let made = PathBuf::from(lines[0]["folder"].as_str().expect("folder"));
+    assert_eq!(
+        made.parent(),
+        Some(away.0.canonicalize().expect("path").as_path())
+    );
+    let manifest: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(made.join("manifest.json")).expect("manifest"),
+    )
+    .expect("JSON");
+    assert_eq!(manifest["files"][0]["sha256"], lines[0]["sha256"]);
+    assert_eq!(manifest["files"][0]["bytes"], lines[0]["bytes"]);
+    // The passphrase is the line without the Return that ended it.
+    cc_store::testing::open_export(&made.join("project.db"), "nine lamps over the quay")
+        .expect("the passphrase typed opens it");
+
+    let r = harness_given(&export, &kc, Some(&t), "nine lamps over the quay\n");
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(
+        r.out.starts_with("Reply was exported to ")
+            && r.out.ends_with(
+                " 2. It opens only with the passphrase you chose, which is kept nowhere: keep it with the export.\n"
+            ),
+        "{}",
+        r.out
+    );
+}
+
 #[test]
 fn a_project_draws_on_another_asking_first_when_it_is_private_and_deleting_names_who_draws_on_it() {
     let t = TempDir::new("draw-on");

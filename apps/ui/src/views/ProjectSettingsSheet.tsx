@@ -10,8 +10,9 @@ import { ProjectSettings } from "./ProjectSettings";
 /**
  * A project's settings, in a sheet from the project switcher (S167): its name; its sources, its level and its saved
  * replies; its Working Document changed or cleared; its modules; the harness's settings as it tightens them for
- * itself (S105); and Delete project…, which the core asks about in the system's dialog, naming the projects that
- * draw on it.
+ * itself (S105); Export…, which writes the project's file under a passphrase typed twice into a folder the system's
+ * dialog chooses (S108); and Delete project…, which the core asks about in the system's dialog, naming the projects
+ * that draw on it.
  */
 export function ProjectSettingsSheet({
   project,
@@ -32,6 +33,9 @@ export function ProjectSettingsSheet({
   const [doc, setDoc] = useState<WorkingDocumentView | null | undefined>(undefined);
   const [changing, setChanging] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
+  const [passphrase, setPassphrase] = useState("");
+  const [again, setAgain] = useState("");
+  const [exported, setExported] = useState<string | null>(null);
 
   useEffect(() => {
     commands
@@ -59,6 +63,22 @@ export function ProjectSettingsSheet({
         onDocument(null);
       })
       .catch((err: unknown) => setFailure(notAnswering("The Working Document could not be cleared", err)));
+  };
+
+  const exportIt = (e: FormEvent) => {
+    e.preventDefault();
+    setFailure(null);
+    setExported(null);
+    commands
+      .exportProject(project.id, passphrase, again)
+      .then((r) => {
+        if (r.status !== "ok") return setFailure(r.error);
+        if (!r.data) return;
+        setExported(r.data.words);
+        setPassphrase("");
+        setAgain("");
+      })
+      .catch((err: unknown) => setFailure(notAnswering("The project could not be exported; nothing was written", err)));
   };
 
   const remove = () => {
@@ -107,6 +127,35 @@ export function ProjectSettingsSheet({
       <ProjectSettings project={project} projects={projects} onSaved={onSaved} />
       <ProjectModules project={project.id} mapping={mapping} />
       <HarnessSettings project={project.id} />
+      <form className="settings-section" aria-label="Export" onSubmit={exportIt}>
+        <h3>Export</h3>
+        <p className="muted small">
+          A copy of the project to take with you, encrypted under a passphrase you choose. Only the passphrase opens
+          it, and it is kept nowhere. Its folders and files are not touched.
+        </p>
+        <input
+          type="password"
+          aria-label="Passphrase"
+          placeholder="Passphrase"
+          autoComplete="new-password"
+          value={passphrase}
+          onChange={(e) => setPassphrase(e.target.value)}
+        />
+        <div className="form-buttons">
+          <input
+            type="password"
+            aria-label="The passphrase again"
+            placeholder="The passphrase again"
+            autoComplete="new-password"
+            value={again}
+            onChange={(e) => setAgain(e.target.value)}
+          />
+          <button type="submit" disabled={!passphrase || !again}>
+            Export…
+          </button>
+        </div>
+        {exported ? <p className="small">{exported}</p> : null}
+      </form>
       <section className="settings-section danger" aria-label="Delete">
         <h3>Delete project</h3>
         <p className="muted small">Its folders and files are not touched. You are asked first.</p>

@@ -18,6 +18,7 @@ vi.mock("./bindings", () => ({
     openSettings: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     renameProject: vi.fn(),
     deleteProject: vi.fn(),
+    exportProject: vi.fn(),
     clearWorkingDocument: vi.fn(),
     appInfo: vi.fn(),
     checkDataFolder: vi.fn(),

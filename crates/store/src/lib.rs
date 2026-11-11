@@ -9,12 +9,16 @@
 //! Specified on the Causal Companion wiki: Product/Knowledge/Stores-and-Migrations.md,
 //! Product/Security/Data-at-Rest.md and ADR 0052.
 
+mod export;
 mod keys;
 mod migrations;
 mod sql;
 #[cfg(feature = "test-support")]
 pub mod testing;
 
+pub use export::{
+    EXPORT_FILE, EXPORT_MANIFEST, EXPORT_PASSPHRASE_MIN, Exported, check_export_passphrase,
+};
 pub use keys::{FileKey, Key};
 pub use migrations::Migrations;
 pub use sql::{Db, Row, Tx, Val};
@@ -41,6 +45,10 @@ pub enum StoreError {
     NoSuchProject(String),
     #[error("the project is open in {holder}")]
     ProjectInUse { holder: String },
+    #[error("an export's passphrase needs at least {EXPORT_PASSPHRASE_MIN} characters")]
+    ExportPassphrase,
+    #[error("{0} already exists")]
+    ExportExists(PathBuf),
     #[error("a row was refused because it breaks a rule of its table: {0}")]
     Refused(String),
     #[error("column {index} did not hold {wanted}")]
@@ -91,6 +99,21 @@ impl Catalogued for StoreError {
                 "store/project-in-use",
                 format!("This project is open in {holder}."),
                 "Close it there, then try again.",
+            ),
+            StoreError::ExportPassphrase => Entry::new(
+                "store/export-passphrase",
+                format!(
+                    "An export's passphrase needs at least {EXPORT_PASSPHRASE_MIN} characters: it is all that protects the export."
+                ),
+                "Nothing was written. Choose a longer passphrase, then export again.",
+            ),
+            StoreError::ExportExists(path) => Entry::new(
+                "store/export-exists",
+                format!(
+                    "There is already something at {}, and an export never replaces it.",
+                    path.display()
+                ),
+                "Nothing was written. Choose another name or place, then export again.",
             ),
             StoreError::Refused(_) => Entry::new(
                 "store/refused",
@@ -199,6 +222,18 @@ fn open_encrypted(path: &Path, key: &FileKey) -> Result<Connection> {
     Ok(c)
 }
 
+/// Deletes a project's row, and with it its salt, from the person's file, and says whether there was
+/// one. The salt is overwritten where it lay, not left in a freed page, and the file's write-ahead
+/// log, which may hold the page as it was, is emptied: after this the file holds the salt nowhere.
+/// Emptying the log waits for a reader; if one outlasts the wait, the log is emptied at the file's
+/// next checkpoint instead.
+fn erase_project_row(conn: &Connection, id: &str) -> Result<bool> {
+    conn.pragma_update(None, "secure_delete", "ON")?;
+    let n = conn.execute("DELETE FROM project WHERE id = ?", [id])?;
+    let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    Ok(n > 0)
+}
+
 /// A project as the person's file lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectEntry {
@@ -221,6 +256,9 @@ impl PersonStore {
     pub fn open(dir: &DataDir, data_key: &Key, person_salt: &[u8; 32]) -> Result<Self> {
         let key = FileKey::derive(data_key, "person", person_salt);
         let conn = open_encrypted(&dir.person_db(), &key)?;
+        // What is deleted from the person's file is overwritten in it, never left in a freed page:
+        // a project's salt above all, and a secret kept as a setting.
+        conn.pragma_update(None, "secure_delete", "ON")?;
         migrations::run(&conn, &migrations::PERSON)?;
         Ok(Self {
             conn,
@@ -258,9 +296,9 @@ impl PersonStore {
     }
 
     /// Forgets a setting, and says whether there was one. What it held is overwritten in the file,
-    /// not left in a freed page: a secret kept as a setting is deleted when the person says so.
+    /// not left in a freed page ([`PersonStore::open`]): a secret kept as a setting is deleted when the
+    /// person says so.
     pub fn remove_setting(&self, key: &str) -> Result<bool> {
-        self.conn.pragma_update(None, "secure_delete", "ON")?;
         let removed = self
             .conn
             .execute("DELETE FROM setting WHERE key = ?", params![key])?;
@@ -376,16 +414,20 @@ impl PersonStore {
         Ok(())
     }
 
-    /// Opens a project's file with the key its salt gives, holding its lock for `holder`.
-    pub fn open_project(&self, id: &str, holder: &str) -> Result<ProjectStore> {
+    /// A listed project's salt.
+    fn salt(&self, id: &str) -> Result<[u8; 32]> {
         let salt: Option<Vec<u8>> = self
             .conn
             .query_row("SELECT salt FROM project WHERE id = ?", [id], |r| r.get(0))
             .optional()?;
         let salt = salt.ok_or_else(|| StoreError::NoSuchProject(id.to_string()))?;
-        let salt: [u8; 32] = salt
-            .try_into()
-            .map_err(|_| StoreError::Database("a project's salt is damaged".into()))?;
+        salt.try_into()
+            .map_err(|_| StoreError::Database("a project's salt is damaged".into()))
+    }
+
+    /// Opens a project's file with the key its salt gives, holding its lock for `holder`.
+    pub fn open_project(&self, id: &str, holder: &str) -> Result<ProjectStore> {
+        let salt = self.salt(id)?;
         ProjectStore::open(&self.dir, id, &self.data_key, &salt, holder)
     }
 
@@ -393,14 +435,7 @@ impl PersonStore {
     /// no lock, so it can be mapped or asked elsewhere at the same time, and query-only, so nothing is
     /// ever written into it. SQLite's WAL mode gives each read a consistent view.
     pub fn open_project_to_read(&self, id: &str) -> Result<ProjectStore> {
-        let salt: Option<Vec<u8>> = self
-            .conn
-            .query_row("SELECT salt FROM project WHERE id = ?", [id], |r| r.get(0))
-            .optional()?;
-        let salt = salt.ok_or_else(|| StoreError::NoSuchProject(id.to_string()))?;
-        let salt: [u8; 32] = salt
-            .try_into()
-            .map_err(|_| StoreError::Database("a project's salt is damaged".into()))?;
+        let salt = self.salt(id)?;
         if !self.dir.project_db(id).exists() {
             return Err(StoreError::NoSuchProject(id.to_string()));
         }
@@ -411,12 +446,37 @@ impl PersonStore {
         Ok(ProjectStore { conn, _lock: None })
     }
 
+    /// Exports a project (S108): makes the folder `to`, and in it the project's file encrypted again
+    /// under `passphrase` ([`EXPORT_FILE`]) and a manifest of its hash ([`EXPORT_MANIFEST`]). The
+    /// export opens with the passphrase alone and holds neither the data key nor the file's key.
+    ///
+    /// The project's own file is read at one moment, with no lock, and never written. Nothing is
+    /// replaced: `to` must not exist, and a failure leaves nothing there.
+    pub fn export_project(&self, id: &str, to: &Path, passphrase: &str) -> Result<Exported> {
+        check_export_passphrase(passphrase)?;
+        let salt = self.salt(id)?;
+        let source = self.dir.project_db(id);
+        if !source.exists() {
+            return Err(StoreError::NoSuchProject(id.to_string()));
+        }
+        let to = std::path::absolute(to)?;
+        std::fs::create_dir(&to).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => StoreError::ExportExists(to.clone()),
+            _ => StoreError::Io(e),
+        })?;
+        let key = FileKey::derive(&self.data_key, id, &salt);
+        let known = migrations::PROJECT.steps.len() as i64;
+        let written = export::write(&source, &key, known, &to, passphrase);
+        if written.is_err() {
+            // The folder is this call's own: it did not exist before.
+            let _ = std::fs::remove_dir_all(&to);
+        }
+        written
+    }
+
     /// Deletes a project: its salt first, so its key can never be derived again, then its file and scratch.
     pub fn delete_project(&self, id: &str) -> Result<()> {
-        let n = self
-            .conn
-            .execute("DELETE FROM project WHERE id = ?", [id])?;
-        if n == 0 {
+        if !erase_project_row(&self.conn, id)? {
             return Err(StoreError::NoSuchProject(id.to_string()));
         }
         let dir = self.dir.project_dir(id);

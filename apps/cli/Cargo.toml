@@ -54,4 +54,5 @@ cc-office = { path = "../../crates/office" }
 cc-sandbox = { path = "../../crates/sandbox" }
 cc-egress = { path = "../../crates/egress", features = ["test-support"] }
 cc-keychain = { path = "../../crates/keychain", features = ["mock"] }
+cc-store = { path = "../../crates/store", features = ["test-support"] }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "time"] }

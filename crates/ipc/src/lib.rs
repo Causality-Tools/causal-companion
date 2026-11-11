@@ -273,6 +273,16 @@ pub struct AddedFolders {
     pub refused: Vec<Failure>,
 }
 
+/// A project exported (S108): where its folder was made, and what the person is told.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectExported {
+    /// The export's folder, as the core made it.
+    pub folder: String,
+    /// What was written and what opens it, in the core's words.
+    pub words: String,
+}
+
 /// A project's Working Document (S162), as the toolbar names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

@@ -15,6 +15,7 @@ vi.mock("../bindings", () => ({
     renameProject: vi.fn(),
     clearWorkingDocument: vi.fn(),
     deleteProject: vi.fn(),
+    exportProject: vi.fn(),
     chooseWorkingDocument: vi.fn(),
     createWorkingDocument: vi.fn(),
     sharingWords: vi.fn(),
@@ -89,5 +90,44 @@ describe("a project's settings sheet (S167)", () => {
     vi.mocked(commands.deleteProject).mockResolvedValueOnce({ status: "ok", data: true });
     fireEvent.click(screen.getByRole("button", { name: "Delete project…" }));
     await waitFor(() => expect(props.onDeleted).toHaveBeenCalled());
+  });
+
+  it("exports under a passphrase typed twice, saying the core's words, and nothing on Cancel (S108)", async () => {
+    sheet();
+    const section = screen.getByRole("form", { name: "Export" });
+    const button = within(section).getByRole("button", { name: "Export…" });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    const pass = within(section).getByLabelText("Passphrase") as HTMLInputElement;
+    const again = within(section).getByLabelText("The passphrase again") as HTMLInputElement;
+    expect(pass.type).toBe("password");
+    expect(again.type).toBe("password");
+    fireEvent.change(pass, { target: { value: "nine lamps over the quay" } });
+    fireEvent.change(again, { target: { value: "nine lamps over the quai" } });
+    vi.mocked(commands.exportProject).mockResolvedValueOnce({
+      status: "error",
+      error: {
+        problem: "app/passphrases-differ",
+        message: "The two passphrases are not the same.",
+        nextStep: "Nothing was written. Type the passphrase again in both boxes, then export again.",
+      },
+    });
+    fireEvent.click(button);
+    expect(await screen.findByText("The two passphrases are not the same.")).toBeTruthy();
+    expect(commands.exportProject).toHaveBeenCalledWith("t", "nine lamps over the quay", "nine lamps over the quai");
+
+    // Cancel in the system's dialog: nothing said, and the passphrase is kept to try again.
+    fireEvent.change(again, { target: { value: "nine lamps over the quay" } });
+    vi.mocked(commands.exportProject).mockResolvedValueOnce({ status: "ok", data: null });
+    fireEvent.click(button);
+    await waitFor(() => expect(commands.exportProject).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText("The two passphrases are not the same.")).toBeNull();
+    expect(pass.value).toBe("nine lamps over the quay");
+
+    const words = "Harbour reply was exported to /away/Harbour reply export 2026-11-11. It opens only with the passphrase you chose, which is kept nowhere: keep it with the export.";
+    vi.mocked(commands.exportProject).mockResolvedValueOnce({ status: "ok", data: { folder: "/away/Harbour reply export 2026-11-11", words } });
+    fireEvent.click(button);
+    expect(await within(section).findByText(words)).toBeTruthy();
+    expect(pass.value).toBe("");
+    expect(again.value).toBe("");
   });
 });

@@ -133,6 +133,14 @@ pub enum AppError {
     NotTheProjectsFolder(PathBuf),
     #[error("{0} is the Working Folder")]
     RemovingWorkingFolder(PathBuf),
+    #[error("the two passphrases differ")]
+    PassphrasesDiffer,
+    #[error("{to} is inside {folder}, which the project {project} reads")]
+    ExportInsideFolder {
+        to: PathBuf,
+        folder: PathBuf,
+        project: String,
+    },
     #[error("the project has no Working Folder")]
     NoWorkingFolder,
     #[error("{0} could not be found")]
@@ -326,6 +334,31 @@ impl Catalogued for AppError {
                     p.display()
                 ),
                 "Make another folder the Working Folder first, then remove this one.",
+            ),
+            AppError::PassphrasesDiffer => Entry::new(
+                "app/passphrases-differ",
+                "The two passphrases are not the same.",
+                "Nothing was written. Type the passphrase again in both boxes, then export again.",
+            ),
+            AppError::ExportInsideFolder {
+                to,
+                folder,
+                project,
+            } => Entry::new(
+                "app/export-inside-folder",
+                if to == folder {
+                    format!(
+                        "{} is a folder the project {project} reads, and an export is never written into your work.",
+                        to.display()
+                    )
+                } else {
+                    format!(
+                        "{} is inside {}, a folder the project {project} reads, and an export is never written into your work.",
+                        to.display(),
+                        folder.display()
+                    )
+                },
+                "Nothing was written. Choose a folder no project reads, then export again.",
             ),
             AppError::NoWorkingFolder => Entry::new(
                 "app/no-working-folder",
@@ -1854,6 +1887,8 @@ pub use cc_ingest::serve_parser_if_asked;
 pub use cc_sandbox::serve_sandboxed_if_asked;
 pub use model_worker::serve_model_worker_if_asked;
 
+pub mod export;
+pub use export::ProjectExport;
 pub mod figures;
 pub mod folders;
 pub use folders::Folder;

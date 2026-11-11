@@ -880,6 +880,16 @@ enum ProjectAction {
         #[arg(long)]
         yes: bool,
     },
+    /// Export a project to take with you: its file encrypted again under a passphrase, read as one
+    /// line of standard input, in a new folder inside the one named, with a manifest of its hash. It
+    /// holds no key of this computer's; the project and its folders stay as they are.
+    Export {
+        /// The project's name or id.
+        project: String,
+        /// The folder the export's own folder is made in; not one a project reads.
+        #[arg(long, value_name = "FOLDER")]
+        to: PathBuf,
+    },
     /// Mark a project Shared (the default) or Private, saying first what changes.
     Sharing {
         /// The project's name or id.
@@ -1076,6 +1086,8 @@ pub enum HarnessError {
         project: String,
         passes: &'static str,
     },
+    #[error("the export's passphrase could not be read from standard input: {0}")]
+    PassphraseNotRead(String),
     #[error("the recovery code could not be read from standard input: {0}")]
     CodeNotRead(String),
     #[error("this computer can already unlock the data in {0}")]
@@ -1309,6 +1321,11 @@ impl Catalogued for HarnessError {
                 format!("The key could not be read from standard input ({why})."),
                 "Paste the key when asked, or pipe it in: `harness host key <id> < key-file`.",
             ),
+            HarnessError::PassphraseNotRead(why) => Entry::new(
+                "harness/passphrase-not-read",
+                format!("The export's passphrase could not be read from standard input ({why})."),
+                "Type it when asked, or pipe it in: `harness project export <project> --to <folder> < passphrase-file`.",
+            ),
             HarnessError::CodeNotRead(why) => Entry::new(
                 "harness/code-not-read",
                 format!("The recovery code could not be read from standard input ({why})."),
@@ -1483,6 +1500,14 @@ enum Line {
     /// A project deleted.
     ProjectDeleted {
         name: String,
+    },
+    /// A project exported under a passphrase (S108): its folder, its file's hash, and what opens it.
+    ProjectExported {
+        name: String,
+        folder: String,
+        sha256: String,
+        bytes: u64,
+        words: String,
     },
     /// A project marked Shared or Private (S156): what changed, then that it was saved, and how many
     /// saved replies moved with it (S153).
@@ -2466,6 +2491,7 @@ impl Line {
             }
             Line::Confirm { words } => words.clone(),
             Line::ProjectDeleted { name } => format!("Deleted {name}."),
+            Line::ProjectExported { words, .. } => words.clone(),
             Line::CacheCalls { words, .. } => format!("{words}."),
             Line::CacheProblem { words } => words.clone(),
             Line::EvalFresh { words, .. } => words.clone(),
@@ -4255,13 +4281,13 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    // A pasted or piped secret (a host's API key, a Tailscale auth key, a recovery code): one line of standard input, asked
-    // for on a terminal.
+    // A pasted or piped secret (a host's API key, a Tailscale auth key, a recovery code, an export's
+    // passphrase): one line of standard input, asked for on a terminal.
     let read_secret = || -> std::io::Result<String> {
         use std::io::{BufRead, IsTerminal};
         let stdin = std::io::stdin();
         if stdin.is_terminal() {
-            eprint!("Paste the key or code, then press Return: ");
+            eprint!("Paste the key, code or passphrase, then press Return: ");
             std::io::stderr().flush()?;
         }
         let mut line = String::new();
@@ -4939,6 +4965,23 @@ fn perform(
             }
             app.delete_project(&p.id)?;
             say(Line::ProjectDeleted { name: p.name });
+        }
+        Action::Project {
+            action: ProjectAction::Export { project, to },
+        } => {
+            let p = find(&app, project)?;
+            let typed =
+                (env.read_secret)().map_err(|e| HarnessError::PassphraseNotRead(e.to_string()))?;
+            // The line as typed, without the Return that ended it.
+            let passphrase = typed.trim_end_matches(['\n', '\r']);
+            let out = app.export_project(&p.id, to, passphrase)?;
+            say(Line::ProjectExported {
+                name: out.project.clone(),
+                folder: out.folder.display().to_string(),
+                sha256: out.sha256.clone(),
+                bytes: out.bytes,
+                words: out.words(),
+            });
         }
         Action::Project {
             action: ProjectAction::Sharing { project, sharing },

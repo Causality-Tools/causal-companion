@@ -170,7 +170,7 @@ fn overlaps(a: &Path, b: &Path) -> bool {
 }
 
 /// The folder as the project keeps it: existing, a folder, and made absolute.
-fn checked(path: &Path) -> Result<PathBuf> {
+pub(crate) fn checked(path: &Path) -> Result<PathBuf> {
     if !path.exists() {
         return Err(AppError::NoSuchFolder(path.to_path_buf()));
     }
