@@ -101,6 +101,14 @@ enum Action {
         /// The project's name or id.
         project: String,
     },
+    /// Write a project's living wiki now, from its map as it stands (S053): the front page, a page for
+    /// each well-connected entity, a page for each theme, the timeline and the figures, every fact
+    /// read from the map. The overview at the top of a page is asked of the chat model only when the
+    /// page's facts changed; one that cannot be written leaves its page with its facts, saying so.
+    Wiki {
+        /// The project's name or id, already mapped.
+        project: String,
+    },
     /// Ask a question of a project: the steps as they happen, then the answer with its sources. Alone, it
     /// starts afresh and is kept in no chat; with --chat or --after it is a turn of the project's chat,
     /// shown the line before it (S028).
@@ -1748,6 +1756,10 @@ enum Line {
     Chapters {
         words: String,
     },
+    /// The project's living wiki, after a map or on demand (S053).
+    Wiki {
+        words: String,
+    },
     Gate {
         words: String,
     },
@@ -3010,6 +3022,7 @@ impl Line {
             },
             Line::Summaries { words }
             | Line::Chapters { words }
+            | Line::Wiki { words }
             | Line::Gate { words }
             | Line::PersonWide { words }
             | Line::PersonWideDecided { words, .. }
@@ -5135,6 +5148,7 @@ fn perform(
                         gate,
                         folders,
                         chapters,
+                        wiki,
                         ..
                     } = *ran;
                     let paths = doc_paths(&app, &p)?;
@@ -5221,6 +5235,12 @@ fn perform(
                     if let Some(chapters) = &chapters {
                         say(Line::Chapters {
                             words: chapters.words(),
+                        });
+                    }
+                    // The living wiki, written from the map as it now is (S053).
+                    if let Some(wiki) = &wiki {
+                        say(Line::Wiki {
+                            words: wiki.words(),
                         });
                     }
                     say(Line::Gate {
@@ -5547,6 +5567,17 @@ fn perform(
             if !restored {
                 return Ok(EXIT_FAILED);
             }
+        }
+        Action::Wiki { project } => {
+            let p = find(&app, project)?;
+            let wiki = block_on(async {
+                let routes = app.routes(app.level(&p)).await?;
+                app.wiki(&p, &routes, &|| false).await
+            })??;
+            say(Line::Wiki {
+                words: wiki.words(),
+            });
+            said_cache(&app, say);
         }
         Action::Why { project, file } => {
             let p = find(&app, project)?;

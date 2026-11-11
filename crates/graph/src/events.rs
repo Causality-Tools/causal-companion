@@ -696,6 +696,42 @@ impl Graph<'_> {
         Ok(())
     }
 
+    /// The pairs of events a judge left unjoined without being sure, as they stand now, in id order:
+    /// judged the same but not joined, or judged either way with a confidence under `line`. A pair
+    /// since joined, one the person said is not the same, and one whose event is gone are not
+    /// listed. What a page lists as worth checking (S053).
+    pub fn unsure_pairs(&self, line: f64) -> Result<Vec<UnsurePair>> {
+        self.store.db().tx(|tx| {
+            let rows = tx.rows(
+                "SELECT j.a, j.b, j.same, j.confidence FROM graph_identity_judged j
+                 WHERE j.joined = 0 AND (j.same = 1 OR j.confidence < ?1)
+                   AND EXISTS (SELECT 1 FROM graph_node n WHERE n.id = j.a)
+                   AND EXISTS (SELECT 1 FROM graph_node n WHERE n.id = j.b)
+                   AND NOT EXISTS (SELECT 1 FROM graph_identity_undone u
+                                   WHERE u.a = j.a AND u.b = j.b)
+                 ORDER BY j.a, j.b",
+                &[line.into()],
+            )?;
+            let mut out = Vec::new();
+            for r in &rows {
+                let (a, b) = (
+                    NodeId::from_stored(r.text(0)?),
+                    NodeId::from_stored(r.text(1)?),
+                );
+                if class_in(tx, &a)?.contains(&b) {
+                    continue;
+                }
+                out.push(UnsurePair {
+                    a,
+                    b,
+                    same: r.int(2)? == 1,
+                    confidence: r.real(3)?,
+                });
+            }
+            Ok(out)
+        })
+    }
+
     /// One quote for a node: its own evidence, else the evidence of its first edge.
     fn quotes_for(&self, id: &NodeId) -> Result<Vec<NewEvidence>> {
         let mut ev = self.evidence(&EvidenceOf::Node(id.clone()))?;

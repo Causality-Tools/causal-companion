@@ -72,6 +72,10 @@ pub async fn mapped_with_a_model(core: &Core, stub: &StubServer) -> (String, Vec
     stub.script_chat(ChatScript::answer(
         r#"{"summary":"The director decided the new opening date [c1.2]."}"#,
     ));
+    // Then the overview of the wiki's front page (S053).
+    stub.script_chat(ChatScript::answer(
+        r#"{"overview":"The director decided the new opening date of the exhibition [e1]."}"#,
+    ));
     let frames = Arc::new(Mutex::new(Vec::new()));
     let sink = frames.clone();
     map_project(

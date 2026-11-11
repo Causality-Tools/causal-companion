@@ -1839,6 +1839,8 @@ pub fn folder(store: &ProjectStore) -> Result<Option<PathBuf>> {
 
 mod chapters;
 pub use chapters::ChapterReport;
+mod wiki;
+pub use wiki::WikiReport;
 mod budget;
 pub use budget::{BudgetState, budget_state, set_budget};
 mod changes;

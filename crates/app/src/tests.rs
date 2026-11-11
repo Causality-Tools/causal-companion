@@ -5050,4 +5050,5 @@ mod settings;
 mod tailnet;
 mod triage;
 mod web_search;
+mod wiki;
 mod work_graph;

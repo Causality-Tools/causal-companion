@@ -736,6 +736,70 @@ async fn an_unsure_judgement_is_listed_and_a_failed_one_is_asked_again() {
     );
 }
 
+/// S053: the pairs a judge left unjoined without being sure are read back as they stand, and the
+/// identities with the member that stands for each.
+#[tokio::test]
+async fn unsure_pairs_are_read_back_until_joined_or_undone_and_each_identity_names_who_stands_for_it()
+ {
+    let (_t, s) = project("events-unsure-read");
+    let g = Graph::new(&s).expect("graph");
+    let (posts, _) = tellings(&g);
+    let unsure =
+        async |_: &str, _: &str, _: &str| -> std::result::Result<Judgement, cc_catalogue::Entry> {
+            Ok(Judgement {
+                same: false,
+                confidence: 0.55,
+            })
+        };
+    let r = g
+        .join_events(&unsure, DEFAULT_LINE, DEFAULT_PAIR_CAP)
+        .await
+        .expect("join");
+    let listed = g.unsure_pairs(DEFAULT_LINE).expect("unsure");
+    assert!(!listed.is_empty());
+    assert_eq!(listed.len(), r.unsure.len());
+    assert!(
+        listed
+            .iter()
+            .all(|p| !p.same && p.confidence < DEFAULT_LINE)
+    );
+    // A "different" the judge was sure of is no longer worth checking.
+    assert!(g.unsure_pairs(0.5).expect("unsure").is_empty());
+    assert!(g.identity_classes().expect("classes").is_empty());
+
+    // The person says one pair is not the same: it is not listed again.
+    let first = listed[0].clone();
+    g.undo_same_as(&first.a, &first.b, "two different meetings")
+        .expect("undone");
+    let after = g.unsure_pairs(DEFAULT_LINE).expect("unsure");
+    assert_eq!(after.len(), listed.len() - 1);
+    assert!(!after.contains(&first));
+
+    // A pair joined since is one identity, with the member that stands for it, and is not listed.
+    let pair = after[0].clone();
+    g.add_edge(edge(
+        &pair.a,
+        "SAME_AS",
+        &pair.b,
+        "the person said so",
+        vec![ev("d0", 0, "postponement")],
+    ))
+    .expect("joined");
+    assert!(
+        !g.unsure_pairs(DEFAULT_LINE)
+            .expect("unsure")
+            .contains(&pair)
+    );
+    let classes = g.identity_classes().expect("classes");
+    assert_eq!(classes.len(), 1);
+    let (stands, members) = &classes[0];
+    let mut both = vec![pair.a.clone(), pair.b.clone()];
+    both.sort();
+    assert_eq!(*members, both);
+    assert!(members.contains(stands));
+    assert!(posts.contains(stands));
+}
+
 #[tokio::test]
 async fn the_mixed_judge_asks_system_one_first_and_the_chat_model_only_when_it_is_unsure() {
     let (_t, s) = project("events-mixed");

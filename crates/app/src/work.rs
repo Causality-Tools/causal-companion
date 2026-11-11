@@ -275,6 +275,9 @@ pub struct ExtractionRan {
     /// The project's chapters brought up to the map, and their digests (S052); none when the map
     /// was stopped first, or read the project otherwise than it is set, which leaves them alone.
     pub chapters: Option<crate::ChapterReport>,
+    /// The project's wiki, written from the map as it now is (S053); none when the map was stopped
+    /// first, or read the project otherwise than it is set.
+    pub wiki: Option<crate::WikiReport>,
 }
 
 /// What the System One gate on each chunk did (S127).
@@ -1370,6 +1373,36 @@ impl App {
                 .await?,
             )
         };
+        // The living wiki (S053): what the project knows, laid out from the map as it now is, each
+        // page's overview asked of the chat model only when the page's facts changed. Not after a
+        // stop nor a reading that is put back, as with the chapters; an overview waits, its page
+        // saying so, while the month's budget holds the map back.
+        let wiki = if stopped || read_otherwise {
+            None
+        } else {
+            let call =
+                async |system: &str, user: &str, schema: &Value, fits: cc_models::Fits<'_>| {
+                    call_fitting(0, system, user, schema, fits).await
+                };
+            let may_ask = || -> Result<Option<String>> {
+                Ok(if stop() {
+                    Some("the map was stopped first.".into())
+                } else if is_lost(0) {
+                    Some("the model host stopped answering first.".into())
+                } else if held_back || past_budget()? {
+                    Some(
+                        "the month's budget for maps the app starts on its own was reached first."
+                            .into(),
+                    )
+                } else {
+                    None
+                })
+            };
+            Some(
+                crate::wiki::write_wiki(&store, &codex, &run, &hosts[0].model, call, &may_ask)
+                    .await?,
+            )
+        };
         let facts = cc_codex::CaseFacts {
             latest_runs: vec![RunLine {
                 kind: "map".into(),
@@ -1406,6 +1439,7 @@ impl App {
             folders,
             waiting,
             chapters,
+            wiki,
         })))
     }
 

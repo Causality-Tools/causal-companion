@@ -696,6 +696,8 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
     stub.script_chat(ChatScript::answer(
         r#"{"summary":"The director decided the new opening date [c1.2]."}"#,
     ));
+    // And the overview of the wiki's front page, the one page with an overview the map gives (S053).
+    stub.script_chat(ChatScript::answer(WIKI_OVERVIEW));
     let r = harness(&["map", "demo"], &kc, Some(&t));
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
     let lines: Vec<&str> = r.out.lines().collect();
@@ -736,6 +738,10 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
     assert_eq!(
         lines[35],
         "Chapters: 1, 2 links and events newly placed. Digests: 1 written, 0 unchanged."
+    );
+    assert_eq!(
+        lines[36],
+        "Wiki: 4 pages, with 0 entity pages and 0 theme pages. Overviews: 1 written, 0 unchanged."
     );
 
     let r = harness(&["map", "Demo", "--json"], &kc, Some(&t));
@@ -781,6 +787,30 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
         chapters["words"],
         "Chapters: 1, 0 links and events newly placed. Digests: 0 written, 1 unchanged."
     );
+    // The wiki's too (S053): its front page's facts are as they were, so its overview is not asked.
+    let wiki = lines.iter().find(|l| l["kind"] == "wiki").expect("wiki");
+    assert_eq!(
+        wiki["words"],
+        "Wiki: 4 pages, with 0 entity pages and 0 theme pages. Overviews: 0 written, 1 unchanged."
+    );
+    // Written on demand, nothing has changed, so nothing is asked; the front page is there.
+    let chats = || {
+        stub.requests()
+            .iter()
+            .filter(|q| q.path == "/api/chat")
+            .count()
+    };
+    let before = chats();
+    let r = harness(&["wiki", "Demo"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}\n{}", r.out, r.err);
+    assert!(
+        r.out.starts_with(
+            "Wiki: 4 pages, with 0 entity pages and 0 theme pages. Overviews: 0 written, 1 unchanged.\n"
+        ),
+        "{}",
+        r.out
+    );
+    assert_eq!(chats(), before);
     assert_eq!(
         lines.iter().filter(|l| l["kind"] == "summaries").count(),
         2,
@@ -2477,6 +2507,8 @@ fn wholly_mapped_demo(stub: &StubServer, t: &TempDir, kc: &MockKeychain) {
     stub.script_chat(ChatScript::answer(
         r#"{"summary":"The director decided the new opening date [c1.2]."}"#,
     ));
+    // And the overview of the wiki's front page, the one page with an overview the map gives (S053).
+    stub.script_chat(ChatScript::answer(WIKI_OVERVIEW));
     let r = harness(&["map", "Demo"], kc, Some(t));
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
     assert!(
@@ -2610,6 +2642,10 @@ fn a_project_switched_to_two_passes_is_read_again_by_its_next_map_which_says_so(
     assert!(r.out.contains("Extracted 13 parts: "), "{}", r.out);
     assert_eq!(extraction_calls(&stub, before), (0, 0, 0));
 }
+
+/// The overview a model writes for the demo's wiki front page (S053), citing the one passage shown.
+const WIKI_OVERVIEW: &str =
+    r#"{"overview":"The director decided the new opening date of the exhibition [e1]."}"#;
 
 /// Writes [`EVAL_KEY`] as `keys/opening.key.md` under `t`, and gives its path.
 fn opening_key(t: &TempDir) -> String {
@@ -3655,15 +3691,22 @@ fn with_a_system_one_host_map_says_how_many_same_events_were_joined() {
         "{}",
         r.out
     );
-    // Before it, the gate's line and the chapters' (S052); before those, the joining's.
+    // Before it, the gate's line, the wiki's (S053) and the chapters' (S052); before those, the
+    // joining's.
     assert_eq!(
-        lines[lines.len() - 4],
+        lines[lines.len() - 5],
         format!(
             "Same events joined: 0 linked and 0 left for you to decide, of 0 pairs judged; 0 decided by System One (pplx-decider-flash:4b at {address}), 0 by the chat model."
         )
     );
     assert!(
-        lines[lines.len() - 3].starts_with("Chapters: 1, 2 links and events newly placed. "),
+        lines[lines.len() - 4].starts_with("Chapters: 1, 2 links and events newly placed. "),
+        "{}",
+        r.out
+    );
+    assert!(
+        lines[lines.len() - 3]
+            .starts_with("Wiki: 4 pages, with 0 entity pages and 0 theme pages. "),
         "{}",
         r.out
     );

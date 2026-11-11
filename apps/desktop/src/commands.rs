@@ -1562,6 +1562,11 @@ async fn map_as(
                     summary.push(' ');
                     summary.push_str(&chapters.words());
                 }
+                // The living wiki, written from the map as it now is (S053).
+                if let Some(wiki) = &ran.wiki {
+                    summary.push(' ');
+                    summary.push_str(&wiki.words());
+                }
                 summary.push(' ');
                 summary.push_str(&ran.gate.words());
                 if let cc_app::Joining::Ran(j) = &ran.joining {

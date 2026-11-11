@@ -22,13 +22,15 @@ fn paragraph(lead: &str, filler: &str) -> String {
     p
 }
 
-/// The chats that read a part into the map, each one's body: not a summary's.
+/// The chats that read a part into the map, each one's body: not a summary's, nor the one that
+/// asks for the wiki's overview at the map's end (S053).
 fn readings(stub: &StubServer) -> Vec<String> {
     stub.requests()
         .iter()
         .filter(|q| q.path == "/api/chat")
         .map(|q| String::from_utf8_lossy(&q.body).into_owned())
         .filter(|b| !b.contains("You summarise one document"))
+        .filter(|b| !b.contains("You write the overview at the top of one page"))
         .collect()
 }
 

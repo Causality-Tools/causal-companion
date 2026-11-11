@@ -218,6 +218,35 @@ impl Graph<'_> {
         self.store.db().tx(|tx| class_in(tx, id))
     }
 
+    /// Every identity of more than one node: the member that stands for it, then all its members in
+    /// id order, read in one snapshot and listed by the standing member. A page written from the map
+    /// tells one thing once, under the name that stands for it (S053).
+    pub fn identity_classes(&self) -> Result<Vec<(NodeId, Vec<NodeId>)>> {
+        self.store.db().tx(|tx| {
+            let joined: Vec<NodeId> = tx
+                .rows(
+                    "SELECT from_id FROM graph_edge WHERE type = 'SAME_AS'
+                     UNION SELECT to_id FROM graph_edge WHERE type = 'SAME_AS' ORDER BY 1",
+                    &[],
+                )?
+                .iter()
+                .map(|r| r.text(0).map(NodeId::from_stored))
+                .collect::<std::result::Result<_, _>>()?;
+            let mut seen: BTreeSet<NodeId> = BTreeSet::new();
+            let mut classes = Vec::new();
+            for id in joined {
+                if seen.contains(&id) {
+                    continue;
+                }
+                let class = class_in(tx, &id)?;
+                seen.extend(class.iter().cloned());
+                classes.push((canonical_in(tx, &class)?, class));
+            }
+            classes.sort();
+            Ok(classes)
+        })
+    }
+
     /// Other names recorded for a node.
     pub fn aliases(&self, id: &NodeId) -> Result<Vec<String>> {
         Ok(self

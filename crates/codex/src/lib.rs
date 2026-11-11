@@ -13,6 +13,7 @@ mod digest;
 mod gather;
 mod harness;
 mod inquiry;
+mod wiki;
 mod writer;
 
 pub use blocks::{Block, blocks};
@@ -20,6 +21,10 @@ pub use digest::{DIGEST_MIN_CHARS, DigestWritten, digest_path, digest_says_enoug
 pub use gather::{gather_case_facts, gather_source, gather_sources};
 pub use harness::{DroppedClaim, HARNESS_PATH, HarnessRows, ReadBehind, ToolReads, harness_body};
 pub use inquiry::{Inquiry, NotDone, Taken, inquiry_body, inquiry_path, series_of};
+pub use wiki::{
+    WIKI_ENTITY_MIN_LINKS, WIKI_ENTITY_PAGES, WIKI_MIN_CHARS, WIKI_OVERVIEW_PATH, WikiPage,
+    WikiPlan, WikiQuestion, WikiRows, WikiWritten, gather_wiki, overview_says_enough, plan_wiki,
+};
 pub use writer::{Extracted, ExtractionRow, SetAsideRow, SourceRow, SourceSummary, Writer};
 
 use cc_catalogue::{Catalogued, Entry};
@@ -46,6 +51,14 @@ pub const MIGRATIONS: Migrations = (
             path UNINDEXED, title, description, body_md, tokenize = 'unicode61 remove_diacritics 2'
         );",
         "ALTER TABLE codex_page ADD COLUMN basis TEXT NOT NULL DEFAULT 'none';",
+        // The overview a model wrote for a page of the wiki (S053), kept with the fingerprint of the
+        // question it answers, so a page whose facts are as they were is not asked for again.
+        "CREATE TABLE codex_wiki_overview (
+            path TEXT PRIMARY KEY,
+            asked TEXT NOT NULL CHECK (length(asked) > 0),
+            words TEXT NOT NULL CHECK (length(trim(words)) > 0),
+            model TEXT NOT NULL
+        );",
     ],
 );
 
