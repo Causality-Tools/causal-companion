@@ -21,7 +21,7 @@ pub(crate) fn temp(name: &str) -> PathBuf {
     dir
 }
 
-fn write(root: &Path, rel: &str, text: &str) {
+pub(crate) fn write(root: &Path, rel: &str, text: &str) {
     let p = root.join(rel);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::fs::write(p, text).unwrap();
@@ -41,7 +41,7 @@ const MANIFEST: &str = r#"{
 }"#;
 
 /// An invented MCP server: its manifest, its program, a helper script and a read-me.
-fn server(root: &Path) -> PathBuf {
+pub(crate) fn server(root: &Path) -> PathBuf {
     let dir = root.join("server");
     write(&dir, MCP_MANIFEST, MANIFEST);
     write(&dir, "bin/server", "#!/bin/sh\necho ready\n");
@@ -51,7 +51,7 @@ fn server(root: &Path) -> PathBuf {
 }
 
 /// An invented skill with a script and a reference page.
-fn skill(root: &Path, front: &str) -> PathBuf {
+pub(crate) fn skill(root: &Path, front: &str) -> PathBuf {
     let dir = root.join("skill");
     write(
         &dir,
@@ -89,7 +89,7 @@ fn archive_source(root: &Path, bytes: &[u8], sha: &str) -> Source {
     Source::parse(&format!("{}#sha256:{sha}", path.display())).unwrap()
 }
 
-fn approve(staged: &Staged) -> Approval {
+pub(crate) fn approve(staged: &Staged) -> Approval {
     Approval {
         content: staged.inspection.content.clone(),
         hosts: staged.inspection.hosts.clone(),

@@ -64,6 +64,21 @@ pub enum ExtensionError {
     AlreadyInstalled { name: String, pin: String },
     #[error("{what}: {why}")]
     Io { what: String, why: String },
+    /// A server's answer to `tools/list` that is not a list of tools (S075).
+    #[error("the server's list of tools {why}")]
+    BadToolList { why: String },
+    /// What a call of a server's tool returned does not have a result's shape (S075).
+    #[error("what {tool} returned {why}")]
+    BadResult { tool: String, why: String },
+    /// A server's tool returned a result it marks as an error (S075).
+    #[error("{tool} failed: {message}")]
+    ToolFailed { tool: String, message: String },
+    /// An installed add-on that is not an MCP server, asked to start as one.
+    #[error("{0} is not an MCP server")]
+    NotAServer(String),
+    /// An MCP server that cannot be started on this computer yet: installed but off (S075).
+    #[error("{name} cannot run here yet: {why}")]
+    CannotRunYet { name: String, why: String },
 }
 
 impl ExtensionError {
@@ -187,6 +202,31 @@ impl Catalogued for ExtensionError {
                 "extensions/already-installed",
                 format!("{name} at {pin} is already installed."),
                 "An update is a new version: give its new pin.",
+            ),
+            ExtensionError::BadToolList { why } => Entry::new(
+                "extensions/bad-tool-list",
+                format!("The server's tools were not read: its list of them {why}."),
+                "Ask whoever made the server for a corrected one; none of its tools is offered.",
+            ),
+            ExtensionError::BadResult { tool, why } => Entry::new(
+                "extensions/bad-result",
+                format!("What {tool} returned was not passed on: it {why}."),
+                "Try the call again; if it keeps happening, ask whoever made the server.",
+            ),
+            ExtensionError::ToolFailed { tool, message } => Entry::new(
+                "extensions/tool-failed",
+                format!("{tool} failed: {message}"),
+                "Read what it said, then change the call or try another way.",
+            ),
+            ExtensionError::NotAServer(name) => Entry::new(
+                "extensions/not-a-server",
+                format!("{name} is not an MCP server, so it is not started as one."),
+                "Use it as what it is; only an MCP server is started.",
+            ),
+            ExtensionError::CannotRunYet { name, why } => Entry::new(
+                "extensions/cannot-run-yet",
+                format!("Can't run on this computer yet: {name} is installed but off, as {why}."),
+                "It turns on once it can; nothing it holds has run.",
             ),
             ExtensionError::Io { what, why } => Entry::new(
                 "extensions/io",

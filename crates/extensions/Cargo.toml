@@ -15,6 +15,10 @@ cc-approvals = { path = "../approvals" }
 cc-catalogue = { path = "../catalogue" }
 # An archive at a web address is downloaded through the gateway, as a download (S074).
 cc-egress = { path = "../egress" }
+# An MCP server starts only under the add-on policy (S075).
+cc-sandbox = { path = "../sandbox" }
+# A server's tool returns a tool's output, capped as a command's is, for the core to triage (S075).
+cc-tools = { path = "../tools" }
 hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -23,5 +27,6 @@ thiserror.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
+cc-core = { path = "../core" }
 cc-egress = { path = "../egress", features = ["test-support"] }
 tokio = { workspace = true, features = ["rt", "macros"] }

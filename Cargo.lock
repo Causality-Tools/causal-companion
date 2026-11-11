@@ -742,7 +742,10 @@ version = "0.1.0"
 dependencies = [
  "cc-approvals",
  "cc-catalogue",
+ "cc-core",
  "cc-egress",
+ "cc-sandbox",
+ "cc-tools",
  "hex",
  "serde",
  "serde_json",

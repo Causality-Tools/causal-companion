@@ -72,10 +72,6 @@ struct McpManifest {
     /// The program it starts, a file inside the add-on.
     command: String,
     #[serde(default)]
-    #[allow(
-        dead_code,
-        reason = "read so the manifest's shape is checked; S075 starts the server"
-    )]
     args: Vec<String>,
     #[serde(default)]
     hosts: Vec<String>,
@@ -191,6 +187,17 @@ fn mcp_server(root: &Path, tree: Tree) -> Result<Inspection, ExtensionError> {
         content: tree.content,
         not_used: Vec::new(),
     })
+}
+
+/// The program an MCP server starts, a file inside it, and its arguments, read from the manifest of the
+/// server whose top is `root` once [`inspect`] has read the whole of it (S075).
+pub(crate) fn mcp_launch(root: &Path) -> Result<(String, Vec<String>), ExtensionError> {
+    let text = read_text(root, MCP_MANIFEST)?;
+    let m: McpManifest = serde_json::from_str(&text).map_err(|e| ExtensionError::BadManifest {
+        file: MCP_MANIFEST.into(),
+        why: format!("does not have the shape it needs ({e})"),
+    })?;
+    Ok((m.command.trim().to_string(), m.args))
 }
 
 fn collect_json_keys(v: &serde_json::Value, out: &mut Vec<(String, String)>) {
