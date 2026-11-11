@@ -55,6 +55,23 @@ describe("the document's claims in its margin (S166)", () => {
     getHighlightsAt: vi.fn(() => []),
   });
 
+  it("names a document cited at several passages once, its further passages numbered, each opening its own", () => {
+    const later = { ...minutes, start: 400, end: 460 };
+    const open = vi.fn();
+    render(
+      <ClaimsMargin
+        engine={engine([])}
+        page={document.body}
+        tick={0}
+        onOpenCitation={open}
+        claims={[{ key: "_cc_1", text: "The opening moved to May.", state: "standing", sources: [minutes, later] }]}
+      />,
+    );
+    expect(screen.getAllByText("board/minutes.md")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "board/minutes.md, passage 2" }));
+    expect(open).toHaveBeenCalledWith(later);
+  });
+
   it("shows each claim's state and its sources, which open over the Companion pane, and marks each one's text", async () => {
     const e = engine(["The opening moved to May."]);
     const open = vi.fn();

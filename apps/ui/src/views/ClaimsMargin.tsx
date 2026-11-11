@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CitationView } from "../bindings";
 import { citeName } from "./citations";
 import { claimWords } from "./claimWords";
@@ -20,8 +20,9 @@ export type Highlighter = {
 };
 
 const SET = "cc-claims";
-/** How tall a claim's card is taken to be, so cards beside close claims do not overlap. */
+/** How tall a claim's card is taken to be until it is drawn and measured, and the gap kept between two. */
 const CARD = 64;
+const GAP = 6;
 
 /**
  * The document's claims in its margin, beside their text (S166): each standing, "edited by you; check the
@@ -52,6 +53,15 @@ export function ClaimsMargin({
   const [edited, setEdited] = useState<Set<number>>(new Set());
   const [tops, setTops] = useState<Map<number, number>>(new Map());
   const owners = useRef<number[]>([]);
+  // Each drawn card's own height, so a card with several sources pushes the next one down by what it takes.
+  const cards = useRef(new Map<number, HTMLDivElement>());
+  const [heights, setHeights] = useState<Map<number, number>>(new Map());
+  useLayoutEffect(() => {
+    const measured = new Map<number, number>();
+    for (const [i, el] of cards.current) measured.set(i, el.offsetHeight);
+    const same = measured.size === heights.size && [...measured].every(([i, h]) => heights.get(i) === h);
+    if (!same) setHeights(measured);
+  });
 
   // Mark each claim's text, and note those whose words the document no longer holds.
   useEffect(() => {
@@ -123,8 +133,10 @@ export function ClaimsMargin({
   for (const [i, top] of placed) {
     const y = Math.max(top, floor);
     at.set(i, y);
-    floor = y + CARD;
+    floor = y + (heights.get(i) || CARD) + GAP;
   }
+  // The claims not on screen are listed under the last card, never beneath one.
+  const restTop = placed.length > 0 ? Math.max(floor, 0) : 0;
   // Where a claim's words are now, found again when it is chosen: the document may have changed since.
   const show = (c: MarginClaim) => {
     if (!engine || !c.text || typeof engine.findMatches !== "function") return;
@@ -151,18 +163,24 @@ export function ClaimsMargin({
       )}
       {c.sources.length > 0 ? (
         <span className="claim-sources">
-          {c.sources.map((s, j) => (
-            <button
-              key={j}
-              type="button"
-              className="cite"
-              disabled={!s.doc}
-              title={s.doc ? undefined : "This source is not in this project's documents."}
-              onClick={() => onOpenCitation?.(s)}
-            >
-              {citeName(s)}
-            </button>
-          ))}
+          {c.sources.map((s, j) => {
+            // A document cited at several passages is named once; its further passages are numbered.
+            const name = citeName(s);
+            const nth = c.sources.slice(0, j).filter((x) => citeName(x) === name).length;
+            return (
+              <button
+                key={j}
+                type="button"
+                className="cite"
+                disabled={!s.doc}
+                aria-label={nth > 0 ? `${name}, passage ${nth + 1}` : undefined}
+                title={!s.doc ? "This source is not in this project's documents." : nth > 0 ? `Another passage of ${name}` : undefined}
+                onClick={() => onOpenCitation?.(s)}
+              >
+                {nth > 0 ? nth + 1 : name}
+              </button>
+            );
+          })}
         </span>
       ) : null}
     </>
@@ -171,12 +189,21 @@ export function ClaimsMargin({
     <aside className="word-claims" aria-label="Claims" ref={margin}>
       {claims.length === 0 ? <p className="empty">No claim of the app's is anchored in this document.</p> : null}
       {placed.map(([i]) => (
-        <div key={claims[i]!.key} className={`margin-claim claim-${stateOf(i)}`} style={{ top: at.get(i) }} title={claims[i]!.text ?? undefined}>
+        <div
+          key={claims[i]!.key}
+          ref={(el) => {
+            if (el) cards.current.set(i, el);
+            else cards.current.delete(i);
+          }}
+          className={`margin-claim claim-${stateOf(i)}`}
+          style={{ top: at.get(i) }}
+          title={claims[i]!.text ?? undefined}
+        >
           {card(claims[i]!, i, true)}
         </div>
       ))}
       {claims.some((_, i) => !tops.has(i)) ? (
-        <ol className="margin-rest" aria-label="Claims not on screen">
+        <ol className="margin-rest" aria-label="Claims not on screen" style={{ marginTop: restTop }}>
           {claims.map((c, i) =>
             tops.has(i) ? null : (
               <li key={c.key} className={`claim-${stateOf(i)}`}>
