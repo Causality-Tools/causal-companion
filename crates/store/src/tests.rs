@@ -894,3 +894,51 @@ fn a_deleted_projects_salt_is_overwritten_in_the_persons_file() {
         .expect("pragma");
     assert_eq!(on, 1);
 }
+
+/// One holder's threads share a project: a thread taking the lock while another lets go of it is never
+/// refused, though the system releases the file a moment after this process stops counting it.
+#[test]
+fn a_lock_let_go_on_one_thread_is_taken_on_another_by_the_same_holder() {
+    let t = TempDir::new("lock-race");
+    let path = t.0.join("open.lock");
+    let threads: Vec<_> = (0..2)
+        .map(|_| {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                for i in 0..2000 {
+                    match take_lock(&path, "the test") {
+                        Ok(lock) => drop(lock),
+                        Err(e) => panic!("taken {i} times, then refused: {e:?}"),
+                    }
+                }
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().expect("no thread refused");
+    }
+}
+
+/// A copy of the lock's file held for a moment, as a child holds one from its fork until its program
+/// starts, delays taking the lock and never refuses it.
+#[test]
+fn a_lock_held_a_moment_by_a_copy_of_its_file_is_waited_for() {
+    let t = TempDir::new("lock-copy");
+    let path = t.0.join("open.lock");
+    let copy = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .expect("lock file");
+    copy.try_lock().expect("the copy locks it");
+    let let_go = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        drop(copy);
+    });
+    let started = std::time::Instant::now();
+    take_lock(&path, "the test").expect("taken once the copy lets go");
+    assert!(started.elapsed() < LOCK_PATIENCE, "within the patience");
+    let_go.join().expect("let go");
+}

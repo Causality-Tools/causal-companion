@@ -610,54 +610,95 @@ impl ProjectStore {
 /// A project's lock, held while any connection this process opened under it is open. The lock is the
 /// OS's, released when the file closes, so a crashed holder never leaves a project locked.
 struct HeldLock {
-    _file: File,
+    path: PathBuf,
+    file: Option<File>,
 }
+
+impl Drop for HeldLock {
+    /// The file is closed, and the system's lock with it, before the lock leaves [`HELD`], both under its
+    /// mutex: while the lock is listed there, its file may still be open.
+    fn drop(&mut self) {
+        let mut held = HELD.lock().unwrap_or_else(|p| p.into_inner());
+        drop(self.file.take());
+        if held
+            .get(&self.path)
+            .is_some_and(|(_, lock)| lock.strong_count() == 0)
+        {
+            held.remove(&self.path);
+        }
+    }
+}
+
+/// How long a lock the system refuses is asked for again before the refusal stands.
+const LOCK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The project locks this process holds: by lock file, who took it, and the lock while it lives.
 static HELD: Mutex<BTreeMap<PathBuf, (String, Weak<HeldLock>)>> = Mutex::new(BTreeMap::new());
 
 /// Takes a project's lock, or says who holds it. Within one process the same holder shares the lock it
 /// already holds, so a long job and a view can each have a connection (SQLite's WAL mode lets them read
-/// and write side by side); another holder, or another process, is refused with the holder's name.
+/// and write side by side); another holder, or another process, is refused with the holder's name. A
+/// lock this process is letting go of on another thread is waited for, never refused: its file closes a
+/// moment after its last connection does. A lock the system refuses is asked for again for up to
+/// [`LOCK_PATIENCE`], since a child this process is starting holds a copy of each open file, and so of
+/// the lock, from its fork until its program starts.
 fn take_lock(path: &Path, holder: &str) -> Result<Arc<HeldLock>> {
-    let mut held = HELD.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some((who, lock)) = held.get(path)
-        && let Some(lock) = lock.upgrade()
-    {
-        if who == holder {
-            return Ok(lock);
-        }
-        return Err(StoreError::ProjectInUse {
-            holder: who.clone(),
-        });
-    }
-    let mut f = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(path)?;
-    match f.try_lock() {
-        Ok(()) => {
-            f.set_len(0)?;
-            f.write_all(holder.as_bytes())?;
-            let lock = Arc::new(HeldLock { _file: f });
-            held.insert(
-                path.to_path_buf(),
-                (holder.to_string(), Arc::downgrade(&lock)),
-            );
-            Ok(lock)
-        }
-        Err(TryLockError::WouldBlock) => {
-            let holder = std::fs::read_to_string(path).unwrap_or_default();
-            let holder = if holder.trim().is_empty() {
-                "another process".to_string()
-            } else {
-                holder
+    let until = std::time::Instant::now() + LOCK_PATIENCE;
+    loop {
+        let mut held = HELD.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((who, lock)) = held.get(path) {
+            let Some(lock) = lock.upgrade() else {
+                // Being let go of: its drop takes the mutex to close the file and unlist it.
+                drop(held);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                continue;
             };
-            Err(StoreError::ProjectInUse { holder })
+            if who == holder {
+                return Ok(lock);
+            }
+            let who = who.clone();
+            // The mutex goes first: were this the lock's last connection, its drop would take it.
+            drop(held);
+            drop(lock);
+            return Err(StoreError::ProjectInUse { holder: who });
         }
-        Err(TryLockError::Error(e)) => Err(StoreError::Io(e)),
+        let mut f = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)?;
+        return match f.try_lock() {
+            Ok(()) => {
+                f.set_len(0)?;
+                f.write_all(holder.as_bytes())?;
+                let lock = Arc::new(HeldLock {
+                    path: path.to_path_buf(),
+                    file: Some(f),
+                });
+                held.insert(
+                    path.to_path_buf(),
+                    (holder.to_string(), Arc::downgrade(&lock)),
+                );
+                Ok(lock)
+            }
+            Err(TryLockError::WouldBlock) if std::time::Instant::now() < until => {
+                drop(held);
+                drop(f);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                continue;
+            }
+            Err(TryLockError::WouldBlock) => {
+                let holder = std::fs::read_to_string(path).unwrap_or_default();
+                let holder = if holder.trim().is_empty() {
+                    "another process".to_string()
+                } else {
+                    holder
+                };
+                Err(StoreError::ProjectInUse { holder })
+            }
+            Err(TryLockError::Error(e)) => Err(StoreError::Io(e)),
+        };
     }
 }
 
