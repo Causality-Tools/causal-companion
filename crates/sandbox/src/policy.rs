@@ -5,7 +5,9 @@
 //! egress gateway's proxy on its local port. The home folder and the app's data folder are refused before
 //! the policy's own folders are allowed, so a project inside the home folder is read and nothing else there.
 //! A refusal answers the child with an error and lets it run on; only the parser and the OCR worker, whose
-//! file may be hostile, are ended by the system the moment they reach for the network (S042, S043).
+//! file may be hostile, are ended by the system the moment they reach for the network (S042, S043). The OCR
+//! worker's policy exists only with the `ocr` feature, which is off (ADR 0098): no policy the app gives
+//! reaches the neural engine or the graphics processor.
 //! No child may leave its process group by `setsid` or `setpgid`; one started into a group of its own by
 //! `posix_spawn`'s own flags, which the system does not let a profile refuse, is ended by the trampoline's
 //! sweeper when the run ends (launch.rs).
@@ -23,7 +25,9 @@ pub enum Policy {
     /// the recogniser to open; the models the system keeps compiled for an app, in the folders it names
     /// for that under `caches` (the person's `Library/Caches`), read and never written; the folder the
     /// program is in, looked at, since the system's picture reader stops a program it cannot place; and
-    /// the system's neural engine. No network: the system ends it the moment it reaches for one.
+    /// the system's neural engine. No network: the system ends it the moment it reaches for one. Only
+    /// with the `ocr` feature, left off (ADR 0098).
+    #[cfg(feature = "ocr")]
     Ocr { file: PathBuf, caches: PathBuf },
     /// The model worker as the launcher would run it: reads the model files, writes nothing, no network.
     /// The app's model worker (S017) is not started this way yet: it confines itself with confine.rs's own
@@ -54,6 +58,7 @@ impl Policy {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Parser { .. } => "parser",
+            #[cfg(feature = "ocr")]
             Self::Ocr { .. } => "OCR worker",
             Self::ModelWorker { .. } => "model worker",
             Self::ReadOnlyCommand { .. } => "read-only command",
@@ -65,16 +70,26 @@ impl Policy {
     /// Whether the policy's children may run only in the sandbox: commands and add-ons stay off without it,
     /// where the app's own workers run as plain children and say so (the spike's fallback).
     pub fn needs_sandbox(&self) -> bool {
-        !matches!(
-            self,
-            Self::Parser { .. } | Self::Ocr { .. } | Self::ModelWorker { .. }
-        )
+        !matches!(self, Self::Parser { .. } | Self::ModelWorker { .. }) && !self.is_ocr()
+    }
+
+    /// Whether this is the OCR worker's policy (S043).
+    #[cfg(feature = "ocr")]
+    fn is_ocr(&self) -> bool {
+        matches!(self, Self::Ocr { .. })
+    }
+
+    /// Without the `ocr` feature there is no OCR worker's policy (ADR 0098).
+    #[cfg(not(feature = "ocr"))]
+    fn is_ocr(&self) -> bool {
+        false
     }
 
     /// The folders and files the child reads, beside the system's own; `scratch` where the policy reads it.
     pub(crate) fn reads(&self, scratch: &Path) -> Vec<PathBuf> {
         match self {
             Self::Parser { file } => vec![file.clone()],
+            #[cfg(feature = "ocr")]
             Self::Ocr { file, .. } => vec![file.clone(), scratch.to_path_buf()],
             Self::ModelWorker { models } => vec![models.clone()],
             Self::ReadOnlyCommand { project } | Self::ProjectCommand { project, .. } => {
@@ -95,7 +110,7 @@ impl Policy {
     /// another program) are refused without ending them: the system's own libraries make some of those as
     /// a program starts.
     pub fn ends_on_network(&self) -> bool {
-        matches!(self, Self::Parser { .. } | Self::Ocr { .. })
+        matches!(self, Self::Parser { .. }) || self.is_ocr()
     }
 
     /// The folders the child writes.
@@ -104,6 +119,7 @@ impl Policy {
             Self::Parser { .. } | Self::ModelWorker { .. } | Self::ReadOnlyCommand { .. } => {
                 Vec::new()
             }
+            #[cfg(feature = "ocr")]
             Self::Ocr { .. } => vec![scratch.to_path_buf()],
             Self::ProjectCommand {
                 project,
@@ -131,7 +147,7 @@ impl Policy {
     /// Whether the child is given a scratch folder, as its home and its temporary folder; the parser and
     /// the model worker, which read none, are given none.
     pub(crate) fn has_scratch(&self) -> bool {
-        self.needs_sandbox() || matches!(self, Self::Ocr { .. })
+        self.needs_sandbox() || self.is_ocr()
     }
 
     /// The folder the child starts in: a command in its project folder, the working tree (S071), so a
@@ -153,6 +169,7 @@ impl Policy {
         let r = |p: &PathBuf| resolved(p);
         match self {
             Self::Parser { file } => Self::Parser { file: r(file) },
+            #[cfg(feature = "ocr")]
             Self::Ocr { file, caches } => Self::Ocr {
                 file: r(file),
                 caches: r(caches),
@@ -195,8 +212,10 @@ pub(crate) const ENDS_ON_NETWORK: &str = "(deny network* (with send-signal SIGKI
 /// device clients, the graphics processor's, and the device client its pictures are handed over through.
 /// Without the service, the surface client or the neural engine it answers that it could not read;
 /// without the graphics processor it reads no words in a picture that has them. Nothing else it reaches
-/// for is given.
+/// for is given. These, and the rules below, exist only with the `ocr` feature (ADR 0098).
+#[cfg(feature = "ocr")]
 const RECOGNISER_SERVICE: &str = "com.apple.appleneuralengine";
+#[cfg(feature = "ocr")]
 const RECOGNISER_DEVICES: &[&str] = &[
     "H11ANEInDirectPathClient",
     "H1xANELoadBalancerDirectPathClient",
@@ -206,11 +225,13 @@ const RECOGNISER_DEVICES: &[&str] = &[
 ];
 /// The folder the system keeps an app's compiled models in, inside that app's own folder of the person's
 /// `Library/Caches`.
+#[cfg(feature = "ocr")]
 const COMPILED_MODELS: &str = "com.apple.e5rt.e5bundlecache";
 
 /// The rules the OCR worker's profile adds for the recogniser: the engine, the folder `program` is in
 /// (looked at and listed, never its files), and the compiled models under `caches`, read only. They come
 /// after the person's folders are refused, so the models are read and nothing beside them.
+#[cfg(feature = "ocr")]
 fn recogniser_rules(program: &Path, caches: &Path) -> String {
     let mut p = format!("(allow mach-lookup (global-name \"{RECOGNISER_SERVICE}\"))\n");
     let devices: Vec<String> = RECOGNISER_DEVICES
@@ -239,6 +260,7 @@ fn recogniser_rules(program: &Path, caches: &Path) -> String {
 
 /// A path as a pattern that matches it alone, each character that means something in a pattern escaped;
 /// none when it holds a quote, which could end the pattern's string.
+#[cfg(feature = "ocr")]
 fn pattern(path: &Path) -> Option<String> {
     let s = path.to_string_lossy();
     if s.contains('"') {
@@ -327,6 +349,7 @@ pub fn profile(policy: &Policy, program: &Path, scratch: &Path, never_read: &[Pa
         "(allow process-exec file-read* file-map-executable (literal {}))\n",
         quoted(program)
     ));
+    #[cfg(feature = "ocr")]
     if let Policy::Ocr { caches, .. } = policy {
         p.push_str(&recogniser_rules(program, caches));
     }

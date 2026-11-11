@@ -617,14 +617,14 @@ mod tests {
     #[test]
     fn a_scan_with_no_picture_on_its_pages_is_not_read_and_says_why() {
         let problem = read(&sample("scan.pdf"), 200, ON).expect_err("a scan");
-        let why = if cfg!(target_os = "macos") {
+        let why = if cfg!(all(feature = "ocr", target_os = "macos")) {
             Unread::NoPicture
         } else {
             Unread::NoEngine
         };
         assert_eq!(problem, FileProblem::NeedsOcr { pages: 2, why });
         use cc_catalogue::Catalogued;
-        #[cfg(target_os = "macos")]
+        #[cfg(all(feature = "ocr", target_os = "macos"))]
         assert_eq!(
             (problem.entry().message, problem.entry().next_step),
             (
@@ -632,14 +632,31 @@ mod tests {
                 "It is kept on the list. Try again reads it once more.".to_string()
             )
         );
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(all(feature = "ocr", target_os = "macos")))]
         assert_eq!(
             (problem.entry().message, problem.entry().next_step),
             (
-                "Couldn't read this file: none of its 2 pages has text the app can read, and the app does not read scans on this system yet (it may be a scan).".to_string(),
-                "It is kept on the list, and will be read once the app reads scans on this system.".to_string()
+                "Couldn't read this file: none of its 2 pages has text the app can read, and the app does not read scans yet (it may be a scan).".to_string(),
+                "It is kept on the list, and will be read once the app reads scans.".to_string()
             )
         );
+    }
+
+    /// ADR 0098: without the `ocr` feature (the default, on macOS too), a scan's pictures of words are not
+    /// read: every page says the app does not read scans yet.
+    #[cfg(not(all(feature = "ocr", target_os = "macos")))]
+    #[test]
+    fn without_an_engine_a_scans_pictures_are_not_read() {
+        assert_eq!(
+            read(&sample("scanned.pdf"), 200, ON),
+            Err(FileProblem::NeedsOcr {
+                pages: 2,
+                why: Unread::NoEngine
+            })
+        );
+        let part = read(&sample("part-read.pdf"), 200, ON).expect("read in part");
+        assert!(part.by_ocr.is_empty());
+        assert_eq!(part.unread, [(2, Unread::NoEngine), (3, Unread::NoEngine)]);
     }
 
     #[test]
@@ -658,7 +675,7 @@ mod tests {
 
     /// S043: a scanned PDF, each page a picture of words and no text layer (one stored as plain samples, one
     /// as a JPEG, as scanners write them), yields its words on macOS, each page marked as read by OCR.
-    #[cfg(target_os = "macos")]
+    #[cfg(all(feature = "ocr", target_os = "macos"))]
     #[test]
     fn a_scans_pages_are_read_by_ocr_from_their_pictures() {
         let read = read(&sample("scanned.pdf"), 200, ON).expect("read by OCR");
@@ -673,7 +690,7 @@ mod tests {
 
     /// S043: a page whose picture holds no words stays unread, with why, and the pages beside it are read:
     /// one by its text layer, one by OCR.
-    #[cfg(target_os = "macos")]
+    #[cfg(all(feature = "ocr", target_os = "macos"))]
     #[test]
     fn a_picture_with_no_words_stays_unread_and_the_rest_is_read() {
         let read = read(&sample("part-read.pdf"), 200, ON).expect("read in part");
@@ -707,7 +724,7 @@ mod tests {
                 (3, Unread::NotRun(String::new()))
             ]
         );
-        #[cfg(target_os = "macos")]
+        #[cfg(all(feature = "ocr", target_os = "macos"))]
         {
             let late = Ocr::On {
                 until: Some(Instant::now()),
@@ -723,7 +740,7 @@ mod tests {
     }
 
     /// Whether `text` holds each of `words`, whatever their case.
-    #[cfg(target_os = "macos")]
+    #[cfg(all(feature = "ocr", target_os = "macos"))]
     fn says(text: &str, words: &[&str]) -> bool {
         let text = text.to_lowercase();
         words.iter().all(|w| text.contains(&w.to_lowercase()))
@@ -891,7 +908,7 @@ mod tests {
         assert!(given.iter().all(|p| p.starts_with(b"\x89PNG")));
 
         // And read through: each page's words are its own.
-        #[cfg(target_os = "macos")]
+        #[cfg(all(feature = "ocr", target_os = "macos"))]
         {
             let read = read(&shared, 200, ON).expect("read by OCR");
             assert_eq!(read.by_ocr, [1, 2]);

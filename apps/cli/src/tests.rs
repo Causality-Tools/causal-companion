@@ -1243,10 +1243,10 @@ fn map_names_a_locked_pdf_and_a_scanned_page() {
             );
         } else {
             // The page paints a block and no picture: there is nothing OCR can be given, where there is OCR.
-            let page = if cfg!(target_os = "macos") {
+            let page = if cc_ingest::reads_scans() {
                 "  part-scan.pdf: Read in part: couldn't read page 2, which has no text the app can read, and it holds no picture OCR can read.\n"
             } else {
-                "  part-scan.pdf: Read in part: couldn't read page 2, which has no text the app can read, and the app does not read scans on this system yet.\n"
+                "  part-scan.pdf: Read in part: couldn't read page 2, which has no text the app can read, and the app does not read scans yet.\n"
             };
             for line in [
                 page,

@@ -4,7 +4,8 @@
 use super::*;
 
 fn all(proxy: Option<u16>) -> Vec<Policy> {
-    vec![
+    #[allow(unused_mut)]
+    let mut all = vec![
         Policy::Parser {
             file: "/p/doc.pdf".into(),
         },
@@ -23,11 +24,19 @@ fn all(proxy: Option<u16>) -> Vec<Policy> {
             code: vec!["/a/code".into()],
             proxy,
         },
-        Policy::Ocr {
-            file: "/p/scan.pdf".into(),
-            caches: "/h/Library/Caches".into(),
-        },
-    ]
+    ];
+    // The OCR worker's, only with the `ocr` feature (ADR 0098).
+    #[cfg(feature = "ocr")]
+    all.push(ocr());
+    all
+}
+
+#[cfg(feature = "ocr")]
+fn ocr() -> Policy {
+    Policy::Ocr {
+        file: "/p/scan.pdf".into(),
+        caches: "/h/Library/Caches".into(),
+    }
 }
 
 fn of(policy: &Policy) -> String {
@@ -67,8 +76,8 @@ fn every_profile_refuses_by_default_and_reaches_no_network() {
 
 #[test]
 fn each_policy_reads_and_writes_only_its_own() {
-    let [parser, worker, read_only, command, add_on, ocr] =
-        <[Policy; 6]>::try_from(all(None)).expect("six");
+    let [parser, worker, read_only, command, add_on] =
+        <[Policy; 5]>::try_from(all(None)[..5].to_vec()).expect("five");
     let p = of(&parser);
     assert!(
         p.contains(r#"(allow file-read* (subpath "/p/doc.pdf"))"#),
@@ -117,19 +126,22 @@ fn each_policy_reads_and_writes_only_its_own() {
         "{p}"
     );
     // The OCR worker reads its one file and writes only its scratch folder, where a page's picture goes.
-    let p = of(&ocr);
-    assert!(
-        p.contains(r#"(allow file-read* (subpath "/p/scan.pdf"))"#),
-        "{p}"
-    );
-    assert!(
-        p.contains(r#"(allow file-write* (subpath "/d/scratch"))"#),
-        "{p}"
-    );
-    assert!(
-        !p.contains("(allow process-fork)"),
-        "a worker starts nothing: {p}"
-    );
+    #[cfg(feature = "ocr")]
+    {
+        let p = of(&ocr());
+        assert!(
+            p.contains(r#"(allow file-read* (subpath "/p/scan.pdf"))"#),
+            "{p}"
+        );
+        assert!(
+            p.contains(r#"(allow file-write* (subpath "/d/scratch"))"#),
+            "{p}"
+        );
+        assert!(
+            !p.contains("(allow process-fork)"),
+            "a worker starts nothing: {p}"
+        );
+    }
     // Only the one file is written outside them: the system's empty sink.
     for p in all(None).iter().map(of) {
         let writes: Vec<&str> = p.lines().filter(|l| l.contains("file-write")).collect();
@@ -166,7 +178,7 @@ fn the_network_is_the_proxys_local_port_and_nothing_else() {
 fn only_the_parser_and_the_ocr_worker_are_ended_by_the_system_when_they_reach_for_the_network() {
     for policy in all(Some(4711)) {
         let p = of(&policy);
-        if !matches!(policy, Policy::Parser { .. } | Policy::Ocr { .. }) {
+        if !matches!(policy, Policy::Parser { .. }) && policy.name() != "OCR worker" {
             assert!(!policy.ends_on_network(), "{}", policy.name());
             assert!(!p.contains("send-signal"), "{}: {p}", policy.name());
             continue;
@@ -255,6 +267,27 @@ fn a_quote_in_a_path_cannot_end_the_profiles_string() {
     assert!(p.contains(r#"(subpath "/p/a\"b\\c")"#), "{p}");
 }
 
+/// Without the `ocr` feature, the default (ADR 0098), there is no OCR worker's policy, and no policy
+/// grants the neural engine, the graphics processor or any device client.
+#[cfg(not(feature = "ocr"))]
+#[test]
+fn without_the_ocr_feature_no_policy_reaches_the_neural_engine_or_the_graphics_processor() {
+    for policy in all(Some(4711)) {
+        assert_ne!(policy.name(), "OCR worker");
+        let p = of(&policy);
+        for granted in [
+            "appleneuralengine",
+            "iokit-open",
+            "AGXDevice",
+            "IOGPU",
+            "e5bundlecache",
+        ] {
+            assert!(!p.contains(granted), "{}: {p}", policy.name());
+        }
+    }
+}
+
+#[cfg(feature = "ocr")]
 #[test]
 fn the_ocr_worker_is_given_the_recogniser_and_its_compiled_models_and_nothing_else() {
     let parser = of(&Policy::Parser {

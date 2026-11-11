@@ -106,9 +106,10 @@ fn a_persons_run_of_map_reads_each_file_in_a_worker_in_the_sandbox() {
     )
     .expect("memo");
     std::fs::write(root.join("folder/named.txt"), "Name me, whoever reads me.").expect("named");
-    // A scan, where there is an OCR engine (S043): each page a picture of words and no text layer, which
-    // only the OCR worker, a second worker in a sandbox of its own, reads.
-    let scans = usize::from(cfg!(target_os = "macos"));
+    // A scan, where this build reads scans (S043; only with cc-ingest's `ocr` feature, off by default,
+    // ADR 0098): each page a picture of words and no text layer, which only the OCR worker, a second
+    // worker in a sandbox of its own, reads.
+    let scans = usize::from(cc_ingest::reads_scans());
     if scans == 1 {
         let scan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/pdf/scanned.pdf");
         std::fs::copy(scan, root.join("folder/scanned.pdf")).expect("scan");

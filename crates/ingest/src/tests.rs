@@ -492,7 +492,7 @@ fn a_percent_encoded_name_is_found_in_either_spelling() {
 /// Why OCR reads nothing on `pages` pages that paint shapes and no picture: there is nothing to give the
 /// engine where there is one, and no engine elsewhere.
 fn no_picture(pages: usize) -> String {
-    if cfg!(target_os = "macos") {
+    if cfg!(all(feature = "ocr", target_os = "macos")) {
         Unread::NoPicture.words(pages)
     } else {
         Unread::NoEngine.words(pages)
@@ -583,7 +583,7 @@ fn pdfs_are_read_a_span_a_page_and_locked_or_scanned_ones_are_named() {
 
 /// S043: a tool that maps a folder of its own reads a scan in process: its pages' words, read by OCR from
 /// their pictures, are chunked, found and cited by page as any other text, each marked as read by OCR.
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "ocr", target_os = "macos"))]
 #[test]
 fn a_scan_mapped_in_process_is_read_by_ocr_chunked_and_cited_by_its_page() {
     let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/pdf");

@@ -17,5 +17,10 @@ unsafe_code = "deny"
 [lints.clippy]
 all = { level = "deny", priority = -1 }
 
+[features]
+# The OCR worker's policy (S043), kept and left off (ADR 0098): with it, a policy grants the system's text
+# recogniser the neural engine and the graphics processor. cc-ingest's `ocr` feature turns it on.
+ocr = []
+
 [dependencies]
 cc-catalogue = { path = "../catalogue" }

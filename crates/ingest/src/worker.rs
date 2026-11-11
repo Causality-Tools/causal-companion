@@ -26,7 +26,9 @@
 //! under the OCR worker's policy: the parser's, and what the system's text recogniser needs. A file whose
 //! first reading names pages with no text layer is read again by it, and that reading used; where it gives
 //! none, the first reading stands and its pages say why OCR was not run. The engine is checked once a
-//! session, in the app, on a picture of the app's own (ocr.rs).
+//! session, in the app, on a picture of the app's own (ocr.rs). The OCR worker exists only with the crate's
+//! `ocr` feature, which is off (ADR 0098): without it none is started, and a page with no text layer says
+//! the app does not read scans yet.
 
 use crate::ocr::{self, Unread};
 use crate::parse::{self, ParseOut};
@@ -284,6 +286,7 @@ impl ParserWorker {
     /// reads its `pages` pages with no text layer by this system's engine: within three seconds a page
     /// and the parse's own time, a page not reached by then named. Its scratch folder, where a page's
     /// picture is written for the engine, is made for this run and removed after it.
+    #[cfg(feature = "ocr")]
     fn in_ocr_worker(
         &self,
         kind: &str,
@@ -351,10 +354,40 @@ impl ParserWorker {
         if let Err(why) = self.ocr_check() {
             return because(first, Unread::NotRun(why));
         }
+        self.by_ocr_worker(kind, path, sha256, caps, pages, first)
+    }
+
+    /// The OCR worker's reading of `pages` pages, else the `first` reading with why it gave none.
+    #[cfg(feature = "ocr")]
+    fn by_ocr_worker(
+        &self,
+        kind: &str,
+        path: &Path,
+        sha256: &str,
+        caps: &Caps,
+        pages: usize,
+        first: Result<ParseOut, FileProblem>,
+    ) -> Result<ParseOut, FileProblem> {
         match self.in_ocr_worker(kind, path, sha256, caps, pages) {
             Ok(read) => Ok(read),
             Err(problem) => without_ocr(first, problem),
         }
+    }
+
+    /// Without the `ocr` feature no OCR worker is started (ADR 0098): the `first` reading stands, its
+    /// pages saying the app does not read scans yet. [`ocr::has_engine`] is false then, so this is not
+    /// reached; it is here so nothing could start one.
+    #[cfg(not(feature = "ocr"))]
+    fn by_ocr_worker(
+        &self,
+        _kind: &str,
+        _path: &Path,
+        _sha256: &str,
+        _caps: &Caps,
+        _pages: usize,
+        first: Result<ParseOut, FileProblem>,
+    ) -> Result<ParseOut, FileProblem> {
+        because(first, Unread::NoEngine)
     }
 }
 
@@ -362,6 +395,7 @@ impl ParserWorker {
 /// has words, or the `first` reading, which stands and says why its pages were not read. A worker ended
 /// at its time had its turn (the pages say there was no time), so the map does not give it that time
 /// again at every map; one that could not be run is tried again at the next.
+#[cfg(feature = "ocr")]
 fn without_ocr(
     first: Result<ParseOut, FileProblem>,
     problem: FileProblem,

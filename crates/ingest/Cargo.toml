@@ -10,6 +10,12 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# OCR (S043), kept and left off (ADR 0098): the OCR worker, its sandbox policy and, on macOS, Apple Vision.
+# Off, no scan is read on any system and no process that reads a file reaches the neural engine or the
+# graphics processor. Nothing the app or `harness` builds turns it on.
+ocr = ["dep:apple-vision", "cc-sandbox/ocr"]
+
 [dependencies]
 cc-catalogue = { path = "../catalogue" }
 cc-store = { path = "../store" }
@@ -30,9 +36,9 @@ oxidize-pdf = { version = "=5.5.7", default-features = false, features = ["compr
 calamine = { version = "0.38.0", default-features = false }
 
 # OCR on macOS (S043): Apple Vision's text recogniser, through a Swift bridge the crate builds with Xcode's
-# swift. Only the text recogniser is built.
+# swift. Only the text recogniser is built, and only with the `ocr` feature.
 [target.'cfg(target_os = "macos")'.dependencies]
-apple-vision = { version = "0.16.7", default-features = false, features = ["recognize_text"] }
+apple-vision = { version = "0.16.7", default-features = false, features = ["recognize_text"], optional = true }
 
 [dev-dependencies]
 cc-store = { path = "../store", features = ["test-support"] }

@@ -97,8 +97,8 @@ in plain ASCII, one `Label: value` per line with no column alignment, or PDFKit 
 `pdf/` holds six small PDFs the PDF reader is tested on, written by macOS's own Quartz so the reader meets
 another engine's output: `terms.pdf` (three pages of text), `locked.pdf` (a password to open it: `secret`),
 `scan.pdf` (two pages with no text layer, a grey block drawn on each and no picture) and `part-scan.pdf` (a page
-of text, such a page and a blank one). Two are scans OCR reads (S043), each page a picture of words and no text
-layer: `scanned.pdf` (two pages, one stored as plain samples and one as a JPEG) and `part-read.pdf` (a page of
+of text, such a page and a blank one). Two are scans OCR reads (S043) when cc-ingest's `ocr` feature is on, which
+it is not by default (ADR 0098), each page a picture of words and no text layer: `scanned.pdf` (two pages, one stored as plain samples and one as a JPEG) and `part-read.pdf` (a page of
 text, a picture of words, and a picture with no words in it, which no engine reads).
 Every word in them is invented. Regenerate them from this folder with:
 

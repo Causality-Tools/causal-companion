@@ -7,7 +7,7 @@
 
 use super::*;
 use crate::{Cue, PageKind, PageSpan, Root, map_roots_with};
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "ocr", target_os = "macos"))]
 use crate::{UnreadPages, read_again, unread_pages};
 use cc_sandbox::Refused;
 use cc_store::testing::temp_project;
@@ -1050,39 +1050,42 @@ fn a_first_reading_says_why_ocr_was_not_run() {
     assert_eq!(pages_without_ocr(&Ok(read)), None);
     assert_eq!(pages_without_ocr(&Ok(reading("all of it"))), None);
     assert_eq!(pages_without_ocr(&Err(FileProblem::NotText)), None);
-    // What the OCR worker's own answer makes of the first reading: ended at its time, the pages say
-    // there was no time, which the map leaves for "Try again"; not run, they say why, and the next map
-    // tries again; and its word that no page has words is the file's.
-    let whole = |why: Unread| Err(FileProblem::NeedsOcr { pages: 4, why });
-    assert_eq!(
-        without_ocr(whole(not_run()), FileProblem::TooSlow { seconds: 72 }),
-        whole(Unread::NoTime)
-    );
-    assert_eq!(
-        without_ocr(
-            whole(not_run()),
-            FileProblem::CouldNotOpen("its reader was stopped before it answered".into())
-        ),
-        whole(Unread::NotRun(
-            "its reader was stopped before it answered".into()
-        ))
-    );
-    assert_eq!(
-        without_ocr(whole(not_run()), FileProblem::NotText),
-        whole(Unread::NotRun(
-            "Couldn't open this file: it is not plain text (UTF-8)".into()
-        ))
-    );
-    assert_eq!(
-        without_ocr(
-            whole(not_run()),
-            FileProblem::NeedsOcr {
-                pages: 4,
-                why: Unread::NoWords
-            }
-        ),
-        whole(Unread::NoWords)
-    );
+    // What the OCR worker's own answer makes of the first reading, with the `ocr` feature: ended at its
+    // time, the pages say there was no time, which the map leaves for "Try again"; not run, they say why,
+    // and the next map tries again; and its word that no page has words is the file's.
+    #[cfg(feature = "ocr")]
+    {
+        let whole = |why: Unread| Err(FileProblem::NeedsOcr { pages: 4, why });
+        assert_eq!(
+            without_ocr(whole(not_run()), FileProblem::TooSlow { seconds: 72 }),
+            whole(Unread::NoTime)
+        );
+        assert_eq!(
+            without_ocr(
+                whole(not_run()),
+                FileProblem::CouldNotOpen("its reader was stopped before it answered".into())
+            ),
+            whole(Unread::NotRun(
+                "its reader was stopped before it answered".into()
+            ))
+        );
+        assert_eq!(
+            without_ocr(whole(not_run()), FileProblem::NotText),
+            whole(Unread::NotRun(
+                "Couldn't open this file: it is not plain text (UTF-8)".into()
+            ))
+        );
+        assert_eq!(
+            without_ocr(
+                whole(not_run()),
+                FileProblem::NeedsOcr {
+                    pages: 4,
+                    why: Unread::NoWords
+                }
+            ),
+            whole(Unread::NoWords)
+        );
+    }
 }
 
 /// A check of the engine that failed is made again once a map begins or the person asks for a file to be
@@ -1116,7 +1119,7 @@ fn a_failed_check_of_the_engine_is_made_again_when_asked_and_a_passed_one_is_kep
 /// sandbox: its pages' words are stored, chunked and found, each cited as read by OCR; a page whose picture
 /// holds no words, and a scan with no picture at all, are listed as not read, with why; and where the OCR
 /// worker stops, the parser's own reading stands and says OCR could not be run. Try again reads one again.
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "ocr", target_os = "macos"))]
 #[test]
 fn the_map_reads_a_scan_in_the_ocr_worker_and_lists_the_pages_it_could_not_read() {
     let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/pdf");
@@ -1267,9 +1270,68 @@ fn the_map_reads_a_scan_in_the_ocr_worker_and_lists_the_pages_it_could_not_read(
     assert!(left.is_empty(), "{left:?}");
 }
 
+/// ADR 0098: without the `ocr` feature, the default, the map starts no OCR worker, on macOS too. A scan of
+/// pictures of words is listed as not read, and a file that stops any OCR worker it is given is read as far
+/// as its text layer goes, its other pages listed: both say the app does not read scans yet.
+#[cfg(not(feature = "ocr"))]
+#[test]
+fn without_the_ocr_feature_no_ocr_worker_is_started_and_scans_are_listed_as_not_read_yet() {
+    assert!(!crate::reads_scans());
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/pdf");
+    let f = Fixture::new();
+    std::fs::copy(samples.join("scanned.pdf"), f.at("folder/scanned.pdf")).expect("copy");
+    let mut stopping = std::fs::read(samples.join("part-read.pdf")).expect("sample");
+    stopping.extend_from_slice(STOPS_OCR);
+    std::fs::write(f.at("folder/stops.pdf"), &stopping).expect("write");
+    let (_t, store) = temp_project("no-ocr").expect("project");
+    let worker = f.worker();
+    let roots = [Root {
+        path: f.at("folder"),
+        prefix: String::new(),
+    }];
+    let report = map_roots_with(&roots, &store, &Caps::default(), &worker, |_| {}, &|| false)
+        .expect("mapped");
+    let named = |list: &[crate::FileNote]| -> Vec<(String, String)> {
+        list.iter()
+            .map(|n| (n.path.clone(), n.why.clone()))
+            .collect()
+    };
+    let whole = "Couldn't read this file: none of its 2 pages has text the app can read, and the app does not read scans yet (it may be a scan).";
+    // Had an OCR worker been given it, the stub would have stopped it, and the pages would say so.
+    let part = "Read in part: couldn't read pages 2 and 3, which have no text the app can read, and the app does not read scans yet.";
+    assert_eq!(
+        named(&report.unreadable),
+        [("scanned.pdf".to_string(), whole.to_string())]
+    );
+    assert_eq!(
+        named(&report.read_in_part),
+        [("stops.pdf".to_string(), part.to_string())]
+    );
+    let stops = crate::parsed(&store, &crate::doc_id("stops.pdf"))
+        .expect("read")
+        .expect("parsed");
+    assert_eq!(
+        stops.text.trim(),
+        "Cover note\nThe survey follows on the next page."
+    );
+    let listed: Vec<(String, Vec<u32>, String)> = crate::unread_pages(&store)
+        .expect("unread")
+        .into_iter()
+        .map(|u| (u.path, u.pages, u.why))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("scanned.pdf".to_string(), vec![1, 2], whole.to_string()),
+            ("stops.pdf".to_string(), vec![2, 3], part.to_string()),
+        ]
+    );
+    assert!(f.seen.lock().expect("seen").is_empty());
+}
+
 /// S043: a file a cap cuts short still has its pages with no text layer read by OCR, in the app as in
 /// process, and one OCR reads no words on is still listed, the cap said beside it.
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "ocr", target_os = "macos"))]
 #[test]
 fn a_file_a_cap_cuts_short_still_has_its_scanned_pages_read_by_ocr_and_listed() {
     let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/pdf");

@@ -6,9 +6,10 @@
 //! slide. Any other format is listed as not read yet, never dropped quietly. The app reads each file in
 //! the parser worker (S042), a process of its own in the sandbox with no network ([`ParserWorker`]); a
 //! [`Parser`] in process reads for tests and for tools that map a folder of their own. A PDF's pages with
-//! no text layer are read by OCR (S043): on macOS by Apple Vision, in the OCR worker, a second process in
-//! a sandbox of its own; a page it reads no words on is listed ([`unread_pages`]) and read again when asked
-//! ([`read_again`]). A page read from the web is kept as a document too, of origin "fetched"
+//! no text layer are listed ([`unread_pages`]) and read again when asked ([`read_again`]). They are read by
+//! OCR (S043) only with the crate's `ocr` feature, which is off (ADR 0098): then, on macOS, by Apple Vision
+//! in the OCR worker, a second process in a sandbox of its own. Without it, as the app and `harness` are
+//! built, no scan is read on any system ([`reads_scans`]). A page read from the web is kept as a document too, of origin "fetched"
 //! ([`keep_fetched`], S080): read by the same parser under the same caps, cited like a file, and never
 //! the map's to mark missing, extract or summarise.
 //!
@@ -162,6 +163,12 @@ impl Default for Caps {
             ocr_seconds: Some(20),
         }
     }
+}
+
+/// Whether this build reads scans: only with the `ocr` feature, on macOS (ADR 0098). Without it a PDF's
+/// page with no text layer says the app does not read scans yet, and no OCR worker is started.
+pub const fn reads_scans() -> bool {
+    ocr::has_engine()
 }
 
 /// The seconds the OCR worker may take over `pages` pages: the parse's own time, and three seconds a page
@@ -381,7 +388,7 @@ impl Catalogued for FileProblem {
 fn unread_fix(why: &Unread, kept: &str) -> String {
     match why {
         Unread::NoEngine => {
-            format!("{kept}, and will be read once the app reads scans on this system.")
+            format!("{kept}, and will be read once the app reads scans.")
         }
         Unread::Stored => {
             format!("{kept}, and will be read once the app reads pictures kept this way.")

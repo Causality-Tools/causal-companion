@@ -1,7 +1,10 @@
 //! OCR (S043, the wiki's Product/Knowledge/Ingest.md, OCR order): the words in a page's picture, read by
 //! the operating system's own text recogniser. On macOS that is Apple Vision, through the `apple-vision`
-//! crate. Linux's engine (Tesseract or `ocrs`) and Windows' are not built: there a page with no text layer
-//! is named as one the app does not read yet.
+//! crate. Linux's engine (Tesseract or `ocrs`) and Windows' are not built.
+//!
+//! The engine is built only with the crate's `ocr` feature, which is off (ADR 0097, ADR 0098): a hostile
+//! scan would have Apple's picture reader and the graphics drivers in reach. Without it no engine reads on
+//! any system, and a page with no text layer is named as one the app does not read yet.
 //!
 //! Vision opens a picture from a file, so a picture is written to the temporary folder, read, and removed
 //! at once. It keeps its models compiled for the app in the person's `Library/Caches`, and compiles them
@@ -20,7 +23,8 @@ use serde::{Deserialize, Serialize};
 /// Why a page with no text layer has no text from OCR either.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Unread {
-    /// The app has no OCR engine on this system yet.
+    /// No OCR engine reads: the `ocr` feature is off, as it is by default (ADR 0098), or the system has
+    /// none built yet.
     NoEngine,
     /// OCR was not run on the page; why, in words, when something stopped it.
     NotRun(String),
@@ -49,7 +53,7 @@ impl Unread {
             ("them", "they hold")
         };
         match self {
-            Self::NoEngine => "the app does not read scans on this system yet".to_string(),
+            Self::NoEngine => "the app does not read scans yet".to_string(),
             Self::NotRun(why) if why.is_empty() => format!("OCR was not run on {it}"),
             Self::NotRun(why) => format!("OCR could not be run on {it} ({why})"),
             Self::NoPicture => format!("{holds} no picture OCR can read"),
@@ -87,9 +91,9 @@ impl Unread {
     }
 }
 
-/// Whether the app has an OCR engine on this system.
+/// Whether the app has an OCR engine: only with the `ocr` feature, on macOS (ADR 0098).
 pub(crate) const fn has_engine() -> bool {
-    cfg!(target_os = "macos")
+    cfg!(all(feature = "ocr", target_os = "macos"))
 }
 
 /// The words in `picture`, a JPEG's or a PNG's bytes as its file holds them: a line of text a line, top
@@ -99,7 +103,7 @@ pub(crate) fn words_in(picture: &[u8]) -> Result<String, Unread> {
 }
 
 /// [`words_in`], the picture written in `folder` for the engine to open.
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "ocr", target_os = "macos"))]
 fn read_in(picture: &[u8], folder: &std::path::Path) -> Result<String, Unread> {
     use std::io::Write;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -138,8 +142,8 @@ fn read_in(picture: &[u8], folder: &std::path::Path) -> Result<String, Unread> {
     }
 }
 
-/// No engine on this system yet.
-#[cfg(not(target_os = "macos"))]
+/// No engine: the `ocr` feature is off, or this system has none built yet.
+#[cfg(not(all(feature = "ocr", target_os = "macos")))]
 fn read_in(_picture: &[u8], _folder: &std::path::Path) -> Result<String, Unread> {
     Err(Unread::NoEngine)
 }
@@ -172,8 +176,8 @@ mod tests {
         for (why, one, several) in [
             (
                 Unread::NoEngine,
-                "the app does not read scans on this system yet",
-                "the app does not read scans on this system yet",
+                "the app does not read scans yet",
+                "the app does not read scans yet",
             ),
             (
                 Unread::NotRun(String::new()),
@@ -247,7 +251,7 @@ mod tests {
     }
 
     /// The engine reads the app's own check picture, and what is not a picture is no words, never a crash.
-    #[cfg(target_os = "macos")]
+    #[cfg(all(feature = "ocr", target_os = "macos"))]
     #[test]
     fn the_engine_reads_its_check_picture_and_stops_on_what_is_no_picture() {
         assert_eq!(check(), Ok(()));
@@ -270,9 +274,10 @@ mod tests {
         ));
     }
 
-    #[cfg(not(target_os = "macos"))]
+    /// Without the `ocr` feature (the default, on macOS too) or off macOS, no engine reads anything.
+    #[cfg(not(all(feature = "ocr", target_os = "macos")))]
     #[test]
-    fn there_is_no_engine_on_this_system_yet() {
+    fn there_is_no_engine_without_the_ocr_feature_or_off_macos() {
         assert!(!has_engine());
         assert_eq!(words_in(CHECK_PICTURE), Err(Unread::NoEngine));
         assert_eq!(
