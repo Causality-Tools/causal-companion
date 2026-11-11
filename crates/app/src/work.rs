@@ -3544,7 +3544,8 @@ pub(crate) fn resolve(
                         _ => continue,
                     }
                 }
-                HandleKind::Page => continue,
+                // A page orients and a command's output shows a change worked: neither has a span.
+                HandleKind::Page | HandleKind::Output => continue,
             };
             if let Some((p, _)) = &theirs {
                 for ev in &mut spans {

@@ -53,10 +53,15 @@ fn the_pinned_core_is_the_shipped_text_and_its_hash_is_committed() {
     );
     assert_eq!(pinned.pinned_hash(), PINNED_HASH);
     assert!(pinned.files().keys().all(|p| p.starts_with(CORE)));
-    assert_eq!(pinned.files().len(), 8);
+    assert_eq!(pinned.files().len(), 9);
     assert_eq!(
         pinned.get("core/answer.md"),
         Some(include_str!("../../prompts/core/answer.md"))
+    );
+    // A change works by its own prompt (S073).
+    assert_eq!(
+        pinned.get("core/change.md"),
+        Some(include_str!("../../prompts/core/change.md"))
     );
     let shipped = Assembled::default();
     assert_eq!(

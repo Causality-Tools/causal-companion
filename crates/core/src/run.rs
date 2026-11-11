@@ -26,8 +26,8 @@ use cc_catalogue::Catalogued;
 use crate::calibration::{Calibrated, LEARNING, Way, way};
 use crate::chat::History;
 use crate::delivery::{
-    Delivery, Dropped, Verification, Warning, drop_unsupported, name_warnings, strip_handles,
-    strip_list_number, verify,
+    Delivery, Dropped, NO_PROOF, Verification, Warning, drop_unsupported, name_warnings,
+    strip_handles, strip_list_number, verify,
 };
 use crate::effect::{
     Answer, Decision, Effect, EffectId, EffectResult, Failure, Frame, Meter, Operation, Question,
@@ -44,8 +44,9 @@ use crate::turn::{
 
 // The prompts are the pinned core's text (S030), read from the harness tree's `core/`.
 use crate::harness::{
-    ANSWER as ANSWER_SYSTEM, Assembled, DRAFT as DRAFT_SYSTEM, PART_READER as PART_READER_SYSTEM,
-    PLAN as PLAN_SYSTEM, REPAIR, RESEARCH, RESEARCH_PLAN, SUMMARISER as SUMMARISER_SYSTEM,
+    ANSWER as ANSWER_SYSTEM, Assembled, CHANGE as CHANGE_SYSTEM, DRAFT as DRAFT_SYSTEM,
+    PART_READER as PART_READER_SYSTEM, PLAN as PLAN_SYSTEM, REPAIR, RESEARCH, RESEARCH_PLAN,
+    SUMMARISER as SUMMARISER_SYSTEM,
 };
 
 /// How many replies running may fail their schema before the run fails: one retry.
@@ -128,6 +129,9 @@ pub enum TaskKind {
     Research,
     Draft,
     General,
+    /// A change to the project's files, delivered as `final_change` with the command outputs that
+    /// show it worked (S073). Only the kind given makes one: routing and the plan never choose it.
+    Change,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -351,6 +355,7 @@ pub fn kind_key(kind: TaskKind) -> &'static str {
         TaskKind::Research => "research",
         TaskKind::Draft => "draft",
         TaskKind::General => "general",
+        TaskKind::Change => "change",
     }
 }
 
@@ -360,6 +365,7 @@ fn kind_from_key(key: &str) -> Option<TaskKind> {
         "research" => Some(TaskKind::Research),
         "draft" => Some(TaskKind::Draft),
         "general" => Some(TaskKind::General),
+        // A change is never routed (S073): only the kind given makes one.
         _ => None,
     }
 }
@@ -1418,6 +1424,10 @@ impl Run {
                 ));
             }
         }
+        // A change none of whose claims that stand cites a command's output says it has no proof (S073).
+        if kept.unproven() {
+            kept.caveats_mut().push(NO_PROOF.to_string());
+        }
         if let Some(c) = cut_short {
             kept.caveats_mut().push(format!(
                 "The run used all its {} before it could repair this answer, so it is the first answer, as checked.",
@@ -2011,6 +2021,7 @@ impl Run {
         // A research task works by the answer's contract and, after it, how an inquiry goes (S082).
         let system = match self.kind {
             TaskKind::Draft => DRAFT_SYSTEM.to_string(),
+            TaskKind::Change => CHANGE_SYSTEM.to_string(),
             TaskKind::Research => format!("{ANSWER_SYSTEM}{RESEARCH}"),
             TaskKind::Answer | TaskKind::General => ANSWER_SYSTEM.to_string(),
         };
@@ -2651,7 +2662,7 @@ impl Run {
             let list = match s.kind {
                 HandleKind::Evidence => &mut self.searched,
                 HandleKind::Node | HandleKind::Edge => &mut self.mapped,
-                HandleKind::Page => continue,
+                HandleKind::Page | HandleKind::Output => continue,
             };
             if !list.contains(&s.key) {
                 list.push(s.key.clone());
@@ -2708,8 +2719,9 @@ impl Run {
     fn read_plan(&mut self, text: &str) -> Phase {
         match parse_plan(text) {
             Ok(plan) => {
+                // The planner never chooses a change (S073): only the kind given makes one.
                 if self.planner_routes
-                    && let Some(kind) = plan.kind
+                    && let Some(kind) = plan.kind.filter(|k| *k != TaskKind::Change)
                 {
                     self.kind = kind;
                     let mut record =
@@ -3213,9 +3225,10 @@ fn history_text(h: &History) -> String {
     t
 }
 
-/// The phase after compaction: routing when it is on, else what follows routing.
+/// The phase after compaction: routing when it is on, else what follows routing. A change is never
+/// routed: only the kind given makes one, and no routing undoes it (S073).
 fn after_compact(input: &RunInput, parts: &[Part]) -> Phase {
-    if input.route != RouteMode::Off {
+    if input.route != RouteMode::Off && input.task.kind != TaskKind::Change {
         Phase::Route
     } else {
         after_route(input, parts)

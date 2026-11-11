@@ -104,6 +104,7 @@ fn is_kind(kind: &str) -> bool {
         TaskKind::Research,
         TaskKind::Draft,
         TaskKind::General,
+        TaskKind::Change,
     ]
     .into_iter()
     .any(|k| kind_key(k) == kind)

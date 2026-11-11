@@ -199,8 +199,8 @@ impl Recorder {
         }
         st.steps.entry(step.step).or_insert(id);
         for h in &step.used {
-            if let Some((kind, key)) = book.resolve(h) {
-                w.link(id, WorkLink::Used, &target(kind, key), &reason)?;
+            if let Some(to) = book.resolve(h).and_then(|(kind, key)| target(kind, key)) {
+                w.link(id, WorkLink::Used, &to, &reason)?;
             }
         }
         let decided = match &step.decision {
@@ -294,8 +294,8 @@ impl Recorder {
             w.set_props(node.id, &props)?;
             for Shown { kind, key } in result.iter().flat_map(|r| &r.shown) {
                 // A blank key names nothing, and the tables refuse it.
-                if !key.trim().is_empty() {
-                    w.link(node.id, WorkLink::Used, &target(*kind, key), &node.reason)?;
+                if let Some(to) = target(*kind, key).filter(|_| !key.trim().is_empty()) {
+                    w.link(node.id, WorkLink::Used, &to, &node.reason)?;
                 }
             }
             Ok(())
@@ -560,14 +560,16 @@ const NOT_BACKED: &str = "nothing read backs it";
 /// The kind or ending of a run recorded before the work graph kept it.
 const NOT_RECORDED: &str = "not recorded";
 
-/// What a handle's key names, as the far end of a `USED` edge.
-fn target(kind: HandleKind, key: &str) -> WorkTarget {
-    match kind {
+/// What a handle's key names, as the far end of a `USED` edge. A command's output names nothing the
+/// work graph holds: the step that ran the command keeps the command (S073).
+fn target(kind: HandleKind, key: &str) -> Option<WorkTarget> {
+    Some(match kind {
         HandleKind::Node => WorkTarget::Node(key.to_string()),
         HandleKind::Edge => WorkTarget::Edge(key.to_string()),
         HandleKind::Evidence => WorkTarget::Evidence(key.to_string()),
         HandleKind::Page => WorkTarget::Page(key.to_string()),
-    }
+        HandleKind::Output => return None,
+    })
 }
 
 /// The rows the project's harness page is written from (S098), read from its own work graph in one

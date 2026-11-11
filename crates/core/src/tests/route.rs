@@ -191,6 +191,52 @@ fn short_of_the_line_the_kind_given_stands_and_with_a_plan_the_planner_chooses()
     ));
 }
 
+/// S073: a change is made only by the kind given. A System One sure it is one, and a planner that
+/// writes it as the kind, each leave the kind given.
+#[test]
+fn neither_routing_nor_the_planner_makes_a_change() {
+    let log = drive(
+        input(RouteMode::Act {
+            line: acting_above(900),
+        }),
+        chose("change", 0.99),
+        &[ANSWERED],
+    );
+    assert!(matches!(
+        log.outcome,
+        Some(Outcome::Delivered {
+            delivery: Delivery::Answer { .. },
+            ..
+        })
+    ));
+    assert!(!route_record(&log).routed);
+
+    let mut i = input(RouteMode::Act {
+        line: acting_above(900),
+    });
+    i.tools = vec![ToolOffer {
+        name: "resolve".into(),
+        description: "Finds a name.".into(),
+        schema: serde_json::json!({"type": "object", "properties": {"name": {"type": "string"}}}),
+        class: ToolClass::A,
+    }];
+    let plan =
+        r#"{"approach":"Change it.","look_for":["the delay"],"tools":["resolve"],"kind":"change"}"#;
+    let log = drive(i, chose("change", 0.82), &[plan, ANSWERED]);
+    assert!(matches!(
+        log.outcome,
+        Some(Outcome::Delivered {
+            delivery: Delivery::Answer { .. },
+            ..
+        })
+    ));
+    // The plan's kind is held to those a planner may choose.
+    assert_eq!(
+        plan_schema(&[], true)["properties"]["kind"]["enum"],
+        serde_json::json!(["answer", "research", "draft", "general"])
+    );
+}
+
 #[test]
 fn in_shadow_or_with_no_model_the_decision_is_recorded_and_the_kind_given_stands() {
     let log = drive(input(RouteMode::Shadow), chose("draft", 0.99), &[ANSWERED]);

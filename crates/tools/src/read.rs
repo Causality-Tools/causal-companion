@@ -607,6 +607,11 @@ fn kind_words(kind: HandleKind) -> (&'static str, &'static str, &'static str) {
         ),
         HandleKind::Evidence => ("a quote", "ev_4", "call evidence on a node or link first"),
         HandleKind::Page => ("a Codex page", "P2", "call codex with op list first"),
+        HandleKind::Output => (
+            "a command's output",
+            "out_1",
+            "run the command with run_command first",
+        ),
     }
 }
 
@@ -1093,6 +1098,11 @@ impl<'a> Cx<'a> {
                 Some(HandleKind::Page) => {
                     return Err(self.bad(format!(
                         "{text} is a Codex page, which has no quotes; of takes nodes (N3), links (E2) or quotes (ev_4)"
+                    )));
+                }
+                Some(HandleKind::Output) => {
+                    return Err(self.bad(format!(
+                        "{text} is a command's output, which has no quotes; of takes nodes (N3), links (E2) or quotes (ev_4)"
                     )));
                 }
                 None => {

@@ -102,6 +102,35 @@ impl Delivery {
         })
     }
 
+    /// Reads a model's `final_change` reply (S073).
+    pub fn parse_change(text: &str) -> Result<Delivery, String> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Body {
+            summary: String,
+            claims: Vec<Claim>,
+            #[serde(default)]
+            caveats: Vec<String>,
+        }
+        let body: Body = serde_json::from_str(text.trim()).map_err(|e| e.to_string())?;
+        Ok(Delivery::Change {
+            summary: body.summary,
+            claims: body.claims,
+            caveats: body.caveats,
+        })
+    }
+
+    /// Whether this is a change that no claim shows worked: none of its claims cites what a command
+    /// wrote (S073). An answer or a document is never one.
+    pub fn unproven(&self) -> bool {
+        match self {
+            Delivery::Change { claims, .. } => !claims
+                .iter()
+                .any(|c| c.cites.iter().any(|h| h.kind() == Some(HandleKind::Output))),
+            Delivery::Answer { .. } | Delivery::Document { .. } => false,
+        }
+    }
+
     /// Reads a model's `final_document` reply.
     pub fn parse_document(text: &str) -> Result<Delivery, String> {
         #[derive(Deserialize)]
@@ -171,6 +200,23 @@ pub fn final_document_schema() -> Value {
     })
 }
 
+/// The JSON Schema of `final_change` (S073).
+pub fn final_change_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "summary": { "type": "string" },
+            "claims": { "type": "array", "items": claim_schema() },
+            "caveats": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["summary", "claims", "caveats"],
+        "additionalProperties": false
+    })
+}
+
+/// The caveat a change gets when none of its claims that stand cites what a command wrote (S073).
+pub const NO_PROOF: &str = "No command's output shows that this change works: nothing was run to check it, or what ran is not cited.";
+
 /// Why one citation, or one claim, does not stand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -185,6 +231,9 @@ pub enum Unsupported {
     RawKey,
     /// A page path.
     PagePath,
+    /// What a command wrote, cited by an answer or a document: it can show a change worked, but it is
+    /// no source (S073).
+    CommandOutput,
     /// Not a handle at all.
     NotAHandle,
 }
@@ -450,6 +499,9 @@ impl Unsupported {
             Unsupported::NoCitation => "it cited nothing",
             Unsupported::NotShown => "it cited a source the run was never shown",
             Unsupported::CodexPage => "it cited a Codex page, which orients but is not evidence",
+            Unsupported::CommandOutput => {
+                "it cited what a command wrote, which can show a change worked but is not a source"
+            }
             Unsupported::RawKey | Unsupported::PagePath | Unsupported::NotAHandle => {
                 "it cited something that is not a source"
             }
@@ -514,15 +566,17 @@ pub fn drop_unsupported(
 }
 
 /// Checks every claim: a claim stands only if it cites at least one handle and every handle it cites
-/// is a node, edge or evidence handle in the ledger. A Codex page never stands, even when shown.
+/// is a node, edge or evidence handle in the ledger. A Codex page never stands, even when shown. What
+/// a command wrote stands only in a change, which cites it as the proof the change worked (S073).
 pub fn verify(delivery: &Delivery, ledger: &Ledger) -> Verification {
+    let change = matches!(delivery, Delivery::Change { .. });
     let claims: Vec<ClaimCheck> = delivery
         .claims()
         .iter()
         .enumerate()
         .map(|(i, claim)| ClaimCheck {
             claim: i,
-            problems: check_claim(claim, ledger),
+            problems: check_claim(claim, ledger, change),
         })
         .collect();
     Verification {
@@ -533,7 +587,7 @@ pub fn verify(delivery: &Delivery, ledger: &Ledger) -> Verification {
     }
 }
 
-fn check_claim(claim: &Claim, ledger: &Ledger) -> Vec<Problem> {
+fn check_claim(claim: &Claim, ledger: &Ledger, change: bool) -> Vec<Problem> {
     if claim.cites.is_empty() {
         return vec![Problem {
             cite: None,
@@ -546,6 +600,7 @@ fn check_claim(claim: &Claim, ledger: &Ledger) -> Vec<Problem> {
         .filter_map(|h| {
             let why = match h.written() {
                 Written::Handle(HandleKind::Page) => Some(Unsupported::CodexPage),
+                Written::Handle(HandleKind::Output) if !change => Some(Unsupported::CommandOutput),
                 Written::Handle(_) if ledger.contains(h) => None,
                 Written::Handle(_) => Some(Unsupported::NotShown),
                 Written::RawKey => Some(Unsupported::RawKey),
@@ -750,6 +805,54 @@ mod tests {
             [
                 "Left out because nothing read backs it (it cited a source the run was never shown): Made up."
             ]
+        );
+    }
+
+    fn change(claims: Vec<Claim>) -> Delivery {
+        Delivery::Change {
+            summary: "Fixed the date sort.".into(),
+            claims,
+            caveats: vec![],
+        }
+    }
+
+    #[test]
+    fn a_change_stands_on_the_command_output_it_was_shown_and_an_answer_never_does() {
+        let shown = ledger(&["out_1", "ev_1"]);
+        let v = verify(&change(vec![claim("The tests pass.", &["out_1"])]), &shown);
+        assert!(v.verified, "{v:?}");
+        // An output the run was never shown is forged, and refused like any other handle.
+        let v = verify(&change(vec![claim("The tests pass.", &["out_7"])]), &shown);
+        assert_eq!(v.claims[0].problems[0].why, Unsupported::NotShown);
+        // In an answer, what a command wrote is no source, even when shown.
+        let v = verify(
+            &answer(vec![claim("The tests pass.", &["ev_1", "out_1"])]),
+            &shown,
+        );
+        assert_eq!(v.claims[0].problems.len(), 1);
+        assert_eq!(v.claims[0].problems[0].why, Unsupported::CommandOutput);
+    }
+
+    #[test]
+    fn a_change_is_unproven_until_a_claim_cites_a_commands_output() {
+        assert!(change(vec![claim("Renamed the field.", &["ev_1"])]).unproven());
+        assert!(change(vec![]).unproven());
+        assert!(!change(vec![claim("The tests pass.", &["out_2"])]).unproven());
+        assert!(!answer(vec![claim("Said.", &["ev_1"])]).unproven());
+    }
+
+    #[test]
+    fn a_change_reply_parses_and_its_schema_requires_the_summary() {
+        let ok = Delivery::parse_change(
+            r#"{"summary":"Sorted by date.","claims":[{"text":"Tests pass.","cites":["out_1"]}],"caveats":[]}"#,
+        );
+        assert!(
+            matches!(ok, Ok(Delivery::Change { ref summary, ref claims, .. }) if summary == "Sorted by date." && claims.len() == 1)
+        );
+        assert!(Delivery::parse_change(r#"{"claims":[]}"#).is_err());
+        assert_eq!(
+            final_change_schema()["required"],
+            json!(["summary", "claims", "caveats"])
         );
     }
 

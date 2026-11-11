@@ -1,4 +1,4 @@
-//! Short handles (`N3`, `E12`, `ev_4`, `P2`) for what a run is shown, and the handle book that mints
+//! Short handles (`N3`, `E12`, `ev_4`, `P2`, `out_1`) for what a run is shown, and the handle book that mints
 //! them. A model only ever sees handles, never raw keys: one book per run, so `E12` means one connection
 //! throughout. The host maps a handle back to its key through the book.
 
@@ -18,6 +18,9 @@ pub enum HandleKind {
     Evidence,
     /// A Codex page: `P2`. Shown to orient, never citable.
     Page,
+    /// What a command wrote when it ran: `out_1` (S073). It shows a change worked, so a change's
+    /// delivery cites it; it is never a source for an answer or a document.
+    Output,
 }
 
 impl HandleKind {
@@ -27,6 +30,7 @@ impl HandleKind {
             HandleKind::Edge => "E",
             HandleKind::Evidence => "ev_",
             HandleKind::Page => "P",
+            HandleKind::Output => "out_",
         }
     }
 }
@@ -77,10 +81,12 @@ impl Handle {
     pub fn written(&self) -> Written {
         let s = self.0.as_str();
         let digits = |rest: &str| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit());
-        if let Some(rest) = s.strip_prefix("ev_")
-            && digits(rest)
-        {
-            return Written::Handle(HandleKind::Evidence);
+        for kind in [HandleKind::Evidence, HandleKind::Output] {
+            if let Some(rest) = s.strip_prefix(kind.prefix())
+                && digits(rest)
+            {
+                return Written::Handle(kind);
+            }
         }
         for kind in [HandleKind::Node, HandleKind::Edge, HandleKind::Page] {
             if let Some(rest) = s.strip_prefix(kind.prefix())
@@ -226,6 +232,7 @@ mod tests {
         assert_eq!(book.mint(HandleKind::Node, "n-b").as_str(), "N2");
         assert_eq!(book.mint(HandleKind::Evidence, "span-9").as_str(), "ev_1");
         assert_eq!(book.mint(HandleKind::Page, "reference/x.md").as_str(), "P1");
+        assert_eq!(book.mint(HandleKind::Output, "ls #ab12").as_str(), "out_1");
         assert_eq!(book.mint(HandleKind::Node, "n-a").as_str(), "N1");
         assert_eq!(
             book.resolve(&Handle::parse("E1")),
@@ -248,6 +255,9 @@ mod tests {
         );
         assert_eq!(Handle::parse("Nope").written(), Written::NotAHandle);
         assert_eq!(Handle::parse("ev_").written(), Written::NotAHandle);
+        assert_eq!(Handle::parse("out_3").kind(), Some(HandleKind::Output));
+        assert_eq!(Handle::parse("out_").written(), Written::NotAHandle);
+        assert_eq!(Handle::parse("out_x").written(), Written::NotAHandle);
     }
 
     #[test]

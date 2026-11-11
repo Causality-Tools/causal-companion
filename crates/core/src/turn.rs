@@ -194,6 +194,7 @@ pub(crate) const CALL_TOOLS: &str = "call_tools";
 pub fn delivery_step(kind: TaskKind) -> &'static str {
     match kind {
         TaskKind::Draft => "final_document",
+        TaskKind::Change => "final_change",
         TaskKind::Answer | TaskKind::Research | TaskKind::General => "final_answer",
     }
 }
@@ -257,6 +258,11 @@ pub fn turn_schema_with_parts(
                 }),
             );
             required.extend(["title", "sections", "caveats"]);
+        }
+        TaskKind::Change => {
+            props.insert("summary".into(), json!({ "type": "string" }));
+            props.insert("claims".into(), json!({ "type": "array", "items": claim }));
+            required.extend(["summary", "claims", "caveats"]);
         }
         TaskKind::Answer | TaskKind::Research | TaskKind::General => {
             props.insert("claims".into(), json!({ "type": "array", "items": claim }));
@@ -331,6 +337,7 @@ struct Raw {
     caveats: Option<Vec<String>>,
     title: Option<String>,
     sections: Option<Vec<RawSection>>,
+    summary: Option<String>,
     #[serde(default)]
     gaps: Vec<RawGap>,
 }
@@ -433,6 +440,14 @@ pub(crate) fn parse_reply(text: &str, kind: TaskKind, may_call: bool) -> Result<
                 caveats,
             },
             _ => return Err(format!("{deliver} needs a title and its sections")),
+        },
+        TaskKind::Change => match (raw.summary, raw.claims) {
+            (Some(summary), Some(claims)) => Delivery::Change {
+                summary,
+                claims: split(claims, &mut parts),
+                caveats,
+            },
+            _ => return Err(format!("{deliver} needs its summary and its claims")),
         },
         TaskKind::Answer | TaskKind::Research | TaskKind::General => match raw.claims {
             Some(claims) => Delivery::Answer {

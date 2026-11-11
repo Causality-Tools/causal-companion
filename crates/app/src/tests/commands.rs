@@ -296,8 +296,9 @@ async fn git_known_only_to_read_ends_well_unasked_and_a_projects_tests_run_on_a_
         let out = run(&p, &call, None).await.expect("ran unasked");
         let shown = words.join(" ");
         assert!(
-            out.text
-                .starts_with(&format!("`{shown}` ended with exit code 0.\nOutput (")),
+            out.text.starts_with(&format!(
+                "{{0}}: `{shown}` ended with exit code 0.\nOutput ("
+            )),
             "{}",
             out.text
         );
@@ -327,7 +328,7 @@ async fn git_known_only_to_read_ends_well_unasked_and_a_projects_tests_run_on_a_
         .expect("ran");
     assert!(
         out.text
-            .starts_with("`python3 -m unittest` ended with exit code 0.\n"),
+            .starts_with("{0}: `python3 -m unittest` ended with exit code 0.\n"),
         "{}",
         out.text
     );
@@ -440,12 +441,16 @@ async fn a_read_only_command_runs_unasked_and_any_other_only_on_its_yes() {
     let ls = command(1, json!({"command": ["ls"]}));
     let out = run(&p, &ls, None).await.expect("ran");
     assert!(
-        out.text.starts_with("`ls` ended with exit code 0.\n"),
+        out.text.starts_with("{0}: `ls` ended with exit code 0.\n"),
         "{}",
         out.text
     );
     assert!(out.text.contains("theirs.md"), "{}", out.text);
-    assert!(out.shown.is_empty());
+    // It shows one thing, its own output, which a change cites to show it worked (S073).
+    assert_eq!(
+        out.shown.iter().map(|s| s.kind).collect::<Vec<_>>(),
+        [cc_core::HandleKind::Output]
+    );
     let cat = command(2, json!({"command": ["cat", "theirs.md"]}));
     let out = run(&p, &cat, None).await.expect("ran");
     assert!(
@@ -470,7 +475,7 @@ async fn a_read_only_command_runs_unasked_and_any_other_only_on_its_yes() {
     let out = run(&p, &touch, Some(&yes)).await.expect("ran");
     assert!(
         out.text
-            .starts_with("`touch made.md` ended with exit code 1.\n"),
+            .starts_with("{0}: `touch made.md` ended with exit code 1.\n"),
         "{}",
         out.text
     );
@@ -492,7 +497,7 @@ async fn a_read_only_command_runs_unasked_and_any_other_only_on_its_yes() {
     let out = run(&p, &writes, Some(&yes)).await.expect("ran");
     assert!(
         out.text
-            .starts_with("`touch made.md` ended with exit code 0."),
+            .starts_with("{0}: `touch made.md` ended with exit code 0."),
         "{}",
         out.text
     );
@@ -534,7 +539,7 @@ async fn a_failed_command_shows_its_code_and_tail_and_one_past_its_limit_is_stop
     let out = run(&p, &missing, None).await.expect("ran");
     assert!(
         out.text
-            .starts_with("`cat theirs.md no-such.md` ended with exit code 1.\n"),
+            .starts_with("{0}: `cat theirs.md no-such.md` ended with exit code 1.\n"),
         "{}",
         out.text
     );
@@ -581,7 +586,7 @@ async fn a_failed_command_shows_its_code_and_tail_and_one_past_its_limit_is_stop
     // (The test trampoline's own harness writes a line before it becomes the command.)
     assert!(
         out.text
-            .starts_with("`sleep 30` was stopped at its limit of 1 second."),
+            .starts_with("{0}: `sleep 30` was stopped at its limit of 1 second."),
         "{}",
         out.text
     );
@@ -937,7 +942,7 @@ async fn a_destructive_command_is_asked_in_the_dialog_and_runs_only_on_its_yes()
     let out = run(&p, &rm, Some(&yes)).await.expect("ran");
     assert!(
         out.text
-            .starts_with("`rm theirs.md` ended with exit code 0."),
+            .starts_with("{0}: `rm theirs.md` ended with exit code 0."),
         "{}",
         out.text
     );

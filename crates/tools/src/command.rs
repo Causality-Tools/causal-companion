@@ -20,10 +20,10 @@ pub use destructive::{
     doubted_commands,
 };
 
-use crate::files::confined;
+use crate::files::{confined, content_hash};
 use crate::{ApprovalClass, ToolCall, ToolError, ToolResult, ToolSet, ToolSpec};
 use cc_catalogue::Entry;
-use cc_core::{KnownCommand, Meter, ReadOnlyCalls};
+use cc_core::{HandleKind, KnownCommand, Meter, ReadOnlyCalls, Shown};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -369,7 +369,9 @@ impl PlannedCommand {
 
     /// What the model is told: how the command ended, with its exit code; what it wrote to its
     /// output and to its error output, each capped ([`cap_output`]); and what the sandbox refused it.
-    /// It shows no handle: what a command wrote is not evidence an answer can cite.
+    /// It opens with the output's handle (`out_1`, S073), which a change cites to show it worked and
+    /// which is never a source for an answer. Its key is the command and a hash of what it told, so
+    /// the same command run again to a different end has a handle of its own.
     pub fn output(&self, ran: &CommandRan) -> ToolResult {
         let mut text = self.ended(ran);
         for (name, bytes) in [("Output", &ran.stdout), ("Error output", &ran.stderr)] {
@@ -385,9 +387,13 @@ impl PlannedCommand {
             text.push('\n');
             text.push_str(&refused);
         }
+        let hash = content_hash(text.as_bytes());
         ToolResult {
-            text: escaped(&text),
-            shown: Vec::new(),
+            text: format!("{{0}}: {}", escaped(&text)),
+            shown: vec![Shown {
+                kind: HandleKind::Output,
+                key: format!("{} #{}", self.shown, &hash[..16]),
+            }],
             meter: Meter::default(),
         }
     }

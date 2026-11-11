@@ -26,9 +26,9 @@ pub use calibration::{
 };
 pub use chat::{Chat, ChatTurn, History, PastTurn};
 pub use delivery::{
-    Claim, ClaimCheck, Delivery, DraftSection, Dropped, Judgement, Problem, Unsupported,
-    Verification, Warning, drop_unsupported, final_answer_schema, final_document_schema,
-    name_warnings, names_in, strip_handles, strip_list_number, verify,
+    Claim, ClaimCheck, Delivery, DraftSection, Dropped, Judgement, NO_PROOF, Problem, Unsupported,
+    Verification, Warning, drop_unsupported, final_answer_schema, final_change_schema,
+    final_document_schema, name_warnings, names_in, strip_handles, strip_list_number, verify,
 };
 pub use effect::{
     Answer, Decision, Effect, EffectId, EffectResult, Ending, Failure, FileChange, Frame, Meter,

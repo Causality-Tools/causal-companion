@@ -346,9 +346,16 @@ fn the_model_is_told_the_exit_code_and_the_capped_output() {
     let out = p.output(&ran);
     assert_eq!(
         out.text,
-        "`ls notes` ended with exit code 0.\nOutput (2 lines):\nplan.md\n{{draft}}.md"
+        "{0}: `ls notes` ended with exit code 0.\nOutput (2 lines):\nplan.md\n{{draft}}.md"
     );
-    assert!(out.shown.is_empty(), "what a command wrote is not cited");
+    // It shows one thing, its own output, which a change cites to show it worked (S073).
+    assert_eq!(out.shown.len(), 1);
+    assert_eq!(out.shown[0].kind, cc_core::HandleKind::Output);
+    assert!(
+        out.shown[0].key.starts_with("ls notes #"),
+        "{:?}",
+        out.shown
+    );
     assert_eq!(
         p.note(&ran),
         None,
@@ -361,8 +368,10 @@ fn the_model_is_told_the_exit_code_and_the_capped_output() {
     };
     assert_eq!(
         p.output(&ran).text,
-        "`ls notes` ended with exit code 0.\nIt wrote nothing."
+        "{0}: `ls notes` ended with exit code 0.\nIt wrote nothing."
     );
+    // The same command to another end is another output, with a key of its own.
+    assert_ne!(p.output(&ran).shown, out.shown);
 
     let ran = CommandRan {
         code: Some(0),
@@ -370,7 +379,9 @@ fn the_model_is_told_the_exit_code_and_the_capped_output() {
         ..CommandRan::default()
     };
     let text = p.output(&ran).text;
-    assert!(text.starts_with("`ls notes` ended with exit code 0.\nOutput (1000 lines):\nline 1\n"));
+    assert!(
+        text.starts_with("{0}: `ls notes` ended with exit code 0.\nOutput (1000 lines):\nline 1\n")
+    );
     assert!(text.contains("\nline 200\n[600 lines (5400 bytes) left out]\nline 801\n"));
     assert!(text.ends_with("\nline 1000"));
 }
@@ -393,7 +404,7 @@ fn a_non_zero_exit_shows_its_code_and_its_tail() {
     let text = p.output(&ran).text;
     assert!(
         text.starts_with(
-            "`grep -c beacon notes` ended with exit code 2.\nOutput (1 line):\n0\nError output (14 lines):\ngrep: problem 1\n"
+            "{0}: `grep -c beacon notes` ended with exit code 2.\nOutput (1 line):\n0\nError output (14 lines):\ngrep: problem 1\n"
         ),
         "{text}"
     );
@@ -441,7 +452,7 @@ fn a_stopped_command_and_a_refusal_are_said() {
     };
     assert_eq!(
         p.output(&ran).text,
-        "`cat notes/plan.md` was stopped at its limit of 300 seconds.\nOutput (1 line):\npartial"
+        "{0}: `cat notes/plan.md` was stopped at its limit of 300 seconds.\nOutput (1 line):\npartial"
     );
     assert_eq!(
         p.note(&ran).as_deref(),
@@ -458,7 +469,7 @@ fn a_stopped_command_and_a_refusal_are_said() {
     let refused = "The sandbox refused it, by its own report: it tried to write /p/made, outside its scratch folder.";
     assert_eq!(
         p.output(&ran).text,
-        format!("`cat notes/plan.md` ended with exit code 0.\nIt wrote nothing.\n{refused}")
+        format!("{{0}}: `cat notes/plan.md` ended with exit code 0.\nIt wrote nothing.\n{refused}")
     );
     assert_eq!(
         p.note(&ran),
