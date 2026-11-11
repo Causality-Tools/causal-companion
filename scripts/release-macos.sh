@@ -18,6 +18,10 @@
 #   scripts/release-macos.sh --check    check the certificate and the credentials with Apple; build nothing
 #   scripts/release-macos.sh --verify   verify an existing build; build and send nothing
 #
+# Builds are locked (S111): the window installs from its lockfile (`npm ci`, through `npm run setup`), cargo builds
+# with --locked on the toolchain rust-toolchain.toml pins, and `cargo xtask sbom` writes the release's CycloneDX
+# bill of materials beside the DMG, as <dmg name>.cdx.json.
+#
 # A build takes minutes; notarization waits on Apple, usually a few minutes more. Builds for this Mac's architecture.
 set -euo pipefail
 
@@ -82,6 +86,8 @@ verify() {
   spctl -a -vv -t open --context context:primary-signature "$dmg" 2>&1 | grep -q "Notarized Developer ID" \
     || fail "Gatekeeper does not accept the DMG as a notarized Developer ID image."
 
+  [[ -f "${dmg%.dmg}.cdx.json" ]] || fail "no bill of materials beside $dmg: run cargo xtask sbom --out \"${dmg%.dmg}.cdx.json\"."
+
   echo "Signed, notarized and stapled: $dmg"
 }
 
@@ -95,9 +101,13 @@ case "$MODE" in
     ;;
   build)
     check_credentials
-    echo "==> Building the window and the app (Tauri signs, notarizes and staples the .app)..."
-    (cd "$REPO_ROOT/apps/desktop" && cargo tauri build --bundles app,dmg)
+    echo "==> Installing the window's packages from its lockfile, with the Word editor built from our fork..."
+    (cd "$REPO_ROOT" && npm run setup)
+    echo "==> Building the window and the app, locked (Tauri signs, notarizes and staples the .app)..."
+    (cd "$REPO_ROOT/apps/desktop" && cargo tauri build --bundles app,dmg -- --locked)
     dmg="$(ls -t "$BUNDLE"/dmg/*.dmg | head -1)"
+    echo "==> Writing the bill of materials beside the DMG..."
+    (cd "$REPO_ROOT" && cargo xtask sbom --out "${dmg%.dmg}.cdx.json")
     echo "==> Signing, notarizing and stapling the DMG..."
     codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$dmg"
     xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" \

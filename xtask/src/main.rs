@@ -6,6 +6,8 @@
 //! - `cargo xtask scan`   domain-blindness, the source rules, and the core's no-I/O rule
 //! - `cargo xtask supply` RustSec advisories and crate sources (`cargo deny check advisories
 //!   sources`, configured in `deny.toml`), then `cargo vet` (the store in `supply-chain/`)
+//! - `cargo xtask sbom`   the release's bill of materials, from the locked crates and the window's
+//!   lockfiles (`sbom.rs`); not a gate step: a release writes it beside its package
 //!
 //! Specified on the wiki: Product/Code-Layout.md (The gate, Dependency direction),
 //! Product/Security/Supply-Chain.md, ADR 0060. `deps` checks owners and licences itself.
@@ -23,6 +25,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Instant;
 
+mod sbom;
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let root = workspace_root();
@@ -31,8 +35,9 @@ fn main() -> ExitCode {
         Some("deps") => deps(&root),
         Some("scan") => scan(&root),
         Some("supply") => supply(&root),
+        Some("sbom") => sbom::sbom(&root, &args[1..]),
         _ => {
-            eprintln!("usage: cargo xtask <gate|deps|scan|supply>");
+            eprintln!("usage: cargo xtask <gate|deps|scan|supply|sbom>");
             return ExitCode::from(2);
         }
     };

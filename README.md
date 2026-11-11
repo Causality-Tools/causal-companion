@@ -303,6 +303,11 @@ The source rules are on the wiki's Code layout page:
 **Adding a crate:** the gate fails until `cargo vet` covers the new crate, and its message gives the exact
 commands to run.
 
+**A release's bill of materials:** `cargo xtask sbom` writes a CycloneDX bill of every crate the app and
+`harness` ship, from `cargo metadata --locked`, and every npm package the window ships, from its lockfiles, each
+with its version, licence, source and hash; a package with no licence or hash stops it, naming the package.
+`npm run release:mac` builds locked and writes the bill beside the DMG.
+
 ## Layout
 
 ```text
