@@ -784,6 +784,18 @@ impl App {
         .await
     }
 
+    /// Whether a map of the project would read no document: every part of every document in its
+    /// folders is extracted already. A map the app starts on its own then does nothing more (S047):
+    /// what an earlier map left unwritten, a summary, a digest or an overview, waits with the pairs of
+    /// events for a map the person starts.
+    pub fn nothing_to_read(&self, project: &ProjectEntry) -> Result<bool> {
+        let store = self.open_project(&project.id)?;
+        let ontology = self.modules().ontology_of(&store)?;
+        let passes = cc_extract::passes(&store).map_err(extract_error)?;
+        let estimate = cc_extract::estimate_as(&store, &ontology, passes).map_err(extract_error)?;
+        Ok(estimate.documents == 0)
+    }
+
     /// [`App::extract_until`] for a map the app starts on its own (S047), held to the project's budget
     /// in tokens a month: once what such maps spent this month reaches it, the chat model is asked
     /// nothing more (the System One gate on new chunks is no part of the budget).

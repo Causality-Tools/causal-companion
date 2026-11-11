@@ -4041,13 +4041,21 @@ async fn an_opened_project_with_nothing_new_asks_no_model_and_shows_nothing() {
     for _ in 0..13 {
         stub.script_chat(ChatScript::answer(SUMMARY));
     }
-    stub.script_chat(ChatScript::answer(WHOLE));
+    // The folder's summary fails, so the person's map leaves it unwritten, to be tried again.
+    stub.script_chat(ChatScript::error(500, "busy"));
     let first = map_project(&core, 1, p.id.clone(), flag(), |_| true)
         .await
         .expect("mapped");
-    assert!(matches!(first, JobFrame::Finished { .. }), "{first:?}");
+    let JobFrame::Finished { notes, .. } = &first else {
+        panic!("expected Finished, got {first:?}");
+    };
+    assert!(
+        notes.iter().any(|n| n.contains("was not written")),
+        "the folder's summary waits: {notes:?}"
+    );
 
-    // Opened again with nothing changed: no frame reaches the window and no model is asked anything.
+    // Opened again with nothing changed: no frame reaches the window and no model is asked anything,
+    // not even for the summary the earlier map left unwritten, which waits for a map the person starts.
     let asked = stub.requests().len();
     let quiet = frames_of(|send| async {
         let last = map_new_files(&core, 2, p.id.clone(), flag(), send)
@@ -4058,7 +4066,7 @@ async fn an_opened_project_with_nothing_new_asks_no_model_and_shows_nothing() {
         };
         assert!(
             words.contains("13 files seen, 0 read, 13 unchanged")
-                && words.contains("Same events not joined: they wait for a map you start."),
+                && words.ends_with(" Nothing new to read."),
             "{words}"
         );
     })

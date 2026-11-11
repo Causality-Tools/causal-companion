@@ -1436,6 +1436,15 @@ async fn map_as(
                 fail(e).message
             )),
         }
+        // A map started on its own with no document to read ends here: no model is asked anything
+        // and nothing is shown. What an earlier map left unwritten waits for a map the person starts.
+        if own && app.nothing_to_read(&entry).map_err(fail)? {
+            summary.push_str(" Nothing new to read.");
+            return Ok(JobFrame::Finished {
+                words: summary,
+                notes,
+            });
+        }
         let (documents, paths) = {
             let store = app.open_project(&entry.id).map_err(fail)?;
             let docs = cc_ingest::documents(&store).map_err(fail)?;
