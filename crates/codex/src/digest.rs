@@ -218,6 +218,7 @@ impl Codex<'_> {
                 basis: Basis::Chapter(c.n),
                 written_at: String::new(),
                 stale: None,
+                annotations: Vec::new(),
             },
         )?;
         Ok(DigestWritten {

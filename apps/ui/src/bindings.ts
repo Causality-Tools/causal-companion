@@ -318,6 +318,11 @@ export const commands = {
 	codexTree: (project: string) => typedError<CodexTree_Serialize, Failure>(__TAURI_INVOKE("codex_tree", { project })),
 	/**  One Codex page with its body as blocks, and why it is out of date when it is. */
 	codexPage: (project: string, path: string) => typedError<CodexPageView_Serialize, Failure>(__TAURI_INVOKE("codex_page", { project, path })),
+	/**
+	 *  Keeps the person's typed act (confirm, dispute, explain, exclude or note) beside a Codex page, and
+	 *  returns the page as it now reads (S057).
+	 */
+	annotateCodexPage: (project: string, path: string, act: CodexAct, text: string) => typedError<CodexPageView_Serialize, Failure>(__TAURI_INVOKE("annotate_codex_page", { project, path, act, text })),
 	/**  A document's parsed text, for the document view. */
 	documentText: (project: string, doc: string) => typedError<DocumentText, Failure>(__TAURI_INVOKE("document_text", { project, doc })),
 	/**  A project's Word document for the editor, with the claims the app anchored in it (S090). */
@@ -805,6 +810,38 @@ export type ClaimView_Serialize = {
 	unverifiedReferences?: string[],
 };
 
+/**  What an annotation does to the page or finding it sits beside (S057). */
+export type CodexAct = "confirm" | "dispute" | "explain" | "exclude" | "note";
+
+/**  One annotation beside a Codex page (S057). */
+export type CodexAnnotationView = CodexAnnotationView_Serialize | CodexAnnotationView_Deserialize;
+
+/**  One annotation beside a Codex page (S057). */
+export type CodexAnnotationView_Deserialize = {
+	act: CodexAct,
+	/**  Who made it. */
+	author: string,
+	/**  What it says: for a dispute, its stated reason. */
+	text: string,
+	/**  When it was made, as an ISO 8601 date and time. */
+	at: string,
+	/**  The finding on the page it is about, when it is about one rather than the whole page. */
+	target?: string | null,
+};
+
+/**  One annotation beside a Codex page (S057). */
+export type CodexAnnotationView_Serialize = {
+	act: CodexAct,
+	/**  Who made it. */
+	author: string,
+	/**  What it says: for a dispute, its stated reason. */
+	text: string,
+	/**  When it was made, as an ISO 8601 date and time. */
+	at: string,
+	/**  The finding on the page it is about, when it is about one rather than the whole page. */
+	target?: string,
+};
+
 /**  One block of a Codex page's body. */
 export type CodexBlock = { kind: "heading"; level: number; text: string } | { kind: "paragraph"; text: string } | { kind: "listItem"; text: string } | { kind: "quote"; text: string } | { kind: "code"; text: string } | 
 /**  A diagram the window cannot draw: its language and source, shown as they are (S062). */
@@ -872,6 +909,8 @@ export type CodexPageView_Deserialize = {
 	blocks?: CodexBlock[],
 	/**  Plain words saying the page is out of date and why, when it is. */
 	stale?: string | null,
+	/**  The person's annotations beside the page, oldest first (S057): typed acts, never edits to it. */
+	annotations?: CodexAnnotationView_Deserialize[],
 };
 
 /**  One Codex page to read. */
@@ -892,6 +931,8 @@ export type CodexPageView_Serialize = {
 	blocks?: CodexBlock[],
 	/**  Plain words saying the page is out of date and why, when it is. */
 	stale?: string,
+	/**  The person's annotations beside the page, oldest first (S057): typed acts, never edits to it. */
+	annotations?: CodexAnnotationView_Serialize[],
 };
 
 /**  The Codex as its side panel lists it. */

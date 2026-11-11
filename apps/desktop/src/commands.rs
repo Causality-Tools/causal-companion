@@ -5,12 +5,13 @@ use crate::core::{Core, Reader};
 use crate::jobs;
 use cc_app::{App, AppError, ExtractStep, Extraction, HostReport, ModelKind};
 use cc_catalogue::{Catalogued, Entry};
-use cc_codex::{Block, Codex};
+use cc_codex::{Act, Block, Codex};
 use cc_graph::{EvidenceOf, Graph, NodeId};
 use cc_ipc::{
-    AddOnModuleView, CitationView, CodexBlock, CodexEntryView, CodexFolderView, CodexPageView,
-    CodexTree, DocumentText, EffortChoice, Failure, GraphEdgeView, GraphNodeView, GraphSlice,
-    HostView, JobFrame, ModelView, ModuleView, PinChoice, ProjectSummary,
+    AddOnModuleView, CitationView, CodexAct, CodexAnnotationView, CodexBlock, CodexEntryView,
+    CodexFolderView, CodexPageView, CodexTree, DocumentText, EffortChoice, Failure, GraphEdgeView,
+    GraphNodeView, GraphSlice, HostView, JobFrame, ModelView, ModuleView, PinChoice,
+    ProjectSummary,
 };
 use cc_models::{Effort, Role};
 use cc_store::{PersonStore, ProjectEntry, ProjectStore, StoreError};
@@ -2147,37 +2148,97 @@ pub async fn codex_search(
     .await
 }
 
-/// One Codex page, its body as typed blocks, and why it is out of date when it is.
+/// One Codex page, its body as typed blocks, why it is out of date when it is, and the person's
+/// annotations beside it.
 pub async fn codex_page(
     core: &Core,
     project: String,
     path: String,
 ) -> Result<CodexPageView, Failure> {
+    core.read(move |reader| page_view(reader, &project, &path))
+        .await
+}
+
+/// Who an annotation made in the window is by: the person, on their own desktop (ADR 0078).
+const ANNOTATION_AUTHOR: &str = "You";
+
+/// Keeps the person's typed act beside a Codex page, without editing the page, and returns the page
+/// as it now reads (S057).
+pub async fn annotate_codex_page(
+    core: &Core,
+    project: String,
+    path: String,
+    act: CodexAct,
+    text: String,
+) -> Result<CodexPageView, Failure> {
     core.read(move |reader| {
         let store = open(reader, &project)?;
-        // A Reference path reads the person's file (S055).
-        let page = Codex::new(&store)
+        Codex::new(&store)
             .and_then(|c| c.up_to(reader.person()))
             .map_err(fail)?
-            .page(&path)
-            .map_err(fail)?
-            .ok_or_else(|| fail(CommandError::NoSuchPage(path.clone())))?;
-        let some = |s: String| if s.trim().is_empty() { None } else { Some(s) };
-        Ok(CodexPageView {
-            blocks: cc_codex::blocks(&page.body_md)
-                .into_iter()
-                .map(block)
-                .collect(),
-            path: page.path,
-            title: page.title,
-            body_md: page.body_md,
-            written_by_run: some(page.written_by_run),
-            as_of: page.written_at,
-            description: some(page.description),
-            stale: page.stale,
-        })
+            .at(cc_app::utc_now_iso())
+            .annotate(&path, None, codex_act(act), ANNOTATION_AUTHOR, &text)
+            .map_err(fail)?;
+        page_view(reader, &project, &path)
     })
     .await
+}
+
+fn codex_act(act: CodexAct) -> Act {
+    match act {
+        CodexAct::Confirm => Act::Confirm,
+        CodexAct::Dispute => Act::Dispute,
+        CodexAct::Explain => Act::Explain,
+        CodexAct::Exclude => Act::Exclude,
+        CodexAct::Note => Act::Note,
+    }
+}
+
+fn act_view(act: Act) -> CodexAct {
+    match act {
+        Act::Confirm => CodexAct::Confirm,
+        Act::Dispute => CodexAct::Dispute,
+        Act::Explain => CodexAct::Explain,
+        Act::Exclude => CodexAct::Exclude,
+        Act::Note => CodexAct::Note,
+    }
+}
+
+/// One Codex page as the window reads it.
+fn page_view(reader: &Reader, project: &str, path: &str) -> Result<CodexPageView, Failure> {
+    let store = open(reader, project)?;
+    // A Reference path reads the person's file (S055).
+    let page = Codex::new(&store)
+        .and_then(|c| c.up_to(reader.person()))
+        .map_err(fail)?
+        .page(path)
+        .map_err(fail)?
+        .ok_or_else(|| fail(CommandError::NoSuchPage(path.to_string())))?;
+    let some = |s: String| if s.trim().is_empty() { None } else { Some(s) };
+    Ok(CodexPageView {
+        blocks: cc_codex::blocks(&page.body_md)
+            .into_iter()
+            .map(block)
+            .collect(),
+        path: page.path,
+        title: page.title,
+        body_md: page.body_md,
+        written_by_run: some(page.written_by_run),
+        as_of: page.written_at,
+        description: some(page.description),
+        stale: page.stale,
+        annotations: page
+            .annotations
+            .into_iter()
+            .map(|a| CodexAnnotationView {
+                act: act_view(a.act),
+                author: a.author,
+                text: a.text,
+                at: a.at,
+                target: a.target,
+            })
+            .collect(),
+    })
 }
 
 /// The modules that can run here, each saying whether the project has it on (S139).

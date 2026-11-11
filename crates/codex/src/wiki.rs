@@ -1637,6 +1637,7 @@ impl Codex<'_> {
                     basis: Basis::Graph,
                     written_at: String::new(),
                     stale: None,
+                    annotations: Vec::new(),
                 },
             )?;
             keep.push(page.path.clone());

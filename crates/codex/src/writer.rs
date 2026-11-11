@@ -354,6 +354,7 @@ impl Codex<'_> {
                 basis: Basis::Document(d.id.clone()),
                 written_at: String::new(),
                 stale: None,
+                annotations: Vec::new(),
             },
         )?;
         Ok(path)
@@ -394,6 +395,7 @@ impl Codex<'_> {
                     basis: Basis::Document(row.doc_id.clone()),
                     written_at: String::new(),
                     stale: None,
+                    annotations: Vec::new(),
                 },
             )?;
         }

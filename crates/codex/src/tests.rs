@@ -1634,3 +1634,178 @@ fn reference_pages_stay_in_their_module_and_out_of_a_project() {
         .expect("rows");
     assert_eq!(rows[0].int(0).expect("count"), 0);
 }
+
+/// S057: a person's typed acts beside a page.
+mod annotations {
+    use super::*;
+
+    #[test]
+    fn each_act_is_kept_with_its_author_time_and_text_and_shown_when_the_page_is_read() {
+        let (_t, store) = temp_project("codex").expect("project");
+        let codex = Codex::new(&store).expect("codex").at(WHEN);
+        let ada = page(
+            "entities/ada-byron.md",
+            "Ada Byron",
+            "Ada delayed the launch.",
+        );
+        codex.write(Writer::Wiki, &ada).expect("write");
+        for (act, text) in [
+            (Act::Confirm, "Matches the minutes."),
+            (
+                Act::Dispute,
+                "The launch moved for the budget, not for Ada.",
+            ),
+            (Act::Explain, "She was away that month."),
+            (Act::Exclude, "Leave the draft memo out."),
+            (Act::Note, "Ask the board."),
+        ] {
+            codex
+                .annotate(&ada.path, None, act, "You", text)
+                .expect("kept");
+        }
+        codex
+            .annotate(
+                &ada.path,
+                Some("finding-1"),
+                Act::Dispute,
+                "You",
+                "Wrong date.",
+            )
+            .expect("kept on a finding");
+
+        let read = codex.page(&ada.path).expect("read").expect("page");
+        let acts: Vec<(&str, &str)> = read
+            .annotations
+            .iter()
+            .map(|a| (a.act.word(), a.text.as_str()))
+            .collect();
+        assert_eq!(
+            acts,
+            [
+                ("confirm", "Matches the minutes."),
+                ("dispute", "The launch moved for the budget, not for Ada."),
+                ("explain", "She was away that month."),
+                ("exclude", "Leave the draft memo out."),
+                ("note", "Ask the board."),
+                ("dispute", "Wrong date."),
+            ]
+        );
+        assert!(
+            read.annotations
+                .iter()
+                .all(|a| a.author == "You" && a.at == WHEN)
+        );
+        assert_eq!(read.annotations[0].target, None);
+        assert_eq!(read.annotations[5].target.as_deref(), Some("finding-1"));
+        assert_eq!(read.body_md, ada.body_md, "the page itself is not edited");
+        assert!(codex.search("budget", 10).expect("search").is_empty());
+        assert_eq!(
+            codex.annotations(&ada.path).expect("listed"),
+            read.annotations
+        );
+        assert!(
+            codex
+                .annotations("entities/other.md")
+                .expect("none")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn rewriting_or_clearing_and_rewriting_a_page_keeps_every_annotation() {
+        let (_t, store) = temp_project("codex").expect("project");
+        let codex = Codex::new(&store).expect("codex").at(WHEN);
+        let ada = page(
+            "entities/ada-byron.md",
+            "Ada Byron",
+            "Ada delayed the launch.",
+        );
+        codex.write(Writer::Wiki, &ada).expect("write");
+        codex
+            .annotate(&ada.path, None, Act::Dispute, "You", "It was the budget.")
+            .expect("kept");
+        let kept = codex.annotations(&ada.path).expect("listed");
+
+        let mut again = page("entities/ada-byron.md", "Ada Byron", "Ada signed the memo.");
+        again.written_by_run = "run_2".into();
+        codex.write(Writer::Wiki, &again).expect("rewrite");
+        let read = codex.page(&ada.path).expect("read").expect("page");
+        assert_eq!(read.body_md, "Ada signed the memo.");
+        assert_eq!(read.annotations, kept, "a rewrite keeps them");
+
+        assert_eq!(codex.clear(Writer::Wiki, &[]).expect("clear"), 1);
+        assert_eq!(codex.page(&ada.path).expect("read"), None);
+        codex.write(Writer::Wiki, &again).expect("written again");
+        assert_eq!(
+            codex
+                .page(&ada.path)
+                .expect("read")
+                .expect("page")
+                .annotations,
+            kept,
+            "clearing and rewriting keeps them"
+        );
+    }
+
+    #[test]
+    fn an_empty_text_an_unknown_act_or_a_missing_page_is_refused() {
+        let (_t, store) = temp_project("codex").expect("project");
+        let codex = Codex::new(&store).expect("codex").at(WHEN);
+        let ada = page(
+            "entities/ada-byron.md",
+            "Ada Byron",
+            "Ada delayed the launch.",
+        );
+        codex.write(Writer::Wiki, &ada).expect("write");
+
+        let e = codex
+            .annotate(&ada.path, None, Act::Dispute, "You", "  ")
+            .unwrap_err();
+        assert!(matches!(e, CodexError::EmptyAnnotation("text")), "{e}");
+        assert_eq!(e.entry().problem, "codex/empty-annotation");
+        let e = codex
+            .annotate(&ada.path, None, Act::Note, "", "A note.")
+            .unwrap_err();
+        assert!(matches!(e, CodexError::EmptyAnnotation("author")), "{e}");
+        let e = codex
+            .annotate("entities/nobody.md", None, Act::Note, "You", "A note.")
+            .unwrap_err();
+        assert_eq!(e.entry().problem, "codex/no-page");
+        let e = codex
+            .annotate("../x.md", None, Act::Note, "You", "A note.")
+            .unwrap_err();
+        assert!(matches!(e, CodexError::BadPath(_)), "{e}");
+        let untimed = Codex::new(&store).expect("codex");
+        let e = untimed
+            .annotate(&ada.path, None, Act::Note, "You", "A note.")
+            .unwrap_err();
+        assert!(matches!(e, CodexError::EmptyAnnotation("time")), "{e}");
+
+        let e = Act::parse("approve").unwrap_err();
+        assert_eq!(e.entry().problem, "codex/unknown-act");
+        assert_eq!(
+            Act::ALL.map(|a| Act::parse(a.word()).expect("each word reads back")),
+            Act::ALL
+        );
+        // The table holds only the five acts and a text that says something, whoever writes to it.
+        for (act, text) in [("approve", "A note."), ("note", " ")] {
+            assert!(
+                store
+                    .db()
+                    .exec(
+                        "INSERT INTO codex_annotation (path, act, author, text, at)
+                         VALUES (?, ?, 'You', ?, ?)",
+                        &[
+                            ada.path.as_str().into(),
+                            act.into(),
+                            text.into(),
+                            WHEN.into()
+                        ],
+                    )
+                    .is_err(),
+                "{act} {text:?}"
+            );
+        }
+        assert!(codex.annotations(&ada.path).expect("listed").is_empty());
+    }
+}

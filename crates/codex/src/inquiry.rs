@@ -258,6 +258,7 @@ impl Codex<'_> {
                 basis: Basis::None,
                 written_at: String::new(),
                 stale: None,
+                annotations: Vec::new(),
             },
         )?;
         Ok(path)

@@ -1,4 +1,5 @@
-import type { CodexBlock, CodexPageView, CodexTree } from "../bindings";
+import { useState } from "react";
+import type { CodexAct, CodexAnnotationView, CodexBlock, CodexPageView, CodexTree } from "../bindings";
 
 export type CodexViewProps = {
   tree: CodexTree;
@@ -6,11 +7,14 @@ export type CodexViewProps = {
   page: CodexPageView | null;
   onOpenPage: (path: string) => void;
   onBack: () => void;
+  /** Keeps the person's typed act beside the open page (S057); without it the page shows its notes only. */
+  onAnnotate?: (act: CodexAct, text: string) => void;
 };
 
-/** The Codex as a wiki: its folders and pages, or one page to read. Pages are written by runs, never here. */
-export function CodexView({ tree, page, onOpenPage, onBack }: CodexViewProps) {
-  if (page) return <CodexPage page={page} onBack={onBack} />;
+/** The Codex as a wiki: its folders and pages, or one page to read. Pages are written by runs, never here:
+ * the person adds typed notes beside a page instead. */
+export function CodexView({ tree, page, onOpenPage, onBack, onAnnotate }: CodexViewProps) {
+  if (page) return <CodexPage page={page} onBack={onBack} onAnnotate={onAnnotate} />;
   const folders = tree.folders.filter((f) => f.pages.length > 0);
   if (folders.length === 0) return <p className="empty side-empty">No Codex pages yet</p>;
   return (
@@ -83,7 +87,67 @@ function Block({ block }: { block: CodexBlock }) {
   }
 }
 
-function CodexPage({ page, onBack }: { page: CodexPageView; onBack: () => void }) {
+/** The five typed acts, in the order they are offered, each with its button's words. */
+const ACTS: { act: CodexAct; words: string; shown: string }[] = [
+  { act: "confirm", words: "Confirm", shown: "Confirmed" },
+  { act: "dispute", words: "Dispute", shown: "Disputed" },
+  { act: "explain", words: "Explain", shown: "Explained" },
+  { act: "exclude", words: "Exclude", shown: "Excluded" },
+  { act: "note", words: "Note", shown: "Note" },
+];
+
+/** The person's notes beside a page: each typed act with who made it and when, and the acts as buttons. */
+function Notes({ notes, onAnnotate }: { notes: CodexAnnotationView[]; onAnnotate?: (act: CodexAct, text: string) => void }) {
+  const [draft, setDraft] = useState("");
+  return (
+    <section className="codex-notes" aria-label="Notes">
+      <h3>Notes</h3>
+      {notes.length === 0 ? (
+        <p className="muted">No notes yet.</p>
+      ) : (
+        <ul aria-label="Notes on this page">
+          {notes.map((n, i) => (
+            <li key={i} className={`codex-note codex-note-${n.act}`}>
+              <span className="tag">{ACTS.find((a) => a.act === n.act)?.shown ?? n.act}</span> {n.text}
+              <span className="codex-meta">
+                {" "}
+                · {n.author}, {when(n.at)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {onAnnotate ? (
+        <div className="codex-annotate">
+          <textarea
+            aria-label="Your note"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="Say why: a dispute keeps its reason"
+            rows={2}
+          />
+          <div className="codex-acts" role="group" aria-label="Keep the note as">
+            {ACTS.map((a) => (
+              <button
+                key={a.act}
+                type="button"
+                disabled={draft.trim() === ""}
+                onClick={() => {
+                  onAnnotate(a.act, draft);
+                  setDraft("");
+                }}
+              >
+                {a.words}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function CodexPage({ page, onBack, onAnnotate }: { page: CodexPageView; onBack: () => void; onAnnotate?: (act: CodexAct, text: string) => void }) {
   const blocks = page.blocks ?? [];
   return (
     <article className="codex-page" aria-label={`Codex page: ${page.title}`}>
@@ -113,6 +177,7 @@ function CodexPage({ page, onBack }: { page: CodexPageView; onBack: () => void }
           )}
         </div>
       )}
+      <Notes key={page.path} notes={page.annotations ?? []} onAnnotate={onAnnotate} />
     </article>
   );
 }

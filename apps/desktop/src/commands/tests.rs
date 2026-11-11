@@ -680,6 +680,89 @@ async fn the_codex_lists_pages_in_folders_and_draws_a_page_as_blocks() {
     }));
 }
 
+/// S057: the person's typed act is kept beside a page, by them and when, without editing it, and a
+/// rewrite of the page keeps it; a note that says nothing is refused, saying why.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typed_act_is_kept_beside_a_codex_page_and_a_rewrite_keeps_it() {
+    let (_t, core) = core("cmd-annotate");
+    let p = new_project(&core, "Demo".into(), demo_folder())
+        .await
+        .expect("made");
+    let write = |body: &'static str| {
+        let id = p.id.clone();
+        core.call(move |app, _| {
+            let store = app.open_project(&id).map_err(fail)?;
+            let page = Page {
+                path: "entities/the-delay.md".into(),
+                title: "The delay".into(),
+                description: "What slipped, and why.".into(),
+                body_md: body.into(),
+                written_by_run: "run-1".into(),
+                as_of: "run-1".into(),
+                ..Page::default()
+            };
+            Codex::new(&store)
+                .map_err(fail)?
+                .at("2026-11-05T01:02:03Z")
+                .write(Writer::Wiki, &page)
+                .map_err(fail)
+        })
+    };
+    write("The work slipped.").await.expect("written");
+    let path = "entities/the-delay.md".to_string();
+
+    let read = annotate_codex_page(
+        &core,
+        p.id.clone(),
+        path.clone(),
+        CodexAct::Dispute,
+        "It slipped for the budget.".into(),
+    )
+    .await
+    .expect("kept");
+    assert_eq!(read.body_md, "The work slipped.", "the page is not edited");
+    assert_eq!(read.annotations.len(), 1);
+    let note = &read.annotations[0];
+    assert_eq!(note.act, CodexAct::Dispute);
+    assert_eq!(note.author, "You");
+    assert_eq!(note.text, "It slipped for the budget.");
+    assert!(
+        note.at.ends_with('Z') && note.at.contains('T'),
+        "{}",
+        note.at
+    );
+
+    write("The work slipped by a month.")
+        .await
+        .expect("rewritten");
+    let page = codex_page(&core, p.id.clone(), path.clone())
+        .await
+        .expect("page");
+    assert_eq!(page.body_md, "The work slipped by a month.");
+    assert_eq!(page.annotations, read.annotations, "a rewrite keeps it");
+
+    let refused = annotate_codex_page(
+        &core,
+        p.id.clone(),
+        path.clone(),
+        CodexAct::Note,
+        " ".into(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.problem, "codex/empty-annotation");
+    let gone = annotate_codex_page(
+        &core,
+        p.id.clone(),
+        "entities/nobody.md".into(),
+        CodexAct::Confirm,
+        "Yes.".into(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(gone.problem, "codex/no-page");
+}
+
 /// S055: a module the project switched on lists its Reference first, front page first, from the person's
 /// file; a Reference page opens as blocks like any page.
 #[tokio::test(flavor = "multi_thread")]

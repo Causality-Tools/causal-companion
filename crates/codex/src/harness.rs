@@ -277,6 +277,7 @@ impl Codex<'_> {
             basis: Basis::None,
             written_at: self.written_at.clone().unwrap_or_default(),
             stale: None,
+            annotations: Vec::new(),
         };
         self.write(Writer::Harness, &page)?;
         Ok(page)

@@ -8,6 +8,7 @@
 //!
 //! Specified on the Causal Companion wiki: Product/Knowledge/Codex.md.
 
+mod annotation;
 mod blocks;
 mod digest;
 mod gather;
@@ -17,6 +18,7 @@ mod reference;
 mod wiki;
 mod writer;
 
+pub use annotation::{Act, Annotation};
 pub use blocks::{Block, blocks};
 pub use digest::{DIGEST_MIN_CHARS, DigestWritten, digest_path, digest_says_enough};
 pub use gather::{gather_case_facts, gather_source, gather_sources};
@@ -63,6 +65,18 @@ pub const MIGRATIONS: Migrations = (
             words TEXT NOT NULL CHECK (length(trim(words)) > 0),
             model TEXT NOT NULL
         );",
+        // A person's typed acts beside a page or a finding on it (S057): never an edit to the page, and
+        // kept apart from it, so writing or clearing pages never touches one.
+        "CREATE TABLE codex_annotation (
+            id INTEGER PRIMARY KEY,
+            path TEXT NOT NULL CHECK (length(path) > 0),
+            target TEXT,
+            act TEXT NOT NULL CHECK (act IN ('confirm', 'dispute', 'explain', 'exclude', 'note')),
+            author TEXT NOT NULL CHECK (length(trim(author)) > 0),
+            text TEXT NOT NULL CHECK (length(trim(text)) > 0),
+            at TEXT NOT NULL CHECK (length(trim(at)) > 0)
+        );
+        CREATE INDEX codex_annotation_path ON codex_annotation (path, id);",
     ],
 );
 
@@ -80,6 +94,12 @@ pub enum CodexError {
     EmptyField(&'static str),
     #[error("the {writer} may not write {path}")]
     NotYours { writer: &'static str, path: String },
+    #[error("an annotation had no {0}")]
+    EmptyAnnotation(&'static str),
+    #[error("{0} is not an act an annotation can take")]
+    UnknownAct(String),
+    #[error("there is no page at {0}")]
+    NoPage(String),
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
@@ -109,6 +129,23 @@ impl Catalogued for CodexError {
                     "A page could not be saved at {path}: the {writer} writes only its own pages."
                 ),
                 "The page was not saved. Report it with the run that wrote it.",
+            ),
+            CodexError::EmptyAnnotation(f) => Entry::new(
+                "codex/empty-annotation",
+                format!("The note could not be kept because it had no {f}."),
+                "Say what the note is, a dispute's reason among it, and keep it again.",
+            ),
+            CodexError::UnknownAct(a) => Entry::new(
+                "codex/unknown-act",
+                format!(
+                    "The note could not be kept: {a} is not confirm, dispute, explain, exclude or note."
+                ),
+                "Choose one of the five, and keep it again.",
+            ),
+            CodexError::NoPage(p) => Entry::new(
+                "codex/no-page",
+                format!("The note could not be kept: the Codex has no page {p}."),
+                "Open the page again from the Codex, and keep the note there.",
             ),
             CodexError::Store(e) => e.entry(),
             CodexError::Graph(e) => e.entry(),
@@ -181,6 +218,9 @@ pub struct Page {
     /// Read back only: plain words saying the page is out of date and why, when its rows have changed.
     /// Ignored when writing.
     pub stale: Option<String>,
+    /// Read back only: the person's annotations beside the page, oldest first (S057). Kept apart from
+    /// the page, so a write neither sets nor loses one. Ignored when writing.
+    pub annotations: Vec<Annotation>,
 }
 
 /// A page as a list shows it.
@@ -341,8 +381,18 @@ impl<'s> Codex<'s> {
         })
     }
 
-    /// One page, or `None` when there is none at that path, marked stale when its rows have changed.
+    /// One page, or `None` when there is none at that path, marked stale when its rows have changed,
+    /// with the person's annotations beside it appended ([`Codex::annotations`]).
     pub fn page(&self, path: &str) -> Result<Option<Page>> {
+        let Some(mut page) = self.page_alone(path)? else {
+            return Ok(None);
+        };
+        page.annotations = self.annotations(path)?;
+        Ok(Some(page))
+    }
+
+    /// One page as written, without its annotations.
+    fn page_alone(&self, path: &str) -> Result<Option<Page>> {
         if Writer::Reference.owns(path) {
             return match &self.reference {
                 Some(r) => r.page(path),
@@ -370,6 +420,7 @@ impl<'s> Codex<'s> {
             basis,
             written_at: iso_8601(r.text(7)?),
             stale,
+            annotations: Vec::new(),
         }))
     }
 
@@ -610,6 +661,7 @@ impl<'s> Codex<'s> {
             basis: Basis::Index,
             written_at: self.written_at.clone().unwrap_or_default(),
             stale: None,
+            annotations: Vec::new(),
         };
         self.write(Writer::Index, &page)?;
         Ok(page)

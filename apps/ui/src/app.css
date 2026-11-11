@@ -193,6 +193,14 @@ button { font: inherit; color: inherit; }
 .codex-body h3, .codex-body h4, .codex-body h5 { margin: 14px 0 4px; }
 .codex-body blockquote { margin: 8px 0; padding-left: 10px; border-left: 3px solid var(--line); color: var(--muted); }
 .codex-body pre, .codex-raw { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; white-space: pre-wrap; font-size: 12px; }
+.codex-notes { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 8px; }
+.codex-notes h3 { font-size: 13px; margin: 0 0 6px; }
+.codex-notes ul { list-style: none; margin: 0 0 8px; padding: 0; }
+.codex-note { margin: 4px 0; }
+.codex-annotate textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); resize: vertical; }
+.codex-acts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.codex-acts button { background: none; border: 1px solid var(--line); border-radius: 6px; padding: 2px 10px; font-size: 12px; cursor: pointer; color: var(--text); }
+.codex-acts button:disabled { color: var(--muted); cursor: default; }
 
 /* The 2D and 3D toggle */
 .graph-panel { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }

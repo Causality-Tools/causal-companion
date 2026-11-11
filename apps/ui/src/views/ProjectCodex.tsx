@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { commands, type CodexHitView, type CodexPageView, type CodexTree, type Failure } from "../bindings";
+import { commands, type CodexAct, type CodexHitView, type CodexPageView, type CodexTree, type Failure } from "../bindings";
 import { CodexView } from "./CodexView";
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
@@ -33,6 +33,16 @@ export function ProjectCodex({ project }: { project: string }) {
       .codexPage(project, path)
       .then((r) => (r.status === "ok" ? setPage(r.data) : setFailure(r.error)))
       .catch((e: unknown) => setFailure(notAnswering("The page could not be opened", e)));
+  };
+
+  // The person's typed act is kept beside the page by the core, which hands the page back as it now reads (S057).
+  const annotate = (act: CodexAct, text: string) => {
+    if (!page) return;
+    setFailure(null);
+    commands
+      .annotateCodexPage(project, page.path, act, text)
+      .then((r) => (r.status === "ok" ? setPage(r.data) : setFailure(r.error)))
+      .catch((e: unknown) => setFailure(notAnswering("The note could not be kept", e)));
   };
 
   // Search finds pages by their words (S062); an empty query shows the tree again.
@@ -72,7 +82,7 @@ export function ProjectCodex({ project }: { project: string }) {
           </ul>
         )
       ) : tree ? (
-        <CodexView tree={tree} page={page} onOpenPage={open} onBack={() => setPage(null)} />
+        <CodexView tree={tree} page={page} onOpenPage={open} onBack={() => setPage(null)} onAnnotate={annotate} />
       ) : null}
     </div>
   );

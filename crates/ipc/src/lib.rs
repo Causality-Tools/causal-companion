@@ -1562,6 +1562,38 @@ pub struct CodexPageView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub stale: Option<String>,
+    /// The person's annotations beside the page, oldest first (S057): typed acts, never edits to it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub annotations: Vec<CodexAnnotationView>,
+}
+
+/// What an annotation does to the page or finding it sits beside (S057).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum CodexAct {
+    Confirm,
+    Dispute,
+    Explain,
+    Exclude,
+    Note,
+}
+
+/// One annotation beside a Codex page (S057).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexAnnotationView {
+    pub act: CodexAct,
+    /// Who made it.
+    pub author: String,
+    /// What it says: for a dispute, its stated reason.
+    pub text: String,
+    /// When it was made, as an ISO 8601 date and time.
+    pub at: String,
+    /// The finding on the page it is about, when it is about one rather than the whole page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub target: Option<String>,
 }
 
 /// A font the Word editor ships, with its licence's name and full text, for Settings › About (S090).

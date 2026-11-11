@@ -184,6 +184,7 @@ impl<'s> Reference<'s> {
             basis: crate::Basis::None,
             written_at: iso_8601(r.text(6)?),
             stale: None,
+            annotations: Vec::new(),
         }))
     }
 

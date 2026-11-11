@@ -1510,6 +1510,20 @@ async fn codex_page(
     commands::codex_page(&core, project, path).await
 }
 
+/// Keeps the person's typed act (confirm, dispute, explain, exclude or note) beside a Codex page, and
+/// returns the page as it now reads (S057).
+#[tauri::command]
+#[specta::specta]
+async fn annotate_codex_page(
+    project: String,
+    path: String,
+    act: cc_ipc::CodexAct,
+    text: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<CodexPageView, Failure> {
+    commands::annotate_codex_page(&core, project, path, act, text).await
+}
+
 /// A document's parsed text, for the document view.
 #[tauri::command]
 #[specta::specta]
@@ -2006,6 +2020,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             graph_slice,
             codex_tree,
             codex_page,
+            annotate_codex_page,
             document_text,
             word_document,
             deck_slides,

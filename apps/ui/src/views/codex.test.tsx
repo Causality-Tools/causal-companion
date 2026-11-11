@@ -51,6 +51,37 @@ describe("the Codex view", () => {
     expect(screen.queryByText(/Out of date/)).toBeNull();
   });
 
+  it("shows the person's notes under the page, each act with who made it and when (S057)", () => {
+    const noted = {
+      ...page,
+      annotations: [
+        { act: "confirm" as const, author: "You", text: "Matches the minutes.", at: "2026-11-05T09:15:00Z" },
+        { act: "dispute" as const, author: "You", text: "It moved for the budget.", at: "2026-11-05T09:20:00Z" },
+      ],
+    };
+    render(<CodexView tree={tree} page={noted} onOpenPage={vi.fn()} onBack={vi.fn()} />);
+    const notes = within(screen.getByRole("list", { name: "Notes on this page" })).getAllByRole("listitem");
+    expect(notes.map((li) => li.textContent)).toEqual([
+      "Confirmed Matches the minutes. · You, 2026-11-05 09:15",
+      "Disputed It moved for the budget. · You, 2026-11-05 09:20",
+    ]);
+    expect(screen.queryByRole("group", { name: "Keep the note as" })).toBeNull();
+  });
+
+  it("offers the five typed acts as buttons, each keeping what the person wrote", () => {
+    const onAnnotate = vi.fn();
+    render(<CodexView tree={tree} page={page} onOpenPage={vi.fn()} onBack={vi.fn()} onAnnotate={onAnnotate} />);
+    expect(screen.getByText("No notes yet.")).toBeTruthy();
+    const acts = within(screen.getByRole("group", { name: "Keep the note as" })).getAllByRole("button");
+    expect(acts.map((b) => b.textContent)).toEqual(["Confirm", "Dispute", "Explain", "Exclude", "Note"]);
+    expect(acts.every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+    const box = screen.getByRole("textbox", { name: "Your note" });
+    fireEvent.change(box, { target: { value: "The date is wrong." } });
+    fireEvent.click(screen.getByRole("button", { name: "Dispute" }));
+    expect(onAnnotate).toHaveBeenCalledWith("dispute", "The date is wrong.");
+    expect((box as HTMLTextAreaElement).value).toBe("");
+  });
+
   it("goes back to the tree on the person's word", () => {
     const onBack = vi.fn();
     render(<CodexView tree={tree} page={page} onOpenPage={vi.fn()} onBack={onBack} />);
