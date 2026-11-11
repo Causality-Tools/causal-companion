@@ -27,7 +27,7 @@ use cc_core::{
     Decision, EffectId, Failure, HandleBook, HandleKind, Meter, Operation, Outcome, Shown,
     StepRecord, TaskKind,
 };
-use cc_graph::{Reason, WorkGraph, WorkId, WorkKind, WorkLink, WorkNode, WorkTarget};
+use cc_graph::{Reason, WorkEdge, WorkGraph, WorkId, WorkKind, WorkLink, WorkNode, WorkTarget};
 use cc_host::{AskRequest, Asked};
 use cc_store::ProjectStore;
 use cc_tools::{ToolCall, ToolResult};
@@ -1020,4 +1020,132 @@ fn capitalised(s: &str) -> String {
         Some(first) => first.to_uppercase().chain(c).collect(),
         None => String::new(),
     }
+}
+
+/// How many of the newest runs the work view draws over the map (S061): enough for a session's questions,
+/// few enough to read over the map's own things (`assumption`).
+pub const WORK_VIEW_RUNS: usize = 10;
+
+/// The work graph as the window's work view draws it over the map (S061): the newest runs' steps,
+/// actions, approvals, decisions and outcomes, each edge with its reason, and the things and links in
+/// the map their steps `USED`, so each can be drawn even where the map's own view leaves it out.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WorkView {
+    /// The newest runs' nodes, in the order written.
+    pub nodes: Vec<WorkNode>,
+    /// Every edge from those nodes, in the order written.
+    pub edges: Vec<WorkViewEdge>,
+    /// The things in the map a step used, and the two ends of each link one used.
+    pub things: Vec<cc_graph::Node>,
+    /// The links in the map a step used.
+    pub links: Vec<cc_graph::Edge>,
+    /// How many older runs the view leaves out.
+    pub runs_left_out: usize,
+}
+
+/// An edge of the work view, with its far end placed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkViewEdge {
+    pub edge: WorkEdge,
+    /// Where a `USED` edge lands in the map, as the map's view names it: a thing's id, or a link's key
+    /// `from|TYPE|to`. None for an edge between work nodes, for a quoted source, a page or a file, and
+    /// for something no longer in the map.
+    pub in_map: Option<String>,
+    /// Its far end in words: the thing's name, the link as "A TYPE B", or what else it points at.
+    pub far: String,
+}
+
+/// The work view of a project's own work graph (S061): the newest `runs` runs, by when each last wrote a
+/// node, read in one snapshot of the work graph; each `USED` edge into the map is looked up there and
+/// placed, and one into a thing or link since gone from the map is said to be gone, never dropped.
+pub fn work_view(store: &ProjectStore, runs: usize) -> cc_graph::Result<WorkView> {
+    let (all, edges) = WorkGraph::new(store)?.snapshot(&WorkLink::ALL)?;
+    // The newest runs first, by the newest node each wrote.
+    let mut last: BTreeMap<&str, WorkId> = BTreeMap::new();
+    for n in &all {
+        last.insert(&n.run, n.id);
+    }
+    let mut order: Vec<(&str, WorkId)> = last.into_iter().collect();
+    order.sort_by_key(|a| std::cmp::Reverse(a.1));
+    let kept: BTreeSet<&str> = order.iter().take(runs).map(|(r, _)| *r).collect();
+    let runs_left_out = order.len().saturating_sub(kept.len());
+    let nodes: Vec<WorkNode> = all
+        .iter()
+        .filter(|n| kept.contains(n.run.as_str()))
+        .cloned()
+        .collect();
+    let ids: BTreeSet<WorkId> = nodes.iter().map(|n| n.id).collect();
+    let graph = cc_graph::Graph::new(store)?;
+    let mut things: BTreeMap<String, cc_graph::Node> = BTreeMap::new();
+    let mut links: BTreeMap<String, cc_graph::Edge> = BTreeMap::new();
+    let mut thing = |id: &cc_graph::NodeId| -> cc_graph::Result<Option<String>> {
+        if let Some(n) = things.get(id.as_str()) {
+            return Ok(Some(n.name.clone()));
+        }
+        Ok(graph.node(id)?.map(|n| {
+            let name = n.name.clone();
+            things.insert(id.to_string(), n);
+            name
+        }))
+    };
+    let mut out = Vec::new();
+    for e in edges.into_iter().filter(|e| ids.contains(&e.from)) {
+        let (in_map, far) = match &e.to {
+            WorkTarget::Work(id) => (
+                None,
+                nodes
+                    .iter()
+                    .find(|n| n.id == *id)
+                    .map_or_else(|| id.to_string(), |n| n.words.clone()),
+            ),
+            WorkTarget::Node(key) => match thing(&cc_graph::NodeId::from_stored(key.clone()))? {
+                Some(name) => (Some(key.clone()), name),
+                None => (None, format!("a thing no longer in the map ({key})")),
+            },
+            WorkTarget::Edge(key) => match link_of(&graph, key)? {
+                Some(link) => {
+                    let from = thing(&link.from)?.unwrap_or_else(|| link.from.to_string());
+                    let to = thing(&link.to)?.unwrap_or_else(|| link.to.to_string());
+                    let words = format!("{from} {} {to}", link.kind);
+                    links.insert(key.clone(), link);
+                    (Some(key.clone()), words)
+                }
+                None => (None, format!("a link no longer in the map ({key})")),
+            },
+            WorkTarget::Evidence(_) => (None, "a quoted source".to_string()),
+            WorkTarget::Page(path) => (None, format!("the page {path}")),
+            WorkTarget::File(path) => (None, format!("the file {path}")),
+        };
+        out.push(WorkViewEdge {
+            edge: e,
+            in_map,
+            far,
+        });
+    }
+    Ok(WorkView {
+        nodes,
+        edges: out,
+        things: things.into_values().collect(),
+        links: links.into_values().collect(),
+        runs_left_out,
+    })
+}
+
+/// The link in the map a key `from|TYPE|to` names. A thing's name may hold `|`, so each way of reading
+/// the key is tried, the type being the part between.
+fn link_of(graph: &cc_graph::Graph<'_>, key: &str) -> cc_graph::Result<Option<cc_graph::Edge>> {
+    let bars: Vec<usize> = key.match_indices('|').map(|(i, _)| i).collect();
+    for (n, &a) in bars.iter().enumerate() {
+        for &b in &bars[n + 1..] {
+            let (from, kind, to) = (&key[..a], &key[a + 1..b], &key[b + 1..]);
+            if let Some(e) = graph.edge(
+                &cc_graph::NodeId::from_stored(from),
+                kind,
+                &cc_graph::NodeId::from_stored(to),
+            )? {
+                return Ok(Some(e));
+            }
+        }
+    }
+    Ok(None)
 }

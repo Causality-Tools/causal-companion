@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ApprovalClassView, Ending, FileChangeView, TurnFrame, UndoneView, VerificationView } from "../bindings";
 import { toolWords } from "./toolWords";
 
@@ -8,10 +8,25 @@ export type StepListProps = {
   onDeny?: (effect: number) => void;
   /** Undoes a change the agent made to a file, by its number: what the core did, in its words (S070). */
   onUndo?: (change: number) => Promise<UndoneView>;
+  /**
+   * A step opened from the graph's work view (S061), by its number in the run: the list opens there and marks it. `n`
+   * changes with each opening, so the same step opened again is brought into view again.
+   */
+  openAt?: { step: number; n: number } | null;
 };
 
 type Row =
-  | { kind: "step"; key: string; words: string; who: string; tokens: number; cached: boolean; moved?: string; noted?: string[] }
+  | {
+      kind: "step";
+      key: string;
+      step?: number;
+      words: string;
+      who: string;
+      tokens: number;
+      cached: boolean;
+      moved?: string;
+      noted?: string[];
+    }
   | { kind: "divider"; key: string; words: string }
   | { kind: "tool"; key: string; name: string; summary: string }
   | { kind: "approval"; key: string; effect: number; class: ApprovalClassView; words: string }
@@ -45,7 +60,7 @@ function rows(frames: TurnFrame[]): Row[] {
     // The step that summarised the chat's earlier turns is a divider, not a step of its own (S028).
     if (f.kind === "stepStarted" && f.divider) out.push({ kind: "divider", key, words: f.words });
     else if (f.kind === "stepStarted")
-      out.push({ kind: "step", key, words: f.words, who: who(f.role, f.model, f.host), tokens: 0, cached: false });
+      out.push({ kind: "step", key, step: f.step, words: f.words, who: who(f.role, f.model, f.host), tokens: 0, cached: false });
     else if (f.kind === "token" && last?.kind === "step") out[out.length - 1] = { ...last, tokens: last.tokens + 1 };
     else if (f.kind === "token") out.push({ kind: "step", key, words: "Writing", who: "", tokens: 1, cached: false });
     else if (f.kind === "fromCache") {
@@ -147,8 +162,14 @@ function ChangeRow({ change, onUndo }: { change: FileChangeView; onUndo?: (chang
 }
 
 /** A turn's step list, open while the turn runs and folded once it ends. */
-export function StepList({ frames, onApprove, onDeny, onUndo }: StepListProps) {
+export function StepList({ frames, onApprove, onDeny, onUndo, openAt }: StepListProps) {
   const all = rows(frames);
+  const opened = useRef<HTMLLIElement | null>(null);
+  const at = openAt ?? null;
+  const found = at !== null && all.some((r) => r.kind === "step" && r.step === at.step);
+  useEffect(() => {
+    if (at !== null) opened.current?.scrollIntoView?.({ block: "center" });
+  }, [at?.step, at?.n]);
   const outcome = all.find((r) => r.kind === "outcome");
   const steps = all.filter((r) => r.kind === "step");
   const current = steps[steps.length - 1];
@@ -158,16 +179,27 @@ export function StepList({ frames, onApprove, onDeny, onUndo }: StepListProps) {
       ? `Working: ${current.words}`
       : "Starting";
   return (
-    <details className="steps" open={!outcome}>
+    <details className="steps" open={!outcome || at !== null}>
       <summary aria-busy={!outcome}>{summary}</summary>
+      {at !== null && !found ? (
+        <p role="status" className="muted small">
+          {`Step ${at.step} is not in this list: a turn's steps are listed as it runs, and not kept once the chat is reopened.`}
+        </p>
+      ) : null}
       <ol className="step-rows">
         {all.map((r) => {
           if (r.kind === "step") {
             const running = !outcome && r === current;
             const streamed = r.tokens === 1 ? "1 token streamed" : `${r.tokens} tokens streamed`;
             const details = [r.who, r.cached ? "" : r.tokens > 0 ? streamed : ""].filter((d) => d !== "");
+            const here = at !== null && r.step === at.step;
             return (
-              <li key={r.key} className={running ? "step current" : "step"}>
+              <li
+                key={r.key}
+                ref={here ? opened : undefined}
+                aria-current={here ? "step" : undefined}
+                className={[running ? "step current" : "step", here ? "opened" : ""].filter((c) => c !== "").join(" ")}
+              >
                 <span className="step-words">{r.words}</span>
                 {r.cached ? <span className="step-cached">answered from the cache</span> : null}
                 {r.moved ? <span className="step-moved">{r.moved}</span> : null}

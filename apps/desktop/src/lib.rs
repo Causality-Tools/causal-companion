@@ -1551,6 +1551,16 @@ async fn graph_slice(
     commands::graph_slice(&core, project, around, limit).await
 }
 
+/// The work view of a project's graph (S061): the newest runs' work graph over the things it used.
+#[tauri::command]
+#[specta::specta]
+async fn work_graph(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::WorkGraphView, Failure> {
+    commands::work_graph(&core, project).await
+}
+
 /// The project's Codex as folders of pages, each marked when out of date.
 #[tauri::command]
 #[specta::specta]
@@ -2214,6 +2224,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             clear_role_pin,
             set_model_effort,
             graph_slice,
+            work_graph,
             codex_tree,
             codex_page,
             annotate_codex_page,

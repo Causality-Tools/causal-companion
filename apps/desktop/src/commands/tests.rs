@@ -516,6 +516,150 @@ async fn a_graph_slice_carries_each_edge_s_reason_and_the_spans_behind_it() {
     assert!(!missing.message.is_empty() && !missing.next_step.is_empty());
 }
 
+/// S061: the work view hands the window each step with its number in its turn's step list, each edge
+/// with its reason and where it is drawn, and the thing and link in the map a step used with the link's
+/// reason and spans, so they are drawn where the map's slice leaves them out; the work view is kept as
+/// the project's graph choice like 2D and 3D.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_work_view_carries_steps_and_what_they_used_in_the_map() {
+    let (_t, core) = core("cmd-work-graph");
+    let (p, _) = mapped(&core).await;
+    let empty = work_graph(&core, p.id.clone()).await.expect("view");
+    assert!(empty.nodes.is_empty() && empty.edges.is_empty() && empty.used.nodes.is_empty());
+
+    let id = p.id.clone();
+    let (a, link) = core
+        .call(move |app, _| {
+            let store = app.open_project(&id).map_err(fail)?;
+            let doc = cc_ingest::documents(&store).map_err(fail)?.remove(0);
+            let g = Graph::new(&store).map_err(fail)?;
+            let a = g
+                .add_node(NewNode::new("EVENT", "The delay"))
+                .map_err(fail)?;
+            let b = g
+                .add_node(NewNode::new("EVENT", "Move the launch"))
+                .map_err(fail)?;
+            let snippet: String = cc_ingest::parsed(&store, &doc.id)
+                .map_err(fail)?
+                .expect("parsed")
+                .text
+                .chars()
+                .take(12)
+                .collect();
+            g.add_edge(NewEdge {
+                from: b.clone(),
+                kind: "CAUSED".into(),
+                to: a.clone(),
+                reason: Reason::new("the launch moved, so the work slipped").map_err(fail)?,
+                deterministic: false,
+                evidence: vec![NewEvidence {
+                    doc_id: doc.id.clone(),
+                    start: 0,
+                    end: 12,
+                    snippet,
+                }],
+            })
+            .map_err(fail)?;
+            let link = format!("{b}|CAUSED|{a}");
+            let w = cc_graph::WorkGraph::new(&store).map_err(fail)?;
+            let why = Reason::new("look up the delay").map_err(fail)?;
+            let first = w
+                .add(
+                    "ask-9",
+                    cc_graph::WorkKind::Step,
+                    "Plan (step 1)",
+                    &why,
+                    &serde_json::json!({"step": 1}),
+                )
+                .map_err(fail)?;
+            let second = w
+                .add(
+                    "ask-9",
+                    cc_graph::WorkKind::Step,
+                    "Look up (step 2)",
+                    &why,
+                    &serde_json::json!({"step": 2}),
+                )
+                .map_err(fail)?;
+            w.link(
+                first,
+                cc_graph::WorkLink::LedTo,
+                &cc_graph::WorkTarget::Work(second),
+                &why,
+            )
+            .map_err(fail)?;
+            for to in [
+                cc_graph::WorkTarget::Node(a.to_string()),
+                cc_graph::WorkTarget::Edge(link.clone()),
+                cc_graph::WorkTarget::Evidence("span:doc:0:12".into()),
+            ] {
+                w.link(second, cc_graph::WorkLink::Used, &to, &why)
+                    .map_err(fail)?;
+            }
+            Ok((a.to_string(), link))
+        })
+        .await
+        .expect("rows");
+
+    let view = work_graph(&core, p.id.clone()).await.expect("view");
+    let steps: Vec<(&str, Option<u32>)> = view
+        .nodes
+        .iter()
+        .map(|n| (n.kind.as_str(), n.step))
+        .collect();
+    assert_eq!(steps, [("step", Some(1)), ("step", Some(2))]);
+    assert!(
+        view.nodes
+            .iter()
+            .all(|n| n.run == "ask-9" && n.id.starts_with('w'))
+    );
+    assert!(view.edges.iter().all(|e| e.reason == "look up the delay"));
+    let to: Vec<(&str, Option<&str>, &str)> = view
+        .edges
+        .iter()
+        .map(|e| (e.link.as_str(), e.to.as_deref(), e.far.as_str()))
+        .collect();
+    let second = view.nodes[1].id.as_str();
+    assert_eq!(
+        to,
+        [
+            ("LED_TO", Some(second), "Look up (step 2)"),
+            ("USED", Some(a.as_str()), "The delay"),
+            (
+                "USED",
+                Some(link.as_str()),
+                "Move the launch CAUSED The delay"
+            ),
+            ("USED", None, "a quoted source"),
+        ]
+    );
+    let mut used: Vec<&str> = view.used.nodes.iter().map(|n| n.label.as_str()).collect();
+    used.sort_unstable();
+    assert_eq!(used, ["Move the launch", "The delay"]);
+    assert_eq!(view.used.edges.len(), 1);
+    assert_eq!(view.used.edges[0].id, link);
+    assert_eq!(
+        view.used.edges[0].reason,
+        "the launch moved, so the work slipped"
+    );
+    assert_eq!(view.used.edges[0].evidence.len(), 1);
+    assert_eq!(view.runs_left_out, 0);
+
+    // The work view is kept as the project's graph choice, as 2D and 3D are.
+    set_graph_view(
+        &core,
+        p.id.clone(),
+        cc_ipc::GraphViewChoice {
+            mode: "work".into(),
+            layout: "time".into(),
+        },
+    )
+    .await
+    .expect("kept");
+    let kept = graph_view(&core, p.id.clone()).await.expect("read");
+    assert_eq!((kept.mode.as_str(), kept.layout.as_str()), ("work", "time"));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn with_nothing_dated_the_overview_still_shows_every_link_among_what_it_holds() {
     let (_t, core) = core("cmd-graph-overview");

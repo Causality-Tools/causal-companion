@@ -69,6 +69,8 @@ export type TurnEvents = {
   onStopImproving?: () => void;
   /** Undoes one thing the turn taught the profile, through the core; gives the failure when it could not (S104). */
   onUndoRemembered?: (id: number) => Promise<Failure | null>;
+  /** A step of this turn's run opened from the graph's work view (S061). */
+  openAt?: { step: number; n: number } | null;
 };
 
 /**
@@ -194,7 +196,13 @@ export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
           </button>
         </nav>
       ) : null}
-      <StepList frames={turn.frames} onApprove={events.onApprove} onDeny={events.onDeny} onUndo={events.undoChange} />
+      <StepList
+        frames={turn.frames}
+        onApprove={events.onApprove}
+        onDeny={events.onDeny}
+        onUndo={events.undoChange}
+        openAt={events.openAt}
+      />
       {turn.answer ? (
         <>
           <Answer
@@ -264,6 +272,8 @@ export type ThreadProps = {
   onStopImproving?: (turn: number) => void;
   /** Undoes one thing a turn taught the person's profile (S104). */
   onUndoRemembered?: (id: number) => Promise<Failure | null>;
+  /** A step opened from the graph's work view (S061): the turn whose answer is of that run opens its step list there. */
+  openStep?: { run: string; step: number; n: number } | null;
 };
 
 /** The chat thread: each turn in order, or the empty state. */
@@ -281,6 +291,7 @@ export function Thread({
   onBranch,
   onStopImproving,
   onUndoRemembered,
+  openStep,
 }: ThreadProps) {
   if (turns.length === 0) return <p className="empty thread-empty">{empty}</p>;
   return (
@@ -300,6 +311,7 @@ export function Thread({
           onBranch={onBranch ? (to) => onBranch(i, to) : undefined}
           onStopImproving={onStopImproving ? () => onStopImproving(i) : undefined}
           onUndoRemembered={onUndoRemembered}
+          openAt={openStep && t.answer?.run === openStep.run ? { step: openStep.step, n: openStep.n } : null}
         />
       ))}
     </div>

@@ -1936,6 +1936,7 @@ pub use work::{
     ExtractionRan, Gate, JoinedEvents, Joining, Routed, Routes, SYSTEM_ONE_MODEL, SummaryReport,
     answer_draft, book_of, decision_words, is_system_one, pool_role, supported_claims,
 };
+pub use work_graph::{WORK_VIEW_RUNS, WorkView, WorkViewEdge, work_view};
 
 mod embedding;
 #[cfg(any(test, feature = "test-support"))]

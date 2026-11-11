@@ -341,6 +341,8 @@ export const commands = {
 	setModelEffort: (hostId: string, model: string, effort: string) => typedError<HostView_Serialize[], Failure>(__TAURI_INVOKE("set_model_effort", { hostId, model, effort })),
 	/**  Part of a project's graph, around a node or over its dated nodes, each edge with its reason and spans. */
 	graphSlice: (project: string, around: string | null, limit: number) => typedError<GraphSlice_Serialize, Failure>(__TAURI_INVOKE("graph_slice", { project, around, limit })),
+	/**  The work view of a project's graph (S061): the newest runs' work graph over the things it used. */
+	workGraph: (project: string) => typedError<WorkGraphView_Serialize, Failure>(__TAURI_INVOKE("work_graph", { project })),
 	/**  The project's Codex as folders of pages, each marked when out of date. */
 	codexTree: (project: string) => typedError<CodexTree_Serialize, Failure>(__TAURI_INVOKE("codex_tree", { project })),
 	/**  One Codex page with its body as blocks, and why it is out of date when it is. */
@@ -3072,6 +3074,113 @@ export type WordDocumentView_Serialize = {
 	name: string,
 	bytes: number[],
 	claims: ClaimStateView_Serialize[],
+};
+
+/**  An edge of the work graph (S061). Every edge carries its reason. */
+export type WorkEdgeView = WorkEdgeView_Serialize | WorkEdgeView_Deserialize;
+
+/**  An edge of the work graph (S061). Every edge carries its reason. */
+export type WorkEdgeView_Deserialize = {
+	id: string,
+	from: string,
+	/**
+	 *  What it is drawn to: another work node's id, or the id of a thing or the key of a link in the
+	 *  map. None when its far end is drawn nowhere: a quoted source, a page, a file, or something no
+	 *  longer in the map.
+	 */
+	to?: string | null,
+	/**  `LED_TO`, `USED`, `CHANGED`, `APPROVED_BY` or `DECIDED_BY`. */
+	link: string,
+	/**  Its far end in words. */
+	far: string,
+	reason: string,
+};
+
+/**  An edge of the work graph (S061). Every edge carries its reason. */
+export type WorkEdgeView_Serialize = {
+	id: string,
+	from: string,
+	/**
+	 *  What it is drawn to: another work node's id, or the id of a thing or the key of a link in the
+	 *  map. None when its far end is drawn nowhere: a quoted source, a page, a file, or something no
+	 *  longer in the map.
+	 */
+	to?: string,
+	/**  `LED_TO`, `USED`, `CHANGED`, `APPROVED_BY` or `DECIDED_BY`. */
+	link: string,
+	/**  Its far end in words. */
+	far: string,
+	reason: string,
+};
+
+/**
+ *  The work view of a project's graph (S061): its newest runs' work graph, and the things and links in
+ *  the map their steps used, so each can be drawn where the map's own slice leaves it out.
+ */
+export type WorkGraphView = WorkGraphView_Serialize | WorkGraphView_Deserialize;
+
+/**
+ *  The work view of a project's graph (S061): its newest runs' work graph, and the things and links in
+ *  the map their steps used, so each can be drawn where the map's own slice leaves it out.
+ */
+export type WorkGraphView_Deserialize = {
+	nodes: WorkNodeView_Deserialize[],
+	edges: WorkEdgeView_Deserialize[],
+	used: GraphSlice_Deserialize,
+	/**  How many older runs are not drawn. */
+	runsLeftOut: number,
+};
+
+/**
+ *  The work view of a project's graph (S061): its newest runs' work graph, and the things and links in
+ *  the map their steps used, so each can be drawn where the map's own slice leaves it out.
+ */
+export type WorkGraphView_Serialize = {
+	nodes: WorkNodeView_Serialize[],
+	edges: WorkEdgeView_Serialize[],
+	used: GraphSlice_Serialize,
+	/**  How many older runs are not drawn. */
+	runsLeftOut: number,
+};
+
+/**
+ *  A node of the agent's work graph as the graph's work view draws it (S061): a step, an action, an
+ *  approval, a decision or a run's outcome.
+ */
+export type WorkNodeView = WorkNodeView_Serialize | WorkNodeView_Deserialize;
+
+/**
+ *  A node of the agent's work graph as the graph's work view draws it (S061): a step, an action, an
+ *  approval, a decision or a run's outcome.
+ */
+export type WorkNodeView_Deserialize = {
+	/**  `w12`: never the id of a thing in the map. */
+	id: string,
+	/**  The run it belongs to, as its answer names it. */
+	run: string,
+	/**  `step`, `action`, `approval`, `decision` or `outcome`. */
+	kind: string,
+	words: string,
+	reason: string,
+	/**  A step's number in its run, as its turn's step list numbers it. */
+	step?: number | null,
+};
+
+/**
+ *  A node of the agent's work graph as the graph's work view draws it (S061): a step, an action, an
+ *  approval, a decision or a run's outcome.
+ */
+export type WorkNodeView_Serialize = {
+	/**  `w12`: never the id of a thing in the map. */
+	id: string,
+	/**  The run it belongs to, as its answer names it. */
+	run: string,
+	/**  `step`, `action`, `approval`, `decision` or `outcome`. */
+	kind: string,
+	words: string,
+	reason: string,
+	/**  A step's number in its run, as its turn's step list numbers it. */
+	step?: number,
 };
 
 /**  A project's Working Document (S162), as the toolbar names it. */

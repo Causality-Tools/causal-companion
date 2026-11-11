@@ -15,10 +15,13 @@ const LIMIT = 200;
 export function ProjectGraph({
   project,
   onOpenEvidence,
+  onOpenStep,
   grown = 0,
 }: {
   project: string;
   onOpenEvidence: (c: CitationView) => void;
+  /** Opens a step of the work view at its place in its turn's step list (S061). */
+  onOpenStep?: (run: string, step: number) => void;
   grown?: number;
 }) {
   const [slice, setSlice] = useState<GraphSlice | null>(null);
@@ -42,5 +45,14 @@ export function ProjectGraph({
   if (failure) return <FailureNotice failure={failure} />;
   if (!slice) return <p className="empty side-empty">Loading the graph…</p>;
   const ignore = () => undefined;
-  return <GraphPanel slice={slice} project={project} onSelectNode={ignore} onSelectEdge={ignore} onOpenEvidence={onOpenEvidence} />;
+  return (
+    <GraphPanel
+      slice={slice}
+      project={project}
+      onSelectNode={ignore}
+      onSelectEdge={ignore}
+      onOpenEvidence={onOpenEvidence}
+      onOpenStep={onOpenStep}
+    />
+  );
 }

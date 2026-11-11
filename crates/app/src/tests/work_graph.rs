@@ -160,21 +160,33 @@ fn app_with_folder(t: &TempDir) -> (App, ProjectEntry, PathBuf) {
 
 /// Runs the scripted run as `ask-1` and ends its work graph with its outcome.
 async fn scripted_run(app: &App, entry: &ProjectEntry, folder: &Path) -> cc_core::Outcome {
-    let mut replies = vec![PLAN.to_string(), WRITE.to_string(), FINAL.to_string()];
+    scripted_as(app, entry, folder, "ask-1", input(), FINAL).await
+}
+
+/// Runs the scripted run as `run` on `input` and ends its work graph with its outcome.
+async fn scripted_as(
+    app: &App,
+    entry: &ProjectEntry,
+    folder: &Path,
+    run: &str,
+    input: RunInput,
+    last: &str,
+) -> cc_core::Outcome {
+    let mut replies = vec![PLAN.to_string(), WRITE.to_string(), last.to_string()];
     replies.reverse();
     let p = Scripted {
         store: Mutex::new(app.open_project(&entry.id).expect("store")),
         folder: folder.to_path_buf(),
-        run: "ask-1".into(),
+        run: run.into(),
         replies: Mutex::new(replies),
         approvals: app.approvals(),
         work: Recorder::default(),
     };
     let outcome = Host::new()
-        .run(input(), &p, |_| {}, &cc_host::Cancel::new())
+        .run(input, &p, |_| {}, &cc_host::Cancel::new())
         .await;
     p.work
-        .outcome(&p.store(), "ask-1", TaskKind::Answer, &outcome)
+        .outcome(&p.store(), run, TaskKind::Answer, &outcome)
         .expect("the outcome kept");
     outcome
 }
@@ -1158,4 +1170,148 @@ async fn a_readings_sub_runs_spread_across_the_pool_and_an_abandoned_one_stays_i
         tokens >= 2 * share,
         "each counted at least its share: {tokens}"
     );
+}
+
+/// S061: the work view draws a recorded run's steps, actions, approvals, decisions and outcome, each edge
+/// with its reason; a step's `USED` edges land on the thing and the link in the map it was shown, each
+/// named in words and handed over with the view so it can be drawn, while a quoted source is said in
+/// words and drawn nowhere; something gone from the map since is said to be gone, never dropped; and only
+/// the newest runs are drawn, the older counted.
+#[tokio::test(flavor = "current_thread")]
+async fn the_work_view_lays_a_runs_steps_over_the_things_they_used() {
+    let t = TempDir::new("app-work-view").expect("temp");
+    let (app, entry, folder) = app_with_folder(&t);
+    let (helen, later) = {
+        let store = app.open_project(&entry.id).expect("store");
+        let g = cc_graph::Graph::new(&store).expect("graph");
+        let helen = g
+            .add_node(cc_graph::NewNode::new("PERSON", "Helen Okafor"))
+            .expect("helen");
+        let later = g
+            .add_node(cc_graph::NewNode::new("EVENT", "The postponement"))
+            .expect("postponement");
+        g.add_edge(cc_graph::NewEdge {
+            from: helen.clone(),
+            kind: "DECIDED".into(),
+            to: later.clone(),
+            reason: cc_graph::Reason::new("she wrote to say so").expect("reason"),
+            deterministic: false,
+            evidence: vec![cc_graph::NewEvidence {
+                doc_id: "doc".into(),
+                start: 0,
+                end: 25,
+                snippet: "The opening moved to May.".into(),
+            }],
+        })
+        .expect("decided");
+        (helen, later)
+    };
+    let link = format!("{helen}|DECIDED|{later}");
+    let mut shown = input();
+    shown.material.push(Material {
+        kind: HandleKind::Node,
+        key: helen.to_string(),
+        text: "Helen Okafor, a person".into(),
+    });
+    shown.material.push(Material {
+        kind: HandleKind::Edge,
+        key: link.clone(),
+        text: "Helen Okafor decided the postponement".into(),
+    });
+    // The answer cites the quote, the thing and the link, so its check uses each.
+    const CITES_ALL: &str = r#"{"step":"final_answer","claims":[{"text":"The opening moved to May.","cites":["ev_1"]},{"text":"Helen Okafor decided the postponement.","cites":["N1","E1"]}],"caveats":[]}"#;
+    let outcome = scripted_as(&app, &entry, &folder, "ask-1", shown, CITES_ALL).await;
+    assert!(
+        matches!(outcome, cc_core::Outcome::Delivered { ref verification, .. } if verification.verified),
+        "{outcome:?}"
+    );
+
+    let store = app.open_project(&entry.id).expect("store");
+    let view = crate::work_view(&store, crate::WORK_VIEW_RUNS).expect("view");
+    let kinds: BTreeSet<WorkKind> = view.nodes.iter().map(|n| n.kind).collect();
+    assert_eq!(kinds, WorkKind::ALL.into_iter().collect());
+    assert!(view.nodes.iter().all(|n| n.run == "ask-1"));
+    assert_eq!(view.runs_left_out, 0);
+    assert!(
+        view.edges
+            .iter()
+            .all(|e| !e.edge.reason.as_str().trim().is_empty())
+    );
+    let steps: BTreeSet<cc_graph::WorkId> = view
+        .nodes
+        .iter()
+        .filter(|n| n.kind == WorkKind::Step)
+        .map(|n| n.id)
+        .collect();
+    assert!(
+        view.nodes
+            .iter()
+            .filter(|n| n.kind == WorkKind::Step)
+            .all(|n| n.props["step"].as_u64().is_some()),
+        "each step keeps its place in the turn's step list"
+    );
+    let used: Vec<&crate::WorkViewEdge> = view
+        .edges
+        .iter()
+        .filter(|e| e.edge.link == WorkLink::Used)
+        .collect();
+    assert!(used.iter().all(|e| steps.contains(&e.edge.from)));
+    let on_helen = used
+        .iter()
+        .find(|e| e.in_map.as_deref() == Some(helen.as_str()))
+        .expect("a step used Helen");
+    assert_eq!(on_helen.far, "Helen Okafor");
+    let on_link = used
+        .iter()
+        .find(|e| e.in_map.as_deref() == Some(link.as_str()))
+        .expect("a step used the link");
+    assert_eq!(on_link.far, "Helen Okafor DECIDED The postponement");
+    let quoted = used
+        .iter()
+        .find(|e| e.edge.to == WorkTarget::Evidence("span:doc:0:25".into()))
+        .expect("a step used the quote");
+    assert_eq!(quoted.in_map, None);
+    assert_eq!(quoted.far, "a quoted source");
+    let mut things: Vec<&str> = view.things.iter().map(|n| n.name.as_str()).collect();
+    things.sort_unstable();
+    assert_eq!(things, ["Helen Okafor", "The postponement"]);
+    assert_eq!(view.links.len(), 1);
+    assert_eq!(view.links[0].reason.as_str(), "she wrote to say so");
+    // Edges between work nodes name their far node in its words.
+    let led = view
+        .edges
+        .iter()
+        .find(|e| e.edge.link == WorkLink::LedTo)
+        .expect("a step led to another");
+    assert!(view.nodes.iter().any(|n| n.words == led.far));
+
+    // A thing gone from the map since is said to be gone, and not placed.
+    let w = WorkGraph::new(&store).expect("work graph");
+    let step = w
+        .add(
+            "ask-2",
+            WorkKind::Step,
+            "Looked something up (step 1)",
+            &cc_graph::Reason::or_none(""),
+            &serde_json::json!({"step": 1}),
+        )
+        .expect("step");
+    w.link(
+        step,
+        WorkLink::Used,
+        &WorkTarget::Node("PERSON:nobody".into()),
+        &cc_graph::Reason::or_none(""),
+    )
+    .expect("used");
+    let newest = crate::work_view(&store, 1).expect("view");
+    assert!(newest.nodes.iter().all(|n| n.run == "ask-2"));
+    assert_eq!(newest.runs_left_out, 1);
+    assert_eq!(newest.edges.len(), 1);
+    assert_eq!(newest.edges[0].in_map, None);
+    assert_eq!(
+        newest.edges[0].far,
+        "a thing no longer in the map (PERSON:nobody)"
+    );
+    assert_eq!(newest.edges[0].edge.reason.as_str(), "no reason given");
+    assert!(newest.things.is_empty());
 }

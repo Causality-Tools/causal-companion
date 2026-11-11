@@ -65,6 +65,13 @@ export function App() {
   const [dark, setDark] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [over, setOver] = useState<Over>(null);
+  // A step opened from the graph's work view (S061), handed to the chat, which opens its turn's step list there.
+  const [openStep, setOpenStep] = useState<{ project: string; run: string; step: number; n: number } | null>(null);
+  const showStep = (project: string, run: string, step: number) => {
+    setOver(null);
+    setLayout((l) => ({ ...l, companionOpen: true }));
+    setOpenStep((o) => ({ project, run, step, n: (o?.n ?? 0) + 1 }));
+  };
   const [centre, setCentre] = useState<CentreView>("document");
   const [check, setCheck] = useState<{ status: "ok"; data: Checked } | { status: "error"; error: Failure } | null>(null);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
@@ -417,7 +424,13 @@ export function App() {
                 <button type="button" className="centre-close" onClick={() => setCentre("document")}>
                   Close the graph
                 </button>
-                <ProjectGraph key={`${current.id} ${maps}`} project={current.id} grown={grown} onOpenEvidence={(c) => setOver({ citation: c, file: false })} />
+                <ProjectGraph
+                  key={`${current.id} ${maps}`}
+                  project={current.id}
+                  grown={grown}
+                  onOpenEvidence={(c) => setOver({ citation: c, file: false })}
+                  onOpenStep={(run, step) => showStep(current.id, run, step)}
+                />
               </div>
             ) : centre === "codex" ? (
               <div className="centre-view">
@@ -453,7 +466,15 @@ export function App() {
                     }
                   }}
                 />
-                {cannotOpen ? null : <ProjectGraph key={`${current.id} ${maps}`} project={current.id} grown={grown} onOpenEvidence={(c) => setOver({ citation: c, file: false })} />}
+                {cannotOpen ? null : (
+                  <ProjectGraph
+                    key={`${current.id} ${maps}`}
+                    project={current.id}
+                    grown={grown}
+                    onOpenEvidence={(c) => setOver({ citation: c, file: false })}
+                    onOpenStep={(run, step) => showStep(current.id, run, step)}
+                  />
+                )}
               </div>
             )}
           </PaneBoundary>
@@ -506,6 +527,7 @@ export function App() {
                   onOpenCitation={(c) => setOver({ citation: c, file: false })}
                   insert={insert}
                   at={at?.project === current.id ? at : null}
+                  openStep={openStep?.project === current.id ? openStep : null}
                 />
               </div>
             </PaneBoundary>

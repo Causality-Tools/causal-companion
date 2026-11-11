@@ -28,6 +28,11 @@ export type ProjectChatProps = {
    * choosing the same hit again opens it again.
    */
   at?: { turn: number; seq: number } | null;
+  /**
+   * A step opened from the graph's work view (S061): the turn of that run opens its step list there, or the chat says
+   * the turn is not in the line shown. `n` changes with each opening.
+   */
+  openStep?: { run: string; step: number; n: number } | null;
 };
 
 /**
@@ -46,7 +51,7 @@ export type ProjectChatProps = {
 /** How often a pass handed back as running is read again. */
 const PASS_EVERY_MS = 2000;
 
-export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitation, insert, at }: ProjectChatProps) {
+export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitation, insert, at, openStep }: ProjectChatProps) {
   const [turns, setTurns] = useState<TurnView[]>([]);
   const [question, setQuestion] = useState("");
   const [running, setRunning] = useState(false);
@@ -272,9 +277,16 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
       .catch((e: unknown) => notAnswering("It could not be undone; nothing changed", e));
   const ignore = () => undefined;
 
+  const stepElsewhere = openStep != null && !turns.some((t) => t.answer?.run === openStep.run);
+
   return (
     <div className="chat">
       {reopenFailure ? <FailureNotice failure={reopenFailure} /> : null}
+      {stepElsewhere ? (
+        <p role="status" className="muted small">
+          {`Step ${openStep.step} is of a question not in the chat shown: it may be on another branch, or asked before the chat was kept.`}
+        </p>
+      ) : null}
       <Thread
         turns={turns}
         empty={`Ask a question about ${name}.`}
@@ -297,6 +309,7 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
         onBranch={running ? undefined : branch}
         onStopImproving={stopImproving}
         onUndoRemembered={undoRemembered}
+        openStep={openStep}
       />
       {added.length > 0 ? (
         <ul className="added-documents" role="status" aria-label="Documents added">

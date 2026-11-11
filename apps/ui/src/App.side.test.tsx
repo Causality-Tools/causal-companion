@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GraphSlice_Serialize, ProjectSummary_Serialize } from "./bindings";
 
 vi.mock("./bindings", () => ({
@@ -91,6 +91,7 @@ vi.mock("./bindings", () => ({
     chat: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     searchChats: vi.fn(() => Promise.resolve({ status: "ok", data: { hits: [], unsearched: [] } })),
     graphView: vi.fn(() => Promise.resolve({ status: "ok", data: { mode: "2d", layout: "gravity" } })),
+    workGraph: vi.fn(() => Promise.resolve({ status: "ok", data: { nodes: [], edges: [], used: { nodes: [], edges: [] }, runsLeftOut: 0 } })),
     setGraphView: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     embedProject: vi.fn(),
     cancelJob: vi.fn(),
@@ -232,6 +233,49 @@ describe("the side panel over the core", () => {
     expect((await within(side).findByRole("alert")).textContent).toContain("That document is no longer in the project.");
     fireEvent.click(within(side).getByRole("button", { name: "← Back to the chat" }));
     expect(within(side).queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("a step opened from the graph's work view (S061)", () => {
+  const work = {
+    nodes: [{ id: "w2", run: "ask-1", kind: "step", words: "Look up (step 2)", reason: "check who decided", step: 2 }],
+    edges: [{ id: "w2-0", from: "w2", to: "n1", link: "USED", far: "The Director", reason: "the lookup showed her" }],
+    used: { nodes: [], edges: [] },
+    runsLeftOut: 0,
+  };
+  const answer = (run: string) => ({ run, claims: [], caveats: [], verification: { verified: true, supported: 0, unsupported: 0 } });
+
+  it("goes to the chat's turn of that run, which opens its step list there", async () => {
+    vi.mocked(commands.graphView).mockResolvedValue({ status: "ok", data: { mode: "work", layout: "gravity" } });
+    vi.mocked(commands.workGraph).mockResolvedValue({ status: "ok", data: work });
+    vi.mocked(commands.chat).mockResolvedValue({
+      status: "ok",
+      data: [{ id: 1, question: "Who moved the opening?", answer: answer("ask-1"), siblings: [1] }],
+    });
+    const side = await choose();
+    fireEvent.click(await within(side).findByRole("button", { name: "Look up (step 2), step" }));
+    fireEvent.click(within(side).getByRole("button", { name: "Show in the step list" }));
+    const turn = within(side).getByRole("article", { name: "Turn: Who moved the opening?" });
+    // Reopened with the chat, the turn's steps are not listed, and it says so where they would be.
+    expect(within(turn).getByRole("status").textContent).toContain("Step 2 is not in this list");
+  });
+
+  it("says so when that run's turn is not in the chat shown", async () => {
+    vi.mocked(commands.graphView).mockResolvedValue({ status: "ok", data: { mode: "work", layout: "gravity" } });
+    vi.mocked(commands.workGraph).mockResolvedValue({ status: "ok", data: work });
+    const side = await choose();
+    fireEvent.click(await within(side).findByRole("button", { name: "Look up (step 2), step" }));
+    fireEvent.click(within(side).getByRole("button", { name: "Show in the step list" }));
+    expect(
+      await within(side).findByText(
+        "Step 2 is of a question not in the chat shown: it may be on another branch, or asked before the chat was kept.",
+      ),
+    ).toBeTruthy();
+  });
+
+  afterEach(() => {
+    vi.mocked(commands.graphView).mockResolvedValue({ status: "ok", data: { mode: "2d", layout: "gravity" } });
+    vi.mocked(commands.chat).mockResolvedValue({ status: "ok", data: [] });
   });
 });
 

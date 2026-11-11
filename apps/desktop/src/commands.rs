@@ -2036,23 +2036,98 @@ pub async fn graph_slice(
         let ids: Vec<NodeId> = nodes.keys().cloned().map(NodeId::from_stored).collect();
         let mut edges: BTreeMap<String, GraphEdgeView> = BTreeMap::new();
         for e in graph.edges_among(&ids).map_err(fail)? {
-            let id = format!("{}|{}|{}", e.from, e.kind, e.to);
-            let evidence = citations(&store, &graph, &titles, &mut docs, &e.evidence_ids)?;
-            edges.insert(
-                id.clone(),
-                GraphEdgeView {
-                    id,
-                    from: e.from.to_string(),
-                    to: e.to.to_string(),
-                    kind: e.kind,
-                    reason: e.reason.as_str().to_string(),
-                    evidence,
-                },
-            );
+            let view = edge_view(&store, &graph, &titles, &mut docs, e)?;
+            edges.insert(view.id.clone(), view);
         }
         Ok(GraphSlice {
             nodes: nodes.into_values().collect(),
             edges: edges.into_values().collect(),
+        })
+    })
+    .await
+}
+
+/// A link of the map as a view draws it, keyed `from|TYPE|to`, with its reason and the spans behind it.
+fn edge_view(
+    store: &ProjectStore,
+    graph: &Graph<'_>,
+    titles: &HashMap<String, String>,
+    docs: &mut ParsedDocs,
+    e: cc_graph::Edge,
+) -> Result<GraphEdgeView, Failure> {
+    let evidence = citations(store, graph, titles, docs, &e.evidence_ids)?;
+    Ok(GraphEdgeView {
+        id: format!("{}|{}|{}", e.from, e.kind, e.to),
+        from: e.from.to_string(),
+        to: e.to.to_string(),
+        kind: e.kind,
+        reason: e.reason.as_str().to_string(),
+        evidence,
+    })
+}
+
+/// The work view of a project's graph (S061): the newest runs' steps, actions, approvals, decisions and
+/// outcomes, each edge with its reason, a step with its number in its turn's step list, and the things
+/// and links in the map the steps used, drawn even where the map's own slice leaves them out.
+pub async fn work_graph(core: &Core, project: String) -> Result<cc_ipc::WorkGraphView, Failure> {
+    core.read(move |reader| {
+        let store = open(reader, &project)?;
+        let view = cc_app::work_view(&store, cc_app::WORK_VIEW_RUNS).map_err(fail)?;
+        let graph = Graph::new(&store).map_err(fail)?;
+        let titles = titles(&store)?;
+        let mut docs = ParsedDocs::new();
+        let mut links = Vec::new();
+        for e in view.links {
+            links.push(edge_view(&store, &graph, &titles, &mut docs, e)?);
+        }
+        Ok(cc_ipc::WorkGraphView {
+            nodes: view
+                .nodes
+                .into_iter()
+                .map(|n| cc_ipc::WorkNodeView {
+                    id: n.id.to_string(),
+                    run: n.run,
+                    kind: n.kind.key().to_string(),
+                    words: n.words,
+                    reason: n.reason.as_str().to_string(),
+                    step: match n.kind {
+                        cc_graph::WorkKind::Step => {
+                            n.props["step"].as_u64().and_then(|s| u32::try_from(s).ok())
+                        }
+                        _ => None,
+                    },
+                })
+                .collect(),
+            edges: view
+                .edges
+                .into_iter()
+                .enumerate()
+                .map(|(i, e)| cc_ipc::WorkEdgeView {
+                    id: format!("{}-{i}", e.edge.from),
+                    from: e.edge.from.to_string(),
+                    to: match &e.edge.to {
+                        cc_graph::WorkTarget::Work(id) => Some(id.to_string()),
+                        _ => e.in_map,
+                    },
+                    link: e.edge.link.key().to_string(),
+                    far: e.far,
+                    reason: e.edge.reason.as_str().to_string(),
+                })
+                .collect(),
+            used: GraphSlice {
+                nodes: view
+                    .things
+                    .into_iter()
+                    .map(|n| GraphNodeView {
+                        id: n.id.to_string(),
+                        label: n.name,
+                        kind: n.kind,
+                        date: n.occurred_at,
+                    })
+                    .collect(),
+                edges: links,
+            },
+            runs_left_out: u32::try_from(view.runs_left_out).unwrap_or(u32::MAX),
         })
     })
     .await
@@ -4036,7 +4111,7 @@ pub async fn add_dropped_documents(
 
 // ---- S060 how a project's graph is shown, kept by the core ----
 
-const GRAPH_MODES: [&str; 2] = ["2d", "3d"];
+const GRAPH_MODES: [&str; 3] = ["2d", "3d", "work"];
 const GRAPH_LAYOUTS: [&str; 3] = ["gravity", "sphere", "time"];
 
 /// How the project's graph was last shown: 2D and gravity until chosen.

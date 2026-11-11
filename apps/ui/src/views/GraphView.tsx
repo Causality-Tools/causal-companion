@@ -1,8 +1,9 @@
 import { forceCenter, forceCollide, forceLink, forceManyBody, forceSimulation, type SimulationNodeDatum } from "d3-force";
-import { useEffect, useRef, useState } from "react";
-import type { CitationView, GraphEdgeView, GraphSlice } from "../bindings";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { CitationView, GraphEdgeView, GraphSlice, WorkEdgeView, WorkGraphView } from "../bindings";
 import { citeName, spanWords } from "./citations";
 import type { Layout } from "./graphLayouts";
+import { WorkDetail, workEdgeWords, WORK_KIND } from "./WorkDetail";
 
 export type GraphViewProps = {
   slice: GraphSlice;
@@ -15,11 +16,18 @@ export type GraphViewProps = {
   /** The 3D view's layout, and the choice of another, when the panel holds it. */
   layout?: Layout;
   onLayout?: (layout: Layout) => void;
+  /**
+   * The work view (S061): the agent's steps, actions, approvals, decisions and outcomes, drawn in their own style over
+   * the map with their edges, `USED` landing on what they used. None draws the map alone.
+   */
+  work?: WorkGraphView | null;
+  /** Opens a step's place in its turn's step list, by its run and its number there (S061). */
+  onOpenStep?: (run: string, step: number) => void;
 };
 
 type SimNode = SimulationNodeDatum & { id: string };
 type Placed = Record<string, { x: number; y: number }>;
-export type GraphSelection = { node: string } | { edge: string } | null;
+export type GraphSelection = { node: string } | { edge: string } | { work: string } | { workEdge: string } | null;
 
 // Ideas ported from causality-tools' Graph Bloom (2D d3-force): the layout freezes two seconds after the slice
 // changes, settles without animation under reduced motion, scales positions (never marks or labels) to fit, and
@@ -36,17 +44,38 @@ function radius(degree: number): number {
   return 5 + Math.sqrt(degree) * 1.5;
 }
 
+/** The map with what the work view adds to it: the things and links the steps used, each once. */
+function withUsed(slice: GraphSlice, work: WorkGraphView | null | undefined): GraphSlice {
+  if (!work) return slice;
+  const nodes = new Set(slice.nodes.map((n) => n.id));
+  const edges = new Set(slice.edges.map((e) => e.id));
+  return {
+    nodes: [...slice.nodes, ...work.used.nodes.filter((n) => !nodes.has(n.id))],
+    edges: [...slice.edges, ...work.used.edges.filter((e) => !edges.has(e.id))],
+  };
+}
+
 /** The project's graph in 2D: nodes coloured by kind, each connection carrying its reason. Read-only. */
-export function GraphView({ slice, onSelectNode, onSelectEdge, onOpenEvidence }: GraphViewProps) {
+export function GraphView({ slice: map, onSelectNode, onSelectEdge, onOpenEvidence, work, onOpenStep }: GraphViewProps) {
   const [placed, setPlaced] = useState<Placed>({});
   const [sel, setSel] = useState<GraphSelection>(null);
   const last = useRef<Placed>({});
+  const slice = useMemo(() => withUsed(map, work), [map, work]);
+  const steps = useMemo(() => work?.nodes ?? [], [work]);
 
   useEffect(() => {
     // Start from where nodes already were, so a growing slice grows rather than jumps.
-    const nodes: SimNode[] = slice.nodes.map((n) => ({ id: n.id, ...last.current[n.id] }));
+    const nodes: SimNode[] = [...slice.nodes, ...steps].map((n) => ({ id: n.id, ...last.current[n.id] }));
     const ids = new Set(nodes.map((n) => n.id));
-    const links = slice.edges.filter((e) => ids.has(e.from) && ids.has(e.to)).map((e) => ({ source: e.from, target: e.to }));
+    const ends = Object.fromEntries(slice.edges.map((e) => [e.id, e.to]));
+    // A work edge pulls on what it lands on; one landing on a link pulls on that link's far end.
+    const pulls = (work?.edges ?? [])
+      .map((e) => ({ source: e.from, target: e.to == null ? "" : ids.has(e.to) ? e.to : ends[e.to] ?? "" }))
+      .filter((l) => ids.has(l.source) && ids.has(l.target));
+    const links = [
+      ...slice.edges.filter((e) => ids.has(e.from) && ids.has(e.to)).map((e) => ({ source: e.from, target: e.to })),
+      ...pulls,
+    ];
     const sim = forceSimulation(nodes)
       .force("charge", forceManyBody().strength(-140))
       .force("link", forceLink<SimNode, { source: string; target: string }>(links).id((n) => n.id).distance(56).strength(0.6))
@@ -69,9 +98,9 @@ export function GraphView({ slice, onSelectNode, onSelectEdge, onOpenEvidence }:
       clearTimeout(freeze);
       sim.stop();
     };
-  }, [slice]);
+  }, [slice, steps, work]);
 
-  if (slice.nodes.length === 0) return <p className="empty graph-empty">No graph yet</p>;
+  if (slice.nodes.length === 0 && steps.length === 0) return <p className="empty graph-empty">No graph yet</p>;
 
   const label = Object.fromEntries(slice.nodes.map((n) => [n.id, n.label]));
   const kinds = [...new Set(slice.nodes.map((n) => n.kind))].sort();
@@ -83,7 +112,9 @@ export function GraphView({ slice, onSelectNode, onSelectEdge, onOpenEvidence }:
   });
   const reach = Math.max(
     1,
-    ...slice.nodes.map((n) => Math.max(Math.abs(placed[n.id]?.x ?? 0), Math.abs(placed[n.id]?.y ?? 0)) + radius(degree[n.id] ?? 0)),
+    ...[...slice.nodes, ...steps].map(
+      (n) => Math.max(Math.abs(placed[n.id]?.x ?? 0), Math.abs(placed[n.id]?.y ?? 0)) + radius(degree[n.id] ?? 0),
+    ),
   );
   const fit = Math.min(1, (SIZE / 2 - 28) / reach);
   const at = (id: string) => ({ x: (placed[id]?.x ?? 0) * fit, y: (placed[id]?.y ?? 0) * fit });
@@ -99,6 +130,24 @@ export function GraphView({ slice, onSelectNode, onSelectEdge, onOpenEvidence }:
       .map((n) => n.id),
   );
   const words = (e: GraphEdgeView) => `${label[e.from]} ${e.kind} ${label[e.to]}`;
+  // Where a work edge lands: a work node or a thing at its place, a link at its middle; none when it is drawn nowhere.
+  const byId = Object.fromEntries(edges.map((e) => [e.id, e]));
+  const stepIds = new Set(steps.map((n) => n.id));
+  const landing = (e: WorkEdgeView): { x: number; y: number } | null => {
+    if (e.to == null) return null;
+    if (stepIds.has(e.to) || e.to in label) return at(e.to);
+    const link = byId[e.to];
+    if (!link) return null;
+    const a = at(link.from);
+    const b = at(link.to);
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  };
+  const workEdges = (work?.edges ?? []).filter((e) => stepIds.has(e.from));
+  const selWork = sel && "work" in sel ? sel.work : null;
+  const selWorkEdge = sel && "workEdge" in sel ? sel.workEdge : null;
+  const workKinds = [...new Set(steps.map((n) => n.kind))];
+  const chooseWork = (id: string) => setSel({ work: id });
+  const chooseWorkEdge = (id: string) => setSel({ workEdge: id });
   const chooseNode = (id: string) => {
     setSel({ node: id });
     onSelectNode(id);
@@ -161,6 +210,51 @@ export function GraphView({ slice, onSelectNode, onSelectEdge, onOpenEvidence }:
             </g>
           );
         })}
+        {workEdges.map((e) => {
+          const a = at(e.from);
+          const b = landing(e);
+          if (!b) return null;
+          const lit = selWorkEdge === e.id || selWork === e.from || selWork === e.to;
+          const said = workEdgeWords(e, steps);
+          return (
+            <g
+              key={e.id}
+              className={lit ? "work-edge lit" : "work-edge"}
+              role="button"
+              tabIndex={0}
+              aria-label={said}
+              onClick={() => chooseWorkEdge(e.id)}
+              onKeyDown={onKey(() => chooseWorkEdge(e.id))}
+            >
+              <title>{`${said}: ${e.reason}`}</title>
+              <line className="edge-hit" x1={a.x} y1={a.y} x2={b.x} y2={b.y} />
+              <line className="work-edge-line" x1={a.x} y1={a.y} x2={b.x} y2={b.y} />
+            </g>
+          );
+        })}
+        {steps.map((n) => {
+          const p = at(n.id);
+          return (
+            <g
+              key={n.id}
+              className={selWork === n.id ? `work-node work-${n.kind} selected` : `work-node work-${n.kind}`}
+              transform={`translate(${p.x.toFixed(1)} ${p.y.toFixed(1)})`}
+              role="button"
+              tabIndex={0}
+              aria-label={`${n.words}, ${WORK_KIND[n.kind] ?? n.kind}`}
+              onClick={() => chooseWork(n.id)}
+              onKeyDown={onKey(() => chooseWork(n.id))}
+            >
+              <title>{`${n.words}, ${WORK_KIND[n.kind] ?? n.kind}: ${n.reason}`}</title>
+              <rect x={-5} y={-5} width={10} height={10} rx={2} />
+              {selWork === n.id ? (
+                <text x={8} y={4}>
+                  {n.words}
+                </text>
+              ) : null}
+            </g>
+          );
+        })}
       </svg>
       <ul className="legend" aria-label="Kinds">
         {kinds.map((k, i) => (
@@ -169,8 +263,24 @@ export function GraphView({ slice, onSelectNode, onSelectEdge, onOpenEvidence }:
             {k}
           </li>
         ))}
+        {workKinds.map((k) => (
+          <li key={`work ${k}`}>
+            <span className={`swatch work-swatch work-${k}`} aria-hidden="true" />
+            {WORK_KIND[k] ?? k}
+          </li>
+        ))}
       </ul>
-      <GraphDetail slice={slice} sel={sel} onOpenEvidence={onOpenEvidence} />
+      {work && work.runsLeftOut > 0 ? (
+        <p className="muted small">
+          {`The work of the newest runs is drawn; ${work.runsLeftOut} older ${work.runsLeftOut === 1 ? "run is" : "runs are"} not.`}
+        </p>
+      ) : null}
+      {work && steps.length === 0 ? <p className="muted small">No work recorded yet: ask a question and its steps are drawn here.</p> : null}
+      {selWork !== null || selWorkEdge !== null ? (
+        <WorkDetail work={work ?? null} sel={selWork !== null ? { node: selWork } : { edge: selWorkEdge ?? "" }} onOpenStep={onOpenStep} />
+      ) : (
+        <GraphDetail slice={slice} sel={sel} onOpenEvidence={onOpenEvidence} />
+      )}
     </section>
   );
 }

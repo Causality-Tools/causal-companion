@@ -1,7 +1,27 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { slice } from "../fixtures/graph";
+import type { TurnFrame } from "../bindings";
+import { slice, work } from "../fixtures/graph";
+
+const kept = vi.hoisted(() => ({ choice: { mode: "2d", layout: "gravity" } }));
+vi.mock("../bindings", async () => {
+  const { work } = await import("../fixtures/graph");
+  return {
+    commands: {
+      graphView: vi.fn(() => Promise.resolve({ status: "ok", data: kept.choice })),
+      setGraphView: vi.fn((_: string, choice: { mode: string; layout: string }) => {
+        kept.choice = choice;
+        return Promise.resolve({ status: "ok", data: null });
+      }),
+      workGraph: vi.fn(() => Promise.resolve({ status: "ok", data: work })),
+    },
+  };
+});
+import { commands } from "../bindings";
+import { GraphPanel } from "./GraphPanel";
 import { GraphView } from "./GraphView";
+import { StepList } from "./StepList";
+import { Thread, type TurnView } from "./Thread";
 
 function motion(reduce: boolean) {
   vi.stubGlobal("matchMedia", (q: string) => ({ matches: reduce && q.includes("reduce"), media: q }));
@@ -98,5 +118,173 @@ describe("a connection's evidence", () => {
     render(<GraphView slice={slice} onSelectNode={vi.fn()} onSelectEdge={vi.fn()} onOpenEvidence={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "The Director, person" }));
     expect(screen.getByRole("button", { name: "Email from the Director, 14 March.eml, the cited passage" })).toBeTruthy();
+  });
+});
+
+describe("the work view (S061)", () => {
+  const draw = (onOpenStep = vi.fn()) =>
+    render(
+      <GraphView slice={slice} work={work} onSelectNode={vi.fn()} onSelectEdge={vi.fn()} onOpenEvidence={vi.fn()} onOpenStep={onOpenStep} />,
+    );
+
+  it("draws the agent's steps and decisions in their own style over the map, with what they used", () => {
+    motion(true);
+    draw();
+    const step = screen.getByRole("button", { name: "Look up (step 2), step" });
+    expect(step.getAttribute("class")).toBe("work-node work-step");
+    expect(step.querySelector("rect")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "System One chose answer, decision" }).getAttribute("class")).toBe(
+      "work-node work-decision",
+    );
+    // A thing a step used that the map's own slice left out is drawn too.
+    expect(screen.getByRole("button", { name: "The Registrar, person" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "The Director, person" })).toBeTruthy();
+    const legend = screen.getByRole("list", { name: "Kinds" });
+    expect(legend.textContent).toBe("documenteventpersonstepdecision");
+    expect(screen.getByText("The work of the newest runs is drawn; 2 older runs are not.")).toBeTruthy();
+  });
+
+  it("draws each USED edge into the map, to a thing or a link, and a quoted source nowhere", () => {
+    motion(true);
+    draw();
+    expect(screen.getByRole("button", { name: "Look up (step 2) used The Director" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Look up (step 2) used The Registrar" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Look up (step 2) used The Director decided Opening postponed" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Look up (step 2) used a quoted source" })).toBeNull();
+  });
+
+  it("shows an edge's reason when it is chosen, and on hover", () => {
+    motion(true);
+    draw();
+    const edge = screen.getByRole("button", { name: "Look up (step 2) used The Director" });
+    expect(edge.querySelector("title")?.textContent).toBe("Look up (step 2) used The Director: the lookup showed her");
+    fireEvent.click(edge);
+    expect(screen.getByRole("heading", { name: "Look up (step 2) used The Director" })).toBeTruthy();
+    expect(screen.getByText("Why: the lookup showed her")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Plan (step 1) came from System One chose answer" }));
+    expect(screen.getByText("Why: the route came from it")).toBeTruthy();
+  });
+
+  it("shows a chosen step's reason and every edge with its reason, the quoted source among them", () => {
+    motion(true);
+    draw();
+    fireEvent.keyDown(screen.getByRole("button", { name: "Look up (step 2), step" }), { key: "Enter" });
+    const detail = screen.getByRole("heading", { name: "Look up (step 2)" }).parentElement as HTMLElement;
+    expect(within(detail).getByText("Why: check who decided")).toBeTruthy();
+    expect(within(detail).getByText("Plan (step 1) led to Look up (step 2)")).toBeTruthy();
+    expect(within(detail).getByText("Look up (step 2) used a quoted source")).toBeTruthy();
+    expect(within(detail).getByText("Why: the answer quotes it")).toBeTruthy();
+  });
+
+  it("opens a step at its place in its turn's step list; a decision has no place there", () => {
+    motion(true);
+    const onOpenStep = vi.fn();
+    draw(onOpenStep);
+    fireEvent.click(screen.getByRole("button", { name: "Look up (step 2), step" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show in the step list" }));
+    expect(onOpenStep).toHaveBeenCalledWith("ask-1", 2);
+    fireEvent.click(screen.getByRole("button", { name: "System One chose answer, decision" }));
+    expect(screen.queryByRole("button", { name: "Show in the step list" })).toBeNull();
+  });
+
+  it("says when no work is recorded yet", () => {
+    motion(true);
+    render(
+      <GraphView
+        slice={slice}
+        work={{ nodes: [], edges: [], used: { nodes: [], edges: [] }, runsLeftOut: 0 }}
+        onSelectNode={vi.fn()}
+        onSelectEdge={vi.fn()}
+        onOpenEvidence={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("No work recorded yet: ask a question and its steps are drawn here.")).toBeTruthy();
+  });
+});
+
+describe("the Work toggle (S061)", () => {
+  it("switches to the work view from the core, keeps it for the project, and opens on it", async () => {
+    motion(true);
+    kept.choice = { mode: "2d", layout: "gravity" };
+    const first = render(
+      <GraphPanel slice={slice} project="p1" onSelectNode={vi.fn()} onSelectEdge={vi.fn()} onOpenEvidence={vi.fn()} />,
+    );
+    expect(screen.queryByRole("button", { name: "Look up (step 2), step" })).toBeNull();
+    // The kept choice is read first, as the panel opens.
+    await act(() => Promise.resolve());
+    fireEvent.click(screen.getByRole("button", { name: "Work" }));
+    expect(await screen.findByRole("button", { name: "Look up (step 2), step" })).toBeTruthy();
+    expect(commands.workGraph).toHaveBeenCalledWith("p1");
+    expect(screen.getByRole("button", { name: "Work" }).getAttribute("aria-pressed")).toBe("true");
+    expect(kept.choice).toEqual({ mode: "work", layout: "gravity" });
+    first.unmount();
+    render(<GraphPanel slice={slice} project="p1" onSelectNode={vi.fn()} onSelectEdge={vi.fn()} onOpenEvidence={vi.fn()} />);
+    expect(await screen.findByRole("button", { name: "Look up (step 2), step" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "2D" }));
+    expect(screen.queryByRole("button", { name: "Look up (step 2), step" })).toBeNull();
+    await waitFor(() => expect(kept.choice).toEqual({ mode: "2d", layout: "gravity" }));
+  });
+
+  it("shows the work view's failure in place", async () => {
+    motion(true);
+    kept.choice = { mode: "work", layout: "gravity" };
+    vi.mocked(commands.workGraph).mockResolvedValueOnce({
+      status: "error",
+      error: { problem: "graph/unreadable", message: "The agent's work could not be read.", nextStep: "Try again." },
+    });
+    render(<GraphPanel slice={slice} project="p1" onSelectNode={vi.fn()} onSelectEdge={vi.fn()} onOpenEvidence={vi.fn()} />);
+    expect((await screen.findByRole("alert")).textContent).toContain("The agent's work could not be read.");
+    kept.choice = { mode: "2d", layout: "gravity" };
+  });
+});
+
+describe("a step opened from the work view (S061)", () => {
+  const frames: TurnFrame[] = [
+    { kind: "stepStarted", step: 1, words: "Planning", role: "planner" },
+    { kind: "stepStarted", step: 2, words: "Looking up who decided", role: null },
+    { kind: "outcome", ending: "delivered", words: "Answered." },
+  ] as TurnFrame[];
+
+  it("opens the folded step list and marks the step", () => {
+    const { container } = render(<StepList frames={frames} openAt={{ step: 2, n: 1 }} />);
+    expect((container.querySelector("details.steps") as HTMLDetailsElement).open).toBe(true);
+    const marked = container.querySelector('[aria-current="step"]') as HTMLElement;
+    expect(marked.textContent).toContain("Looking up who decided");
+    expect(marked.className).toBe("step opened");
+    const closed = render(<StepList frames={frames} />);
+    expect((closed.container.querySelector("details.steps") as HTMLDetailsElement).open).toBe(false);
+  });
+
+  it("says when the step is not in the list, as for a turn reopened with the chat", () => {
+    render(<StepList frames={[]} openAt={{ step: 2, n: 1 }} />);
+    expect(screen.getByRole("status").textContent).toBe(
+      "Step 2 is not in this list: a turn's steps are listed as it runs, and not kept once the chat is reopened.",
+    );
+  });
+
+  it("opens it in the turn whose answer is of that run, and in no other", () => {
+    const answer = (run: string) => ({
+      run,
+      claims: [],
+      caveats: [],
+      verification: { verified: true, supported: 0, unsupported: 0 },
+    });
+    const turns: TurnView[] = [
+      { question: "Who decided?", frames, answer: answer("ask-0") },
+      { question: "Why did it move?", frames, answer: answer("ask-1") },
+    ];
+    const { container } = render(
+      <Thread
+        turns={turns}
+        onOpenCitation={vi.fn()}
+        onAskAgainInFull={vi.fn()}
+        onApprove={vi.fn()}
+        onDeny={vi.fn()}
+        openStep={{ run: "ask-1", step: 2, n: 1 }}
+      />,
+    );
+    const marked = container.querySelectorAll('[aria-current="step"]');
+    expect(marked.length).toBe(1);
+    expect(marked[0].closest("article")?.getAttribute("aria-label")).toBe("Turn: Why did it move?");
   });
 });

@@ -1621,6 +1621,56 @@ pub struct GraphSlice {
     pub edges: Vec<GraphEdgeView>,
 }
 
+/// A node of the agent's work graph as the graph's work view draws it (S061): a step, an action, an
+/// approval, a decision or a run's outcome.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkNodeView {
+    /// `w12`: never the id of a thing in the map.
+    pub id: String,
+    /// The run it belongs to, as its answer names it.
+    pub run: String,
+    /// `step`, `action`, `approval`, `decision` or `outcome`.
+    pub kind: String,
+    pub words: String,
+    pub reason: String,
+    /// A step's number in its run, as its turn's step list numbers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub step: Option<u32>,
+}
+
+/// An edge of the work graph (S061). Every edge carries its reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkEdgeView {
+    pub id: String,
+    pub from: String,
+    /// What it is drawn to: another work node's id, or the id of a thing or the key of a link in the
+    /// map. None when its far end is drawn nowhere: a quoted source, a page, a file, or something no
+    /// longer in the map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub to: Option<String>,
+    /// `LED_TO`, `USED`, `CHANGED`, `APPROVED_BY` or `DECIDED_BY`.
+    pub link: String,
+    /// Its far end in words.
+    pub far: String,
+    pub reason: String,
+}
+
+/// The work view of a project's graph (S061): its newest runs' work graph, and the things and links in
+/// the map their steps used, so each can be drawn where the map's own slice leaves it out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkGraphView {
+    pub nodes: Vec<WorkNodeView>,
+    pub edges: Vec<WorkEdgeView>,
+    pub used: GraphSlice,
+    /// How many older runs are not drawn.
+    pub runs_left_out: u32,
+}
+
 /// One page in the Codex's tree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
