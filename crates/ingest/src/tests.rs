@@ -27,8 +27,47 @@ fn folder() -> TempDir {
     write(r, "sheet.numbers", b"PK not read yet");
     write(r, "bad.txt", &[0xff, 0xfe, 0x00, 0x41]);
     write(r, ".hidden.txt", b"never read");
+    write(r, ".DS_Store", b"never read");
+    write(r, "~$broken.docx", b"Word's lock file, never read");
+    write(r, "notes/Thumbs.db", b"never read");
     write(r, "node_modules/pkg/readme.txt", b"never read");
     t
+}
+
+/// The Finder's hidden flag, read from a file's flags: such a file or folder is no part of the folder's
+/// documents. (Setting the flag takes a system call the tests may not make; the walk was seen to pass
+/// over a flagged file and a flagged folder by hand.)
+#[cfg(target_os = "macos")]
+#[test]
+fn what_the_finder_hides_is_told_by_its_flag() {
+    assert!(hides(0x8000));
+    assert!(hides(0x8000 | 0x0020));
+    assert!(!hides(0));
+    assert!(!hides(0x0020), "a compressed file is not hidden");
+}
+
+#[test]
+fn files_the_system_or_an_office_program_keeps_are_hidden_by_name() {
+    for name in [
+        ".DS_Store",
+        ".hidden.txt",
+        "~$report.docx",
+        "~$budget.xlsx",
+        "Thumbs.db",
+        "desktop.ini",
+        "Icon\r",
+    ] {
+        assert!(is_hidden_name(name), "{name:?}");
+    }
+    for name in [
+        "report.docx",
+        "~report.docx",
+        "$budget.xlsx",
+        "thumbs.md",
+        "Icon",
+    ] {
+        assert!(!is_hidden_name(name), "{name:?}");
+    }
 }
 
 #[test]

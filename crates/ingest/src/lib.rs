@@ -951,6 +951,35 @@ pub fn map_roots_with(
     Ok(report)
 }
 
+/// A name the system or an office program keeps beside the person's own files, never theirs to read:
+/// one starting with a dot (`.DS_Store`), the lock file Word, Excel and PowerPoint keep while a file is
+/// open (`~$report.docx`), Windows' `Thumbs.db` and `desktop.ini`, and the Finder's custom-icon file.
+/// Such a file coming and going is no change to the folder.
+fn is_hidden_name(name: &str) -> bool {
+    name.starts_with('.')
+        || name.starts_with("~$")
+        || matches!(name, "Thumbs.db" | "desktop.ini" | "Icon\r")
+}
+
+/// Whether the system hides the file or folder from the person: on macOS, the Finder's hidden flag.
+#[cfg(target_os = "macos")]
+fn is_flagged_hidden(meta: &std::fs::Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    hides(meta.st_flags())
+}
+
+/// Whether a file's flags hold macOS's hidden flag (`UF_HIDDEN`).
+#[cfg(target_os = "macos")]
+fn hides(flags: u32) -> bool {
+    const UF_HIDDEN: u32 = 0x8000;
+    flags & UF_HIDDEN != 0
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_flagged_hidden(_: &std::fs::Metadata) -> bool {
+    false
+}
+
 fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(PathBuf, String)>) -> Result<()> {
     if depth > MAX_DEPTH {
         return Ok(());
@@ -959,13 +988,13 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(PathBuf, String)>)
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
         let name = e.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
+        if is_hidden_name(&name) {
             continue;
         }
         let Ok(meta) = std::fs::symlink_metadata(e.path()) else {
             continue;
         };
-        if meta.file_type().is_symlink() {
+        if meta.file_type().is_symlink() || is_flagged_hidden(&meta) {
             continue;
         }
         if meta.is_dir() {
