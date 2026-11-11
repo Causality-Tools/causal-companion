@@ -14,6 +14,7 @@ mod digest;
 mod gather;
 mod harness;
 mod inquiry;
+mod mirror;
 mod reference;
 mod wiki;
 mod writer;
@@ -24,6 +25,7 @@ pub use digest::{DIGEST_MIN_CHARS, DigestWritten, digest_path, digest_says_enoug
 pub use gather::{gather_case_facts, gather_source, gather_sources};
 pub use harness::{DroppedClaim, HARNESS_PATH, HarnessRows, ReadBehind, ToolReads, harness_body};
 pub use inquiry::{Inquiry, NotDone, Taken, inquiry_body, inquiry_path, series_of};
+pub use mirror::{Mirrored, folder_name};
 pub use reference::{
     REFERENCE_DIR, REFERENCE_MIGRATIONS, Reference, ReferencePage, Rendered, reference_dir,
 };
@@ -77,6 +79,12 @@ pub const MIGRATIONS: Migrations = (
             at TEXT NOT NULL CHECK (length(trim(at)) > 0)
         );
         CREATE INDEX codex_annotation_path ON codex_annotation (path, id);",
+        // What the workspace folder was last given of each page (S058): the file and the SHA-256 of
+        // what was written there, so a file whose bytes differ was edited by hand and is left alone.
+        "CREATE TABLE codex_mirror (
+            file TEXT PRIMARY KEY CHECK (length(file) > 0),
+            sha256 TEXT NOT NULL CHECK (length(sha256) = 64)
+        );",
     ],
 );
 
@@ -100,6 +108,8 @@ pub enum CodexError {
     UnknownAct(String),
     #[error("there is no page at {0}")]
     NoPage(String),
+    #[error("the Codex's folder {folder} could not be written: {why}")]
+    Mirror { folder: String, why: String },
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
@@ -146,6 +156,12 @@ impl Catalogued for CodexError {
                 "codex/no-page",
                 format!("The note could not be kept: the Codex has no page {p}."),
                 "Open the page again from the Codex, and keep the note there.",
+            ),
+            CodexError::Mirror { folder, why } => Entry::new(
+                "codex/mirror",
+                format!("The Codex's folder {folder} could not be written ({why})."),
+                "Check the folder is there and can be written, or choose another in Settings. Your \
+                 work and the Codex itself are kept either way.",
             ),
             CodexError::Store(e) => e.entry(),
             CodexError::Graph(e) => e.entry(),

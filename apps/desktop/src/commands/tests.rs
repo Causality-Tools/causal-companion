@@ -4596,3 +4596,47 @@ async fn the_install_dialog_is_handed_everything_an_add_on_holds_and_installs_on
     assert_eq!(e.problem, "extensions/risky");
     assert!(e.message.contains("hooks"), "{}", e.message);
 }
+
+/// S058: the first launch's question is due until answered; "Not now" is kept; a folder is chosen in the
+/// system's dialog, Cancel changing nothing, proven writable and holding each project's pages.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_codex_folder_is_asked_until_answered_and_chosen_in_the_systems_dialog() {
+    use crate::pickers::testing::FakePickers;
+    let (t, core) = core("cmd-codex-folder");
+    let asked = codex_folder(&core).await.expect("read");
+    assert_eq!(asked.state, cc_ipc::WorkspaceFolderState::NotAsked);
+    assert_eq!(asked.folder, None);
+
+    // Cancel in the dialog: still not asked, nothing made.
+    let cancelled = set_codex_folder(&core, Arc::new(FakePickers::default()), true)
+        .await
+        .expect("cancelled");
+    assert_eq!(cancelled.state, cc_ipc::WorkspaceFolderState::NotAsked);
+    // "Not now".
+    let declined = set_codex_folder(&core, Arc::new(FakePickers::default()), false)
+        .await
+        .expect("not now");
+    assert_eq!(declined.state, cc_ipc::WorkspaceFolderState::Declined);
+
+    let chosen = t.path().join("Codex");
+    assert!(!chosen.exists());
+    let kept = set_codex_folder(
+        &core,
+        Arc::new(FakePickers {
+            folder: Some(chosen.clone()),
+            ..FakePickers::default()
+        }),
+        true,
+    )
+    .await
+    .expect("chosen");
+    assert_eq!(kept.state, cc_ipc::WorkspaceFolderState::Chosen);
+    assert_eq!(kept.folder, Some(chosen.display().to_string()));
+    assert!(chosen.is_dir());
+    assert!(!chosen.join(cc_app::codex_folder::PROBE).exists());
+    assert_eq!(codex_folder(&core).await.expect("read again"), kept);
+    assert_eq!(
+        dismiss_codex_folder_notice(&core).await.expect("dismissed"),
+        kept
+    );
+}

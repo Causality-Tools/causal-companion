@@ -638,6 +638,32 @@ pub struct SearchEnginesView {
     pub key_note: Option<String>,
 }
 
+/// Where the Codex is mirrored as plain files (S058).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkspaceFolderState {
+    /// Not asked yet: the first launch asks.
+    NotAsked,
+    /// The person said "Not now".
+    Declined,
+    /// A folder is chosen.
+    Chosen,
+}
+
+/// The workspace folder as Settings and the first launch show it (S058): the choice, in words, a
+/// mirror that failed (said once in a session, naming the folder) and the files edited by hand there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFolderView {
+    pub state: WorkspaceFolderState,
+    /// The folder, when one is chosen.
+    pub folder: Option<String>,
+    pub words: String,
+    pub notice: Option<String>,
+    /// By their path inside the folder: left as the person made them, never read back.
+    pub edited: Vec<String>,
+}
+
 /// An add-on read without running it, as the install dialog shows it (S074): what it is, every host it
 /// can reach, its tools with their classes, its scripts and its files, and the hash of them all that an
 /// install approves.

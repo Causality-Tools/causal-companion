@@ -1425,6 +1425,8 @@ impl App {
             ..cc_codex::gather_case_facts(&store).map_err(codex_error)?
         };
         codex.write_index(&facts, &run).map_err(codex_error)?;
+        // The pages as they now are, mirrored into the person's folder; never failing the map (S058).
+        self.mirror_after(project, &store);
         Ok(Extraction::Ran(Box::new(ExtractionRan {
             host: routed.host.clone(),
             model: routed.model.clone(),
@@ -2063,6 +2065,8 @@ impl App {
                     .trim_end_matches('.')
             ));
         }
+        // The run's pages, its harness page among them, mirrored into the person's folder (S058).
+        self.mirror_after(project, &store);
         let drawn_files = performer
             .drawn
             .into_inner()

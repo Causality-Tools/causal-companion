@@ -1179,6 +1179,36 @@ async fn addons(
     commands::addons(&core).await
 }
 
+/// Where the Codex is mirrored as plain files, with what this session's mirrors said (S058).
+#[tauri::command]
+#[specta::specta]
+async fn codex_folder(
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::WorkspaceFolderView, Failure> {
+    commands::codex_folder(&core).await
+}
+
+/// The person's answer to where the Codex is mirrored: with `choose`, a folder chosen in the system's
+/// dialog and proven writable; without, "Not now" (S058).
+#[tauri::command]
+#[specta::specta]
+async fn set_codex_folder(
+    choose: bool,
+    core: tauri::State<'_, core::Core>,
+    pickers: tauri::State<'_, SharedPickers>,
+) -> Result<cc_ipc::WorkspaceFolderView, Failure> {
+    commands::set_codex_folder(&core, pickers.inner().clone(), choose).await
+}
+
+/// Dismisses the notice of a mirror that failed, for this session (S058).
+#[tauri::command]
+#[specta::specta]
+async fn dismiss_codex_folder_notice(
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::WorkspaceFolderView, Failure> {
+    commands::dismiss_codex_folder_notice(&core).await
+}
+
 /// The search engines the web is researched on: which are on, and whether Brave has its key (S079).
 #[tauri::command]
 #[specta::specta]
@@ -2157,6 +2187,9 @@ pub fn ipc() -> Builder<tauri::Wry> {
             inspect_addon,
             install_addon,
             addons,
+            codex_folder,
+            set_codex_folder,
+            dismiss_codex_folder_notice,
             search_engines,
             set_search_engine,
             set_searxng,

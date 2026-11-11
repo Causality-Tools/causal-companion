@@ -959,6 +959,9 @@ pub struct App {
     /// The pace every page read keeps (S080): one request at a time to a host, and what each host's
     /// `robots.txt` asked, kept a day. Shared with twins, so two runs take turns at a host too.
     page_pace: std::sync::Arc<cc_research::Pace>,
+    /// What this session's mirrors into the workspace folder said (S058), shared with every twin and
+    /// the window's reader, so a failure is said once.
+    mirror_notes: codex_folder::MirrorNotes,
 }
 
 /// Marks a project Shared or Private over `person`, and moves its saved replies with `cache`: into its
@@ -1087,6 +1090,7 @@ impl App {
             search_endpoints: Default::default(),
             reference_endpoints: Default::default(),
             page_pace: Default::default(),
+            mirror_notes: Default::default(),
         };
         // A search engine the person runs is admitted for searches from the start (S079).
         app.admit_search_host()?;
@@ -1264,6 +1268,7 @@ impl App {
             search_endpoints: self.search_endpoints.clone(),
             reference_endpoints: self.reference_endpoints.clone(),
             page_pace: self.page_pace.clone(),
+            mirror_notes: self.mirror_notes.clone(),
         })
     }
 
@@ -1881,7 +1886,9 @@ pub fn folder(store: &ProjectStore) -> Result<Option<PathBuf>> {
 
 pub mod addons;
 mod chapters;
+pub mod codex_folder;
 pub use chapters::ChapterReport;
+pub use codex_folder::{CodexFolder, FolderChoice, MirrorNotes};
 mod wiki;
 pub use wiki::WikiReport;
 mod budget;

@@ -305,6 +305,15 @@ export const commands = {
 	installAddon: (source: string, content: string, hosts: string[]) => typedError<InstalledAddonView_Serialize[], Failure>(__TAURI_INVOKE("install_addon", { source, content, hosts })),
 	/**  The add-ons installed (S074). */
 	addons: () => typedError<InstalledAddonView_Serialize[], Failure>(__TAURI_INVOKE("addons")),
+	/**  Where the Codex is mirrored as plain files, with what this session's mirrors said (S058). */
+	codexFolder: () => typedError<WorkspaceFolderView_Serialize, Failure>(__TAURI_INVOKE("codex_folder")),
+	/**
+	 *  The person's answer to where the Codex is mirrored: with `choose`, a folder chosen in the system's
+	 *  dialog and proven writable; without, "Not now" (S058).
+	 */
+	setCodexFolder: (choose: boolean) => typedError<WorkspaceFolderView_Serialize, Failure>(__TAURI_INVOKE("set_codex_folder", { choose })),
+	/**  Dismisses the notice of a mirror that failed, for this session (S058). */
+	dismissCodexFolderNotice: () => typedError<WorkspaceFolderView_Serialize, Failure>(__TAURI_INVOKE("dismiss_codex_folder_notice")),
 	/**  The search engines the web is researched on: which are on, and whether Brave has its key (S079). */
 	searchEngines: () => typedError<SearchEnginesView_Serialize, Failure>(__TAURI_INVOKE("search_engines")),
 	/**  Switches a search engine on or off, by its key, and lists them again; a scraped engine is refused. */
@@ -2996,6 +3005,49 @@ export type WorkingFilesView_Serialize = {
 	folder: string,
 	files: FileView_Serialize[],
 	backups: number,
+};
+
+/**  Where the Codex is mirrored as plain files (S058). */
+export type WorkspaceFolderState = 
+/**  Not asked yet: the first launch asks. */
+"notAsked" | 
+/**  The person said "Not now". */
+"declined" | 
+/**  A folder is chosen. */
+"chosen";
+
+/**
+ *  The workspace folder as Settings and the first launch show it (S058): the choice, in words, a
+ *  mirror that failed (said once in a session, naming the folder) and the files edited by hand there.
+ */
+export type WorkspaceFolderView = WorkspaceFolderView_Serialize | WorkspaceFolderView_Deserialize;
+
+/**
+ *  The workspace folder as Settings and the first launch show it (S058): the choice, in words, a
+ *  mirror that failed (said once in a session, naming the folder) and the files edited by hand there.
+ */
+export type WorkspaceFolderView_Deserialize = {
+	state: WorkspaceFolderState,
+	/**  The folder, when one is chosen. */
+	folder?: string | null,
+	words: string,
+	notice?: string | null,
+	/**  By their path inside the folder: left as the person made them, never read back. */
+	edited: string[],
+};
+
+/**
+ *  The workspace folder as Settings and the first launch show it (S058): the choice, in words, a
+ *  mirror that failed (said once in a session, naming the folder) and the files edited by hand there.
+ */
+export type WorkspaceFolderView_Serialize = {
+	state: WorkspaceFolderState,
+	/**  The folder, when one is chosen. */
+	folder: string | null,
+	words: string,
+	notice: string | null,
+	/**  By their path inside the folder: left as the person made them, never read back. */
+	edited: string[],
 };
 
 /* Tauri Specta runtime */

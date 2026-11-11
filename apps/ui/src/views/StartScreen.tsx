@@ -1,8 +1,12 @@
 import type { ReactNode } from "react";
 import type { Failure, ProjectSummary } from "../bindings";
+import { CodexFolderQuestion } from "./CodexFolder";
 import { FailureNotice } from "./FailureNotice";
 
-/** The start screen, like Word's: recent projects, each with its Working Document and when it was edited; New project (S164). */
+/**
+ * The start screen, like Word's: recent projects, each with its Working Document and when it was edited; New project
+ * (S164). The first launch asks here where the Codex's folder goes (S058).
+ */
 export function StartScreen({
   projects,
   failure,
@@ -37,6 +41,7 @@ export function StartScreen({
         <h2>Recent projects</h2>
         {failure ? <FailureNotice failure={failure} /> : null}
         {recovery}
+        <CodexFolderQuestion />
         {projects.length === 0 && !failure ? <p className="empty">No projects yet. Make one to start.</p> : null}
         <ul className="project-cards">
           {projects.map((p) => (

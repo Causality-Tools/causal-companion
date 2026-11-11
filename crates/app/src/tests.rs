@@ -5219,6 +5219,7 @@ mod adopt;
 mod allowlist;
 mod budget;
 mod chapters;
+mod codex_folder;
 mod commands;
 mod curation;
 mod dialog;

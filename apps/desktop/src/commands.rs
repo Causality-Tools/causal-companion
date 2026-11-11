@@ -4214,3 +4214,78 @@ pub fn font_licences() -> Vec<cc_ipc::FontLicenceView> {
         })
         .collect()
 }
+
+fn codex_folder_view(f: cc_app::CodexFolder) -> cc_ipc::WorkspaceFolderView {
+    let (state, folder) = match f.choice {
+        cc_app::FolderChoice::NotAsked => (cc_ipc::WorkspaceFolderState::NotAsked, None),
+        cc_app::FolderChoice::Declined => (cc_ipc::WorkspaceFolderState::Declined, None),
+        cc_app::FolderChoice::At(p) => (
+            cc_ipc::WorkspaceFolderState::Chosen,
+            Some(p.display().to_string()),
+        ),
+    };
+    cc_ipc::WorkspaceFolderView {
+        state,
+        folder,
+        words: f.words,
+        notice: f.notice,
+        edited: f.edited,
+    }
+}
+
+/// Where the Codex is mirrored as plain files, with what this session's mirrors said (S058). Read
+/// beside a long job.
+pub async fn codex_folder(core: &Core) -> Result<cc_ipc::WorkspaceFolderView, Failure> {
+    core.read(|reader| {
+        cc_app::codex_folder::folder(reader.person(), reader.mirror_notes())
+            .map(codex_folder_view)
+            .map_err(fail)
+    })
+    .await
+}
+
+/// The person's answer to where the Codex is mirrored (S058): with `choose`, the folder is chosen in the
+/// system's dialog, proven writable by a probe file and every project mirrored into it, Cancel changing
+/// nothing; without, "Not now".
+pub async fn set_codex_folder(
+    core: &Core,
+    pickers: Arc<dyn crate::pickers::Pickers>,
+    choose: bool,
+) -> Result<cc_ipc::WorkspaceFolderView, Failure> {
+    let chosen = if choose {
+        match dialog(pickers, |p| {
+            p.folder("Choose where the Codex's folder goes")
+        })
+        .await?
+        {
+            Some(path) => Some(path),
+            None => return codex_folder(core).await,
+        }
+    } else {
+        None
+    };
+    core.read(move |reader| {
+        cc_app::codex_folder::choose(
+            reader.person(),
+            reader.holder(),
+            reader.mirror_notes(),
+            chosen.as_deref(),
+        )
+        .map(codex_folder_view)
+        .map_err(fail)
+    })
+    .await
+}
+
+/// Dismisses the notice of a mirror that failed: it is not said again this session (S058).
+pub async fn dismiss_codex_folder_notice(
+    core: &Core,
+) -> Result<cc_ipc::WorkspaceFolderView, Failure> {
+    core.read(|reader| {
+        reader.mirror_notes().dismiss();
+        cc_app::codex_folder::folder(reader.person(), reader.mirror_notes())
+            .map(codex_folder_view)
+            .map_err(fail)
+    })
+    .await
+}

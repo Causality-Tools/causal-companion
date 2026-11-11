@@ -38,6 +38,9 @@ pub struct Reader {
     sandbox: std::sync::Arc<cc_sandbox::Sandbox>,
     /// The app's modules, so they are listed beside a long job (S117).
     modules: cc_app::modules::Modules,
+    /// What this session's mirrors into the workspace folder said, read and dismissed beside a long
+    /// job (S058).
+    mirror_notes: cc_app::MirrorNotes,
 }
 
 impl Reader {
@@ -58,6 +61,16 @@ impl Reader {
     /// The modules the app works with: carried, added to the data folder, and compiled in (S117).
     pub fn modules(&self) -> &cc_app::modules::Modules {
         &self.modules
+    }
+
+    /// What this session's mirrors into the workspace folder said (S058).
+    pub fn mirror_notes(&self) -> &cc_app::MirrorNotes {
+        &self.mirror_notes
+    }
+
+    /// The name this process writes into a project's lock.
+    pub fn holder(&self) -> &'static str {
+        self.holder
     }
 
     /// The projects, in the order made.
@@ -133,6 +146,7 @@ impl Core {
                         models: o.app.in_app_models(),
                         sandbox: o.app.sandbox(),
                         modules: o.app.modules().clone(),
+                        mirror_notes: o.app.mirror_notes(),
                     })
                     .map_err(|e| Failure::from(e.entry())),
                 Err(f) => Err(f.clone()),

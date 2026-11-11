@@ -133,6 +133,8 @@ impl App {
                 )
             })
             .map_err(|e| AppError::Work(e.entry()))?;
+        // The document's page mirrored into the person's folder, never failing the document (S058).
+        self.mirror_after(project, &store);
         let mut spans: Vec<usize> = answer
             .claims
             .iter()
