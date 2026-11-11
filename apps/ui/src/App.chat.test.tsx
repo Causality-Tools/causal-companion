@@ -117,6 +117,8 @@ vi.mock("./bindings", () => ({
     suggestModules: vi.fn(() => Promise.resolve({ status: "ok", data: { kind: "nothing", words: "", modules: [] } })),
     acceptModules: vi.fn(),
     declineModules: vi.fn(),
+    projectAngles: vi.fn(() => Promise.resolve({ status: "ok", data: { held: [], library: [], cap: 4 } })),
+    swapAngle: vi.fn(),
     lessons: vi.fn().mockResolvedValue({ status: "ok", data: { note: "", projects: [], shared: [] } }),
     reviewLesson: vi.fn(),
     goBack: vi.fn(),

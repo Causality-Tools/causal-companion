@@ -99,6 +99,7 @@ async fn a_project_with_no_module_runs_on_the_base_ontology_and_the_general_angl
         Some(Framing {
             angle: GENERAL_ANGLE.to_string(),
             modules: Vec::new(),
+            angles: vec![GENERAL_ANGLE.to_string()],
         })
     );
 
@@ -123,6 +124,7 @@ async fn a_project_with_no_module_runs_on_the_base_ontology_and_the_general_angl
         Some(Framing {
             angle: "jots.review".to_string(),
             modules: vec!["jots".to_string(), "tallies".to_string()],
+            angles: vec!["jots.review".to_string()],
         })
     );
 }

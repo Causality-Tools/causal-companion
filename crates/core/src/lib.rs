@@ -9,6 +9,7 @@
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Harness/Agent-Loop.md,
 //! Product/Harness/Reading-and-Citations.md, Product/Harness/Harness-Tree.md.
 
+mod angle;
 mod calibration;
 mod chat;
 mod delivery;
@@ -20,6 +21,7 @@ mod ledger;
 mod run;
 mod turn;
 
+pub use angle::{Angle, Angles, MAX_ANGLES};
 pub use calibration::{
     Calibrated, Calibration, LEARNING, Label, MARGIN, MIN_KEPT, SAMPLE_EVERY, Saving, Uncalibrated,
     Way, calibrate, sampled, saving, way,

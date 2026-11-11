@@ -51,6 +51,8 @@ vi.mock("./bindings", () => ({
     suggestModules: vi.fn(() => Promise.resolve({ status: "ok", data: { kind: "nothing", words: "", modules: [] } })),
     acceptModules: vi.fn(),
     declineModules: vi.fn(),
+    projectAngles: vi.fn(() => Promise.resolve({ status: "ok", data: { held: [], library: [], cap: 4 } })),
+    swapAngle: vi.fn(),
     sandboxOff: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     recovery: vi.fn(() => Promise.resolve({ status: "ok", data: { code: null, entry: false, replacesKey: false } })),
     recover: vi.fn(),

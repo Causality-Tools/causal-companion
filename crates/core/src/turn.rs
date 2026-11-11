@@ -547,6 +547,10 @@ pub struct Plan {
     /// A research task's sources that bear: which of the project's files, and which kinds of page.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
+    /// The angles the plan picked to answer from, when it was offered some and none was addressed
+    /// (S119): one answers unasked; several are past the line.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub angles: Vec<String>,
 }
 
 impl Plan {

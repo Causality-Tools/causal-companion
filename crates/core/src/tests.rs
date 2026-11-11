@@ -42,6 +42,7 @@ fn input(kind: TaskKind) -> RunInput {
         lessons: Vec::new(),
         profile: Vec::new(),
         skills: Vec::new(),
+        angles: Angles::default(),
     }
 }
 
@@ -347,6 +348,7 @@ fn a_step_with_no_reason_records_no_reason_given() {
     assert_eq!(r.after, Some(1));
 }
 
+mod angles;
 mod approvals;
 mod change;
 mod chat;

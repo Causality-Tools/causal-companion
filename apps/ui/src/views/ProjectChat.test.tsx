@@ -20,6 +20,8 @@ vi.mock("../bindings", () => ({
       Promise.resolve({ status: "ok", data: "Written to outputs/What are A and B.docx: 2 claims, each anchored to its sources." }),
     ),
     undoFileChange: vi.fn(),
+    projectAngles: vi.fn(() => Promise.resolve({ status: "ok", data: { held: [], library: [], cap: 4 } })),
+    swapAngle: vi.fn(),
     addDroppedDocuments: vi.fn(() =>
       Promise.resolve({ status: "ok", data: ["notes.md is now one of Demo's documents: ask about it, and the answer can cite it."] }),
     ),

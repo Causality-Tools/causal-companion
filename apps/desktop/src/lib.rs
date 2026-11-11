@@ -1323,6 +1323,28 @@ async fn decline_modules(
     commands::decline_modules(&core, project).await
 }
 
+/// A project's perspectives and the rest of the person's library, for the composer's picker (S119).
+#[tauri::command]
+#[specta::specta]
+async fn project_angles(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::ProjectAnglesView, Failure> {
+    commands::project_angles(&core, project).await
+}
+
+/// Takes a perspective into the project; at its cap, `out` names the one that goes (S119).
+#[tauri::command]
+#[specta::specta]
+async fn swap_angle(
+    project: String,
+    id: String,
+    out: Option<String>,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::ProjectAnglesView, Failure> {
+    commands::swap_angle(&core, project, id, out).await
+}
+
 /// Switches a module on or off for a project; the next map reads every document again with it.
 #[tauri::command]
 #[specta::specta]
@@ -2165,6 +2187,8 @@ pub fn ipc() -> Builder<tauri::Wry> {
             suggest_modules,
             accept_modules,
             decline_modules,
+            project_angles,
+            swap_angle,
             lessons,
             review_lesson,
             go_back,

@@ -872,6 +872,31 @@ pub struct OfferedModuleView {
     pub about: String,
 }
 
+/// A perspective, an angle (S119): its id, the `@handle` that addresses it, its name and its pack,
+/// none for the base perspective and the person's own; whether it is the project's default, and why
+/// it is greyed when its pack is off in the project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AngleView {
+    pub id: String,
+    pub handle: String,
+    pub name: String,
+    pub module: Option<String>,
+    pub default: bool,
+    pub off: Option<String>,
+}
+
+/// A project's perspectives, as the composer's picker lists them (S119): those it holds, at most
+/// `cap`, its default first; and the rest of the person's library, which can be taken in, asking
+/// which one goes when the project holds `cap`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectAnglesView {
+    pub held: Vec<AngleView>,
+    pub library: Vec<AngleView>,
+    pub cap: u32,
+}
+
 /// A module, as Settings › Add-ons lists it (S116, S117): what it says of itself and, when the
 /// validator refused it, every problem, each naming its field. A refused module never loads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]

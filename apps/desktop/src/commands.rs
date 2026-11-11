@@ -2482,6 +2482,75 @@ pub async fn accept_modules(
     .await
 }
 
+/// A project's perspectives as the picker shows them, with the rest of the person's library.
+fn angles_view(
+    app: &cc_app::App,
+    held: Vec<cc_app::angles::ProjectAngle>,
+) -> Result<cc_ipc::ProjectAnglesView, Failure> {
+    let library = cc_app::angles::library(app.modules(), app.person()).map_err(fail)?;
+    let view =
+        |a: &cc_app::angles::AngleCopy, default: bool, off: Option<String>| cc_ipc::AngleView {
+            id: a.id.clone(),
+            handle: a.handle.clone(),
+            name: a.name.clone(),
+            module: a.module.clone(),
+            default,
+            off,
+        };
+    Ok(cc_ipc::ProjectAnglesView {
+        library: library
+            .iter()
+            .filter(|l| !held.iter().any(|h| h.angle.id == l.id))
+            .map(|l| view(l, false, None))
+            .collect(),
+        held: held
+            .iter()
+            .map(|h| view(&h.angle, h.default, h.off.clone()))
+            .collect(),
+        cap: cc_app::angles::ANGLE_CAP as u32,
+    })
+}
+
+/// A project's perspectives and the rest of the person's library (S119), for the composer's picker.
+pub async fn project_angles(
+    core: &Core,
+    project: String,
+) -> Result<cc_ipc::ProjectAnglesView, Failure> {
+    core.call(move |app, _| {
+        let entry = entry_of(app, &project)?;
+        let store = app
+            .person()
+            .open_project(&entry.id, app.holder())
+            .map_err(fail)?;
+        let held = cc_app::angles::project_angles(app.modules(), &store).map_err(fail)?;
+        angles_view(app, held)
+    })
+    .await
+}
+
+/// Takes a perspective from the library into the project (S119). With the project holding its cap
+/// and no `out` named, it is refused in words naming those held, so the window asks which one goes;
+/// `out` named, that one goes.
+pub async fn swap_angle(
+    core: &Core,
+    project: String,
+    id: String,
+    out: Option<String>,
+) -> Result<cc_ipc::ProjectAnglesView, Failure> {
+    core.call(move |app, _| {
+        let entry = entry_of(app, &project)?;
+        let store = app
+            .person()
+            .open_project(&entry.id, app.holder())
+            .map_err(fail)?;
+        let held =
+            cc_app::angles::swap_in(app.modules(), app.person(), &store, &id, out.as_deref())
+                .map_err(fail)?;
+        angles_view(app, held)
+    })
+    .await
+}
+
 /// Declines the suggestion card (S118): each pack on it is remembered as declined and never offered to
 /// the project again. Gives the card, now empty.
 pub async fn decline_modules(

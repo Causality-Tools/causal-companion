@@ -313,6 +313,12 @@ button { font: inherit; color: inherit; }
 .ask button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 14px; cursor: pointer; }
 .ask button[type="submit"] { background: var(--accent); border-color: var(--accent); color: #ffffff; }
 .ask button:disabled { opacity: 0.5; cursor: default; }
+.perspectives { position: relative; }
+.perspectives [role="group"] { position: absolute; bottom: 100%; right: 0; min-width: 240px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+.perspectives ul, .handle-completions { list-style: none; margin: 0 0 6px; padding: 0; }
+.perspectives li { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
+.perspective.off, .perspective-note { color: var(--muted, inherit); font-size: 0.9em; }
+.handle-completions { position: absolute; bottom: 100%; left: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 4px; }
 /* The improve box sits under the composer's row, with its tip under it when ticked (S101). */
 .ask { flex-wrap: wrap; }
 .ask .improve-box { flex-basis: 100%; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }

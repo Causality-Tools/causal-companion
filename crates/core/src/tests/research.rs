@@ -278,6 +278,7 @@ fn each_search_and_page_read_asks_on_its_own_and_the_plan_approves_none() {
         kind: None,
         queries: vec![],
         sources: vec![],
+        angles: vec![],
     };
     assert_eq!(plan.asking(&log.input.tools), ["read_page"]);
 

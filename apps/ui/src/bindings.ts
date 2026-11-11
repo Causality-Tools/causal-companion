@@ -156,6 +156,10 @@ export const commands = {
 	acceptModules: (project: string, names: string[]) => typedError<ModuleView[], Failure>(__TAURI_INVOKE("accept_modules", { project, names })),
 	/**  Declines the suggestion card; its packs are never offered to the project again (S118). */
 	declineModules: (project: string) => typedError<ModuleSuggestionView, Failure>(__TAURI_INVOKE("decline_modules", { project })),
+	/**  A project's perspectives and the rest of the person's library, for the composer's picker (S119). */
+	projectAngles: (project: string) => typedError<ProjectAnglesView_Serialize, Failure>(__TAURI_INVOKE("project_angles", { project })),
+	/**  Takes a perspective into the project; at its cap, `out` names the one that goes (S119). */
+	swapAngle: (project: string, id: string, out: string | null) => typedError<ProjectAnglesView_Serialize, Failure>(__TAURI_INVOKE("swap_angle", { project, id, out })),
 	/**  The lessons the person's projects hold, for Memory: those waiting for review first (S100). */
 	lessons: () => typedError<MemoryView_Serialize, Failure>(__TAURI_INVOKE("lessons")),
 	/**  Keeps or discards a lesson waiting for the person's review, and lists Memory again (S100). */
@@ -589,6 +593,41 @@ export type AdoptedView = {
 	words: string,
 	/**  What Go back restores, in a sentence. */
 	back: string,
+};
+
+/**
+ *  A perspective, an angle (S119): its id, the `@handle` that addresses it, its name and its pack,
+ *  none for the base perspective and the person's own; whether it is the project's default, and why
+ *  it is greyed when its pack is off in the project.
+ */
+export type AngleView = AngleView_Serialize | AngleView_Deserialize;
+
+/**
+ *  A perspective, an angle (S119): its id, the `@handle` that addresses it, its name and its pack,
+ *  none for the base perspective and the person's own; whether it is the project's default, and why
+ *  it is greyed when its pack is off in the project.
+ */
+export type AngleView_Deserialize = {
+	id: string,
+	handle: string,
+	name: string,
+	module?: string | null,
+	default: boolean,
+	off?: string | null,
+};
+
+/**
+ *  A perspective, an angle (S119): its id, the `@handle` that addresses it, its name and its pack,
+ *  none for the base perspective and the person's own; whether it is the project's default, and why
+ *  it is greyed when its pack is off in the project.
+ */
+export type AngleView_Serialize = {
+	id: string,
+	handle: string,
+	name: string,
+	module: string | null,
+	default: boolean,
+	off: string | null,
 };
 
 /**
@@ -2163,6 +2202,35 @@ export type ProfileView_Serialize = {
 	note: string,
 	/**  How full the list of the person's own sentences is, in a sentence. */
 	room: string,
+};
+
+/**
+ *  A project's perspectives, as the composer's picker lists them (S119): those it holds, at most
+ *  `cap`, its default first; and the rest of the person's library, which can be taken in, asking
+ *  which one goes when the project holds `cap`.
+ */
+export type ProjectAnglesView = ProjectAnglesView_Serialize | ProjectAnglesView_Deserialize;
+
+/**
+ *  A project's perspectives, as the composer's picker lists them (S119): those it holds, at most
+ *  `cap`, its default first; and the rest of the person's library, which can be taken in, asking
+ *  which one goes when the project holds `cap`.
+ */
+export type ProjectAnglesView_Deserialize = {
+	held: AngleView_Deserialize[],
+	library: AngleView_Deserialize[],
+	cap: number,
+};
+
+/**
+ *  A project's perspectives, as the composer's picker lists them (S119): those it holds, at most
+ *  `cap`, its default first; and the rest of the person's library, which can be taken in, asking
+ *  which one goes when the project holds `cap`.
+ */
+export type ProjectAnglesView_Serialize = {
+	held: AngleView_Serialize[],
+	library: AngleView_Serialize[],
+	cap: number,
 };
 
 /**  One project's saved replies, as its settings show them (S153). */

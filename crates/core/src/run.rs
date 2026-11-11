@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use cc_catalogue::Catalogued;
 
+use crate::angle::{Angle, Angles, Picked, answer_section, picked, plan_section, several_words};
 use crate::calibration::{Calibrated, LEARNING, Way, way};
 use crate::chat::History;
 use crate::delivery::{
@@ -72,6 +73,22 @@ fn names(names: &[String]) -> String {
 
 /// What the step list says of a plan that names tools which ask (S082): a plan approves nothing, so
 /// each call still asks when it is made.
+/// Adds the plan's pick of angles to its schema (S119): at most [`crate::MAX_ANGLES`] of `ids`,
+/// required, so a plan says it picked none. No ids, no field.
+fn with_angles(schema: &mut serde_json::Value, ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    schema["properties"]["angles"] = serde_json::json!({
+        "type": "array",
+        "maxItems": crate::MAX_ANGLES,
+        "items": { "type": "string", "enum": ids }
+    });
+    if let Some(required) = schema["required"].as_array_mut() {
+        required.push("angles".into());
+    }
+}
+
 fn plan_asks_words(asking: &[String]) -> String {
     match asking {
         [one] => format!(
@@ -334,6 +351,10 @@ pub struct RunInput {
     /// used. A log written before them reads back with none, and a run with none is logged as before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<SkillCard>,
+    /// The angles the turn may answer from, those the person addressed and the default (S119). A log
+    /// written before them reads back with none, and a run with none is logged as before.
+    #[serde(default, skip_serializing_if = "Angles::is_empty")]
+    pub angles: Angles,
 }
 
 /// A skill as a run carries it (S077): its name and short description, what it takes, and its body only
@@ -605,6 +626,7 @@ impl RunInput {
             lessons: Vec::new(),
             profile: Vec::new(),
             skills: Vec::new(),
+            angles: Angles::default(),
         }
     }
 
@@ -1201,6 +1223,9 @@ pub struct Run {
     /// The notes said as not triaged, so a note is said once however many of its parts were not.
     #[serde(default)]
     unasked_notes: Vec<usize>,
+    /// The angles answering (S119): those addressed, or the one the plan picked, or the default.
+    #[serde(default)]
+    answering: Vec<Angle>,
     phase: Phase,
 }
 
@@ -1265,6 +1290,7 @@ impl Run {
             marked: Vec::new(),
             unasked: Vec::new(),
             unasked_notes: Vec::new(),
+            answering: input.angles.answering(),
             texts,
             input,
             book,
@@ -1936,6 +1962,8 @@ impl Run {
         let id = self.next_id();
         let mut p = self.tools_section();
         p.push_str(&self.skills_section());
+        // The module-and-angle slot (S119): the angles addressed, or those the plan may pick from.
+        p.push_str(&plan_section(&self.input.angles));
         p.push_str(&self.profile_section());
         p.push_str(&self.orientation_section());
         p.push_str(&self.lessons_section());
@@ -1950,7 +1978,7 @@ impl Run {
         p.push_str(&budget);
         // A research task is planned as an inquiry, with its seed queries and the sources that bear
         // (S082), once its kind is settled: a plan that still chooses the kind is planned as any task.
-        let (system, schema) = if self.kind == TaskKind::Research && !self.planner_routes {
+        let (system, mut schema) = if self.kind == TaskKind::Research && !self.planner_routes {
             (
                 format!("{PLAN_SYSTEM}{RESEARCH_PLAN}"),
                 research_plan_schema(&self.input.tools),
@@ -1961,6 +1989,8 @@ impl Run {
                 plan_schema(&self.input.tools, self.planner_routes),
             )
         };
+        // With angles to pick from and none addressed, the plan picks in `angles` (S119).
+        with_angles(&mut schema, &self.input.angles.pickable());
         let effects = vec![
             Effect::Emit(Frame::StepStarted {
                 step: self.step,
@@ -2789,6 +2819,35 @@ impl Run {
         }
     }
 
+    /// What the plan's pick of angles comes to (S119): one picked answers, recorded on the plan's
+    /// step; several are past the line, said, and the default answers; none leaves the default.
+    fn read_angles(&mut self, ids: &[String]) {
+        match picked(&self.input.angles, ids) {
+            Picked::None => {}
+            Picked::One(angle) => {
+                let mut record =
+                    StepRecord::new(self.step, Operation::Plan, Some(Role::Planner), "");
+                record.reason = format!("the planner picked the perspective {}", angle.name);
+                self.records.push(record);
+                self.answering = vec![angle];
+            }
+            Picked::Several(several) => {
+                let words = several_words(&several, self.input.angles.default.as_ref());
+                let mut record =
+                    StepRecord::new(self.step, Operation::Plan, Some(Role::Planner), "");
+                record.reason = words.clone();
+                self.records.push(record);
+                self.noted.push(words);
+            }
+        }
+    }
+
+    /// The angles answering the run (S119): those addressed, or the one its plan picked, or the
+    /// default; none for a run given no angle.
+    pub fn answering(&self) -> &[Angle] {
+        &self.answering
+    }
+
     /// A plan, or after two replies that do not fit, no plan: the plan guides, it never blocks.
     fn read_plan(&mut self, text: &str) -> Phase {
         match parse_plan(text) {
@@ -2810,6 +2869,8 @@ impl Run {
                         return Phase::Plan;
                     }
                 }
+                // The angle the plan picked answers unasked; several are past the line (S119).
+                self.read_angles(&plan.angles);
                 // A plan approves nothing: the tools it names that ask are said, as asking first.
                 let asking = plan.asking(&self.input.tools);
                 if !asking.is_empty() {
@@ -3200,6 +3261,8 @@ impl Run {
             p.push_str(&self.tools_section());
         }
         p.push_str(&self.skills_section());
+        // The module-and-angle slot (S119): each answering angle's chat framing.
+        p.push_str(&answer_section(&self.answering));
         p.push_str(&self.profile_section());
         p.push_str(&self.orientation_section());
         p.push_str(&self.lessons_section());

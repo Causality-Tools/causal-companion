@@ -1400,6 +1400,38 @@ async fn a_project_s_main_pack_and_its_suggestion_card() {
     assert_eq!(card.kind, "nothing");
 }
 
+/// S119: the composer's picker lists a project's perspectives, the base one alone with no pack, as its
+/// default, and the cap; one not in the library is refused in words; one held is taken in as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_s_perspectives_are_listed_for_the_picker() {
+    let (_t, core) = core("cmd-s119");
+    let p = new_project(&core, "Demo".into(), demo_folder())
+        .await
+        .expect("made");
+    let view = project_angles(&core, p.id.clone()).await.expect("listed");
+    assert_eq!(view.cap, 4);
+    assert_eq!(
+        view.held,
+        [cc_ipc::AngleView {
+            id: "general".into(),
+            handle: "@general".into(),
+            name: "General".into(),
+            module: None,
+            default: true,
+            off: None,
+        }]
+    );
+    assert!(view.library.iter().all(|a| a.id != "general"), "{view:?}");
+    let refused = swap_angle(&core, p.id.clone(), "nowhere.else".into(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.problem, "app/no-such-angle");
+    let same = swap_angle(&core, p.id.clone(), "general".into(), None)
+        .await
+        .expect("held already");
+    assert_eq!(same, view);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_project_s_modules_are_listed_and_one_is_switched_on_and_off() {
     let (_t, core) = core("cmd-modules");

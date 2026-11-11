@@ -3,6 +3,7 @@ import {
   Channel,
   commands,
   events,
+  type AngleView,
   type CitationView,
   type Failure,
   type ImproveEstimateView,
@@ -12,6 +13,7 @@ import {
 import { FailureNotice } from "./FailureNotice";
 import { notAnswering } from "./failures";
 import { Thread, type TurnView } from "./Thread";
+import { Perspectives, completions, typingHandle } from "./Perspectives";
 import type { InsertInto } from "./Answer";
 
 export type ProjectChatProps = {
@@ -60,6 +62,18 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
   const [improve, setImprove] = useState(false);
   const [estimate, setEstimate] = useState<ImproveEstimateView | null>(null);
   const composer = useRef<HTMLFormElement | null>(null);
+  // The project's perspectives as the picker read them, and where the caret is, for @ completion (S119).
+  const [held, setHeld] = useState<AngleView[]>([]);
+  const [caret, setCaret] = useState(0);
+  const typing = typingHandle(question, caret);
+  const offered = typing ? completions(held, typing.typed) : [];
+  const complete = (a: AngleView) => {
+    if (!typing) return;
+    const end = typing.start + 1 + typing.typed.length;
+    const next = `${question.slice(0, typing.start)}${a.handle} ${question.slice(end).replace(/^\s+/, "")}`;
+    setQuestion(next);
+    setCaret(typing.start + a.handle.length + 1);
+  };
   // The project shown now: a reply that comes back for another is dropped.
   const shown = useRef(project);
 
@@ -322,9 +336,40 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
         <textarea
           aria-label="Your question"
           value={question}
-          onChange={(e) => setQuestion(e.target.value)}
-          placeholder="Ask about this project's documents"
+          onChange={(e) => {
+            setQuestion(e.target.value);
+            setCaret(e.target.selectionStart ?? e.target.value.length);
+          }}
+          onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
+          onKeyDown={(e) => {
+            if (e.key === "Tab" && offered.length > 0) {
+              e.preventDefault();
+              complete(offered[0]);
+            }
+          }}
+          placeholder="Ask about this project's documents, or type @ for a perspective"
           rows={2}
+        />
+        {offered.length > 0 ? (
+          <ul className="handle-completions" role="listbox" aria-label="Perspectives to address">
+            {offered.map((a) => (
+              <li key={a.id} role="option" aria-selected={false}>
+                <button type="button" onClick={() => complete(a)}>
+                  {a.handle} {a.name}
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <Perspectives
+          project={project}
+          question={question}
+          onQuestion={(q) => {
+            setQuestion(q);
+            setCaret(q.length);
+          }}
+          disabled={running}
+          onHeld={setHeld}
         />
         {running ? (
           <button type="button" onClick={stop}>

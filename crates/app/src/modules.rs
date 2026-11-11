@@ -116,17 +116,25 @@ pub fn primary(store: &ProjectStore) -> Result<Option<String>> {
 pub struct Framing {
     pub angle: String,
     pub modules: Vec<String>,
+    /// Every angle that answered the run, in order, when it was given angles (S119): the first is
+    /// `angle`. Empty for a run kept before S119.
+    #[serde(default)]
+    pub angles: Vec<String>,
 }
 
 /// Keeps the framing a run had, by its run.
 pub(crate) fn keep_framing(store: &ProjectStore, run: &str, framing: &Framing) -> Result<()> {
     store.db().exec(
-        "INSERT INTO run_framing (run, angle, modules) VALUES (?1, ?2, ?3)
-         ON CONFLICT(run) DO UPDATE SET angle = excluded.angle, modules = excluded.modules",
+        "INSERT INTO run_framing (run, angle, modules, angles) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(run) DO UPDATE SET angle = excluded.angle, modules = excluded.modules,
+           angles = excluded.angles",
         &[
             run.into(),
             framing.angle.clone().into(),
             serde_json::to_string(&framing.modules)
+                .unwrap_or_else(|_| "[]".into())
+                .into(),
+            serde_json::to_string(&framing.angles)
                 .unwrap_or_else(|_| "[]".into())
                 .into(),
         ],
@@ -138,7 +146,7 @@ pub(crate) fn keep_framing(store: &ProjectStore, run: &str, framing: &Framing) -
 pub fn framing_of_run(store: &ProjectStore, run: &str) -> Result<Option<Framing>> {
     store.migrate(crate::MIGRATIONS)?;
     let rows = store.db().rows(
-        "SELECT angle, modules FROM run_framing WHERE run = ?1",
+        "SELECT angle, modules, angles FROM run_framing WHERE run = ?1",
         &[run.into()],
     )?;
     let Some(r) = rows.first() else {
@@ -147,6 +155,10 @@ pub fn framing_of_run(store: &ProjectStore, run: &str) -> Result<Option<Framing>
     Ok(Some(Framing {
         angle: r.text(0)?.to_string(),
         modules: serde_json::from_str(r.text(1)?).unwrap_or_default(),
+        angles: r
+            .opt_text(2)?
+            .and_then(|a| serde_json::from_str(a).ok())
+            .unwrap_or_default(),
     }))
 }
 
@@ -182,6 +194,9 @@ pub(crate) struct Loaded {
     code: Option<Arc<dyn TierB>>,
     /// Its text files, by path in its folder.
     texts: BTreeMap<String, String>,
+    /// Each of its angles' chat framing, by the angle's id: its prompt file's text, or its short line;
+    /// empty when the manifest gives none (S119).
+    framings: BTreeMap<String, String>,
     /// The hash of its manifest, its text files and how Reference renders them: a change to any of
     /// them renders its Reference again, whole.
     pub(crate) hash: String,
@@ -346,6 +361,23 @@ impl Loaded {
     pub(crate) fn text(&self, file: &str) -> Option<&str> {
         self.texts.get(file).map(String::as_str)
     }
+
+    /// Its angles as a project copies them (S119): the default first, then the rest in the manifest's
+    /// order, each with its chat framing.
+    pub(crate) fn angles(&self) -> Vec<crate::angles::AngleCopy> {
+        let m = &self.manifest;
+        let mut list: Vec<&cc_sdk::Angle> = m.angles.iter().filter(|a| a.default).collect();
+        list.extend(m.angles.iter().filter(|a| !a.default));
+        list.into_iter()
+            .map(|a| crate::angles::AngleCopy {
+                id: format!("{}.{}", m.id, a.id),
+                handle: a.handle.clone(),
+                name: a.name.clone(),
+                module: Some(m.id.clone()),
+                framing: self.framings.get(&a.id).cloned().unwrap_or_default(),
+            })
+            .collect()
+    }
 }
 
 fn bad(module: &str, why: impl std::fmt::Display) -> AppError {
@@ -378,6 +410,18 @@ fn read(found: &Found) -> std::result::Result<Loaded, Vec<Problem>> {
         Some(line) => Some(line.clone()),
         None => None,
     };
+    let framings = m
+        .angles
+        .iter()
+        .map(|a| {
+            let framing = match &a.chat_framing {
+                Some(f) if cc_sdk::is_file(f) => text(&format!("angles[{}].chatFraming", a.id), f)?,
+                Some(line) => line.clone(),
+                None => String::new(),
+            };
+            Ok((a.id.clone(), framing))
+        })
+        .collect::<std::result::Result<BTreeMap<_, _>, Vec<Problem>>>()?;
     let harness = m
         .harness
         .iter()
@@ -389,6 +433,7 @@ fn read(found: &Found) -> std::result::Result<Loaded, Vec<Problem>> {
         harness,
         code: None,
         texts: found.texts.clone(),
+        framings,
         hash: crate::module_reference::hash_of(
             json,
             &found
@@ -590,6 +635,11 @@ impl Modules {
         self.sorted().0
     }
 
+    /// Every module that loads, as the app reads it.
+    pub(crate) fn loaded_modules(&self) -> Vec<Loaded> {
+        self.loaded()
+    }
+
     /// Every module that loads, which a person may switch on: one refused, or installed but off, is
     /// never offered.
     pub fn available(&self) -> Result<Vec<ModuleInfo>> {
@@ -632,11 +682,17 @@ impl Modules {
         store.migrate(crate::MIGRATIONS)?;
         if on {
             // The first module a project uses is its primary; any after it is a secondary (S118).
-            store.db().exec(
+            let added = store.db().exec(
                 "INSERT OR IGNORE INTO project_module (name, role) VALUES (?1, CASE WHEN EXISTS
                  (SELECT 1 FROM project_module WHERE role = 'primary') THEN 'secondary' ELSE 'primary' END)",
                 &[name.into()],
             )?;
+            // Its angles join the project's, its default first, up to the cap (S119).
+            if added > 0
+                && let Some(l) = self.loaded().iter().find(|l| l.manifest.id == name)
+            {
+                crate::angles::fill(self, store, &l.angles())?;
+            }
         } else {
             store
                 .db()
@@ -680,6 +736,7 @@ impl Modules {
         Ok(Framing {
             angle,
             modules: roles.into_iter().map(|(n, _)| n).collect(),
+            angles: Vec::new(),
         })
     }
 

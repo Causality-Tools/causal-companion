@@ -95,6 +95,9 @@ pub const MIGRATIONS: Migrations = (
         modules::ROLE_STEP,
         // The chat's full-text index, for search across chats (S115).
         chat_search::FTS_STEP,
+        // The project's angles, copied from the person's library, and the angles that answered each
+        // run (S119).
+        angles::STEP,
     ],
 );
 
@@ -1887,6 +1890,8 @@ pub fn folder(store: &ProjectStore) -> Result<Option<PathBuf>> {
 }
 
 pub mod addons;
+// Angles, shown as Perspectives: the person's library and a project's copies (S119).
+pub mod angles;
 mod chapters;
 pub mod codex_folder;
 pub use chapters::ChapterReport;

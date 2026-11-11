@@ -1980,6 +1980,12 @@ impl App {
             }
             None => {}
         }
+        // The project's angles (S119): those the question addresses by @handle answer, always; with
+        // none addressed, the plan may pick one, or the default answers. One addressed whose module is
+        // off is said beside the answer.
+        let (angles, angle_words) = crate::angles::for_turn(&self.modules, &store, question)?;
+        input.angles = angles;
+        passed_over.extend(angle_words);
         // What the run begins with beside the question, kept on its outcome: all of it is made from the
         // project's documents, and a lesson learned beside it is quarantined (S100).
         let began = (
@@ -2237,8 +2243,14 @@ impl App {
         // What the run cost, kept by its run: what an improve pass on it is estimated from (S101).
         crate::improve::keep_cost(&store, &run_id, &spent)?;
         // The angle and modules the run worked within, kept by its run (S118): the general angle in a
-        // project using no module, whose ontology is the base alone.
-        crate::modules::keep_framing(&store, &run_id, &self.modules.framing(&store)?)?;
+        // project using no module, whose ontology is the base alone. The angle is the one that
+        // answered, and every one that did is kept beside it (S119).
+        let mut framing = self.modules.framing(&store)?;
+        framing.angles = ran.answering().iter().map(|a| a.id.clone()).collect();
+        if let Some(first) = framing.angles.first() {
+            framing.angle = first.clone();
+        }
+        crate::modules::keep_framing(&store, &run_id, &framing)?;
         // The profile the turn's run was given, kept by its run and by reference alone, never in
         // words: what an improve pass on its answer gives each candidate (S104).
         crate::profile::keep_given(&store, &run_id, &given)?;
