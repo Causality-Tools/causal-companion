@@ -43,6 +43,7 @@ fn input(kind: TaskKind) -> RunInput {
         profile: Vec::new(),
         skills: Vec::new(),
         angles: Angles::default(),
+        callable: Vec::new(),
     }
 }
 
@@ -350,6 +351,7 @@ fn a_step_with_no_reason_records_no_reason_given() {
 
 mod angles;
 mod approvals;
+mod catalogue;
 mod change;
 mod chat;
 mod coverage;

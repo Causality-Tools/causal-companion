@@ -105,6 +105,12 @@ pub enum ExtensionError {
     /// A script asked for that the skill does not hold (S077).
     #[error("{name} has no script {script}")]
     NoSuchScript { name: String, script: String },
+    /// A name the catalogue already holds, or a meta-tool's, given to another add-on tool or skill (S078).
+    #[error("{0} is already a name in the catalogue")]
+    NameTaken(String),
+    /// A tool or skill asked for by a name the catalogue does not hold (S078).
+    #[error("{0} is not in the catalogue")]
+    NotInCatalogue(String),
 }
 
 impl ExtensionError {
@@ -304,6 +310,18 @@ impl Catalogued for ExtensionError {
                 "extensions/no-tool-with-hash",
                 format!("Nothing was approved: no tool the server lists now has the hash {hash}."),
                 "Review the changes again and approve a hash they show.",
+            ),
+            ExtensionError::NameTaken(name) => Entry::new(
+                "extensions/name-taken",
+                format!(
+                    "{name} was left out of the catalogue: another add-on tool or skill, or one of the catalogue's own tools, has that name."
+                ),
+                "Switch off one of the two, or ask whoever made it for one named otherwise.",
+            ),
+            ExtensionError::NotInCatalogue(name) => Entry::new(
+                "extensions/not-in-catalogue",
+                format!("No add-on tool or skill called {name} is switched on for this project."),
+                "Search the catalogue with search_extensions and use a name it gives.",
             ),
             ExtensionError::Io { what, why } => Entry::new(
                 "extensions/io",

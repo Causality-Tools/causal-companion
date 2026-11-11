@@ -10,11 +10,14 @@
 //! S076). A skill read with the fields the loader honours, recorded with a description of at most 60
 //! characters for the catalogue, its body loaded only on use, its scripts tools at class (b) off until
 //! they can run, and checked as `harness check-skill` checks it, every problem at once ([`Skill`],
-//! [`check_skill`], S077).
+//! [`check_skill`], S077). The progressive catalogue of the add-on tools and skills switched on for a
+//! project, reached through three fixed meta-tools, its definitions listed below its switch and found
+//! by BM25 past it, a call through `call` asking by its tool's class ([`Catalogue`], S078).
 //!
 //! Specified on the Causal Companion wiki: Product/Code-Layout.md, Product/Tools/Extensions.md.
 
 mod archive;
+mod catalogue;
 mod error;
 mod frontmatter;
 mod inspect;
@@ -26,6 +29,8 @@ mod source;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_catalogue;
+#[cfg(test)]
 mod tests_mcp;
 #[cfg(test)]
 mod tests_pins;
@@ -34,6 +39,7 @@ mod tests_skill;
 mod tree;
 
 pub use archive::{MAX_ARCHIVE, sha256};
+pub use catalogue::{CHARS_A_TOKEN, Catalogue, CatalogueOffer, DISCOVERY_PERCENT, Found};
 pub use error::ExtensionError;
 pub use inspect::{Inspection, Kind, MCP_MANIFEST, SKILL_FILE, ToolView, inspect};
 pub use install::{

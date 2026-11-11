@@ -13,6 +13,8 @@ workspace = true
 [dependencies]
 cc-approvals = { path = "../approvals" }
 cc-catalogue = { path = "../catalogue" }
+# The progressive catalogue gives a run its tools and the add-on tools `call` reaches (S078).
+cc-core = { path = "../core" }
 # An archive at a web address is downloaded through the gateway, as a download (S074).
 cc-egress = { path = "../egress" }
 # An MCP server starts only under the add-on policy (S075).
@@ -27,6 +29,5 @@ thiserror.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
-cc-core = { path = "../core" }
 cc-egress = { path = "../egress", features = ["test-support"] }
 tokio = { workspace = true, features = ["rt", "macros"] }

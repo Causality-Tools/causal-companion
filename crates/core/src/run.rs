@@ -355,6 +355,31 @@ pub struct RunInput {
     /// written before them reads back with none, and a run with none is logged as before.
     #[serde(default, skip_serializing_if = "Angles::is_empty")]
     pub angles: Angles,
+    /// The add-on tools the run reaches through [`CALL_TOOL`] (S078): each one's definition and class,
+    /// which a call of it asks by, at least class (b). Past the catalogue's switch none of them is in
+    /// [`RunInput::tools`], so the prompt's tool block holds only the fixed meta-tools; below it they
+    /// are there too. A log written before it reads back with none, and a run with none is logged as
+    /// before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub callable: Vec<ToolOffer>,
+}
+
+/// The progressive catalogue's meta-tool that calls an add-on tool by name (S078, ADR 0035): its
+/// arguments are `tool`, the add-on tool's name, and `args`, that tool's own arguments.
+pub const CALL_TOOL: &str = "call";
+
+/// A tool as the prompt's tool block lists it, on its line: what the catalogue's switch measures the
+/// add-on tools' definitions by (S078).
+pub fn tool_line(t: &ToolOffer) -> String {
+    format!("- {}: {} Arguments: {}\n", t.name, t.description, t.schema)
+}
+
+/// `class`, raised to class (b) where it is lower: what every add-on tool asks at, at least.
+fn at_least_b(class: ToolClass) -> ToolClass {
+    match class {
+        ToolClass::A => ToolClass::B,
+        other => other,
+    }
 }
 
 /// A skill as a run carries it (S077): its name and short description, what it takes, and its body only
@@ -627,6 +652,7 @@ impl RunInput {
             profile: Vec::new(),
             skills: Vec::new(),
             angles: Angles::default(),
+            callable: Vec::new(),
         }
     }
 
@@ -659,18 +685,30 @@ impl RunInput {
     /// (a), which never asks, for a call a rule of [`RunInput::read_only`] covers (S071). The core asks
     /// by it, the host hands out approvals by it, and whoever performs the call checks by it. A tool
     /// the run was not offered reads as class (a): its call is refused before any class matters.
+    ///
+    /// A call of [`CALL_TOOL`] asks by the class of the add-on tool it names, at least class (b), and
+    /// one naming no tool of [`RunInput::callable`] at class (b): its call is refused before it runs
+    /// (S078). An add-on tool offered by its own name, below the catalogue's switch, asks at the class
+    /// it is offered at, which the catalogue gives as at least class (b).
     pub fn class_of(&self, tool: &str, args: &serde_json::Value) -> ToolClass {
-        let offered = self
-            .tools
-            .iter()
-            .find(|t| t.name == tool)
-            .map(|t| t.class)
-            .unwrap_or_default();
+        let offer = self.tools.iter().find(|t| t.name == tool);
+        if tool == CALL_TOOL && offer.is_some() {
+            return self
+                .called(args)
+                .map_or(ToolClass::B, |t| at_least_b(t.class));
+        }
+        let offered = offer.map(|t| t.class).unwrap_or_default();
         let read_only = self
             .read_only
             .iter()
             .any(|r| r.tool == tool && r.covers(args));
         if read_only { ToolClass::A } else { offered }
+    }
+
+    /// The add-on tool a call of [`CALL_TOOL`] with `args` names, if the run can reach it (S078).
+    pub fn called(&self, args: &serde_json::Value) -> Option<&ToolOffer> {
+        let name = args.get("tool")?.as_str()?.trim();
+        self.callable.iter().find(|t| t.name == name)
     }
 }
 
@@ -2220,6 +2258,36 @@ impl Run {
         self.input.class_of(&call.name, &call.args)
     }
 
+    /// A call of [`CALL_TOOL`] checked against the add-on tool it names (S078): one the run cannot
+    /// reach, or arguments that do not fit that tool's schema, earn a one-line correction, never an
+    /// effect.
+    fn check_called(&self, call: &AskedCall) -> Result<(), String> {
+        if call.name != CALL_TOOL {
+            return Ok(());
+        }
+        let named = call
+            .args
+            .get("tool")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        let Some(tool) = self.input.called(&call.args) else {
+            return Err(format!(
+                "{CALL_TOOL}: there is no add-on tool called {named}; search_extensions finds the ones there are."
+            ));
+        };
+        let inner = AskedCall {
+            name: tool.name.clone(),
+            args: call
+                .args
+                .get("args")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({})),
+            ..call.clone()
+        };
+        check_call(std::slice::from_ref(tool), &inner).map_err(|w| format!("{CALL_TOOL}: {w}"))
+    }
+
     /// The rule under which System One is asked about `call` before the person is (S072): only for
     /// a call at class (b), which its answer may raise and never lower.
     fn doubted(&self, call: &AskedCall) -> Option<&DoubtedCalls> {
@@ -3024,7 +3092,9 @@ impl Run {
                         ));
                         continue;
                     }
-                    match check_call(&self.input.tools, &call) {
+                    match check_call(&self.input.tools, &call)
+                        .and_then(|()| self.check_called(&call))
+                    {
                         Ok(()) => calls.push(Checked::new(call)),
                         Err(words) => self.corrections.push(words),
                     }
@@ -3093,13 +3163,12 @@ impl Run {
         p
     }
 
+    /// The tools, first in every prompt and fixed for the run: what a search of the catalogue finds is
+    /// never added here but shown with the tools' results, after the prompt's fixed start (S078).
     fn tools_section(&self) -> String {
         let mut p = String::from("Tools you may call:\n");
         for t in &self.input.tools {
-            p.push_str(&format!(
-                "- {}: {} Arguments: {}\n",
-                t.name, t.description, t.schema
-            ));
+            p.push_str(&tool_line(t));
         }
         p.push('\n');
         p

@@ -11,6 +11,7 @@
 
 mod command;
 mod files;
+mod meta;
 mod read;
 mod schema;
 mod web;
@@ -32,6 +33,11 @@ pub use files::{
     Confined, DIFF_LINES_MAX, FILE_BYTES_MAX, FILE_CONTENT_MAX, FILE_PATH_MAX, PlannedWrite,
     READ_FILE, WRITE_FILE, confined, content_hash, file_mode, file_tools, plan_write, put_file,
     read_file, read_file_tool, unified_diff, write_file_tool,
+};
+
+pub use meta::{
+    CALL, INSPECT, SEARCH_EXTENSIONS, SEARCH_LIMIT, SEARCH_LIMIT_MAX, call_tool, inspect_tool,
+    meta_tools, search_extensions_tool,
 };
 
 pub use web::{

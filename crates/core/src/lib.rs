@@ -45,10 +45,10 @@ pub use harness::{
 };
 pub use ledger::Ledger;
 pub use run::{
-    Budget, Ceiling, FLAG_CLOSES, Limits, Material, NEAR_THE_END, Next, Outcome, Reading,
-    RouteMode, Run, RunInput, RunLog, SkillCard, SubRun, TRIAGE_ADDRESSES, TRIAGE_DOES_NOT, Task,
-    TaskKind, TriageMode, Turn, flag_opens, kind_key, render_output, replay, route_item,
-    route_question, triage_item, triage_question, triage_score,
+    Budget, CALL_TOOL, Ceiling, FLAG_CLOSES, Limits, Material, NEAR_THE_END, Next, Outcome,
+    Reading, RouteMode, Run, RunInput, RunLog, SkillCard, SubRun, TRIAGE_ADDRESSES,
+    TRIAGE_DOES_NOT, Task, TaskKind, TriageMode, Turn, flag_opens, kind_key, render_output, replay,
+    route_item, route_question, tool_line, triage_item, triage_question, triage_score,
 };
 pub use turn::{
     AskedCall, DOUBT_NO, DOUBT_YES, DoubtedCalls, KnownCommand, MAX_PARTS, Note, PartNotes, Plan,
