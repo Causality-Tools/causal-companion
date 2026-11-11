@@ -1721,6 +1721,10 @@ pub struct CodexFolderView {
 #[serde(rename_all = "camelCase")]
 pub struct CodexTree {
     pub folders: Vec<CodexFolderView>,
+    /// The page the Codex opens on: the project's front page, once the living wiki has written it
+    /// (S062).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front: Option<String>,
 }
 
 /// One Codex page to read.

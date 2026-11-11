@@ -1667,6 +1667,17 @@ async fn codex_page(
     commands::codex_page(&core, project, path).await
 }
 
+/// The Codex page of a graph node's thing, when it has one of its own (S062).
+#[tauri::command]
+#[specta::specta]
+async fn codex_node_page(
+    project: String,
+    node: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Option<CodexPageView>, Failure> {
+    commands::codex_node_page(&core, project, node).await
+}
+
 /// Keeps the person's typed act (confirm, dispute, explain, exclude or note) beside a Codex page, and
 /// returns the page as it now reads (S057).
 #[tauri::command]
@@ -2251,6 +2262,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             work_graph,
             codex_tree,
             codex_page,
+            codex_node_page,
             annotate_codex_page,
             document_text,
             word_document,

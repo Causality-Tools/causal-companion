@@ -35,6 +35,8 @@ export type ProjectChatProps = {
    * the turn is not in the line shown. `n` changes with each opening.
    */
   openStep?: { run: string; step: number; n: number } | null;
+  /** Opens a Codex page a step read, in the Codex view (S062). */
+  onOpenCodexPage?: (path: string) => void;
 };
 
 /**
@@ -53,7 +55,7 @@ export type ProjectChatProps = {
 /** How often a pass handed back as running is read again. */
 const PASS_EVERY_MS = 2000;
 
-export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitation, insert, at, openStep }: ProjectChatProps) {
+export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitation, insert, at, openStep, onOpenCodexPage }: ProjectChatProps) {
   const [turns, setTurns] = useState<TurnView[]>([]);
   const [question, setQuestion] = useState("");
   const [running, setRunning] = useState(false);
@@ -324,6 +326,7 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
         onStopImproving={stopImproving}
         onUndoRemembered={undoRemembered}
         openStep={openStep}
+        onOpenCodexPage={onOpenCodexPage}
       />
       {added.length > 0 ? (
         <ul className="added-documents" role="status" aria-label="Documents added">

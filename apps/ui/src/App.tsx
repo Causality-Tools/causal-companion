@@ -23,7 +23,8 @@ import { PaneBoundary } from "./views/PaneBoundary";
 import { ProjectChat } from "./views/ProjectChat";
 import { ModuleSuggestion } from "./views/ModuleSuggestion";
 import { ChatSearch } from "./views/ChatSearch";
-import { ProjectCodex } from "./views/ProjectCodex";
+import { ProjectCodex, type CodexOpen } from "./views/ProjectCodex";
+import { sourcePage } from "./views/citations";
 import { ProjectDocument } from "./views/ProjectDocument";
 import { ProjectGraph } from "./views/ProjectGraph";
 import { Memory } from "./views/Memory";
@@ -73,6 +74,14 @@ export function App() {
     setOpenStep((o) => ({ project, run, step, n: (o?.n ?? 0) + 1 }));
   };
   const [centre, setCentre] = useState<CentreView>("document");
+  // A Codex page opened from a citation's source, a step or a graph node (S062): the centre shows the Codex at it.
+  const [codexAt, setCodexAt] = useState<CodexOpen | null>(null);
+  const openInCodex = (at: { path: string } | { node: string; label: string }) => {
+    setCentre("codex");
+    setCodexAt((o) => ({ ...at, n: (o?.n ?? 0) + 1 }));
+  };
+  // Said in the document view when a citation's source page is in the Codex of a project this one draws on.
+  const [sourceElsewhere, setSourceElsewhere] = useState<string | null>(null);
   const [check, setCheck] = useState<{ status: "ok"; data: Checked } | { status: "error"; error: Failure } | null>(null);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [projectsFailure, setProjectsFailure] = useState<Failure | null>(null);
@@ -238,6 +247,7 @@ export function App() {
     setSelected(next);
     setOver(null);
     setCentre("document");
+    setCodexAt(null);
     return true;
   };
 
@@ -253,7 +263,10 @@ export function App() {
     if (hit.project === selected) return show();
     void leaveTo(hit.project).then((left) => left && show());
   };
-  useEffect(() => setOpenFailure(null), [over]);
+  useEffect(() => {
+    setOpenFailure(null);
+    setSourceElsewhere(null);
+  }, [over]);
   const onEditorState = useCallback((s: WorkingEditorState) => setDoc(s), []);
   const onCannotOpen = useCallback((f: Failure) => setCannotOpen(f), []);
 
@@ -402,7 +415,14 @@ export function App() {
                   <button type="button" aria-pressed={centre === "graph"} onClick={() => setCentre(centre === "graph" ? "document" : "graph")}>
                     Graph
                   </button>
-                  <button type="button" aria-pressed={centre === "codex"} onClick={() => setCentre(centre === "codex" ? "document" : "codex")}>
+                  <button
+                    type="button"
+                    aria-pressed={centre === "codex"}
+                    onClick={() => {
+                      setCodexAt(null);
+                      setCentre(centre === "codex" ? "document" : "codex");
+                    }}
+                  >
                     Codex
                   </button>
                 </div>
@@ -430,6 +450,7 @@ export function App() {
                   grown={grown}
                   onOpenEvidence={(c) => setOver({ citation: c, file: false })}
                   onOpenStep={(run, step) => showStep(current.id, run, step)}
+                  onOpenNodePage={(node, label) => openInCodex({ node, label })}
                 />
               </div>
             ) : centre === "codex" ? (
@@ -437,7 +458,7 @@ export function App() {
                 <button type="button" className="centre-close" onClick={() => setCentre("document")}>
                   Close the Codex
                 </button>
-                <ProjectCodex key={`${current.id} ${maps}`} project={current.id} />
+                <ProjectCodex key={`${current.id} ${maps}`} project={current.id} openAt={codexAt} />
               </div>
             ) : working === undefined ? (
               <p className="empty centre-empty">Opening the project…</p>
@@ -473,6 +494,7 @@ export function App() {
                     grown={grown}
                     onOpenEvidence={(c) => setOver({ citation: c, file: false })}
                     onOpenStep={(run, step) => showStep(current.id, run, step)}
+                    onOpenNodePage={(node, label) => openInCodex({ node, label })}
                   />
                 )}
               </div>
@@ -506,8 +528,24 @@ export function App() {
                     >
                       Open the file
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const at = sourcePage(over.citation);
+                        if ("path" in at) return openInCodex(at);
+                        const from = projects.find((p) => p.id === at.project)?.name ?? "a project this one draws on";
+                        setSourceElsewhere(`This document is of ${from}: its source page is in that project's Codex.`);
+                      }}
+                    >
+                      Its Codex page
+                    </button>
                   </div>
                   {openFailure ? <FailureNotice failure={openFailure} /> : null}
+                  {sourceElsewhere ? (
+                    <p role="status" className="muted">
+                      {sourceElsewhere}
+                    </p>
+                  ) : null}
                   <ProjectDocument
                     project={current.id}
                     citation={over.citation}
@@ -528,6 +566,7 @@ export function App() {
                   insert={insert}
                   at={at?.project === current.id ? at : null}
                   openStep={openStep?.project === current.id ? openStep : null}
+                  onOpenCodexPage={(path) => openInCodex({ path })}
                 />
               </div>
             </PaneBoundary>

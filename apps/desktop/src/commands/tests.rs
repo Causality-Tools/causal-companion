@@ -725,7 +725,10 @@ async fn the_codex_lists_pages_in_folders_and_draws_a_page_as_blocks() {
     let (p, _) = mapped(&core).await;
     assert_eq!(
         codex_tree(&core, p.id.clone()).await.expect("tree"),
-        CodexTree { folders: vec![] }
+        CodexTree {
+            folders: vec![],
+            front: None
+        }
     );
 
     let id = p.id.clone();
@@ -822,6 +825,91 @@ async fn the_codex_lists_pages_in_folders_and_draws_a_page_as_blocks() {
     assert!(page.blocks.contains(&CodexBlock::ListItem {
         text: "Mina Okoro: 1 run.".into()
     }));
+}
+
+/// S062: once the living wiki is written, its front page leads the pages at the Codex's top, and a
+/// graph node opens its thing's page; a thing with no page of its own opens none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_graph_node_opens_its_wiki_page_and_the_front_page_leads_the_tree() {
+    let (_t, core) = core("cmd-node-page");
+    let (p, _) = mapped(&core).await;
+    let id = p.id.clone();
+    let (acme, cafe) = core
+        .call(move |app, _| {
+            let store = app.open_project(&id).map_err(fail)?;
+            let doc = cc_ingest::documents(&store).map_err(fail)?.remove(0);
+            let g = Graph::new(&store).map_err(fail)?;
+            let [acme, bolt, corva, delta] = ["Acme", "Bolt", "Corva", "Delta"].map(|name| {
+                g.add_node(NewNode::new("ORGANISATION", name))
+                    .expect("node")
+            });
+            let cafe = g
+                .add_node(NewNode::new("PLACE", "The café"))
+                .map_err(fail)?;
+            for (i, to) in [&bolt, &corva, &delta].into_iter().enumerate() {
+                g.add_edge(NewEdge {
+                    from: acme.clone(),
+                    kind: "CONCERNS".into(),
+                    to: to.clone(),
+                    reason: Reason::new("they trade").map_err(fail)?,
+                    deterministic: false,
+                    evidence: vec![NewEvidence {
+                        doc_id: doc.id.clone(),
+                        start: i,
+                        end: i + 1,
+                        snippet: "x".into(),
+                    }],
+                })
+                .map_err(fail)?;
+            }
+            Ok((acme.to_string(), cafe.to_string()))
+        })
+        .await
+        .expect("graph rows");
+    // Before the wiki is written, no page.
+    assert_eq!(
+        codex_node_page(&core, p.id.clone(), acme.clone())
+            .await
+            .expect("asked"),
+        None
+    );
+    let id = p.id.clone();
+    core.call(move |app, _| {
+        let store = app.open_project(&id).map_err(fail)?;
+        let plan = cc_codex::plan_wiki(&cc_codex::gather_wiki(&store).map_err(fail)?);
+        Codex::new(&store)
+            .map_err(fail)?
+            .at("2026-11-05T01:02:03Z")
+            .write_wiki("map-1", &plan, &[], &BTreeMap::new())
+            .map(|_| ())
+            .map_err(fail)
+    })
+    .await
+    .expect("wiki written");
+
+    let page = codex_node_page(&core, p.id.clone(), acme)
+        .await
+        .expect("asked")
+        .expect("a page");
+    assert_eq!(page.path, "entities/acme.md");
+    assert_eq!(page.title, "Acme");
+    assert_eq!(
+        codex_node_page(&core, p.id.clone(), cafe)
+            .await
+            .expect("asked"),
+        None,
+        "an unlinked thing has no page of its own"
+    );
+
+    let tree = codex_tree(&core, p.id.clone()).await.expect("tree");
+    let top = tree
+        .folders
+        .iter()
+        .find(|f| f.name == "Pages")
+        .expect("the top pages");
+    assert_eq!(top.pages[0].path, cc_codex::WIKI_OVERVIEW_PATH, "{top:?}");
+    assert_eq!(tree.front.as_deref(), Some(cc_codex::WIKI_OVERVIEW_PATH));
+    assert!(top.pages.len() > 1, "{top:?}");
 }
 
 /// S057: the person's typed act is kept beside a page, by them and when, without editing it, and a

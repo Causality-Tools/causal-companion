@@ -625,6 +625,15 @@ fn one_thing_told_under_two_names_is_one_entity_and_one_event_on_the_timeline() 
         "- 2 Apr 2026: The budget. Ada Byron -DECIDED-> The budget: she approved it. Source: d3.\n"
     ));
     assert_eq!(codex.page("entities/ms-byron.md").expect("read"), None);
+    // S062: the graph's node for either name opens the one page, and a thing with no page of its
+    // own opens none.
+    assert_eq!(plan.entity_page(&ada), Some("entities/ada-byron.md"));
+    assert_eq!(plan.entity_page(&ms), Some("entities/ada-byron.md"));
+    assert_eq!(
+        plan.entity_page(&NodeId::of("ORGANISATION", "Brackwater")),
+        None
+    );
+    assert_eq!(plan.entity_page(&budget), None);
     // The two tellings of the delay are one event, under the name that stands for both, with the
     // day the fuller telling gives.
     let timeline = body(&codex, "timeline.md");

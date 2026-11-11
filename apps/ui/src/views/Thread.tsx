@@ -71,6 +71,8 @@ export type TurnEvents = {
   onUndoRemembered?: (id: number) => Promise<Failure | null>;
   /** A step of this turn's run opened from the graph's work view (S061). */
   openAt?: { step: number; n: number } | null;
+  /** Opens a Codex page a step read, in the Codex view (S062). */
+  onOpenCodexPage?: (path: string) => void;
 };
 
 /**
@@ -202,6 +204,7 @@ export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
         onDeny={events.onDeny}
         onUndo={events.undoChange}
         openAt={events.openAt}
+        onOpenCodexPage={events.onOpenCodexPage}
       />
       {turn.answer ? (
         <>
@@ -274,6 +277,8 @@ export type ThreadProps = {
   onUndoRemembered?: (id: number) => Promise<Failure | null>;
   /** A step opened from the graph's work view (S061): the turn whose answer is of that run opens its step list there. */
   openStep?: { run: string; step: number; n: number } | null;
+  /** Opens a Codex page a step read, in the Codex view (S062). */
+  onOpenCodexPage?: (path: string) => void;
 };
 
 /** The chat thread: each turn in order, or the empty state. */
@@ -292,6 +297,7 @@ export function Thread({
   onStopImproving,
   onUndoRemembered,
   openStep,
+  onOpenCodexPage,
 }: ThreadProps) {
   if (turns.length === 0) return <p className="empty thread-empty">{empty}</p>;
   return (
@@ -312,6 +318,7 @@ export function Thread({
           onStopImproving={onStopImproving ? () => onStopImproving(i) : undefined}
           onUndoRemembered={onUndoRemembered}
           openAt={openStep && t.answer?.run === openStep.run ? { step: openStep.step, n: openStep.n } : null}
+          onOpenCodexPage={onOpenCodexPage}
         />
       ))}
     </div>

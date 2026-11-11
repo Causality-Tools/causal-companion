@@ -2176,12 +2176,25 @@ pub async fn codex_tree(core: &Core, project: String) -> Result<CodexTree, Failu
                 stale: p.stale.is_some(),
             });
         }
+        // The front page the living wiki writes leads the pages at the Codex's top, and the Codex
+        // opens on it (S062).
+        let mut front = None;
+        if let Some(top) = folders.get_mut("Pages") {
+            top.sort_by_key(|p| p.path != cc_codex::WIKI_OVERVIEW_PATH);
+            front = top
+                .first()
+                .filter(|p| p.path == cc_codex::WIKI_OVERVIEW_PATH)
+                .map(|p| p.path.clone());
+        }
         tree.extend(
             folders
                 .into_iter()
                 .map(|(name, pages)| CodexFolderView { name, pages }),
         );
-        Ok(CodexTree { folders: tree })
+        Ok(CodexTree {
+            folders: tree,
+            front,
+        })
     })
     .await
 }
@@ -2232,6 +2245,33 @@ pub async fn codex_page(
 ) -> Result<CodexPageView, Failure> {
     core.read(move |reader| page_view(reader, &project, &path))
         .await
+}
+
+/// The Codex page of a graph node's thing, as the living wiki lays it out from the map now (S062):
+/// none when the thing has no page of its own, as only the best-connected do, or when the wiki has
+/// not been written since.
+pub async fn codex_node_page(
+    core: &Core,
+    project: String,
+    node: String,
+) -> Result<Option<CodexPageView>, Failure> {
+    core.read(move |reader| {
+        let store = open(reader, &project)?;
+        let plan = cc_codex::plan_wiki(&cc_codex::gather_wiki(&store).map_err(fail)?);
+        let Some(path) = plan.entity_page(&cc_graph::NodeId::from_stored(node)) else {
+            return Ok(None);
+        };
+        if Codex::new(&store)
+            .map_err(fail)?
+            .page(path)
+            .map_err(fail)?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        page_view(reader, &project, path).map(Some)
+    })
+    .await
 }
 
 /// Who an annotation made in the window is by: the person, on their own desktop (ADR 0078).

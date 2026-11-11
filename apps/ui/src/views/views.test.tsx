@@ -336,3 +336,34 @@ describe("how this answer was made", () => {
     expect(screen.getByText("The app has not said who answered.")).toBeTruthy();
   });
 });
+
+describe("a step that read a Codex page opens it (S062)", () => {
+  it("offers the page a codex step read, by its path, and only that step", () => {
+    const onOpenCodexPage = vi.fn();
+    const frames: TurnFrame[] = [
+      { kind: "stepStarted", step: 1, words: "Looking into it", role: "planner" },
+      { kind: "toolCall", effect: 1, name: "codex", summary: '{"op":"page","path":"entities/the-director.md"}' },
+      { kind: "toolCall", effect: 1, name: "codex", summary: '{"op":"search","query":"opening"}' },
+      { kind: "toolCall", effect: 1, name: "read_document", summary: '{"path":"memo.md"}' },
+    ];
+    render(
+      <Thread
+        turns={[{ question: "Who moved the opening?", frames, answer: null }]}
+        onOpenCitation={vi.fn()}
+        onAskAgainInFull={vi.fn()}
+        onApprove={vi.fn()}
+        onDeny={vi.fn()}
+        onOpenCodexPage={onOpenCodexPage}
+      />,
+    );
+    const open = screen.getAllByRole("button", { name: /^Open the Codex page/ });
+    expect(open).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Open the Codex page entities/the-director.md" }));
+    expect(onOpenCodexPage).toHaveBeenCalledWith("entities/the-director.md");
+  });
+
+  it("offers nothing where nothing opens it", () => {
+    render(<StepList frames={[{ kind: "toolCall", effect: 1, name: "codex", summary: '{"op":"page","path":"overview.md"}' }]} />);
+    expect(screen.queryByRole("button", { name: /Open the Codex page/ })).toBeNull();
+  });
+});

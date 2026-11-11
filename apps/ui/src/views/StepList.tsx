@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ApprovalClassView, Ending, FileChangeView, TurnFrame, UndoneView, VerificationView } from "../bindings";
-import { toolWords } from "./toolWords";
+import { codexPageRead, toolWords } from "./toolWords";
 
 export type StepListProps = {
   frames: TurnFrame[];
@@ -13,6 +13,8 @@ export type StepListProps = {
    * changes with each opening, so the same step opened again is brought into view again.
    */
   openAt?: { step: number; n: number } | null;
+  /** Opens a Codex page a step read, by its path, in the Codex view (S062). */
+  onOpenCodexPage?: (path: string) => void;
 };
 
 type Row =
@@ -162,7 +164,7 @@ function ChangeRow({ change, onUndo }: { change: FileChangeView; onUndo?: (chang
 }
 
 /** A turn's step list, open while the turn runs and folded once it ends. */
-export function StepList({ frames, onApprove, onDeny, onUndo, openAt }: StepListProps) {
+export function StepList({ frames, onApprove, onDeny, onUndo, openAt, onOpenCodexPage }: StepListProps) {
   const all = rows(frames);
   const opened = useRef<HTMLLIElement | null>(null);
   const at = openAt ?? null;
@@ -224,10 +226,16 @@ export function StepList({ frames, onApprove, onDeny, onUndo, openAt }: StepList
                 {r.words}
               </li>
             );
-          if (r.kind === "tool")
+          if (r.kind === "tool") {
+            const read = onOpenCodexPage ? codexPageRead(r.name, r.summary) : null;
             return (
               <li key={r.key} className="step tool">
                 <span className="step-words">{toolWords(r.name, r.summary)}</span>
+                {read !== null ? (
+                  <button type="button" className="link" aria-label={`Open the Codex page ${read}`} onClick={() => onOpenCodexPage?.(read)}>
+                    Open the page
+                  </button>
+                ) : null}
                 <details className="step-details">
                   <summary aria-label={`Details of ${toolWords(r.name, r.summary)}`}>Details</summary>
                   <code>
@@ -236,6 +244,7 @@ export function StepList({ frames, onApprove, onDeny, onUndo, openAt }: StepList
                 </details>
               </li>
             );
+          }
           // A class (c) call is asked in the shell's own dialog, which alone can allow it (S067): its row
           // has no buttons, so nothing in the window answers it.
           if (r.kind === "approval" && r.class === "C")

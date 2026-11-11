@@ -351,6 +351,8 @@ export const commands = {
 	codexTree: (project: string) => typedError<CodexTree_Serialize, Failure>(__TAURI_INVOKE("codex_tree", { project })),
 	/**  One Codex page with its body as blocks, and why it is out of date when it is. */
 	codexPage: (project: string, path: string) => typedError<CodexPageView_Serialize, Failure>(__TAURI_INVOKE("codex_page", { project, path })),
+	/**  The Codex page of a graph node's thing, when it has one of its own (S062). */
+	codexNodePage: (project: string, node: string) => typedError<CodexPageView_Serialize | null, Failure>(__TAURI_INVOKE("codex_node_page", { project, node })),
 	/**
 	 *  Keeps the person's typed act (confirm, dispute, explain, exclude or note) beside a Codex page, and
 	 *  returns the page as it now reads (S057).
@@ -1115,11 +1117,21 @@ export type CodexTree = CodexTree_Serialize | CodexTree_Deserialize;
 /**  The Codex as its side panel lists it. */
 export type CodexTree_Deserialize = {
 	folders: CodexFolderView_Deserialize[],
+	/**
+	 *  The page the Codex opens on: the project's front page, once the living wiki has written it
+	 *  (S062).
+	 */
+	front?: string | null,
 };
 
 /**  The Codex as its side panel lists it. */
 export type CodexTree_Serialize = {
 	folders: CodexFolderView_Serialize[],
+	/**
+	 *  The page the Codex opens on: the project's front page, once the living wiki has written it
+	 *  (S062).
+	 */
+	front?: string,
 };
 
 /**  A picture file of a deck: its media type and its bytes. */

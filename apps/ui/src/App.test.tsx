@@ -82,6 +82,7 @@ vi.mock("./bindings", () => ({
     graphSlice: vi.fn(() => Promise.resolve({ status: "ok", data: { nodes: [], edges: [] } })),
     codexTree: vi.fn(() => Promise.resolve({ status: "ok", data: { folders: [] } })),
     codexPage: vi.fn(),
+    codexNodePage: vi.fn(),
     annotateCodexPage: vi.fn(),
     lastAnswer: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     undoFileChange: vi.fn(),

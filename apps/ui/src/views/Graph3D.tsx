@@ -9,7 +9,7 @@ const LIGHT: Colours = { panel: "#ffffff", accent: "#0c7a70", kinds: ["#2a78d6",
 // The idea of causality-tools' 3D graph viewer on react-force-graph-3d, with its gravity, card-sphere and time
 // layouts (S060). Its tooltips would insert label text as HTML, so they are off: hover and selection are drawn as
 // text by React below.
-export default function Graph3D({ slice, onSelectNode, onSelectEdge, onOpenEvidence, layout = "gravity", onLayout }: GraphViewProps) {
+export default function Graph3D({ slice, onSelectNode, onSelectEdge, onOpenEvidence, onOpenNodePage, layout = "gravity", onLayout }: GraphViewProps) {
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(356);
   const [colours, setColours] = useState<Colours>(LIGHT);
@@ -88,7 +88,7 @@ export default function Graph3D({ slice, onSelectNode, onSelectEdge, onOpenEvide
       <p className="muted graph-hover" aria-live="polite">
         {hover ?? "Drag to turn the graph; point at a node or a connection to name it."}
       </p>
-      <GraphDetail slice={slice} sel={sel} onOpenEvidence={onOpenEvidence} />
+      <GraphDetail slice={slice} sel={sel} onOpenEvidence={onOpenEvidence} onOpenNodePage={onOpenNodePage} />
     </section>
   );
 }

@@ -51,3 +51,16 @@ export function toolWords(name: string, summary: string): string {
   }
   return `Used ${toolName(name)}: ${summary}`;
 }
+
+/** The Codex page a step's tool call read, when it read one by its path (S062): what the step opens. */
+export function codexPageRead(name: string, summary: string): string | null {
+  if (name !== "codex") return null;
+  try {
+    const a: unknown = JSON.parse(summary);
+    if (a === null || typeof a !== "object" || Array.isArray(a)) return null;
+    const args = a as Args;
+    return args.op === "page" ? str(args.path) : null;
+  } catch {
+    return null;
+  }
+}

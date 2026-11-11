@@ -106,6 +106,7 @@ vi.mock("./bindings", () => ({
     graphSlice: vi.fn(),
     codexTree: vi.fn(),
     codexPage: vi.fn(),
+    codexNodePage: vi.fn(),
     annotateCodexPage: vi.fn(),
     documentText: vi.fn(),
     listHosts: vi.fn(),

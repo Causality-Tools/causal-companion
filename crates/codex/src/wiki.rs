@@ -178,6 +178,8 @@ struct Passage {
 pub struct WikiPlan {
     pub pages: Vec<WikiPage>,
     passages: BTreeMap<String, Passage>,
+    /// The page of each thing that has one, by the id of every node that tells it (S062).
+    page_of: BTreeMap<NodeId, String>,
     /// Things that are neither an event nor a value.
     pub entities: usize,
     pub entity_pages: usize,
@@ -1287,6 +1289,15 @@ pub fn plan_wiki(rows: &WikiRows) -> WikiPlan {
     let worth_checking = worth.len();
     pages.push(layout.front_page(worth));
     pages.sort_by(|a, b| a.path.cmp(&b.path));
+    // A thing's page is reached from every node that tells it, not only the one standing for it.
+    let mut page_of = layout.page_of.clone();
+    for (rep, members) in &rows.classes {
+        if let Some(path) = layout.page_of.get(rep) {
+            for m in members {
+                page_of.entry(m.clone()).or_insert_with(|| path.clone());
+            }
+        }
+    }
     let (entities, entity_pages, themes, events, figures) = (
         layout.entities.len(),
         layout.page_of.len(),
@@ -1297,6 +1308,7 @@ pub fn plan_wiki(rows: &WikiRows) -> WikiPlan {
     WikiPlan {
         pages,
         passages,
+        page_of,
         entities,
         entity_pages,
         themes,
@@ -1307,6 +1319,12 @@ pub fn plan_wiki(rows: &WikiRows) -> WikiPlan {
 }
 
 impl WikiPlan {
+    /// The path of the page a node's thing has, when it has one of its own: only the best-connected
+    /// entities do (S062).
+    pub fn entity_page(&self, node: &NodeId) -> Option<&str> {
+        self.page_of.get(node).map(String::as_str)
+    }
+
     /// What a model is asked for each page that opens with an overview, by path. `instructions` is
     /// what it is told beside the facts: a change to either is another question.
     pub fn questions(&self, instructions: &str) -> Vec<WikiQuestion> {

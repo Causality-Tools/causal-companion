@@ -16,12 +16,15 @@ export function ProjectGraph({
   project,
   onOpenEvidence,
   onOpenStep,
+  onOpenNodePage,
   grown = 0,
 }: {
   project: string;
   onOpenEvidence: (c: CitationView) => void;
   /** Opens a step of the work view at its place in its turn's step list (S061). */
   onOpenStep?: (run: string, step: number) => void;
+  /** Opens the Codex page of a node's thing (S062). */
+  onOpenNodePage?: (node: string, label: string) => void;
   grown?: number;
 }) {
   const [slice, setSlice] = useState<GraphSlice | null>(null);
@@ -53,6 +56,7 @@ export function ProjectGraph({
       onSelectEdge={ignore}
       onOpenEvidence={onOpenEvidence}
       onOpenStep={onOpenStep}
+      onOpenNodePage={onOpenNodePage}
     />
   );
 }

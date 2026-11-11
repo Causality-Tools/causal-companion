@@ -23,6 +23,8 @@ export type GraphViewProps = {
   work?: WorkGraphView | null;
   /** Opens a step's place in its turn's step list, by its run and its number there (S061). */
   onOpenStep?: (run: string, step: number) => void;
+  /** Opens the Codex page of a node's thing, by the node's id and its label (S062). */
+  onOpenNodePage?: (node: string, label: string) => void;
 };
 
 type SimNode = SimulationNodeDatum & { id: string };
@@ -56,7 +58,7 @@ function withUsed(slice: GraphSlice, work: WorkGraphView | null | undefined): Gr
 }
 
 /** The project's graph in 2D: nodes coloured by kind, each connection carrying its reason. Read-only. */
-export function GraphView({ slice: map, onSelectNode, onSelectEdge, onOpenEvidence, work, onOpenStep }: GraphViewProps) {
+export function GraphView({ slice: map, onSelectNode, onSelectEdge, onOpenEvidence, work, onOpenStep, onOpenNodePage }: GraphViewProps) {
   const [placed, setPlaced] = useState<Placed>({});
   const [sel, setSel] = useState<GraphSelection>(null);
   const last = useRef<Placed>({});
@@ -279,7 +281,7 @@ export function GraphView({ slice: map, onSelectNode, onSelectEdge, onOpenEviden
       {selWork !== null || selWorkEdge !== null ? (
         <WorkDetail work={work ?? null} sel={selWork !== null ? { node: selWork } : { edge: selWorkEdge ?? "" }} onOpenStep={onOpenStep} />
       ) : (
-        <GraphDetail slice={slice} sel={sel} onOpenEvidence={onOpenEvidence} />
+        <GraphDetail slice={slice} sel={sel} onOpenEvidence={onOpenEvidence} onOpenNodePage={onOpenNodePage} />
       )}
     </section>
   );
@@ -290,10 +292,12 @@ export function GraphDetail({
   slice,
   sel,
   onOpenEvidence,
+  onOpenNodePage,
 }: {
   slice: GraphSlice;
   sel: GraphSelection;
   onOpenEvidence: (citation: CitationView) => void;
+  onOpenNodePage?: (node: string, label: string) => void;
 }) {
   const label = Object.fromEntries(slice.nodes.map((n) => [n.id, n.label]));
   const edges = slice.edges.filter((e) => e.from in label && e.to in label);
@@ -307,6 +311,11 @@ export function GraphDetail({
         <>
           <h3>{label[selNode]}</h3>
           <p className="muted">{slice.nodes.find((n) => n.id === selNode)?.kind}</p>
+          {onOpenNodePage ? (
+            <button type="button" className="link" onClick={() => onOpenNodePage(selNode, label[selNode])}>
+              Its Codex page
+            </button>
+          ) : null}
           {touching.length === 0 ? <p className="muted">No connections in this view.</p> : null}
           <ul className="connections">
             {touching.map((e) => (
