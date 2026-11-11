@@ -47,12 +47,14 @@ fn unindex(app: &App, project: &str) {
         .expect("the index is a step");
     assert_eq!(
         &steps[at + 1..],
-        &[crate::angles::STEP],
+        &[crate::angles::STEP, crate::doc_types::STEP],
         "a step added after the chat's index must be undone here too"
     );
     let store = app.open_project(project).expect("open");
     let back = format!("UPDATE store_migration SET step = {at} WHERE owner = 'app'");
     for sql in [
+        "DROP TABLE document_type_of",
+        "DROP TABLE project_document_type",
         "DROP TABLE project_angle",
         "DROP TABLE project_angle_filled",
         "ALTER TABLE run_framing DROP COLUMN angles",

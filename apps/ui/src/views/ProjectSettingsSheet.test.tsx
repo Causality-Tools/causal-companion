@@ -25,6 +25,8 @@ vi.mock("../bindings", () => ({
     projectSources: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     projectFolders: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     projectModules: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
+    documentTypes: vi.fn(() => Promise.resolve({ status: "ok", data: { held: [], library: [], documents: [] } })),
+    takeDocumentType: vi.fn(),
     setProjectModule: vi.fn(),
     setMainModule: vi.fn(),
     harnessSettings: vi.fn(() => Promise.resolve({ status: "ok", data: { settings: [], note: "", changes: [] } })),

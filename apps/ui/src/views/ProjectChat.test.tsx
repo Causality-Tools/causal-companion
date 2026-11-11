@@ -21,6 +21,9 @@ vi.mock("../bindings", () => ({
     ),
     undoFileChange: vi.fn(),
     projectAngles: vi.fn(() => Promise.resolve({ status: "ok", data: { held: [], library: [], cap: 4 } })),
+    documentTypes: vi.fn(() => Promise.resolve({ status: "ok", data: { held: [], library: [], documents: [] } })),
+    takeDocumentType: vi.fn(),
+    chooseDocumentType: vi.fn(),
     swapAngle: vi.fn(),
     addDroppedDocuments: vi.fn(() =>
       Promise.resolve({ status: "ok", data: ["notes.md is now one of Demo's documents: ask about it, and the answer can cite it."] }),
@@ -187,8 +190,56 @@ describe("a project's chat with branches (S028)", () => {
     chat();
     await screen.findByText("What are A and B?");
     await act(async () => fireEvent.click(await screen.findByRole("button", { name: "Create a Word document" })));
-    expect(commands.createDocument).toHaveBeenCalledWith("p1", "ask-1");
+    expect(commands.createDocument).toHaveBeenCalledWith("p1", "ask-1", null);
     expect(screen.getByText("Written to outputs/What are A and B.docx: 2 claims, each anchored to its sources.")).toBeTruthy();
+  });
+
+  it("writes it in the project's document type chosen beside the chat, never a PowerPoint one (S120)", async () => {
+    const type = (id: string, name: string, writes: string | null) => ({
+      id,
+      name,
+      module: null,
+      recognise: "",
+      fields: [],
+      summary: "",
+      sensitivity: null,
+      sources: "comments",
+      marking: "none",
+      template: writes ? `${name}.x` : null,
+      writes,
+      update: false,
+    });
+    vi.mocked(commands.documentTypes).mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        held: [type("own.meeting-note", "Meeting note", "word"), type("own.briefing", "Briefing", "powerpoint")],
+        library: [],
+        documents: [],
+      },
+    } as never);
+    vi.mocked(commands.chat).mockResolvedValue({
+      status: "ok",
+      data: [
+        {
+          id: 1,
+          question: "What are A and B?",
+          siblings: [1],
+          answer: {
+            run: "ask-1",
+            claims: [],
+            caveats: [],
+            verification: { verified: true, supported: 0, unsupported: 0 },
+          },
+        },
+      ],
+    } as never);
+    chat();
+    await screen.findByText("What are A and B?");
+    const picker = await screen.findByRole("combobox", { name: /Write Word documents as/ });
+    expect(within(picker).queryByRole("option", { name: "Briefing" })).toBeNull();
+    fireEvent.change(picker, { target: { value: "own.meeting-note" } });
+    await act(async () => fireEvent.click(await screen.findByRole("button", { name: "Create a Word document" })));
+    expect(commands.createDocument).toHaveBeenLastCalledWith("p1", "ask-1", "own.meeting-note");
   });
 });
 

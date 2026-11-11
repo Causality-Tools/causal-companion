@@ -7794,3 +7794,139 @@ fn every_module_the_app_carries_passes_check_module() {
         assert_eq!(r.code, EXIT_OK, "{}: {}", e.path().display(), r.out);
     }
 }
+
+// ---- S120: harness types ----
+
+/// S120: `harness types add` keeps a type in the library with its fields, level, template, sources and
+/// marking, a macro-enabled template refused and the type kept without it; `types take` copies one into
+/// a project, `types list` gives both, `types correct` refuses a document the project lacks, and
+/// `types suggest` with no decision model says "Choose a type".
+#[test]
+fn harness_types_adds_lists_takes_and_corrects() {
+    let (t, kc, _) = fixture("types");
+    let docx = cc_office::write_docx(
+        &cc_office::DocumentDraft {
+            title: "House".into(),
+            sections: vec![],
+            run: None,
+            harness: None,
+        },
+        None,
+    )
+    .expect("a document");
+    let house = t.0.join("House.docx");
+    std::fs::write(&house, &docx).expect("template");
+    let r = harness(
+        &[
+            "types",
+            "add",
+            "--name",
+            "Meeting note",
+            "--recognise",
+            "Notes of a meeting.",
+            "--field",
+            "held on:date:required",
+            "--field",
+            "outcome:oneOf:agreed|deferred",
+            "--private",
+            "--template",
+            &house.to_string_lossy(),
+            "--sources",
+            "footnotes",
+            "--marking",
+            "footer",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert_eq!(
+        r.out,
+        "Meeting note (own.meeting-note) is in your library.\n"
+    );
+    let macros = t.0.join("Log.dotm");
+    std::fs::write(&macros, &docx).expect("template");
+    let r = harness(
+        &[
+            "types",
+            "add",
+            "--name",
+            "Field log",
+            "--recognise",
+            "A log kept outdoors.",
+            "--template",
+            &macros.to_string_lossy(),
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(
+        r.out
+            .contains("is in your library, without its template. This template can't be used:"),
+        "{}",
+        r.out
+    );
+    let r = harness(
+        &[
+            "types",
+            "add",
+            "--name",
+            "Bad",
+            "--recognise",
+            "x",
+            "--field",
+            "count",
+        ],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+
+    let lines = json_lines(&harness(&["types", "list", "--json"], &kc, Some(&t)).out);
+    assert_eq!(lines.len(), 2);
+    let note = lines
+        .iter()
+        .find(|l| l["id"] == "own.meeting-note")
+        .expect("listed");
+    assert_eq!(note["kind"], "document_type");
+    assert_eq!(note["fields"][0], "held on:date:required");
+    assert_eq!(note["fields"][1], "outcome:oneOf:agreed|deferred");
+    assert_eq!(note["level"], "Private");
+    assert_eq!(note["sources"], "footnotes");
+    assert_eq!(note["marking"], "footer");
+    assert_eq!(note["template"], "House.docx");
+
+    let r = harness(
+        &["types", "take", "Demo", "own.meeting-note"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(
+        r.out
+            .starts_with("Demo holds Meeting note (own.meeting-note)"),
+        "{}",
+        r.out
+    );
+    let lines = json_lines(&harness(&["types", "list", "Demo", "--json"], &kc, Some(&t)).out);
+    assert_eq!(lines[0]["id"], "own.meeting-note");
+    assert_eq!(lines[0]["held"], true);
+    assert_eq!(lines[1]["held"], false);
+
+    let r = harness(
+        &["types", "correct", "Demo", "nowhere.md", "own.meeting-note"],
+        &kc,
+        Some(&t),
+    );
+    assert_eq!(r.code, EXIT_FAILED);
+    assert!(r.err.contains("has no document nowhere.md"), "{}", r.err);
+    let r = harness(&["types", "suggest", "Demo"], &kc, Some(&t));
+    assert_eq!(r.code, EXIT_OK, "{}", r.err);
+    assert!(
+        r.out
+            .starts_with("Demo: Choose a type: the suggestion needs"),
+        "{}",
+        r.out
+    );
+}

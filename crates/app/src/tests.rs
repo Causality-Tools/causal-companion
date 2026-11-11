@@ -5225,6 +5225,7 @@ mod codex_folder;
 mod commands;
 mod curation;
 mod dialog;
+mod doc_types;
 mod export;
 mod files;
 mod gate;

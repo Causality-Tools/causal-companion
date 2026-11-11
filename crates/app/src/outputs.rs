@@ -18,15 +18,17 @@ pub struct Created {
 }
 
 impl App {
-    /// Writes the answer of `run` as a Word document, on `template` when one is given, into the Working
-    /// Folder's `outputs` folder under its question's name (a name not taken), and its casebook page.
-    /// `approved` is what the person said yes to, in the words they were shown; the write is kept in the
-    /// work graph as an action of the run, led to by its outcome, under that yes.
+    /// Writes the answer of `run` as a Word document into the Working Folder's `outputs` folder under
+    /// its question's name (a name not taken), and its casebook page. With `doc_type`, one of the
+    /// project's document types, it is built from that type's copied template (S120), or from the
+    /// office crate's default when the type has none; a type written in PowerPoint is refused. `approved`
+    /// is what the person said yes to, in the words they were shown; the write is kept in the work graph
+    /// as an action of the run, led to by its outcome, under that yes.
     pub fn create_document(
         &self,
         project: &ProjectEntry,
         run: &str,
-        template: Option<&[u8]>,
+        doc_type: Option<&str>,
         harness: &str,
         approved: Option<&str>,
     ) -> Result<Created> {
@@ -36,9 +38,13 @@ impl App {
         let Some(folder) = crate::folders::working_folder(&store)? else {
             return Err(AppError::NoFolder(project.name.clone()));
         };
+        let template = match doc_type {
+            Some(id) => crate::doc_types::word_template(&store, id)?,
+            None => None,
+        };
         let (draft, unanchored) = answer_draft(&answer, harness);
-        let bytes =
-            cc_office::write_docx(&draft, template).map_err(|e| AppError::Work(e.entry()))?;
+        let bytes = cc_office::write_docx(&draft, template.as_deref())
+            .map_err(|e| AppError::Work(e.entry()))?;
         let outputs = folder.join("outputs");
         std::fs::create_dir_all(&outputs).map_err(|e| couldnt(&outputs, &e))?;
         let stem: String = answer

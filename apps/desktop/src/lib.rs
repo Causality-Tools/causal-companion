@@ -1606,15 +1606,50 @@ async fn undo_file_change(
 }
 
 /// Writes an answer as a Word document into the project's outputs folder, asking first (S086); none on No.
+/// With `doc_type`, one of the project's document types, it is built from that type's template (S120).
 #[tauri::command]
 #[specta::specta]
 async fn create_document(
     project: String,
     run: String,
+    doc_type: Option<String>,
     core: tauri::State<'_, core::Core>,
     pickers: tauri::State<'_, SharedPickers>,
 ) -> Result<Option<String>, Failure> {
-    commands::create_document(&core, pickers.inner().clone(), project, run).await
+    commands::create_document(&core, pickers.inner().clone(), project, run, doc_type).await
+}
+
+/// A project's document types, the rest of the person's library, and each document's type (S120).
+#[tauri::command]
+#[specta::specta]
+async fn document_types(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::DocumentTypesView, Failure> {
+    commands::document_types(&core, project).await
+}
+
+/// Copies a document type from the library into the project, or takes its library entry's update (S120).
+#[tauri::command]
+#[specta::specta]
+async fn take_document_type(
+    project: String,
+    id: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::DocumentTypesView, Failure> {
+    commands::take_document_type(&core, project, id).await
+}
+
+/// The person's choice of a document's type, outranking System One's suggestion; none takes it back (S120).
+#[tauri::command]
+#[specta::specta]
+async fn choose_document_type(
+    project: String,
+    document: String,
+    type_id: Option<String>,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::DocumentTypesView, Failure> {
+    commands::choose_document_type(&core, project, document, type_id).await
 }
 
 /// The fonts the Word editor ships, each with its licence and the licence's text, for Settings › About (S090).
@@ -2226,6 +2261,9 @@ pub fn ipc() -> Builder<tauri::Wry> {
             graph_view,
             set_graph_view,
             create_document,
+            document_types,
+            take_document_type,
+            choose_document_type,
             undo_file_change,
             font_licences,
             meaning_behind,

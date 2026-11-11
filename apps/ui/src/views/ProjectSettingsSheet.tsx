@@ -5,6 +5,7 @@ import { HarnessSettings } from "./HarnessSettings";
 import { notAnswering } from "./failures";
 import { NoDocument } from "./NoDocument";
 import { ProjectModules } from "./ProjectModules";
+import { DocumentTypes } from "./DocumentTypes";
 import { ProjectSettings } from "./ProjectSettings";
 
 /**
@@ -126,6 +127,7 @@ export function ProjectSettingsSheet({
       </section>
       <ProjectSettings project={project} projects={projects} onSaved={onSaved} />
       <ProjectModules project={project.id} mapping={mapping} />
+      <DocumentTypes project={project.id} />
       <HarnessSettings project={project.id} />
       <form className="settings-section" aria-label="Export" onSubmit={exportIt}>
         <h3>Export</h3>

@@ -2591,6 +2591,130 @@ pub async fn swap_angle(
     .await
 }
 
+/// A document type as the window shows it (S120).
+fn document_type_view(
+    t: &cc_app::doc_types::DocumentType,
+    update: bool,
+) -> cc_ipc::DocumentTypeView {
+    use cc_app::doc_types::TemplateKind;
+    cc_ipc::DocumentTypeView {
+        id: t.id.clone(),
+        name: t.name.clone(),
+        module: t.module.clone(),
+        recognise: t.recognise.clone(),
+        fields: t
+            .fields
+            .iter()
+            .map(|f| cc_ipc::TypeFieldView {
+                name: f.name.clone(),
+                kind: f.kind.word(),
+                required: f.required,
+            })
+            .collect(),
+        summary: t.summary.clone(),
+        sensitivity: t.sensitivity.map(|s| s.words().to_string()),
+        sources: t.sources.key().to_string(),
+        marking: t.marking.key().to_string(),
+        template: t.template.as_ref().map(|tp| tp.name.clone()),
+        writes: t
+            .template
+            .as_ref()
+            .and_then(|tp| tp.kind())
+            .map(|k| match k {
+                TemplateKind::Word => "word".to_string(),
+                TemplateKind::PowerPoint => "powerpoint".to_string(),
+            }),
+        update,
+    }
+}
+
+/// A project's document types, the rest of the person's library and each document's type (S120).
+fn document_types_view(
+    app: &cc_app::App,
+    store: &cc_store::ProjectStore,
+) -> Result<cc_ipc::DocumentTypesView, Failure> {
+    use cc_app::doc_types as dt;
+    let held = dt::project_types(app.modules(), app.person(), store).map_err(fail)?;
+    let library = dt::library(app.modules(), app.person()).map_err(fail)?;
+    let documents = dt::types_of(store).map_err(fail)?;
+    Ok(cc_ipc::DocumentTypesView {
+        library: library
+            .iter()
+            .filter(|l| !held.iter().any(|h| h.doc_type.id == l.id))
+            .map(|l| document_type_view(l, false))
+            .collect(),
+        held: held
+            .iter()
+            .map(|h| document_type_view(&h.doc_type, h.update))
+            .collect(),
+        documents: documents
+            .iter()
+            .map(|d| cc_ipc::DocumentTypeOfView {
+                document: d.document.clone(),
+                suggested: d.detected.clone(),
+                chosen: d.chosen.clone(),
+                type_id: d.type_id().map(str::to_string),
+                too_long: d.too_long,
+            })
+            .collect(),
+    })
+}
+
+/// A project's document types and the rest of the person's library, with each document's type (S120).
+pub async fn document_types(
+    core: &Core,
+    project: String,
+) -> Result<cc_ipc::DocumentTypesView, Failure> {
+    core.call(move |app, _| {
+        let entry = entry_of(app, &project)?;
+        let store = app
+            .person()
+            .open_project(&entry.id, app.holder())
+            .map_err(fail)?;
+        document_types_view(app, &store)
+    })
+    .await
+}
+
+/// Copies a type from the person's library into the project, its template with it; one the project
+/// holds takes its library entry's changes, "Review the changes" (S120).
+pub async fn take_document_type(
+    core: &Core,
+    project: String,
+    id: String,
+) -> Result<cc_ipc::DocumentTypesView, Failure> {
+    core.call(move |app, _| {
+        let entry = entry_of(app, &project)?;
+        let store = app
+            .person()
+            .open_project(&entry.id, app.holder())
+            .map_err(fail)?;
+        cc_app::doc_types::take_in(app.modules(), app.person(), &store, &id).map_err(fail)?;
+        document_types_view(app, &store)
+    })
+    .await
+}
+
+/// The person's choice of a document's type, which outranks System One's suggestion; none takes the
+/// choice back (S120).
+pub async fn choose_document_type(
+    core: &Core,
+    project: String,
+    document: String,
+    type_id: Option<String>,
+) -> Result<cc_ipc::DocumentTypesView, Failure> {
+    core.call(move |app, _| {
+        let entry = entry_of(app, &project)?;
+        let store = app
+            .person()
+            .open_project(&entry.id, app.holder())
+            .map_err(fail)?;
+        cc_app::doc_types::choose(&store, &document, type_id.as_deref()).map_err(fail)?;
+        document_types_view(app, &store)
+    })
+    .await
+}
+
 /// Declines the suggestion card (S118): each pack on it is remembered as declined and never offered to
 /// the project again. Gives the card, now empty.
 pub async fn decline_modules(
@@ -4300,12 +4424,14 @@ pub async fn undo_file_change(
 // ---- S086 an answer written as Word into the project's outputs folder ----
 
 /// Writes the answer of `run` as a Word document into the project's outputs folder, on the person's yes in
-/// the native dialog (class b); says where it went and what it holds, or nothing on No.
+/// the native dialog (class b); says where it went and what it holds, or nothing on No. With `doc_type`,
+/// one of the project's document types, it is built from that type's template (S120).
 pub async fn create_document(
     core: &Core,
     pickers: Arc<dyn crate::pickers::Pickers>,
     project: String,
     run: String,
+    doc_type: Option<String>,
 ) -> Result<Option<String>, Failure> {
     let name = core
         .call({
@@ -4331,7 +4457,7 @@ pub async fn create_document(
             .create_document(
                 &entry,
                 &run,
-                None,
+                doc_type.as_deref(),
                 concat!("Causal Companion ", env!("CARGO_PKG_VERSION")),
                 Some(&words),
             )

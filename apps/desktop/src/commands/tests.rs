@@ -1520,6 +1520,59 @@ async fn a_project_s_perspectives_are_listed_for_the_picker() {
     assert_eq!(same, view);
 }
 
+/// S120: a project's document types are listed with the rest of the library; one taken in is held and
+/// leaves the library's list; a document's type the person chooses outranks the suggestion, and a type
+/// the project does not hold is refused in words.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_s_document_types_are_listed_taken_in_and_chosen() {
+    let (_t, core) = core("cmd-s120");
+    let p = new_project(&core, "Demo".into(), demo_folder())
+        .await
+        .expect("made");
+    core.call(|app, _| {
+        cc_app::doc_types::add(
+            app.person(),
+            &cc_app::doc_types::NewType {
+                name: "Meeting note".into(),
+                recognise: "Notes of a meeting.".into(),
+                fields: vec![cc_app::doc_types::TypeField {
+                    name: "held on".into(),
+                    kind: cc_app::doc_types::FieldKind::Date,
+                    required: true,
+                }],
+                ..Default::default()
+            },
+            None,
+        )
+        .map_err(fail)?;
+        Ok(())
+    })
+    .await
+    .expect("added");
+    let view = document_types(&core, p.id.clone()).await.expect("listed");
+    assert!(view.held.is_empty());
+    assert_eq!(view.library.len(), 1);
+    assert_eq!(view.library[0].id, "own.meeting-note");
+    assert_eq!(view.library[0].fields[0].kind, "date");
+    assert_eq!(view.library[0].sources, "comments");
+    assert_eq!(view.library[0].marking, "none");
+    let view = take_document_type(&core, p.id.clone(), "own.meeting-note".into())
+        .await
+        .expect("taken in");
+    assert_eq!(view.held.len(), 1);
+    assert!(view.library.is_empty());
+    assert!(!view.held[0].update);
+    let refused = choose_document_type(
+        &core,
+        p.id.clone(),
+        "notes.md".into(),
+        Some("own.nothing".into()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.problem, "app/no-such-document-type");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_project_s_modules_are_listed_and_one_is_switched_on_and_off() {
     let (_t, core) = core("cmd-modules");

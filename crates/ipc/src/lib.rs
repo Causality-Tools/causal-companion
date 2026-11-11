@@ -897,6 +897,61 @@ pub struct ProjectAnglesView {
     pub cap: u32,
 }
 
+/// A field documents of a type carry (S120): its name, its kind in a word (`text`, `number`, `date`,
+/// `flag`, `oneOf:a|b` or `entity:PERSON`), and whether a document of the type must have it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TypeFieldView {
+    pub name: String,
+    pub kind: String,
+    pub required: bool,
+}
+
+/// A document type (S120): its id, name and pack (none for the person's own), how to recognise it, its
+/// fields and summary, the level it raises the project's to (none keeps the project's), how sources
+/// show (`comments`, `footnotes` or `notes`), its marking (`none`, `header` or `footer`), its
+/// template's file name and what it writes (`word` or `powerpoint`), and, for a project's copy,
+/// whether its library entry has an update to review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentTypeView {
+    pub id: String,
+    pub name: String,
+    pub module: Option<String>,
+    pub recognise: String,
+    pub fields: Vec<TypeFieldView>,
+    pub summary: String,
+    pub sensitivity: Option<String>,
+    pub sources: String,
+    pub marking: String,
+    pub template: Option<String>,
+    pub writes: Option<String>,
+    pub update: bool,
+}
+
+/// One document's type in a project (S120): what System One suggested, what the person chose, and the
+/// type it has, the person's choice outranking the suggestion, which counts on its own only once
+/// calibrated on the person's corrections.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentTypeOfView {
+    pub document: String,
+    pub suggested: Option<String>,
+    pub chosen: Option<String>,
+    pub type_id: Option<String>,
+    pub too_long: bool,
+}
+
+/// A project's document types, as the window lists them (S120): those it holds, the rest of the
+/// person's library, and each document's type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentTypesView {
+    pub held: Vec<DocumentTypeView>,
+    pub library: Vec<DocumentTypeView>,
+    pub documents: Vec<DocumentTypeOfView>,
+}
+
 /// A module, as Settings › Add-ons lists it (S116, S117): what it says of itself and, when the
 /// validator refused it, every problem, each naming its field. A refused module never loads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]

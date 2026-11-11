@@ -407,6 +407,13 @@ enum Action {
         #[command(subcommand)]
         action: SystemOneAction,
     },
+    /// Document types (S120): your library and a project's copies, each with its fields, summary,
+    /// sensitivity, template, how sources show and marking; System One's suggestion of each document's
+    /// type, and your correction, which outranks it.
+    Types {
+        #[command(subcommand)]
+        action: TypesAction,
+    },
     /// Add-ons from pinned sources (S074): look at one before it is installed, install exactly what was
     /// shown, or list those installed. A source is a folder, a .zip archive with its SHA-256
     /// (`<file or address>#sha256:<64 hex>`), or a git URL with its commit (`git+https://…#<commit>`,
@@ -421,6 +428,66 @@ enum Action {
     PersonGraph {
         #[command(subcommand)]
         action: Option<PersonGraphAction>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum TypesAction {
+    /// List the types in your library; with a project, the types it holds and each document's type.
+    List {
+        /// The project's name or id.
+        project: Option<String>,
+    },
+    /// Make one of your own types in the library, or change the one of that name; each project's copy
+    /// then has an update to review.
+    Add {
+        #[arg(long)]
+        name: String,
+        /// How a file of this type is recognised, in a sentence: the suggestion reads it.
+        #[arg(long)]
+        recognise: String,
+        /// A field, as name:kind or name:kind:required, where kind is text, number, date, flag,
+        /// oneOf:a|b or entity:PERSON. Repeat for each field.
+        #[arg(long = "field", value_name = "NAME:KIND[:required]")]
+        fields: Vec<String>,
+        /// The summary instructions used when the map is built.
+        #[arg(long, default_value = "")]
+        summary: String,
+        /// Hold documents of this type as Private, whatever the project's level: a type only raises it.
+        #[arg(long)]
+        private: bool,
+        /// A Word or PowerPoint template (.dotx or .potx) it is written in; copied in, never linked.
+        #[arg(long, value_name = "FILE")]
+        template: Option<PathBuf>,
+        /// How a written document shows its sources.
+        #[arg(long, value_parser = ["comments", "footnotes", "notes"], default_value = "comments")]
+        sources: String,
+        /// Where a written document says its level.
+        #[arg(long, value_parser = ["none", "header", "footer"], default_value = "none")]
+        marking: String,
+    },
+    /// Copy a type from your library into a project with its template, or take its library entry's
+    /// update into the project's copy.
+    Take {
+        /// The project's name or id.
+        project: String,
+        /// The type's id, as `harness types list` gives it.
+        id: String,
+    },
+    /// Ask System One for the type of each document not yet asked about, as a map does.
+    Suggest {
+        /// The project's name or id.
+        project: String,
+    },
+    /// Set a document's type yourself, outranking System One's suggestion; with no type, take your
+    /// choice back.
+    Correct {
+        /// The project's name or id.
+        project: String,
+        /// The document's path in the project, as the map lists it.
+        document: String,
+        /// The type's id, one the project holds.
+        r#type: Option<String>,
     },
 }
 
@@ -1895,6 +1962,51 @@ enum Line {
         dir: String,
         problems: usize,
     },
+    /// A document type in the library, or one a project holds (S120).
+    DocumentType {
+        id: String,
+        name: String,
+        module: Option<String>,
+        held: bool,
+        update: bool,
+        recognise: String,
+        fields: Vec<String>,
+        summary: String,
+        level: Option<String>,
+        sources: &'static str,
+        marking: &'static str,
+        template: Option<String>,
+    },
+    /// A type made or changed in the library, and why its template was not kept, if it was refused.
+    DocumentTypeAdded {
+        id: String,
+        name: String,
+        template_refused: Option<String>,
+    },
+    DocumentTypeTaken {
+        project: String,
+        id: String,
+        name: String,
+    },
+    /// One document's type: System One's suggestion, the person's choice, and the type it has.
+    TypeOfDocument {
+        document: String,
+        suggested: Option<String>,
+        chosen: Option<String>,
+        type_id: Option<String>,
+        too_long: bool,
+    },
+    TypesSuggested {
+        project: String,
+        asked: usize,
+        too_long: usize,
+        cannot: Option<String>,
+    },
+    TypeCorrected {
+        project: String,
+        document: String,
+        type_id: Option<String>,
+    },
     /// A module the app carries, and whether a project has it on (S139).
     ModuleListed {
         name: String,
@@ -3179,6 +3291,99 @@ impl Line {
                 "{problems} {} in {dir}: the app would refuse this module.",
                 if *problems == 1 { "problem" } else { "problems" }
             ),
+            Line::DocumentType {
+                id,
+                name,
+                module,
+                held,
+                update,
+                recognise,
+                fields,
+                summary,
+                level,
+                sources,
+                marking,
+                template,
+            } => {
+                let mut out = format!(
+                    "{id}  {name}{}{}: {recognise}",
+                    match module {
+                        Some(m) => format!(" (from the pack {m})"),
+                        None => String::new(),
+                    },
+                    match (held, update) {
+                        (true, true) => ", held; 1 update available: `harness types take` reviews the changes",
+                        (true, false) => ", held",
+                        _ => "",
+                    }
+                );
+                if !fields.is_empty() {
+                    out.push_str(&format!("\n  Fields: {}", fields.join(", ")));
+                }
+                if !summary.is_empty() {
+                    out.push_str(&format!("\n  Summary: {summary}"));
+                }
+                out.push_str(&format!(
+                    "\n  Level: {}. Written in {}; sources as {sources}; marking: {marking}.",
+                    level.as_deref().unwrap_or("the project's"),
+                    template.as_deref().unwrap_or("the default template")
+                ));
+                out
+            }
+            Line::DocumentTypeAdded {
+                id,
+                name,
+                template_refused,
+            } => match template_refused {
+                Some(why) => format!("{name} ({id}) is in your library, without its template. {why}"),
+                None => format!("{name} ({id}) is in your library."),
+            },
+            Line::DocumentTypeTaken { project, id, name } => {
+                format!("{project} holds {name} ({id}), its own copy: a later change in your library waits for you to take it in.")
+            }
+            Line::TypeOfDocument {
+                document,
+                suggested,
+                chosen,
+                type_id,
+                too_long,
+            } => {
+                let said = match (chosen, suggested, too_long) {
+                    (Some(c), _, _) => format!("{c}, as you chose"),
+                    (None, Some(s), _) if type_id.is_some() => {
+                        format!("{s}, suggested sure enough to count")
+                    }
+                    (None, Some(s), _) => format!("suggested {s}; choose to confirm it"),
+                    (None, None, true) => {
+                        "too long for the decision model, so no suggestion; choose a type".into()
+                    }
+                    (None, None, false) => "no type".into(),
+                };
+                format!("{document}: {said}")
+            }
+            Line::TypesSuggested {
+                project,
+                asked,
+                too_long,
+                cannot,
+            } => match cannot {
+                Some(why) => format!("{project}: {why}"),
+                None if *asked == 0 => {
+                    format!("{project}: no document needed asking about.")
+                }
+                None => format!(
+                    "{project}: System One suggested a type for {} ({too_long} too long for it).",
+                    plural(*asked, "document", "documents")
+                ),
+            },
+            Line::TypeCorrected {
+                project,
+                document,
+                type_id,
+            } => match type_id {
+                Some(t) => format!("{document} in {project} is {t}, as you chose: it outranks the suggestion."),
+                None => format!("{document} in {project} has your choice taken back: the suggestion stands as a suggestion."),
+            },
             Line::ModuleListed {
                 name,
                 title,
@@ -5097,6 +5302,177 @@ fn block_on<F: std::future::Future>(f: F) -> Result<F::Output, HarnessError> {
     Ok(rt.block_on(f))
 }
 
+/// `harness types` (S120).
+fn types(app: &App, action: &TypesAction, say: &mut dyn FnMut(Line)) -> Result<(), HarnessError> {
+    use cc_app::doc_types as dt;
+    let line = |t: &dt::DocumentType, held: bool, update: bool| Line::DocumentType {
+        id: t.id.clone(),
+        name: t.name.clone(),
+        module: t.module.clone(),
+        held,
+        update,
+        recognise: t.recognise.clone(),
+        fields: t
+            .fields
+            .iter()
+            .map(|f| {
+                format!(
+                    "{}:{}{}",
+                    f.name,
+                    f.kind.word(),
+                    if f.required { ":required" } else { "" }
+                )
+            })
+            .collect(),
+        summary: t.summary.clone(),
+        level: t.sensitivity.map(|s| s.words().to_string()),
+        sources: t.sources.key(),
+        marking: t.marking.key(),
+        template: t.template.as_ref().map(|tp| tp.name.clone()),
+    };
+    match action {
+        TypesAction::List { project } => {
+            let lib = dt::library(app.modules(), app.person())?;
+            let Some(project) = project else {
+                for t in &lib {
+                    say(line(t, false, false));
+                }
+                return Ok(());
+            };
+            let p = find(app, project)?;
+            let store = app.open_project(&p.id)?;
+            let held = dt::project_types(app.modules(), app.person(), &store)?;
+            for h in &held {
+                say(line(&h.doc_type, true, h.update));
+            }
+            for t in lib
+                .iter()
+                .filter(|l| !held.iter().any(|h| h.doc_type.id == l.id))
+            {
+                say(line(t, false, false));
+            }
+            for d in dt::types_of(&store)? {
+                say(Line::TypeOfDocument {
+                    type_id: d.type_id().map(str::to_string),
+                    document: d.document,
+                    suggested: d.detected,
+                    chosen: d.chosen,
+                    too_long: d.too_long,
+                });
+            }
+        }
+        TypesAction::Add {
+            name,
+            recognise,
+            fields,
+            summary,
+            private,
+            template,
+            sources,
+            marking,
+        } => {
+            let fields = fields
+                .iter()
+                .map(|f| field_of(f))
+                .collect::<Result<Vec<_>, _>>()?;
+            let bytes = match template {
+                Some(t) => Some(std::fs::read(t).map_err(|e| HarnessError::TemplateUnread {
+                    path: t.clone(),
+                    why: e.to_string(),
+                })?),
+                None => None,
+            };
+            let file = template.as_ref().map(|t| {
+                t.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
+            let added = dt::add(
+                app.person(),
+                &dt::NewType {
+                    name: name.clone(),
+                    recognise: recognise.clone(),
+                    fields,
+                    summary: summary.clone(),
+                    sensitivity: private.then_some(cc_models::Sensitivity::Private),
+                    // clap takes no other word.
+                    sources: dt::SourcesAs::from_key(sources).unwrap_or_default(),
+                    marking: dt::Marking::from_key(marking).unwrap_or_default(),
+                },
+                file.as_deref().zip(bytes.as_deref()),
+            )?;
+            say(Line::DocumentTypeAdded {
+                id: added.doc_type.id,
+                name: added.doc_type.name,
+                template_refused: added.template_refused,
+            });
+        }
+        TypesAction::Take { project, id } => {
+            let p = find(app, project)?;
+            let store = app.open_project(&p.id)?;
+            let held = dt::take_in(app.modules(), app.person(), &store, id)?;
+            let name = held
+                .iter()
+                .find(|h| &h.doc_type.id == id)
+                .map(|h| h.doc_type.name.clone())
+                .unwrap_or_default();
+            say(Line::DocumentTypeTaken {
+                project: p.name.clone(),
+                id: id.clone(),
+                name,
+            });
+        }
+        TypesAction::Suggest { project } => {
+            let p = find(app, project)?;
+            let done = block_on(app.suggest_document_types(&p.id))??;
+            say(Line::TypesSuggested {
+                project: p.name.clone(),
+                asked: done.asked,
+                too_long: done.too_long,
+                cannot: done.cannot,
+            });
+        }
+        TypesAction::Correct {
+            project,
+            document,
+            r#type,
+        } => {
+            let p = find(app, project)?;
+            let store = app.open_project(&p.id)?;
+            dt::choose(&store, document, r#type.as_deref())?;
+            say(Line::TypeCorrected {
+                project: p.name.clone(),
+                document: document.clone(),
+                type_id: r#type.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// A field as `harness types add --field` takes it: `name:kind`, or `name:kind:required`.
+fn field_of(f: &str) -> Result<cc_app::doc_types::TypeField, HarnessError> {
+    let (rest, required) = match f.strip_suffix(":required") {
+        Some(r) => (r, true),
+        None => (f, false),
+    };
+    let kind = rest
+        .split_once(':')
+        .and_then(|(name, kind)| Some((name, cc_app::doc_types::FieldKind::from_word(kind)?)));
+    match kind {
+        Some((name, kind)) => Ok(cc_app::doc_types::TypeField {
+            name: name.to_string(),
+            kind,
+            required,
+        }),
+        None => Err(HarnessError::App(AppError::Work(Entry::new(
+            "harness/bad-field",
+            format!("The field {f} is not name:kind."),
+            "Write each field as name:kind or name:kind:required, where kind is text, number, date, flag, oneOf:a|b or entity:PERSON.",
+        )))),
+    }
+}
+
 fn perform(
     action: &Action,
     args: &Args,
@@ -5958,6 +6334,7 @@ fn perform(
             }
             said_cache(&app, say);
         }
+        Action::Types { action } => types(&app, action, say)?,
         Action::SystemOne { action } => match action {
             SystemOneAction::Status { project } => {
                 let p = find(&app, project)?;

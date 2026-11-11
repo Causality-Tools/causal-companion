@@ -9,6 +9,7 @@ vi.mock("../bindings", () => ({
   commands: {
     projectAngles: vi.fn(),
     swapAngle: vi.fn(),
+    documentTypes: vi.fn(() => Promise.resolve({ status: "ok", data: { held: [], library: [], documents: [] } })),
     chat: vi.fn(() => Promise.resolve({ status: "ok", data: [] })),
     lastAnswer: vi.fn(() => Promise.resolve({ status: "ok", data: null })),
     improveEstimate: vi.fn(() => Promise.resolve({ status: "ok", data: null })),

@@ -5,6 +5,7 @@ import {
   events,
   type AngleView,
   type CitationView,
+  type DocumentTypeView_Serialize,
   type Failure,
   type ImproveEstimateView,
   type ImproveFrame,
@@ -78,6 +79,24 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
   };
   // The project shown now: a reply that comes back for another is dropped.
   const shown = useRef(project);
+  // The project's document types a Word document can be written as, and the one chosen here (S120):
+  // none chosen writes in the default template.
+  const [wordTypes, setWordTypes] = useState<DocumentTypeView_Serialize[]>([]);
+  const [writeAs, setWriteAs] = useState("");
+  useEffect(() => {
+    let live = true;
+    setWordTypes([]);
+    setWriteAs("");
+    commands
+      .documentTypes(project)
+      .then((r) => {
+        if (live && r.status === "ok") setWordTypes(r.data.held.filter((t) => t.writes !== "powerpoint"));
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [project]);
 
   // A file dropped from the Finder onto the composer becomes one of the project's documents (S028): the core
   // holds the drop and asks before copying it in. A drop anywhere else is another view's.
@@ -313,7 +332,9 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
         insert={insert}
         create={(a) =>
           a.run
-            ? commands.createDocument(project, a.run).then((r) => (r.status === "ok" ? r.data : r.error.message))
+            ? commands
+                .createDocument(project, a.run, writeAs === "" ? null : writeAs)
+                .then((r) => (r.status === "ok" ? r.data : r.error.message))
             : Promise.resolve(null)
         }
         undoChange={(change) =>
@@ -328,6 +349,19 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
         openStep={openStep}
         onOpenCodexPage={onOpenCodexPage}
       />
+      {wordTypes.length > 0 ? (
+        <label className="write-as muted small">
+          Write Word documents as{" "}
+          <select value={writeAs} onChange={(e) => setWriteAs(e.target.value)}>
+            <option value="">The default template</option>
+            {wordTypes.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
       {added.length > 0 ? (
         <ul className="added-documents" role="status" aria-label="Documents added">
           {added.map((w, i) => (

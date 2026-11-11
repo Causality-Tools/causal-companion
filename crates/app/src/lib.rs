@@ -98,6 +98,9 @@ pub const MIGRATIONS: Migrations = (
         // The project's angles, copied from the person's library, and the angles that answered each
         // run (S119).
         angles::STEP,
+        // The project's copies of document types, and each document's type, detected and chosen
+        // (S120).
+        doc_types::STEP,
     ],
 );
 
@@ -1894,6 +1897,7 @@ pub mod addons;
 pub mod angles;
 mod chapters;
 pub mod codex_folder;
+pub mod doc_types;
 pub use chapters::ChapterReport;
 pub use codex_folder::{CodexFolder, FolderChoice, MirrorNotes};
 mod wiki;

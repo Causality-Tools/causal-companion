@@ -243,8 +243,17 @@ export const commands = {
 	graphView: (project: string) => typedError<GraphViewChoice, Failure>(__TAURI_INVOKE("graph_view", { project })),
 	/**  Keeps how a project's graph is shown (S060). */
 	setGraphView: (project: string, choice: GraphViewChoice) => typedError<null, Failure>(__TAURI_INVOKE("set_graph_view", { project, choice })),
-	/**  Writes an answer as a Word document into the project's outputs folder, asking first (S086); none on No. */
-	createDocument: (project: string, run: string) => typedError<string | null, Failure>(__TAURI_INVOKE("create_document", { project, run })),
+	/**
+	 *  Writes an answer as a Word document into the project's outputs folder, asking first (S086); none on No.
+	 *  With `doc_type`, one of the project's document types, it is built from that type's template (S120).
+	 */
+	createDocument: (project: string, run: string, docType: string | null) => typedError<string | null, Failure>(__TAURI_INVOKE("create_document", { project, run, docType })),
+	/**  A project's document types, the rest of the person's library, and each document's type (S120). */
+	documentTypes: (project: string) => typedError<DocumentTypesView_Serialize, Failure>(__TAURI_INVOKE("document_types", { project })),
+	/**  Copies a document type from the library into the project, or takes its library entry's update (S120). */
+	takeDocumentType: (project: string, id: string) => typedError<DocumentTypesView_Serialize, Failure>(__TAURI_INVOKE("take_document_type", { project, id })),
+	/**  The person's choice of a document's type, outranking System One's suggestion; none takes it back (S120). */
+	chooseDocumentType: (project: string, document: string, typeId: string | null) => typedError<DocumentTypesView_Serialize, Failure>(__TAURI_INVOKE("choose_document_type", { project, document, typeId })),
 	/**
 	 *  Undoes a change the agent made to a file of the project (S070): restored only while the file is
 	 *  still as the change left it, and said in words when it is not.
@@ -1181,6 +1190,118 @@ export type DocumentText = {
 	text: string,
 	/**  Each page's place in `text`, in order: a PDF's pages; one page for a file without pages. */
 	pages: PageMark[],
+};
+
+/**
+ *  One document's type in a project (S120): what System One suggested, what the person chose, and the
+ *  type it has, the person's choice outranking the suggestion, which counts on its own only once
+ *  calibrated on the person's corrections.
+ */
+export type DocumentTypeOfView = DocumentTypeOfView_Serialize | DocumentTypeOfView_Deserialize;
+
+/**
+ *  One document's type in a project (S120): what System One suggested, what the person chose, and the
+ *  type it has, the person's choice outranking the suggestion, which counts on its own only once
+ *  calibrated on the person's corrections.
+ */
+export type DocumentTypeOfView_Deserialize = {
+	document: string,
+	suggested?: string | null,
+	chosen?: string | null,
+	typeId?: string | null,
+	tooLong: boolean,
+};
+
+/**
+ *  One document's type in a project (S120): what System One suggested, what the person chose, and the
+ *  type it has, the person's choice outranking the suggestion, which counts on its own only once
+ *  calibrated on the person's corrections.
+ */
+export type DocumentTypeOfView_Serialize = {
+	document: string,
+	suggested: string | null,
+	chosen: string | null,
+	typeId: string | null,
+	tooLong: boolean,
+};
+
+/**
+ *  A document type (S120): its id, name and pack (none for the person's own), how to recognise it, its
+ *  fields and summary, the level it raises the project's to (none keeps the project's), how sources
+ *  show (`comments`, `footnotes` or `notes`), its marking (`none`, `header` or `footer`), its
+ *  template's file name and what it writes (`word` or `powerpoint`), and, for a project's copy,
+ *  whether its library entry has an update to review.
+ */
+export type DocumentTypeView = DocumentTypeView_Serialize | DocumentTypeView_Deserialize;
+
+/**
+ *  A document type (S120): its id, name and pack (none for the person's own), how to recognise it, its
+ *  fields and summary, the level it raises the project's to (none keeps the project's), how sources
+ *  show (`comments`, `footnotes` or `notes`), its marking (`none`, `header` or `footer`), its
+ *  template's file name and what it writes (`word` or `powerpoint`), and, for a project's copy,
+ *  whether its library entry has an update to review.
+ */
+export type DocumentTypeView_Deserialize = {
+	id: string,
+	name: string,
+	module?: string | null,
+	recognise: string,
+	fields: TypeFieldView[],
+	summary: string,
+	sensitivity?: string | null,
+	sources: string,
+	marking: string,
+	template?: string | null,
+	writes?: string | null,
+	update: boolean,
+};
+
+/**
+ *  A document type (S120): its id, name and pack (none for the person's own), how to recognise it, its
+ *  fields and summary, the level it raises the project's to (none keeps the project's), how sources
+ *  show (`comments`, `footnotes` or `notes`), its marking (`none`, `header` or `footer`), its
+ *  template's file name and what it writes (`word` or `powerpoint`), and, for a project's copy,
+ *  whether its library entry has an update to review.
+ */
+export type DocumentTypeView_Serialize = {
+	id: string,
+	name: string,
+	module: string | null,
+	recognise: string,
+	fields: TypeFieldView[],
+	summary: string,
+	sensitivity: string | null,
+	sources: string,
+	marking: string,
+	template: string | null,
+	writes: string | null,
+	update: boolean,
+};
+
+/**
+ *  A project's document types, as the window lists them (S120): those it holds, the rest of the
+ *  person's library, and each document's type.
+ */
+export type DocumentTypesView = DocumentTypesView_Serialize | DocumentTypesView_Deserialize;
+
+/**
+ *  A project's document types, as the window lists them (S120): those it holds, the rest of the
+ *  person's library, and each document's type.
+ */
+export type DocumentTypesView_Deserialize = {
+	held: DocumentTypeView_Deserialize[],
+	library: DocumentTypeView_Deserialize[],
+	documents: DocumentTypeOfView_Deserialize[],
+};
+
+/**
+ *  A project's document types, as the window lists them (S120): those it holds, the rest of the
+ *  person's library, and each document's type.
+ */
+export type DocumentTypesView_Serialize = {
+	held: DocumentTypeView_Serialize[],
+	library: DocumentTypeView_Serialize[],
+	documents: DocumentTypeOfView_Serialize[],
 };
 
 /**  What the core found of the draft, step by step. */
@@ -3009,6 +3130,16 @@ divider?: boolean } | { kind: "token"; effect: number; text: string } | { kind: 
  *  Undo.
  */
 { kind: "changed"; effect: number; change: FileChangeView_Serialize } | { kind: "outcome"; ending: Ending; words: string };
+
+/**
+ *  A field documents of a type carry (S120): its name, its kind in a word (`text`, `number`, `date`,
+ *  `flag`, `oneOf:a|b` or `entity:PERSON`), and whether a document of the type must have it.
+ */
+export type TypeFieldView = {
+	name: string,
+	kind: string,
+	required: boolean,
+};
 
 /**
  *  What Undo on a change came to (S070): whether the file was put back, and the words to show, which

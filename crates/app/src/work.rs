@@ -902,6 +902,9 @@ impl App {
                 Gate::NotRun
             }
         };
+        // System One's suggestion of each new document's type over the project's types (S120): kept
+        // beside the person's choice, and never a reason the map fails.
+        crate::doc_types::suggest_in(&store, routes, &project.id, stop).await?;
         let estimate = cc_extract::estimate_as(&store, &ontology, passes).map_err(extract_error)?;
         // Every host the extractor's work spreads across (ADR 0064), the first pick first.
         let extractors = routes.extractors();

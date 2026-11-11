@@ -197,6 +197,9 @@ pub(crate) struct Loaded {
     /// Each of its angles' chat framing, by the angle's id: its prompt file's text, or its short line;
     /// empty when the manifest gives none (S119).
     framings: BTreeMap<String, String>,
+    /// The folder on disk of one added to the data folder, from which a binary file it names, such as
+    /// a document type's template, is read (S120); none for one the app carries.
+    dir: Option<PathBuf>,
     /// The hash of its manifest, its text files and how Reference renders them: a change to any of
     /// them renders its Reference again, whole.
     pub(crate) hash: String,
@@ -378,6 +381,45 @@ impl Loaded {
             })
             .collect()
     }
+
+    /// Its document types as a library lists them under "From packs" (S120): each with its summary's
+    /// text and, when it names one, its template's bytes read from its folder. A template that cannot
+    /// be read, or that the office crate refuses, leaves the type without one.
+    pub(crate) fn document_types(&self) -> Vec<crate::doc_types::DocumentType> {
+        let m = &self.manifest;
+        m.document_types
+            .iter()
+            .map(|d| {
+                let summary = match &d.summary {
+                    Some(s) if cc_sdk::is_file(s) => self.text(s).unwrap_or_default().to_string(),
+                    Some(line) => line.clone(),
+                    None => String::new(),
+                };
+                let template = d.template.as_ref().and_then(|t| {
+                    let bytes = std::fs::read(self.dir.as_ref()?.join(t)).ok()?;
+                    let name = t.rsplit('/').next().unwrap_or(t).to_string();
+                    crate::doc_types::check_template(&name, &bytes).ok()?;
+                    Some(crate::doc_types::Template { name, bytes })
+                });
+                crate::doc_types::DocumentType {
+                    id: format!("{}.{}", m.id, crate::doc_types::slug(&d.name)),
+                    name: d.name.clone(),
+                    module: Some(m.id.clone()),
+                    recognise: d.recognise.clone(),
+                    fields: d
+                        .fields
+                        .iter()
+                        .map(crate::doc_types::TypeField::from_manifest)
+                        .collect(),
+                    summary,
+                    sensitivity: None,
+                    sources: d.sources_show_as.map(Into::into).unwrap_or_default(),
+                    marking: crate::doc_types::Marking::None,
+                    template,
+                }
+            })
+            .collect()
+    }
 }
 
 fn bad(module: &str, why: impl std::fmt::Display) -> AppError {
@@ -434,6 +476,7 @@ fn read(found: &Found) -> std::result::Result<Loaded, Vec<Problem>> {
         code: None,
         texts: found.texts.clone(),
         framings,
+        dir: found.dir.clone(),
         hash: crate::module_reference::hash_of(
             json,
             &found
@@ -692,6 +735,8 @@ impl Modules {
                 && let Some(l) = self.loaded().iter().find(|l| l.manifest.id == name)
             {
                 crate::angles::fill(self, store, &l.angles())?;
+                // And its document types are copied in, each one the project does not hold (S120).
+                crate::doc_types::fill(store, &l.document_types())?;
             }
         } else {
             store
