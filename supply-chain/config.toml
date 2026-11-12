@@ -1064,7 +1064,7 @@ version = "0.1.25"
 criteria = "safe-to-deploy"
 
 [[exemptions.libsqlite3-sys]]
-version = "0.39.1"
+version = "0.40.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.linux-raw-sys]]
@@ -1566,7 +1566,7 @@ criteria = "safe-to-deploy"
 notes = "S130, ADR 0068: under `tailscale` 0.6.1, the app's own tailnet connection, behind cc-egress's `tailnet` feature (off by default). Exempted, not audited."
 
 [[exemptions.rusqlite]]
-version = "0.41.1"
+version = "0.42.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustc-hash]]
@@ -1796,7 +1796,7 @@ version = "0.1.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.sqlcipher-src]]
-version = "419.0.6+sqlcipher-4.19.0-sqlite-3.53.4-libtomcrypt-1.18.2"
+version = "420.0.0+sqlcipher-4.20.0-sqlite-3.54.1-libtomcrypt-1.18.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.sqlite-vec]]
@@ -1804,7 +1804,7 @@ version = "0.1.9"
 criteria = "safe-to-deploy"
 
 [[exemptions.sqlite-wasm-rs]]
-version = "0.6.2"
+version = "0.6.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.stable_deref_trait]]
