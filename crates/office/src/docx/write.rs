@@ -151,6 +151,10 @@ pub(crate) fn body_and_map(draft: &DocumentDraft, styles: &StyleIds) -> (String,
             claim_paragraph(&mut body, &mut map, &mut n, p);
         }
     }
+    // A body always has a paragraph, as Word writes it: with none an editor has nowhere to put the cursor.
+    if body.is_empty() {
+        body.push_str("<w:p/>");
+    }
     (body, citations_part(&map, &draft.run, &draft.harness))
 }
 

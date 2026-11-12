@@ -1009,3 +1009,22 @@ fn a_draft_with_no_claim_carries_no_citation_map() {
         ]
     );
 }
+
+/// A blank draft, a new Working Document's, is written with one empty paragraph, as Word writes a blank
+/// document: a body with none leaves the editor nowhere to put the cursor.
+#[test]
+fn a_blank_draft_has_one_empty_paragraph() {
+    let blank = DocumentDraft {
+        title: String::new(),
+        sections: vec![],
+        run: None,
+        harness: None,
+    };
+    let bytes = write_docx(&blank, None).expect("writes");
+    let p = parts(&bytes);
+    assert!(
+        p["word/document.xml"].contains("<w:body><w:p/><w:sectPr>"),
+        "{}",
+        p["word/document.xml"]
+    );
+}
