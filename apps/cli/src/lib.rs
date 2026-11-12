@@ -157,6 +157,25 @@ enum Action {
         /// is none. It is kept in no chat.
         #[arg(long, conflicts_with_all = ["chat", "after"])]
         research: bool,
+        /// Ask it as this kind of task, as the window's kind picker does (S184, S237): answer, research,
+        /// fill, draft, edit, transform, organise or chat. Without it the planner chooses. With --kind or
+        /// --open the run is made as the window makes it, and kept as a turn of the project's chat: after
+        /// --after's turn, its newest with --chat, or the first of a new line.
+        #[arg(long, value_name = "KIND", conflicts_with = "research")]
+        kind: Option<String>,
+        /// The Word file open in front of the person, as the window shows a run its Working Document
+        /// (S194, S237): its outline, its text, and with --selection what is selected and the section that
+        /// is in. An edit needs one.
+        #[arg(long, value_name = "FILE", conflicts_with = "research")]
+        open: Option<PathBuf>,
+        /// What is selected in the open file: words the file holds.
+        #[arg(long, value_name = "TEXT", requires = "open")]
+        selection: Option<String>,
+        /// After the run, print each chat-model call (S237): when it was made, its role, model and host,
+        /// its seconds, its tokens by the host's own count ("not counted" when it gives none), and its
+        /// prompt's size by section.
+        #[arg(long)]
+        timing: bool,
     },
     /// Check a module's folder with the validator the app loads every module through (S116): every
     /// problem at once, each naming its field. Exits 1 on any problem. Needs no data folder.
@@ -2320,6 +2339,11 @@ enum Line {
         state: &'static str,
         words: String,
     },
+    /// A run's chat-model calls, one by one, and the run's whole time (S237).
+    Timing {
+        seconds: f64,
+        calls: Vec<cc_app::timing::CallTiming>,
+    },
     /// What a model is, before it is pulled (S015).
     PullOffer {
         model: String,
@@ -3796,6 +3820,7 @@ impl Line {
                 "Each run answers without following up what it finds missing (--follow-up off).".into()
             }
             Line::Reviewed { words, .. } => words.clone(),
+            Line::Timing { seconds, calls } => timing_words(*seconds, calls),
             Line::ChatTurn { turn, after } => match after {
                 Some(a) => format!("Kept as turn {turn} of the chat, after turn {a}."),
                 None => format!("Kept as turn {turn} of the chat, the first of its line."),
@@ -6759,6 +6784,10 @@ fn perform(
             commands,
             lessons,
             research,
+            kind,
+            open,
+            selection,
+            timing,
         } => {
             // The file tools, only when asked for (S070).
             let app = match files {
@@ -6799,12 +6828,16 @@ fn perform(
                 (None, true) => Some(app.chat(&p)?.latest()),
                 (None, false) => None,
             };
+            // As the window makes a run (S237): the kind chosen and the open file in the window's words.
+            let as_window = as_window(kind.as_deref(), open.as_deref(), selection.as_deref())?;
             let code = ask(
                 &app,
                 &p,
                 question,
                 in_chat,
                 *research,
+                as_window,
+                *timing,
                 args.json && args.tokens,
                 say,
             )?;
@@ -7302,15 +7335,118 @@ fn allowlist(
     }
 }
 
+/// A run's timing for a person (S237): each call on a line, then where the prompts' characters went.
+fn timing_words(seconds: f64, calls: &[cc_app::timing::CallTiming]) -> String {
+    let in_calls: f64 = calls.iter().map(|c| c.seconds).sum();
+    let mut s = format!(
+        "Timing: {seconds:.0} s in all; {} chat-model calls took {in_calls:.0} s between them.\n",
+        calls.len()
+    );
+    for (i, c) in calls.iter().enumerate() {
+        let tokens = match (c.tokens_in, c.tokens_out) {
+            (Some(i), Some(o)) => format!("{i} tokens in, {o} out"),
+            _ => "tokens not counted".to_string(),
+        };
+        s.push_str(&format!(
+            "  {:>2}. at {:>4.0} s  {:<10} {:>5.1} s  {}{}{}  prompt {} chars ({})  on {} at {}\n",
+            i + 1,
+            c.at,
+            c.role,
+            c.seconds,
+            tokens,
+            if c.think { ", thinking" } else { "" },
+            match (c.cached, c.finished) {
+                (true, _) => ", from the cache",
+                (_, false) => ", did not finish",
+                _ => "",
+            },
+            c.prompt_chars + c.system_chars + c.schema_chars,
+            c.sections
+                .iter()
+                .map(|(name, chars)| format!("{name} {chars}"))
+                .chain([
+                    format!("system {}", c.system_chars),
+                    format!("schema {}", c.schema_chars),
+                ])
+                .collect::<Vec<_>>()
+                .join(", "),
+            c.model,
+            c.host,
+        ));
+    }
+    s.trim_end().to_string()
+}
+
 /// Asks, printing the step list as it streams, then the answer or why there is none. With `in_chat`, the
 /// question is a turn of the project's chat after the turn it names (none for a new line). With
 /// `research`, the question is researched (S082), and its page in the Wiki is printed after its answer.
+/// A task as the window says it (S237): the kind chosen, if any, and the open file in a run's words.
+type AsWindow = (Option<cc_core::TaskKind>, Option<String>);
+
+/// What `--kind`, `--open` and `--selection` say of a task, as the window says it (S237): the kind by its
+/// key, and the open file in the words a run is shown it. None when none was given. A kind there is not, a
+/// file that cannot be read, a selection it does not hold, or an edit with no open file is refused.
+fn as_window(
+    kind: Option<&str>,
+    open: Option<&std::path::Path>,
+    selection: Option<&str>,
+) -> Result<Option<AsWindow>, HarnessError> {
+    let refused = |problem: &'static str, message: String, next: &str| {
+        HarnessError::App(AppError::Work(Entry::new(problem, message, next)))
+    };
+    if kind.is_none() && open.is_none() {
+        return Ok(None);
+    }
+    let kind = match kind {
+        Some(key) => Some(cc_core::kind_from_key(key).ok_or_else(|| {
+            refused(
+                "harness/no-such-kind",
+                format!("There is no kind of task called {key}."),
+                "Give --kind as answer, research, fill, draft, edit, transform, organise or chat.",
+            )
+        })?),
+        None => None,
+    };
+    let open = match open {
+        Some(file) => {
+            let name = file.file_name().map_or_else(
+                || file.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            let cannot = |why: String| {
+                refused(
+                    "harness/open-not-read",
+                    why,
+                    "Give --open a Word file, and --selection words that file holds.",
+                )
+            };
+            let bytes = std::fs::read(file)
+                .map_err(|e| cannot(format!("{} could not be read: {e}.", file.display())))?;
+            let opened = cc_app::open::OpenFile::of_docx(&name, &bytes, selection.unwrap_or(""))
+                .map_err(cannot)?;
+            Some(opened.words())
+        }
+        None => None,
+    };
+    if kind == Some(cc_core::TaskKind::Edit) && open.is_none() {
+        return Err(refused(
+            "harness/edit-needs-open",
+            "An edit works on the open document, and none was given.".into(),
+            "Name the Word file with --open, and what is selected with --selection.",
+        ));
+    }
+    Ok(Some((kind, open)))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn ask(
     app: &App,
     p: &ProjectEntry,
     question: &str,
     in_chat: Option<Option<u32>>,
     research: bool,
+    as_window: Option<AsWindow>,
+    timing: bool,
     tokens: bool,
     say: &mut dyn FnMut(Line),
 ) -> Result<u8, HarnessError> {
@@ -7329,20 +7465,37 @@ fn ask(
     let frames = move |f| {
         let _ = tx.send(f);
     };
+    if timing {
+        cc_app::timing::start();
+    }
+    let began = std::time::Instant::now();
     let asking = async {
-        match in_chat {
-            Some(after) => app
-                .ask_in_chat(p, question, &routes, after, frames, &cancel)
-                .await
-                .map(|(asked, turn)| (asked, Some((turn, after)), None)),
-            None if research => app
-                .research(p, question, &routes, frames, &cancel)
-                .await
-                .map(|r| (r.asked, None, Some(r.page))),
-            None => app
-                .ask(p, question, &routes, frames, &cancel)
-                .await
-                .map(|asked| (asked, None, None)),
+        match (&as_window, in_chat) {
+            // As the window asks (S237): a turn of the chat, after the turn named or a new line.
+            (Some((kind, open)), after) => {
+                let after = after.flatten();
+                let asking = cc_app::Asking {
+                    kind: *kind,
+                    open: open.as_deref(),
+                };
+                app.ask_in_chat_as(p, question, &routes, after, asking, frames, &cancel)
+                    .await
+                    .map(|(asked, turn)| (asked, Some((turn, after)), None))
+            }
+            (None, in_chat) => match in_chat {
+                Some(after) => app
+                    .ask_in_chat(p, question, &routes, after, frames, &cancel)
+                    .await
+                    .map(|(asked, turn)| (asked, Some((turn, after)), None)),
+                None if research => app
+                    .research(p, question, &routes, frames, &cancel)
+                    .await
+                    .map(|r| (r.asked, None, Some(r.page))),
+                None => app
+                    .ask(p, question, &routes, frames, &cancel)
+                    .await
+                    .map(|asked| (asked, None, None)),
+            },
         }
     };
     let printing = async {
@@ -7358,7 +7511,21 @@ fn ask(
         }
     };
     let (asked, ()) = rt.block_on(futures_util::future::join(asking, printing));
-    let (asked, turn, page) = asked?;
+    // The run's calls, said even when the run failed: what it spent before it did is the measure (S237).
+    let timed = timing.then(|| Line::Timing {
+        seconds: began.elapsed().as_secs_f64(),
+        calls: cc_app::timing::take(),
+    });
+    let asked = match asked {
+        Ok(asked) => asked,
+        Err(e) => {
+            if let Some(t) = timed {
+                say(t);
+            }
+            return Err(e.into());
+        }
+    };
+    let (asked, turn, page) = asked;
     let answered = asked.answer.is_some();
     // The review comes once the answer is said (S099), and never fails the ask. With lesson writing
     // off it asks nothing, so nothing is kept for it.
@@ -7398,6 +7565,9 @@ fn ask(
     }
     if let Some((turn, after)) = turn {
         say(Line::ChatTurn { turn, after });
+    }
+    if let Some(t) = timed {
+        say(t);
     }
     Ok(match asked.outcome {
         Outcome::Delivered { .. } => EXIT_OK,

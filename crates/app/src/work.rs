@@ -4404,6 +4404,16 @@ impl AppPerformer {
             .client
             .clone()
             .for_project(Some(self.project.clone()));
+        // Timed call by call when `harness ask --timing` turned timing on (S237).
+        let mut timed = crate::timing::started(
+            &format!("{:?}", call.role),
+            &routed.model,
+            &routed.address,
+            req.think,
+            &call.system,
+            call.schema.as_ref(),
+            &call.prompt,
+        );
         let mut stream = client.chat(&req).await?;
         let (mut text, mut meter) = (String::new(), Meter::default());
         while let Some(frame) = stream.next().await {
@@ -4411,6 +4421,9 @@ impl AppPerformer {
                 ChatFrame::Token(t) => tokens(&t),
                 ChatFrame::Thinking(_) => {}
                 ChatFrame::Done { text: t, usage } => {
+                    if let Some(timed) = timed.take() {
+                        timed.done(Some(&usage));
+                    }
                     text = t;
                     let spent = u64::from(usage.tokens_in) + u64::from(usage.tokens_out);
                     meter = Meter {

@@ -1959,6 +1959,8 @@ pub mod codex_folder;
 pub mod doc_types;
 pub use chapters::ChapterReport;
 pub use codex_folder::{CodexFolder, FolderChoice, MirrorNotes};
+pub mod open;
+pub mod timing;
 mod wiki;
 pub use wiki::WikiReport;
 mod budget;

@@ -1,0 +1,158 @@
+//! The file open in front of the person, as a run is shown it (S194): one wording for the window, which
+//! reads it from its editor, and for `harness ask --open`, which reads it from the Word file (S237), so a
+//! run made either way gets the same prompt.
+
+/// The most characters of the open file a run is shown whole (S194): past it, its outline and the
+/// section at the cursor (`assumption`).
+pub const OPEN_WHOLE_CHARS: usize = 12_000;
+
+/// The open file: its name, its headings, what is selected, the section the cursor or the selection is in,
+/// its whole text and that section's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpenFile {
+    pub file: String,
+    pub outline: Vec<String>,
+    pub selection: String,
+    pub section: Option<String>,
+    pub text: String,
+    pub section_text: String,
+}
+
+impl OpenFile {
+    /// The open file as a run is shown it: its name and outline, the selection or that there is none,
+    /// the section the cursor is in, and the whole text when short, otherwise that section's text.
+    pub fn words(&self) -> String {
+        let mut w = format!("File: {}\n", self.file);
+        if !self.outline.is_empty() {
+            w.push_str(&format!("Outline: {}\n", self.outline.join("; ")));
+        }
+        if let Some(section) = self.section.as_deref().filter(|s| !s.trim().is_empty()) {
+            w.push_str(&format!("The cursor is in the section: {section}\n"));
+        }
+        if self.selection.trim().is_empty() {
+            w.push_str("Nothing is selected.\n");
+        } else {
+            w.push_str(&format!(
+                "Selected, what \"this\" means: {}\n",
+                self.selection.trim()
+            ));
+        }
+        if self.text.chars().count() <= OPEN_WHOLE_CHARS {
+            if !self.text.trim().is_empty() {
+                w.push_str(&format!("Its whole text:\n{}\n", self.text.trim()));
+            }
+        } else if !self.section_text.trim().is_empty() {
+            w.push_str(&format!(
+                "It is too long to show whole; the section the cursor is in:\n{}\n",
+                self.section_text.trim()
+            ));
+        }
+        w
+    }
+
+    /// A Word file as if it were open with `selection` selected: its paragraphs as its text, its headings
+    /// as its outline, and the section the selection starts in, from that section's heading to the next
+    /// heading at its level or above. A selection the file does not hold is refused, saying so.
+    pub fn of_docx(name: &str, docx: &[u8], selection: &str) -> Result<OpenFile, String> {
+        let blocks = cc_office::read_blocks_of(docx)
+            .map_err(|e| format!("{name} could not be read as a Word file: {e}"))?;
+        let selection = selection.trim();
+        let outline = blocks
+            .iter()
+            .filter(|b| b.heading.is_some() && !b.text.trim().is_empty())
+            .map(|b| b.text.trim().to_string())
+            .collect();
+        let text = blocks
+            .iter()
+            .map(|b| b.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut open = OpenFile {
+            file: name.to_string(),
+            outline,
+            selection: selection.to_string(),
+            text,
+            ..OpenFile::default()
+        };
+        if selection.is_empty() {
+            return Ok(open);
+        }
+        // The paragraph the selection starts in: the first that holds its opening words.
+        let opening: String = selection.lines().next().unwrap_or(selection).to_string();
+        let Some(at) = blocks.iter().position(|b| b.text.contains(&opening)) else {
+            return Err(format!("{name} does not hold the selection given."));
+        };
+        if let Some(start) = blocks[..=at].iter().rposition(|b| b.heading.is_some()) {
+            let level = blocks[start].heading.unwrap_or(1);
+            let end = blocks[start + 1..]
+                .iter()
+                .position(|b| b.heading.is_some_and(|l| l <= level))
+                .map_or(blocks.len(), |i| start + 1 + i);
+            open.section = Some(blocks[start].text.trim().to_string());
+            open.section_text = blocks[start..end]
+                .iter()
+                .map(|b| b.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        Ok(open)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cc_office::{DocumentDraft, Paragraph, Section, write_docx};
+
+    fn report() -> Vec<u8> {
+        let section = |heading: &str, lines: &[&str]| Section {
+            heading: heading.into(),
+            paragraphs: lines.iter().map(|l| Paragraph::plain(*l)).collect(),
+        };
+        write_docx(
+            &DocumentDraft {
+                title: String::new(),
+                sections: vec![
+                    section("Background", &["The gallery was due to open in March."]),
+                    section(
+                        "Risks",
+                        &["The cases may be late.", "The storm did damage."],
+                    ),
+                ],
+                run: None,
+                harness: None,
+            },
+            None,
+        )
+        .expect("writes")
+    }
+
+    #[test]
+    fn a_word_file_reads_as_the_open_file_with_its_outline_and_the_selections_section() {
+        let open = OpenFile::of_docx("Report.docx", &report(), "The cases may be late.").unwrap();
+        assert_eq!(open.outline, ["Background", "Risks"]);
+        assert_eq!(open.section.as_deref(), Some("Risks"));
+        assert_eq!(
+            open.section_text,
+            "Risks\nThe cases may be late.\nThe storm did damage."
+        );
+        let words = open.words();
+        assert!(words.starts_with("File: Report.docx\nOutline: Background; Risks\n"));
+        assert!(words.contains("The cursor is in the section: Risks\n"));
+        assert!(words.contains("Selected, what \"this\" means: The cases may be late.\n"));
+        assert!(
+            words.contains("Its whole text:\nBackground\nThe gallery was due to open in March.")
+        );
+    }
+
+    #[test]
+    fn nothing_selected_says_so_and_a_selection_the_file_lacks_is_refused() {
+        let open = OpenFile::of_docx("Report.docx", &report(), "").unwrap();
+        assert!(open.words().contains("Nothing is selected.\n"));
+        assert_eq!(open.section, None);
+        assert_eq!(
+            OpenFile::of_docx("Report.docx", &report(), "Not in the file"),
+            Err("Report.docx does not hold the selection given.".to_string())
+        );
+    }
+}

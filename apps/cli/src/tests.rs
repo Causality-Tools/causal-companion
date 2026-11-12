@@ -8234,3 +8234,88 @@ fn harness_types_adds_lists_takes_and_corrects() {
         r.out
     );
 }
+
+/// S237: `--kind`, `--open` and `--selection` say what the window says of a task; what cannot be said is
+/// refused before anything is asked, naming what to give.
+#[test]
+fn ask_as_the_window_refuses_a_kind_there_is_not_an_edit_with_no_file_and_a_file_it_cannot_read() {
+    let problem = |r: Result<Option<AsWindow>, HarnessError>| match r {
+        Err(HarnessError::App(AppError::Work(e))) => e.problem,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    assert!(as_window(None, None, None).unwrap().is_none());
+    assert_eq!(
+        as_window(Some("draft"), None, None).unwrap(),
+        Some((Some(cc_core::TaskKind::Draft), None))
+    );
+    assert_eq!(
+        problem(as_window(Some("poem"), None, None)),
+        "harness/no-such-kind"
+    );
+    assert_eq!(
+        problem(as_window(Some("edit"), None, None)),
+        "harness/edit-needs-open"
+    );
+    let dir = TempDir::new("ask-as-window");
+    let missing = dir.0.join("Missing.docx");
+    assert_eq!(
+        problem(as_window(Some("edit"), Some(&missing), None)),
+        "harness/open-not-read"
+    );
+    // A Word file reads in the window's words, with what is selected; words it does not hold are refused.
+    let report = dir.0.join("Report.docx");
+    let draft = cc_office::DocumentDraft {
+        title: String::new(),
+        sections: vec![cc_office::Section {
+            heading: "Risks".into(),
+            paragraphs: vec![cc_office::Paragraph::plain("The cases may be late.")],
+        }],
+        run: None,
+        harness: None,
+    };
+    std::fs::write(&report, cc_office::write_docx(&draft, None).unwrap()).unwrap();
+    let (kind, open) = as_window(Some("edit"), Some(&report), Some("The cases may be late."))
+        .unwrap()
+        .unwrap();
+    assert_eq!(kind, Some(cc_core::TaskKind::Edit));
+    let open = open.unwrap();
+    assert!(
+        open.starts_with(
+            "File: Report.docx\nOutline: Risks\nThe cursor is in the section: Risks\n"
+        )
+    );
+    assert!(open.contains("Selected, what \"this\" means: The cases may be late.\n"));
+    assert_eq!(
+        problem(as_window(None, Some(&report), Some("Not in it"))),
+        "harness/open-not-read"
+    );
+}
+
+/// S237: a run's timing reads call by call, a call the host did not count saying so.
+#[test]
+fn timing_says_each_call_and_not_counted_for_a_host_that_gave_no_count() {
+    let call = |role: &str, tokens: Option<(u32, u32)>| cc_app::timing::CallTiming {
+        at: 4.0,
+        role: role.into(),
+        model: "a-model".into(),
+        host: "a-host:8888".into(),
+        think: true,
+        seconds: 31.5,
+        tokens_in: tokens.map(|t| t.0),
+        tokens_out: tokens.map(|t| t.1),
+        cached: false,
+        finished: tokens.is_some(),
+        system_chars: 100,
+        schema_chars: 50,
+        prompt_chars: 850,
+        sections: vec![("task".into(), 50), ("material".into(), 800)],
+    };
+    let words = timing_words(
+        70.0,
+        &[call("Planner", Some((300, 40))), call("Drafter", None)],
+    );
+    assert!(words.starts_with("Timing: 70 s in all; 2 chat-model calls took 63 s between them.\n"));
+    assert!(words.contains("300 tokens in, 40 out, thinking  prompt 1000 chars (task 50, material 800, system 100, schema 50)"));
+    assert!(words.contains("Drafter"));
+    assert!(words.contains("tokens not counted, thinking, did not finish"));
+}

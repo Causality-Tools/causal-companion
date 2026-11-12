@@ -19,6 +19,7 @@ mod handle;
 mod harness;
 mod ledger;
 mod run;
+mod sections;
 mod turn;
 
 pub use angle::{Angle, Angles, MAX_ANGLES};
@@ -51,6 +52,7 @@ pub use run::{
     render_output, replay, route_item, route_question, tool_line, triage_item, triage_question,
     triage_score,
 };
+pub use sections::prompt_sections;
 pub use turn::{
     AskedCall, DOUBT_NO, DOUBT_YES, DoubtedCalls, KnownCommand, MAX_PARTS, Note, PartNotes, Plan,
     PlanPart, ReadOnlyCalls, ToolOffer, delivery_step, notes_schema, plan_schema,

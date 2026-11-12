@@ -296,39 +296,21 @@ pub fn kind_view(key: Option<&str>) -> KindView {
     )
 }
 
-/// The most characters of the open file a run is shown whole (S194): past it, its outline and the
-/// section at the cursor (`assumption`).
-pub const OPEN_WHOLE_CHARS: usize = 12_000;
+/// The most characters of the open file a run is shown whole (S194), as the core's wording holds it.
+pub use cc_app::open::OPEN_WHOLE_CHARS;
 
-/// The open file as a run is shown it (S194): its name and outline, the selection or that there is none,
-/// the section the cursor is in, and the whole text when short, otherwise that section's text.
+/// The open file as a run is shown it (S194), in the one wording the window and `harness ask --open`
+/// share ([`cc_app::open::OpenFile::words`]).
 pub fn open_words(o: &cc_ipc::OpenFileView) -> String {
-    let mut w = format!("File: {}\n", o.file);
-    if !o.outline.is_empty() {
-        w.push_str(&format!("Outline: {}\n", o.outline.join("; ")));
+    cc_app::open::OpenFile {
+        file: o.file.clone(),
+        outline: o.outline.clone(),
+        selection: o.selection.clone(),
+        section: o.section.clone(),
+        text: o.text.clone(),
+        section_text: o.section_text.clone(),
     }
-    if let Some(section) = o.section.as_deref().filter(|s| !s.trim().is_empty()) {
-        w.push_str(&format!("The cursor is in the section: {section}\n"));
-    }
-    if o.selection.trim().is_empty() {
-        w.push_str("Nothing is selected.\n");
-    } else {
-        w.push_str(&format!(
-            "Selected, what \"this\" means: {}\n",
-            o.selection.trim()
-        ));
-    }
-    if o.text.chars().count() <= OPEN_WHOLE_CHARS {
-        if !o.text.trim().is_empty() {
-            w.push_str(&format!("Its whole text:\n{}\n", o.text.trim()));
-        }
-    } else if !o.section_text.trim().is_empty() {
-        w.push_str(&format!(
-            "It is too long to show whole; the section the cursor is in:\n{}\n",
-            o.section_text.trim()
-        ));
-    }
-    w
+    .words()
 }
 
 /// What a run drew on, as the turn lists it (S186).

@@ -200,12 +200,26 @@ impl Checkers<'_> {
                 .as_ref()
                 .map_or(cc_models::MIN_READING_CONTEXT, |a| a.context_length),
         };
-        routed
+        // Timed with the run's other calls when timing is on (S237).
+        let timed = crate::timing::started(
+            "Checker",
+            &routed.model,
+            &routed.address,
+            req.think,
+            system,
+            Some(schema),
+            &req.messages[0].content,
+        );
+        let asked = routed
             .client
             .clone()
             .for_project(Some(self.project.clone()))
             .chat_json(&req, schema)
-            .await
+            .await;
+        if let (Some(timed), Ok(reply)) = (timed, asked.as_ref()) {
+            timed.done(Some(&reply.reply.usage));
+        }
+        asked
             .map(|r| r.value)
             .map_err(|e| cc_catalogue::Catalogued::entry(&e).message)
     }
