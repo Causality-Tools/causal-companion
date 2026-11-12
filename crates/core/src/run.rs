@@ -372,6 +372,11 @@ pub struct RunInput {
     /// the person's work in progress, shown to the plan and to every step, and never a source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open: Option<String>,
+    /// The files the task names that are not mapped yet (S185): for an unchecked kind, each read directly
+    /// as it stands; for a checked kind, named as not read. Never a source to cite, and never a reason to
+    /// say the files do not hold something.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named: Option<String>,
     pub budget: Budget,
     pub material: Vec<Material>,
     /// The run's closed tool set. Empty: the run delivers from its material alone.
@@ -731,6 +736,7 @@ impl RunInput {
             },
             kind_open: false,
             open: None,
+            named: None,
             budget: Budget::default(),
             material: Vec::new(),
             tools: Vec::new(),
@@ -2604,12 +2610,25 @@ impl Run {
     /// The file open in front of the person (S194), as its own block before the task: their work in
     /// progress, which "this" in the task refers to, and never a source to cite.
     fn open_section(&self) -> String {
-        match self.input.open.as_deref().map(str::trim) {
+        let mut out = match self.input.open.as_deref().map(str::trim) {
             Some(open) if !open.is_empty() => format!(
                 "The file open in front of the person, their work in progress (never a source to cite):\n{open}\n\n"
             ),
             _ => String::new(),
+        };
+        // The files the task names that are not mapped yet (S185).
+        if let Some(named) = self
+            .input
+            .named
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+        {
+            out.push_str(&format!(
+                "Files the task names that are not mapped yet (never a source to cite; what was not read is not known, so never say the files do not hold something):\n{named}\n\n"
+            ));
         }
+        out
     }
 
     /// An unchecked delivery (S182): no Verify step runs and nothing is repaired. The step list says it

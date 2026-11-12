@@ -2482,10 +2482,10 @@ async fn a_private_project_is_refused_an_untrusted_host_until_the_person_trusts_
     );
 }
 
-// ---- Nothing mapped, nothing asked ----
+// ---- Nothing mapped: asked, and said (S185, which replaced the refusal) ----
 
 #[tokio::test(flavor = "current_thread")]
-async fn asking_a_project_with_nothing_mapped_is_refused_before_any_model_call() {
+async fn asking_a_project_with_nothing_mapped_runs_and_says_it_read_nothing_yet() {
     let stub = StubServer::ollama("qwen3.8:27b").await.expect("stub");
     script_probe(&stub);
     let t = TempDir::new("app-unmapped").expect("temp");
@@ -2503,9 +2503,13 @@ async fn asking_a_project_with_nothing_mapped_is_refused_before_any_model_call()
         .routes(cc_models::Sensitivity::Private)
         .await
         .expect("routes");
-    let before = stub.requests().len();
-
-    let e = app
+    stub.script_chat(ChatScript::answer(
+        r#"{"approach":"Look.","look_for":[],"tools":[],"parts":[]}"#,
+    ));
+    stub.script_chat(ChatScript::answer(
+        r#"{"step":"final_answer","claims":[],"caveats":[]}"#,
+    ));
+    let asked = app
         .ask(
             &entry,
             "Who decided?",
@@ -2514,32 +2518,15 @@ async fn asking_a_project_with_nothing_mapped_is_refused_before_any_model_call()
             &cc_host::Cancel::new(),
         )
         .await
-        .expect_err("refused");
-    let entry_words = e.entry();
-    assert_eq!(entry_words.problem, "app/not-mapped");
-    assert_eq!(
-        entry_words.message,
-        "The project Demo has nothing mapped yet, so there is nothing to answer from."
-    );
-    assert_eq!(
-        entry_words.next_step,
-        "Map it first (Map in the window, or harness map \"Demo\"), then ask again."
-    );
-    assert_eq!(stub.requests().len(), before, "no model call was made");
-
-    app.map(&entry, |_| {}).expect("mapped");
-    let e = app
-        .ask(
-            &entry,
-            "Who decided?",
-            &routes,
-            |_| {},
-            &cc_host::Cancel::new(),
-        )
-        .await;
+        .expect("not refused for want of a map");
+    let answer = asked.answer.expect("an answer");
     assert!(
-        !matches!(&e, Err(AppError::NotMapped(_))),
-        "once mapped, the ask goes ahead"
+        answer
+            .caveats
+            .iter()
+            .any(|c| c == crate::work::NOTHING_MAPPED),
+        "{:?}",
+        answer.caveats
     );
 }
 

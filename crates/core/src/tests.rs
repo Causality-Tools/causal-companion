@@ -12,6 +12,7 @@ fn input(kind: TaskKind) -> RunInput {
         },
         kind_open: false,
         open: None,
+        named: None,
         budget: Budget::default(),
         material: vec![
             Material {

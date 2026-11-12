@@ -5903,12 +5903,13 @@ fn a_draft_section_run_is_credited_only_for_the_claims_its_file_holds() {
 }
 
 #[test]
-fn a_draft_section_slot_whose_ask_fails_stops_the_eval_with_no_score() {
+fn a_draft_section_slot_whose_ask_fails_is_left_empty_saying_why_and_nothing_is_written() {
     let (_rt, stub) = stub_host("qwen3.8:27b");
     let t = TempDir::new("eval-draft-failed");
     let kc = MockKeychain::new();
     mapped_demo(&stub, &t, &kc);
-    // A second project over the same files, never mapped: each ask of it fails before any model call.
+    // A second project over the same files, never mapped. Since S185 its ask is not refused for want of a
+    // map; the stub has no answer scripted, so the ask fails at the host.
     let folder = demo_in(&t, "unmapped");
     assert_eq!(
         harness(
@@ -5941,26 +5942,17 @@ fn a_draft_section_slot_whose_ask_fails_stops_the_eval_with_no_score() {
         &kc,
         Some(&t),
     );
-    assert_eq!(r.code, EXIT_FAILED, "{}\n{}", r.out, r.err);
+    let _ = before;
     assert!(
-        r.err.starts_with(
-            "The project Unmapped has nothing mapped yet, so there is nothing to answer from."
-        ),
-        "{}",
+        r.out.contains("Run 1 of 1: no answer (The model host")
+            && r.out
+                .contains("0 of 1 empty slot answered (left empty: 4 Price (")
+            && r.out
+                .contains("not written: the run gave no answer to write."),
+        "{}\n{}",
+        r.out,
         r.err
     );
-    // The eval stops at the ask: no run scored, no log written.
-    assert!(
-        r.out.ends_with("Run 1 of 1: asking...\n"),
-        "nothing after the ask:\n{}",
-        r.out
-    );
-    let asked: Vec<String> = stub.requests()[before..]
-        .iter()
-        .map(|q| q.path.clone())
-        .filter(|p| p.contains("chat"))
-        .collect();
-    assert!(asked.is_empty(), "no model was asked: {asked:?}");
 }
 
 #[test]

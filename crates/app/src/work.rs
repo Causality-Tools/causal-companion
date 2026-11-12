@@ -32,6 +32,120 @@ pub const EXTRACT_CTX: u32 = 16_384;
 /// the planner and answerer's model wrote it (S189).
 pub const NO_DRAFTER: &str = "No model in your pool is measured to write better, so the planner and answerer's model wrote this.";
 
+/// What a checked result says when nothing in the project is mapped yet (S185): it read nothing, which is
+/// not the same as the files not saying.
+pub const NOTHING_MAPPED: &str = "Nothing in this project is mapped yet, so this read nothing from its files: what they say is not known yet. Ask again once mapping has run.";
+
+/// The most characters of a named file a run is shown when it is read directly (S185, `assumption`).
+pub const NAMED_CHARS: usize = 20_000;
+
+/// The files `question` names, by a file name in it, that are in the project's folders but not mapped
+/// yet (S185): read directly with the app's own parser when `read_them`, else named as not read. A
+/// mapped file is left to search and the material. Each file that cannot be read directly is said, with
+/// why.
+fn named_files(
+    store: &ProjectStore,
+    parser: &dyn cc_ingest::Parser,
+    question: &str,
+    read_them: bool,
+) -> Result<(Option<String>, Vec<String>)> {
+    let names: Vec<String> = question
+        .split_whitespace()
+        .map(|w| {
+            w.trim_matches(|c: char| "\"'“”‘’,;:()[]?!".contains(c))
+                .trim_end_matches('.')
+        })
+        .filter(|w| {
+            w.rsplit_once('.').is_some_and(|(stem, ext)| {
+                !stem.is_empty()
+                    && (1..=5).contains(&ext.len())
+                    && ext.chars().all(|c| c.is_ascii_alphanumeric())
+            })
+        })
+        .map(str::to_string)
+        .collect();
+    if names.is_empty() {
+        return Ok((None, Vec::new()));
+    }
+    let mapped: Vec<String> = cc_ingest::documents(store)?
+        .into_iter()
+        .filter(|d| cc_ingest::parsed(store, &d.id).ok().flatten().is_some())
+        .map(|d| d.path)
+        .collect();
+    let mut block = String::new();
+    let mut notes = Vec::new();
+    for name in names {
+        let Some(path) = crate::folders::folders(store)?
+            .into_iter()
+            .find_map(|f| find_file(&f.path, &name, 0))
+        else {
+            continue;
+        };
+        let shown = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| name.clone());
+        if mapped
+            .iter()
+            .any(|m| m.rsplit('/').next() == Some(shown.as_str()))
+        {
+            continue;
+        }
+        if !read_them {
+            notes.push(format!(
+                "{shown} was not read: it is not mapped yet, so nothing here rests on it."
+            ));
+            continue;
+        }
+        let kind = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let read = std::fs::read(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| {
+                parser
+                    .parse(&kind, &path, bytes, &cc_ingest::Caps::default())
+                    .map_err(|p| cc_catalogue::Catalogued::entry(&p).message)
+            });
+        match read {
+            Ok(out) => {
+                let text: String = out.text.chars().take(NAMED_CHARS).collect();
+                let cut = out.text.chars().count() > NAMED_CHARS;
+                block.push_str(&format!("### {shown}\n{}\n", text.trim()));
+                if cut {
+                    notes.push(format!(
+                        "{shown} was read directly only in part: its first {NAMED_CHARS} characters, as it is not mapped yet."
+                    ));
+                }
+            }
+            Err(why) => notes.push(format!("{shown} could not be read directly: {why}")),
+        }
+    }
+    Ok(((!block.is_empty()).then_some(block), notes))
+}
+
+/// A file called `name` (any case) under `dir`, a few folders deep, passing over hidden ones and backups.
+fn find_file(dir: &std::path::Path, name: &str, depth: usize) -> Option<std::path::PathBuf> {
+    if depth > 6 {
+        return None;
+    }
+    let mut sub = Vec::new();
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n.starts_with('.') || n == crate::working::BACKUPS {
+            continue;
+        }
+        let p = e.path();
+        if p.is_dir() {
+            sub.push(p);
+        } else if n.eq_ignore_ascii_case(name) {
+            return Some(p);
+        }
+    }
+    sub.into_iter().find_map(|d| find_file(&d, name, depth + 1))
+}
+
 /// The core's role as the model pool names it.
 pub fn pool_role(role: cc_core::Role) -> Role {
     match role {
@@ -1951,18 +2065,16 @@ impl App {
         // The levers the question is asked with: all on unless an eval switched one off (S097), and
         // as the settings hold them: lesson writing, and a System One use kept to shadow.
         let levers = crate::settings::levers_under(self.levers(), &settings, self.is_arm());
-        // Nothing read means nothing to answer from: a checked kind given or chosen is refused before any
-        // model call, never run blind. An unchecked kind, or one still open, needs no map (S183).
-        let mut read_any = given == KindGiven::Open || !as_kind.checked();
+        // Work starts before anything is mapped (S185): nothing is refused for want of a map. A checked
+        // kind with nothing mapped is told so, and its result says it read nothing yet.
+        let mut read_any = false;
         for d in cc_ingest::documents(&store)? {
             if cc_ingest::parsed(&store, &d.id)?.is_some() {
                 read_any = true;
                 break;
             }
         }
-        if !read_any {
-            return Err(AppError::NotMapped(project.name.clone()));
-        }
+        let nothing_mapped = !read_any;
         // The chat's later turns go to this host while it answers (S013).
         self.answered_on
             .lock()
@@ -2189,6 +2301,15 @@ impl App {
         // A kind the person chose themselves is not routed (S031); one still open is the planner's to
         // choose while System One's route is in shadow (S184).
         input.open = open.map(str::to_string);
+        // The files the task names that are not mapped yet (S185): an unchecked kind, or one still open,
+        // reads each directly; a checked kind given or chosen says it did not read them.
+        let read_them = given == KindGiven::Open || !as_kind.checked();
+        let (named, named_notes) = named_files(&store, &*self.parser, question, read_them)?;
+        input.named = named;
+        passed_over.extend(named_notes);
+        if nothing_mapped && as_kind.checked() && given != KindGiven::Open {
+            passed_over.push(NOTHING_MAPPED.to_string());
+        }
         match given {
             KindGiven::Chosen(_) => input.route = cc_core::RouteMode::Off,
             KindGiven::Open => input.kind_open = true,

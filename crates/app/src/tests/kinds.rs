@@ -100,16 +100,22 @@ async fn a_chat_in_a_project_with_nothing_mapped_replies_and_is_not_source_check
     );
 }
 
+/// S185: nothing is refused for want of a map. A checked kind with nothing mapped runs, says it read
+/// nothing yet, and a file the task names that is not mapped is named as not read; an unchecked kind reads
+/// that file directly.
 #[tokio::test(flavor = "current_thread")]
-async fn an_answer_chosen_with_nothing_mapped_is_still_refused() {
-    let t = TempDir::new("app-kind-refused").expect("temp");
+async fn work_starts_before_anything_is_mapped() {
+    let t = TempDir::new("app-kind-unmapped").expect("temp");
     let (stub, app, entry, routes) = unmapped(&t).await;
-    let before = chats(&stub);
+    stub.script_chat(ChatScript::answer(PLAN));
+    stub.script_chat(ChatScript::answer(
+        r#"{"step":"final_answer","claims":[],"caveats":[]}"#,
+    ));
     let cancel = cc_host::Cancel::new();
-    let refused = app
+    let (asked, _) = app
         .ask_in_chat_as(
             &entry,
-            "What does the plan say?",
+            "What does plan.md say?",
             &routes,
             None,
             crate::Asking {
@@ -119,12 +125,55 @@ async fn an_answer_chosen_with_nothing_mapped_is_still_refused() {
             |_| {},
             &cancel,
         )
-        .await;
+        .await
+        .expect("not refused");
+    let answer = asked.answer.expect("an answer");
     assert!(
-        matches!(refused, Err(AppError::NotMapped(_))),
-        "{refused:?}"
+        answer
+            .caveats
+            .iter()
+            .any(|c| c == crate::work::NOTHING_MAPPED),
+        "{:?}",
+        answer.caveats
     );
-    assert_eq!(chats(&stub), before, "no model was asked");
+    assert!(
+        answer.caveats.iter().any(
+            |c| c == "plan.md was not read: it is not mapped yet, so nothing here rests on it."
+        ),
+        "{:?}",
+        answer.caveats
+    );
+
+    // A chat reads the named file directly: its text is in the run's prompt, never as a source.
+    stub.script_chat(ChatScript::answer(PLAN));
+    stub.script_chat(ChatScript::answer(REPLY));
+    let before = stub.requests().len();
+    app.ask_in_chat_as(
+        &entry,
+        "Talk me through plan.md",
+        &routes,
+        None,
+        crate::Asking {
+            kind: Some(TaskKind::Chat),
+            open: None,
+        },
+        |_| {},
+        &cancel,
+    )
+    .await
+    .expect("asked");
+    let sent: Vec<String> = stub.requests()[before..]
+        .iter()
+        .filter(|r| r.path == "/api/chat")
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+        .collect();
+    assert!(
+        sent.iter().any(
+            |b| b.contains("Files the task names that are not mapped yet")
+                && b.contains("The opening is in May.")
+        ),
+        "the named file's text reached the prompt"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
