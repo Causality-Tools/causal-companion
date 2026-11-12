@@ -54,6 +54,11 @@ export const commands = {
 	 *  the copy's name in `Backups`, or none when one was kept before.
 	 */
 	backUpWorkingDocument: (project: string) => typedError<string | null, Failure>(__TAURI_INVOKE("back_up_working_document", { project })),
+	/**
+	 *  A draft written from the folder as a new Word document in the Working Folder, made the Working
+	 *  Document and opened at the centre (S222). One that drew on nothing makes none, saying why.
+	 */
+	draftWorkingDocument: (project: string, run: string, docType: string | null) => typedError<WorkingDocumentView_Serialize, Failure>(__TAURI_INVOKE("draft_working_document", { project, run, docType })),
 	/**  Saves the editor's bytes into the Working Document itself. */
 	saveWorkingDocument: (project: string, bytes: number[], stamp: string, keep: KeepView | null) => typedError<SavedDocumentView_Serialize, Failure>(__TAURI_INVOKE("save_working_document", { project, bytes, stamp, keep })),
 	/**  Plans putting a delivered answer into the Working Document at the cursor (S166). */

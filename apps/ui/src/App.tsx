@@ -589,6 +589,15 @@ export function App() {
                   project={current.id}
                   name={current.name}
                   startWith={starting?.project === current.id ? starting.skill : undefined}
+                  onDraftDocument={async (run, docType) => {
+                    const r = await commands.draftWorkingDocument(current.id, run, docType);
+                    if (r.status !== "ok") return `${r.error.message} ${r.error.nextStep}`.trim();
+                    setWorking(r.data);
+                    setCannotOpen(null);
+                    setCentre("document");
+                    loadProjects();
+                    return `Written as ${r.data.name} in the Working Folder and opened. Not source-checked.`;
+                  }}
                   lastQuestion={questions[current.id] ?? null}
                   onAsked={(q) => setQuestions((qs) => ({ ...qs, [current.id]: q }))}
                   onOpenCitation={(c) => setOver({ citation: c, file: false })}

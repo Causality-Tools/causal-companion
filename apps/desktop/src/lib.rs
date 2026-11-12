@@ -496,6 +496,19 @@ async fn open_working_document(
     commands::open_working_document(&core, project).await
 }
 
+/// A draft written from the folder as a new Word document in the Working Folder, made the Working
+/// Document and opened at the centre (S222). One that drew on nothing makes none, saying why.
+#[tauri::command]
+#[specta::specta]
+async fn draft_working_document(
+    project: String,
+    run: String,
+    doc_type: Option<String>,
+    core: tauri::State<'_, core::Core>,
+) -> Result<cc_ipc::WorkingDocumentView, Failure> {
+    commands::draft_working_document(&core, project, run, doc_type).await
+}
+
 /// Keeps one copy of the Working Document as it was saved, at the Companion's first change to it (S191):
 /// the copy's name in `Backups`, or none when one was kept before.
 #[tauri::command]
@@ -2264,6 +2277,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             open_working_document,
             working_document_stamp,
             back_up_working_document,
+            draft_working_document,
             save_working_document,
             plan_answer_insert,
             open_working_in_word,

@@ -37,6 +37,8 @@ export type ProjectChatProps = {
   document?: OpenDocument;
   /** A skill to start as the chat opens, for a project just made to start it (S224). */
   startWith?: StartSkillView;
+  /** Writes a draft as a new Working Document and opens it at the centre (S222); the words say what happened. */
+  onDraftDocument?: (run: string, docType: string | null) => Promise<string>;
   project: string;
   name: string;
   /** The question last asked in this project during this session, if the window still knows it. */
@@ -75,7 +77,7 @@ export type ProjectChatProps = {
 /** How often a pass handed back as running is read again. */
 const PASS_EVERY_MS = 2000;
 
-export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitation, insert, at, openStep, onOpenCodexPage, document: openDoc, startWith }: ProjectChatProps) {
+export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitation, insert, at, openStep, onOpenCodexPage, document: openDoc, startWith, onDraftDocument }: ProjectChatProps) {
   const [turns, setTurns] = useState<TurnView[]>([]);
   const [question, setQuestion] = useState("");
   const [running, setRunning] = useState(false);
@@ -321,6 +323,11 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
           void openDoc
             .apply(written, key === "edit" ? { edit: open.selection } : "section", why)
             .catch(() => "The change could not be made, so the document is as it was.")
+            .then((applied) => updateLast((t) => ({ ...t, applied })));
+        } else if (!open && onDraftDocument && written && key === "draft" && written.sections.length > 0 && r.data.answer?.run) {
+          // With no document open, a draft is a new Word document in the Working Folder, opened (S222).
+          void onDraftDocument(r.data.answer.run, writeAs === "" ? null : writeAs)
+            .catch(() => "The draft could not be written as a document.")
             .then((applied) => updateLast((t) => ({ ...t, applied })));
         }
         updateLast((t) => ({

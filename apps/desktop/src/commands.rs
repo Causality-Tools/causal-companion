@@ -479,6 +479,23 @@ pub async fn choose_working_document(
 
 /// "Create a new one": a blank Word document under `name` in the Working Folder, or with `copy` a copy
 /// of a Word file chosen in the system's dialog; Cancel there changes nothing (S162).
+/// A draft written from the folder as a new Working Document (S222), opened at the centre.
+pub async fn draft_working_document(
+    core: &Core,
+    project: String,
+    run: String,
+    doc_type: Option<String>,
+) -> Result<cc_ipc::WorkingDocumentView, Failure> {
+    core.call(move |app, _| {
+        let entry = entry_of(app, &project)?;
+        let made = app
+            .draft_as_working_document(&entry.id, &run, doc_type.as_deref())
+            .map_err(fail)?;
+        Ok(document_view(made.document, None))
+    })
+    .await
+}
+
 pub async fn create_working_document(
     core: &Core,
     pickers: Arc<dyn crate::pickers::Pickers>,

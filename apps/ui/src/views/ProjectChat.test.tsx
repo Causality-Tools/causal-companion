@@ -789,3 +789,25 @@ describe("a project made to start a skill (S224)", () => {
   });
 });
 
+describe("a draft with no document open (S222)", () => {
+  it("is written as a new Working Document and opened, and the turn says so", async () => {
+    vi.mocked(commands.chat).mockResolvedValue({ status: "ok", data: [] });
+    const written = { title: "Opening plan", sections: [{ heading: "Summary", paragraphs: ["The opening is in May."] }], done: "", files: [], label: "Not source-checked" };
+    vi.mocked(commands.ask).mockResolvedValue({
+      status: "ok",
+      data: {
+        turn: 1,
+        ending: "delivered",
+        words: "Delivered.",
+        answer: { run: "ask-7", claims: [], caveats: [], verification: { verified: false, supported: 0, unsupported: 0 }, kind: { key: "draft", words: "Draft", checked: false }, written },
+      },
+    });
+    const draft = vi.fn(() => Promise.resolve("Written as Opening plan.docx in the Working Folder and opened. Not source-checked."));
+    render(<ProjectChat project="p1" name="Demo" lastQuestion={null} onAsked={() => undefined} onOpenCitation={() => undefined} onDraftDocument={draft} />);
+    fireEvent.change(await screen.findByLabelText("Your question"), { target: { value: "/write-from-a-folder an opening plan" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask" })));
+    expect(draft).toHaveBeenCalledWith("ask-7", null);
+    expect(await screen.findByText("Written as Opening plan.docx in the Working Folder and opened. Not source-checked.")).toBeTruthy();
+  });
+});
+

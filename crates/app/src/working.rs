@@ -840,6 +840,84 @@ impl App {
         working_document(&self.open_project(project)?)
     }
 
+    /// A Draft written from the folder (S222): the unchecked answer of `run` as a new Word document in the
+    /// Working Folder, under its title (a number added where the name is taken), in the template of
+    /// `doc_type` where one is given, made the Working Document. A draft that drew on nothing the folder
+    /// holds makes no document.
+    pub fn draft_as_working_document(
+        &self,
+        project: &str,
+        run: &str,
+        doc_type: Option<&str>,
+    ) -> Result<Chosen> {
+        let store = self.open_project(project)?;
+        let answer = crate::work::answer_in(&store, run)?
+            .ok_or_else(|| AppError::NoLastAnswer(project.to_string()))?;
+        let Some(written) = answer.written.as_ref().filter(|w| !w.sections.is_empty()) else {
+            return Err(AppError::Work(cc_catalogue::Entry::new(
+                "app/not-a-draft",
+                "This result is not a draft, so there is no document to write.",
+                "Ask for a draft, then write it.",
+            )));
+        };
+        if answer.drew_on.documents.is_empty() {
+            return Err(AppError::Work(cc_catalogue::Entry::new(
+                "app/nothing-to-write-from",
+                "The folder holds nothing the app could read, so no document was made.",
+                "Add documents the app can read to the folder, let it map them, and ask again.",
+            )));
+        }
+        let template = match doc_type {
+            Some(id) => crate::doc_types::word_template(&store, id)?,
+            None => None,
+        };
+        let (draft, _) = crate::work::answer_draft(&answer, "");
+        let bytes = cc_office::write_docx(&draft, template.as_deref())
+            .map_err(|e| AppError::Work(cc_catalogue::Catalogued::entry(&e)))?;
+        let title = if written.title.trim().is_empty() {
+            answer.question.trim().trim_start_matches('/').to_string()
+        } else {
+            written.title.trim().to_string()
+        };
+        let stem: String = title
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == ' ' || c == '-' {
+                    c
+                } else {
+                    ' '
+                }
+            })
+            .collect::<String>()
+            .split_whitespace()
+            .take(10)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let stem = if stem.is_empty() {
+            "Draft".to_string()
+        } else {
+            stem
+        };
+        for n in 1..100 {
+            let name = if n == 1 {
+                stem.clone()
+            } else {
+                format!("{stem} ({n})")
+            };
+            match make(&store, &name, &bytes) {
+                Err(AppError::NameTaken(_)) => continue,
+                other => return other,
+            }
+        }
+        Err(AppError::Work(cc_catalogue::Entry::new(
+            "app/no-name-free",
+            format!(
+                "Every name for \"{stem}\" is taken in the Working Folder, so no document was made."
+            ),
+            "Rename or move the drafts already there, and write it again.",
+        )))
+    }
+
     /// The Companion's first change to the Working Document keeps one copy of it as it was saved
     /// (S191): the path of the copy made now, or none when one was kept before or there is no file.
     pub fn back_up_working_document(&self, project: &str) -> Result<Option<PathBuf>> {

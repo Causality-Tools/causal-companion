@@ -294,3 +294,80 @@ fn a_skill_in_the_box_is_on_in_every_project_and_names_its_kind() {
         Some("List the form's questions, then answer each.")
     );
 }
+
+/// S222: a draft written from the folder becomes a new Word document in the Working Folder, made the
+/// Working Document, a number added where its name is taken; one that drew on nothing makes none.
+#[test]
+fn a_draft_from_the_folder_becomes_a_new_working_document() {
+    let t = TempDir::new("app-draft-doc").expect("temp");
+    let app = App::open(
+        t.path().join("data"),
+        &Keys::generate(),
+        IfMissing::Create,
+        HOLDER,
+    )
+    .expect("open");
+    let folder = t.path().join("folder");
+    std::fs::create_dir_all(&folder).expect("folder");
+    app.new_project("Demo", &folder).expect("made");
+    let entry = app.projects().expect("list").remove(0);
+    let store = app.open_project(&entry.id).expect("store");
+    let mut draft = two_claims();
+    draft.claims.clear();
+    draft.kind = Some("draft".into());
+    draft.written = Some(crate::Written {
+        title: "Opening plan".into(),
+        sections: vec![crate::WrittenSection {
+            heading: "Summary".into(),
+            paragraphs: vec!["The opening is in May.".into()],
+        }],
+        ..crate::Written::default()
+    });
+    let mut nothing = draft.clone();
+    nothing.run = "ask-2".into();
+    draft.drew_on.documents.push(crate::DrewOnDocument {
+        passages: 1,
+        first: draft_cite(),
+    });
+    crate::work::save_last_answer(&store, &draft).expect("saved");
+    crate::work::save_last_answer(&store, &nothing).expect("saved");
+    drop(store);
+
+    let made = app
+        .draft_as_working_document(&entry.id, "ask-1", None)
+        .expect("written");
+    let real = folder.canonicalize().expect("real");
+    assert_eq!(made.document.path, real.join("Opening plan.docx"));
+    assert_eq!(
+        app.working_document(&entry.id)
+            .expect("read")
+            .map(|d| d.path),
+        Some(real.join("Opening plan.docx"))
+    );
+    let text =
+        cc_office::docx_text(&std::fs::read(&made.document.path).expect("file")).expect("text");
+    assert!(text.contains("The opening is in May."), "{text}");
+    let again = app
+        .draft_as_working_document(&entry.id, "ask-1", None)
+        .expect("written again");
+    assert_eq!(again.document.path, real.join("Opening plan (2).docx"));
+
+    let refused = app.draft_as_working_document(&entry.id, "ask-2", None);
+    assert!(
+        matches!(&refused, Err(AppError::Work(e)) if e.message == "The folder holds nothing the app could read, so no document was made."),
+        "{refused:?}"
+    );
+}
+
+fn draft_cite() -> crate::Citation {
+    crate::Citation {
+        number: 1,
+        handle: String::new(),
+        doc_id: "d".into(),
+        document: "plan.md".into(),
+        start: 0,
+        end: 10,
+        snippet: "The opening".into(),
+        place: None,
+    }
+}
