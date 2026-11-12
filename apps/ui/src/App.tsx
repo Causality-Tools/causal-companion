@@ -108,6 +108,11 @@ export function App() {
     if (!picked.data) return;
     const made = await commands.newProject(picked.data.name, picked.data.path, false, []);
     if (made.status !== "ok") return setStartFailure(made.error);
+    // An Edit works on one document, so its skill also asks which, through the Working Document's own choice.
+    if (skill.kind.key === "edit") {
+      const chosen = await commands.chooseWorkingDocument(made.data.id);
+      if (chosen.status !== "ok") setStartFailure(chosen.error);
+    }
     setStarting({ project: made.data.id, skill });
     setFresh(made.data.id);
     setSelected(made.data.id);

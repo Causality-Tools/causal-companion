@@ -43,6 +43,7 @@ export function StartScreen({
         <span className="muted small start-version">{version ? `Version ${version}` : null}</span>
       </nav>
       <main className="start-main" aria-label="Recent projects">
+        <CodexFolderQuestion />
         {starts.length > 0 && onStart ? (
           <section className="start-something" aria-label="Start something">
             <h2>Start something</h2>
@@ -54,7 +55,8 @@ export function StartScreen({
                     <span className="card-line muted">{s.description}</span>
                     <span className="card-line muted small">
                       {s.kind.words}
-                      {s.kind.checked ? ", source-checked" : ", not source-checked"} · choose its folder
+                      {s.kind.checked ? ", source-checked" : ", not source-checked"} ·{" "}
+                      {s.kind.key === "edit" ? "choose its folder, then the document" : "choose its folder"}
                     </span>
                   </button>
                 </li>
@@ -65,7 +67,6 @@ export function StartScreen({
         <h2>Recent projects</h2>
         {failure ? <FailureNotice failure={failure} /> : null}
         {recovery}
-        <CodexFolderQuestion />
         {projects.length === 0 && !failure ? <p className="empty">No projects yet. Make one to start.</p> : null}
         <ul className="project-cards">
           {projects.map((p) => (

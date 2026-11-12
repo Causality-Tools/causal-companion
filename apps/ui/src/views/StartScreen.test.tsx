@@ -27,6 +27,15 @@ describe("Start something on the Start screen (S224)", () => {
     expect(screen.getByRole("heading", { name: "Recent projects" })).toBeTruthy();
   });
 
+  it("says an Edit's skill asks for its folder, then the document it works on", () => {
+    const review = { ...skill, name: "review-a-document", words: "Review a document", kind: { key: "edit", words: "Edit", checked: false } };
+    render(
+      <StartScreen projects={[]} failure={null} onOpen={() => undefined} onNew={() => undefined} onSettings={() => undefined} starts={[review]} onStart={() => undefined} />,
+    );
+    const card = screen.getByRole("button", { name: /Review a document/ });
+    expect(card.textContent).toContain("Edit, not source-checked · choose its folder, then the document");
+  });
+
   it("offers nothing to start when there is no skill in the box", () => {
     render(<StartScreen projects={[]} failure={null} onOpen={() => undefined} onNew={() => undefined} onSettings={() => undefined} />);
     expect(screen.queryByRole("region", { name: "Start something" })).toBeNull();
