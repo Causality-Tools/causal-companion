@@ -33,6 +33,7 @@ fn request() -> ChatRequest {
         format: Some(json!({"type": "object"})),
         think: true,
         num_ctx: 8192,
+        max_reply: None,
     }
 }
 
@@ -1331,6 +1332,13 @@ fn a_reply_is_capped_by_what_its_context_leaves_within_the_bounds() {
         request().body()["options"]["num_predict"],
         request().reply_cap()
     );
+    // A call whose answer is short by nature is held to less (S242), never to more than its context
+    // leaves.
+    req.max_reply = Some(400);
+    assert_eq!(req.reply_cap(), 400);
+    req.messages = vec![ChatMessage::user("x".to_string())];
+    req.max_reply = Some(100_000);
+    assert_eq!(req.reply_cap(), crate::MAX_REPLY_TOKENS);
 }
 
 #[tokio::test]

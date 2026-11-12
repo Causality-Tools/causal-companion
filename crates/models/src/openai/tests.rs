@@ -42,6 +42,7 @@ fn request() -> ChatRequest {
         format: None,
         think: false,
         num_ctx: 32_768,
+        max_reply: None,
     }
 }
 

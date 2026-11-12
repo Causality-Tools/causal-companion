@@ -1276,6 +1276,7 @@ impl App {
                 format: None,
                 think: false,
                 num_ctx: h.num_ctx,
+                max_reply: None,
             };
             let answer = h
                 .client
@@ -1842,6 +1843,7 @@ impl App {
                     format: None,
                     think: false,
                     num_ctx: 8_192,
+                    max_reply: None,
                 };
                 let answer = client
                     .chat_json(&req, &schema)
@@ -4406,6 +4408,7 @@ impl AppPerformer {
             format: call.schema.clone(),
             think: routed.abilities.as_ref().is_some_and(|a| a.think),
             num_ctx: routed.num_ctx(),
+            max_reply: None,
         };
         let client = routed
             .client

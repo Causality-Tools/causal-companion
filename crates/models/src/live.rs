@@ -63,6 +63,7 @@ async fn live_structured_answer() {
         format: None,
         think: false,
         num_ctx: 4096,
+        max_reply: None,
     };
     let r = c.chat_json(&req, &schema).await.unwrap();
     println!(

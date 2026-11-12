@@ -288,6 +288,7 @@ async fn a_private_project_waits_for_the_yes_before_a_host_through_the_apps_own_
             format: None,
             think: false,
             num_ctx: 8192,
+            max_reply: None,
         })
         .await
         .expect("answered");

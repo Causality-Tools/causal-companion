@@ -3631,6 +3631,62 @@ async fn a_claim_still_not_stated_is_marked_and_a_withdrawn_one_becomes_a_caveat
     );
 }
 
+/// S242: a check of one fact is held to what its answer needs; one that fails or runs past it leaves that
+/// fact not checked, its claim marked so and never as stated, and the other facts are checked as ever.
+#[tokio::test(flavor = "current_thread")]
+async fn a_fact_whose_check_fails_is_marked_not_checked_and_the_rest_go_on() {
+    let t = TempDir::new("app-support-unchecked").expect("temp");
+    let (app, stub) = checker_app(&t).await;
+    let routes = app
+        .routes(cc_models::Sensitivity::Private)
+        .await
+        .expect("routes");
+    let text_of = |_: &str| Some("A is 15. B is 17.".chars().collect::<Vec<char>>());
+    stub.script_chat(ChatScript::answer(SPLIT_BOTH));
+    stub.script_chat(ChatScript::answer(STATED));
+    stub.script_chat(ChatScript::error(400, "the reply ran past its limit"));
+    let mut report = two_claims();
+    crate::support::check_answer(
+        &mut report,
+        crate::support::Checkers::from_routes(&routes, "p"),
+        &text_of,
+        &|_| Vec::new(),
+    )
+    .await
+    .expect("checked");
+    assert!(report.claims[0].support.is_none());
+    assert_eq!(
+        report.claims[1].support.as_deref(),
+        Some("Not checked against its sources: the check of \"B is 17.\" could not be made.")
+    );
+    let s = report.support.expect("ran");
+    assert_eq!((s.claims, s.stated, s.unchecked, s.marked), (2, 1, 1, 0));
+    assert_eq!(
+        s.words(),
+        "Checked fact by fact against their sources: 1 of 2 claims stated, 1 with a fact that could not be checked."
+    );
+    // Each fact's check asks for no more than its answer needs.
+    let checks: Vec<serde_json::Value> = stub
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/api/chat")
+        .map(|r| r.json())
+        .filter(|j| {
+            j["messages"][0]["content"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("You check whether passages state a fact"))
+        })
+        .collect();
+    assert_eq!(checks.len(), 2);
+    for c in &checks {
+        assert_eq!(
+            c["options"]["num_predict"],
+            crate::support::FACT_REPLY_TOKENS
+        );
+        assert_eq!(c["format"]["properties"]["why"]["maxLength"], 300);
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn after_a_correction_each_fact_is_checked_against_its_own_claim_s_passages() {
     let t = TempDir::new("app-support-gap").expect("temp");

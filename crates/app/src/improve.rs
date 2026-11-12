@@ -931,6 +931,7 @@ impl App {
             format: Some(schema.clone()),
             think: false,
             num_ctx: model.num_ctx(),
+            max_reply: None,
         };
         let client = model.client.clone().for_project(Some(project.id.clone()));
         Some(match cancel.until(client.chat_json(&req, &schema)).await? {

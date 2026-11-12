@@ -159,6 +159,7 @@ impl App {
             format: None,
             think: false,
             num_ctx: planner.num_ctx(),
+            max_reply: None,
         };
         let reply = planner
             .client

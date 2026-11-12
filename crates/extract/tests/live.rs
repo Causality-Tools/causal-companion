@@ -49,6 +49,7 @@ async fn live_extraction_of_two_demo_documents() {
             format: None,
             think: false,
             num_ctx: 16_384,
+            max_reply: None,
         };
         let started = std::time::Instant::now();
         let r = client
@@ -162,6 +163,7 @@ async fn live_map_of_the_whole_demo_folder() {
             format: None,
             think: false,
             num_ctx: 16_384,
+            max_reply: None,
         };
         let r = client
             .chat_json(&req, schema)
@@ -342,6 +344,7 @@ async fn live_event_identity() {
             format: None,
             think: false,
             num_ctx: 16_384,
+            max_reply: None,
         };
         Ok(client
             .chat_json(&req, schema)
@@ -386,6 +389,7 @@ async fn live_event_identity() {
             format: None,
             think: false,
             num_ctx: 8_192,
+            max_reply: None,
         };
         let v = client
             .chat_json(&req, &schema)

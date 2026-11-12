@@ -67,6 +67,14 @@ const COMMON: &[&str] = &[
 /// How many checker calls and System One calls go at once.
 const AT_ONCE: usize = 8;
 
+/// The most a check of one fact may write, in tokens (S242, an `assumption`): its answer is a yes or no
+/// and a line of why, about 60 tokens; on the sample folder one ran to 939 and held its batch 33 s.
+/// Past it, the call is stopped and the fact is not checked.
+pub const FACT_REPLY_TOKENS: u32 = 400;
+
+/// The most characters a fact check's `why` may hold (S242).
+const WHY_CHARS: u32 = 300;
+
 /// What the check did, beside the verifier's verdict.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SupportReport {
@@ -83,6 +91,10 @@ pub struct SupportReport {
     pub recited: usize,
     /// Claims kept but marked as not stated by their sources.
     pub marked: usize,
+    /// Claims with a fact whose check could not be made, stopped past its limit or failed (S242):
+    /// marked as not checked, never as stated.
+    #[serde(default)]
+    pub unchecked: usize,
     pub facts: usize,
     /// Why the check did not run, or ran only in part, in plain words.
     pub note: Option<String>,
@@ -125,6 +137,12 @@ impl SupportReport {
                 self.marked
             ));
         }
+        if self.unchecked > 0 {
+            s.push_str(&format!(
+                ", {} with a fact that could not be checked",
+                self.unchecked
+            ));
+        }
         s.push('.');
         if let Some(note) = &self.note {
             s.push(' ');
@@ -140,6 +158,8 @@ struct FactCheck {
     fact: String,
     stated: bool,
     why: String,
+    /// False when its check could not be made (S242): then it is neither stated nor not stated.
+    checked: bool,
 }
 
 /// The models the check calls.
@@ -188,6 +208,7 @@ impl Checkers<'_> {
         user: String,
         schema: &Value,
         think: bool,
+        cap: Option<u32>,
     ) -> std::result::Result<Value, String> {
         let req = ChatRequest {
             model: routed.model.clone(),
@@ -199,6 +220,7 @@ impl Checkers<'_> {
                 .abilities
                 .as_ref()
                 .map_or(cc_models::MIN_READING_CONTEXT, |a| a.context_length),
+            max_reply: cap,
         };
         // Timed with the run's other calls when timing is on (S237).
         let timed = crate::timing::started(
@@ -248,6 +270,7 @@ impl Checkers<'_> {
                 format!("The claims:\n\n{listing}"),
                 &schema,
                 false,
+                None,
             )
             .await?;
         let mut out: BTreeMap<usize, Vec<String>> = BTreeMap::new();
@@ -292,6 +315,7 @@ impl Checkers<'_> {
             fact: fact.to_string(),
             stated: false,
             why,
+            checked: true,
         };
         for f in claim_figures(fact) {
             if !holds(&f, passages) {
@@ -316,20 +340,35 @@ impl Checkers<'_> {
             }
         }
         let schema = json!({"type": "object", "required": ["stated", "why"], "additionalProperties": false,
-            "properties": {"stated": {"type": "boolean"}, "why": {"type": "string"}}});
-        let v = self
+            "properties": {"stated": {"type": "boolean"}, "why": {"type": "string", "maxLength": WHY_CHARS}}});
+        // Held to what its answer needs (S242): a call that runs past it, or fails, leaves this fact not
+        // checked and the others go on.
+        let v = match self
             .call(
                 self.checker,
                 CHECK_SYSTEM,
                 format!("Passages:\n{passages}\n\nFact: {fact}"),
                 &schema,
                 false,
+                Some(FACT_REPLY_TOKENS),
             )
-            .await?;
+            .await
+        {
+            Ok(v) => v,
+            Err(why) => {
+                return Ok(FactCheck {
+                    fact: fact.to_string(),
+                    stated: false,
+                    why,
+                    checked: false,
+                });
+            }
+        };
         Ok(FactCheck {
             fact: fact.to_string(),
             stated: v["stated"].as_bool().unwrap_or(false),
             why: v["why"].as_str().unwrap_or_default().trim().to_string(),
+            checked: true,
         })
     }
 
@@ -340,19 +379,25 @@ impl Checkers<'_> {
         passages: &BTreeMap<usize, String>,
     ) -> std::result::Result<BTreeMap<usize, Vec<FactCheck>>, String> {
         let facts = self.split(claims).await?;
-        let jobs: Vec<(usize, String)> = facts
+        let jobs: Vec<(usize, usize, String)> = facts
             .iter()
             .flat_map(|(n, fs)| fs.iter().map(move |f| (*n, f.clone())))
+            .enumerate()
+            .map(|(i, (n, f))| (i, n, f))
             .collect();
-        let done: Vec<(usize, std::result::Result<FactCheck, String>)> =
+        // Each call's place is taken by the next as soon as it answers (S242): a slow one holds up no
+        // other's start. Put back in order after.
+        let mut done: Vec<(usize, usize, std::result::Result<FactCheck, String>)> =
             futures_util::stream::iter(jobs)
-                .map(|(n, f)| async move {
+                .map(|(i, n, f)| async move {
                     let p = passages.get(&n).map_or("", String::as_str);
-                    (n, self.check_fact(&f, p).await)
+                    (i, n, self.check_fact(&f, p).await)
                 })
-                .buffered(AT_ONCE)
+                .buffer_unordered(AT_ONCE)
                 .collect()
                 .await;
+        done.sort_by_key(|(i, _, _)| *i);
+        let done = done.into_iter().map(|(_, n, r)| (n, r));
         let mut out: BTreeMap<usize, Vec<FactCheck>> =
             claims.iter().map(|(n, _)| (*n, Vec::new())).collect();
         for (n, r) in done {
@@ -394,7 +439,7 @@ impl Checkers<'_> {
             })
             .collect();
         let v = self
-            .call(answerer, REPAIR_SYSTEM, listing, &schema, true)
+            .call(answerer, REPAIR_SYSTEM, listing, &schema, true, None)
             .await?;
         let mut out = BTreeMap::new();
         for c in v["claims"].as_array().into_iter().flatten() {
@@ -500,7 +545,9 @@ async fn recite(
             }
         }
     }
-    let found: Vec<(usize, usize, Option<cc_ingest::Chunk>)> = futures_util::stream::iter(jobs)
+    // Each call's place is taken by the next as soon as it answers (S242); put back in order after, so a
+    // span keeps the number it would have had.
+    let mut found: Vec<(usize, usize, Option<cc_ingest::Chunk>)> = futures_util::stream::iter(jobs)
         .map(|(n, i, fact, tries)| async move {
             for c in tries {
                 let words = c.text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -514,9 +561,10 @@ async fn recite(
             }
             (n, i, None)
         })
-        .buffered(AT_ONCE)
+        .buffer_unordered(AT_ONCE)
         .collect()
         .await;
+    found.sort_by_key(|(n, i, _)| (*n, *i));
     let failing_before: std::collections::BTreeSet<usize> = checked
         .iter()
         .filter(|(_, fs)| fs.iter().any(|f| !f.stated))
@@ -662,9 +710,10 @@ pub(crate) async fn check_answer(
     .await;
     let failing: Vec<(usize, String, Vec<FactCheck>)> = first
         .iter()
-        .filter(|(_, fs)| fs.iter().any(|f| !f.stated))
+        .filter(|(_, fs)| fs.iter().any(|f| f.checked && !f.stated))
         .map(|(n, fs)| (*n, report.claims[*n].text.clone(), fs.clone()))
         .collect();
+    let sent_back: Vec<usize> = failing.iter().map(|(n, _, _)| *n).collect();
     let mut still: BTreeMap<usize, Vec<FactCheck>> = BTreeMap::new();
     let mut withdrawn: Vec<usize> = Vec::new();
     if !failing.is_empty() {
@@ -686,7 +735,7 @@ pub(crate) async fn check_answer(
                 match checkers.check(&again, &passages).await {
                     Ok(checked) => {
                         for (n, fs) in checked {
-                            if fs.iter().any(|f| !f.stated) {
+                            if fs.iter().any(|f| f.checked && !f.stated) {
                                 still.insert(n, fs);
                             } else {
                                 out.repaired += 1;
@@ -711,10 +760,31 @@ pub(crate) async fn check_answer(
             }
         }
     }
+    // A claim with a fact whose check could not be made, and none found not stated, is marked as not
+    // checked: never shown as stated (S242).
+    let mut unchecked = 0;
+    for (n, facts) in &first {
+        if still.contains_key(n) || withdrawn.contains(n) || sent_back.contains(n) {
+            continue;
+        }
+        let not: Vec<String> = facts
+            .iter()
+            .filter(|f| !f.checked)
+            .map(|f| format!("\"{}\"", f.fact))
+            .collect();
+        if !not.is_empty() && report.claims[*n].support.is_none() {
+            report.claims[*n].support = Some(format!(
+                "Not checked against its sources: the check of {} could not be made.",
+                not.join(", ")
+            ));
+            unchecked += 1;
+        }
+    }
+    out.unchecked = unchecked;
     for (n, facts) in &still {
         let not: Vec<String> = facts
             .iter()
-            .filter(|f| !f.stated)
+            .filter(|f| f.checked && !f.stated)
             .map(|f| format!("\"{}\": {}", f.fact, f.why))
             .collect();
         report.claims[*n].support = Some(if not.is_empty() {
@@ -734,7 +804,7 @@ pub(crate) async fn check_answer(
             c.text
         ));
     }
-    out.stated = report.claims.len() - out.marked;
+    out.stated = report.claims.len() - out.marked - out.unchecked;
     report.support = Some(out);
     Ok(())
 }

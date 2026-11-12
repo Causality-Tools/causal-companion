@@ -147,6 +147,7 @@ impl App {
                 format: Some(schema.clone()),
                 think: false,
                 num_ctx: reviewer.num_ctx(),
+                max_reply: None,
             };
             let client = reviewer
                 .client

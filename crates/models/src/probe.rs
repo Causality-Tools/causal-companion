@@ -39,6 +39,7 @@ fn request(model: &str, prompt: &str, think: bool) -> ChatRequest {
         format: None,
         think,
         num_ctx: PROBE_CTX,
+        max_reply: None,
     }
 }
 

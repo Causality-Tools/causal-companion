@@ -232,6 +232,7 @@ impl App {
                 format: None,
                 think: false,
                 num_ctx: *num_ctx,
+                max_reply: None,
             };
             let answer = client
                 .chat_json_fitting(&req, schema, fits)

@@ -219,6 +219,10 @@ pub struct ChatRequest {
     pub think: bool,
     /// The context size, always set: never Ollama's default. Zero is refused.
     pub num_ctx: u32,
+    /// The most this call's reply may run to, when its answer is short by nature (S242): a check of one
+    /// fact. Past it, the reply is cut and the call fails as cut, so one call that runs on holds up
+    /// nothing. None leaves the cap to the context.
+    pub max_reply: Option<u32>,
 }
 
 /// The most a reply may run to, thinking included, in tokens (S140, an `assumption`): on the sales
@@ -246,9 +250,11 @@ impl ChatRequest {
                 .as_ref()
                 .map_or(0, |f| f.to_string().chars().count());
         let prompt = u32::try_from(chars / 3).unwrap_or(u32::MAX);
-        self.num_ctx
+        let fits = self
+            .num_ctx
             .saturating_sub(prompt)
-            .clamp(MIN_REPLY_TOKENS, MAX_REPLY_TOKENS)
+            .clamp(MIN_REPLY_TOKENS, MAX_REPLY_TOKENS);
+        self.max_reply.map_or(fits, |most| fits.min(most.max(1)))
     }
 
     /// The `/api/chat` body.

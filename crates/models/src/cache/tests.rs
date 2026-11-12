@@ -68,6 +68,7 @@ fn request(prompt: &str) -> ChatRequest {
         format: None,
         think: true,
         num_ctx: 8192,
+        max_reply: None,
     }
 }
 
