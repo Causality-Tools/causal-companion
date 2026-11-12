@@ -323,3 +323,61 @@ fn an_edit_may_review_the_document_as_changes_with_their_why() {
         log.outcome
     );
 }
+
+/// S239 (ADR 0110): a plan that names no tool looks nothing up. An edit on the open file is then written
+/// in one further step from the task and the open file alone: no tool round, none of the material.
+#[test]
+fn an_edit_whose_plan_names_no_tool_is_written_from_the_open_file_alone() {
+    let mut i = super::input(TaskKind::Edit);
+    i.task.text = "Rewrite this more plainly.".into();
+    i.open = Some("File: Report.docx\nSelected, what \"this\" means: The supplier's failure to deliver occasioned the delay.".into());
+    i.tools = vec![ToolOffer {
+        name: "search_project".into(),
+        description: "Searches the project.".into(),
+        schema: serde_json::json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        class: ToolClass::A,
+    }];
+    i.limits.plan = true;
+    let plan = r#"{"approach":"Rewrite the selected sentence.","look_for":[],"tools":[],"parts":[{"part":"rewrite","look_for":[]}]}"#;
+    let edited = r#"{"step":"final_document","title":"","sections":[{"heading":"","paragraphs":["The supplier delivered late, which caused the delay."]}],"missing":[],"caveats":[]}"#;
+    let log = drive(i.clone(), &[plan, edited]);
+    assert!(
+        matches!(log.outcome, Some(Outcome::Delivered { .. })),
+        "{:?}",
+        log.outcome
+    );
+    let prompts: Vec<String> = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Model { prompt, .. } => Some(prompt.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prompts.len(), 2, "the plan, then the writing");
+    let writing = &prompts[1];
+    assert!(writing.contains("The file open in front of the person"));
+    assert!(
+        !writing.contains("Material, each with its handle"),
+        "{writing}"
+    );
+    assert!(!writing.contains("Tools you may call:"), "{writing}");
+    assert!(!writing.contains("The supplier missed the March delivery."));
+
+    // The same plan naming a tool still looks things up, and is shown the material.
+    let looks = r#"{"approach":"Check the minutes, then rewrite.","look_for":[],"tools":["search_project"],"parts":[{"part":"rewrite","look_for":[]}]}"#;
+    let log = drive(i, &[looks, edited]);
+    let second = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Model { prompt, .. } => Some(prompt.clone()),
+            _ => None,
+        })
+        .nth(1)
+        .expect("a step after the plan");
+    assert!(second.contains("Material, each with its handle"));
+    assert!(second.contains("Tools you may call:"));
+}

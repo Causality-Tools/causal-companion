@@ -2505,7 +2505,11 @@ impl App {
                 let report = AnswerReport {
                     kind: Some(cc_core::kind_key(ran.kind()).to_string()),
                     open: kind_open,
-                    drew_on: drew_on(&store, &drawn, &book, ran.ledger().handles())?,
+                    // Written from the open file alone, it drew on nothing in the project (S239).
+                    drew_on: match ran.from_the_open_file_alone() {
+                        true => drew_on(&store, &drawn, &book, &[])?,
+                        false => drew_on(&store, &drawn, &book, ran.ledger().handles())?,
+                    },
                     written: Written::of(delivery, checked),
                     harness: Some(log.harness().to_string()),
                     run: run_id.clone(),

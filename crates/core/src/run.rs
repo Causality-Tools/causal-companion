@@ -1757,7 +1757,28 @@ impl Run {
     }
 
     fn may_call(&self) -> bool {
-        !self.input.tools.is_empty() && self.rounds < self.allowed_rounds()
+        !self.input.tools.is_empty()
+            && self.rounds < self.allowed_rounds()
+            && !self.plan_looks_nothing_up()
+    }
+
+    /// Whether the plan found nothing to look up (S239, ADR 0110): it names no tool. The run then makes
+    /// no tool round, whatever its kind.
+    fn plan_looks_nothing_up(&self) -> bool {
+        self.plan.as_ref().is_some_and(|p| p.tools.is_empty())
+    }
+
+    /// Whether the run is written from the task and the open file alone (S239): an unchecked kind's, on
+    /// a file open in front of the person, whose plan found nothing to look up. Its writer is shown none
+    /// of the project's material, and the run drew on nothing in the project.
+    pub fn from_the_open_file_alone(&self) -> bool {
+        self.plan_looks_nothing_up()
+            && !self.kind.checked()
+            && self
+                .input
+                .open
+                .as_deref()
+                .is_some_and(|o| !o.trim().is_empty())
     }
 
     /// The step's reason: the plan's words when there is a plan.
@@ -3156,7 +3177,8 @@ impl Run {
                 self.records.push(record);
             }
         }
-        if self.parts.is_empty() {
+        // Written from the open file alone, nothing of the material is read in parts either (S239).
+        if self.parts.is_empty() || self.from_the_open_file_alone() {
             Phase::Think
         } else {
             Phase::ReadParts
@@ -3550,14 +3572,16 @@ impl Run {
         p.push_str(&self.history_section());
         p.push_str(&self.open_section());
         p.push_str(&format!("Task: {}\n", self.input.task.text));
-        if !self.material.is_empty() {
+        // A run written from the open file alone is shown none of the project's material (S239).
+        let alone = self.from_the_open_file_alone();
+        if !self.material.is_empty() && !alone {
             p.push_str("\nMaterial, each with its handle in square brackets:\n");
             for m in &self.material {
                 p.push_str(m);
                 p.push('\n');
             }
         }
-        if !self.parts.is_empty() {
+        if !self.parts.is_empty() && !alone {
             let n = self.parts.len();
             p.push_str(&format!(
                 "\nThe material was read in {n} parts; what each part's reader noted:\n"
