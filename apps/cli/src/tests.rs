@@ -3640,7 +3640,7 @@ fn paired_runs_refuse_an_arm_b_that_changes_nothing_or_names_no_lever() {
     for (lever, words) in [
         (
             "depth=off",
-            "no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, route, rerank, read-whole, pre-check, passes, lessons",
+            "no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, passes, lessons",
         ),
         // S099: lessons are a lever, on or off.
         ("lessons=maybe", "lessons is on or off, not `maybe`"),
@@ -3654,7 +3654,7 @@ fn paired_runs_refuse_an_arm_b_that_changes_nothing_or_names_no_lever() {
         ),
         (
             "targeted-reading=on",
-            "no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, route, rerank, read-whole, pre-check, passes, lessons",
+            "no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, passes, lessons",
         ),
         (
             "native-tools=on",

@@ -3413,6 +3413,7 @@ pub(crate) fn apply_levers(
     }
     input.limits.investigate_parts = levers.after_parts;
     input.limits.at_once = levers.at_once;
+    input.limits.material = levers.material;
     input.route = levers.route;
     input.triage = levers.triage;
 }

@@ -45,9 +45,10 @@ use crate::turn::{
 
 // The prompts are the pinned core's text (S030), read from the harness tree's `core/`.
 use crate::harness::{
-    ANSWER as ANSWER_SYSTEM, Assembled, CHANGE as CHANGE_SYSTEM, DRAFT as DRAFT_SYSTEM,
-    PART_READER as PART_READER_SYSTEM, PLAN as PLAN_SYSTEM, REPAIR, RESEARCH, RESEARCH_PLAN,
-    RESULT as RESULT_SYSTEM, SUMMARISER as SUMMARISER_SYSTEM, WRITE as WRITE_SYSTEM,
+    ANSWER as ANSWER_SYSTEM, Assembled, BRIEF as BRIEF_SYSTEM, CHANGE as CHANGE_SYSTEM,
+    DRAFT as DRAFT_SYSTEM, PART_READER as PART_READER_SYSTEM, PLAN as PLAN_SYSTEM, REPAIR,
+    RESEARCH, RESEARCH_PLAN, RESULT as RESULT_SYSTEM, SUMMARISER as SUMMARISER_SYSTEM,
+    WRITE as WRITE_SYSTEM,
 };
 
 /// How many replies running may fail their schema before the run fails: one retry.
@@ -860,10 +861,33 @@ pub struct Limits {
     /// The most lookups a plan may name when they run at once (an assumption, to be measured).
     #[serde(default = "most_lookups")]
     pub lookups: u32,
+    /// What the writer is shown of what the lookups found (S241).
+    #[serde(default)]
+    pub material: WriterMaterial,
+    /// The most characters of what was found that a ranking keeps for the writer (S241, an assumption).
+    #[serde(default = "writer_chars")]
+    pub writer_chars: u32,
 }
 
 fn investigate_parts() -> bool {
     true
+}
+
+/// What the writer is shown of what the lookups found (S241, ADR 0110): everything, as found; the lines
+/// System One ranks highest for the task, within [`Limits::writer_chars`]; or a brief the chat model
+/// writes, each line keeping its handles. The one that does better on the three asks becomes the default;
+/// until then the writer is shown everything.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WriterMaterial {
+    #[default]
+    All,
+    Rank,
+    Brief,
+}
+
+fn writer_chars() -> u32 {
+    12_000
 }
 
 fn most_lookups() -> u32 {
@@ -892,6 +916,8 @@ impl Default for Limits {
             investigate_parts: investigate_parts(),
             at_once: true,
             lookups: most_lookups(),
+            material: WriterMaterial::All,
+            writer_chars: writer_chars(),
         }
     }
 }
@@ -1249,6 +1275,8 @@ enum Purpose {
     Compact,
     Plan,
     Step,
+    /// The writer's brief (S241).
+    Brief,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1294,6 +1322,13 @@ enum Phase {
     },
     AwaitingTools {
         calls: Vec<(EffectId, AskedCall)>,
+        pending: Vec<Effect>,
+    },
+    /// System One's scores of each line the lookups found, for the writer's material (S241): each
+    /// question with the place of its line among `lines`.
+    AwaitingRanks {
+        asked: Vec<(EffectId, usize)>,
+        lines: Vec<FoundLine>,
         pending: Vec<Effect>,
     },
     /// What the round's tools returned, to be triaged by System One before the model reads it (S081).
@@ -1412,6 +1447,15 @@ pub struct Run {
     /// Whether the further pass showed anything, once it came back.
     #[serde(default)]
     pass_found: Option<bool>,
+    /// What the writer is shown of what the lookups found, chosen (S241), and how many tool results it
+    /// was chosen from: chosen again when there are more.
+    #[serde(default)]
+    chosen: Option<String>,
+    #[serde(default)]
+    chosen_from: usize,
+    /// The brief was refused or failed, so the ranking chooses instead (S241).
+    #[serde(default)]
+    brief_refused: bool,
     phase: Phase,
 }
 
@@ -1505,6 +1549,9 @@ impl Run {
             passed: false,
             pass_looked: Vec::new(),
             pass_found: None,
+            chosen: None,
+            chosen_from: 0,
+            brief_refused: false,
             phase,
         }
     }
@@ -1605,6 +1652,7 @@ impl Run {
             | Phase::AwaitingDoubts { .. }
             | Phase::AwaitingAsks { .. }
             | Phase::AwaitingParts { .. }
+            | Phase::AwaitingRanks { .. }
             | Phase::AwaitingDecision { .. }) => {
                 let pending = match &phase {
                     Phase::AwaitingModel { pending, .. }
@@ -1613,6 +1661,7 @@ impl Run {
                     | Phase::AwaitingDoubts { pending, .. }
                     | Phase::AwaitingAsks { pending, .. }
                     | Phase::AwaitingParts { pending, .. }
+                    | Phase::AwaitingRanks { pending, .. }
                     | Phase::AwaitingDecision { pending, .. } => pending.clone(),
                     _ => Vec::new(),
                 };
@@ -1631,6 +1680,7 @@ impl Run {
                 }
                 let effects = match other {
                     Phase::Think if !self.lookups.is_empty() => self.look_up(),
+                    Phase::Think if self.needs_choosing() => self.choose_step(),
                     Phase::Compact => self.compact_step(),
                     Phase::Route => self.route_step(),
                     Phase::Plan => self.plan_step(),
@@ -1871,6 +1921,226 @@ impl Run {
             Some(_) => self.lookup_tools(),
             None => self.input.tools.clone(),
         }
+    }
+
+    /// Whether the writer's material is to be chosen now (S241): written once from lookups at once, with
+    /// results not yet chosen from, and a lever that chooses.
+    fn needs_choosing(&self) -> bool {
+        self.input.limits.material != WriterMaterial::All
+            && self.writes_once()
+            && !self.notes.is_empty()
+            && self.chosen_from != self.notes.len()
+    }
+
+    /// Each line the lookups found, with the note it came from; a note's first line, what was called,
+    /// is its heading and is not ranked.
+    fn found_lines(&self) -> Vec<FoundLine> {
+        let mut out = Vec::new();
+        for (note, text) in self.notes.iter().enumerate().skip(self.notes_from) {
+            for (i, line) in text.lines().enumerate() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                out.push(FoundLine {
+                    note,
+                    heading: i == 0,
+                    text: line.to_string(),
+                });
+            }
+        }
+        out
+    }
+
+    /// The writer's material chosen by the lever (S241).
+    fn choose_step(&mut self) -> Vec<Effect> {
+        match self.input.limits.material {
+            WriterMaterial::Brief if !self.brief_refused => self.brief_step(),
+            _ => self.rank_step(),
+        }
+    }
+
+    /// System One scores each line found against the task, all at once (S241).
+    fn rank_step(&mut self) -> Vec<Effect> {
+        let lines = self.found_lines();
+        self.step += 1;
+        let mut effects = vec![Effect::Emit(Frame::StepStarted {
+            step: self.step,
+            operation: Operation::Read,
+            role: None,
+            words: "Choosing what the writer is shown".to_string(),
+        })];
+        let mut record = StepRecord::new(
+            self.step,
+            Operation::Read,
+            None,
+            "the lines that bear most on the task, within what the writer reads well",
+        );
+        record.after = (self.model_step > 0).then_some(self.model_step);
+        effects.push(Effect::Record(record));
+        let look_for = self
+            .plan
+            .as_ref()
+            .map(|p| p.look_for.join("; "))
+            .unwrap_or_default();
+        let mut asked = Vec::new();
+        for (i, line) in lines.iter().enumerate().filter(|(_, l)| !l.heading) {
+            let id = self.next_id();
+            effects.push(Effect::Decide {
+                id,
+                state: format!(
+                    "Task: {}\nLook for: {look_for}\n\nFound: {}",
+                    self.input.task.text, line.text
+                ),
+                question: rank_question(),
+            });
+            asked.push((id, i));
+        }
+        let effects = self.with_records(effects);
+        self.phase = Phase::AwaitingRanks {
+            asked,
+            lines,
+            pending: effects.clone(),
+        };
+        effects
+    }
+
+    /// Keeps the lines System One scored highest, within [`Limits::writer_chars`], each under its heading
+    /// and in the order found. With no score at all, the lines are kept in the lookups' own order, and
+    /// the step says so.
+    fn ranked(&mut self, lines: &[FoundLine], scores: &[Option<u16>]) {
+        let limit = usize::try_from(self.input.limits.writer_chars).unwrap_or(usize::MAX);
+        let mut order: Vec<usize> = (0..lines.len()).filter(|i| !lines[*i].heading).collect();
+        let scored = scores.iter().any(Option::is_some);
+        if scored {
+            order.sort_by_key(|i| std::cmp::Reverse(scores[*i].unwrap_or(0)));
+        }
+        let mut kept = vec![false; lines.len()];
+        let mut size = 0;
+        let mut taken = 0;
+        for i in order.iter().copied() {
+            let len = lines[i].text.chars().count() + 1;
+            if size + len > limit {
+                continue;
+            }
+            size += len;
+            kept[i] = true;
+            taken += 1;
+        }
+        let mut out = String::new();
+        let mut last_note = None;
+        for (i, line) in lines.iter().enumerate() {
+            if line.heading || !kept[i] {
+                continue;
+            }
+            if last_note != Some(line.note) {
+                if let Some(h) = lines.iter().find(|l| l.heading && l.note == line.note) {
+                    out.push_str(&h.text);
+                    out.push('\n');
+                }
+                last_note = Some(line.note);
+            }
+            out.push_str(&line.text);
+            out.push('\n');
+        }
+        let all = order.len();
+        self.noted.push(if scored {
+            format!("Kept {taken} of the {all} lines found for the writer, those System One ranks highest for the task.")
+        } else {
+            format!("System One could not rank what was found: the writer is shown {taken} of the {all} lines in the lookups' own order.")
+        });
+        self.chosen = Some(out.trim_end().to_string());
+        self.chosen_from = self.notes.len();
+    }
+
+    /// The chat model writes the writer's brief from everything found (S241).
+    fn brief_step(&mut self) -> Vec<Effect> {
+        self.step += 1;
+        let id = self.next_id();
+        let look_for = self
+            .plan
+            .as_ref()
+            .map(|p| p.look_for.join("; "))
+            .unwrap_or_default();
+        let found: String = self.notes[self.notes_from.min(self.notes.len())..].join("\n");
+        let prompt = format!(
+            "Task: {}\nLook for: {look_for}\n\nWhat the lookups found:\n{found}\n",
+            self.input.task.text
+        );
+        let mut record = StepRecord::new(
+            self.step,
+            Operation::Read,
+            Some(Role::Planner),
+            "a brief of what was found, for the writer",
+        );
+        record.after = (self.model_step > 0).then_some(self.model_step);
+        let effects = vec![
+            Effect::Emit(Frame::StepStarted {
+                step: self.step,
+                operation: Operation::Read,
+                role: Some(Role::Planner),
+                words: "Writing the writer's brief".to_string(),
+            }),
+            Effect::Record(record),
+            Effect::Model {
+                id,
+                role: Role::Planner,
+                system: BRIEF_SYSTEM.to_string(),
+                prompt,
+                schema: Some(brief_schema()),
+                sub_run: None,
+            },
+        ];
+        let effects = self.with_records(effects);
+        self.phase = Phase::AwaitingModel {
+            model: id,
+            purpose: Purpose::Brief,
+            pending: effects.clone(),
+        };
+        effects
+    }
+
+    /// The brief's lines, each with the handles it came from that the run was shown. One that keeps no
+    /// handle at all is refused, and the ranking chooses instead.
+    fn read_brief(&mut self, text: &str) -> Phase {
+        let lines: Vec<(String, Vec<Handle>)> =
+            serde_json::from_str::<serde_json::Value>(text.trim())
+                .ok()
+                .and_then(|v| v["lines"].as_array().cloned())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|l| {
+                    let words = l["text"].as_str()?.trim().to_string();
+                    let cites: Vec<Handle> = l["cites"]
+                        .as_array()?
+                        .iter()
+                        .filter_map(|c| c.as_str().map(Handle::parse))
+                        .filter(|h| self.ledger.contains(h))
+                        .collect();
+                    (!words.is_empty() && !cites.is_empty()).then_some((words, cites))
+                })
+                .collect();
+        if lines.is_empty() {
+            self.brief_refused = true;
+            self.noted.push(
+                "The writer's brief kept no source of what was found: refused, and what was found is ranked instead."
+                    .to_string(),
+            );
+            return Phase::Think;
+        }
+        let out: Vec<String> = lines
+            .iter()
+            .map(|(w, cites)| {
+                let hs: Vec<&str> = cites.iter().map(Handle::as_str).collect();
+                format!("[{}] {w}", hs.join(", "))
+            })
+            .collect();
+        self.noted.push(format!(
+            "The writer is shown a brief of {} lines of what was found.",
+            out.len()
+        ));
+        self.chosen = Some(out.join("\n"));
+        self.chosen_from = self.notes.len();
+        Phase::Think
     }
 
     /// The plan's lookups, all at once in one step (S238): no model call between them.
@@ -2913,6 +3183,17 @@ impl Run {
                     (Some(EffectResult::Model { reply, .. }), Purpose::Step) => {
                         self.read_reply(&reply.text)
                     }
+                    (Some(EffectResult::Model { reply, .. }), Purpose::Brief) => {
+                        self.read_brief(&reply.text)
+                    }
+                    (Some(EffectResult::Failed { failure, .. }), Purpose::Brief) => {
+                        self.brief_refused = true;
+                        self.noted.push(format!(
+                            "The writer's brief could not be written ({}): what was found is ranked instead.",
+                            failure.message.trim().trim_end_matches('.')
+                        ));
+                        Phase::Think
+                    }
                     (Some(EffectResult::Failed { failure, .. }), _) => self.failed_step(failure),
                     _ => failed(CoreError::MissingResult { effect: model.0 }),
                 };
@@ -3099,6 +3380,22 @@ impl Run {
                 } else {
                     Phase::Triage { outputs }
                 };
+            }
+            Phase::AwaitingRanks { asked, lines, .. } => {
+                let mut scores: Vec<Option<u16>> = vec![None; lines.len()];
+                for (id, i) in asked {
+                    let decision = results.iter().find_map(|r| match r {
+                        EffectResult::Decided { id: got, decision } if *got == id => Some(decision),
+                        _ => None,
+                    });
+                    if let (Some(Decision::Choice { probabilities, .. }), Some(slot)) =
+                        (decision, scores.get_mut(i))
+                    {
+                        *slot = probabilities.get(BEARS).copied();
+                    }
+                }
+                self.ranked(&lines, &scores);
+                self.phase = Phase::Think;
             }
             Phase::AwaitingTriage { asked, .. } => {
                 let mut again = Vec::new();
@@ -3992,7 +4289,15 @@ impl Run {
                 }
             }
         }
-        if !self.notes.is_empty() {
+        let chosen = self
+            .chosen
+            .as_ref()
+            .filter(|_| self.chosen_from == self.notes.len());
+        if let Some(chosen) = chosen {
+            p.push_str("\nWhat the lookups found, chosen for the task:\n");
+            p.push_str(chosen);
+            p.push('\n');
+        } else if !self.notes.is_empty() {
             p.push_str("\nWhat the tools showed:\n");
             match self.notes_from {
                 0 => {}
@@ -4360,3 +4665,55 @@ fn summary_args(args: &serde_json::Value) -> String {
 
 /// The read tool that searches the project's documents, which the further pass falls back on (S240).
 const SEARCH_PROJECT: &str = "search_project";
+
+/// One line the lookups found, for the writer's material (S241).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct FoundLine {
+    note: usize,
+    heading: bool,
+    text: String,
+}
+
+/// System One's answer when a line found bears on the task (S241).
+const BEARS: &str = "bears";
+
+/// What System One is asked of each line the lookups found (S241).
+fn rank_question() -> Question {
+    let criteria = [
+        (
+            BEARS,
+            "The found text gives a fact, a name, a date or a figure the task needs, or one that bears on what to look for.",
+        ),
+        ("does_not", "The found text has nothing the task needs."),
+    ];
+    Question::Choice {
+        instructions: "Does this found text bear on the task?".to_string(),
+        criteria: criteria
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    }
+}
+
+/// The schema of the writer's brief (S241): lines, each with the handles it came from.
+fn brief_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "lines": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "text": { "type": "string" },
+                        "cites": { "type": "array", "items": { "type": "string" } }
+                    },
+                    "required": ["text", "cites"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "required": ["lines"],
+        "additionalProperties": false
+    })
+}

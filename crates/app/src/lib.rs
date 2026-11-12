@@ -831,6 +831,9 @@ pub struct Levers {
     /// The plan names every lookup and code runs them at once, the writer then writing once (S238, ADR
     /// 0110); off, the model chooses its lookups round by round, as before.
     pub at_once: bool,
+    /// What the writer is shown of what the lookups found (S241): everything, System One's ranking, or a
+    /// brief; everything until the three asks say otherwise.
+    pub material: cc_core::WriterMaterial,
     /// How the task's kind is routed with System One (S031): shadowed by default; off, it is not asked.
     pub route: cc_core::RouteMode,
     /// How System One triages what the run's tools return for instructions addressed to an AI (S081):
@@ -861,6 +864,7 @@ impl Default for Levers {
             follow_up: true,
             after_parts: true,
             at_once: true,
+            material: cc_core::WriterMaterial::All,
             route: cc_core::RouteMode::default(),
             triage: cc_core::TriageMode::Shadow,
             rerank: true,

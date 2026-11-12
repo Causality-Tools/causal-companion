@@ -24,6 +24,8 @@ use crate::run::{TaskKind, kind_key};
 
 /// The answering model's system prompt.
 pub(crate) const ANSWER: &str = include_str!("../prompts/core/answer.md");
+/// The brief's system prompt (S241): what the lookups found, chosen for the writer.
+pub(crate) const BRIEF: &str = include_str!("../prompts/core/brief.md");
 /// The changing model's system prompt (S073).
 pub(crate) const CHANGE: &str = include_str!("../prompts/core/change.md");
 /// The drafting model's system prompt.
@@ -52,8 +54,9 @@ pub(crate) const RESULT: &str = include_str!("../prompts/core/result.md");
 pub const CORE: &str = "core/";
 
 /// The pinned core's files, by their path in the tree.
-const PINNED: [(&str, &str); 11] = [
+const PINNED: [(&str, &str); 12] = [
     ("core/answer.md", ANSWER),
+    ("core/brief.md", BRIEF),
     ("core/change.md", CHANGE),
     ("core/draft.md", DRAFT),
     ("core/part_reader.md", PART_READER),
@@ -68,7 +71,7 @@ const PINNED: [(&str, &str); 11] = [
 
 /// The hash of the pinned core as this version ships it. A test holds it to the text, so a change to
 /// the pinned text changes this line too, where review sees it.
-pub const PINNED_HASH: &str = "29de59d78279dd2a1b650d841ea6fd2334407a4a1025ea12d81d11ef79604dc2";
+pub const PINNED_HASH: &str = "280336fd0b376a4cf41ea22b705523a3a7d27d37fcce6e2bede9638b5e7c5eb2";
 
 /// The roles a run cannot work without: their `agents/<role>.md` cannot be removed.
 const REQUIRED_ROLES: [Role; 3] = [Role::Planner, Role::PartReader, Role::Summariser];

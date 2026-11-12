@@ -1599,7 +1599,7 @@ fn compare_on(
 /// it takes, and what it switches. Each is on by default (routing shadowed), as the person's questions run,
 /// but lessons, which are off until measured to help (S099); a project is read as it is set unless
 /// `passes` names a way (S046).
-pub const LEVERS: [(&str, &str, &str); 12] = [
+pub const LEVERS: [(&str, &str, &str); 13] = [
     ("orientation", "on|off", "the Wiki's index orients the run"),
     (
         "summaries",
@@ -1621,6 +1621,11 @@ pub const LEVERS: [(&str, &str, &str); 12] = [
         "at-once",
         "on|off",
         "the plan names every lookup and code runs them at once; off, the model chooses them round by round",
+    ),
+    (
+        "material",
+        "all|rank|brief",
+        "what the writer is shown of what the lookups found: all of it, System One's ranking within a size, or a brief the chat model writes",
     ),
     (
         "route",
@@ -1767,6 +1772,9 @@ pub struct Arm {
     /// round, and reads it as off.
     #[serde(default)]
     pub at_once: bool,
+    /// What the writer is shown of what the lookups found (S241).
+    #[serde(default)]
+    pub material: cc_core::WriterMaterial,
     #[serde(default)]
     pub route: Routing,
     #[serde(default = "on")]
@@ -1794,6 +1802,7 @@ impl Default for Arm {
             meaning: true,
             after_parts: true,
             at_once: true,
+            material: cc_core::WriterMaterial::All,
             route: Routing::Shadow,
             rerank: true,
             read_whole: true,
@@ -1817,6 +1826,13 @@ impl Arm {
                 "follow-up" => arm.follow_up = on,
                 "after-parts" => arm.after_parts = on,
                 "at-once" => arm.at_once = on,
+                "material" => {
+                    arm.material = match lever.value {
+                        "rank" => cc_core::WriterMaterial::Rank,
+                        "brief" => cc_core::WriterMaterial::Brief,
+                        _ => cc_core::WriterMaterial::All,
+                    }
+                }
                 "route" if lever.value == "off" => arm.route = Routing::Off,
                 "route" => arm.route = Routing::Shadow,
                 "rerank" => arm.rerank = on,
@@ -1833,7 +1849,7 @@ impl Arm {
     }
 
     /// Each lever's name and value, in [`LEVERS`]' order.
-    fn values(&self) -> [(&'static str, &'static str); 12] {
+    fn values(&self) -> [(&'static str, &'static str); 13] {
         let on = |b: bool| if b { "on" } else { "off" };
         [
             ("orientation", on(self.orientation)),
@@ -1842,6 +1858,14 @@ impl Arm {
             ("follow-up", on(self.follow_up)),
             ("after-parts", on(self.after_parts)),
             ("at-once", on(self.at_once)),
+            (
+                "material",
+                match self.material {
+                    cc_core::WriterMaterial::All => "all",
+                    cc_core::WriterMaterial::Rank => "rank",
+                    cc_core::WriterMaterial::Brief => "brief",
+                },
+            ),
             (
                 "route",
                 match self.route {
@@ -1914,6 +1938,7 @@ impl Arm {
             follow_up: self.follow_up,
             after_parts: self.after_parts,
             at_once: self.at_once,
+            material: self.material,
             route: match self.route {
                 Routing::Off => cc_core::RouteMode::Off,
                 Routing::Shadow => cc_core::RouteMode::Shadow,
@@ -3285,6 +3310,7 @@ mod tests {
                 follow_up: true,
                 after_parts: false,
                 at_once: true,
+                material: cc_core::WriterMaterial::All,
                 route: cc_core::RouteMode::Off,
                 triage: cc_core::TriageMode::Shadow,
                 rerank: false,
@@ -3367,7 +3393,7 @@ mod tests {
         );
         assert_eq!(
             parse_levers("depth=off"),
-            Err("no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, route, rerank, read-whole, pre-check, passes, lessons".into())
+            Err("no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, passes, lessons".into())
         );
         assert_eq!(
             parse_levers("follow-up=sideways"),
@@ -3387,7 +3413,7 @@ mod tests {
         // There is no targeted-reading mode to switch, so it is no lever, waiting or built.
         assert_eq!(
             parse_levers("targeted-reading=on"),
-            Err("no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, route, rerank, read-whole, pre-check, passes, lessons".into())
+            Err("no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, material, route, rerank, read-whole, pre-check, passes, lessons".into())
         );
         assert_eq!(
             parse_levers("follow-up"),
@@ -3405,6 +3431,9 @@ mod tests {
                 ..Arm::default()
             }
         );
+        let briefed = a.with(&parse_levers("material=brief").expect("levers"));
+        assert_eq!(briefed.levers().material, cc_core::WriterMaterial::Brief);
+        assert_eq!(briefed.words(), "follow-up on, material brief");
         let rounds = a.with(&parse_levers("at-once=off").expect("levers"));
         assert!(!rounds.levers().at_once);
         assert_eq!(rounds.words(), "follow-up on, at-once off");

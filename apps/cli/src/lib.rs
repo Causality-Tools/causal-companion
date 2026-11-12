@@ -441,7 +441,8 @@ enum Action {
         /// `--arm-b follow-up=off` or `--arm-b orientation=off,rerank=off` (S097). The levers, each on by
         /// default: orientation, summaries, meaning (search by meaning beside words), follow-up,
         /// after-parts (the investigation after a reading in parts), at-once (the plan's lookups run at
-        /// once; off, chosen round by round), route (off or shadow), rerank,
+        /// once; off, chosen round by round), material (all, rank or brief: what the writer is shown of
+        /// what was found), route (off or shadow), rerank,
         /// read-whole and pre-check (System One's uses); passes (one or two), how the project's
         /// documents are read into its graph: arm A reads it as it is set, and it is read again for arm B;
         /// and lessons, off by default.
@@ -853,7 +854,8 @@ The levers arm B can set (S097), each on by default, as the person's questions r
 orients the run), summaries (the project's, folders' and documents' summaries a question starts from), meaning \
 (search by meaning beside words), follow-up (what an answer names missing looked for), after-parts (after a \
 reading in parts, what its readers did not find looked for), at-once (the plan names every lookup and code runs \
-them at once; off, the model chooses them round by round), route (System One asked the task's kind: off, or \
+them at once; off, the model chooses them round by round), material (what the writer is shown of what was \
+found: all, rank or brief), route (System One asked the task's kind: off, or \
 shadow, the default), rerank (System One's reordering of search), read-whole (System One's choice of documents to \
 read whole) and pre-check (System One's check of each fact before the checker's). One more acts when the project \
 is mapped, not when a question is asked: passes (one combined pass, or two: each part asked for its things, then \

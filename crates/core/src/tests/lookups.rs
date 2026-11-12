@@ -60,11 +60,21 @@ fn tools(failing: &'static [&'static str]) -> impl Fn(&str, &Value) -> Result<To
 }
 
 /// Drives a run, answering each model effect with the next reply and each tool with `tool`, which may
-/// fail.
+/// fail; System One is absent.
 fn drive(
     input: RunInput,
     replies: &[&str],
     tool: impl Fn(&str, &Value) -> Result<ToolOutput, String>,
+) -> RunLog {
+    drive_deciding(input, replies, tool, |_| Decision::Absent)
+}
+
+/// As [`drive`], System One answering each question on its state with `decide`.
+fn drive_deciding(
+    input: RunInput,
+    replies: &[&str],
+    tool: impl Fn(&str, &Value) -> Result<ToolOutput, String>,
+    decide: impl Fn(&str) -> Decision,
 ) -> RunLog {
     let mut run = Run::start(input.clone());
     let mut log = RunLog::new(input);
@@ -97,9 +107,9 @@ fn drive(
                             id: *id,
                             answer: Answer::Allowed,
                         }),
-                        Effect::Decide { id, .. } => Some(EffectResult::Decided {
+                        Effect::Decide { id, state, .. } => Some(EffectResult::Decided {
                             id: *id,
-                            decision: Decision::Absent,
+                            decision: decide(state),
                         }),
                         Effect::Emit(_) | Effect::Record(_) => None,
                     })
@@ -605,4 +615,120 @@ fn a_draft_may_name_lookups_for_what_it_marked_missing() {
         "{}",
         m[2].0
     );
+}
+
+/// The found lines System One was asked about, by their text.
+fn ranked_lines(log: &RunLog) -> Vec<String> {
+    log.turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Decide { state, .. } => state.split("Found: ").nth(1).map(str::to_string),
+            _ => None,
+        })
+        .collect()
+}
+
+/// S241: by ranking, System One scores each line found against the task and the writer is shown the
+/// best within a size, each under what was called, in the order found.
+#[test]
+fn by_ranking_the_writer_is_shown_the_lines_system_one_scores_highest_within_a_size() {
+    let mut i = answer();
+    i.limits.material = WriterMaterial::Rank;
+    // Room for one line of about 30 characters.
+    i.limits.writer_chars = 40;
+    let p = |yes: f64| {
+        let yes_s = "bears".to_string();
+        let no_s = "does_not".to_string();
+        Decision::choice("bears", [(&yes_s, &yes), (&no_s, &(1.0 - yes))], 0.5)
+    };
+    let log = drive_deciding(i, &[PLAN, GOOD], tools(&[]), |state| {
+        if state.contains("what resolve found") {
+            p(0.9)
+        } else {
+            p(0.1)
+        }
+    });
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert_eq!(
+        ranked_lines(&log).len(),
+        4,
+        "each line found, not what was called"
+    );
+    let (writing, _) = &models(&log)[1];
+    assert!(
+        writing.contains(
+            "What the lookups found, chosen for the task:\nresolve({\"name\":\"the delay\"}):\nev_"
+        ),
+        "{writing}"
+    );
+    assert!(!writing.contains("what read_page found"), "{writing}");
+    assert!(!writing.contains("What the tools showed:"));
+    assert!(noted(&log).iter().any(|w| w == "Kept 1 of the 4 lines found for the writer, those System One ranks highest for the task."));
+}
+
+/// S241: System One not answering, the writer is shown the lines in the lookups' own order, and the
+/// step says so.
+#[test]
+fn with_no_system_one_the_lines_keep_the_lookups_own_order_and_it_is_said() {
+    let mut i = answer();
+    i.limits.material = WriterMaterial::Rank;
+    let log = drive(i, &[PLAN, GOOD], tools(&[]));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let (writing, _) = &models(&log)[1];
+    let at = |w: &str| {
+        writing
+            .find(w)
+            .unwrap_or_else(|| panic!("{w} not in {writing}"))
+    };
+    assert!(at("what search_project found") < at("what read_page found"));
+    assert!(at("what read_page found") < at("what resolve found"));
+    assert!(noted(&log).iter().any(|w| w == "System One could not rank what was found: the writer is shown 4 of the 4 lines in the lookups' own order."));
+}
+
+/// S241: by a brief, the chat model writes what bears, each line keeping its handles, and the writer is
+/// shown it in place of what was found.
+#[test]
+fn by_a_brief_the_writer_is_shown_its_lines_with_their_handles() {
+    let mut i = answer();
+    i.limits.material = WriterMaterial::Brief;
+    let brief = r#"{"lines":[{"text":"The map says what led to the delay.","cites":["ev_4"]},{"text":"An invented line.","cites":["ev_99"]}]}"#;
+    let log = drive(i, &[PLAN, brief, GOOD], tools(&[]));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let m = models(&log);
+    assert_eq!(m.len(), 3, "the analysis, the brief, the writing");
+    assert!(
+        m[1].0.contains("What the lookups found:\nsearch_project("),
+        "{}",
+        m[1].0
+    );
+    assert!(m[2].0.contains("What the lookups found, chosen for the task:\n[ev_4] The map says what led to the delay."), "{}", m[2].0);
+    assert!(!m[2].0.contains("An invented line."));
+    assert!(!m[2].0.contains("what read_page found"));
+}
+
+/// S241: a brief that keeps no handle is refused, and the ranking chooses instead.
+#[test]
+fn a_brief_that_keeps_no_handle_is_refused_and_the_ranking_is_used() {
+    let mut i = answer();
+    i.limits.material = WriterMaterial::Brief;
+    let bare = r#"{"lines":[{"text":"Something was late.","cites":[]}]}"#;
+    let log = drive(i, &[PLAN, bare, GOOD], tools(&[]));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert_eq!(ranked_lines(&log).len(), 4, "ranked instead");
+    assert!(
+        noted(&log)
+            .iter()
+            .any(|w| w.starts_with("The writer's brief kept no source of what was found: refused"))
+    );
+    assert!(!models(&log)[2].0.contains("Something was late."));
+}
+
+/// S241: by default the writer is shown everything found, as before: nothing chooses.
+#[test]
+fn by_default_the_writer_is_shown_everything_found() {
+    let log = drive(answer(), &[PLAN, GOOD], tools(&[]));
+    assert!(ranked_lines(&log).is_empty());
+    assert_eq!(models(&log).len(), 2);
+    assert!(models(&log)[1].0.contains("What the tools showed:"));
 }
