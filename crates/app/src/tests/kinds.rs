@@ -371,3 +371,46 @@ fn draft_cite() -> crate::Citation {
         place: None,
     }
 }
+
+/// S189: a draft is written by the drafter where one passed the writing measure, while the plan stays the
+/// planner's; with none, the planner and answerer's model writes it, and the result says so.
+#[tokio::test(flavor = "current_thread")]
+async fn a_drafts_writing_goes_to_the_drafter_or_says_the_planners_model_wrote_it() {
+    let t = TempDir::new("app-drafter").expect("temp");
+    let (stub, app, entry, routes) = unmapped(&t).await;
+    assert!(
+        routes.get(cc_models::Role::Drafter).is_none(),
+        "the stub's probe could not measure writing"
+    );
+    stub.script_chat(ChatScript::answer(PLAN));
+    stub.script_chat(ChatScript::answer(
+        r#"{"step":"final_document","title":"Note","sections":[{"heading":"","paragraphs":["The opening is in May."]}],"missing":[],"caveats":[]}"#,
+    ));
+    let cancel = cc_host::Cancel::new();
+    let (asked, _) = app
+        .ask_in_chat_as(
+            &entry,
+            "Write a one-line note on the opening.",
+            &routes,
+            None,
+            crate::Asking {
+                kind: Some(TaskKind::Draft),
+                open: None,
+            },
+            |_| {},
+            &cancel,
+        )
+        .await
+        .expect("asked");
+    let answer = asked.answer.expect("a result");
+    assert!(
+        answer.caveats.iter().any(|c| c == crate::work::NO_DRAFTER),
+        "{:?}",
+        answer.caveats
+    );
+    assert_eq!(
+        answer.written.map(|w| w.sections[0].paragraphs.clone()),
+        Some(vec!["The opening is in May.".to_string()]),
+        "the planner's model wrote it"
+    );
+}

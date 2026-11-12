@@ -467,6 +467,7 @@ impl Surface {
             Role::Extractor,
             Role::Summariser,
             Role::Checker,
+            Role::Drafter,
         ];
         Surface {
             kinds: kinds.iter().map(|k| kind_key(*k).to_string()).collect(),

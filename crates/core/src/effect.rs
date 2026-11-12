@@ -19,6 +19,8 @@ pub enum Role {
     Extractor,
     Summariser,
     Checker,
+    /// Writes a draft, an edit or a transformation's text (S189): the plan stays the planner's.
+    Drafter,
 }
 
 /// The operations of a run, in the order they apply (Agent-Loop.md, "A run, operation by operation").

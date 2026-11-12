@@ -137,6 +137,13 @@ fn an_edit_is_delivered_as_written_with_no_verifier_and_says_it_is_not_source_ch
     assert!(dropped.is_empty());
     let (models, records) = models_and_records(&log);
     assert_eq!(models, 1, "one model call: no repair round");
+    // Its writing is the drafter's (S189).
+    assert!(
+        log.turns
+            .iter()
+            .flat_map(|t| t.effects.iter())
+            .any(|e| matches!(e, Effect::Model { role, .. } if *role == Role::Drafter))
+    );
     assert!(
         records.iter().all(|r| r.operation != Operation::Verify),
         "no Verify step"

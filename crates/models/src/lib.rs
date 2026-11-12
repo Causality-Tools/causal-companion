@@ -32,7 +32,9 @@ pub use hosts::{
     plain_http_risk, plain_http_risk_resolved,
 };
 pub use openai::{OpenAiClient, ServedModel};
-pub use pool::{Abilities, Effort, MIN_READING_CONTEXT, Pool, Role, Sensitivity, is_remote_model};
+pub use pool::{
+    Abilities, Effort, MIN_READING_CONTEXT, Pool, Role, Sensitivity, Writing, is_remote_model,
+};
 pub use probe::{Probe, probe};
 pub use pull::{
     OLLAMA_REGISTRY, PullOffer, licence_limits, licence_name, pull_offer, pull_offer_as,

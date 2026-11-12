@@ -18,15 +18,18 @@ pub enum Role {
     Summariser,
     /// The model-judged check beside the deterministic verifier.
     Checker,
+    /// Writes a draft, a rewrite or a transformation (S189): the model the writing measure ranks first.
+    Drafter,
 }
 
 impl Role {
-    pub const ALL: [Role; 5] = [
+    pub const ALL: [Role; 6] = [
         Role::Planner,
         Role::PartReader,
         Role::Extractor,
         Role::Summariser,
         Role::Checker,
+        Role::Drafter,
     ];
 
     /// The role's key, as `harness host pin` takes it and the person file keeps it.
@@ -37,6 +40,7 @@ impl Role {
             Role::Extractor => "extractor",
             Role::Summariser => "summariser",
             Role::Checker => "checker",
+            Role::Drafter => "drafter",
         }
     }
 
@@ -53,6 +57,7 @@ impl Role {
             Role::Extractor => "extractor",
             Role::Summariser => "summariser",
             Role::Checker => "checker",
+            Role::Drafter => "drafter",
         }
     }
 
@@ -65,6 +70,7 @@ impl Role {
             Role::Planner | Role::Checker => format!("{reads} and {structured}"),
             Role::PartReader => reads,
             Role::Extractor | Role::Summariser => structured.to_string(),
+            Role::Drafter => format!("{reads}, {structured} and passes the writing measure"),
         }
     }
 }
@@ -201,6 +207,21 @@ pub struct Abilities {
     /// medium and xhigh, and refuses high); none when it did not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub efforts: Option<Vec<String>>,
+    /// The writing measure (S189): a fixed passage rewritten at length, checked in code. None until
+    /// measured, as for a model measured before it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writing: Option<Writing>,
+}
+
+/// What the writing measure found (S189, `assumption`: what the measure is): whether the rewrite was in
+/// English, at length and ended whole, how fast it wrote, and why it failed, in plain words, when it did.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Writing {
+    pub passed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_per_second: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 fn one_slot() -> u32 {
@@ -216,6 +237,9 @@ impl Abilities {
             Role::PartReader => reads,
             Role::Extractor | Role::Summariser => self.format_schemas,
             Role::Checker => reads && self.format_schemas,
+            Role::Drafter => {
+                reads && self.format_schemas && self.writing.as_ref().is_some_and(|w| w.passed)
+            }
         }
     }
 }
@@ -423,11 +447,22 @@ impl Pool {
             return Some((h.config.clone(), model.clone()));
         }
         let mut best: Option<(&PoolHost, &PoolModel)> = None;
+        // The drafter is the model that writes fastest of those that pass the writing measure (S189).
+        let writes = |m: &PoolModel| {
+            m.abilities
+                .as_ref()
+                .and_then(|a| a.writing.as_ref())
+                .and_then(|w| w.tokens_per_second)
+                .unwrap_or(0.0)
+        };
         for h in self.hosts.iter().filter(|h| allowed(&h.config)) {
             for m in &h.models {
                 let fits =
                     !is_remote_model(&m.name) && m.abilities.as_ref().is_some_and(|a| a.fits(role));
-                let better = best.is_none_or(|(_, b)| m.loaded && !b.loaded);
+                let better = match role {
+                    Role::Drafter => best.is_none_or(|(_, b)| writes(m) > writes(b)),
+                    _ => best.is_none_or(|(_, b)| m.loaded && !b.loaded),
+                };
                 if fits && better {
                     best = Some((h, m));
                 }
@@ -485,6 +520,7 @@ mod tests {
             tokens_per_second: Some(30.0),
             parallel_slots: 1,
             efforts: None,
+            writing: None,
         }
     }
 
@@ -574,9 +610,42 @@ mod tests {
         let mut p = Pool::new();
         p.add_host(host("spark"));
         p.add_model("spark", "qwen3.8:27b", Some(good()));
-        for r in Role::ALL {
+        // Every role but the drafter, which needs a writing measure the model passed (S189).
+        for r in Role::ALL.into_iter().filter(|r| *r != Role::Drafter) {
             assert_eq!(p.route(r).map(|(_, m)| m).as_deref(), Some("qwen3.8:27b"));
         }
+        assert_eq!(p.route(Role::Drafter), None);
+    }
+
+    /// S189: the drafter is the model that writes fastest of those that pass the writing measure; one
+    /// that failed it, or was never measured, is never the drafter; a pin wins.
+    #[test]
+    fn the_drafter_writes_fastest_of_those_that_pass_the_writing_measure() {
+        let writes = |passed: bool, tps: f32| Abilities {
+            writing: Some(Writing {
+                passed,
+                tokens_per_second: Some(tps),
+                why: (!passed).then(|| "its rewrite was too short".into()),
+            }),
+            ..good()
+        };
+        let mut p = Pool::new();
+        p.add_host(host("a"));
+        p.add_host(host("b"));
+        p.add_host(host("c"));
+        p.add_model("a", "slow", Some(writes(true, 12.0)));
+        p.add_model("b", "fast", Some(writes(true, 40.0)));
+        p.add_model("c", "fails", Some(writes(false, 90.0)));
+        assert_eq!(
+            p.route(Role::Drafter).map(|(_, m)| m).as_deref(),
+            Some("fast")
+        );
+        p.pin(Role::Drafter, "a", "slow");
+        assert_eq!(
+            p.route(Role::Drafter).map(|(_, m)| m).as_deref(),
+            Some("slow")
+        );
+        assert_eq!(Role::from_key("drafter"), Some(Role::Drafter));
     }
 
     #[test]

@@ -1734,6 +1734,18 @@ fn host_view(r: HostReport) -> HostView {
                     if a.parallel_slots > 1 {
                         abilities.push(format!("{} calls at once", a.parallel_slots));
                     }
+                    // The writing measure in plain words (S189).
+                    match &a.writing {
+                        Some(w) if w.passed => abilities.push("writes at length".into()),
+                        Some(w) => abilities.push(match &w.why {
+                            Some(why) if why.starts_with("Couldn't measure") => {
+                                "Couldn't measure its writing".to_string()
+                            }
+                            Some(why) => format!("not the drafter: {why}"),
+                            None => "not the drafter".to_string(),
+                        }),
+                        None => {}
+                    }
                 }
                 if let Some(p) = m.problem {
                     abilities.push(format!("not measured: {p}; measure it again"));

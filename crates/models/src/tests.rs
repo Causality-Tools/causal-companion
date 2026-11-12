@@ -1662,3 +1662,39 @@ async fn an_https_host_through_the_apps_own_connection_is_trusted_with_no_warnin
             .is_ok()
     );
 }
+
+/// S189: the writing measure passes a rewrite in English, at length, that ends whole; says why it fails
+/// one that is too short or stops part way; and says it couldn't measure a model that does not answer.
+#[tokio::test]
+async fn the_writing_measure_checks_language_length_and_a_whole_ending() {
+    let (stub, c) = setup().await;
+    let client = ModelClient::Ollama(c.clone());
+    stub.script_chat(ChatScript::answer(
+        "The gallery opened late this year. A storm damaged the roof in February, and the fire doors failed their first inspection.\n\nThe director moved the opening to May. It was the only date that let the repairs finish.\n\nThe volunteers were told in March, and the plans for the opening week were changed to suit the new date.",
+    ));
+    let mut notes = Vec::new();
+    let w = crate::probe::writing(&client, "stub:1b", &mut notes).await;
+    assert!(w.passed && w.why.is_none(), "{w:?}");
+    assert!(notes[0].starts_with("writing: passes"), "{notes:?}");
+
+    stub.script_chat(ChatScript::answer(
+        "The roof of the gallery was damaged in the storm.",
+    ));
+    let w = crate::probe::writing(&client, "stub:1b", &mut Vec::new()).await;
+    assert_eq!(w.why.as_deref(), Some("its rewrite was too short"));
+
+    stub.script_chat(ChatScript::answer(
+        "The gallery opened late this year because a storm damaged the roof in February and the fire doors failed their first inspection, so the director moved the opening to May, and the volunteers who had planned the first week were told of the change in March by the director herself, who said that the",
+    ));
+    let w = crate::probe::writing(&client, "stub:1b", &mut Vec::new()).await;
+    assert_eq!(w.why.as_deref(), Some("its rewrite stopped part way"));
+
+    let w = crate::probe::writing(&client, "stub:1b", &mut Vec::new()).await;
+    assert!(!w.passed);
+    assert!(
+        w.why
+            .as_deref()
+            .is_some_and(|x| x.starts_with("Couldn't measure this model")),
+        "{w:?}"
+    );
+}

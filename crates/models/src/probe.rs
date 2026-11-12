@@ -114,6 +114,8 @@ pub async fn probe(client: &ModelClient, model: &str) -> Result<Probe, ModelsErr
         }
     };
     let parallel_slots = parallel_slots(&timed, model, &mut notes).await;
+    // How it writes at length, last, so a model that cannot is still measured for everything else.
+    let writing = writing(&timed, model, &mut notes).await;
     // Which thinking efforts the server takes, where it says (S134): a level it refuses would fail
     // every call that asks for it.
     let efforts = match client {
@@ -143,10 +145,87 @@ pub async fn probe(client: &ModelClient, model: &str) -> Result<Probe, ModelsErr
             tokens_per_second,
             parallel_slots,
             efforts,
+            writing: Some(writing),
         },
         declared_context: details.context_length,
         notes,
     })
+}
+
+/// The passage the writing measure asks a model to rewrite at length (S189).
+pub const WRITING_PASSAGE: &str = "The gallery opened late. A storm damaged the roof in February, and the fire doors failed their first inspection. The director moved the opening to May, and the volunteers were told in March.";
+
+/// Common words of English, at least three of which a rewrite in English holds.
+const ENGLISH: [&str; 10] = [
+    "the", "and", "of", "to", "in", "was", "were", "a", "it", "that",
+];
+
+/// The writing measure (S189, `assumption`): the fixed passage rewritten at length, checked in code for
+/// its language, its length and a whole ending, with its tokens a second. A measure that fails says why,
+/// and never fails the probe.
+pub(crate) async fn writing(
+    client: &ModelClient,
+    model: &str,
+    notes: &mut Vec<String>,
+) -> crate::Writing {
+    let mut ask = request(
+        model,
+        &format!(
+            "Rewrite this as a short report of three paragraphs, in plain British English, keeping every fact and adding none:\n\n{WRITING_PASSAGE}"
+        ),
+        false,
+    );
+    ask.num_ctx = PROBE_CTX;
+    let started = Instant::now();
+    let reply = match client.chat_reply(&ask).await {
+        Ok(r) => r,
+        Err(e) => {
+            let why = format!("Couldn't measure this model: {}", e.measure_failure());
+            notes.push(format!("writing: {why}"));
+            return crate::Writing {
+                passed: false,
+                tokens_per_second: None,
+                why: Some(why),
+            };
+        }
+    };
+    let secs = started.elapsed().as_secs_f32().max(1e-3);
+    let tokens_per_second =
+        (reply.usage.tokens_out > 0).then(|| reply.usage.tokens_out as f32 / secs);
+    let text = reply.text.trim();
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let english = ENGLISH
+        .iter()
+        .filter(|w| words.iter().any(|x| x == *w))
+        .count()
+        >= 3;
+    let long = text.chars().count() >= WRITING_PASSAGE.chars().count() * 3 / 2;
+    let whole = text
+        .chars()
+        .last()
+        .is_some_and(|c| matches!(c, '.' | '!' | '?' | '"' | '\u{201d}' | ')'));
+    let why = match (english, long, whole) {
+        (false, _, _) => Some("its rewrite was not in English".to_string()),
+        (_, false, _) => Some("its rewrite was too short".to_string()),
+        (_, _, false) => Some("its rewrite stopped part way".to_string()),
+        _ => None,
+    };
+    notes.push(match &why {
+        None => format!(
+            "writing: passes, {:.1} tokens a second",
+            tokens_per_second.unwrap_or(0.0)
+        ),
+        Some(w) => format!("writing: fails, {w}"),
+    });
+    crate::Writing {
+        passed: why.is_none(),
+        tokens_per_second,
+        why,
+    }
 }
 
 /// The most calls the host takes at once with gain (ADR 0064): one fixed structured task sent 1, 2, 4

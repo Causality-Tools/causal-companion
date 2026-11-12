@@ -1088,7 +1088,8 @@ async fn a_role_is_pinned_and_unpinned_from_the_window_and_the_hosts_say_so() {
             "part-reader",
             "extractor",
             "summariser",
-            "checker"
+            "checker",
+            "drafter"
         ]
     );
     assert!(choices.iter().all(|c| !c.pinned));

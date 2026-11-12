@@ -28,6 +28,10 @@ use std::sync::Mutex;
 /// answer fit well inside it.
 pub const EXTRACT_CTX: u32 = 16_384;
 
+/// What a draft, an edit or a transformation says when no model in the pool passed the writing measure, so
+/// the planner and answerer's model wrote it (S189).
+pub const NO_DRAFTER: &str = "No model in your pool is measured to write better, so the planner and answerer's model wrote this.";
+
 /// The core's role as the model pool names it.
 pub fn pool_role(role: cc_core::Role) -> Role {
     match role {
@@ -36,6 +40,7 @@ pub fn pool_role(role: cc_core::Role) -> Role {
         cc_core::Role::Extractor => Role::Extractor,
         cc_core::Role::Summariser => Role::Summariser,
         cc_core::Role::Checker => Role::Checker,
+        cc_core::Role::Drafter => Role::Drafter,
     }
 }
 
@@ -2411,6 +2416,14 @@ impl App {
                     support: None,
                 };
                 let mut report = report;
+                // With no model measured to write better, the planner and answerer's wrote it (S189).
+                if matches!(
+                    ran.kind(),
+                    TaskKind::Draft | TaskKind::Edit | TaskKind::Transform
+                ) && routes.get(Role::Drafter).is_none()
+                {
+                    report.caveats.push(NO_DRAFTER.to_string());
+                }
                 // Each claim checked fact by fact against its sources, repaired once, then marked (S038).
                 let text_of = |doc: &str| -> Option<Vec<char>> {
                     cc_ingest::parsed_across(&store, &drawn, doc)
@@ -4666,7 +4679,11 @@ impl Performer for AppPerformer {
         call: ModelCall,
         tokens: TokenSink<'_>,
     ) -> std::result::Result<ModelReply, Failure> {
-        let role = pool_role(call.role);
+        // With no model measured to write better, the planner and answerer's model drafts (S189).
+        let role = match pool_role(call.role) {
+            Role::Drafter if self.routes.spread(Role::Drafter).is_empty() => Role::Planner,
+            role => role,
+        };
         let spread = self.routes.spread(role);
         let Some(route) = spread.first().copied() else {
             return Err(failure(&ModelsError::NoModelForRole { role }));

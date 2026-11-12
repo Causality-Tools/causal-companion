@@ -176,7 +176,14 @@ fn turn_frame(f: Frame, routes: &Routes, used: &Mutex<Vec<AnswererView>>) -> Tur
         Frame::StepStarted {
             step, role, words, ..
         } => {
-            let routed = role.and_then(|r| routes.get(pool_role(r)));
+            // A drafter's step with no drafter routed was the planner's model's (S189).
+            let routed = role.and_then(|r| {
+                routes.get(pool_role(r)).or_else(|| {
+                    (r == cc_core::Role::Drafter)
+                        .then(|| routes.get(cc_models::Role::Planner))
+                        .flatten()
+                })
+            });
             let role_words = role.map(|r| pool_role(r).words().to_string());
             if let (Some(r), Some(rt)) = (&role_words, routed) {
                 let mut used = used.lock().unwrap_or_else(|p| p.into_inner());

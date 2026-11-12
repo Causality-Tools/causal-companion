@@ -2288,12 +2288,18 @@ impl Run {
         let set_aside_before = self.notes_from;
         let prompt = self.fitted_prompt(may_call, system, &schema);
         self.corrections.clear();
-        let mut record = StepRecord::new(self.step, operation, Some(Role::Planner), &reason);
+        // A draft's, an edit's or a transformation's steps are the drafter's (S189); the plan stays the
+        // planner's, and a checked kind's steps the answerer's.
+        let role = match self.kind {
+            TaskKind::Draft | TaskKind::Edit | TaskKind::Transform => Role::Drafter,
+            _ => Role::Planner,
+        };
+        let mut record = StepRecord::new(self.step, operation, Some(role), &reason);
         record.after = (after > 0).then_some(after).or(record.after);
         let mut effects = vec![Effect::Emit(Frame::StepStarted {
             step: self.step,
             operation,
-            role: Some(Role::Planner),
+            role: Some(role),
             words: words.to_string(),
         })];
         // The latest result alone keeping the prompt past the model's context is named with its size: the
@@ -2327,7 +2333,7 @@ impl Run {
             Effect::Record(record),
             Effect::Model {
                 id,
-                role: Role::Planner,
+                role,
                 system: system.to_string(),
                 prompt,
                 schema: Some(schema),

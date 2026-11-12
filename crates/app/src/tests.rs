@@ -343,7 +343,15 @@ async fn adding_a_host_measures_its_chat_models_and_names_the_rest() {
     assert_eq!(m.kind, ModelKind::Chat);
     let a = m.abilities.as_ref().expect("measured");
     assert!(a.think && a.format_schemas && a.tool_calls);
-    assert_eq!(m.fits, Role::ALL.to_vec());
+    // Every role but the drafter: the stub's probe could not measure its writing (S189).
+    assert_eq!(
+        m.fits,
+        Role::ALL
+            .into_iter()
+            .filter(|r| *r != Role::Drafter)
+            .collect::<Vec<_>>()
+    );
+    assert!(a.writing.as_ref().is_some_and(|w| !w.passed));
     assert!(r.has_chat_model());
 
     let listed = app.list_hosts().await.expect("listed");
@@ -4561,6 +4569,7 @@ fn an_extractions_expected_time_comes_from_the_hosts_measured_speed() {
         tokens_per_second: Some(tps),
         parallel_slots: slots,
         efforts: None,
+        writing: None,
     };
     // A call reads 2,000 tokens at 5 x 20 a second (20 s), writes 1,000 at 20 (50 s), after 1 s: 71 s.
     let one = host(20.0, 1);
