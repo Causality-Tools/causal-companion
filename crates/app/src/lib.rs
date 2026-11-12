@@ -101,6 +101,8 @@ pub const MIGRATIONS: Migrations = (
         // The project's copies of document types, and each document's type, detected and chosen
         // (S120).
         doc_types::STEP,
+        // The one backup kept of each file the agent first changed (S191).
+        changes::BACKUP_STEP,
     ],
 );
 

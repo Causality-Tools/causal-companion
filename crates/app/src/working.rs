@@ -199,9 +199,23 @@ fn stamp(store: &ProjectStore) -> Result<String> {
         .unwrap_or_default())
 }
 
+/// Writes `Backups/<name> (backup <date> <time>).<ext>` beside `path`, any kind of file, and checks the
+/// copy is the same bytes; a copy not written whole is taken away again (S191).
+pub(crate) fn back_up_beside(store: &ProjectStore, path: &Path) -> Result<PathBuf> {
+    back_up_as(
+        store,
+        path,
+        path.extension().map(|e| e.to_string_lossy().into_owned()),
+    )
+}
+
 /// Writes `Backups/<name> (backup <date> <time>).docx` beside `path` and checks the copy is the same
 /// bytes; a copy not written whole is taken away again.
 fn back_up(store: &ProjectStore, path: &Path) -> Result<PathBuf> {
+    back_up_as(store, path, Some("docx".into()))
+}
+
+fn back_up_as(store: &ProjectStore, path: &Path, ext: Option<String>) -> Result<PathBuf> {
     let dir = path
         .parent()
         .ok_or_else(|| AppError::DocumentGone(path.to_path_buf()))?
@@ -210,7 +224,10 @@ fn back_up(store: &ProjectStore, path: &Path) -> Result<PathBuf> {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let to = dir.join(format!("{stem} (backup {}).docx", stamp(store)?));
+    let to = dir.join(match ext {
+        Some(ext) => format!("{stem} (backup {}).{ext}", stamp(store)?),
+        None => format!("{stem} (backup {})", stamp(store)?),
+    });
     let failed = |e: std::io::Error| AppError::BackupNotWritten {
         to: to.clone(),
         why: e.to_string(),
@@ -821,6 +838,16 @@ impl App {
     /// A project's Working Document, if it has one.
     pub fn working_document(&self, project: &str) -> Result<Option<WorkingDocument>> {
         working_document(&self.open_project(project)?)
+    }
+
+    /// The Companion's first change to the Working Document keeps one copy of it as it was saved
+    /// (S191): the path of the copy made now, or none when one was kept before or there is no file.
+    pub fn back_up_working_document(&self, project: &str) -> Result<Option<PathBuf>> {
+        let store = self.open_project(project)?;
+        match working_document(&store)? {
+            Some(doc) => crate::changes::back_up_once(&store, &doc.path),
+            None => Ok(None),
+        }
     }
 
     /// Makes an existing Word file in the Working Folder the Working Document ([`choose_in`]).

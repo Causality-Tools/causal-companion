@@ -4390,6 +4390,11 @@ impl AppPerformer {
         if !planned.changes() {
             return Ok(planned.output());
         }
+        // The first change to a file of the person's keeps a copy of it first (S191); one that cannot be
+        // kept means the change is not made.
+        let backup = self
+            .with_store(|store, _| crate::changes::back_up_once(store, &planned.file))
+            .map_err(|e| failure(&e))?;
         let kept = self
             .with_store(|store, _| crate::changes::keep(store, &self.run, &planned))
             .map_err(|e| failure(&e))?;
@@ -4398,7 +4403,19 @@ impl AppPerformer {
             return Err(corrected(e));
         }
         self.work.changed(call.id, kept.frame());
-        Ok(planned.output())
+        let mut output = planned.output();
+        if let Some(to) = backup {
+            let name = to
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            output.text = format!(
+                "{} A copy of the file as it was is kept first: {}/{name}.",
+                output.text,
+                crate::working::BACKUPS
+            );
+        }
+        Ok(output)
     }
 
     /// One web search (S079): only for a run that was offered it at a class that asks, so it never runs

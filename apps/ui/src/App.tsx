@@ -570,7 +570,15 @@ export function App() {
                           name: doc.name,
                           selection: doc.selection ?? "",
                           read: () => editor.current?.openFile() ?? null,
-                          apply: (written, how, why) => editor.current?.propose(written, how, why).words ?? "Open the Working Document first.",
+                          apply: async (written, how, why) => {
+                            if (!editor.current) return "Open the Working Document first.";
+                            // The Companion's first change to the document keeps a copy of it as saved (S191).
+                            const kept = await commands.backUpWorkingDocument(current.id);
+                            if (kept.status !== "ok") return `${kept.error.message} Nothing was changed.`;
+                            const out = editor.current.propose(written, how, why);
+                            if (!out.ok || !kept.data) return out.words;
+                            return `${out.words} A copy of the document as it was saved is kept first: Backups/${kept.data}.`;
+                          },
                         }
                       : undefined
                   }

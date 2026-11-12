@@ -39,6 +39,45 @@ pub(crate) const STEP: &str = "CREATE TABLE file_change (
 );
 CREATE INDEX file_change_file ON file_change (file, id);";
 
+/// The one backup kept of each of the person's files, made the first time the agent changes it (S191).
+pub(crate) const BACKUP_STEP: &str = "CREATE TABLE file_backup (
+    file TEXT PRIMARY KEY CHECK (length(trim(file)) > 0),
+    backup TEXT NOT NULL CHECK (length(trim(backup)) > 0),
+    made_at INTEGER NOT NULL
+);";
+
+/// Keeps one copy of the person's file `path` the first time the agent changes it (S191, ADR 0103):
+/// `Backups/<name> (backup <date> <time>).<ext>` beside it, checked byte for byte, before the change. A
+/// file the agent made itself, one that is not there yet, and one already backed up get none: `None`. A
+/// backup that cannot be written is an error, and the change must not be made.
+pub(crate) fn back_up_once(store: &ProjectStore, path: &Path) -> Result<Option<PathBuf>> {
+    store.migrate(crate::MIGRATIONS)?;
+    if !path.is_file() || is_own(store, path) {
+        return Ok(None);
+    }
+    let file = file_key(path);
+    let db = store.db();
+    if !db
+        .rows(
+            "SELECT 1 FROM file_backup WHERE file = ?",
+            &[Val::from(file.clone())],
+        )?
+        .is_empty()
+    {
+        return Ok(None);
+    }
+    let to = crate::working::back_up_beside(store, path)?;
+    db.exec(
+        "INSERT INTO file_backup (file, backup, made_at) VALUES (?1, ?2, ?3)",
+        &[
+            Val::from(file),
+            Val::from(to.to_string_lossy().into_owned()),
+            Val::Int(i64::try_from(crate::now_millis()).unwrap_or(i64::MAX)),
+        ],
+    )?;
+    Ok(Some(to))
+}
+
 /// One change the agent made to a file, as it is kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeptChange {

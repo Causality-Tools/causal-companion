@@ -719,7 +719,7 @@ describe("the open document (S194, S195)", () => {
       text: "Causes\nThe storm let water in.",
       sectionText: "Causes\nThe storm let water in.",
     };
-    const apply = vi.fn(() => "Put in as a tracked change for you to accept or reject. Save to keep it.");
+    const apply = vi.fn(() => Promise.resolve("Put in as a tracked change for you to accept or reject. Save to keep it."));
     const written = { title: "", sections: [{ heading: "", paragraphs: ["Water got in during the storm."] }], done: "", files: [], label: "Not source-checked" };
     vi.mocked(commands.ask).mockResolvedValue({
       status: "ok",

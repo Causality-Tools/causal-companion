@@ -27,8 +27,8 @@ export type OpenDocument = {
   selection: string;
   /** The open file as a turn is told it; null while the editor is not ready. */
   read: () => OpenFileView | null;
-  /** Puts the Companion's change in as tracked changes; the words say what happened. */
-  apply: (written: WrittenView, how: { edit: string } | "section", why: string) => string;
+  /** Puts the Companion's change in as tracked changes, a copy of the file kept first; the words say what happened. */
+  apply: (written: WrittenView, how: { edit: string } | "section", why: string) => Promise<string>;
 };
 
 export type ProjectChatProps = {
@@ -296,14 +296,15 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
         // An edit or a draft asked on the open document goes into it, tracked: the request is the yes (S190).
         const written = r.data.answer?.written;
         const key = r.data.answer?.kind?.key;
-        let applied: string | null = null;
         if (open && openDoc && written && (key === "edit" || key === "draft")) {
           const why = `Asked: "${q.trim()}". ${written.label}.`;
-          applied = openDoc.apply(written, key === "edit" ? { edit: open.selection } : "section", why);
+          void openDoc
+            .apply(written, key === "edit" ? { edit: open.selection } : "section", why)
+            .catch(() => "The change could not be made, so the document is as it was.")
+            .then((applied) => updateLast((t) => ({ ...t, applied })));
         }
         updateLast((t) => ({
           ...t,
-          applied,
           id: r.data.turn,
           answer: r.data.answer ?? null,
           ending: { ending: r.data.ending, words: r.data.words },

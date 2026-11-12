@@ -325,7 +325,14 @@ async fn nothing_is_written_without_the_approval_its_class_needs() {
     // The dialog's yes does.
     let overwrite = write(3, json!({"path": "theirs.md", "content": "Replaced.\n"}));
     let done = run_in_dialog(&p, &overwrite).await.expect("overwritten");
-    assert_eq!(done.text, "Changed theirs.md (2 lines before, 1 line now).");
+    // The first change to a file of the person's keeps a copy first (S191), and says so.
+    assert!(
+        done.text.starts_with(
+            "Changed theirs.md (2 lines before, 1 line now). A copy of the file as it was is kept first: Backups/theirs (backup "
+        ),
+        "{}",
+        done.text
+    );
     assert_eq!(
         std::fs::read_to_string(folder.join("theirs.md")).expect("theirs"),
         "Replaced.\n"
@@ -1024,5 +1031,105 @@ async fn an_unattended_run_creates_a_listed_file_and_never_overwrites_the_person
             .file_changes(&ran.project.id, None)
             .expect("kept")
             .is_empty()
+    );
+}
+
+/// S191: the agent's first change to a file of the person's keeps one copy of it first, in `Backups`
+/// beside it, and says so; a later change makes no second copy; a file the agent made itself gets none.
+#[tokio::test(flavor = "current_thread")]
+async fn the_first_change_to_a_file_of_the_persons_keeps_one_backup_first() {
+    let t = TempDir::new("app-files-backup").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    let dialog = FakeDialog::answering(Confirmed::Allowed);
+    let p = performer(&app, &project, Some(dialog));
+    let backups = |folder: &Path| -> Vec<String> {
+        std::fs::read_dir(folder.join(crate::working::BACKUPS))
+            .map(|d| {
+                d.filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    let first = write(1, json!({"path": "theirs.md", "content": "Replaced.\n"}));
+    let out = run_in_dialog(&p, &first).await.expect("written");
+    let kept = backups(&folder);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(
+        kept[0].starts_with("theirs (backup ") && kept[0].ends_with(").md"),
+        "{kept:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.join(crate::working::BACKUPS).join(&kept[0])).expect("copy"),
+        THEIRS,
+        "the copy is the file as it was"
+    );
+    assert!(
+        out.text.contains(&format!(
+            "A copy of the file as it was is kept first: Backups/{}.",
+            kept[0]
+        )),
+        "{}",
+        out.text
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.join("theirs.md")).expect("theirs"),
+        "Replaced.\n"
+    );
+
+    // A second change to it makes no second copy.
+    let second = write(2, json!({"path": "theirs.md", "content": "Again.\n"}));
+    run_in_dialog(&p, &second).await.expect("written");
+    assert_eq!(backups(&folder).len(), 1);
+
+    // A file the agent made itself gets none, now or when it changes it again.
+    let made = write(3, json!({"path": "mine.md", "content": "Mine.\n"}));
+    run_on_a_card(&app, &p, &made).await.expect("created");
+    let again = write(4, json!({"path": "mine.md", "content": "Mine, again.\n"}));
+    run_on_a_card(&app, &p, &again).await.expect("changed");
+    assert_eq!(backups(&folder).len(), 1);
+
+    // The Backups folder is never mapped.
+    app.map(&project, |_| {}).expect("mapped");
+    let store = app.open_project(&project.id).expect("store");
+    assert!(
+        cc_ingest::documents(&store)
+            .expect("docs")
+            .iter()
+            .all(|d| !d.path.starts_with("Backups")),
+    );
+}
+
+/// S191: the Companion's first change to the Working Document keeps one copy of it as saved; the next
+/// change keeps none.
+#[test]
+fn the_working_document_is_backed_up_once_at_the_companions_first_change() {
+    let t = TempDir::new("app-files-working-backup").expect("temp");
+    let (app, project, folder) = app_and_project(&t);
+    let doc = app
+        .create_working_document(&project.id, "Report", None)
+        .expect("created");
+    let first = app
+        .back_up_working_document(&project.id)
+        .expect("backed up")
+        .expect("a copy");
+    assert_eq!(
+        first.parent(),
+        Some(
+            folder
+                .canonicalize()
+                .expect("real")
+                .join("Backups")
+                .as_path()
+        )
+    );
+    assert_eq!(
+        std::fs::read(&first).expect("copy"),
+        std::fs::read(&doc.document.path).expect("doc")
+    );
+    assert_eq!(
+        app.back_up_working_document(&project.id).expect("asked"),
+        None
     );
 }

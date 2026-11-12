@@ -49,6 +49,11 @@ export const commands = {
 	openWorkingDocument: (project: string) => typedError<OpenedDocumentView_Serialize, Failure>(__TAURI_INVOKE("open_working_document", { project })),
 	/**  The stamp of the Working Document on disk, to notice a change made outside the app. */
 	workingDocumentStamp: (project: string) => typedError<string, Failure>(__TAURI_INVOKE("working_document_stamp", { project })),
+	/**
+	 *  Keeps one copy of the Working Document as it was saved, at the Companion's first change to it (S191):
+	 *  the copy's name in `Backups`, or none when one was kept before.
+	 */
+	backUpWorkingDocument: (project: string) => typedError<string | null, Failure>(__TAURI_INVOKE("back_up_working_document", { project })),
 	/**  Saves the editor's bytes into the Working Document itself. */
 	saveWorkingDocument: (project: string, bytes: number[], stamp: string, keep: KeepView | null) => typedError<SavedDocumentView_Serialize, Failure>(__TAURI_INVOKE("save_working_document", { project, bytes, stamp, keep })),
 	/**  Plans putting a delivered answer into the Working Document at the cursor (S166). */

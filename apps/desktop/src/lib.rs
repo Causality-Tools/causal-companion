@@ -496,6 +496,24 @@ async fn open_working_document(
     commands::open_working_document(&core, project).await
 }
 
+/// Keeps one copy of the Working Document as it was saved, at the Companion's first change to it (S191):
+/// the copy's name in `Backups`, or none when one was kept before.
+#[tauri::command]
+#[specta::specta]
+async fn back_up_working_document(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Option<String>, Failure> {
+    core.call(move |app, _| {
+        let entry = commands::entry_of(app, &project)?;
+        Ok(app
+            .back_up_working_document(&entry.id)
+            .map_err(commands::fail)?
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())))
+    })
+    .await
+}
+
 /// The stamp of the Working Document on disk, to notice a change made outside the app.
 #[tauri::command]
 #[specta::specta]
@@ -2211,6 +2229,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             clear_working_document,
             open_working_document,
             working_document_stamp,
+            back_up_working_document,
             save_working_document,
             plan_answer_insert,
             open_working_in_word,
