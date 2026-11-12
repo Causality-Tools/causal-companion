@@ -1964,6 +1964,34 @@ async fn set_editor_settings(
 #[derive(Default, Clone)]
 struct SharedEditorSettings(Arc<std::sync::RwLock<EditorSettings>>);
 
+/// The project's checklist, given by a skill at its first use (S220, S226); none when it has none.
+#[tauri::command]
+#[specta::specta]
+async fn checklist(
+    project: String,
+    core: tauri::State<'_, core::Core>,
+) -> Result<Option<cc_ipc::ChecklistView>, Failure> {
+    core.read(move |reader| {
+        let store = reader.open_project(&project).map_err(commands::fail)?;
+        Ok(cc_app::checklist::checklist_in(&store)
+            .map_err(commands::fail)?
+            .map(|c| cc_ipc::ChecklistView {
+                progress: c.progress(),
+                skill: c.skill,
+                items: c
+                    .items
+                    .into_iter()
+                    .map(|i| cc_ipc::ChecklistItemView {
+                        title: i.title,
+                        weight: i.weight,
+                        done: i.done,
+                    })
+                    .collect(),
+            }))
+    })
+    .await
+}
+
 /// The skills in the box a person can start (S220), each with the kind starting it sets.
 #[tauri::command]
 #[specta::specta]
@@ -2410,6 +2438,7 @@ pub fn ipc() -> Builder<tauri::Wry> {
             ask,
             task_kinds,
             start_skills,
+            checklist,
             cancel_ask,
             improve_estimate,
             improve,

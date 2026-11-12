@@ -32,6 +32,8 @@ async fn unmapped(t: &TempDir) -> (StubServer, App, ProjectEntry, Routes) {
 }
 
 const PLAN: &str = r#"{"approach":"Talk it through.","look_for":[],"tools":[],"parts":[]}"#;
+const CHAT_PLAN: &str =
+    r#"{"approach":"Talk it through.","look_for":[],"tools":[],"parts":[],"kind":"chat"}"#;
 const REPLY: &str = r#"{"step":"final_result","done":"A risk register lists each risk with its owner, likelihood, impact and response.","files":[],"caveats":[]}"#;
 
 fn chats(stub: &StubServer) -> usize {
@@ -462,4 +464,71 @@ async fn a_drafts_writing_goes_to_the_drafter_or_says_the_planners_model_wrote_i
         Some(vec!["The opening is in May.".to_string()]),
         "the planner's model wrote it"
     );
+}
+
+/// S220: a box skill that says what an item of its work is gives the project a checklist at its first use,
+/// drawn from the project's documents by one call and kept; the next use draws none; with no item found,
+/// the turn says so and there is no checklist.
+#[tokio::test(flavor = "current_thread")]
+async fn a_skills_first_use_gives_the_project_its_checklist() {
+    let t = TempDir::new("app-checklist").expect("temp");
+    let boxed = t.path().join("box");
+    std::fs::create_dir_all(boxed.join("answer-a-form")).expect("dir");
+    std::fs::write(
+        boxed.join("answer-a-form/SKILL.md"),
+        "---\nname: answer-a-form\ndescription: Answers a form's questions in place.\nkind: chat\nchecklist: Each question the form asks.\n---\nAnswer each question.\n",
+    )
+    .expect("skill");
+    let (stub, app, entry, routes) = unmapped(&t).await;
+    let app = app.with_box_skills(boxed);
+    app.map(&entry, |_| {}).expect("mapped");
+    let ask = async |q: &str| {
+        app.ask_in_chat_as(
+            &entry,
+            q,
+            &routes,
+            None,
+            crate::Asking::default(),
+            |_| {},
+            &cc_host::Cancel::new(),
+        )
+        .await
+        .expect("asked")
+        .0
+    };
+    // None found first: no checklist, and the turn says so.
+    stub.script_chat(ChatScript::answer(r#"{"items":[]}"#));
+    stub.script_chat(ChatScript::answer(CHAT_PLAN));
+    stub.script_chat(ChatScript::answer(REPLY));
+    let first = ask("/answer-a-form the plan").await;
+    let caveats = first.answer.expect("a result").caveats;
+    assert!(
+        caveats
+            .iter()
+            .any(|c| c.contains("documents hold no item it describes")),
+        "{caveats:?}"
+    );
+    assert_eq!(app.checklist(&entry.id).expect("read"), None);
+    // Then two.
+    stub.script_chat(ChatScript::answer(
+        r#"{"items":[{"title":"When is the opening?","weight":"20%"},{"title":"Who decides?","weight":null}]}"#,
+    ));
+    stub.script_chat(ChatScript::answer(CHAT_PLAN));
+    stub.script_chat(ChatScript::answer(REPLY));
+    let second = ask("/answer-a-form the plan").await;
+    assert!(
+        second.answer.expect("a result").caveats.iter().any(|c| c == "The answer-a-form checklist was made from the project's documents: 2 items, in the project pane."),
+    );
+    let list = app
+        .checklist(&entry.id)
+        .expect("read")
+        .expect("a checklist");
+    assert_eq!(list.skill, "answer-a-form");
+    assert_eq!(list.progress(), "0 of 2");
+    assert_eq!(list.items[0].weight.as_deref(), Some("20%"));
+    // The next use draws none: the plan and the reply are all it asks.
+    stub.script_chat(ChatScript::answer(CHAT_PLAN));
+    stub.script_chat(ChatScript::answer(REPLY));
+    let third = ask("/answer-a-form again").await;
+    assert!(third.answer.is_some());
 }

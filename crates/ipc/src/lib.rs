@@ -1401,6 +1401,27 @@ pub struct OpenFileView {
     pub section_text: String,
 }
 
+/// A project's checklist as the project pane shows it (S226): the skill that gave it, each item, and the
+/// progress in words ("7 of 12"), all from the core.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ChecklistView {
+    pub skill: String,
+    pub items: Vec<ChecklistItemView>,
+    pub progress: String,
+}
+
+/// One item of a checklist: its title, its weight where the work gives one, and whether it is done.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ChecklistItemView {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub weight: Option<String>,
+    pub done: bool,
+}
+
 /// A skill a person can start from the window (S220): its name, which a question starting `/name` uses,
 /// its words, its short description, and the kind of task starting it sets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]

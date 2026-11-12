@@ -2338,6 +2338,23 @@ impl App {
         let (skills, unloaded) = self.skill_cards(&project.id, question)?;
         input.skills = skills;
         passed_over.extend(unloaded);
+        // A skill used here that has a checklist gives the project one at its first use (S220).
+        if probe.is_none() && crate::checklist::checklist_in(&store)?.is_none() {
+            let (boxed, _) = self.box_skills();
+            let named = boxed.into_iter().find(|s| {
+                s.fields.checklist.is_some() && crate::addons::uses_skill(question, &s.name)
+            });
+            if let Some(skill) = named {
+                let what = skill.fields.checklist.clone().unwrap_or_default();
+                match self.draw_checklist(&store, routes, &skill.name, &what).await? {
+                    Ok(n) => passed_over.push(format!(
+                        "The {} checklist was made from the project's documents: {n} items, in the project pane.",
+                        skill.name
+                    )),
+                    Err(words) => passed_over.push(words),
+                }
+            }
+        }
         // The person's profile as it stands now, when the turn begins (S104): what this turn's own
         // question teaches is written after it, so it steers the next turn and never this one. Only a
         // chat's turn reads it: an ask outside a chat, an eval's or a fill's, asks the same of the

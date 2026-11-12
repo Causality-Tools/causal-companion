@@ -37,6 +37,8 @@ export type ProjectChatProps = {
   document?: OpenDocument;
   /** A skill to start as the chat opens, for a project just made to start it (S224). */
   startWith?: StartSkillView;
+  /** Told each time a turn ends, so the pane reads what it changed again (S226). */
+  onAnswered?: () => void;
   /** Writes a draft as a new Working Document and opens it at the centre (S222); the words say what happened. */
   onDraftDocument?: (run: string, docType: string | null) => Promise<string>;
   project: string;
@@ -77,7 +79,7 @@ export type ProjectChatProps = {
 /** How often a pass handed back as running is read again. */
 const PASS_EVERY_MS = 2000;
 
-export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitation, insert, at, openStep, onOpenCodexPage, document: openDoc, startWith, onDraftDocument }: ProjectChatProps) {
+export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitation, insert, at, openStep, onOpenCodexPage, document: openDoc, startWith, onDraftDocument, onAnswered }: ProjectChatProps) {
   const [turns, setTurns] = useState<TurnView[]>([]);
   const [question, setQuestion] = useState("");
   const [running, setRunning] = useState(false);
@@ -354,7 +356,10 @@ export function ProjectChat({ project, name, lastQuestion, onAsked, onOpenCitati
           });
       })
       .catch((err: unknown) => updateLast((t) => ({ ...t, failure: notAnswering("The question could not be asked", err) })))
-      .finally(() => setRunning(false));
+      .finally(() => {
+        setRunning(false);
+        onAnswered?.();
+      });
   };
 
   const ask = (e: FormEvent) => {

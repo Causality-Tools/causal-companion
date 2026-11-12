@@ -2,6 +2,7 @@
 name: respond-to-a-tender
 description: Answers a tender's questions in its response document.
 kind: fill
+checklist: Each question the tender asks the bidder to answer, in the order of its response form, with the marks or weight the tender gives it.
 ---
 You are answering a tender: a buyer's questions, each to be answered in its place in the response document.
 

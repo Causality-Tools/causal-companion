@@ -23,13 +23,14 @@ pub const CATALOGUE_CHARS: usize = 60;
 pub(crate) const DESCRIPTION_CHARS: usize = 1024;
 
 /// The front matter fields the loader honours.
-pub const HONOURED: [&str; 6] = [
+pub const HONOURED: [&str; 7] = [
     "name",
     "description",
     "disable-model-invocation",
     "paths",
     "argument-hint",
     "kind",
+    "checklist",
 ];
 
 /// Front matter that would widen what a skill may do without asking: never honoured, reported.
@@ -51,6 +52,10 @@ pub struct SkillFields {
     /// skill names one kind, and starting it sets the turn's kind, which the person can change).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// `checklist`: what an item of the work is and where the items are found (S220, `assumption`): the
+    /// skill's first use in a project draws its checklist from the project's documents by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checklist: Option<String>,
 }
 
 /// What reading a skill shows beyond what any add-on shows.
@@ -158,12 +163,24 @@ pub(crate) fn fields(fm: &FrontMatter) -> Result<(SkillFields, Vec<String>), Str
         }
         Some(_) => return Err("gives kind as other than one word".into()),
     };
+    let checklist = match fm.get("checklist") {
+        None => None,
+        Some(Value::Text(t)) => Some(t.trim().to_string()).filter(|t| !t.is_empty()),
+        Some(_) => return Err("gives checklist as other than a line of words".into()),
+    };
+    if checklist
+        .as_deref()
+        .is_some_and(|c| c.chars().count() > 300)
+    {
+        return Err("gives a checklist longer than 300 characters".into());
+    }
     Ok((
         SkillFields {
             person_only,
             paths,
             argument_hint,
             kind,
+            checklist,
         },
         honoured,
     ))

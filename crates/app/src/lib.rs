@@ -103,6 +103,8 @@ pub const MIGRATIONS: Migrations = (
         doc_types::STEP,
         // The one backup kept of each file the agent first changed (S191).
         changes::BACKUP_STEP,
+        // A skill's checklist (S220).
+        checklist::STEP,
     ],
 );
 
@@ -1948,6 +1950,8 @@ pub fn folder(store: &ProjectStore) -> Result<Option<PathBuf>> {
 }
 
 pub mod addons;
+// A skill's checklist (S220).
+pub mod checklist;
 // Angles, shown as Perspectives: the person's library and a project's copies (S119).
 pub mod angles;
 mod chapters;

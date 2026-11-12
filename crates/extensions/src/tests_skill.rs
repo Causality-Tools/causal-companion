@@ -67,6 +67,7 @@ fn the_chronology_example_is_read_with_its_honoured_fields_and_passes_the_check(
             paths: Vec::new(),
             argument_hint: Some("[from date] [to date]".into()),
             kind: None,
+            checklist: None,
         }
     );
     // 47 characters: the catalogue carries it whole, and no short one is asked for.
@@ -348,6 +349,7 @@ fn only_the_person_uses_a_skill_that_disables_model_invocation() {
             paths: vec!["docs/*.md".into(), "notes/*.md".into()],
             argument_hint: Some("[version]".into()),
             kind: None,
+            checklist: None,
         }
     );
 }

@@ -17,6 +17,7 @@ import {
 import { FailureNotice } from "./views/FailureNotice";
 import { EmbedJob } from "./views/EmbedJob";
 import { MapJob } from "./views/MapJob";
+import { Checklist } from "./views/Checklist";
 import { NewProjectSheet } from "./views/NewProjectSheet";
 import { NoDocument } from "./views/NoDocument";
 import { Outline } from "./views/Outline";
@@ -87,6 +88,8 @@ export function App() {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [projectsFailure, setProjectsFailure] = useState<Failure | null>(null);
   const [making, setMaking] = useState(false);
+  // Counts answered turns, so what a turn changed in the project pane (its checklist) is read again (S226).
+  const [answered, setAnswered] = useState(0);
   // The skills a piece of work can start from (S220, S224), and the one a new project was just made to start.
   const [starts, setStarts] = useState<StartSkillView[]>([]);
   const [starting, setStarting] = useState<{ project: string; skill: StartSkillView } | null>(null);
@@ -435,8 +438,9 @@ export function App() {
                   }
                 />
               ) : null}
-              {showEditor ? <Outline items={doc?.outline ?? []} onChoose={(id) => editor.current?.scrollTo(id)} /> : null}
               <ChatSearch project={current.id} onOpen={openHit} />
+              <Checklist project={current.id} refresh={answered} />
+              {showEditor ? <Outline items={doc?.outline ?? []} onChoose={(id) => editor.current?.scrollTo(id)} /> : null}
               {/* The pane's last section (S226): what the project knows, the Wiki and the map, each opening at the centre. */}
               <section className="pane-section" aria-label="What it knows">
                 <h3 className="pane-heading">What it knows</h3>
@@ -590,6 +594,7 @@ export function App() {
                   project={current.id}
                   name={current.name}
                   startWith={starting?.project === current.id ? starting.skill : undefined}
+                  onAnswered={() => setAnswered((n) => n + 1)}
                   onDraftDocument={async (run, docType) => {
                     const r = await commands.draftWorkingDocument(current.id, run, docType);
                     if (r.status !== "ok") return `${r.error.message} ${r.error.nextStep}`.trim();

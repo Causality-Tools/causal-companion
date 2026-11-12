@@ -430,6 +430,8 @@ export const commands = {
 	taskKinds: () => __TAURI_INVOKE<KindView[]>("task_kinds"),
 	/**  The skills in the box a person can start (S220), each with the kind starting it sets. */
 	startSkills: () => typedError<StartSkillView[], Failure>(__TAURI_INVOKE("start_skills")),
+	/**  The project's checklist, given by a skill at its first use (S220, S226); none when it has none. */
+	checklist: (project: string) => typedError<ChecklistView_Serialize | null, Failure>(__TAURI_INVOKE("checklist", { project })),
 	/**  Stops the question running on a project; its run ends "Stopped" within a second. False if none runs. */
 	cancelAsk: (project: string) => __TAURI_INVOKE<boolean>("cancel_ask", { project }),
 	/**  What ticking "Improve the harness with this task" would cost, for the tip beside the box (S101). */
@@ -916,6 +918,49 @@ export type CheckView = {
 /**  What a passing check says: what was checked, shown calmly. */
 export type Checked = {
 	what: string,
+};
+
+/**  One item of a checklist: its title, its weight where the work gives one, and whether it is done. */
+export type ChecklistItemView = ChecklistItemView_Serialize | ChecklistItemView_Deserialize;
+
+/**  One item of a checklist: its title, its weight where the work gives one, and whether it is done. */
+export type ChecklistItemView_Deserialize = {
+	title: string,
+	weight?: string | null,
+	done: boolean,
+};
+
+/**  One item of a checklist: its title, its weight where the work gives one, and whether it is done. */
+export type ChecklistItemView_Serialize = {
+	title: string,
+	weight?: string,
+	done: boolean,
+};
+
+/**
+ *  A project's checklist as the project pane shows it (S226): the skill that gave it, each item, and the
+ *  progress in words ("7 of 12"), all from the core.
+ */
+export type ChecklistView = ChecklistView_Serialize | ChecklistView_Deserialize;
+
+/**
+ *  A project's checklist as the project pane shows it (S226): the skill that gave it, each item, and the
+ *  progress in words ("7 of 12"), all from the core.
+ */
+export type ChecklistView_Deserialize = {
+	skill: string,
+	items: ChecklistItemView_Deserialize[],
+	progress: string,
+};
+
+/**
+ *  A project's checklist as the project pane shows it (S226): the skill that gave it, each item, and the
+ *  progress in words ("7 of 12"), all from the core.
+ */
+export type ChecklistView_Serialize = {
+	skill: string,
+	items: ChecklistItemView_Serialize[],
+	progress: string,
 };
 
 /**  One source of a claim: the document and span it rests on, with the snippet. */
