@@ -786,13 +786,20 @@ async fn ask_with_read(t: &TempDir, mode: Mode, private: bool, answer: Confirmed
         .filter(|q| q.path == "/api/chat")
         .count();
     let address = format!("{}/lights", host.url());
-    for reply in [
-        r#"{"approach":"Read the page on leading lights.","look_for":["what they are"],"tools":["read_page"]}"#.to_string(),
-        format!(
-            r#"{{"step":"call_tools","calls":[{{"name":"read_page","args":{{"url":"{address}"}},"why":"read what the page says"}}]}}"#
-        ),
+    let mut replies = vec![format!(
+        r#"{{"approach":"Read the page on leading lights.","look_for":["what they are"],"lookups":[{{"name":"read_page","args":{{"url":"{address}"}},"why":"read what the page says"}}]}}"#
+    )];
+    // Not offered the read, the plan that named it is told so once and plans again without it (S238).
+    if private || app.page_reading(&project.id).is_none() {
+        replies.push(
+            r#"{"approach":"Answer from the folder.","look_for":["what they are"],"lookups":[]}"#
+                .to_string(),
+        );
+    }
+    replies.push(
         r#"{"step":"final_answer","claims":[],"caveats":["Nothing in the folder says what leading lights are."]}"#.to_string(),
-    ] {
+    );
+    for reply in replies {
         stub.script_chat(ChatScript::answer(&reply));
     }
     let asked_of = app
@@ -884,9 +891,9 @@ async fn without_web_search_on_or_from_a_private_project_a_page_read_is_not_offe
     assert!(ran.requested.is_empty() && ran.kept.is_empty());
     assert!(
         ran.told
-            .last()
+            .get(1)
             .is_some_and(|c| c.contains("There is no tool called read_page")),
-        "the model was corrected"
+        "the plan was corrected"
     );
 
     let t = TempDir::new("app-page-ask-private").expect("temp");

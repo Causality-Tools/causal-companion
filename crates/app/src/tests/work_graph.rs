@@ -139,6 +139,8 @@ fn input() -> RunInput {
         }),
         class: ToolClass::B,
     }];
+    // It changes something, so the writer calls it after the lookups (S238).
+    i.acts = vec!["write_note".into()];
     i
 }
 

@@ -8,6 +8,8 @@ use crate::*;
 /// A change run offered a stand-in command tool, with routing on as the app leaves it.
 fn input() -> RunInput {
     let mut i = RunInput::new(TaskKind::Change, "Sort the list by date and check it.");
+    // Lookups chosen round by round: the parked way (S238).
+    i.limits.at_once = false;
     i.tools = vec![ToolOffer {
         name: "run_command".into(),
         description: "Run a command.".into(),

@@ -8,5 +8,5 @@ must answer. Beside the fields above, give:
 - `sources`: the sources that bear on the questions: which of the project's files or folders, and
   which kinds of page or site on the web.
 
-Naming a tool in the plan approves nothing: each search and each page read asks the person when it is
-made.
+Naming a tool or a lookup in the plan approves nothing: each search and each page read asks the person
+when it is made.

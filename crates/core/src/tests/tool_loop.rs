@@ -25,6 +25,8 @@ fn demo_input() -> RunInput {
         TaskKind::Answer,
         "What led to the delay, and who decided it?",
     );
+    // Lookups chosen round by round: the parked way (S238).
+    i.limits.at_once = false;
     i.material = vec![Material {
         kind: HandleKind::Page,
         key: "reference/overview.md".into(),

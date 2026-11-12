@@ -3,7 +3,7 @@
 //! no run, an unattended one included, until the person keeps it at review; one drawn only from the
 //! person's own words is not quarantined.
 
-use super::harness_page::{ANSWER, PLAN, ROUND_1, ROUND_2, demo};
+use super::harness_page::{ANSWER, PLAN, demo};
 use super::*;
 use crate::Untrusted;
 use cc_graph::{WorkGraph, WorkKind};
@@ -28,7 +28,7 @@ async fn chats_of(
     question: &str,
 ) -> (AnswerReport, Vec<String>) {
     let before = stub.requests().len();
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let answer = app

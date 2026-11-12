@@ -4,7 +4,7 @@ use cc_catalogue::Catalogued;
 
 use crate::*;
 
-fn input(kind: TaskKind) -> RunInput {
+pub(super) fn input(kind: TaskKind) -> RunInput {
     RunInput {
         task: Task {
             kind,
@@ -47,10 +47,11 @@ fn input(kind: TaskKind) -> RunInput {
         skills: Vec::new(),
         angles: Angles::default(),
         callable: Vec::new(),
+        acts: Vec::new(),
     }
 }
 
-fn reply(id: EffectId, text: &str) -> EffectResult {
+pub(super) fn reply(id: EffectId, text: &str) -> EffectResult {
     EffectResult::Model {
         id,
         reply: ModelReply {
@@ -134,7 +135,7 @@ fn drive_full(
     }
 }
 
-const GOOD: &str = r#"{"claims":[{"text":"The supplier missed the March delivery, which caused the delay.","cites":["ev_1","E1"]}],"caveats":[]}"#;
+pub(super) const GOOD: &str = r#"{"claims":[{"text":"The supplier missed the March delivery, which caused the delay.","cites":["ev_1","E1"]}],"caveats":[]}"#;
 
 #[test]
 fn the_same_input_asks_byte_identical_effects() {
@@ -363,6 +364,7 @@ mod fit;
 mod harness;
 mod investigate;
 mod kinds;
+mod lookups;
 mod parts;
 mod research;
 mod route;

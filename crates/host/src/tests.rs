@@ -351,8 +351,8 @@ impl Performer for Overlapping {
 
 fn most_in_flight(host: Host) -> (usize, Outcome) {
     let mut replies = vec![
-        r#"{"approach":"Read both edges' evidence.","look_for":["the cause"],"tools":["evidence"]}"#.to_string(),
-        r#"{"step":"call_tools","calls":[{"name":"evidence","args":{"edge":"E1"},"why":"a"},{"name":"evidence","args":{"edge":"E2"},"why":"b"}]}"#.to_string(),
+        // The plan's two lookups, run at once (S238).
+        r#"{"approach":"Read both edges' evidence.","look_for":["the cause"],"lookups":[{"name":"evidence","args":{"edge":"E1"},"why":"a"},{"name":"evidence","args":{"edge":"E2"},"why":"b"}]}"#.to_string(),
         GOOD.to_string(),
     ];
     replies.reverse();

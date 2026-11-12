@@ -3,7 +3,7 @@
 //! was whatever a setting says.
 
 use super::adopt::{WALK, bare_project, learned, open_app, seed_win, win};
-use super::harness_page::{ANSWER, PLAN, ROUND_1, ROUND_2, demo};
+use super::harness_page::{ANSWER, PLAN, demo};
 use super::*;
 use crate::settings::levers_under;
 use cc_learning::{
@@ -64,7 +64,7 @@ async fn asked(
     routes: &Routes,
 ) -> (AnswerReport, Vec<String>) {
     let before = stub.requests().len();
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let answer = app
@@ -734,7 +734,7 @@ async fn with_the_revert_off_an_unsupported_claim_takes_no_shared_win_back() {
 
     // The check after the delivery finds a figure its sources do not state; the claim is marked.
     let harmed = async || {
-        for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+        for reply in [PLAN, ANSWER, ANSWER] {
             stub.script_chat(ChatScript::answer(reply));
         }
         stub.script_chat(ChatScript::answer(

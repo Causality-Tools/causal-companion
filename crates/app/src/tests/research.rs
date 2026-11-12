@@ -166,7 +166,11 @@ async fn researched_as(t: &TempDir, setup: Setup) -> Ran {
     app.gateway().stand_in_for_public(pages.host_port());
     app.gateway().set_mode(Mode::WebOn);
     // System One is not there, and nothing of it is asked for.
+    // An inquiry searches, then reads the pages its searches found: a chain no plan can name before it
+    // runs, so these runs choose their lookups round by round, the parked way (S238), until one more
+    // pass for a named gap is built (S240).
     app.set_levers(crate::Levers {
+        at_once: false,
         triage: cc_core::TriageMode::Off,
         rerank: false,
         read_whole: false,

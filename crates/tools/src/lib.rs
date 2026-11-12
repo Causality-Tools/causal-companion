@@ -96,6 +96,17 @@ impl Offered {
     }
 }
 
+/// The tools of `set` that change something rather than look it up (S238): those that ask and carry
+/// nothing off this computer, such as a file written, a command run or an add-on called. A web search
+/// or a page read asks too, but only looks. The core runs every other tool as a lookup.
+pub fn acting(set: &ToolSet) -> Vec<String> {
+    set.specs()
+        .iter()
+        .filter(|s| s.class != ApprovalClass::A && !s.outward)
+        .map(|s| s.name.clone())
+        .collect()
+}
+
 /// The tools of `set` as a turn at `level` is offered them ([`Offered`]).
 pub fn offers_at(set: &ToolSet, level: TurnLevel) -> Offered {
     let mut out = Offered {
@@ -437,6 +448,25 @@ mod tests {
     /// S068: an outward tool keeps its class from a Public turn, asks as class (c) from a Confidential one,
     /// and is not offered to a Private one, the block said; a tool that stays on this computer is offered
     /// as it is at every level.
+    /// S238: the tools that change something are the files', the command's and an add-on's call; the
+    /// read tools and the web's are lookups.
+    #[test]
+    fn the_tools_that_change_something_are_those_that_ask_and_stay_here() {
+        assert!(acting(&read_tool_set()).is_empty());
+        let mut more = file_tools();
+        more.extend(command_tools());
+        more.extend(web_tools());
+        let all = with_tools(&read_tool_set(), more);
+        let acts = acting(&all);
+        assert!(acts.iter().any(|a| a == "run_command"), "{acts:?}");
+        assert!(acts.iter().any(|a| a == "write_file"), "{acts:?}");
+        assert!(
+            !acts
+                .iter()
+                .any(|a| a == WEB_SEARCH || a == READ_PAGE || a == "resolve")
+        );
+    }
+
     #[test]
     fn an_outward_tool_asks_from_a_confidential_turn_and_is_blocked_from_a_private_one() {
         let mut specs = set().specs().to_vec();

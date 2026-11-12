@@ -3,7 +3,7 @@
 //! sentences and nothing else; an undo lands before the next turn; a Private project's turn and a
 //! paused profile hear nothing.
 
-use super::harness_page::{ANSWER, PLAN, ROUND_1, ROUND_2, demo};
+use super::harness_page::{ANSWER, PLAN, demo};
 use super::*;
 use serde_json::json;
 
@@ -49,7 +49,7 @@ async fn turn(
     after: Option<u32>,
 ) -> (Asked, u32, Vec<String>) {
     let before = stub.requests().len();
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let (asked, id) = app
@@ -174,7 +174,7 @@ async fn a_change_takes_effect_from_the_next_turn_and_an_undo_lands_before_it() 
         .expect("set");
     let heard = heard_states(&s1).len();
     let before = stub.requests().len();
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let afresh = app

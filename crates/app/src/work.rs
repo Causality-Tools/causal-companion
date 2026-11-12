@@ -2211,6 +2211,8 @@ impl App {
             input.doubted = vec![cc_tools::doubted_commands()];
         }
         let tools = cc_tools::with_tools(&cc_tools::read_tool_set(), research);
+        // Which of them change something: the writer's alone, never a lookup (S238).
+        input.acts = cc_tools::acting(&tools);
         let offered = cc_tools::offers_at(&tools, level);
         let blocked = offered.blocked_words();
         input.tools = offered.offers;
@@ -3408,6 +3410,7 @@ pub(crate) fn apply_levers(
         input.limits.investigate_rounds = 0;
     }
     input.limits.investigate_parts = levers.after_parts;
+    input.limits.at_once = levers.at_once;
     input.route = levers.route;
     input.triage = levers.triage;
 }

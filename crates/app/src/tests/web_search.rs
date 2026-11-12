@@ -701,11 +701,23 @@ async fn ask_with_search_on(
         .iter()
         .filter(|q| q.path == "/api/chat")
         .count();
-    for reply in [
-        r#"{"approach":"Search the web for the standard.","look_for":["the standard"],"tools":["web_search"]}"#,
-        r#"{"step":"call_tools","calls":[{"name":"web_search","args":{"query":"harbour lighting"},"why":"find the standard"}]}"#,
+    let mut replies = vec![
+        r#"{"approach":"Search the web for the standard.","look_for":["the standard"],"lookups":[{"name":"web_search","args":{"query":"harbour lighting"},"why":"find the standard"}]}"#,
+    ];
+    // Not offered the search, the plan that named it is told so once and plans again without it (S238).
+    let offered = !private
+        && app
+            .web_search_for("Which standard covers harbour lighting?")
+            .is_ok_and(|(web, _)| web.is_some());
+    if !offered {
+        replies.push(
+            r#"{"approach":"Answer from the folder.","look_for":["the standard"],"lookups":[]}"#,
+        );
+    }
+    replies.push(
         r#"{"step":"final_answer","claims":[],"caveats":["Nothing in the folder names the standard."]}"#,
-    ] {
+    );
+    for reply in replies {
         stub.script_chat(ChatScript::answer(reply));
     }
     let asked = app
@@ -816,9 +828,9 @@ async fn without_web_search_on_or_from_a_private_project_the_search_is_not_offer
     assert!(ran.searches.is_empty());
     assert!(
         ran.told
-            .last()
+            .get(1)
             .is_some_and(|c| c.contains("There is no tool called web_search")),
-        "the model was corrected"
+        "the plan was corrected"
     );
 
     let t = TempDir::new("app-search-ask-private").expect("temp");

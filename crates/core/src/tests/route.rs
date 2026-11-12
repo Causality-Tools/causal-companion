@@ -231,7 +231,7 @@ fn neither_routing_nor_the_planner_makes_a_change() {
     ));
     // The plan's kind is held to those a planner may choose.
     assert_eq!(
-        plan_schema(&[], true)["properties"]["kind"]["enum"],
+        plan_schema(&[], true, None)["properties"]["kind"]["enum"],
         serde_json::json!([
             "answer",
             "research",

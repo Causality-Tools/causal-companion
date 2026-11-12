@@ -445,6 +445,12 @@ pub struct RunInput {
     /// before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub callable: Vec<ToolOffer>,
+    /// The tools among [`RunInput::tools`] that change something rather than look it up (S238): a
+    /// file written, a command run, an add-on called. With the lookups run at once, the plan never names
+    /// one, and the writer alone may call them, since what they change rests on what was found. Every
+    /// other tool is a lookup. A log written before it reads back with none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acts: Vec<String>,
 }
 
 /// The progressive catalogue's meta-tool that calls an add-on tool by name (S078, ADR 0035): its
@@ -755,6 +761,7 @@ impl RunInput {
             skills: Vec::new(),
             angles: Angles::default(),
             callable: Vec::new(),
+            acts: Vec::new(),
         }
     }
 
@@ -845,10 +852,22 @@ pub struct Limits {
     /// an eval can measure the one without the other (S097).
     #[serde(default = "investigate_parts")]
     pub investigate_parts: bool,
+    /// Whether the plan names every lookup and code runs them at once, the writer then writing once
+    /// (S238, ADR 0110); off, the model chooses its lookups round by round, as before, parked so an eval
+    /// can measure the one against the other. A log written before it reads back as off.
+    #[serde(default)]
+    pub at_once: bool,
+    /// The most lookups a plan may name when they run at once (an assumption, to be measured).
+    #[serde(default = "most_lookups")]
+    pub lookups: u32,
 }
 
 fn investigate_parts() -> bool {
     true
+}
+
+fn most_lookups() -> u32 {
+    16
 }
 
 fn investigate_rounds() -> u32 {
@@ -856,8 +875,9 @@ fn investigate_rounds() -> u32 {
 }
 
 impl Default for Limits {
-    /// Starting values (an assumption, to be measured): 8 rounds of at most 4 calls, 1 repair round,
-    /// 4,000 characters of index, 24,000 characters a reading, and a plan.
+    /// Starting values (an assumption, to be measured): a plan naming at most 16 lookups, run at once;
+    /// parked, 8 rounds of at most 4 calls; 1 repair round, 4,000 characters of index, 24,000 characters
+    /// a reading.
     fn default() -> Self {
         Limits {
             tool_rounds: 8,
@@ -870,6 +890,8 @@ impl Default for Limits {
             prompt_chars: Limits::prompt_chars_for(32_768),
             investigate_rounds: investigate_rounds(),
             investigate_parts: investigate_parts(),
+            at_once: true,
+            lookups: most_lookups(),
         }
     }
 }
@@ -1371,6 +1393,16 @@ pub struct Run {
     /// The angles answering (S119): those addressed, or the one the plan picked, or the default.
     #[serde(default)]
     answering: Vec<Angle>,
+    /// The lookups the plan named, checked and not yet run (S238): code runs them at once, after the
+    /// reading in parts if there is one.
+    #[serde(default)]
+    lookups: Vec<AskedCall>,
+    /// Whether the plan was told once of lookups it named that cannot run (S238).
+    #[serde(default)]
+    lookups_corrected: bool,
+    /// Whether the plan's lookups have gone out (S238): the writer then writes, with no tool round.
+    #[serde(default)]
+    looked_up: bool,
     phase: Phase,
 }
 
@@ -1458,6 +1490,9 @@ impl Run {
             rounds: 0,
             unreadable: 0,
             repair: None,
+            lookups: Vec::new(),
+            lookups_corrected: false,
+            looked_up: false,
             phase,
         }
     }
@@ -1583,6 +1618,7 @@ impl Run {
                     return self.over_budget(c);
                 }
                 let effects = match other {
+                    Phase::Think if !self.lookups.is_empty() => self.look_up(),
                     Phase::Compact => self.compact_step(),
                     Phase::Route => self.route_step(),
                     Phase::Plan => self.plan_step(),
@@ -1757,9 +1793,73 @@ impl Run {
     }
 
     fn may_call(&self) -> bool {
+        // Looked up at once, no step but the repair's chooses a lookup (S238): the writer writes once.
+        // A run with no plan, switched off or not readable, has nothing that named its lookups, and
+        // chooses them round by round.
+        if self.writes_once() {
+            return !self.offered().is_empty() && self.rounds < self.allowed_rounds();
+        }
         !self.input.tools.is_empty()
             && self.rounds < self.allowed_rounds()
             && !self.plan_looks_nothing_up()
+    }
+
+    /// Whether the plan's lookups ran at once and the writer writes from them (S238): with the lever on,
+    /// a plan, and neither a repair nor the follow-up of a first answer's gaps under way. That follow-up
+    /// still chooses its lookups (S035) until one more pass at once takes its place (S240).
+    fn writes_once(&self) -> bool {
+        self.input.limits.at_once
+            && self.repair.is_none()
+            && self.investigate_until.is_none()
+            && self.plan.is_some()
+    }
+
+    /// The tools a model step may call: all of them, but for a writer after the lookups ran at once,
+    /// which may call only the tools that change something (S238).
+    fn offered(&self) -> Vec<ToolOffer> {
+        self.input
+            .tools
+            .iter()
+            .filter(|t| !self.writes_once() || self.input.acts.contains(&t.name))
+            .cloned()
+            .collect()
+    }
+
+    /// The tools a plan may name as lookups (S238): every tool but those that change something.
+    fn lookup_tools(&self) -> Vec<ToolOffer> {
+        self.input
+            .tools
+            .iter()
+            .filter(|t| !self.input.acts.contains(&t.name))
+            .cloned()
+            .collect()
+    }
+
+    /// How many lookups the plan may name, when they run at once (S238); none when they are chosen
+    /// round by round.
+    fn plan_lookups(&self) -> Option<u32> {
+        self.input
+            .limits
+            .at_once
+            .then_some(self.input.limits.lookups)
+    }
+
+    /// The tools a plan's schema names: the lookup tools when it names lookups, else all (S238).
+    fn plan_tools(&self) -> Vec<ToolOffer> {
+        match self.plan_lookups() {
+            Some(_) => self.lookup_tools(),
+            None => self.input.tools.clone(),
+        }
+    }
+
+    /// The plan's lookups, all at once in one step (S238): no model call between them.
+    fn look_up(&mut self) -> Vec<Effect> {
+        self.looked_up = true;
+        let calls = std::mem::take(&mut self.lookups)
+            .into_iter()
+            .map(Checked::new)
+            .collect();
+        self.call_tools(calls)
     }
 
     /// Whether the plan found nothing to look up (S239, ADR 0110): it names no tool. The run then makes
@@ -2162,12 +2262,12 @@ impl Run {
         let (system, mut schema) = if self.kind == TaskKind::Research && !self.planner_routes {
             (
                 format!("{PLAN_SYSTEM}{RESEARCH_PLAN}"),
-                research_plan_schema(&self.input.tools),
+                research_plan_schema(&self.plan_tools(), self.plan_lookups()),
             )
         } else {
             (
                 PLAN_SYSTEM.to_string(),
-                plan_schema(&self.input.tools, self.planner_routes),
+                plan_schema(&self.plan_tools(), self.planner_routes, self.plan_lookups()),
             )
         };
         // With angles to pick from and none addressed, the plan picks in `angles` (S119).
@@ -2288,6 +2388,12 @@ impl Run {
                 "Repairing the claims nothing backed",
                 "the verifier left claims unsupported".to_string(),
             ),
+            // The writer, after the lookups ran at once, may act before it delivers (S238).
+            (None, true) if self.writes_once() => (
+                Operation::Deliver,
+                Operation::Deliver.words(),
+                self.reason("what the task rests on has been looked up"),
+            ),
             (None, true) => (
                 Operation::Investigate,
                 Operation::Investigate.words(),
@@ -2318,7 +2424,7 @@ impl Run {
             let call_parts = self
                 .steering_from(self.rounds)
                 .unwrap_or_else(|| (1..=parts).collect());
-            turn_schema_with_parts(self.kind, &self.input.tools, may_call, parts, &call_parts)
+            turn_schema_with_parts(self.kind, &self.offered(), may_call, parts, &call_parts)
         };
         let set_aside_before = self.notes_from;
         let prompt = self.fitted_prompt(may_call, system, &schema);
@@ -2951,6 +3057,9 @@ impl Run {
                         }
                     }
                 }
+                if self.input.limits.at_once && self.repair.is_none() {
+                    self.said_lookups(&calls, &results);
+                }
                 self.phase = if self.input.triage == TriageMode::Off || outputs.is_empty() {
                     Phase::Think
                 } else {
@@ -3000,6 +3109,39 @@ impl Run {
                 };
             }
             other => self.phase = other,
+        }
+    }
+
+    /// The plan's lookups, as they came back (S238): each that failed is said on the step, and the rest
+    /// go on; when every one failed, the step says so and the writer is told to write from what it was
+    /// shown, saying in its caveats what could not be read.
+    fn said_lookups(&mut self, calls: &[(EffectId, AskedCall)], results: &[EffectResult]) {
+        let mut failed = Vec::new();
+        for (id, call) in calls {
+            if let Some(EffectResult::Failed { failure, .. }) =
+                results.iter().find(|r| r.id() == *id)
+            {
+                let words = failure.message.trim().trim_end_matches('.');
+                self.noted.push(format!(
+                    "Couldn't look up {}({}): {words}.",
+                    call.name,
+                    summary_args(&call.args)
+                ));
+                failed.push(format!("{}({})", call.name, summary_args(&call.args)));
+            }
+        }
+        if !calls.is_empty() && failed.len() == calls.len() {
+            self.noted.push(match calls.len() {
+                1 => "The one lookup failed: the writing goes on from what the run already held."
+                    .to_string(),
+                n => format!(
+                    "All {n} lookups failed: the writing goes on from what the run already held."
+                ),
+            });
+            self.corrections.push(format!(
+                "Every lookup failed: {}. Write from what you are shown, and say in caveats what could not be read.",
+                failed.join("; ")
+            ));
         }
     }
 
@@ -3123,7 +3265,7 @@ impl Run {
     /// A plan, or after two replies that do not fit, no plan: the plan guides, it never blocks.
     fn read_plan(&mut self, text: &str) -> Phase {
         match parse_plan(text) {
-            Ok(plan) => {
+            Ok(mut plan) => {
                 // The planner never chooses a change (S073): only the kind given makes one.
                 if self.planner_routes
                     && let Some(kind) = plan
@@ -3148,6 +3290,20 @@ impl Run {
                         self.planner_routes = false;
                         self.unreadable = 0;
                         return Phase::Plan;
+                    }
+                }
+                // The lookups it named, checked; those that cannot run are told to the plan once (S238).
+                if let Some(most) = self.plan_lookups()
+                    && let Some(again) = self.take_lookups(&mut plan, most)
+                {
+                    return again;
+                }
+                // Round by round, a plan that named lookups names their tools.
+                if plan.tools.is_empty() {
+                    for call in &plan.lookups {
+                        if !plan.tools.contains(&call.name) {
+                            plan.tools.push(call.name.clone());
+                        }
                     }
                 }
                 // The angle the plan picked answers unasked; several are past the line (S119).
@@ -3183,6 +3339,76 @@ impl Run {
         } else {
             Phase::ReadParts
         }
+    }
+
+    /// Keeps the plan's lookups that can run, at most `most`, each once, to run at once (S238), and names
+    /// their tools as the plan's. A lookup that cannot run is told to the plan in a line, and the plan
+    /// asked again, once: then the phase to go to is returned. The second time, it is left out and the
+    /// step says so.
+    fn take_lookups(&mut self, plan: &mut Plan, most: u32) -> Option<Phase> {
+        let most = usize::try_from(most).unwrap_or(usize::MAX);
+        let mut kept: Vec<AskedCall> = Vec::new();
+        let mut wrong: Vec<String> = Vec::new();
+        let mut over = 0;
+        for call in std::mem::take(&mut plan.lookups) {
+            if kept
+                .iter()
+                .any(|k| k.name == call.name && k.args == call.args)
+            {
+                continue;
+            }
+            if self.input.acts.contains(&call.name) {
+                wrong.push(format!(
+                    "{} changes something, so it is no lookup: it is called when the task is written.",
+                    call.name
+                ));
+                continue;
+            }
+            if let Err(words) =
+                check_call(&self.input.tools, &call).and_then(|()| self.check_called(&call))
+            {
+                wrong.push(words);
+                continue;
+            }
+            if kept.len() == most {
+                over += 1;
+                continue;
+            }
+            kept.push(call);
+        }
+        if !wrong.is_empty() && !self.lookups_corrected {
+            self.lookups_corrected = true;
+            self.corrections.push(format!(
+                "Some lookups you named cannot run. {} Name each again with a tool from the list and its arguments, or leave it out.",
+                wrong.join(" ")
+            ));
+            return Some(Phase::Plan);
+        }
+        if !wrong.is_empty() {
+            self.noted.push(format!(
+                "Left out {}: {}",
+                match wrong.len() {
+                    1 => "a lookup the plan named that cannot run".to_string(),
+                    n => format!("{n} lookups the plan named that cannot run"),
+                },
+                wrong.join(" ")
+            ));
+        }
+        if over > 0 {
+            self.noted.push(format!(
+                "Only the first {most} lookups the plan named run; {over} more were left out."
+            ));
+        }
+        let mut tools: Vec<String> = Vec::new();
+        for call in &kept {
+            if !tools.contains(&call.name) {
+                tools.push(call.name.clone());
+            }
+        }
+        plan.tools = tools;
+        plan.lookups.clone_from(&kept);
+        self.lookups = kept;
+        None
     }
 
     /// A model step failed: before a delivery the run fails; during the repair, the first delivery
@@ -3250,7 +3476,9 @@ impl Run {
                 } else {
                     ("what you say is missing", missing)
                 };
-                if may_call
+                // Looked up at once, the writer is offered no lookup, and the follow-up still runs.
+                let may_look = may_call || (self.writes_once() && !self.lookup_tools().is_empty());
+                if may_look
                     && n > 0
                     && !what.is_empty()
                     && self.investigate_until.is_none()
@@ -3309,6 +3537,14 @@ impl Run {
                             "{} did not run: with few rounds left, every call must be for {}, which has nothing yet.",
                             call.name,
                             names.join(" or ")
+                        ));
+                        continue;
+                    }
+                    // After the lookups ran at once, the writer calls only what changes something.
+                    if self.writes_once() && !self.input.acts.contains(&call.name) {
+                        self.corrections.push(format!(
+                            "{} did not run: the lookups are done; write from what they found.",
+                            call.name
                         ));
                         continue;
                     }
@@ -3386,8 +3622,12 @@ impl Run {
     /// The tools, first in every prompt and fixed for the run: what a search of the catalogue finds is
     /// never added here but shown with the tools' results, after the prompt's fixed start (S078).
     fn tools_section(&self) -> String {
+        self.tools_block(&self.input.tools)
+    }
+
+    fn tools_block(&self, tools: &[ToolOffer]) -> String {
         let mut p = String::from("Tools you may call:\n");
-        for t in &self.input.tools {
+        for t in tools {
             p.push_str(&tool_line(t));
         }
         p.push('\n');
@@ -3547,7 +3787,7 @@ impl Run {
     fn render_prompt(&self, may_call: bool, budget: &str) -> String {
         let mut p = String::new();
         if may_call {
-            p.push_str(&self.tools_section());
+            p.push_str(&self.tools_block(&self.offered()));
         }
         p.push_str(&self.skills_section());
         // The module-and-angle slot (S119): each answering angle's chat framing.
@@ -3603,6 +3843,10 @@ impl Run {
             p.push_str("\nWhat the tools showed:\n");
             match self.notes_from {
                 0 => {}
+                1 if !may_call => p.push_str("(The first result was set aside to fit your context.)\n"),
+                n if !may_call => p.push_str(&format!(
+                    "(The first {n} results were set aside to fit your context.)\n"
+                )),
                 1 => p.push_str(
                     "(The first result was set aside to fit your context; ask for it again if you still need it.)\n",
                 ),
@@ -3945,5 +4189,18 @@ pub fn replay(log: &RunLog) -> Result<Outcome, CoreError> {
             Ok(o.clone())
         }
         _ => Err(CoreError::ReplayMismatch { turn: end }),
+    }
+}
+
+/// A call's arguments in one short line, as the step list shows them.
+fn summary_args(args: &serde_json::Value) -> String {
+    const MOST: usize = 120;
+    let text = args.to_string();
+    if text.chars().count() <= MOST {
+        text
+    } else {
+        let mut cut: String = text.chars().take(MOST).collect();
+        cut.push('…');
+        cut
     }
 }

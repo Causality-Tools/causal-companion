@@ -821,7 +821,7 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
 
     // Ask: a plan, two tool rounds, an answer with one claim backed by a link it was shown and one
     // citing a quote it never saw; the repair round keeps it, so it is left out as a caveat.
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let r = harness(
@@ -841,7 +841,7 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
         "Asking Demo: What led to the delay, and who decided it?\n",
         "Planning (planner and answerer: qwen3.8:27b)\n",
         "  resolve {\"name\":\"Helen Okafor\"}\n",
-        "  neighbourhood {\"node\":\"N1\"}\n",
+        "  neighbourhood {\"node\":\"Helen Okafor\"}\n",
         "\nAnswer\n1. Helen Okafor decided the opening date. [1]\n2. The opening date was hers to set. [1]\n",
         "\nSources\n[1] 01-exhibition-plan.md, under Who does what",
         ": \"holds delegated authority to set and change the opening date\"\n",
@@ -853,7 +853,7 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
     }
 
     // JSON: the frames and the answer, each a line; the last answer is saved for drafting.
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let r = harness(&["ask", "Demo", "Who decided?", "--json"], &kc, Some(&t));
@@ -877,7 +877,7 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
         !lines.iter().any(|l| l["frame"]["frame"] == "token"),
         "no token frames without --tokens"
     );
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let r = harness(
@@ -938,7 +938,7 @@ fn the_demo_adds_a_host_lists_it_makes_a_project_and_maps_it() {
         "And when is it?",
         "And who signed it off?",
     ] {
-        for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+        for reply in [PLAN, ANSWER, ANSWER] {
             stub.script_chat(ChatScript::answer(reply));
         }
         let args: Vec<&str> = if question.contains("signed") {
@@ -968,9 +968,8 @@ const EXTRACTED: &str = r#"{"entities":[
   {"type":"EVENT","name":"Exhibition opening","quote":"The exhibition opens to the public on Saturday 14 March 2026."}],
  "relations":[
   {"from":"Helen Okafor","type":"DECIDED","to":"Exhibition opening","reason":"She holds the authority to set the opening date.","quote":"holds delegated authority to set and change the opening date"}]}"#;
-const PLAN: &str = r#"{"approach":"Find who decided the opening date.","look_for":["the decision"],"tools":["resolve","neighbourhood"]}"#;
-const ROUND_1: &str = r#"{"step":"call_tools","calls":[{"name":"resolve","args":{"name":"Helen Okafor"},"why":"find her"}]}"#;
-const ROUND_2: &str = r#"{"step":"call_tools","calls":[{"name":"neighbourhood","args":{"node":"N1"},"why":"what she decided"}]}"#;
+/// The plan names its two lookups, run at once (S238): the map by name, so no handle is needed first.
+const PLAN: &str = r#"{"approach":"Find who decided the opening date.","look_for":["the decision"],"lookups":[{"name":"resolve","args":{"name":"Helen Okafor"},"why":"find her"},{"name":"neighbourhood","args":{"node":"Helen Okafor"},"why":"what she decided"}]}"#;
 const ANSWER: &str = r#"{"step":"final_answer","claims":[
   {"text":"Helen Okafor decided the opening date.","cites":["E1","E1"]},
   {"text":"The opening date was hers to set.","cites":["E1"]},
@@ -1319,7 +1318,7 @@ fn eval_scores_each_run_against_the_key_and_gives_the_spread() {
 
     for _ in 0..2 {
         // Each run's answer is then checked fact by fact (S038): its claims state no figure here.
-        for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+        for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
             stub.script_chat(ChatScript::answer(reply));
         }
     }
@@ -1337,7 +1336,7 @@ fn eval_scores_each_run_against_the_key_and_gives_the_spread() {
         "Run 1 of 2: 2 of 3 sentences covered (2 of 3 rows), 2 claims, verified, 0 left out, 1 warning, ".into(),
         "  Not covered: 3 (09-steering-group-minutes.docx)\n  Names in the answer: 1 of 2; missing: Fen Whitlock\n".into(),
         "  Unsupported claims: 0 (0 left out by the verifier, 0 withdrawn when checked, 0 marked not stated by their sources); invented evidence: none\n".into(),
-        "  Spent: 4 model calls in the run, 0 from the saved replies; ".into(),
+        "  Spent: 2 model calls in the run, 0 from the saved replies; ".into(),
         "Run 2 of 2: 2 of 3 sentences covered".into(),
         "Across 2 runs: sentences covered 2.0 of 3 on average (least 2, most 2, deviation 0.0); rows 2.0 of 3 (least 2, most 2, deviation 0.0); claims 2.0 (2 to 2); ".into(),
         "\nUnsupported claims 0.0 a run on average (0 to 0), 0.0 of them marked not stated; invented evidence 0.0 (0 to 0).\n".into(),
@@ -1379,12 +1378,12 @@ fn eval_scores_each_run_against_the_key_and_gives_the_spread() {
     // Asked again unchanged, every call is answered from the saved replies, their tokens counted as
     // cached: those the calls spent when they were made.
     let spent = &lines[1]["spent"];
-    assert!(spent["calls"].as_u64().unwrap_or(0) >= 4, "{spent}");
-    assert!(spent["tokens"].as_u64().unwrap_or(0) >= 4 * 42, "{spent}");
+    assert!(spent["calls"].as_u64().unwrap_or(0) >= 2, "{spent}");
+    assert!(spent["tokens"].as_u64().unwrap_or(0) >= 2 * 42, "{spent}");
     assert_eq!(spent["cached"], spent["calls"], "{spent}");
     assert_eq!(spent["cached_tokens"], spent["tokens"], "{spent}");
     assert_eq!(lines[1]["all_calls"]["asked"], 0);
-    assert_eq!(lines[1]["all_calls"]["answered"], 5, "the split's call too");
+    assert_eq!(lines[1]["all_calls"]["answered"], 3, "the split's call too");
     assert_eq!(lines[1]["unsupported"], 0);
     assert_eq!(lines[1]["support_checked"], true);
     assert_eq!(lines[2]["support_unchecked"], 0);
@@ -1489,16 +1488,10 @@ fn eval_runs_every_task_of_a_set_with_a_summary_for_each_and_the_set() {
     std::fs::write(set.join("notes.md"), "Not a key.").expect("notes");
     let when = r#"{"step":"final_answer","claims":[
   {"text":"The exhibition was to open on 14 March.","cites":["N2"]}],"caveats":[]}"#;
-    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
         stub.script_chat(ChatScript::answer(reply));
     }
-    for reply in [
-        PLAN,
-        ROUND_1,
-        ROUND_2,
-        when,
-        r#"{"claims":[{"n":1,"facts":[]}]}"#,
-    ] {
+    for reply in [PLAN, when, r#"{"claims":[{"n":1,"facts":[]}]}"#] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let r = harness(
@@ -1692,7 +1685,7 @@ fn eval_refuses_a_key_inside_a_repository_unless_it_is_marked_public() {
     assert!(!answers.exists(), "nothing written");
 
     // A public sample runs from inside the repository, its answers written there.
-    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let public = set.join("delay.key.md").display().to_string();
@@ -1760,7 +1753,7 @@ fn eval_of_a_private_key_keeps_its_scores_and_no_question_or_quote_in_its_log() 
         (text, log)
     };
 
-    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let r = harness(
@@ -1823,7 +1816,7 @@ fn eval_of_a_private_key_keeps_its_scores_and_no_question_or_quote_in_its_log() 
     assert_eq!(r.code, EXIT_OK, "{}", r.err);
     let alone = t.0.join("opening.key.md");
     std::fs::write(&alone, EVAL_KEY).expect("key");
-    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let r = harness(
@@ -1928,15 +1921,7 @@ fn eval_credits_no_row_to_a_claim_marked_not_stated_and_counts_a_source_never_sh
     // The claim citing a passage never shown is left out after the repair round; the first claim's fact
     // states a figure its passage does not hold, and its correction fails, so it is marked.
     let split = r#"{"claims":[{"n":1,"facts":["Helen Okafor decided the opening date for £7,500."]},{"n":2,"facts":[]}]}"#;
-    for reply in [
-        PLAN,
-        ROUND_1,
-        ROUND_2,
-        invented,
-        invented,
-        split,
-        "not a correction",
-    ] {
+    for reply in [PLAN, invented, invented, split, "not a correction"] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let r = harness(
@@ -1988,7 +1973,7 @@ fn eval_credits_nothing_when_the_support_check_did_not_run() {
     std::fs::write(&key, EVAL_KEY).expect("key");
     let key = key.display().to_string();
     // The checker's split fails, so no claim is checked fact by fact.
-    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER] {
+    for reply in [PLAN, EVAL_ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     stub.script_chat(ChatScript::error(400, "the checker is down"));
@@ -2043,7 +2028,7 @@ const FOLLOW_UP_WORDS: &str = "Before you answer, look for what you say is missi
 
 /// Scripts one run of [`EVAL_KEY`]'s question answered with both claims.
 fn script_eval_run(stub: &StubServer) {
-    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
         stub.script_chat(ChatScript::answer(reply));
     }
 }
@@ -2058,7 +2043,7 @@ fn script_arm_run(stub: &StubServer, follow_up: bool) {
     } else {
         &[EVAL_ONE_SPLIT]
     };
-    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_GAP].iter().chain(rest) {
+    for reply in [PLAN, EVAL_GAP].iter().chain(rest) {
         stub.script_chat(ChatScript::answer(reply));
     }
 }
@@ -2091,7 +2076,7 @@ fn eval_noise_keeps_a_floor_that_paired_runs_mark_each_difference_against() {
     let key = key.display().to_string();
 
     // A run whose support check did not run is no sample of the harness, so no floor is kept.
-    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER] {
+    for reply in [PLAN, EVAL_ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     stub.script_chat(ChatScript::error(400, "the checker is down"));
@@ -3318,7 +3303,7 @@ fn ask_reviews_the_run_only_with_lessons_on_and_says_what_the_review_came_to() {
     // A later question's run: the same answer's claims are split from the saved reply, so that call is
     // not asked again.
     let script_again = || {
-        for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER] {
+        for reply in [PLAN, EVAL_ANSWER] {
             stub.script_chat(ChatScript::answer(reply));
         }
     };
@@ -3654,7 +3639,7 @@ fn paired_runs_refuse_an_arm_b_that_changes_nothing_or_names_no_lever() {
     for (lever, words) in [
         (
             "depth=off",
-            "no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, route, rerank, read-whole, pre-check, passes, lessons",
+            "no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, route, rerank, read-whole, pre-check, passes, lessons",
         ),
         // S099: lessons are a lever, on or off.
         ("lessons=maybe", "lessons is on or off, not `maybe`"),
@@ -3668,7 +3653,7 @@ fn paired_runs_refuse_an_arm_b_that_changes_nothing_or_names_no_lever() {
         ),
         (
             "targeted-reading=on",
-            "no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, route, rerank, read-whole, pre-check, passes, lessons",
+            "no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, route, rerank, read-whole, pre-check, passes, lessons",
         ),
         (
             "native-tools=on",
@@ -5774,7 +5759,7 @@ fn a_draft_section_task_fills_its_response_document_and_reopens_it_cleanly() {
     .expect("key");
     let answers = t.0.join("answers");
     // The template's one empty section, "4 Price", is asked as a question of its own.
-    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let key_s = key.display().to_string();
@@ -5859,7 +5844,7 @@ fn a_draft_section_run_is_credited_only_for_the_claims_its_file_holds() {
             .replace("| 50 words |", "| 10 words |"),
     )
     .expect("key");
-    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let answers = t.0.join("answers");
@@ -5979,7 +5964,7 @@ fn a_revise_clause_task_replaces_its_paragraph_as_a_tracked_change_and_keeps_a_p
         ),
     )
     .expect("key");
-    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let answers = t.0.join("answers");
@@ -6104,7 +6089,7 @@ fn a_deck_task_builds_a_deck_of_the_supported_claims_each_anchored() {
     mapped_demo(&stub, &t, &kc);
     let key = t.0.join("deck.key.md");
     std::fs::write(&key, document_key("kind: deck")).expect("key");
-    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let r = harness(
@@ -7020,8 +7005,8 @@ fn ask_research_plans_an_inquiry_and_prints_its_page_in_the_casebook() {
             .collect::<Vec<_>>()
     };
     let before = chats(&stub).len();
-    let plan = r#"{"approach":"Find who decided the opening date.","look_for":["the decision"],"tools":["resolve","neighbourhood"],"queries":[],"sources":["the exhibition plan"]}"#;
-    for reply in [plan, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+    let plan = r#"{"approach":"Find who decided the opening date.","look_for":["the decision"],"lookups":[{"name":"resolve","args":{"name":"Helen Okafor"},"why":"find her"},{"name":"neighbourhood","args":{"node":"Helen Okafor"},"why":"what she decided"}],"queries":[],"sources":["the exhibition plan"]}"#;
+    for reply in [plan, EVAL_ANSWER, EVAL_SPLIT] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let r = harness(
@@ -7059,7 +7044,7 @@ fn ask_research_plans_an_inquiry_and_prints_its_page_in_the_casebook() {
     );
 
     // An answer prints no such page; and research is kept in no chat, so it is refused with one.
-    for reply in [PLAN, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [PLAN, EVAL_ANSWER, EVAL_SPLIT] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let r = harness(&["ask", "Demo", "Who set the opening date?"], &kc, Some(&t));
@@ -7098,8 +7083,8 @@ fn eval_researches_a_key_whose_task_is_research_and_scores_its_answer() {
             .collect::<Vec<_>>()
     };
     let before = chats(&stub).len();
-    let plan = r#"{"approach":"Find who decided the opening date.","look_for":["the decision"],"tools":["resolve","neighbourhood"],"queries":[],"sources":["the exhibition plan"]}"#;
-    for reply in [plan, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+    let plan = r#"{"approach":"Find who decided the opening date.","look_for":["the decision"],"lookups":[{"name":"resolve","args":{"name":"Helen Okafor"},"why":"find her"},{"name":"neighbourhood","args":{"node":"Helen Okafor"},"why":"what she decided"}],"queries":[],"sources":["the exhibition plan"]}"#;
+    for reply in [plan, EVAL_ANSWER, EVAL_SPLIT] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let r = harness(
@@ -7129,7 +7114,7 @@ fn eval_researches_a_key_whose_task_is_research_and_scores_its_answer() {
     assert!(research_pages(&t, &kc).is_empty());
 
     // A page a person's own research kept is not the eval's to remove.
-    for reply in [plan, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [plan, EVAL_ANSWER, EVAL_SPLIT] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let r = harness(
@@ -7143,7 +7128,7 @@ fn eval_researches_a_key_whose_task_is_research_and_scores_its_answer() {
     // A run is named by the second it starts in, and these scripted runs take less than one: the
     // eval's run must not be named as the person's was.
     std::thread::sleep(std::time::Duration::from_millis(1100));
-    for reply in [plan, ROUND_1, ROUND_2, EVAL_ANSWER, EVAL_SPLIT] {
+    for reply in [plan, EVAL_ANSWER, EVAL_SPLIT] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let r = harness(
@@ -7185,7 +7170,7 @@ fn ask_research_prints_its_page_when_the_run_gives_no_answer() {
     let t = TempDir::new("ask-research-no-answer");
     let kc = MockKeychain::new();
     mapped_demo(&stub, &t, &kc);
-    let plan = r#"{"approach":"Find who decided the opening date.","look_for":["the decision"],"tools":["resolve","neighbourhood"],"queries":[],"sources":["the exhibition plan"]}"#;
+    let plan = r#"{"approach":"Find who decided the opening date.","look_for":["the decision"],"lookups":[{"name":"resolve","args":{"name":"Helen Okafor"},"why":"find her"},{"name":"neighbourhood","args":{"node":"Helen Okafor"},"why":"what she decided"}],"queries":[],"sources":["the exhibition plan"]}"#;
     // The plan, then a step that is no step at all, twice: the run fails with no answer.
     for reply in [plan, "neither a step", "nor this"] {
         stub.script_chat(ChatScript::answer(reply));
@@ -7403,7 +7388,7 @@ fn a_chat_turn_asked_from_the_command_line_says_what_it_remembered() {
             "said_1": choice("length_short"), "said_2": choice("other"), "said_3": choice("none")}}),
     );
     let script = || {
-        for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+        for reply in [PLAN, ANSWER, ANSWER] {
             stub.script_chat(ChatScript::answer(reply));
         }
     };

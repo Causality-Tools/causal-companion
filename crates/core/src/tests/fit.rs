@@ -8,6 +8,8 @@ use crate::*;
 
 fn input(rounds: u32) -> RunInput {
     let mut i = RunInput::new(TaskKind::Answer, "What led to the delay?");
+    // Lookups chosen round by round: the parked way (S238).
+    i.limits.at_once = false;
     i.tools = vec![ToolOffer {
         name: "resolve".into(),
         description: "Finds a name in the graph.".into(),

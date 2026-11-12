@@ -337,12 +337,45 @@ fn neighbourhood_lists_each_link_with_its_reason() {
     );
 }
 
+/// S238: a node is named by its name as well as its handle, so a lookup can be named before anything
+/// is shown; a name meaning several things is a correction naming them.
+#[test]
+fn a_node_may_be_named_by_its_name_and_a_name_meaning_several_is_corrected() {
+    let mut fx = fixture("tools-by-name");
+    let (by_name, _) = fx.ok("neighbourhood", json!({"node": "ada byron"}));
+    assert!(
+        by_name
+            .text
+            .starts_with("{0} \"Ada Byron\" (PERSON) has 1 link:"),
+        "{}",
+        by_name.text
+    );
+    let (paths, _) = fx.ok(
+        "causal_paths",
+        json!({"from": "Parts late", "to": "Launch delay"}),
+    );
+    assert!(paths.text.contains("CAUSED"), "{}", paths.text);
+    let (around, _) = fx.ok("timeline", json!({"around": "Launch delay"}));
+    assert!(around.text.contains("2026-03-14"), "{}", around.text);
+    Graph::new(&fx.store)
+        .expect("graph")
+        .add_node(NewNode::new("PERSON", "Ada Lovelace"))
+        .expect("node");
+    assert_eq!(
+        fx.correction("neighbourhood", json!({"node": "ada"})),
+        "neighbourhood: node: \"ada\" may mean 2 things: Ada Byron (PERSON), Ada Lovelace (PERSON); resolve it and use one's handle."
+    );
+    // The one whose name is the name given wins over names it only begins.
+    let (exact, _) = fx.ok("neighbourhood", json!({"node": "Ada Byron"}));
+    assert!(exact.text.starts_with("{0} \"Ada Byron\""));
+}
+
 #[test]
 fn a_bad_handle_earns_a_correction_and_a_foreign_one_is_not_in_this_project() {
     let mut fx = fixture("tools-handles");
     assert_eq!(
-        fx.correction("neighbourhood", json!({"node": "Ada Byron"})),
-        "neighbourhood: node takes a node handle such as N3, not \"Ada Byron\"; call resolve with its name first."
+        fx.correction("neighbourhood", json!({"node": "Charles Babbage"})),
+        "neighbourhood: node: nothing in the map is called \"Charles Babbage\"; try resolve with a shorter name, or search_project for the words."
     );
     assert_eq!(
         fx.correction("neighbourhood", json!({"node": "N9"})),

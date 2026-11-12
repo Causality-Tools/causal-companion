@@ -29,6 +29,8 @@ fn day_schema() -> Value {
 /// past the catalogue's switch: one at class (b), one that destroys at class (c).
 fn input() -> RunInput {
     let mut i = RunInput::new(TaskKind::Answer, "Will it rain today?");
+    // Lookups chosen round by round: the parked way (S238).
+    i.limits.at_once = false;
     i.tools = vec![
         offer(
             "search_extensions",

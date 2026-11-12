@@ -194,7 +194,8 @@ Results from `qwen3.8:27b` on a network GPU machine:
   floor. When no floor is stored, or the key has changed since, it says so; it also says when the floor was
   measured on other models or with another arm.
 - **The levers arm B can switch**, each on by default: `orientation`, `summaries`, `meaning` (search by meaning
-  beside words), `follow-up`, `after-parts` (the investigation after a reading in parts), `route` (`off` or
+  beside words), `follow-up`, `after-parts` (the investigation after a reading in parts), `at-once` (the plan's
+  lookups run at once; off, the model chooses them round by round, as before ADR 0110), `route` (`off` or
   `shadow`), and System One's `rerank`, `read-whole` and `pre-check`, as in `--arm-b orientation=off,rerank=off`.
   Each answer says what was switched off for it. A lever not built yet (chapters, seed skills, native tool
   calls) is refused, saying what it waits on.

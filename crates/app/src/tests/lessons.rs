@@ -1,7 +1,7 @@
 //! Story S099: at most one cited lesson a run, written by a review after the delivery, and off until
 //! switched on (E15-Learning.md).
 
-use super::harness_page::{ANSWER, PLAN, ROUND_1, ROUND_2, demo};
+use super::harness_page::{ANSWER, PLAN, demo};
 use super::*;
 use cc_graph::{WorkGraph, WorkKind, WorkLink, WorkNode, WorkTarget};
 use cc_learning::{Confidence, Trail};
@@ -29,7 +29,7 @@ async fn asked_this(
     routes: &Routes,
     question: &str,
 ) -> AnswerReport {
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     app.ask(entry, question, routes, |_| {}, &cc_host::Cancel::new())
@@ -132,15 +132,15 @@ async fn on_a_review_keeps_at_most_one_cited_lesson_and_records_its_step() {
     );
     let found = step_showing(
         &trail,
-        r#"Reading (step 4): resolve {"name":"Helen Okafor"} showed 1 thing, 0 of them cited by a claim that stood. Why: find her"#,
+        r#"Reading (step 3): resolve {"name":"Helen Okafor"} showed 1 thing, 0 of them cited by a claim that stood. Why: find her"#,
     );
     let nothing = step_showing(
         &trail,
-        r#"Reading (step 4): resolve {"name":"Tomas Brandt"} ran and showed nothing. Why: find him"#,
+        r#"Reading (step 3): resolve {"name":"Tomas Brandt"} ran and showed nothing. Why: find him"#,
     );
     step_showing(
         &trail,
-        r#"Reading (step 6): neighbourhood {"node":"N1"} showed 3 things, 1 of them cited by a claim that stood. Why: what she decided"#,
+        r#"Reading (step 3): neighbourhood {"node":"Helen Okafor"} showed 3 things, 1 of them cited by a claim that stood. Why: what she decided"#,
     );
     step_showing(&trail, "Planning (step 2). Why: ");
     assert_ne!(found, nothing);

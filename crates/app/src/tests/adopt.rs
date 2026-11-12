@@ -3,7 +3,7 @@
 //! above its project only as a closed form, once measured, never from a Private project, and reverts
 //! itself on the first unsupported claim.
 
-use super::harness_page::{ANSWER, PLAN, ROUND_1, ROUND_2, demo};
+use super::harness_page::{ANSWER, PLAN, demo};
 use super::*;
 use crate::improve::{ImproveEnding, Improved};
 use cc_learning::{
@@ -23,7 +23,7 @@ async fn asked(
     entry: &ProjectEntry,
     routes: &Routes,
 ) -> AnswerReport {
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     app.ask(entry, QUESTION, routes, |_| {}, &cc_host::Cancel::new())
@@ -52,7 +52,7 @@ async fn chosen_pass(
         .to_string(),
     ));
     stub.script_chat(ChatScript::answer(r#"{"edits":[],"because":[]}"#));
-    for reply in [PLAN, ROUND_1, ROUND_2, CLEAN] {
+    for reply in [PLAN, CLEAN] {
         stub.script_chat(ChatScript::answer(reply));
     }
     // The check after the candidate's delivery is left unanswered.
@@ -652,7 +652,7 @@ async fn the_first_unsupported_claim_in_a_later_run_reverts_a_promoted_win() {
 
     // A later run: the check after its delivery finds a figure its sources do not state, and the
     // correction is not made, so the claim is marked.
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     stub.script_chat(ChatScript::answer(

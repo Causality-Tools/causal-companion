@@ -1599,7 +1599,7 @@ fn compare_on(
 /// it takes, and what it switches. Each is on by default (routing shadowed), as the person's questions run,
 /// but lessons, which are off until measured to help (S099); a project is read as it is set unless
 /// `passes` names a way (S046).
-pub const LEVERS: [(&str, &str, &str); 11] = [
+pub const LEVERS: [(&str, &str, &str); 12] = [
     ("orientation", "on|off", "the Wiki's index orients the run"),
     (
         "summaries",
@@ -1616,6 +1616,11 @@ pub const LEVERS: [(&str, &str, &str); 11] = [
         "after-parts",
         "on|off",
         "after a reading in parts, what its readers did not find looked for",
+    ),
+    (
+        "at-once",
+        "on|off",
+        "the plan names every lookup and code runs them at once; off, the model chooses them round by round",
     ),
     (
         "route",
@@ -1758,6 +1763,10 @@ pub struct Arm {
     pub meaning: bool,
     #[serde(default = "on")]
     pub after_parts: bool,
+    /// The plan's lookups run at once (S238). A floor kept before the lever joined was asked round by
+    /// round, and reads it as off.
+    #[serde(default)]
+    pub at_once: bool,
     #[serde(default)]
     pub route: Routing,
     #[serde(default = "on")]
@@ -1784,6 +1793,7 @@ impl Default for Arm {
             summaries: true,
             meaning: true,
             after_parts: true,
+            at_once: true,
             route: Routing::Shadow,
             rerank: true,
             read_whole: true,
@@ -1806,6 +1816,7 @@ impl Arm {
                 "meaning" => arm.meaning = on,
                 "follow-up" => arm.follow_up = on,
                 "after-parts" => arm.after_parts = on,
+                "at-once" => arm.at_once = on,
                 "route" if lever.value == "off" => arm.route = Routing::Off,
                 "route" => arm.route = Routing::Shadow,
                 "rerank" => arm.rerank = on,
@@ -1822,7 +1833,7 @@ impl Arm {
     }
 
     /// Each lever's name and value, in [`LEVERS`]' order.
-    fn values(&self) -> [(&'static str, &'static str); 11] {
+    fn values(&self) -> [(&'static str, &'static str); 12] {
         let on = |b: bool| if b { "on" } else { "off" };
         [
             ("orientation", on(self.orientation)),
@@ -1830,6 +1841,7 @@ impl Arm {
             ("meaning", on(self.meaning)),
             ("follow-up", on(self.follow_up)),
             ("after-parts", on(self.after_parts)),
+            ("at-once", on(self.at_once)),
             (
                 "route",
                 match self.route {
@@ -1901,6 +1913,7 @@ impl Arm {
             meaning: self.meaning,
             follow_up: self.follow_up,
             after_parts: self.after_parts,
+            at_once: self.at_once,
             route: match self.route {
                 Routing::Off => cc_core::RouteMode::Off,
                 Routing::Shadow => cc_core::RouteMode::Shadow,
@@ -3271,6 +3284,7 @@ mod tests {
                 meaning: false,
                 follow_up: true,
                 after_parts: false,
+                at_once: true,
                 route: cc_core::RouteMode::Off,
                 triage: cc_core::TriageMode::Shadow,
                 rerank: false,
@@ -3353,7 +3367,7 @@ mod tests {
         );
         assert_eq!(
             parse_levers("depth=off"),
-            Err("no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, route, rerank, read-whole, pre-check, passes, lessons".into())
+            Err("no lever is called `depth`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, route, rerank, read-whole, pre-check, passes, lessons".into())
         );
         assert_eq!(
             parse_levers("follow-up=sideways"),
@@ -3373,22 +3387,27 @@ mod tests {
         // There is no targeted-reading mode to switch, so it is no lever, waiting or built.
         assert_eq!(
             parse_levers("targeted-reading=on"),
-            Err("no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, route, rerank, read-whole, pre-check, passes, lessons".into())
+            Err("no lever is called `targeted-reading`; the levers are orientation, summaries, meaning, follow-up, after-parts, at-once, route, rerank, read-whole, pre-check, passes, lessons".into())
         );
         assert_eq!(
             parse_levers("follow-up"),
             Err("`follow-up` sets no value: write lever=value, such as follow-up=off".into())
         );
         assert!(parse_levers(" , ").is_err());
-        // A floor kept before the other levers joined reads them at their defaults.
+        // A floor kept before the other levers joined reads them at their defaults, but for at-once: it
+        // was asked round by round (S238).
         let old: Arm = serde_json::from_str(r#"{"follow_up":false}"#).expect("an old arm");
         assert_eq!(
             old,
             Arm {
                 follow_up: false,
+                at_once: false,
                 ..Arm::default()
             }
         );
+        let rounds = a.with(&parse_levers("at-once=off").expect("levers"));
+        assert!(!rounds.levers().at_once);
+        assert_eq!(rounds.words(), "follow-up on, at-once off");
     }
 
     /// S093: a task's floor is kept under its key's folder and name, never inside a repository, and read

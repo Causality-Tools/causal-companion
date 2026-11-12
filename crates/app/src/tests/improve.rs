@@ -2,7 +2,7 @@
 //! estimate from the first run's meter, its own budget and Stop, the editors' calls with no score in
 //! them, each candidate run once, the blind choice, and the chosen output kept beside the first.
 
-use super::harness_page::{ANSWER, PLAN, ROUND_1, ROUND_2, demo};
+use super::harness_page::{ANSWER, PLAN, demo};
 use super::*;
 use crate::improve::{CUT_SHORT, ImproveEnding, Improved, LaneState};
 use cc_core::{Budget, Meter};
@@ -18,7 +18,7 @@ async fn asked(
     entry: &ProjectEntry,
     routes: &Routes,
 ) -> AnswerReport {
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     app.ask(entry, QUESTION, routes, |_| {}, &cc_host::Cancel::new())
@@ -127,14 +127,14 @@ async fn the_estimate_comes_from_the_first_runs_meter() {
     );
     assert_eq!(before.budget, cc_learning::pass_budget(Budget::default()));
 
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let asked = app
         .ask(&entry, QUESTION, &routes, |_| {}, &cc_host::Cancel::new())
         .await
         .expect("asked");
-    assert!(asked.spent.calls >= 4, "{:?}", asked.spent);
+    assert!(asked.spent.calls >= 3, "{:?}", asked.spent);
     let estimate = app.improve_estimate(&entry).expect("estimate");
     assert_eq!(estimate.last, Some(asked.spent), "the run's own meter");
     let cost = estimate.cost.expect("a cost");
@@ -210,7 +210,7 @@ async fn a_pass_runs_each_candidate_once_and_keeps_the_chosen_output_beside_the_
     const PRACTICE: &str = r#"{"step":"final_answer","claims":[
       {"text":"The opening date was Helen Okafor's to set.","cites":["E1"]}],"caveats":[]}"#;
     for answer in [PROCEDURE, PRACTICE] {
-        for reply in [PLAN, ROUND_1, ROUND_2, answer] {
+        for reply in [PLAN, answer] {
             stub.script_chat(ChatScript::answer(reply));
         }
         script_no_check(&stub);
@@ -309,7 +309,7 @@ async fn a_pass_runs_each_candidate_once_and_keeps_the_chosen_output_beside_the_
     );
 
     // The pass spent what its own calls and its candidates' runs cost, uncached.
-    assert_eq!(pass.spent.calls, 2 + 4 + 4 + 1, "{:?}", pass.spent);
+    assert_eq!(pass.spent.calls, 2 + 2 + 2 + 1, "{:?}", pass.spent);
     assert_eq!(pass.spent.cached, 0);
     for words in [
         "Asking the procedure editor what it would change",
@@ -418,7 +418,7 @@ async fn a_candidates_run_replays_the_first_from_the_cache_while_its_edit_reache
         answer.harness, first.harness,
         "its own harness all the same"
     );
-    assert!(pass.spent.cached >= 4, "{:?}", pass.spent);
+    assert!(pass.spent.cached >= 3, "{:?}", pass.spent);
     // The current harness can win: chosen blind, the first result stands and nothing is beside it.
     assert_eq!(pass.ending, ImproveEnding::KeptFirst, "{pass:#?}");
     assert_eq!(
@@ -640,24 +640,24 @@ async fn a_pass_refuses_above_its_budget_and_ends_when_it_reaches_it() {
     assert_eq!(chat_bodies(&stub).len(), before, "no model was asked");
     assert_eq!(app.improved(&entry, &first.run).expect("read"), Some(pass));
 
-    // A budget the estimate just fits. The editors' two calls leave the first candidate eight calls and
-    // the second three: each runs under what the pass has left, and is told so. The second ends over
+    // A budget the estimate just fits. The editors' two calls leave the first candidate four calls and
+    // the second one: each runs under what the pass has left, and is told so. The second ends over
     // it, the pass has reached its budget, and it ends there: no selector is asked and nothing is chosen.
     let fits = Budget {
         calls: cost.calls * 2,
         ..whole
     };
-    assert_eq!(fits.calls, 10);
+    assert_eq!(fits.calls, 6);
     stub.script_chat(ChatScript::answer(&proposal("approach.md", "Plan first.")));
     stub.script_chat(ChatScript::answer(&proposal(
         "tools.md",
         "resolve finds a person.",
     )));
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     script_no_check(&stub);
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let before = chat_bodies(&stub).len();
@@ -701,8 +701,8 @@ async fn a_pass_refuses_above_its_budget_and_ends_when_it_reaches_it() {
     );
     let asked: Vec<String> = chat_bodies(&stub)[before..].iter().map(said).collect();
     for left in [
-        "Budget for the whole run: 8 model calls",
-        "Budget for the whole run: 3 model calls",
+        "Budget for the whole run: 4 model calls",
+        "Budget for the whole run: 1 model calls",
     ] {
         assert!(
             asked.iter().any(|a| a.contains(left)),
@@ -1035,7 +1035,7 @@ async fn a_candidates_run_is_given_the_profile_the_first_answer_was_written_to()
             },
         )
         .expect("kept");
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let (asked, _) = app
@@ -1090,7 +1090,7 @@ async fn a_candidates_run_is_given_the_profile_the_first_answer_was_written_to()
     let before = chat_bodies(&stub).len();
     stub.script_chat(ChatScript::answer(&proposal("approach.md", "Plan first.")));
     stub.script_chat(ChatScript::answer(NOTHING));
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER] {
+    for reply in [PLAN, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     script_no_check(&stub);

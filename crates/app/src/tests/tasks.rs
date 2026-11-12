@@ -295,8 +295,7 @@ async fn run_task_on(
     app.map(&p, |_| {}).expect("mapped");
     let app = app.with_task_key(a_key()).offering_as(TOOL, class);
     for reply in [
-        r#"{"approach":"Find who decided.","look_for":["the decision"],"tools":["resolve"]}"#,
-        r#"{"step":"call_tools","calls":[{"name":"resolve","args":{"name":"Helen Okafor"},"why":"find her"}]}"#,
+        r#"{"approach":"Find who decided.","look_for":["the decision"],"lookups":[{"name":"resolve","args":{"name":"Helen Okafor"},"why":"find her"}]}"#,
         r#"{"step":"final_answer","claims":[],"caveats":["Nothing in the folder says who decided."]}"#,
     ] {
         stub.script_chat(ChatScript::answer(reply));

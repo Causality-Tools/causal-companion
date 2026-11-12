@@ -218,7 +218,7 @@ async fn a_hand_edit_in_the_folder_is_named_and_the_codex_keeps_its_own_page() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_run_that_writes_pages_mirrors_them_after_it_ends() {
-    use super::harness_page::{ANSWER, PLAN, ROUND_1, ROUND_2, demo};
+    use super::harness_page::{ANSWER, PLAN, demo};
     let t = TempDir::new("app-codex-run").expect("temp");
     let (stub, app, entry, routes) = demo(&t).await;
     let chosen = t.path().join("Codex");
@@ -228,7 +228,7 @@ async fn a_run_that_writes_pages_mirrors_them_after_it_ends() {
         .join(cc_codex::HARNESS_PATH);
     assert!(!harness.exists(), "no run yet, no harness page");
 
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let asked = app

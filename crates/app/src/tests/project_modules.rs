@@ -3,7 +3,7 @@
 //! modules that fit on one card, and the best accepted becomes primary, the rest secondary; a better
 //! fit later is offered once, and a decline is remembered. Every module and file here is invented.
 
-use super::harness_page::{ANSWER, PLAN, ROUND_1, ROUND_2, demo};
+use super::harness_page::{ANSWER, PLAN, demo};
 use super::*;
 use crate::modules::{Framing, GENERAL_ANGLE, OFFER_LINE, Role, Suggestion, roles};
 use serde_json::json;
@@ -83,7 +83,7 @@ async fn a_project_with_no_module_runs_on_the_base_ontology_and_the_general_angl
         cc_graph::Ontology::base()
     );
     let ask = async |q: &str| {
-        for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+        for reply in [PLAN, ANSWER, ANSWER] {
             stub.script_chat(ChatScript::answer(reply));
         }
         app.ask(&entry, q, &routes, |_| {}, &cc_host::Cancel::new())

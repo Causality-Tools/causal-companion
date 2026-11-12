@@ -11,9 +11,8 @@ const EXTRACTED: &str = r#"{"entities":[
   {"type":"EVENT","name":"Exhibition opening","quote":"The exhibition opens to the public on Saturday 14 March 2026."}],
  "relations":[
   {"from":"Helen Okafor","type":"DECIDED","to":"Exhibition opening","reason":"She holds the authority to set the opening date.","quote":"holds delegated authority to set and change the opening date"}]}"#;
-pub(super) const PLAN: &str = r#"{"approach":"Find who decided the opening date.","look_for":["the decision"],"tools":["resolve","neighbourhood"]}"#;
-pub(super) const ROUND_1: &str = r#"{"step":"call_tools","calls":[{"name":"resolve","args":{"name":"Helen Okafor"},"why":"find her"},{"name":"resolve","args":{"name":"Tomas Brandt"},"why":"find him"}]}"#;
-pub(super) const ROUND_2: &str = r#"{"step":"call_tools","calls":[{"name":"neighbourhood","args":{"node":"N1"},"why":"what she decided"}]}"#;
+/// The plan names its three lookups, run at once (S238): the map by name, so no handle is needed first.
+pub(super) const PLAN: &str = r#"{"approach":"Find who decided the opening date.","look_for":["the decision"],"lookups":[{"name":"resolve","args":{"name":"Helen Okafor"},"why":"find her"},{"name":"resolve","args":{"name":"Tomas Brandt"},"why":"find him"},{"name":"neighbourhood","args":{"node":"Helen Okafor"},"why":"what she decided"}]}"#;
 /// Two claims backed by the link the second lookup showed, the first naming someone its source does
 /// not, and one citing a quote the run never saw.
 pub(super) const ANSWER: &str = r#"{"step":"final_answer","claims":[
@@ -91,7 +90,7 @@ async fn the_harness_page_is_rebuilt_from_the_work_graph_after_every_run() {
 
     // A plan, three lookups (one of a name the map does not hold), an answer whose third claim cites a
     // quote never shown, and its repair.
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let asked = app
@@ -127,7 +126,7 @@ async fn the_harness_page_is_rebuilt_from_the_work_graph_after_every_run() {
     }
     let behind = body
         .lines()
-        .find(|l| l.contains(r#"neighbourhood {"node":"N1"}: 1 of the "#))
+        .find(|l| l.contains(r#"neighbourhood {"node":"Helen Okafor"}: 1 of the "#))
         .unwrap_or_else(|| panic!("the lookup behind the claims is listed:\n{body}"));
     assert!(
         behind.starts_with(&format!("- `{}` step ", answer.run))
@@ -598,7 +597,7 @@ async fn a_harness_page_that_cannot_be_written_is_said_beside_the_answer() {
             .expect("trigger");
         crate::work::write_harness_page(&store, "ask-0").expect_err("refused");
     }
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let asked = app

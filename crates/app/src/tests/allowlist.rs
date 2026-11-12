@@ -485,8 +485,7 @@ async fn ask_on(t: &TempDir, list: cc_approvals::Allowlist, private: bool) -> Ap
     let app = app.with_allowlist(list).offering_as(TOOL, ToolClass::B);
     let routes = app.routes(app.ask_level(&project)).await.expect("routes");
     for reply in [
-        r#"{"approach":"Find who decided.","look_for":["the decision"],"tools":["resolve"]}"#,
-        r#"{"step":"call_tools","calls":[{"name":"resolve","args":{"name":"Helen Okafor"},"why":"find her"}]}"#,
+        r#"{"approach":"Find who decided.","look_for":["the decision"],"lookups":[{"name":"resolve","args":{"name":"Helen Okafor"},"why":"find her"}]}"#,
         r#"{"step":"final_answer","claims":[],"caveats":["Nothing in the folder says who decided."]}"#,
     ] {
         stub.script_chat(ChatScript::answer(reply));

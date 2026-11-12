@@ -12,6 +12,8 @@ const QUESTION: &str = "Could this command destroy or send data?";
 /// System One is asked about every other, as data.
 fn input() -> RunInput {
     let mut i = RunInput::new(TaskKind::Answer, "Do the tests pass?");
+    // Lookups chosen round by round: the parked way (S238).
+    i.limits.at_once = false;
     i.tools = vec![ToolOffer {
         name: "run_command".into(),
         description: "Run a command.".into(),

@@ -2,7 +2,7 @@
 //! here is invented; Crossref and OpenAlex are stubs on this machine, the dialog a stand-in and the model
 //! a stub: no test reaches the internet.
 
-use super::harness_page::{PLAN, ROUND_1, ROUND_2, demo};
+use super::harness_page::{PLAN, demo};
 use super::*;
 use crate::confirm::{Confirm, Confirmation, Confirmed};
 use cc_egress::Mode;
@@ -625,7 +625,7 @@ async fn an_asked_answers_references_are_marked_before_it_is_shown_and_kept() {
   {"text":"Helen Okafor decided the opening date, as Tarn et al. (2019) describe.","cites":["E1","E1"]},
   {"text":"The opening date was hers to set.","cites":["E1"]},
   {"text":"The lens was damaged.","cites":["ev_999"]}],"caveats":["Voss et al. (2021) was not among the files."]}"#;
-    for reply in [PLAN, ROUND_1, ROUND_2, answer, answer] {
+    for reply in [PLAN, answer, answer] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let asked = app
@@ -686,7 +686,7 @@ async fn a_private_projects_reference_is_never_looked_up_and_a_shared_ones_is_on
     let ask = |entry: ProjectEntry| {
         let (app, stub, routes, answer) = (&app, &stub, &routes, &answer);
         async move {
-            for reply in [PLAN, ROUND_1, ROUND_2, answer.as_str()] {
+            for reply in [PLAN, answer.as_str()] {
                 stub.script_chat(ChatScript::answer(reply));
             }
             app.ask(

@@ -3,7 +3,7 @@
 //! an undo are followed by a count of what is shared across the person's projects.
 
 use super::adopt::{WALK, bare_project, learned, open_app, seed_win, win};
-use super::harness_page::{ANSWER, PLAN, ROUND_1, ROUND_2, demo};
+use super::harness_page::{ANSWER, PLAN, demo};
 use super::*;
 use cc_learning::{
     Action, Adopted, Author, Confidence, DAY, Ledger, Lesson, Lessons, PromotionState,
@@ -49,7 +49,7 @@ async fn plan_of(
     routes: &Routes,
 ) -> (AnswerReport, String) {
     let before = stub.requests().len();
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let answer = app

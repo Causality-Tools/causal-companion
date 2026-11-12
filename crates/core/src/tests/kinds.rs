@@ -365,9 +365,16 @@ fn an_edit_whose_plan_names_no_tool_is_written_from_the_open_file_alone() {
     assert!(!writing.contains("Tools you may call:"), "{writing}");
     assert!(!writing.contains("The supplier missed the March delivery."));
 
-    // The same plan naming a tool still looks things up, and is shown the material.
-    let looks = r#"{"approach":"Check the minutes, then rewrite.","look_for":[],"tools":["search_project"],"parts":[{"part":"rewrite","look_for":[]}]}"#;
+    // The same plan naming a lookup still looks it up, and is shown the material (S238: the lookup runs
+    // at once, and the writer is offered no tools).
+    let looks = r#"{"approach":"Check the minutes, then rewrite.","look_for":[],"lookups":[{"name":"search_project","args":{},"why":"the minutes"}],"parts":[{"part":"rewrite","look_for":[]}]}"#;
     let log = drive(i, &[looks, edited]);
+    assert!(
+        log.turns
+            .iter()
+            .flat_map(|t| t.effects.iter())
+            .any(|e| matches!(e, Effect::Tool { name, .. } if name == "search_project"))
+    );
     let second = log
         .turns
         .iter()
@@ -379,5 +386,5 @@ fn an_edit_whose_plan_names_no_tool_is_written_from_the_open_file_alone() {
         .nth(1)
         .expect("a step after the plan");
     assert!(second.contains("Material, each with its handle"));
-    assert!(second.contains("Tools you may call:"));
+    assert!(!second.contains("Tools you may call:"), "{second}");
 }

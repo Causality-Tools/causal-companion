@@ -828,6 +828,9 @@ pub struct Levers {
     /// After a reading in parts, what its readers did not find is looked for when the answer names
     /// nothing missing (S035).
     pub after_parts: bool,
+    /// The plan names every lookup and code runs them at once, the writer then writing once (S238, ADR
+    /// 0110); off, the model chooses its lookups round by round, as before.
+    pub at_once: bool,
     /// How the task's kind is routed with System One (S031): shadowed by default; off, it is not asked.
     pub route: cc_core::RouteMode,
     /// How System One triages what the run's tools return for instructions addressed to an AI (S081):
@@ -857,6 +860,7 @@ impl Default for Levers {
             meaning: true,
             follow_up: true,
             after_parts: true,
+            at_once: true,
             route: cc_core::RouteMode::default(),
             triage: cc_core::TriageMode::Shadow,
             rerank: true,
@@ -877,6 +881,7 @@ impl Levers {
             (self.meaning, "search by meaning"),
             (self.follow_up, "the follow-up of the gaps"),
             (self.after_parts, "the investigation after parts"),
+            (self.at_once, "looking everything up at once"),
             (
                 self.route != cc_core::RouteMode::Off,
                 "System One's routing",

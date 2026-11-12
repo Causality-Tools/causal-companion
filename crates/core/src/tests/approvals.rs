@@ -7,6 +7,8 @@ use crate::*;
 
 fn input() -> RunInput {
     let mut i = RunInput::new(TaskKind::Answer, "What changed on the supplier's site?");
+    // Lookups chosen round by round: the parked way (S238).
+    i.limits.at_once = false;
     let offer = |name: &str, class: ToolClass| ToolOffer {
         name: name.into(),
         description: "A tool.".into(),
@@ -202,6 +204,8 @@ fn a_block_is_said_kept_on_the_step_and_told_to_the_model() {
 /// S071: a run offered a command tool at class (b), with the commands known only to read as data.
 fn command_input() -> RunInput {
     let mut i = RunInput::new(TaskKind::Answer, "Is the working tree clean?");
+    // Lookups chosen round by round: the parked way (S238).
+    i.limits.at_once = false;
     i.tools = vec![ToolOffer {
         name: "run_command".into(),
         description: "Run a command.".into(),

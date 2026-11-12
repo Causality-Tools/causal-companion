@@ -680,8 +680,15 @@ pub struct Plan {
     pub approach: String,
     /// The names, facts and questions to look for.
     pub look_for: Vec<String>,
-    /// The tools it means to use.
+    /// The tools it means to use. A plan that names its lookups (ADR 0110) is given them by code, from
+    /// the lookups' tools.
+    #[serde(default)]
     pub tools: Vec<String>,
+    /// Every lookup the task needs, each a call with its arguments (S238, ADR 0110): code runs them
+    /// side by side before anything is written, with no model call between them. None, when nothing
+    /// needs looking up.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lookups: Vec<AskedCall>,
     /// The question's parts, each with what to look for: every part must be answered or named as
     /// unanswered.
     #[serde(default)]
@@ -726,15 +733,41 @@ pub struct PlanPart {
 /// The most parts a plan may split a question into.
 pub const MAX_PARTS: usize = 4;
 
-/// The schema of the plan step; with `choose_kind`, the plan also picks the task kind.
-pub fn plan_schema(tools: &[ToolOffer], choose_kind: bool) -> Value {
+/// The schema of the plan step; with `choose_kind`, the plan also picks the task kind. With `lookups`,
+/// the plan names every lookup the task needs, at most that many, each a call with its arguments (S238,
+/// ADR 0110), in place of the tools it means to use.
+pub fn plan_schema(tools: &[ToolOffer], choose_kind: bool, lookups: Option<u32>) -> Value {
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+    let (field, list) = match lookups {
+        Some(most) => (
+            "lookups",
+            json!({
+                "type": "array",
+                "maxItems": most,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "enum": names },
+                        "args": { "type": "object" },
+                        "why": { "type": "string" },
+                        "part": { "type": "integer", "minimum": 1, "maximum": MAX_PARTS }
+                    },
+                    "required": ["name", "args", "why"],
+                    "additionalProperties": false
+                }
+            }),
+        ),
+        None => (
+            "tools",
+            json!({ "type": "array", "items": { "type": "string", "enum": names } }),
+        ),
+    };
     let mut schema = json!({
         "type": "object",
         "properties": {
             "approach": { "type": "string" },
             "look_for": { "type": "array", "items": { "type": "string" } },
-            "tools": { "type": "array", "items": { "type": "string", "enum": names } },
+            field: list,
             "parts": {
                 "type": "array",
                 "minItems": 1,
@@ -750,7 +783,7 @@ pub fn plan_schema(tools: &[ToolOffer], choose_kind: bool) -> Value {
                 }
             }
         },
-        "required": ["approach", "look_for", "tools", "parts"],
+        "required": ["approach", "look_for", field, "parts"],
         "additionalProperties": false
     });
     if choose_kind {
@@ -760,21 +793,24 @@ pub fn plan_schema(tools: &[ToolOffer], choose_kind: bool) -> Value {
             .map(|k| crate::run::kind_key(*k))
             .collect();
         schema["properties"]["kind"] = json!({ "type": "string", "enum": kinds });
-        schema["required"] = json!(["approach", "look_for", "tools", "parts", "kind"]);
+        schema["required"] = json!(["approach", "look_for", field, "parts", "kind"]);
     }
     schema
 }
 
 /// The schema of a research task's plan step (S082): the plan's own fields, the seed queries and the
 /// sources that bear. The kind is settled before an inquiry is planned, so it never chooses one.
-pub fn research_plan_schema(tools: &[ToolOffer]) -> Value {
-    let mut schema = plan_schema(tools, false);
+pub fn research_plan_schema(tools: &[ToolOffer], lookups: Option<u32>) -> Value {
+    let mut schema = plan_schema(tools, false, lookups);
     let list = json!({ "type": "array", "items": { "type": "string" } });
     schema["properties"]["queries"] = list.clone();
     schema["properties"]["sources"] = list;
-    schema["required"] = json!([
-        "approach", "look_for", "tools", "parts", "queries", "sources"
-    ]);
+    let field = if lookups.is_some() {
+        "lookups"
+    } else {
+        "tools"
+    };
+    schema["required"] = json!(["approach", "look_for", field, "parts", "queries", "sources"]);
     schema
 }
 

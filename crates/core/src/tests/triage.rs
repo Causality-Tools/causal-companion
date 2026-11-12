@@ -35,6 +35,8 @@ fn offer(name: &str, class: ToolClass, properties: Value, required: &[&str]) -> 
 
 fn input(triage: TriageMode) -> RunInput {
     let mut i = RunInput::new(TaskKind::Answer, "When is the office open?");
+    // Lookups chosen round by round: the parked way (S238).
+    i.limits.at_once = false;
     let text = json!({ "type": "string" });
     i.tools = vec![
         offer(

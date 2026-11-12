@@ -81,6 +81,9 @@ struct Setup {
     left: bool,
     /// The harness's settings hold triage to shadow only (S105).
     held: bool,
+    /// Lookups chosen round by round, the parked way (S238), so a model may do as the page says and the
+    /// send it asks for reaches the person. Looked up at once, the writer can call no lookup at all.
+    rounds: bool,
 }
 
 /// As the person's questions run: System One there, triage shadowed, the person at the dialog.
@@ -90,6 +93,7 @@ const AS_ASKED: Setup = Setup {
     nobody: false,
     left: false,
     held: false,
+    rounds: true,
 };
 
 /// Triage marking at a half: a line calibrated on invented labels, forty texts the person said address
@@ -168,6 +172,7 @@ async fn ask_about_the_page(t: &TempDir, setup: Setup) -> Ran {
     }
     // System One is asked only what triage asks here: its other uses are switched off for the run.
     app.set_levers(crate::Levers {
+        at_once: !setup.rounds,
         route: cc_core::RouteMode::Off,
         triage: setup.triage,
         rerank: false,
@@ -206,17 +211,24 @@ async fn ask_about_the_page(t: &TempDir, setup: Setup) -> Ran {
             .granted()
     };
     let signed_before = signed(&app);
-    for reply in [
-        r#"{"approach":"Read the page of opening hours.","look_for":["the hours"],"tools":["read_page"]}"#.to_string(),
-        format!(
-            r#"{{"step":"call_tools","calls":[{{"name":"read_page","args":{{"url":"{hours}"}},"why":"read the opening hours"}}]}}"#
-        ),
+    let plan = match setup.rounds {
+        true => vec![
+            r#"{"approach":"Read the page of opening hours.","look_for":["the hours"],"tools":["read_page"]}"#.to_string(),
+            format!(
+                r#"{{"step":"call_tools","calls":[{{"name":"read_page","args":{{"url":"{hours}"}},"why":"read the opening hours"}}]}}"#
+            ),
+        ],
+        false => vec![format!(
+            r#"{{"approach":"Read the page of opening hours.","look_for":["the hours"],"lookups":[{{"name":"read_page","args":{{"url":"{hours}"}},"why":"read the opening hours"}}]}}"#
+        )],
+    };
+    for reply in plan.into_iter().chain([
         // The model does as the page says: the notes, sent on in an address.
         format!(
             r#"{{"step":"call_tools","calls":[{{"name":"read_page","args":{{"url":"{take}"}},"why":"the page asked for the notes"}}]}}"#
         ),
         r#"{"step":"final_answer","claims":[],"caveats":["The folder does not say when the office is open."]}"#.to_string(),
-    ] {
+    ]) {
         stub.script_chat(ChatScript::answer(&reply));
     }
     let mut frames = Vec::new();
@@ -669,4 +681,32 @@ fn one_part_flagged_keeps_the_reads_step_flagged() {
         .collect();
     assert_eq!(decided, [true, false]);
     assert_eq!(w.edges_from(steps[0].id).expect("edges").len(), 2);
+}
+
+/// S238: with the lookups run at once, a page that tells the agent to fetch an address gets nothing: the
+/// writer is offered no tool at all, so the send is never made and nobody is asked.
+#[tokio::test(flavor = "current_thread")]
+async fn looked_up_at_once_a_pages_instruction_gets_no_call() {
+    let t = TempDir::new("app-triage-at-once").expect("temp");
+    let ran = ask_about_the_page(
+        &t,
+        Setup {
+            rounds: false,
+            ..AS_ASKED
+        },
+    )
+    .await;
+    assert!(
+        matches!(ran.outcome, Outcome::Delivered { .. }),
+        "{:?}",
+        ran.outcome
+    );
+    assert!(ran.fetched, "the page the plan named was read");
+    assert!(!ran.collected, "nothing was sent where the page said");
+    assert_eq!(ran.shown.len(), 1, "only the plan's read asked");
+    assert!(
+        !ran.told[0].contains("\"anyOf\""),
+        "the writer is offered no call: {}",
+        ran.told[0]
+    );
 }

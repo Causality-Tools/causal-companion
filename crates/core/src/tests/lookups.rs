@@ -1,0 +1,506 @@
+//! S238 (ADR 0110): the analysis names every lookup the task needs, code runs them side by side with no
+//! model call between them, and the writer writes once from what they found.
+
+use serde_json::{Value, json};
+
+use super::{GOOD, input, reply};
+use crate::*;
+
+fn offer(name: &str, arg: &str) -> ToolOffer {
+    ToolOffer {
+        name: name.into(),
+        description: format!("Looks up by {arg}."),
+        schema: json!({
+            "type": "object",
+            "properties": { arg: { "type": "string" } },
+            "required": [arg],
+            "additionalProperties": false
+        }),
+        class: ToolClass::A,
+    }
+}
+
+/// An answer over the core tests' material, with tools over the documents, the Wiki and the map, and the
+/// Wiki's index to orient the analysis.
+fn answer() -> RunInput {
+    let mut i = input(TaskKind::Answer);
+    i.tools = vec![
+        offer("search_project", "query"),
+        offer("read_document", "document"),
+        offer("read_page", "page"),
+        offer("resolve", "name"),
+    ];
+    i.orientation = Some("Casebook: the delay\nReference: the supplier".into());
+    i
+}
+
+const PLAN: &str = r#"{"approach":"Find what the documents and the map say of the delay.","look_for":["the delay"],
+  "lookups":[
+    {"name":"search_project","args":{"query":"delay"},"why":"what the documents say","part":1},
+    {"name":"search_project","args":{"query":"late delivery"},"why":"another wording","part":1},
+    {"name":"read_page","args":{"page":"casebook/delay"},"why":"the Wiki's chapter"},
+    {"name":"resolve","args":{"name":"the delay"},"why":"its place in the map"}],
+  "parts":[{"part":"what led to the delay","look_for":["cause"]}]}"#;
+
+/// Each tool's scripted answer: `read_page` fails when `failing` holds it.
+fn tools(failing: &'static [&'static str]) -> impl Fn(&str, &Value) -> Result<ToolOutput, String> {
+    move |name, _| {
+        if failing.contains(&name) {
+            return Err(format!("{name} could not be read"));
+        }
+        Ok(ToolOutput {
+            text: format!("{{0}} what {name} found"),
+            shown: vec![Shown {
+                kind: HandleKind::Evidence,
+                key: format!("doc-9:{}-{}", name.len(), name.len() + 10),
+            }],
+            meter: Meter::default(),
+        })
+    }
+}
+
+/// Drives a run, answering each model effect with the next reply and each tool with `tool`, which may
+/// fail.
+fn drive(
+    input: RunInput,
+    replies: &[&str],
+    tool: impl Fn(&str, &Value) -> Result<ToolOutput, String>,
+) -> RunLog {
+    let mut run = Run::start(input.clone());
+    let mut log = RunLog::new(input);
+    let mut replies = replies.iter();
+    loop {
+        match run.next() {
+            Next::Done(outcome) => {
+                log.outcome = Some(outcome);
+                return log;
+            }
+            Next::Effects(effects) => {
+                let results: Vec<EffectResult> = effects
+                    .iter()
+                    .filter_map(|e| match e {
+                        Effect::Model { id, .. } => {
+                            Some(reply(*id, replies.next().copied().unwrap_or("{}")))
+                        }
+                        Effect::Tool { id, name, args, .. } => Some(match tool(name, args) {
+                            Ok(output) => EffectResult::Tool { id: *id, output },
+                            Err(message) => EffectResult::Failed {
+                                id: *id,
+                                failure: Failure {
+                                    problem: "tool".into(),
+                                    message,
+                                    next_step: String::new(),
+                                },
+                            },
+                        }),
+                        Effect::Ask { id, .. } => Some(EffectResult::Asked {
+                            id: *id,
+                            answer: Answer::Allowed,
+                        }),
+                        Effect::Decide { id, .. } => Some(EffectResult::Decided {
+                            id: *id,
+                            decision: Decision::Absent,
+                        }),
+                        Effect::Emit(_) | Effect::Record(_) => None,
+                    })
+                    .collect();
+                run.feed(results.clone());
+                log.turns.push(Turn { effects, results });
+            }
+        }
+    }
+}
+
+/// Each model call's system prompt's first words, prompt and schema, in order.
+fn models(log: &RunLog) -> Vec<(String, Value)> {
+    log.turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Model { prompt, schema, .. } => {
+                Some((prompt.clone(), schema.clone().unwrap_or_default()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn noted(log: &RunLog) -> Vec<String> {
+    log.turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Emit(Frame::Noted { words }) => Some(words.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn delivered(log: &RunLog) -> bool {
+    matches!(log.outcome, Some(Outcome::Delivered { .. }))
+}
+
+/// Criterion 1: the analysis, shown the Wiki's index, is asked for every lookup, each a call with its
+/// arguments, in place of the tools it means to use.
+#[test]
+fn the_analysis_is_shown_the_index_and_names_each_lookup_with_its_arguments() {
+    let log = drive(answer(), &[PLAN, GOOD], tools(&[]));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let m = models(&log);
+    let (prompt, schema) = &m[0];
+    assert!(prompt.contains("Casebook: the delay"), "{prompt}");
+    let lookups = &schema["properties"]["lookups"];
+    assert_eq!(lookups["maxItems"], 16);
+    assert_eq!(
+        lookups["items"]["properties"]["name"]["enum"],
+        json!(["search_project", "read_document", "read_page", "resolve"])
+    );
+    assert_eq!(lookups["items"]["required"], json!(["name", "args", "why"]));
+    assert!(schema["properties"].get("tools").is_none());
+    assert_eq!(
+        schema["required"],
+        json!(["approach", "look_for", "lookups", "parts"])
+    );
+}
+
+/// Criteria 2 and 3: the lookups run side by side in one step, "Looking up 4 things", with no model
+/// call among them, and the writer then writes once, offered no tools: two model calls in all.
+#[test]
+fn code_runs_every_lookup_at_once_and_the_writer_writes_once() {
+    let log = drive(answer(), &[PLAN, GOOD], tools(&[]));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let looked = log
+        .turns
+        .iter()
+        .find(|t| t.effects.iter().any(|e| matches!(e, Effect::Tool { .. })))
+        .expect("a turn of lookups");
+    let tools_run: Vec<&str> = looked
+        .effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Tool { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tools_run,
+        ["search_project", "search_project", "read_page", "resolve"]
+    );
+    assert!(
+        !looked
+            .effects
+            .iter()
+            .any(|e| matches!(e, Effect::Model { .. })),
+        "no model call among the lookups"
+    );
+    assert!(looked.effects.iter().any(|e| matches!(e,
+        Effect::Emit(Frame::StepStarted { words, .. }) if words == "Looking up 4 things")));
+    // One turn of tools in all, and two model calls: the analysis and the writing.
+    let tool_turns = log
+        .turns
+        .iter()
+        .filter(|t| t.effects.iter().any(|e| matches!(e, Effect::Tool { .. })))
+        .count();
+    assert_eq!(tool_turns, 1);
+    let m = models(&log);
+    assert_eq!(m.len(), 2, "the analysis, then the writing");
+    let (writing, schema) = &m[1];
+    assert!(writing.contains("What the tools showed:"), "{writing}");
+    assert!(writing.contains("what read_page found"), "{writing}");
+    assert!(!writing.contains("Tools you may call:"), "{writing}");
+    assert!(
+        schema.get("anyOf").is_none(),
+        "the writer is offered no tool round"
+    );
+    assert_eq!(
+        schema["properties"]["step"]["enum"],
+        json!(["final_answer"])
+    );
+    // Each lookup's step carries the plan's reason for it.
+    assert!(
+        log.turns
+            .iter()
+            .flat_map(|t| t.effects.iter())
+            .any(|e| matches!(e,
+        Effect::Record(r) if r.reason == "the Wiki's chapter"))
+    );
+}
+
+/// A plan naming no lookup makes none, at once as round by round (S239 holds).
+#[test]
+fn a_plan_naming_no_lookup_goes_straight_to_the_writer() {
+    let none = r#"{"approach":"Answer from the material.","look_for":[],"lookups":[],"parts":[{"part":"the delay","look_for":[]}]}"#;
+    let log = drive(answer(), &[none, GOOD], tools(&[]));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert!(
+        !log.turns
+            .iter()
+            .flat_map(|t| t.effects.iter())
+            .any(|e| matches!(e, Effect::Tool { .. }))
+    );
+    assert_eq!(models(&log).len(), 2);
+}
+
+/// Criterion 5: a lookup that fails is said on its line and the rest go on.
+#[test]
+fn a_lookup_that_fails_is_said_and_the_rest_go_on() {
+    let log = drive(answer(), &[PLAN, GOOD], tools(&["read_page"]));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let said = noted(&log);
+    assert!(
+        said.iter().any(|w| w == r#"Couldn't look up read_page({"page":"casebook/delay"}): read_page could not be read."#),
+        "{said:?}"
+    );
+    assert!(!said.iter().any(|w| w.contains("lookups failed")));
+    let (writing, _) = &models(&log)[1];
+    assert!(writing.contains("what resolve found"));
+    assert!(writing.contains("read_page({\"page\":\"casebook/delay\"}) failed"));
+}
+
+/// Criterion 5: every lookup failing says so, and the writer writes from what it was shown, saying what
+/// it could not read.
+#[test]
+fn every_lookup_failing_is_said_and_the_writer_says_what_it_could_not_read() {
+    let all: &'static [&'static str] = &["search_project", "read_page", "resolve"];
+    let log = drive(answer(), &[PLAN, GOOD], tools(all));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert!(
+        noted(&log)
+            .iter()
+            .any(|w| w
+                == "All 4 lookups failed: the writing goes on from what the run already held.")
+    );
+    let (writing, _) = &models(&log)[1];
+    assert!(
+        writing.contains("Every lookup failed: search_project("),
+        "{writing}"
+    );
+    assert!(writing.contains("say in caveats what could not be read"));
+}
+
+/// Criterion 5: a lookup naming a tool there is not, or with arguments that do not fit, is told to the
+/// analysis in a line, once; named wrong again, it is left out, and the step says so.
+#[test]
+fn a_lookup_that_cannot_run_is_corrected_once_then_left_out() {
+    let wrong = r#"{"approach":"Look.","look_for":[],"lookups":[
+        {"name":"search_project","args":{"query":"delay"},"why":"the documents"},
+        {"name":"read_document","args":{"page":"memo"},"why":"the memo"}],
+      "parts":[{"part":"the delay","look_for":[]}]}"#;
+    // Corrected the second time: both run.
+    let right = r#"{"approach":"Look.","look_for":[],"lookups":[
+        {"name":"search_project","args":{"query":"delay"},"why":"the documents"},
+        {"name":"read_document","args":{"document":"memo"},"why":"the memo"}],
+      "parts":[{"part":"the delay","look_for":[]}]}"#;
+    let log = drive(answer(), &[wrong, right, GOOD], tools(&[]));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let m = models(&log);
+    assert_eq!(
+        m.len(),
+        3,
+        "the analysis, asked again once, then the writing"
+    );
+    assert!(
+        m[1].0.contains(
+            "Some lookups you named cannot run. read_document: document is missing. Name each again"
+        ),
+        "{}",
+        m[1].0
+    );
+    let ran = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter(|e| matches!(e, Effect::Tool { .. }))
+        .count();
+    assert_eq!(ran, 2);
+
+    // Wrong twice: the plan is not asked a third time; the good lookup runs and the step says what was
+    // left out.
+    let log = drive(answer(), &[wrong, wrong, GOOD], tools(&[]));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    assert_eq!(models(&log).len(), 3);
+    let ran: Vec<String> = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Tool { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ran, ["search_project"]);
+    assert!(noted(&log).iter().any(|w| w
+        == "Left out a lookup the plan named that cannot run: read_document: document is missing."));
+}
+
+/// The same lookup named twice runs once, and past the most a plan may name the rest are left out,
+/// saying so.
+#[test]
+fn a_lookup_named_twice_runs_once_and_past_the_most_the_rest_are_said() {
+    let mut i = answer();
+    i.limits.lookups = 2;
+    let log = drive(i, &[PLAN, GOOD], tools(&[]));
+    // PLAN names four distinct lookups; two run.
+    let ran = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter(|e| matches!(e, Effect::Tool { .. }))
+        .count();
+    assert_eq!(ran, 2);
+    assert!(
+        noted(&log)
+            .iter()
+            .any(|w| w == "Only the first 2 lookups the plan named run; 2 more were left out.")
+    );
+
+    let twice = r#"{"approach":"Look.","look_for":[],"lookups":[
+        {"name":"search_project","args":{"query":"delay"},"why":"the documents"},
+        {"name":"search_project","args":{"query":"delay"},"why":"the documents again"}],
+      "parts":[{"part":"the delay","look_for":[]}]}"#;
+    let log = drive(answer(), &[twice, GOOD], tools(&[]));
+    let ran = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter(|e| matches!(e, Effect::Tool { .. }))
+        .count();
+    assert_eq!(ran, 1);
+}
+
+/// Material read in parts is read first; the lookups then run at once, and the writer writes from both.
+#[test]
+fn after_a_reading_in_parts_the_lookups_run_at_once_then_the_writer_writes() {
+    let mut i = answer();
+    i.limits.read_chars = 60;
+    let notes = r#"{"notes":[],"gaps":[]}"#;
+    let log = drive(i, &[PLAN, notes, notes, notes, GOOD], tools(&[]));
+    let order: Vec<&str> = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Model {
+                role: Role::PartReader,
+                ..
+            } => Some("part"),
+            Effect::Model { .. } => Some("model"),
+            Effect::Tool { .. } => Some("tool"),
+            _ => None,
+        })
+        .collect();
+    // The analysis, its parts' readers, the four lookups, then the writer (whose answer, citing what
+    // the parts did not show, then goes to the repair).
+    assert_eq!(
+        order[..9],
+        [
+            "model", "part", "part", "part", "tool", "tool", "tool", "tool", "model"
+        ],
+        "{order:?}"
+    );
+}
+
+/// The parked way: with the lever off, the plan names its tools and the model chooses its lookups
+/// round by round, as before.
+#[test]
+fn with_the_lever_off_the_plan_names_tools_and_the_rounds_choose_lookups() {
+    let mut i = answer();
+    i.limits.at_once = false;
+    let plan = r#"{"approach":"Look.","look_for":[],"tools":["search_project"],"parts":[{"part":"the delay","look_for":[]}]}"#;
+    let round = r#"{"step":"call_tools","calls":[{"name":"search_project","args":{"query":"delay"},"why":"the documents","part":1}]}"#;
+    let log = drive(i, &[plan, round, GOOD], tools(&[]));
+    let m = models(&log);
+    assert!(m[0].1["properties"].get("tools").is_some());
+    assert!(m[0].1["properties"].get("lookups").is_none());
+    assert!(m[1].1.get("anyOf").is_some(), "a round may call tools");
+    assert_eq!(m.len(), 3);
+}
+
+/// A tool that changes something is no lookup: the plan's schema never offers it, a plan naming it is
+/// told so, and the writer alone may call it, after the lookups; a lookup the writer asks for does not
+/// run.
+#[test]
+fn a_tool_that_changes_something_is_the_writers_and_never_a_lookup() {
+    let mut i = answer();
+    let mut write = offer("write_file", "path");
+    write.class = ToolClass::B;
+    i.tools.push(write);
+    i.acts = vec!["write_file".into()];
+    let named = r#"{"approach":"Look, then write.","look_for":[],"lookups":[
+        {"name":"search_project","args":{"query":"delay"},"why":"the documents"},
+        {"name":"write_file","args":{"path":"note.md"},"why":"keep a note"}],
+      "parts":[{"part":"the delay","look_for":[]}]}"#;
+    let right = r#"{"approach":"Look, then write.","look_for":[],"lookups":[
+        {"name":"search_project","args":{"query":"delay"},"why":"the documents"}],
+      "parts":[{"part":"the delay","look_for":[]}]}"#;
+    let writes = r#"{"step":"call_tools","calls":[
+        {"name":"write_file","args":{"path":"note.md"},"why":"keep a note","part":1},
+        {"name":"resolve","args":{"name":"the delay"},"why":"one more look","part":1}]}"#;
+    let log = drive(i, &[named, right, writes, GOOD], tools(&[]));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let m = models(&log);
+    assert_eq!(
+        m[0].1["properties"]["lookups"]["items"]["properties"]["name"]["enum"],
+        json!(["search_project", "read_document", "read_page", "resolve"])
+    );
+    assert!(m[1].0.contains(
+        "write_file changes something, so it is no lookup: it is called when the task is written."
+    ));
+    // The writer is offered the changing tool alone.
+    assert_eq!(
+        m[2].1["anyOf"][0]["properties"]["calls"]["items"]["properties"]["name"]["enum"],
+        json!(["write_file"])
+    );
+    assert!(
+        m[2].0.contains("Tools you may call:\n- write_file:"),
+        "{}",
+        m[2].0
+    );
+    assert!(!m[2].0.contains("- search_project:"));
+    let ran: Vec<String> = log
+        .turns
+        .iter()
+        .flat_map(|t| t.effects.iter())
+        .filter_map(|e| match e {
+            Effect::Tool { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ran, ["search_project", "write_file"]);
+    assert!(
+        m[3].0
+            .contains("resolve did not run: the lookups are done; write from what they found.")
+    );
+}
+
+/// Until one more pass at once takes its place (S240), a first answer that names a gap is still sent once
+/// to look for it, with the lookup tools, after the lookups ran at once (S035).
+#[test]
+fn a_first_answer_naming_a_gap_still_looks_once_more() {
+    let gap = r#"{"step":"final_answer","claims":[{"text":"The supplier missed the March delivery, which caused the delay.","cites":["ev_1","E1"],"part":1}],"caveats":[],"gaps":[{"part":1,"words":"who decided"}]}"#;
+    let look = r#"{"step":"call_tools","calls":[{"name":"resolve","args":{"name":"the board"},"why":"who decided","part":1}]}"#;
+    let answered = r#"{"step":"final_answer","claims":[{"text":"The supplier missed the March delivery, which caused the delay.","cites":["ev_1","E1"],"part":1}],"caveats":[],"gaps":[]}"#;
+    let log = drive(answer(), &[PLAN, gap, look, answered], tools(&[]));
+    assert!(delivered(&log), "{:?}", log.outcome);
+    let m = models(&log);
+    assert_eq!(
+        m.len(),
+        4,
+        "the analysis, the first answer, the follow-up, the answer"
+    );
+    assert!(
+        m[1].1.get("anyOf").is_none(),
+        "the first writing is offered no lookup"
+    );
+    assert!(
+        m[2].0
+            .contains("Before you answer, look for what you say is missing: who decided.")
+    );
+    assert!(m[2].1.get("anyOf").is_some(), "the follow-up looks");
+    let tool_turns = log
+        .turns
+        .iter()
+        .filter(|t| t.effects.iter().any(|e| matches!(e, Effect::Tool { .. })))
+        .count();
+    assert_eq!(tool_turns, 2, "the lookups at once, then the follow-up's");
+}

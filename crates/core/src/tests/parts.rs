@@ -10,6 +10,8 @@ fn input() -> RunInput {
         TaskKind::Answer,
         "What led to the delay, and who decided it?",
     );
+    // Lookups chosen round by round: the parked way (S238).
+    i.limits.at_once = false;
     let item = |key: &str, text: &str| Material {
         kind: HandleKind::Evidence,
         key: key.into(),

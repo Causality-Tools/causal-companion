@@ -263,7 +263,7 @@ fn a_question_uses_a_skill_by_its_name() {
 /// and its body only when the question uses it.
 #[tokio::test(flavor = "current_thread")]
 async fn a_run_sees_a_skill_s_body_only_once_it_is_used() {
-    use super::harness_page::{ANSWER, PLAN, ROUND_1, ROUND_2, demo};
+    use super::harness_page::{ANSWER, PLAN, demo};
     let t = TempDir::new("app-skill-ask").expect("temp");
     let (stub, app, entry, routes) = demo(&t).await;
     installed_skill(&app, &chronology_in(&t)).await;
@@ -273,7 +273,7 @@ async fn a_run_sees_a_skill_s_body_only_once_it_is_used() {
         let (stub, app, entry, routes) = (&stub, &app, &entry, &routes);
         async move {
             let before = stub.requests().len();
-            for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+            for reply in [PLAN, ANSWER, ANSWER] {
                 stub.script_chat(ChatScript::answer(reply));
             }
             app.ask(entry, question, routes, |_| {}, &cc_host::Cancel::new())

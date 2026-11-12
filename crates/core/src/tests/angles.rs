@@ -48,6 +48,8 @@ fn general() -> Angle {
 /// A run with one tool, the material of the core's own tests, a profile line, and these angles.
 fn input(addressed: &[&str]) -> RunInput {
     let mut i = super::input(TaskKind::Answer);
+    // Lookups chosen round by round, so the answering step lists its tools: the parked way (S238).
+    i.limits.at_once = false;
     i.tools = vec![ToolOffer {
         name: "resolve".into(),
         description: "Finds a name in the graph.".into(),

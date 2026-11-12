@@ -116,7 +116,7 @@ pub fn read_tools() -> Vec<ToolSpec> {
             "neighbourhood",
             "What touches a node: each link in or out, the node at its other end, and why the link holds.",
             json!({
-                "node": handle_arg("A node handle you were shown, such as N3."),
+                "node": handle_arg("A node handle you were shown, such as N3, or the thing's name."),
                 "types": {
                     "type": "array", "maxItems": 20,
                     "items": { "type": "string", "minLength": 1, "maxLength": 40 },
@@ -130,8 +130,8 @@ pub fn read_tools() -> Vec<ToolSpec> {
             "causal_paths",
             "How one node led to another: every path along the links' direction, shortest first.",
             json!({
-                "from": handle_arg("The node where the paths start, such as N3."),
-                "to": handle_arg("The node where the paths end, such as N7."),
+                "from": handle_arg("The node where the paths start, such as N3, or its name."),
+                "to": handle_arg("The node where the paths end, such as N7, or its name."),
                 "max_hops": {
                     "type": "integer", "minimum": 1, "maximum": MAX_HOPS,
                     "description": "The most links a path may have (4, if not given)."
@@ -144,7 +144,9 @@ pub fn read_tools() -> Vec<ToolSpec> {
             "timeline",
             "What happened, in date order: dated nodes around a node, in a span of dates, or all of them.",
             json!({
-                "around": handle_arg("Only this node and the nodes linked to it, such as N3."),
+                "around": handle_arg(
+                    "Only this node and the nodes linked to it, such as N3, or its name."
+                ),
                 "from": text_arg(10, "The earliest date, written 2026, 2026-03 or 2026-03-14."),
                 "to": text_arg(10, "The latest date, written 2026, 2026-03 or 2026-03-14."),
                 "page": page_arg()
@@ -746,11 +748,50 @@ impl<'a> Cx<'a> {
         let Some(text) = self.str_arg(arg) else {
             return Ok(None);
         };
+        // Not a handle: the thing's name, so a lookup can be named before anything is shown (S238).
+        if Handle::parse(text).kind().is_none() {
+            return self.node_named(g, arg, text).map(Some);
+        }
         let key = self.key_of(arg, text, HandleKind::Node)?;
         match g.node(&NodeId::from_stored(key)) {
             Ok(Some(n)) => Ok(Some(n)),
             Ok(None) => Err(ToolError::NotInProject),
             Err(e) => Err(self.graph_fail(e)),
+        }
+    }
+
+    /// The node a name means (S238): the one match, or the one whose name is the name given. None, or
+    /// several as near, is a correction naming them, so the run can resolve the name and take a handle.
+    fn node_named(&self, g: &Graph<'_>, arg: &str, name: &str) -> Result<Node, ToolError> {
+        let found = g.resolve(name, GATHER).map_err(|e| self.graph_fail(e))?;
+        let mut items = found.items;
+        if items.len() > 1 {
+            let exact: Vec<Node> = items
+                .iter()
+                .filter(|n| n.name.trim().eq_ignore_ascii_case(name.trim()))
+                .cloned()
+                .collect();
+            if exact.len() == 1 {
+                items = exact;
+            }
+        }
+        match items.len() {
+            0 => Err(self.bad(format!(
+                "{arg}: nothing in the map is called {name:?}; try resolve with a shorter name, or search_project for the words"
+            ))),
+            1 => Ok(items.remove(0)),
+            n => {
+                let names: Vec<String> = items
+                    .iter()
+                    .take(5)
+                    .map(|i| format!("{} ({})", i.name, i.kind))
+                    .collect();
+                let more = if n > 5 { format!(" and {} more", n - 5) } else { String::new() };
+                Err(self.bad(format!(
+                    "{arg}: {name:?} may mean {n} things: {}{more}; resolve it and use one's handle",
+                    names.join(", ")
+                )))
+            }
         }
     }
 

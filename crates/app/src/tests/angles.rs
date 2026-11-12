@@ -4,7 +4,7 @@
 //! addresses an angle, which always answers, its framing in the prompt's module-and-angle slot; with
 //! none addressed, the plan's pick or the default answers. Every module, angle and file is invented.
 
-use super::harness_page::{ANSWER, PLAN, ROUND_1, ROUND_2, demo};
+use super::harness_page::{ANSWER, PLAN, demo};
 use super::*;
 use crate::angles::{
     ANGLE_CAP, PACK_OFF, ProjectAngle, handles_in, library, project_angles, swap_in,
@@ -243,7 +243,7 @@ async fn an_addressed_angle_answers_and_is_kept_on_its_run() {
     add_module(&app, "jots", JOTS);
     app.modules().set(&store, "jots", true).expect("on");
     let ask = async |q: &str, plan: &str| {
-        for reply in [plan, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+        for reply in [plan, ANSWER, ANSWER] {
             stub.script_chat(ChatScript::answer(reply));
         }
         let before = words_sent(&stub).len();

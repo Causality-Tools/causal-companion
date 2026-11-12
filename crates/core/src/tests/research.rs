@@ -40,6 +40,8 @@ fn input(kind: TaskKind) -> RunInput {
         kind,
         "What marks the channel, and when did the quay lights fail?",
     );
+    // Lookups chosen round by round: the parked way (S238).
+    i.limits.at_once = false;
     i.material = vec![Material {
         kind: HandleKind::Evidence,
         key: "memo:0-32".into(),
@@ -201,7 +203,7 @@ fn a_research_task_is_planned_as_an_inquiry_with_its_queries_and_sources() {
     let m = models(&log);
     let (_, system, _, schema) = m[0];
     assert_eq!(system, format!("{PLAN_TEXT}{RESEARCH_PLAN_TEXT}"));
-    assert_eq!(*schema, research_plan_schema(&log.input.tools));
+    assert_eq!(*schema, research_plan_schema(&log.input.tools, None));
     assert_eq!(
         schema["required"],
         json!([
@@ -228,7 +230,7 @@ fn a_research_task_is_planned_as_an_inquiry_with_its_queries_and_sources() {
     );
     let (_, system, _, schema) = models(&answered)[0];
     assert_eq!(system, PLAN_TEXT);
-    assert_eq!(*schema, plan_schema(&answered.input.tools, false));
+    assert_eq!(*schema, plan_schema(&answered.input.tools, false, None));
     assert!(schema["properties"].get("queries").is_none());
 }
 
@@ -279,6 +281,7 @@ fn each_search_and_page_read_asks_on_its_own_and_the_plan_approves_none() {
         queries: vec![],
         sources: vec![],
         angles: vec![],
+        lookups: vec![],
     };
     assert_eq!(plan.asking(&log.input.tools), ["read_page"]);
 
@@ -498,7 +501,7 @@ fn a_task_the_planner_calls_research_is_planned_again_as_an_inquiry() {
     assert_eq!(m[0].1, PLAN_TEXT);
     assert_eq!(m[0].3["required"][4], "kind");
     assert_eq!(m[1].1, format!("{PLAN_TEXT}{RESEARCH_PLAN_TEXT}"));
-    assert_eq!(*m[1].3, research_plan_schema(&log.input.tools));
+    assert_eq!(*m[1].3, research_plan_schema(&log.input.tools, None));
     assert!(m[2].2.contains("Seed queries: leading lights channel"));
     assert_eq!(m[2].1, format!("{ANSWER_TEXT}{RESEARCH_TEXT}"));
     assert!(effects(&log).iter().any(
