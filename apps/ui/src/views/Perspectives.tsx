@@ -44,6 +44,20 @@ export function Perspectives({ project, question, onQuestion, disabled, onHeld }
   const [open, setOpen] = useState(false);
   const [taking, setTaking] = useState<AngleView | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+
+  // The list is a pop-up: a click anywhere else puts it away, and so does a question being sent.
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
+  }, [open]);
+  useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
 
   // The composer's callback, read when a list arrives, so a new one each render reads nothing again.
   const told = useRef(onHeld);
@@ -89,7 +103,7 @@ export function Perspectives({ project, question, onQuestion, disabled, onHeld }
 
   if (view === null) return failure ? <FailureNotice failure={failure} /> : null;
   return (
-    <div className="perspectives">
+    <div className="perspectives" ref={box}>
       <button type="button" aria-expanded={open} disabled={disabled} onClick={() => setOpen(!open)}>
         Perspective
       </button>

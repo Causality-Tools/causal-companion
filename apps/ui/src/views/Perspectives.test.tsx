@@ -68,6 +68,28 @@ describe("the perspective picker (S119)", () => {
     expect(screen.getByLabelText("Question").textContent).toBe("@tidy who decided?");
   });
 
+  it("puts the list away on a click elsewhere, and when a question is sent", async () => {
+    vi.mocked(commands.projectAngles).mockResolvedValue({ status: "ok", data: { held: [review, tidy], library: [], cap: 4 } });
+    const { rerender } = render(
+      <>
+        <p>elsewhere</p>
+        <Perspectives project="p1" question="q" onQuestion={() => undefined} />
+      </>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Perspective" }));
+    expect(screen.getByRole("group", { name: "Perspectives" })).toBeTruthy();
+    fireEvent.mouseDown(screen.getByText("elsewhere"));
+    expect(screen.queryByRole("group", { name: "Perspectives" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Perspective" }));
+    rerender(
+      <>
+        <p>elsewhere</p>
+        <Perspectives project="p1" question="q" onQuestion={() => undefined} disabled />
+      </>,
+    );
+    expect(screen.queryByRole("group", { name: "Perspectives" })).toBeNull();
+  });
+
   it("takes a perspective in from the library, asking which one goes when the project holds its cap", async () => {
     const held = [review, tidy, general, angle("jots.check", "Check", "@check")];
     vi.mocked(commands.projectAngles).mockResolvedValue({ status: "ok", data: { held, library: [extra], cap: 4 } });
