@@ -1695,6 +1695,14 @@ impl Run {
                 });
             }
         }
+        // A caveat has no sources, so a handle in its words, a dropped claim's or the model's, means nothing to
+        // the person: it is taken out the same way.
+        for caveat in kept.caveats_mut().iter_mut() {
+            let (text, found) = strip_handles(caveat);
+            if !found.is_empty() {
+                *caveat = text;
+            }
+        }
         let mut verification = verify(&kept, &self.ledger);
         verification.warnings = name_warnings(&kept, &self.texts);
         verification.warnings.extend(stripped);

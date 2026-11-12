@@ -308,3 +308,16 @@ fn handles_written_into_a_claims_text_are_taken_out_and_said() {
         }]
     );
 }
+
+#[test]
+fn handles_written_into_a_caveat_are_taken_out() {
+    let mut i = input(2);
+    i.limits.plan = false;
+    let call = r#"{"step":"call_tools","calls":[{"name":"resolve","args":{"name":"delay"},"why":"the delay"}]}"#;
+    let answer = r#"{"step":"final_answer","claims":[{"text":"The missed delivery was behind the delay.","cites":["E1","ev_1"]}],"caveats":["Who decided is not spelled out (ev_1, N1)."]}"#;
+    let log = drive_with(i, &[call, answer], graph(true));
+    let Some(Outcome::Delivered { delivery, .. }) = &log.outcome else {
+        panic!("expected a delivery, got {:?}", log.outcome);
+    };
+    assert_eq!(delivery.caveats(), ["Who decided is not spelled out."]);
+}
