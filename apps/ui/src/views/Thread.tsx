@@ -148,6 +148,11 @@ export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
   useEffect(() => {
     if (turn.found) found.current?.scrollIntoView?.({ block: "center" });
   }, [turn.found]);
+  // A question just asked is scrolled to, so the person sees it and its steps as they come, not the last answer.
+  const asked = !turn.answer && turn.id === undefined;
+  useEffect(() => {
+    if (asked) found.current?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+  }, [asked, turn.question]);
   return (
     <article
       ref={found}
