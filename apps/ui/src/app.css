@@ -355,7 +355,7 @@ button { font: inherit; color: inherit; }
 .menu-item.current { color: var(--accent); font-weight: 600; }
 .toolbar-doc { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
 .toolbar-actions { display: flex; gap: 8px; }
-.save-badge { font-size: 12px; color: var(--accent); border: 1px solid var(--accent); border-radius: 4px; padding: 1px 6px; }
+.save-badge { display: inline-block; vertical-align: middle; line-height: 1.4; font-size: 12px; color: var(--accent); border: 1px solid var(--accent); border-radius: 4px; padding: 1px 6px; }
 .save-badge.unsaved { color: var(--muted); border-color: var(--line); }
 .panes { flex: 1; display: flex; min-height: 0; position: relative; }
 .project-pane, .companion-pane { position: relative; flex: none; display: flex; flex-direction: column; background: var(--panel); overflow-y: auto; min-width: 200px; max-width: 640px; box-sizing: border-box; }
