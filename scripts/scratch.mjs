@@ -98,7 +98,8 @@ switch (what) {
     const r = spawnSync("cargo", ["tauri", "dev", "--features", "dev-keychain", ...rest], {
       cwd: resolve(root, "apps/desktop"),
       stdio: "inherit",
-      env: { ...process.env, CC_DATA_DIR: data },
+      // The look line (S236): its token goes in the scratch folder, for scripts/look.mjs.
+      env: { ...process.env, CC_DATA_DIR: data, LOOK_TOKEN_FILE: resolve(data, "look", "token") },
     });
     process.exit(r.status ?? 1);
   }

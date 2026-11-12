@@ -7,6 +7,7 @@ pub mod commands;
 pub mod core;
 pub mod jobs;
 pub mod keys;
+mod look;
 pub mod pickers;
 pub mod recovery;
 pub mod tasks;
@@ -2567,7 +2568,11 @@ pub fn run() {
         .invoke_handler(ipc.invoke_handler())
         .setup(move |app| {
             ipc.mount_events(app);
-            let shell: SharedPickers = Arc::new(TauriPickers(app.handle().clone()));
+            // The look line (S236): a development window started with it on answers its dialogs from a script.
+            let shell: SharedPickers = match look::folder() {
+                Some(dir) => Arc::new(look::ScriptedPickers::new(dir)),
+                None => Arc::new(TauriPickers(app.handle().clone())),
+            };
             app.manage::<SharedPickers>(shell.clone());
             let (core, root, guard, unlocker) = open_data(app.handle(), shell);
             app.manage(core);
@@ -2604,7 +2609,7 @@ pub fn run() {
                 });
             }
             let settings = editor.clone();
-            tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
+            let main = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
                 .title("Causal Companion")
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(900.0, 600.0)
@@ -2621,8 +2626,15 @@ pub fn run() {
                     {
                         response.headers_mut().insert(header, v);
                     }
-                })
-                .build()?;
+                });
+            // The look line (S236): a development window started with it on keeps running while other windows
+            // cover it, so a script can look at it without the person bringing it forward (macOS 14 and later).
+            let main = if cfg!(debug_assertions) && std::env::var_os("LOOK_TOKEN_FILE").is_some() {
+                main.background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+            } else {
+                main
+            };
+            main.build()?;
             // A drop from the Finder reaches the core through the shell's own event, with its paths (S161).
             let handle = app.handle().clone();
             if let Some(window) = app.get_webview_window("main") {
