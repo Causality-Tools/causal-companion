@@ -7,9 +7,8 @@ use crate::testing::{core, demo_folder, mapped_with_a_model};
 use cc_egress::testing::{ChatScript, StubServer};
 use cc_store::testing::TempDir;
 
-const PLAN: &str = r#"{"approach":"Find who decided the opening date.","look_for":["the decision"],"tools":["resolve","neighbourhood"]}"#;
-const ROUND_1: &str = r#"{"step":"call_tools","calls":[{"name":"resolve","args":{"name":"Helen Okafor"},"why":"find her"}]}"#;
-const ROUND_2: &str = r#"{"step":"call_tools","calls":[{"name":"neighbourhood","args":{"node":"N1"},"why":"what she decided"}]}"#;
+/// The plan names its two lookups, run at once (S238): the map by name, so no handle is needed first.
+const PLAN: &str = r#"{"approach":"Find who decided the opening date.","look_for":["the decision"],"lookups":[{"name":"resolve","args":{"name":"Helen Okafor"},"why":"find her"},{"name":"neighbourhood","args":{"node":"Helen Okafor"},"why":"what she decided"}]}"#;
 const ANSWER: &str = r#"{"step":"final_answer","claims":[
   {"text":"Helen Okafor decided the opening date.","cites":["E1","E1"]},
   {"text":"The opening date was hers to set.","cites":["E1"]},
@@ -21,7 +20,7 @@ async fn an_answer_streams_its_steps_and_comes_back_with_numbered_sources_and_a_
     let t = TempDir::new("ask-answer").expect("temp");
     let core = core(&t);
     let (project, _) = mapped_with_a_model(&core, &stub).await;
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
 
@@ -274,7 +273,7 @@ async fn system_one_s_shadow_route_shows_in_how_the_answer_was_made() {
     crate::commands::add_host(&core, tev1.url(), false, None)
         .await
         .expect("System One host");
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let asked = ask(
@@ -357,7 +356,7 @@ async fn an_untrusted_host_is_refused_for_a_private_project_in_words_that_say_wh
     crate::commands::set_host_trust(&core, host.id, true, false)
         .await
         .expect("trusted again");
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let asked = ask(
@@ -392,7 +391,7 @@ async fn a_review_follows_the_answer_asks_nothing_while_off_and_a_new_question_s
     let t = TempDir::new("ask-review").expect("temp");
     let core = core(&t);
     let (project, _) = mapped_with_a_model(&core, &stub).await;
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let asked = ask(
@@ -437,7 +436,7 @@ async fn a_review_follows_the_answer_asks_nothing_while_off_and_a_new_question_s
         "the review is waiting on its model"
     );
     assert_eq!(chats(&stub), before + 1, "the review asked its model");
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     reviews.stop();
@@ -511,7 +510,7 @@ async fn an_improve_pass_streams_its_stages_and_hands_back_the_chosen_output_bes
         tip.words
     );
 
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let asked = ask(
@@ -531,10 +530,10 @@ async fn an_improve_pass_streams_its_stages_and_hands_back_the_chosen_output_bes
         .await
         .expect("estimate");
     assert!(
-        tip.words.starts_with("About 10 model calls, ")
+        tip.words.starts_with("About 6 model calls, ")
             && tip
                 .words
-                .contains("if this answer costs what the last one did (5 model calls, "),
+                .contains("if this answer costs what the last one did (3 model calls, "),
         "{}",
         tip.words
     );
@@ -577,7 +576,7 @@ async fn an_improve_pass_streams_its_stages_and_hands_back_the_chosen_output_bes
     let frames = frames.lock().expect("frames").clone();
     assert!(
         pass.estimate
-            .starts_with("This pass is estimated at 10 model calls, ")
+            .starts_with("This pass is estimated at 6 model calls, ")
             && pass
                 .estimate
                 .ends_with("It has its own budget and stops at 160 model calls, 1,600,000 tokens or about 120 minutes."),
@@ -704,7 +703,7 @@ async fn a_stopped_pass_ends_saying_so_and_the_first_result_stands() {
     let t = TempDir::new("ask-improve-stop").expect("temp");
     let core = core(&t);
     let (project, _) = mapped_with_a_model(&core, &stub).await;
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let asked = ask(
@@ -897,7 +896,7 @@ async fn what_a_turn_taught_the_profile_reaches_the_thread_with_its_undo() {
             .starts_with("How you like work done, remembered from what you say in a chat")
     );
 
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let asked = ask(
@@ -997,7 +996,7 @@ async fn a_search_across_chats_finds_a_turn_and_opens_the_chat_at_it() {
     let t = TempDir::new("ask-search").expect("temp");
     let core = core(&t);
     let (project, _) = mapped_with_a_model(&core, &stub).await;
-    for reply in [PLAN, ROUND_1, ROUND_2, ANSWER, ANSWER] {
+    for reply in [PLAN, ANSWER, ANSWER] {
         stub.script_chat(ChatScript::answer(reply));
     }
     let asked = ask(
