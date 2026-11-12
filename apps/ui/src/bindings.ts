@@ -690,6 +690,8 @@ export type AnswerView_Deserialize = {
 	kind?: KindView | null,
 	/**  What an unchecked kind delivered (S182): never shown as checked, and it holds no claims. */
 	written?: WrittenView | null,
+	/**  What the run drew on (S186), under every result: none for an answer kept before it was recorded. */
+	drewOn?: DrewOnView_Deserialize | null,
 };
 
 /**  An answer as the thread shows it. */
@@ -705,6 +707,8 @@ export type AnswerView_Serialize = {
 	kind?: KindView,
 	/**  What an unchecked kind delivered (S182): never shown as checked, and it holds no claims. */
 	written?: WrittenView,
+	/**  What the run drew on (S186), under every result: none for an answer kept before it was recorded. */
+	drewOn?: DrewOnView_Serialize,
 };
 
 /**  Who answered: a model and its host, by role. */
@@ -1394,6 +1398,47 @@ export type DraftFolderCheck_Serialize = {
 export type DraftFolderView = {
 	path: string,
 	keep: boolean,
+};
+
+/**  One document a run drew on: how many of its passages, and where it opens. */
+export type DrewOnDocumentView = DrewOnDocumentView_Serialize | DrewOnDocumentView_Deserialize;
+
+/**  One document a run drew on: how many of its passages, and where it opens. */
+export type DrewOnDocumentView_Deserialize = {
+	passages: number,
+	opens: CitationView_Deserialize,
+};
+
+/**  One document a run drew on: how many of its passages, and where it opens. */
+export type DrewOnDocumentView_Serialize = {
+	passages: number,
+	opens: CitationView_Serialize,
+};
+
+/**
+ *  What a run drew on, as the turn lists it under its result (S186): each document, opening at the first
+ *  passage it was shown, and the Wiki pages; `words` sums it up, or says it drew on nothing.
+ */
+export type DrewOnView = DrewOnView_Serialize | DrewOnView_Deserialize;
+
+/**
+ *  What a run drew on, as the turn lists it under its result (S186): each document, opening at the first
+ *  passage it was shown, and the Wiki pages; `words` sums it up, or says it drew on nothing.
+ */
+export type DrewOnView_Deserialize = {
+	words: string,
+	documents: DrewOnDocumentView_Deserialize[],
+	pages: string[],
+};
+
+/**
+ *  What a run drew on, as the turn lists it under its result (S186): each document, opening at the first
+ *  passage it was shown, and the Wiki pages; `words` sums it up, or says it drew on nothing.
+ */
+export type DrewOnView_Serialize = {
+	words: string,
+	documents: DrewOnDocumentView_Serialize[],
+	pages: string[],
 };
 
 /**  Folders dropped onto the new-project sheet: those that are folders, and each refused. */

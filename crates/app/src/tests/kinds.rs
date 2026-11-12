@@ -204,3 +204,41 @@ fn an_unchecked_draft_is_written_as_word_with_no_sources() {
         "{text}"
     );
 }
+
+/// S186: what a result drew on comes from what the run was shown, never from the model's words: a file
+/// the model names in its reply that the run never read is not listed.
+#[tokio::test(flavor = "current_thread")]
+async fn what_a_result_drew_on_is_what_the_run_was_shown() {
+    let t = TempDir::new("app-drew-on").expect("temp");
+    let (stub, app, entry, routes) = unmapped(&t).await;
+    app.map(&entry, |_| {}).expect("mapped");
+    stub.script_chat(ChatScript::answer(PLAN));
+    stub.script_chat(ChatScript::answer(
+        r#"{"step":"final_result","done":"Going by budget.xlsx, the opening is in May.","files":[],"caveats":[]}"#,
+    ));
+    let cancel = cc_host::Cancel::new();
+    let (asked, _) = app
+        .ask_in_chat_as(
+            &entry,
+            "When is the opening?",
+            &routes,
+            None,
+            crate::Asking {
+                kind: Some(TaskKind::Chat),
+                open: None,
+            },
+            |_| {},
+            &cancel,
+        )
+        .await
+        .expect("asked");
+    let answer = asked.answer.expect("a result");
+    let documents: Vec<&str> = answer
+        .drew_on
+        .documents
+        .iter()
+        .map(|d| d.first.document.as_str())
+        .collect();
+    assert_eq!(documents, ["plan.md"], "{:?}", answer.drew_on);
+    assert!(answer.drew_on.documents[0].first.snippet.contains("May"));
+}

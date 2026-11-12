@@ -680,12 +680,21 @@ describe("the kind of task (S181, S182, S184)", () => {
           verification: { verified: false, supported: 0, unsupported: 0 },
           kind: { key: "chat", words: "Chat", checked: false },
           written: { title: "", sections: [], done: "Each risk with its owner.", files: [], label: "Not source-checked" },
+          drewOn: {
+            words: "1 document.",
+            documents: [{ passages: 2, opens: { doc: "d1", start: 0, end: 20, snippet: "The plan lists risks.", title: "plan.md" } }],
+            pages: [],
+          },
         },
       },
     });
     chat();
     fireEvent.change(await screen.findByLabelText("Your question"), { target: { value: "What does the plan say about risks?" } });
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask" })));
+    // What it drew on, from the run's record, each document opening at its passage (S186).
+    expect(await screen.findByText("What it drew on: 1 document.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "plan.md" })).toBeTruthy();
+    expect(screen.getByText("2 passages")).toBeTruthy();
     const again = (await screen.findByLabelText("Ask again as")) as HTMLSelectElement;
     expect(within(again).queryByRole("option", { name: "Chat" })).toBeNull();
     await act(async () => fireEvent.change(again, { target: { value: "answer" } }));

@@ -122,6 +122,7 @@ fn answer(claims: &[&str], caveats: &[&str]) -> AnswerReport {
         kind: None,
         written: None,
         open: false,
+        drew_on: Default::default(),
         harness: None,
         run: "ask-1".into(),
         question: "What moves the night tide?".into(),

@@ -491,6 +491,7 @@ fn a_span_a_tool_showed_resolves_to_its_document_text_with_one_number() {
         kind: None,
         written: None,
         open: false,
+        drew_on: Default::default(),
         harness: None,
         run: "ask-1".into(),
         question: "What is planned?".into(),
@@ -517,6 +518,7 @@ fn a_span_a_tool_showed_resolves_to_its_document_text_with_one_number() {
         kind: None,
         written: None,
         open: false,
+        drew_on: Default::default(),
         harness: Some(cc_core::PINNED_HASH.into()),
         ..report.clone()
     };
@@ -3446,6 +3448,7 @@ fn two_claims() -> AnswerReport {
         kind: None,
         written: None,
         open: false,
+        drew_on: Default::default(),
         harness: None,
         run: "ask-1".into(),
         question: "What are A and B?".into(),

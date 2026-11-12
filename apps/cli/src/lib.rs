@@ -8351,6 +8351,7 @@ fn eval_runs(
             kind: None,
             written: None,
             open: false,
+            drew_on: Default::default(),
             harness: None,
             run: String::new(),
             question: key.question.clone(),
@@ -8744,6 +8745,7 @@ fn joined_asked(question: &str, asks: Vec<cc_app::Asked>, empty: &[String]) -> c
                     kind: None,
                     written: None,
                     open: false,
+                    drew_on: Default::default(),
                     question: question.to_string(),
                     ..r
                 },

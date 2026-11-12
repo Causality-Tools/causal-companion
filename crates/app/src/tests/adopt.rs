@@ -711,6 +711,7 @@ fn a_run_reverts_only_a_win_it_worked_by() {
         kind: None,
         written: None,
         open: false,
+        drew_on: Default::default(),
         harness: Some(worked_by.hash.clone()),
         run: "ask-20".into(),
         question: QUESTION.into(),

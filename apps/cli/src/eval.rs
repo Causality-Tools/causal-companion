@@ -2363,6 +2363,7 @@ mod tests {
             kind: None,
             written: None,
             open: false,
+            drew_on: Default::default(),
             harness: None,
             run: String::new(),
             question: String::new(),

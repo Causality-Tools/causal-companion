@@ -478,6 +478,11 @@ pub struct AnswerReport {
     /// chose it. An improve pass's probe asks as it was asked, so it replays the same requests.
     #[serde(default)]
     pub open: bool,
+    /// What the run drew on (S186), from what it was shown as its record holds it, never from the model's
+    /// words: the documents, each with how many of its passages it was shown and the first to open at, and
+    /// the Wiki pages. Empty for an answer kept before it was recorded.
+    #[serde(default)]
+    pub drew_on: DrewOn,
     /// What an unchecked kind delivered (S182): its text or its reply, and the files it changed. Its
     /// result is not source-checked, holds no claims and is never shown as checked. None for a checked
     /// kind.
@@ -490,6 +495,67 @@ impl AnswerReport {
     pub fn checked(&self) -> bool {
         self.written.is_none()
     }
+}
+
+/// What a run drew on (S186): each document it was shown, by its path, and the Wiki pages.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrewOn {
+    #[serde(default)]
+    pub documents: Vec<DrewOnDocument>,
+    #[serde(default)]
+    pub pages: Vec<String>,
+}
+
+/// A document a run was shown: how many of its passages, and the first, which opens it there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrewOnDocument {
+    pub passages: usize,
+    pub first: Citation,
+}
+
+/// What the run drew on, from its ledger alone (S186): every handle it was shown, resolved as a claim's
+/// citations are, grouped by document in the order first shown; and the Wiki pages it was shown. A name the
+/// model wrote that the run was never shown is not in the ledger, so it is never listed.
+pub(crate) fn drew_on(
+    store: &ProjectStore,
+    drawn: &[cc_ingest::Drawn<'_>],
+    book: &HandleBook,
+    shown: &[cc_core::Handle],
+) -> Result<DrewOn> {
+    let mut pages = Vec::new();
+    let mut cites = Vec::new();
+    for h in shown {
+        match book.resolve(h) {
+            Some((HandleKind::Page, key)) => {
+                if !pages.iter().any(|p: &String| p == key) {
+                    pages.push(key.to_string());
+                }
+            }
+            Some((HandleKind::Output, _)) | None => {}
+            Some(_) => cites.push(h.clone()),
+        }
+    }
+    let all = Delivery::Answer {
+        claims: vec![cc_core::Claim {
+            text: String::new(),
+            cites,
+        }],
+        caveats: Vec::new(),
+    };
+    let mut documents: Vec<DrewOnDocument> = Vec::new();
+    for c in resolve(store, drawn, book, &all)?
+        .into_iter()
+        .flat_map(|c| c.citations)
+    {
+        match documents.iter_mut().find(|d| d.first.doc_id == c.doc_id) {
+            Some(d) => d.passages += 1,
+            None => documents.push(DrewOnDocument {
+                passages: 1,
+                first: c,
+            }),
+        }
+    }
+    Ok(DrewOn { documents, pages })
 }
 
 /// What an unchecked kind delivered (S182): for a draft, an edit or a transformation, its title and
@@ -2289,6 +2355,7 @@ impl App {
                 let report = AnswerReport {
                     kind: Some(cc_core::kind_key(ran.kind()).to_string()),
                     open: kind_open,
+                    drew_on: drew_on(&store, &drawn, &book, ran.ledger().handles())?,
                     written: Written::of(delivery, checked),
                     harness: Some(log.harness().to_string()),
                     run: run_id.clone(),

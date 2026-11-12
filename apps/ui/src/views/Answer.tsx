@@ -112,11 +112,53 @@ function WrittenResult({ label, answer, create }: { label: string; answer: Answe
   );
 }
 
+/**
+ * What the result drew on (S186), under every result of every kind: each document the run was shown, opening
+ * at the first of its passages over the Companion pane, and the Wiki pages. From the run's record, never the
+ * model's words.
+ */
+export function DrewOn({ answer, onOpenCitation }: { answer: AnswerView; onOpenCitation: (citation: CitationView) => void }) {
+  const d = answer.drewOn;
+  if (!d) return null;
+  return (
+    <details className="drew-on">
+      <summary>What it drew on: {d.words}</summary>
+      {d.documents.length > 0 ? (
+        <ul aria-label="Documents it drew on">
+          {d.documents.map((doc, i) => (
+            <li key={i}>
+              <button type="button" className="link" onClick={() => onOpenCitation(doc.opens)}>
+                {doc.opens.title ?? doc.opens.doc}
+              </button>{" "}
+              <span className="muted small">{doc.passages === 1 ? "1 passage" : `${doc.passages} passages`}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {d.pages.length > 0 ? (
+        <ul aria-label="Wiki pages it drew on">
+          {d.pages.map((p) => (
+            <li key={p}>{p}</li>
+          ))}
+        </ul>
+      ) : null}
+    </details>
+  );
+}
+
 /** The delivery: each claim with its numbered sources, unbacked claims and unverified references marked,
  * caveats and the verdict. An unchecked kind's is drawn as what it wrote, saying it was not checked. */
 export function Answer({ label = "Answer", answer, onOpenCitation, onAskAgainInFull, insert, create }: AnswerProps) {
-  if (answer.written) return <WrittenResult label={label} answer={answer} create={create} />;
-  return <CheckedAnswer label={label} answer={answer} onOpenCitation={onOpenCitation} onAskAgainInFull={onAskAgainInFull} insert={insert} create={create} />;
+  return (
+    <>
+      {answer.written ? (
+        <WrittenResult label={label} answer={answer} create={create} />
+      ) : (
+        <CheckedAnswer label={label} answer={answer} onOpenCitation={onOpenCitation} onAskAgainInFull={onAskAgainInFull} insert={insert} create={create} />
+      )}
+      <DrewOn answer={answer} onOpenCitation={onOpenCitation} />
+    </>
+  );
 }
 
 function CheckedAnswer({ label = "Answer", answer, onOpenCitation, onAskAgainInFull, insert, create }: AnswerProps) {

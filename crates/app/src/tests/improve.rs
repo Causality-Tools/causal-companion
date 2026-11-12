@@ -463,6 +463,7 @@ async fn the_first_answer_stays_in_the_pool_with_an_unsupported_claim_of_its_own
         kind: None,
         written: None,
         open: false,
+        drew_on: Default::default(),
         unsupported: 1,
         ..first.clone()
     };

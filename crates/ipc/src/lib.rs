@@ -1361,6 +1361,28 @@ pub struct AnswerView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub written: Option<WrittenView>,
+    /// What the run drew on (S186), under every result: none for an answer kept before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub drew_on: Option<DrewOnView>,
+}
+
+/// What a run drew on, as the turn lists it under its result (S186): each document, opening at the first
+/// passage it was shown, and the Wiki pages; `words` sums it up, or says it drew on nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DrewOnView {
+    pub words: String,
+    pub documents: Vec<DrewOnDocumentView>,
+    pub pages: Vec<String>,
+}
+
+/// One document a run drew on: how many of its passages, and where it opens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DrewOnDocumentView {
+    pub passages: u32,
+    pub opens: CitationView,
 }
 
 /// The file open in front of the person as the window reads it when a task is sent (S194): its name,

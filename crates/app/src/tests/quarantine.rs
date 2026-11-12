@@ -417,6 +417,7 @@ async fn a_lesson_from_a_run_that_read_only_the_persons_words_is_not_quarantined
         kind: None,
         written: None,
         open: false,
+        drew_on: Default::default(),
         harness: None,
         run: run.into(),
         question: "How should this be gone about?".into(),

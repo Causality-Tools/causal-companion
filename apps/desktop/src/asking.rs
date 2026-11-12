@@ -324,6 +324,48 @@ pub fn open_words(o: &cc_ipc::OpenFileView) -> String {
     w
 }
 
+/// What a run drew on, as the turn lists it (S186).
+pub fn drew_on_view(d: &cc_app::DrewOn) -> cc_ipc::DrewOnView {
+    let plural = |n: usize, one: &str, many: &str| {
+        if n == 1 {
+            format!("1 {one}")
+        } else {
+            format!("{n} {many}")
+        }
+    };
+    let words = match (d.documents.len(), d.pages.len()) {
+        (0, 0) => "It drew on nothing in the project.".to_string(),
+        (docs, 0) => format!("{}.", plural(docs, "document", "documents")),
+        (0, pages) => format!("{}.", plural(pages, "Wiki page", "Wiki pages")),
+        (docs, pages) => format!(
+            "{} and {}.",
+            plural(docs, "document", "documents"),
+            plural(pages, "Wiki page", "Wiki pages")
+        ),
+    };
+    cc_ipc::DrewOnView {
+        words,
+        documents: d
+            .documents
+            .iter()
+            .map(|doc| cc_ipc::DrewOnDocumentView {
+                passages: count(doc.passages),
+                opens: CitationView {
+                    found: None,
+                    doc: doc.first.doc_id.clone(),
+                    start: count(doc.first.start),
+                    end: count(doc.first.end),
+                    snippet: doc.first.snippet.clone(),
+                    title: Some(doc.first.document.clone()),
+                    number: None,
+                    place: doc.first.place.clone(),
+                },
+            })
+            .collect(),
+        pages: d.pages.clone(),
+    }
+}
+
 /// What an unchecked kind delivered, as the window shows it (S182).
 fn written_view(w: cc_app::Written) -> WrittenView {
     WrittenView {
@@ -360,9 +402,12 @@ pub fn answer_view(
     };
     let kind = Some(kind_view(r.kind.as_deref()));
     let written = r.written.clone().map(written_view);
+    // An answer kept before kinds were recorded kept no record of what it drew on either: nothing is said.
+    let drew_on = r.kind.is_some().then(|| drew_on_view(&r.drew_on));
     AnswerView {
         kind,
         written,
+        drew_on,
         run: r.run.clone(),
         claims: r
             .claims
