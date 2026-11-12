@@ -140,7 +140,7 @@ describe("a project's chat with branches (S028)", () => {
     );
     chat();
     const second = await screen.findByRole("article", { name: "Turn: And why was it moved?" });
-    fireEvent.click(within(second).getByRole("button", { name: "Edit" }));
+    fireEvent.click(within(second).getByRole("button", { name: "Change question" }));
     fireEvent.change(screen.getByLabelText("Your question, edited"), { target: { value: "And who moved it?" } });
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send" })));
     expect(commands.ask).toHaveBeenCalledWith("p1", "And who moved it?", 1, null, null, expect.anything());

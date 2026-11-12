@@ -182,7 +182,7 @@ export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
           {turn.question}
           {turn.id !== undefined && events.onEdit ? (
             <button type="button" className="link" onClick={() => setEditing(turn.question)}>
-              Edit
+              Change question
             </button>
           ) : null}
         </p>
@@ -246,7 +246,7 @@ export function Turn({ turn, ...events }: { turn: TurnView } & TurnEvents) {
                   if (e.target.value) events.onAskAs?.(e.target.value);
                 }}
               >
-                <option value="">…</option>
+                <option value="">another kind…</option>
                 {events.kinds
                   .filter((k) => k.key !== turn.answer?.kind?.key)
                   .map((k) => (
